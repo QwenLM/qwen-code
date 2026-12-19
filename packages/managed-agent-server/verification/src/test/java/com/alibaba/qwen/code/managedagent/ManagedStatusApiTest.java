@@ -1,0 +1,638 @@
+package com.alibaba.qwen.code.managedagent;
+
+import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
+import com.alibaba.qwen.code.managedagent.contracts.status.TenantQuotaStore;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest(properties = {
+        "spring.datasource.url=jdbc:h2:mem:managed-status-s1;MODE=MySQL;"
+                + "DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+        "spring.datasource.driver-class-name=org.h2.Driver",
+        "spring.datasource.username=sa",
+        "spring.datasource.password=",
+        "qwen.managed-agent.harness.enabled=false",
+        "qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id"
+})
+@AutoConfigureMockMvc
+class ManagedStatusApiTest {
+    private static final String ACTOR_HEADER = "X-Qwen-Actor-Id";
+    private static final String BASE = "/api/agent/web-shell/v1/status";
+    private static final List<String> FORBIDDEN_LEAK_TOKENS = List.of(
+            "\"pid\"",
+            "\"runtime_endpoint\"",
+            "\"runtimeEndpoint\"",
+            "\"binding_id\"",
+            "\"bindingId\"",
+            "\"boot_id\"",
+            "\"bootId\"",
+            "\"runtime_credential",
+            "\"host_path\"",
+            "\"stackTrace\"",
+            "/home/secret-host-path",
+            "http://10.99.88.77:19999",
+            "binding-secret-id",
+            "boot-secret-999",
+            "java.lang.IllegalStateException");
+
+    @Autowired
+    private MockMvc mvc;
+
+    @Autowired
+    @Qualifier("managedJdbcTemplate")
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private TenantQuotaStore quotaStore;
+
+    @Autowired
+    private ObjectMapper objectMapper;
+
+    @MockitoSpyBean
+    private RuntimeWarmer runtimeWarmer;
+
+    private String tenantA;
+    private String tenantB;
+    private String actorOwner;
+    private String actorOperator;
+    private String actorReader;
+    private String actorOtherTenant;
+    private String wsActive;
+    private String wsIdle;
+    private String wsHidden;
+    private String wsTenantB;
+    private String sessionShared;
+    private String sessionOwnerOnly;
+    private String sessionTenantB;
+    private String channelA;
+    private String deliveryFailed;
+    private String deliveryDelivered;
+    private String deliveryOwnerOnly;
+    private String scheduleA;
+
+    @BeforeEach
+    void setUp() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        tenantA = "t-a-" + suffix;
+        tenantB = "t-b-" + suffix;
+        actorOwner = "owner-" + suffix;
+        actorOperator = "op-" + suffix;
+        actorReader = "reader-" + suffix;
+        actorOtherTenant = "other-" + suffix;
+        wsActive = "ws-active-" + suffix;
+        wsIdle = "ws-idle-" + suffix;
+        wsHidden = "ws-hidden-" + suffix;
+        wsTenantB = "ws-b-" + suffix;
+        sessionShared = "sess-shared-" + suffix;
+        sessionOwnerOnly = "sess-private-" + suffix;
+        sessionTenantB = "sess-b-" + suffix;
+        channelA = "ch-a-" + suffix;
+        deliveryFailed = "del-fail-" + suffix;
+        deliveryDelivered = "del-ok-" + suffix;
+        deliveryOwnerOnly = "del-priv-" + suffix;
+        scheduleA = "sched-a-" + suffix;
+
+        long now = System.currentTimeMillis();
+
+        insertWorkspace(tenantA, wsActive, "Active Workspace", "st-active-" + suffix, "LOCAL", now);
+        insertWorkspace(tenantA, wsIdle, "Idle Workspace", "st-idle-" + suffix, "LOCAL", now - 1000);
+        insertWorkspace(tenantA, wsHidden, "Ungranted Workspace", "st-hidden-" + suffix, "LOCAL", now - 2000);
+        insertWorkspace(tenantB, wsTenantB, "Tenant B Workspace", "st-b-" + suffix, "LOCAL", now);
+
+        grantAccess(tenantA, wsActive, actorOwner, "OWNER");
+        grantAccess(tenantA, wsActive, actorOperator, "OPERATOR");
+        grantAccess(tenantA, wsActive, actorReader, "READER");
+        grantAccess(tenantA, wsIdle, actorOwner, "OWNER");
+        grantAccess(tenantA, wsIdle, actorReader, "READER");
+        grantAccess(tenantB, wsTenantB, actorOtherTenant, "OWNER");
+
+        insertRuntimeBinding(tenantA, wsActive, "binding-secret-id-" + suffix, "READY",
+                "http://10.99.88.77:19999/runtime", "/home/secret-host-path/ws", now);
+        insertRuntimeBinding(tenantA, wsIdle, "binding-idle-" + suffix, "RELEASED",
+                "http://10.99.88.77:19999/idle", "/home/secret-host-path/idle", now - 60_000);
+
+        insertSession(tenantA, wsActive, sessionShared, "Shared Session", actorOwner, false, now);
+        insertSession(tenantA, wsActive, sessionOwnerOnly, "Owner Private Session", actorOwner, true, now - 500);
+        insertSession(tenantB, wsTenantB, sessionTenantB, "Tenant B Secret Session", actorOtherTenant, false, now);
+
+        insertTurn(tenantA, sessionShared, "turn-run-" + suffix, "RUNNING", now);
+        insertTurn(tenantA, sessionOwnerOnly, "turn-priv-" + suffix, "RECOVERY_BLOCKED", now - 200);
+        insertQueuedMessage(tenantA, sessionShared, "msg-q1-" + suffix, actorOperator, "queued", 1);
+        insertPendingApproval(tenantA, sessionShared, "act-1-" + suffix, now);
+        insertPendingApproval(tenantA, sessionOwnerOnly, "act-priv-" + suffix, now - 100);
+
+        insertChannel(tenantA, wsActive, channelA, actorOwner, now);
+        insertDelivery(tenantA, channelA, deliveryFailed, sessionShared, "rejected", now);
+        insertDelivery(tenantA, channelA, deliveryDelivered, sessionShared, "delivered", now - 1000);
+        insertDelivery(tenantA, channelA, deliveryOwnerOnly, sessionOwnerOnly, "failed", now - 500);
+
+        insertSchedule(tenantA, wsActive, scheduleA, sessionShared, actorOwner, now);
+        insertScheduleOccurrence(tenantA, scheduleA, "occ-1-" + suffix, sessionShared, "failed", now - 100);
+
+        insertClientFilesBinding(tenantA, sessionShared, actorOperator, now + 60_000, now);
+        insertClientFilesBinding(tenantA, sessionOwnerOnly, actorOwner, now + 60_000, now);
+
+        quotaStore.upsert(tenantA, 10, 4, 5, 1024L * 1024L);
+    }
+
+    @Test
+    void summaryEnforcesTenantIsolationOwnerOnlyPrivacyZeroLeakageAndZeroIdleProbe() throws Exception {
+        MvcResult readerResult = mvc.perform(post(BASE + "/summary")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorReader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andReturn();
+
+        String rawJson = readerResult.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertNoPhysicalLeak(rawJson);
+        assertThat(rawJson).doesNotContain(wsHidden);
+        assertThat(rawJson).doesNotContain(wsTenantB);
+        assertThat(rawJson).doesNotContain(sessionOwnerOnly);
+        assertThat(rawJson).doesNotContain(sessionTenantB);
+
+        JsonNode root = objectMapper.readTree(rawJson);
+        assertThat(root.path("controlPlane").path("status").asText()).isEqualTo("degraded");
+        assertThat(root.path("quota").path("activeSessions").path("limit").asInt()).isEqualTo(10);
+        assertThat(root.path("quota").path("workspaces").path("limit").asInt()).isEqualTo(5);
+        assertThat(root.path("sessions").path("total").asInt()).isEqualTo(1);
+        assertThat(root.path("sessions").path("runningTurns").asInt()).isEqualTo(1);
+        assertThat(root.path("attention").path("pendingApprovals").asInt()).isEqualTo(1);
+        assertThat(root.path("attention").path("queuedMessages").asInt()).isEqualTo(1);
+        assertThat(root.path("attention").path("failedDeliveries").asInt()).isEqualTo(1);
+        assertThat(root.path("attention").path("failedSchedules").asInt()).isEqualTo(1);
+
+        Map<String, JsonNode> wsById = new java.util.HashMap<>();
+        for (JsonNode ws : root.path("workspaces")) {
+            wsById.put(ws.path("workspaceId").asText(), ws);
+        }
+        assertThat(wsById.keySet()).containsExactlyInAnyOrder(wsActive, wsIdle);
+        assertThat(wsById.get(wsActive).path("runtimeState").asText()).isEqualTo("ACTIVE");
+        assertThat(wsById.get(wsActive).path("role").asText()).isEqualTo("READER");
+        assertThat(wsById.get(wsIdle).path("runtimeState").asText()).isEqualTo("IDLE");
+
+        // Owner sees their own owner_only session and its pending approval/recovery block.
+        MvcResult ownerResult = mvc.perform(post(BASE + "/summary")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOwner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode ownerRoot = objectMapper.readTree(
+                ownerResult.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(ownerRoot.path("sessions").path("total").asInt()).isEqualTo(2);
+        assertThat(ownerRoot.path("attention").path("pendingApprovals").asInt()).isEqualTo(2);
+        assertThat(ownerRoot.path("attention").path("recoveryBlocked").asInt()).isEqualTo(1);
+        assertThat(ownerRoot.path("attention").path("failedDeliveries").asInt()).isEqualTo(2);
+
+        // Read-only status endpoints must never probe or wake IDLE runtimes.
+        verifyNoInteractions(runtimeWarmer);
+        Map<String, Object> idleRow = jdbc.queryForMap(
+                "SELECT binding_state, last_health_at, last_reconciled_at"
+                        + " FROM ma_runtime_binding WHERE tenant_id = ? AND workspace_id = ?",
+                tenantA, wsIdle);
+        assertThat(idleRow.get("binding_state")).isEqualTo("RELEASED");
+        assertThat(idleRow.get("last_health_at")).isNull();
+        assertThat(idleRow.get("last_reconciled_at")).isNull();
+    }
+
+    @Test
+    void unauthorizedAndCrossTenantWorkspacesFailClosedWith404() throws Exception {
+        for (String targetWorkspace : List.of(wsHidden, wsTenantB, "ws-does-not-exist")) {
+            mvc.perform(post(BASE + "/summary")
+                            .header(TenantContextFilter.HEADER, tenantA)
+                            .header(ACTOR_HEADER, actorReader)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"workspaceId\":\"" + targetWorkspace + "\"}"))
+                    .andExpect(status().isNotFound())
+                    .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+        }
+
+        // Missing actor identity fails closed with 401 actor_required.
+        mvc.perform(post(BASE + "/summary")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void sessionsAndIncidentsQueryRespectOwnerOnlyRbacAndZeroLeakage() throws Exception {
+        MvcResult readerSessions = mvc.perform(post(BASE + "/sessions/query")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorReader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"state\":\"all\",\"limit\":10}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andReturn();
+        String readerSessionsJson = readerSessions.getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertNoPhysicalLeak(readerSessionsJson);
+        assertThat(readerSessionsJson).contains(sessionShared);
+        assertThat(readerSessionsJson).doesNotContain(sessionOwnerOnly);
+        assertThat(readerSessionsJson).doesNotContain(sessionTenantB);
+
+        MvcResult readerIncidents = mvc.perform(post(BASE + "/incidents/query")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorReader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"kind\":\"all\",\"limit\":20}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andReturn();
+        String readerIncidentsJson = readerIncidents.getResponse()
+                .getContentAsString(StandardCharsets.UTF_8);
+        assertNoPhysicalLeak(readerIncidentsJson);
+        assertThat(readerIncidentsJson).doesNotContain(sessionOwnerOnly);
+        assertThat(readerIncidentsJson).doesNotContain(deliveryOwnerOnly);
+        JsonNode readerIncidentsRoot = objectMapper.readTree(readerIncidentsJson);
+        for (JsonNode item : readerIncidentsRoot.path("items")) {
+            if ("failed_delivery".equals(item.path("kind").asText())) {
+                assertThat(item.path("retryable").asBoolean()).isFalse();
+            }
+        }
+
+        MvcResult opIncidents = mvc.perform(post(BASE + "/incidents/query")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"kind\":\"failed_delivery\",\"limit\":20}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode opIncidentsRoot = objectMapper.readTree(
+                opIncidents.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(opIncidentsRoot.path("items")).hasSize(1);
+        assertThat(opIncidentsRoot.path("items").get(0).path("deliveryId").asText())
+                .isEqualTo(deliveryFailed);
+        assertThat(opIncidentsRoot.path("items").get(0).path("retryable").asBoolean()).isTrue();
+    }
+
+    @Test
+    void channelDeliveryRetryEnforcesRbacOwnerOnlyAndIdempotency() throws Exception {
+        // READER is forbidden from retrying deliveries.
+        mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorReader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody(channelA, deliveryFailed, "idem-reader-1")))
+                .andExpect(status().isForbidden())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"));
+
+        // Cross-tenant caller receives 404 fail-closed.
+        mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantB)
+                        .header(ACTOR_HEADER, actorOtherTenant)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody(channelA, deliveryFailed, "idem-cross-1")))
+                .andExpect(status().isNotFound());
+
+        // OPERATOR cannot retry a delivery belonging to another actor's owner_only session.
+        mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody(channelA, deliveryOwnerOnly, "idem-owner-only-1")))
+                .andExpect(status().isNotFound());
+
+        // Delivered record is not retryable -> 409.
+        mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody(channelA, deliveryDelivered, "idem-delivered-1")))
+                .andExpect(status().isConflict());
+
+        // OPERATOR retry succeeds first time and replays identically on same idempotencyKey.
+        MvcResult first = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody(channelA, deliveryFailed, "idem-op-1")))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.CACHE_CONTROL, "no-store"))
+                .andReturn();
+        String firstJson = first.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertNoPhysicalLeak(firstJson);
+        JsonNode firstNode = objectMapper.readTree(firstJson);
+        assertThat(firstNode.path("replayed").asBoolean()).isFalse();
+        assertThat(firstNode.path("state").asText()).isEqualTo("planned");
+        String resentId = firstNode.path("resentDeliveryId").asText();
+        assertThat(resentId).isNotBlank();
+
+        MvcResult replay = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody(channelA, deliveryFailed, "idem-op-1")))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode replayNode = objectMapper.readTree(
+                replay.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(replayNode.path("replayed").asBoolean()).isTrue();
+        assertThat(replayNode.path("resentDeliveryId").asText()).isEqualTo(resentId);
+
+        // Same idempotencyKey with a different deliveryId fails with 409 idempotency_conflict.
+        mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody(channelA, deliveryDelivered, "idem-op-1")))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void quotaStatesAndCursorPaginationWorkDeterministically() throws Exception {
+        // activeSessions used=2 -> limit=2 => exhausted; workspaces used=3 -> limit=4 => ok (75%);
+        // concurrentTurns used=1 -> limit=1 => exhausted; test near_limit with workspaces limit=3 -> 100% / 4 -> 75%.
+        quotaStore.upsert(tenantA, 2, 10, 3, 100L);
+        MvcResult exhaustedRes = mvc.perform(post(BASE + "/summary")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOwner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode exhaustedRoot = objectMapper.readTree(
+                exhaustedRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(exhaustedRoot.path("quota").path("activeSessions").path("state").asText())
+                .isEqualTo("exhausted");
+        assertThat(exhaustedRoot.path("quota").path("concurrentTurns").path("state").asText())
+                .isEqualTo("ok");
+        assertThat(exhaustedRoot.path("quota").path("workspaces").path("state").asText())
+                .isEqualTo("exhausted");
+
+        // Owner sees 2 sessions; paginate with limit=1 and verify stable cursor continuation.
+        MvcResult page1 = mvc.perform(post(BASE + "/sessions/query")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOwner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"state\":\"all\",\"limit\":1}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode p1 = objectMapper.readTree(
+                page1.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(p1.path("items")).hasSize(1);
+        assertThat(p1.path("hasMore").asBoolean()).isTrue();
+        String cursor = p1.path("nextCursor").asText();
+        assertThat(cursor).isNotBlank();
+
+        MvcResult page2 = mvc.perform(post(BASE + "/sessions/query")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOwner)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"state\":\"all\",\"limit\":1,\"cursor\":\"" + cursor + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode p2 = objectMapper.readTree(
+                page2.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(p2.path("items")).hasSize(1);
+        assertThat(p2.path("hasMore").asBoolean()).isFalse();
+        assertThat(p2.path("items").get(0).path("sessionId").asText())
+                .isNotEqualTo(p1.path("items").get(0).path("sessionId").asText());
+    }
+
+    private static String retryBody(String channelId, String deliveryId, String idempotencyKey) {
+        return "{\"channelId\":\"" + channelId
+                + "\",\"deliveryId\":\"" + deliveryId
+                + "\",\"idempotencyKey\":\"" + idempotencyKey + "\"}";
+    }
+
+    private static void assertNoPhysicalLeak(String json) {
+        for (String token : FORBIDDEN_LEAK_TOKENS) {
+            assertThat(json)
+                    .as("Response JSON must not leak physical token %s", token)
+                    .doesNotContain(token);
+        }
+    }
+
+    private void insertWorkspace(
+            String tenantId,
+            String workspaceId,
+            String displayName,
+            String storageId,
+            String storageKind,
+            long now) {
+        jdbc.update(
+                "INSERT INTO ma_storage (tenant_id, storage_id, registration_state,"
+                        + " storage_kind, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 'FENCE_ONLY', ?, ?, ?)",
+                tenantId, storageId, storageKind, now, now);
+        jdbc.update(
+                "INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation,"
+                        + " storage_id, display_name, config_ref, policy_ref, state,"
+                        + " workspace_kind, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 1, ?, ?, ?, ?, 'ACTIVE', 'ROOT', ?, ?)",
+                tenantId, workspaceId, storageId, displayName,
+                "cfg".getBytes(StandardCharsets.UTF_8),
+                "pol".getBytes(StandardCharsets.UTF_8),
+                now, now);
+    }
+
+    private void grantAccess(String tenantId, String workspaceId, String actorId, String role) {
+        jdbc.update(
+                "INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES (?, ?, ?, ?)",
+                tenantId, workspaceId, actorId, role);
+    }
+
+    private void insertRuntimeBinding(
+            String tenantId,
+            String workspaceId,
+            String bindingId,
+            String state,
+            String endpoint,
+            String canonicalCwd,
+            long lastActiveAt) {
+        byte[] ref = (tenantId + ":" + workspaceId + ":" + bindingId)
+                .getBytes(StandardCharsets.UTF_8);
+        jdbc.update(
+                "INSERT INTO ma_runtime_binding (binding_id, request_id, scope_id, tenant_id,"
+                        + " workspace_id, workspace_generation, canonical_cwd, capability_digest,"
+                        + " isolation_class, provisioner_kind, runtime_generation, binding_state,"
+                        + " runtime_endpoint, attestation_generation, is_drain_requested,"
+                        + " operation_generation, record_version, last_active_at)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'workspace', 'local-process', 1, ?,"
+                        + " ?, 1, 0, 1, 1, ?)",
+                bindingId, ref, ref, tenantId, workspaceId,
+                "1".getBytes(StandardCharsets.UTF_8),
+                canonicalCwd,
+                "cap".getBytes(StandardCharsets.UTF_8),
+                state, endpoint, lastActiveAt);
+    }
+
+    private void insertSession(
+            String tenantId,
+            String workspaceId,
+            String sessionId,
+            String title,
+            String ownerActorKey,
+            boolean ownerOnly,
+            long now) {
+        jdbc.update(
+                "INSERT INTO ma_session (tenant_id, session_id, agent_id, title, status,"
+                        + " harness_boot_id, gmt_create, gmt_modified, workspace_id,"
+                        + " workspace_generation, workspace_storage_id, cwd_relative,"
+                        + " context_config_ref, context_revision, workspace_config_ref,"
+                        + " workspace_policy_ref, creator_actor_key, owner_actor_key,"
+                        + " owner_only, session_kind)"
+                        + " VALUES (?, ?, 'qwen-code', ?, 'ACTIVE', 'boot-secret-999', ?, ?, ?,"
+                        + " 1, 'st-1', '.', ?, 1, ?, ?, ?, ?, ?, 'PUBLIC')",
+                tenantId, sessionId, title, now, now, workspaceId,
+                "ctx".getBytes(StandardCharsets.UTF_8),
+                "cfg".getBytes(StandardCharsets.UTF_8),
+                "pol".getBytes(StandardCharsets.UTF_8),
+                ownerActorKey, ownerActorKey, ownerOnly ? 1 : 0);
+    }
+
+    private void insertTurn(
+            String tenantId,
+            String sessionId,
+            String turnId,
+            String status,
+            long now) {
+        jdbc.update(
+                "INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                        + " payload_digest, status, error_message, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, ?, '[]', ?, ?, 'java.lang.IllegalStateException: raw',"
+                        + " ?, ?)",
+                tenantId, sessionId, turnId, "prompt-" + turnId,
+                "sha256:" + "a".repeat(64), status, now, now);
+    }
+
+    private void insertQueuedMessage(
+            String tenantId,
+            String sessionId,
+            String messageId,
+            String actorId,
+            String state,
+            long seq) {
+        jdbc.update(
+                "INSERT INTO ma_user_message (tenant_id, session_id, message_id,"
+                        + " sequence_number, revision, actor_id, input_json, state)"
+                        + " VALUES (?, ?, ?, ?, 1, ?, '[]', ?)",
+                tenantId, sessionId, messageId, seq, actorId, state);
+    }
+
+    private void insertPendingApproval(
+            String tenantId,
+            String sessionId,
+            String actionId,
+            long now) {
+        jdbc.update(
+                "INSERT INTO ma_session_record (tenant_id, session_id, domain, record_id,"
+                        + " revision, gmt_create, record_kind, state, action_id, action_version,"
+                        + " options_json)"
+                        + " VALUES (?, ?, 'action', ?, 1, ?, 'ACTION', 'requested', ?, 1, '[]')",
+                tenantId, sessionId, actionId, now, actionId);
+    }
+
+    private void insertChannel(
+            String tenantId,
+            String workspaceId,
+            String channelId,
+            String actorId,
+            long now) {
+        jdbc.update(
+                "INSERT INTO ma_channel_instance (tenant_id, channel_id, platform, account_id,"
+                        + " account_generation, state, actor_id, workspace_id, cwd_relative,"
+                        + " policy_json, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, 'dingtalk', 'acct-1', 1, 'connected', ?, ?, '.', '{}',"
+                        + " ?, ?)",
+                tenantId, channelId, actorId, workspaceId, now, now);
+    }
+
+    private void insertDelivery(
+            String tenantId,
+            String channelId,
+            String deliveryId,
+            String sourceSessionId,
+            String transportState,
+            long now) {
+        jdbc.update(
+                "INSERT INTO ma_delivery (delivery_kind, tenant_id, channel_id, delivery_id,"
+                        + " source_session_id, source_scope_id, segment_id, segment_ordinal,"
+                        + " segment_count, payload_json, transport_state, reception_state,"
+                        + " consumption_state, last_error, gmt_create, gmt_modified)"
+                        + " VALUES ('CHANNEL', ?, ?, ?, ?, ?, ?, 0, 1, '{\"text\":\"hi\"}', ?,"
+                        + " 'pending', 'pending', 'java.lang.IllegalStateException: leaked', ?, ?)",
+                tenantId, channelId, deliveryId, sourceSessionId, channelId,
+                "seg-" + deliveryId, transportState, now, now);
+    }
+
+    private void insertSchedule(
+            String tenantId,
+            String workspaceId,
+            String scheduleId,
+            String sessionId,
+            String actorId,
+            long now) {
+        jdbc.update(
+                "INSERT INTO ma_schedule (tenant_id, schedule_id, session_id, workspace_id,"
+                        + " actor_id, record_revision, definition_revision, definition_digest,"
+                        + " goal, cron, timezone, session_mode, overlap, catch_up, is_enabled,"
+                        + " state, armed_at, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, ?, ?, 1, 1, ?, 'check', '0 * * * *', 'UTC', 'reuse',"
+                        + " 'skip', 'none', 1, 'active', ?, ?, ?)",
+                tenantId, scheduleId, sessionId, workspaceId, actorId,
+                "b".repeat(64), now, now, now);
+    }
+
+    private void insertScheduleOccurrence(
+            String tenantId,
+            String scheduleId,
+            String occurrenceKey,
+            String sessionId,
+            String outcome,
+            long now) {
+        jdbc.update(
+                "INSERT INTO ma_schedule_occurrence (tenant_id, schedule_id, occurrence_key,"
+                        + " run_id, session_id, trigger_kind, outcome, definition_revision, fence,"
+                        + " last_error, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, ?, ?, 'scheduled', ?, 1, 1,"
+                        + " 'java.lang.IllegalStateException: stack', ?, ?)",
+                tenantId, scheduleId, occurrenceKey, "run-" + occurrenceKey,
+                sessionId, outcome, now, now);
+    }
+
+    private void insertClientFilesBinding(
+            String tenantId,
+            String sessionId,
+            String actorId,
+            long expiresAt,
+            long now) {
+        jdbc.update(
+                "INSERT INTO ma_client_files_binding (tenant_id, session_id, actor_id,"
+                        + " generation, state, server_id, token_hash, expires_at,"
+                        + " gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, 1, 'active', 'client-fs', ?, ?, ?, ?)",
+                tenantId, sessionId, actorId, "c".repeat(64), expiresAt, now, now);
+    }
+}

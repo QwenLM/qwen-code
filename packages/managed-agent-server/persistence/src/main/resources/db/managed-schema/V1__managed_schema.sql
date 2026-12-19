@@ -1838,3 +1838,21 @@ CREATE TABLE ma_recovery_image (
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_recovery_image_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='The newest Harness-published recovery image of each Hosted Session, restored with the journal tail after it.';
+
+-- S1: managed-status-summary
+CREATE TABLE ma_tenant_quota (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    max_active_sessions INT UNSIGNED NOT NULL DEFAULT 100 COMMENT 'Maximum concurrent active Sessions permitted for this tenant.',
+    max_concurrent_turns INT UNSIGNED NOT NULL DEFAULT 32 COMMENT 'Maximum concurrent active Turns permitted for this tenant.',
+    max_workspaces INT UNSIGNED NOT NULL DEFAULT 50 COMMENT 'Maximum non-removed Workspaces permitted for this tenant.',
+    max_storage_bytes BIGINT UNSIGNED NOT NULL DEFAULT 10737418240 COMMENT 'Maximum cumulative capture and workspace storage bytes permitted for this tenant.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_tenant_quota_business_key UNIQUE (tenant_id),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_tenant_quota_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Per-tenant status quotas for active Sessions, concurrent Turns, Workspaces, and storage.';
+
+CREATE INDEX idx_ma_turn_tenant_status_modified ON ma_turn (tenant_id, status, gmt_modified);
+
+CREATE INDEX idx_ma_runtime_workspace_active ON ma_runtime_binding (tenant_id, workspace_id, last_active_at);
