@@ -1,3 +1,4 @@
+import { handleNativeDownload } from '../../utils/saveBlob.js';
 import { useDaemonTargetOptional } from '../../config/daemon-target';
 import {
   RightPanelShell,
@@ -140,6 +141,10 @@ import {
   type TurnOutputScheduledTask,
 } from './TurnOutputs';
 import { LineStats, sumLineStats } from './LineStats';
+import {
+  SourceBlobPreview,
+  UnsupportedAttachmentPreview,
+} from './AttachmentPreviews';
 import styles from './ArtifactPanel.module.css';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
@@ -877,6 +882,10 @@ export function ArtifactPanel({
   );
   const [sideTaskMenuOpen, setSideTaskMenuOpen] = useState(false);
   const [previewAttachmentId, setPreviewAttachmentId] = useState<string>();
+  const [imageDownloadError, setImageDownloadError] = useState<{
+    id: string;
+    message: string;
+  }>();
   const sideTaskMenuCloseTimerRef = useRef<ReturnType<
     typeof setTimeout
   > | null>(null);
@@ -1764,11 +1773,23 @@ export function ArtifactPanel({
                 className={styles.imageDownloadButton}
                 href={activeTab.src}
                 download={imageDownloadName(activeTab.src)}
+                onClick={(event) => {
+                  setImageDownloadError(undefined);
+                  handleNativeDownload(event, (error) =>
+                    setImageDownloadError({
+                      id: activeTab.id,
+                      message: extractErrorDetail(error),
+                    }),
+                  );
+                }}
                 aria-label={t('common.download')}
                 title={t('common.download')}
               >
                 <DownloadIcon size={16} strokeWidth={1.8} />
               </a>
+              {imageDownloadError?.id === activeTab.id && (
+                <div role="alert">{imageDownloadError.message}</div>
+              )}
             </div>
           ) : (
             <div
@@ -4339,6 +4360,15 @@ function SourceDetail({
               <a
                 href={downloadUrl}
                 download={source.title}
+                onClick={(event) => {
+                  setError(undefined);
+                  handleNativeDownload(
+                    event,
+                    (error) => setError(extractErrorDetail(error)),
+                    () => !tab.owner.isCurrent(),
+                    data,
+                  );
+                }}
                 aria-label={t('artifact.downloadFile', {
                   name: source.title,
                 })}
@@ -4424,51 +4454,6 @@ function SourceDetail({
       )}
     </div>
   );
-}
-
-function SourceBlobPreview({
-  data,
-  title,
-  image,
-  onDownloadUrl,
-  showDownload = true,
-}: {
-  data: Blob;
-  title: string;
-  image: boolean;
-  onDownloadUrl?: (url: string) => void;
-  showDownload?: boolean;
-}) {
-  const [url, setUrl] = useState<string>();
-  const { t } = useI18n();
-  useEffect(() => {
-    const objectUrl = URL.createObjectURL(data);
-    setUrl(objectUrl);
-    onDownloadUrl?.(objectUrl);
-    return () => URL.revokeObjectURL(objectUrl);
-  }, [data, onDownloadUrl]);
-  return url ? (
-    <div className={styles.imagePreviewWrap}>
-      {image ? (
-        <img className={styles.imagePreview} src={url} alt={title} />
-      ) : (
-        <UnsupportedAttachmentPreview
-          name={title}
-          mimeType={data.type}
-          size={data.size}
-        />
-      )}
-      {showDownload && (
-        <a
-          href={url}
-          download={title}
-          aria-label={t('artifact.downloadFile', { name: title })}
-        >
-          <DownloadIcon />
-        </a>
-      )}
-    </div>
-  ) : null;
 }
 
 function WorkspaceFilePreview({
@@ -4930,27 +4915,6 @@ function PdfAttachmentPreview({
   );
 }
 
-function UnsupportedAttachmentPreview({
-  name,
-  mimeType,
-  size,
-}: {
-  name: string;
-  mimeType: string;
-  size: number;
-}) {
-  const { t } = useI18n();
-  return (
-    <div className={styles.unsupportedAttachmentPreview}>
-      <FileTypeIcon name={name} mimeType={mimeType} aria-hidden="true" />
-      <div>{t('attachment.previewUnsupported')}</div>
-      <div className={styles.unsupportedAttachmentMeta}>
-        {mimeType} · {formatArtifactSize(size)}
-      </div>
-    </div>
-  );
-}
-
 function ImageArtifactPreview({
   workspacePath,
   artifactVersion,
@@ -4965,6 +4929,7 @@ function ImageArtifactPreview({
   onLoadError?: (error: string) => void;
 }) {
   const [src, setSrc] = useState<string | null>(null);
+  const [data, setData] = useState<Blob>();
   const [error, setError] = useState<string | null>(null);
   const { t } = useI18n();
 
@@ -4972,6 +4937,7 @@ function ImageArtifactPreview({
     let cancelled = false;
     let objectUrl: string | undefined;
     setSrc(null);
+    setData(undefined);
     setError(null);
     readWorkspaceFileAsBlob(
       (filePath, opts) => workspaceActions.readFileBytes(filePath, opts),
@@ -4985,6 +4951,7 @@ function ImageArtifactPreview({
       .then((blob) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
+        setData(blob);
         setSrc(objectUrl);
       })
       .catch((err: unknown) => {
@@ -5012,6 +4979,15 @@ function ImageArtifactPreview({
             className={styles.imageDownloadButton}
             href={src}
             download={fileName(workspacePath)}
+            onClick={(event) => {
+              setError(null);
+              handleNativeDownload(
+                event,
+                (error) => setError(extractErrorDetail(error)),
+                undefined,
+                data,
+              );
+            }}
             aria-label={t('artifact.downloadFile', {
               name: fileName(workspacePath),
             })}

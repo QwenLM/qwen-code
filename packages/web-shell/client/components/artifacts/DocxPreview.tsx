@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { DownloadIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { extractErrorDetail } from '../../utils/errorDetail';
+import { handleNativeDownload } from '../../utils/saveBlob';
 import { Button } from '../ui/button';
 import {
   DOCX_MIME_TYPE,
@@ -34,7 +35,7 @@ export default function DocxPreview({
   const [frameDocument, setFrameDocument] = useState<Document>();
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string>();
-  const [downloadUrl, setDownloadUrl] = useState<string>();
+  const [download, setDownload] = useState<{ url: string; blob: Blob }>();
   const [downloadError, setDownloadError] = useState<string>();
   const [downloading, setDownloading] = useState(false);
   const [attempt, setAttempt] = useState(0);
@@ -62,7 +63,7 @@ export default function DocxPreview({
     };
     setReady(false);
     setError(undefined);
-    setDownloadUrl(undefined);
+    setDownload(undefined);
     setDownloadError(undefined);
     setDownloading(false);
     const load = async () => {
@@ -85,7 +86,7 @@ export default function DocxPreview({
         ));
       if (cancelled) return;
       url = URL.createObjectURL(blob);
-      setDownloadUrl(url);
+      setDownload({ url, blob });
       if (blob.size > MAX_PREVIEW_BYTES) {
         fail(t('docx.tooLarge'));
         return;
@@ -142,12 +143,22 @@ export default function DocxPreview({
   return (
     <div data-web-shell-docx-preview className="flex h-full min-h-0 flex-col">
       <div className="flex justify-end border-b border-border p-1">
-        {downloadUrl ? (
+        {download ? (
           <Button variant="ghost" size="sm" asChild>
             <a
-              href={downloadUrl}
+              href={download.url}
               download={downloadName ?? workspaceFileName(workspacePath)}
-              onClick={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                setDownloadError(undefined);
+                const owner = ownerRef.current;
+                handleNativeDownload(
+                  event,
+                  (reason) => setDownloadError(extractErrorDetail(reason)),
+                  () => ownerRef.current !== owner,
+                  download.blob,
+                );
+              }}
             >
               <DownloadIcon aria-hidden="true" />
               {t('common.download')}
