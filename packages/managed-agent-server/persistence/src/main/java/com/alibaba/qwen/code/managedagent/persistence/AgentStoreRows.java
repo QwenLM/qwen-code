@@ -149,6 +149,40 @@ final class AgentStoreRows {
     static final String SESSION_WITH_STREAM =
             "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session") + ", es.last_sequence AS list_last_sequence, es.replay_floor_sequence AS list_floor_sequence, es.gmt_modified AS list_last_activity FROM ma_session LEFT JOIN ma_event_stream es ON es.tenant_id = ma_session.tenant_id AND es.session_id = ma_session.session_id AND es.stream_kind = 'SESSION' AND es.stream_id = ''";
 
+    /**
+     * The SELECT + JOIN projection {@link #sessionListMapper} reads. Co-located
+     * with the mapper so adding a column to one cannot silently break the other
+     * consumer: session listing and full-text session search both build on it.
+     * Callers append their own {@code WHERE} clause.
+     */
+    static final String SESSION_LIST_SELECT_FROM =
+            "SELECT ma_session.tenant_id, ma_session.session_id, ma_session.agent_id,"
+                    + " ma_session.agent_revision, ma_session.title, ma_session.status,"
+                    + " ma_session.harness_boot_id, ma_session.harness_event_epoch, ma_session.harness_last_event_id,"
+                    + " ma_session.gmt_create, ma_session.gmt_modified, ma_session.deleted_at, ma_session.version,"
+                    + " ma_session.approval_mode, ma_session.tool_profile, ma_session.agent_definition_digest,"
+                    + " ma_session.public_child_agents_version, ma_session.model_config_digest, ma_session.memory_store_id,"
+                    + " ma_session.owner_only, ma_session.preview, ma_session.workspace_id, ma_session.workspace_generation,"
+                    + " ma_session.workspace_storage_id, ma_session.workspace_config_ref, ma_session.workspace_policy_ref,"
+                    + " ma_session.context_config_ref, ma_session.context_revision, ma_session.cwd_relative,"
+                    + " COALESCE(es.last_sequence, 0) AS list_last_sequence,"
+                    + " COALESCE(es.replay_floor_sequence, 0) AS list_floor_sequence,"
+                    + " w.tenant_id AS worktree_tenant_id, w.session_id AS worktree_session_id,"
+                    + " w.workspace_id AS worktree_workspace_id, w.worktree_id AS worktree_worktree_id,"
+                    + " w.state AS worktree_state, w.plan_json AS worktree_plan_json,"
+                    + " w.identity_json AS worktree_identity_json, w.operation_id AS worktree_operation_id,"
+                    + " w.revision AS worktree_revision, w.failure_code AS worktree_failure_code,"
+                    + " w.owner_actor_key AS worktree_owner_actor_key, o.claim_owner AS worktree_claim_owner,"
+                    + " o.claim_generation AS worktree_claim_generation, o.claim_until AS worktree_claim_until,"
+                    + " o.phase AS worktree_phase, o.attempt_count AS worktree_attempt_count FROM"
+                    + " ma_session LEFT JOIN ma_event_stream es ON es.tenant_id ="
+                    + " ma_session.tenant_id AND es.session_id = ma_session.session_id AND"
+                    + " es.stream_kind = 'SESSION' AND es.stream_id = ''"
+                    + " LEFT JOIN ma_session_worktree w ON w.tenant_id = ma_session.tenant_id"
+                    + " AND w.session_id = ma_session.session_id LEFT JOIN ma_operation o"
+                    + " ON o.operation_kind = 'SESSION_WORKTREE' AND o.tenant_id = w.tenant_id"
+                    + " AND o.operation_id = w.operation_id";
+
     final RowMapper<SessionRecord> sessionMapper;
 
     final RowMapper<SessionRecord> sessionListMapper;

@@ -12,12 +12,14 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -42,34 +44,11 @@ final class AgentSessionContentSearch {
     private static final Pattern WHITESPACE_RUN = Pattern.compile("\\s+");
     private static final SessionSearchMatch TITLE_MATCH =
             new SessionSearchMatch("title", null, null, null, null);
+    private static final Comparator<SessionRecord> SESSION_RECENCY =
+            Comparator.<SessionRecord>comparingLong(SessionRecord::updatedAt).reversed()
+                    .thenComparing(SessionRecord::sessionId, Comparator.reverseOrder());
 
-    private static final String SESSION_SELECT_FROM =
-            "SELECT ma_session.tenant_id, ma_session.session_id, ma_session.agent_id,"
-                    + " ma_session.agent_revision, ma_session.title, ma_session.status,"
-                    + " ma_session.harness_boot_id, ma_session.harness_event_epoch, ma_session.harness_last_event_id,"
-                    + " ma_session.gmt_create, ma_session.gmt_modified, ma_session.deleted_at, ma_session.version,"
-                    + " ma_session.approval_mode, ma_session.tool_profile, ma_session.agent_definition_digest,"
-                    + " ma_session.public_child_agents_version, ma_session.model_config_digest, ma_session.memory_store_id,"
-                    + " ma_session.owner_only, ma_session.preview, ma_session.workspace_id, ma_session.workspace_generation,"
-                    + " ma_session.workspace_storage_id, ma_session.workspace_config_ref, ma_session.workspace_policy_ref,"
-                    + " ma_session.context_config_ref, ma_session.context_revision, ma_session.cwd_relative,"
-                    + " COALESCE(es.last_sequence, 0) AS list_last_sequence,"
-                    + " COALESCE(es.replay_floor_sequence, 0) AS list_floor_sequence,"
-                    + " w.tenant_id AS worktree_tenant_id, w.session_id AS worktree_session_id,"
-                    + " w.workspace_id AS worktree_workspace_id, w.worktree_id AS worktree_worktree_id,"
-                    + " w.state AS worktree_state, w.plan_json AS worktree_plan_json,"
-                    + " w.identity_json AS worktree_identity_json, w.operation_id AS worktree_operation_id,"
-                    + " w.revision AS worktree_revision, w.failure_code AS worktree_failure_code,"
-                    + " w.owner_actor_key AS worktree_owner_actor_key, o.claim_owner AS worktree_claim_owner,"
-                    + " o.claim_generation AS worktree_claim_generation, o.claim_until AS worktree_claim_until,"
-                    + " o.phase AS worktree_phase, o.attempt_count AS worktree_attempt_count FROM"
-                    + " ma_session LEFT JOIN ma_event_stream es ON es.tenant_id ="
-                    + " ma_session.tenant_id AND es.session_id = ma_session.session_id AND"
-                    + " es.stream_kind = 'SESSION' AND es.stream_id = ''"
-                    + " LEFT JOIN ma_session_worktree w ON w.tenant_id = ma_session.tenant_id"
-                    + " AND w.session_id = ma_session.session_id LEFT JOIN ma_operation o"
-                    + " ON o.operation_kind = 'SESSION_WORKTREE' AND o.tenant_id = w.tenant_id"
-                    + " AND o.operation_id = w.operation_id";
+    private static final String SESSION_SELECT_FROM = AgentStoreRows.SESSION_LIST_SELECT_FROM;
 
     private static final String AUTHORIZED_SESSION_WHERE =
             " WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
@@ -109,9 +88,15 @@ final class AgentSessionContentSearch {
         String workspaceClause = filterWorkspace ? " AND ma_session.workspace_id = ?" : "";
 
         Map<String, JdbcSessionWorktreeStore.Row> worktrees = new LinkedHashMap<>();
-        List<SessionRecord> titleRows = findTitleMatches(
-                tenantId, actorId, query, archiveClause, workspaceClause,
-                filterWorkspace ? workspaceId : null, limit, worktrees);
+        List<SessionRecord> titleRows;
+        try {
+            titleRows = findTitleMatches(
+                    tenantId, actorId, query, archiveClause, workspaceClause,
+                    filterWorkspace ? workspaceId : null, limit, worktrees, deadlineMillis);
+        } catch (QueryTimeoutException timeout) {
+            LOG.debug("Session title search ran out of budget for tenant {}", tenantId, timeout);
+            return new SessionSearchResult(List.of(), true, Map.of());
+        }
         if (titleRows.size() > limit) {
             List<SessionRecord> capped = titleRows.subList(0, limit);
             List<SessionSearchHit> hits = capped.stream()
@@ -137,11 +122,10 @@ final class AgentSessionContentSearch {
         if (!scan.matches().isEmpty()) {
             Map<String, SessionRecord> loaded = loadSessionsByIds(
                     tenantId, new ArrayList<>(scan.matches().keySet()), worktrees);
-            for (Map.Entry<String, SessionSearchMatch> entry : scan.matches().entrySet()) {
-                SessionRecord session = loaded.get(entry.getKey());
-                if (session != null) {
-                    hits.add(new SessionSearchHit(session, entry.getValue()));
-                }
+            // The scan visits probable matches first, so restore the recency order
+            // callers see from session listing before returning the selected hits.
+            for (SessionRecord session : loaded.values().stream().sorted(SESSION_RECENCY).toList()) {
+                hits.add(new SessionSearchHit(session, scan.matches().get(session.sessionId())));
             }
         }
 
@@ -155,7 +139,7 @@ final class AgentSessionContentSearch {
     private List<SessionRecord> findTitleMatches(String tenantId, String actorId,
             String query, String archiveClause, String workspaceClause,
             String workspaceId, int limit,
-            Map<String, JdbcSessionWorktreeStore.Row> worktrees) {
+            Map<String, JdbcSessionWorktreeStore.Row> worktrees, long deadlineMillis) {
         List<Object> arguments = new ArrayList<>();
         arguments.add(tenantId);
         arguments.add(actorId);
@@ -171,6 +155,8 @@ final class AgentSessionContentSearch {
                         + " AND LOCATE(LOWER(?), LOWER(COALESCE(ma_session.title, ''))) > 0"
                         + " ORDER BY ma_session.gmt_modified DESC, ma_session.session_id DESC"
                         + " LIMIT ?",
+                ToolPublicationRetentionStore.boundedParameters(
+                        jdbc, statementTimeoutSeconds(deadlineMillis), arguments.toArray()),
                 (result, index) -> {
                     SessionRecord session = storeRows.sessionListMapper.mapRow(result, index);
                     if (result.getString("worktree_worktree_id") != null) {
@@ -178,8 +164,7 @@ final class AgentSessionContentSearch {
                                 JdbcSessionWorktreeStore.readRow(result, "worktree_"));
                     }
                     return session;
-                },
-                arguments.toArray());
+                });
     }
 
     private ContentScan scanContentMatches(String tenantId, String actorId,
@@ -193,31 +178,52 @@ final class AgentSessionContentSearch {
         if (workspaceId != null) {
             arguments.add(workspaceId);
         }
-        arguments.add(jsonStringFragment(query));
+        String fragment = jsonStringFragment(query);
+        arguments.add(fragment);
+        arguments.add(fragment);
         arguments.add(MAX_CONTENT_CANDIDATE_ROWS + 1);
 
-        List<MessageCandidate> candidates = jdbc.query(
-                "SELECT m.session_id, m.item_role, m.parts_json, m.body_resource_ref"
-                        + " FROM ma_message m"
-                        + " JOIN ma_session ON ma_session.tenant_id = m.tenant_id"
-                        + " AND ma_session.session_id = m.session_id"
-                        + AUTHORIZED_SESSION_WHERE + archiveClause + workspaceClause
-                        + " AND m.item_type = 'message'"
-                        + " AND m.item_role IN ('user', 'assistant')"
-                        + " AND (LOCATE(LOWER(?), LOWER(m.parts_json)) > 0"
-                        + " OR m.body_resource_ref IS NOT NULL)"
-                        + " ORDER BY ma_session.gmt_modified DESC, ma_session.session_id DESC,"
-                        + " m.last_sequence DESC"
-                        + " LIMIT ?",
-                (result, index) -> new MessageCandidate(
-                        result.getString("session_id"),
-                        result.getString("item_role"),
-                        result.getString("parts_json"),
-                        result.getString("body_resource_ref")),
-                arguments.toArray());
+        List<MessageCandidate> candidates;
+        try {
+            candidates = jdbc.query(
+                    "SELECT m.session_id, m.item_role, m.parts_json, m.body_resource_ref"
+                            + " FROM ma_message m"
+                            + " JOIN ma_session ON ma_session.tenant_id = m.tenant_id"
+                            + " AND ma_session.session_id = m.session_id"
+                            + AUTHORIZED_SESSION_WHERE + archiveClause + workspaceClause
+                            + " AND m.item_type = 'message'"
+                            + " AND m.item_role IN ('user', 'assistant')"
+                            + " AND (LOCATE(LOWER(?), LOWER(m.parts_json)) > 0"
+                            + " OR m.body_resource_ref IS NOT NULL)"
+                            // Probable matches first: an externalized body only maybe holds the
+                            // query, so it must not consume the row cap ahead of a LOCATE hit.
+                            + " ORDER BY CASE WHEN LOCATE(LOWER(?), LOWER(m.parts_json)) > 0"
+                            + " THEN 0 ELSE 1 END, ma_session.gmt_modified DESC,"
+                            + " ma_session.session_id DESC, m.last_sequence DESC"
+                            + " LIMIT ?",
+                    ToolPublicationRetentionStore.boundedParameters(
+                            jdbc, statementTimeoutSeconds(deadlineMillis), arguments.toArray()),
+                    (result, index) -> new MessageCandidate(
+                            result.getString("session_id"),
+                            result.getString("item_role"),
+                            result.getString("parts_json"),
+                            result.getString("body_resource_ref")));
+        } catch (QueryTimeoutException timeout) {
+            LOG.debug("Session content search ran out of budget for tenant {}", tenantId, timeout);
+            return new ContentScan(Map.of(), true);
+        }
 
         boolean candidateOverflow = candidates.size() > MAX_CONTENT_CANDIDATE_ROWS;
         int scanCount = Math.min(candidates.size(), MAX_CONTENT_CANDIDATE_ROWS);
+        Map<String, String> bodies;
+        boolean bodiesTruncated = false;
+        try {
+            bodies = prefetchBodies(tenantId, candidates, scanCount, deadlineMillis);
+        } catch (QueryTimeoutException timeout) {
+            LOG.debug("Session content body read ran out of budget for tenant {}", tenantId, timeout);
+            bodies = Map.of();
+            bodiesTruncated = true;
+        }
         Pattern pattern = Pattern.compile(Pattern.quote(query),
                 Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
         Map<String, SessionSearchMatch> matches = new LinkedHashMap<>();
@@ -232,7 +238,7 @@ final class AgentSessionContentSearch {
             if (alreadyMatched.contains(candidate.sessionId())) {
                 continue;
             }
-            String plainText = extractPlainText(tenantId, candidate);
+            String plainText = extractPlainText(candidate, bodies);
             if (plainText == null || plainText.isEmpty()) {
                 continue;
             }
@@ -248,16 +254,32 @@ final class AgentSessionContentSearch {
             matches.put(candidate.sessionId(), buildContentMatch(
                     plainText, matcher.start(), matcher.end(), candidate.role()));
         }
-        if (candidateOverflow) {
+        if (candidateOverflow || bodiesTruncated) {
             truncated = true;
         }
         return new ContentScan(matches, truncated);
     }
 
-    private String extractPlainText(String tenantId, MessageCandidate candidate) {
+    private Map<String, String> prefetchBodies(String tenantId,
+            List<MessageCandidate> candidates, int scanCount, long deadlineMillis) {
+        List<ChildMessageBodyText.BodyRef> refs = new ArrayList<>();
+        for (int i = 0; i < scanCount; i++) {
+            MessageCandidate candidate = candidates.get(i);
+            String resourceId = bodyResourceId(candidate.bodyResourceRef());
+            if (resourceId != null) {
+                refs.add(new ChildMessageBodyText.BodyRef(candidate.sessionId(), resourceId));
+            }
+        }
+        return ChildMessageBodyText.readBodies(
+                jdbc, tenantId, refs, statementTimeoutSeconds(deadlineMillis));
+    }
+
+    private String extractPlainText(MessageCandidate candidate, Map<String, String> bodies) {
         String rawJson;
         if (candidate.bodyResourceRef() != null) {
-            rawJson = readExternalBody(tenantId, candidate.sessionId(), candidate.bodyResourceRef());
+            String resourceId = bodyResourceId(candidate.bodyResourceRef());
+            rawJson = resourceId == null ? null
+                    : bodies.get(ChildMessageBodyText.bodyKey(candidate.sessionId(), resourceId));
             if (rawJson == null) {
                 return null;
             }
@@ -294,18 +316,27 @@ final class AgentSessionContentSearch {
         return text.toString();
     }
 
-    private String readExternalBody(String tenantId, String sessionId, String resourceRef) {
+    private static String bodyResourceId(String resourceRef) {
+        if (resourceRef == null) {
+            return null;
+        }
         try {
             List<String> components = ManagedIdentityRef.decode(
                     resourceRef.getBytes(StandardCharsets.US_ASCII));
-            if (components.size() < 3) {
-                return null;
-            }
-            return ChildMessageBodyText.read(jdbc, tenantId, sessionId, components.get(2));
+            return components.size() >= 3 ? components.get(2) : null;
         } catch (RuntimeException failure) {
-            LOG.debug("Skipping unavailable external message body for session {}", sessionId, failure);
+            LOG.debug("Skipping unreadable external message body reference", failure);
             return null;
         }
+    }
+
+    /**
+     * The Java scan deadline cannot stop a non-sargable LOCATE scan holding a
+     * pool connection, and a client abort does not cancel JDBC execution, so
+     * each statement is bounded by the budget left when it starts.
+     */
+    private int statementTimeoutSeconds(long deadlineMillis) {
+        return (int) Math.max(1L, (deadlineMillis - clock.millis() + 999L) / 1_000L);
     }
 
     private Map<String, SessionRecord> loadSessionsByIds(String tenantId,

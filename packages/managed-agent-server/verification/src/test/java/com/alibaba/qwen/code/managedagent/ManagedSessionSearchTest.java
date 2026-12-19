@@ -124,6 +124,29 @@ class ManagedSessionSearchTest {
     }
 
     @Test
+    void keepsSurrogatePairsIntactWhenTheSnippetWindowCutsThroughAnEmoji() throws Exception {
+        String tenant = newTenant();
+        String actor = "bob";
+        String sessionId = createSession(tenant, actor, null, "Boundary log", 1000L);
+
+        // 🚀 straddles matchStart-60 and 🛰 straddles matchEnd+140, so both window
+        // edges land inside a surrogate pair rather than beside one.
+        String text = "a".repeat(10) + "🚀" + "c".repeat(59)
+                + "NEEDLE" + "d".repeat(139) + "🛰" + "e".repeat(10);
+        insertMessage(tenant, sessionId, "item-boundary", "user", 1L,
+                List.of(textPart("p-boundary", "input_text", text)));
+
+        JsonNode result = search(tenant, actor, Map.of("query", "needle"));
+        assertThat(result.path("data")).hasSize(1);
+        JsonNode match = result.path("data").get(0).path("match");
+        assertMatchSnippet(match, "user", "NEEDLE");
+        assertThat(match.path("matchStart").asInt()).isEqualTo(60);
+        assertThat(match.path("matchEnd").asInt()).isEqualTo(66);
+        assertThat(match.path("snippet").asText())
+                .isEqualTo("\u2026" + "c".repeat(59) + "NEEDLE" + "d".repeat(139) + "\u2026");
+    }
+
+    @Test
     void doesNotFalseMatchJsonStructureKeysOrNonTextParts() throws Exception {
         String tenant = newTenant();
         String actor = "carol";
@@ -162,6 +185,27 @@ class ManagedSessionSearchTest {
         assertThat(result.path("data").get(0).path("session").path("sessionId").asText())
                 .isEqualTo(validSession);
         assertMatchSnippet(result.path("data").get(0).path("match"), "assistant", "aurora-borealis-42");
+    }
+
+    @Test
+    void readsEachExternalizedBodyFromItsOwnSessionWhenResourceIdsCollide() throws Exception {
+        String tenant = newTenant();
+        String actor = "dave";
+        String twinA = createSession(tenant, actor, null, "Twin A", 2000L);
+        String twinB = createSession(tenant, actor, null, "Twin B", 1000L);
+
+        insertExternalMessage(tenant, twinA, "item-twin-a", "res-twin", "user", 1L,
+                List.of(textPart("pt-a", "input_text", "Twin body alpha-needle-11.")), false);
+        insertExternalMessage(tenant, twinB, "item-twin-b", "res-twin", "assistant", 2L,
+                List.of(textPart("pt-b", "output_text", "Twin body beta-needle-22.")), false);
+
+        JsonNode alpha = search(tenant, actor, Map.of("query", "alpha-needle-11"));
+        assertThat(hitIds(alpha)).containsExactly(twinA);
+        assertMatchSnippet(alpha.path("data").get(0).path("match"), "user", "alpha-needle-11");
+
+        JsonNode beta = search(tenant, actor, Map.of("query", "beta-needle-22"));
+        assertThat(hitIds(beta)).containsExactly(twinB);
+        assertMatchSnippet(beta.path("data").get(0).path("match"), "assistant", "beta-needle-22");
     }
 
     @Test
@@ -279,6 +323,26 @@ class ManagedSessionSearchTest {
     }
 
     @Test
+    void reportsTruncatedWhenCandidateRowsOverflowTheScanCap() throws Exception {
+        String tenant = newTenant();
+        String actor = "heidi";
+        String matching = createSession(tenant, actor, null, "Overflow match", 2000L);
+        String noise = createSession(tenant, actor, null, "Overflow noise", 1000L);
+
+        insertMessage(tenant, matching, "m-hit", "user", 1L,
+                List.of(textPart("p-hit", "input_text", "Body carries overflow-needle.")));
+        // 500 unconditional body-ref rows plus the one matching row is 501 candidates,
+        // one past the scan cap, while the hit cap of 20 is never reached.
+        for (int i = 0; i < 500; i++) {
+            insertBodyRefMessage(tenant, noise, "m-noise-" + i, i + 1L);
+        }
+
+        JsonNode result = search(tenant, actor, Map.of("query", "overflow-needle", "limit", 20));
+        assertThat(hitIds(result)).containsExactly(matching);
+        assertThat(result.path("truncated").asBoolean()).isTrue();
+    }
+
+    @Test
     void rejectsInvalidRequestsWithBadRequestErrorCodes() throws Exception {
         String tenant = newTenant();
         String actor = "grace";
@@ -383,6 +447,18 @@ class ManagedSessionSearchTest {
                         + " VALUES (?, ?, ?, ?, 'message', ?, 'completed', '{}', ?, ?, ?, ?, 1, ?)",
                 tenant, sessionId, itemId, "turn-" + itemId, role,
                 sequence, sequence, sequence, sequence, partsJson);
+    }
+
+    private void insertBodyRefMessage(String tenant, String sessionId, String itemId, long sequence) {
+        jdbc.update("INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id,"
+                        + " item_type, item_role, item_status, attributes_json,"
+                        + " first_sequence, last_sequence, gmt_create, gmt_modified,"
+                        + " revision, parts_json, body_resource_ref)"
+                        + " VALUES (?, ?, ?, ?, 'message', 'assistant', 'completed', '{}',"
+                        + " ?, ?, ?, ?, 1, '[]', ?)",
+                tenant, sessionId, itemId, "turn-" + itemId,
+                sequence, sequence, sequence, sequence,
+                ManagedIdentityRefs.resourceRef(tenant, sessionId, "res-" + itemId));
     }
 
     private void insertExternalMessage(String tenant, String sessionId, String itemId,
