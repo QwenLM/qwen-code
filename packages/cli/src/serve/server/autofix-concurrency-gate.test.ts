@@ -63,6 +63,27 @@ describe('AutofixConcurrencyGate', () => {
     }
   });
 
+  it('refuses canStartImmediately for a prKey that already holds a running lease', async () => {
+    gate = new AutofixConcurrencyGate({ maxConcurrentRounds: 2 });
+    const runner = deferred();
+    const first = gate.enqueue(
+      {
+        prKey: 'github.com/org/repo#1',
+        sessionId: 'sess-1',
+        workspaceCwd: '/ws/1',
+        reason: 'start',
+      },
+      () => runner.promise,
+    );
+    expect(first.status).toBe('started');
+    expect(gate.canStartImmediately('github.com/org/repo#1')).toBe(false);
+    expect(gate.canStartImmediately('github.com/org/repo#2')).toBe(true);
+    runner.resolve();
+    if (first.status === 'started') await first.done;
+    await vi.waitFor(() => expect(gate!.getSnapshot().running).toHaveLength(0));
+    expect(gate.canStartImmediately('github.com/org/repo#1')).toBe(true);
+  });
+
   it('caps 6 simultaneous PRs at maxConcurrentRounds=2 and drains FIFO as leases finish', async () => {
     let clock = Date.parse('2026-12-15T00:00:00.000Z');
     gate = new AutofixConcurrencyGate({
