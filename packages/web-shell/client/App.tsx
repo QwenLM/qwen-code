@@ -62,12 +62,12 @@ import {
 } from './hooks/useMobileComposerCollapse';
 import type { WebShellPage } from './utils/navigationUrl';
 import {
-  buildSettingsModelManagementProps,
   dispatchSettingsSubDialog,
   reconcileNonUrlPanelNavigation,
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
@@ -25785,6 +25785,23 @@ export function App({
       if (modelActionTokenRef.current === token) setModelActionBusy(false);
     }
   };
+  const settingsModelProps = useSettingsModelManagementProps({
+    enabled: projectFeaturesAvailable && activePanel === 'settings',
+    secondaryWorkspaceCwd: secondarySettingsWorkspaceCwd,
+    policy: modelManagementPolicy,
+    providersState,
+    modelConfigurations,
+    connection,
+    onUpdateContextWindow: handleModelContextWindowUpdate,
+    currentModel,
+    busy: modelActionBusy,
+    onSelectModel: handleModelSelect,
+    onDeleteModel: handleDeleteModel,
+    allowAddRef: modelManagementRef,
+    settingsPresentation,
+    settingsDialogKeyRef,
+    setShowAuthDialog,
+  });
   const modelDialogModels: Partial<
     Record<ModelDialogMode, ModelDialogModel[]>
   > = {
@@ -27674,22 +27691,7 @@ export function App({
               isDesktopShell() ? <DesktopConversationsSection /> : undefined
             }
             modelPreferencesWorkspaceCwd={modelPreferencesWorkspaceCwd}
-            modelManagementSectionProps={buildSettingsModelManagementProps({
-              enabled: projectFeaturesAvailable,
-              policy: modelManagementPolicy,
-              providersState,
-              modelConfigurations,
-              connection,
-              onUpdateContextWindow: handleModelContextWindowUpdate,
-              currentModel,
-              busy: modelActionBusy,
-              onSelectModel: handleModelSelect,
-              onDeleteModel: handleDeleteModel,
-              allowAddRef: modelManagementRef,
-              settingsPresentation,
-              settingsDialogKeyRef,
-              setShowAuthDialog,
-            })}
+            modelManagementSectionProps={settingsModelProps}
             onSubDialog={(key, scope) =>
               dispatchSettingsSubDialog(key, scope, {
                 presentation: settingsPresentation,

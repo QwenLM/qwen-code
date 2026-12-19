@@ -7,6 +7,7 @@ import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { Folder, PinIcon, Server } from 'lucide-react';
 import { useDaemonTargetOptional } from '../../config/daemon-target';
 import { WorkspaceMenu } from '../sidebar/WorkspaceMenu';
+import { useTouchSidebarActions } from '../sidebar/use-touch-sidebar-actions';
 import { useWorkspaceRemoval } from './useWorkspaceRemoval';
 import { WorkspaceRemovalDialog } from './WorkspaceRemovalDialog';
 import {
@@ -312,6 +313,7 @@ function LiveHostWorkspace({
   onRemoveWorkspace?: (workspace: DaemonWorkspaceCapability) => void;
 }) {
   const { t } = useI18n();
+  const { isTouchActions } = useTouchSidebarActions();
   const openSession = (session: DaemonSessionSummary) => {
     if (onOpenHostSession) {
       onOpenHostSession(origin, session.sessionId, workspace.cwd);
@@ -346,6 +348,7 @@ function LiveHostWorkspace({
                 workspace={workspace}
                 actions={{ remove: () => onRemoveWorkspace(workspace) }}
                 triggerClassName={sectionStyles.workspaceHeaderAction}
+                touchFriendly={isTouchActions}
               />
             )
           : undefined
