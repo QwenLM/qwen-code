@@ -7338,6 +7338,16 @@ export class LlmChat {
     }
   }
 
+  updateStartupPrelude(updater: (history: Content[]) => Content[]): void {
+    const nextHistory = updater(this.history);
+    if (nextHistory === this.history) {
+      return;
+    }
+    this.history = nextHistory;
+    this.toolBudgetUsageAnchor = undefined;
+    this.toolBudgetFixedInputVersion++;
+  }
+
   truncateHistory(keepCount: number): void {
     this.rejectedPromptCuts.truncate(keepCount);
     this.historyReplacementRevision++;

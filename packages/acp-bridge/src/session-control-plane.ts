@@ -15995,10 +15995,14 @@ export function createSessionControlPlane(
           rememberedUserLanguage?.scope === 'workspace'
             ? rememberedUserLanguage
             : undefined;
+        const remembersWorkspaceOverride =
+          params.scope === 'workspace' && !params.workspaceOverrideRemoved;
         rememberedUserLanguage = {
           language: workspaceOverride?.language ?? params.language,
           syncOutputLanguage: params.syncOutputLanguage,
-          ...(params.scope || workspaceOverride ? { scope: 'workspace' } : {}),
+          ...(remembersWorkspaceOverride || workspaceOverride
+            ? { scope: 'workspace' }
+            : {}),
         };
       }
       // Sessionless: runs on every channel that is already live — one per
