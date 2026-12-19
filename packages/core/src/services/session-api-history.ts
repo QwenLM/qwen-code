@@ -16,6 +16,7 @@ import type {
   GoalTurnEndRecordPayload,
   MicrocompactionRecordPayload,
   NotificationRecordPayload,
+  SessionSourceRecordPayload,
   SlashCommandRecordPayload,
   TurnResultRecordPayload,
   UserPromptRecordPayload,
@@ -39,11 +40,13 @@ import {
 } from '../core/permission-context.js';
 import {
   clearApiHistoryDirectoryContext,
+  clearInheritedSideTaskPrompt,
   getApiHistoryPromptId,
   isApiHistoryDirectoryContext,
   markApiHistoryDeliveredNotificationTurn,
   markApiHistoryPrompt,
   markApiHistoryDirectoryContext,
+  markInheritedSideTaskPrompt,
 } from '../utils/api-history-metadata.js';
 import { replayMicrocompactionEdits } from './microcompaction/microcompact.js';
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
@@ -446,6 +449,7 @@ function appendApiHistoryRecord(
     ) {
       previous.parts = [...(previous.parts ?? []), ...(message.parts ?? [])];
       clearApiHistoryDirectoryContext(previous);
+      if (!record.forkedFrom) clearInheritedSideTaskPrompt(previous);
       return;
     }
   }
@@ -585,6 +589,7 @@ export class SessionApiHistoryAccumulator {
   private summaryTurns: number[] = [];
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
+  private sideTaskParentId?: string;
 
   constructor(
     private readonly options: { recoverPendingNotifications?: boolean } = {},
@@ -596,6 +601,14 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (record.type === 'system') {
+      if (record.subtype === 'session_source') {
+        const source = record.systemPayload as
+          | SessionSourceRecordPayload
+          | undefined;
+        this.sideTaskParentId =
+          source?.sourceType === 'side_task' ? source.sourceId : undefined;
+        return;
+      }
       if (record.subtype === 'microcompaction') {
         const payload = record.systemPayload as
           | MicrocompactionRecordPayload
@@ -812,6 +825,17 @@ export class SessionApiHistoryAccumulator {
     // A `mid_turn_user_message` merges into the previous entry instead of
     // pushing; only a real append gets a flag, so the two arrays stay aligned.
     if (this.history.length > lengthBeforeAppend) {
+      // Forking remaps prompt IDs. Only the copied record and the side-task
+      // source together prove that this prompt belongs to the parent.
+      if (
+        record.type === 'user' &&
+        !record.subtype &&
+        this.sideTaskParentId &&
+        record.forkedFrom?.sessionId === this.sideTaskParentId &&
+        record.forkedFrom.messageUuid === record.uuid
+      ) {
+        markInheritedSideTaskPrompt(this.history[lengthBeforeAppend]!);
+      }
       const isColdNotification = isSystemNotificationRecord(record);
       this.systemNotificationFlags.push(isColdNotification);
       if (isColdNotification) {
