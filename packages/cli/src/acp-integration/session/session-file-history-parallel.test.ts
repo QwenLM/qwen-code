@@ -17,7 +17,6 @@ import {
   mockFileHistoryService,
   mockLlmClient,
   mockToolRegistry,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
@@ -75,106 +74,6 @@ const registerMockEditTool = (onExecute: () => void) => {
 
 describe('Session parallel file-history snapshot', () => {
   setupSessionTests();
-
-  it('sends the first LLM request while makeSnapshot is still pending and awaits it before tool execution (legacy loop)', async () => {
-    pinLegacyLoop();
-    const events: string[] = [];
-    const snapshotDeferred = createDeferred();
-    const snapshots: core.FileHistorySnapshot[] = [];
-
-    mockFileHistoryService.getSnapshots.mockImplementation(() => snapshots);
-    mockFileHistoryService.makeSnapshot.mockImplementation(
-      async (promptId: string) => {
-        events.push('makeSnapshot:start');
-        await snapshotDeferred.promise;
-        snapshots.push(makeLatestSnapshot(promptId));
-        events.push('makeSnapshot:done');
-      },
-    );
-    mockChatRecordingService.recordFileHistorySnapshot.mockImplementation(
-      () => {
-        events.push('recordSnapshot');
-      },
-    );
-
-    const executeTool = registerMockEditTool(() => {
-      events.push('tool:execute');
-    });
-
-    let sendCalls = 0;
-    mockChat.sendMessageStream = vi.fn().mockImplementation(async () => {
-      sendCalls++;
-      events.push(`llm:send:${sendCalls}`);
-      if (sendCalls === 1) {
-        return createStreamWithChunks([
-          {
-            type: core.StreamEventType.CHUNK,
-            value: {
-              candidates: [
-                {
-                  content: {
-                    parts: [
-                      {
-                        functionCall: {
-                          id: 'call-edit-1',
-                          name: 'edit',
-                          args: { file_path: '/tmp/a.txt' },
-                        },
-                      },
-                    ],
-                  },
-                },
-              ],
-              functionCalls: [
-                {
-                  id: 'call-edit-1',
-                  name: 'edit',
-                  args: { file_path: '/tmp/a.txt' },
-                },
-              ],
-            },
-          },
-        ]);
-      }
-      return createEmptyStream();
-    });
-
-    const promptPromise = session.prompt({
-      sessionId: 'test-session-id',
-      prompt: [{ type: 'text', text: 'please edit a.txt' }],
-    });
-
-    // The first LLM request must be dispatched before makeSnapshot settles.
-    await vi.waitFor(() => {
-      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-    });
-    expect(events).toEqual(['makeSnapshot:start', 'llm:send:1']);
-    expect(
-      mockChatRecordingService.recordFileHistorySnapshot,
-    ).not.toHaveBeenCalled();
-
-    // Give the stream loop a chance to advance; tool execution must still wait.
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(executeTool).not.toHaveBeenCalled();
-
-    snapshotDeferred.resolve();
-    const result = await promptPromise;
-
-    expect(result.stopReason).toBe('end_turn');
-    expect(executeTool).toHaveBeenCalledOnce();
-    expect(
-      mockChatRecordingService.recordFileHistorySnapshot,
-    ).toHaveBeenCalledWith(snapshots[0]);
-    expect(events.indexOf('llm:send:1')).toBeLessThan(
-      events.indexOf('makeSnapshot:done'),
-    );
-    expect(events.indexOf('makeSnapshot:done')).toBeLessThan(
-      events.indexOf('recordSnapshot'),
-    );
-    expect(events.indexOf('recordSnapshot')).toBeLessThan(
-      events.indexOf('tool:execute'),
-    );
-  });
 
   it('sends the first LLM request while makeSnapshot is pending and awaits it before shared tool batch', async () => {
     const events: string[] = [];
@@ -379,7 +278,6 @@ describe('Session parallel file-history snapshot', () => {
   });
 
   it('swallows makeSnapshot rejections and synchronous throws without leaking unhandled rejections or blocking tools', async () => {
-    pinLegacyLoop();
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
       unhandled.push(reason);
@@ -459,7 +357,6 @@ describe('Session parallel file-history snapshot', () => {
   });
 
   it('awaits an in-flight makeSnapshot before completing a text-only turn', async () => {
-    pinLegacyLoop();
     const snapshotDeferred = createDeferred();
     const snapshots: core.FileHistorySnapshot[] = [];
 
@@ -506,7 +403,6 @@ describe('Session parallel file-history snapshot', () => {
   });
 
   it('records live translation checkpoint before streaming model text when recording is disabled with mods enabled', async () => {
-    pinLegacyLoop();
     vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(undefined);
     const events: string[] = [];
     const snapshotDeferred = createDeferred();
@@ -571,7 +467,6 @@ describe('Session parallel file-history snapshot', () => {
   });
 
   it('settles an in-flight makeSnapshot before returning on cancellation', async () => {
-    pinLegacyLoop();
     const snapshotDeferred = createDeferred();
     const snapshots: core.FileHistorySnapshot[] = [];
 
@@ -619,7 +514,6 @@ describe('Session parallel file-history snapshot', () => {
   });
 
   it('settles an in-flight makeSnapshot before rethrowing a stream error', async () => {
-    pinLegacyLoop();
     const snapshotDeferred = createDeferred();
     const snapshots: core.FileHistorySnapshot[] = [];
 
@@ -661,7 +555,6 @@ describe('Session parallel file-history snapshot', () => {
   });
 
   it('retains rewindDaemonPromptIds when recording is disabled and makeSnapshot resolves asynchronously', async () => {
-    pinLegacyLoop();
     vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(undefined);
     const snapshotDeferred = createDeferred();
     const snapshots: core.FileHistorySnapshot[] = [];
@@ -697,7 +590,6 @@ describe('Session parallel file-history snapshot', () => {
   });
 
   it('settles an in-flight makeSnapshot via the outer finally when a pre-try step throws', async () => {
-    pinLegacyLoop();
     const snapshotDeferred = createDeferred();
     const snapshots: core.FileHistorySnapshot[] = [];
 
