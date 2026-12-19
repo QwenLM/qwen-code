@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { cliInvocationArgs } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import type { Readable } from 'node:stream';
@@ -833,7 +834,7 @@ export class StandbyChannelPool {
     try {
       child = this.spawnProcess(
         spec.execPath,
-        [...spec.nodeArgs, spec.cliEntry, ...spec.cliArgs],
+        cliInvocationArgs(spec.nodeArgs, spec.cliEntry, spec.cliArgs),
         {
           cwd: spec.standbyCwd,
           stdio: ['pipe', 'pipe', 'pipe'],
