@@ -21,10 +21,7 @@ export function managedToolDetailsLoader(
     if (detail.inputStatus === 'too_large') notes.push('input_too_large');
     if (detail.resultStatus === 'unavailable') notes.push('result_unavailable');
     if (detail.mediaOmitted) notes.push('media_omitted');
-    const text =
-      detail.output && detail.error
-        ? `${detail.output}\n${detail.error}`
-        : detail.output || detail.error || (detail.output ?? detail.error);
+    const text = detail.output ?? detail.error;
     return {
       args: detail.input ?? undefined,
       rawOutput:

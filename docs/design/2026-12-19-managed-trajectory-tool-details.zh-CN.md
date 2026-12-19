@@ -8,7 +8,7 @@
 
 Managed Agent 会话已经复用共享的 `TrajectoryPanel` 与 `TrajectoryDetail` 详情检查器，但服务端 `HarnessEventProjector.safeToolData()` 在投影会话事件和转录项时会刻意裁剪工具参数、输出与 Diff。因此，此前在轨迹详情中打开任意 Managed 工具调用时，看不到 `Input`/`Command` 节、看不到 `Path`/`Pattern` 摘要、`edit` 调用无 Unified Diff，`Output` 节也始终显示 `Not recorded`——尽管服务端已经通过 `POST /api/agent/web-shell/v1/tool-details/get`（`provider.toolDetails`）提供了有界、多租户鉴权的按需工具详情接口。
 
-此外，聊天工具卡片既有的 `managedToolDetailsLoader` 在失败工具只记录 `error` 而 `output: null` 时未透出 `WebShellToolDetails.error`，且因聊天卡片使用 `${turnId}:${itemId}` 作为 `callId` 而始终按最后一个 `:` 截断前缀。
+此外，聊天工具卡片既有的 `managedToolDetailsLoader` 因聊天卡片使用 `${turnId}:${itemId}` 作为 `callId` 而始终按最后一个 `:` 截断前缀。服务端已经把记录的错误折叠进 `WebShellToolDetails.output`，同时把同一文本复制到 `error` 字段，因此加载器按 `output ?? error` 读取，既让记录的错误只渲染一次，也在 `output` 缺失时保留回退。
 
 ## 目标与非目标
 
@@ -31,7 +31,7 @@ Managed Agent 会话已经复用共享的 `TrajectoryPanel` 与 `TrajectoryDetai
 ### 1. 复用并补全 `managedToolDetailsLoader`（`managed-tool-details.ts`）
 
 - 新增可选第 5 参数 `options?: { stripTurnPrefix?: boolean }`（默认 `true` 以保持聊天卡片兼容）；已持有原始持久化 `itemId` 的调用方传入 `{ stripTurnPrefix: false }`，避免误截断含 `:` 的 item id。
-- 将 `detail.output` 与 `detail.error` 合并进 `rawOutput`（存在 `detail.shellResult` 时优先保留；`output` 与 `error` 同现时用 `\n` 拼接；仅存在 `error` 时直接展示 `error`；`detail.truncated` 为真时追加截断提示），使失败工具在聊天卡片和轨迹详情中都能看到完整错误信息。
+- 以 `detail.output ?? detail.error` 作为遗留文本 `rawOutput`（存在 `detail.shellResult` 时优先保留；`detail.truncated` 为真时追加截断提示）。由于服务端已把记录的错误折叠进 `output` 并把同一文本复制到 `error`，优先读取 `output` 可以让聊天卡片和轨迹详情都只渲染一次错误；`??` 回退则保留 `output` 缺失时的兜底（并保留已记录的空字符串）。
 
 ### 2. 由 `ManagedTrajectoryView` 提供 `ToolDetailsContext`
 
@@ -44,7 +44,7 @@ Managed Agent 会话已经复用共享的 `TrajectoryPanel` 与 `TrajectoryDetai
 ### 3. `TrajectoryDetail` 按需加载与诚实状态展示
 
 - 仅对非 turn、非 execution 的 `tool` 行提取持久化 `toolItemId`：`row.block.segmentId?.trim() || row.block.sourceRecordIds?.find((id) => id.trim().length > 0)?.trim()`。缺少持久化 item id 的行绝不拿 `toolCallId` 去查 `tool-details/get`。
-- 调用 `useToolDetails(toolLookup, Boolean(toolItemId))`，其中 `toolLookup` 由 `daemonToolBlockToToolCall(row.block, false)` 替换 `callId: toolItemId` 得到。`useToolDetails` 会自动跳过运行态工具（`pending`、`in_progress`、`running`、`confirming`、`background`）、跳过已有 `rawInput` 与 `rawOutput` 的块，并对成功结果做内存缓存。
+- 调用 `useToolDetails(toolLookup, Boolean(toolItemId))`，其中 `toolLookup` 由 `daemonToolBlockToToolCall(row.block, false)` 替换 `callId: toolItemId` 得到。`useToolDetails` 会自动跳过运行态工具（`pending`、`in_progress`、`running`、`confirming`、`background`）、跳过已有 `rawInput` 与 `rawOutput` 的块，对成功结果做内存缓存，并在无缓存时返回模块级稳定的空 `notes` 数组，保持消费方 memo 依赖稳定。
 - 将加载到的 `args` 与 `rawOutput` 无破坏合并到 `effectiveRow.block`（仅填补 `undefined` 字段），随后走既有的 `rowContent` -> `toolCallContent` 管线，使 `Path`/`Pattern` 摘要、`Command`/`Input`/`Output`/`Other`/`Raw JSON` 分节及 `edit` 的 Unified Diff 与 Daemon 会话完全一致。
 - 刷新记录窗口（例如保活标签页重新激活触发的刷新）时，只要刷新后的窗口仍包含已选记录的 key，就保留打开的详情选中态并原地渲染刷新后的记录；刷新后该 key 消失时，选中态标记为过期提示；切换到其他窗口时仍按既有逻辑清空选中态。
 
@@ -62,6 +62,6 @@ Managed Agent 会话已经复用共享的 `TrajectoryPanel` 与 `TrajectoryDetai
 
 ## 验证计划与验收标准
 
-- 单元测试（`managed-tool-details.test.ts`、`TrajectoryDetail.tool-details.test.tsx`）：覆盖 `stripTurnPrefix: false`、纯 error 与 output+error、加载态与填充后的 `Path`/Input/Output/Raw JSON、`edit` Unified Diff + 提示、结构化 `shellResult` 的 Command/Output/Other、`input_too_large`/`result_unavailable`/`media_omitted` 且空节无 Copy 按钮、失败/取消工具加载、`sourceRecordIds` 回退、跳过运行中/无 itemId/已有载荷的行，以及请求失败兜底。
+- 单元测试（`managed-tool-details.test.ts`、`TrajectoryDetail.tool-details.test.tsx`、`ToolDetailsContext.test.tsx`）：覆盖 `stripTurnPrefix: false`、服务端折叠后的纯 error 与部分输出+error 载荷只渲染一次错误、`output` 缺失时的 error 回退、空 `notes` 引用稳定、加载态与填充后的 `Path`/Input/Output/Raw JSON、`edit` Unified Diff + 提示、结构化 `shellResult` 的 Command/Output/Other、`input_too_large`/`result_unavailable`/`media_omitted` 且空节无 Copy 按钮、失败/取消工具加载、`sourceRecordIds` 回退、跳过运行中/无 itemId/已有载荷的行，以及请求失败兜底。
 - 集成测试（`ManagedTrajectoryView.tool-details.test.tsx`）：覆盖打开工具行才懒加载、含冒号 `itemId` 不截断、重开同一行命中缓存零请求、`active: false` 中止在途请求并在 `active: true` 使用全新窗口对象恢复、以及 `provider.toolDetails` 缺失时干净降级。
 - 构建、静态与真实浏览器验证：`web-shell` typecheck/build/`build:managed-host`、`web-templates` 文档导出预算、Oxlint/ESLint/Prettier、`ts-file-size-ratchet.mjs`、`boundary.test.ts`，以及无头 Chromium 跑生产 `packages/web-shell/dist` 对接本地 HTTP+SSE 服务（实现 `/api/agent/web-shell/v1/tool-details/get`）的端到端验收。

@@ -120,14 +120,14 @@ it('preserves colons in item ids when stripTurnPrefix is false', async () => {
   });
 });
 
-it('surfaces recorded tool errors alone or alongside partial output', async () => {
-  const errorOnly = managedToolDetailsLoader(
+it('renders server-folded tool errors once alongside partial output', async () => {
+  const denied = managedToolDetailsLoader(
     {
       get: vi.fn(async () => ({
         input: { file_path: 'missing.ts' },
         inputStatus: 'available' as const,
-        output: null,
-        error: 'ENOENT: no such file',
+        output: 'Denied by the Session permission rules.',
+        error: 'Denied by the Session permission rules.',
         truncated: true,
         resultStatus: 'available' as const,
         mediaOmitted: false,
@@ -138,18 +138,18 @@ it('surfaces recorded tool errors alone or alongside partial output', async () =
     'client-1',
     '[truncated]',
   );
-  expect(await errorOnly('p1:item-err', new AbortController().signal)).toEqual({
+  expect(await denied('p1:item-err', new AbortController().signal)).toEqual({
     args: { file_path: 'missing.ts' },
-    rawOutput: 'ENOENT: no such file\n[truncated]',
+    rawOutput: 'Denied by the Session permission rules.\n[truncated]',
     notes: [],
   });
 
-  const outputAndError = managedToolDetailsLoader(
+  const partial = managedToolDetailsLoader(
     {
       get: vi.fn(async () => ({
         input: { command: 'exit 1' },
         inputStatus: 'available' as const,
-        output: 'partial stdout',
+        output: 'partial stdout\n\nexit code 1',
         error: 'exit code 1',
         truncated: false,
         resultStatus: 'available' as const,
@@ -161,15 +161,40 @@ it('surfaces recorded tool errors alone or alongside partial output', async () =
     'client-1',
     '[truncated]',
   );
-  expect(
-    await outputAndError('p1:item-both', new AbortController().signal),
-  ).toEqual({
+  expect(await partial('p1:item-both', new AbortController().signal)).toEqual({
     args: { command: 'exit 1' },
-    rawOutput: 'partial stdout\nexit code 1',
+    rawOutput: 'partial stdout\n\nexit code 1',
+    notes: [],
+  });
+});
+
+it('falls back to the error field only when output is absent', async () => {
+  const errorOnly = managedToolDetailsLoader(
+    {
+      get: vi.fn(async () => ({
+        input: null,
+        inputStatus: 'available' as const,
+        output: null,
+        error: 'permission denied',
+        truncated: false,
+        resultStatus: 'available' as const,
+        mediaOmitted: false,
+        shellResult: null,
+      })),
+    },
+    's1',
+    'client-1',
+    '[truncated]',
+  );
+  expect(
+    await errorOnly('p1:item-no-output', new AbortController().signal),
+  ).toEqual({
+    args: undefined,
+    rawOutput: 'permission denied',
     notes: [],
   });
 
-  const emptyOutputWithError = managedToolDetailsLoader(
+  const emptyOutput = managedToolDetailsLoader(
     {
       get: vi.fn(async () => ({
         input: null,
@@ -187,13 +212,10 @@ it('surfaces recorded tool errors alone or alongside partial output', async () =
     '[truncated]',
   );
   expect(
-    await emptyOutputWithError(
-      'p1:item-empty-out',
-      new AbortController().signal,
-    ),
+    await emptyOutput('p1:item-empty-output', new AbortController().signal),
   ).toEqual({
     args: undefined,
-    rawOutput: 'permission denied',
+    rawOutput: '',
     notes: [],
   });
 });
