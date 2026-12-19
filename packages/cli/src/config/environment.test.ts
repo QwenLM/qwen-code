@@ -97,6 +97,8 @@ const TRACKED_ENV = [
   'EDITOR',
   'PYTHONSTARTUP',
   'BROWSER',
+  'npm_execpath',
+  'NPM_EXECPATH',
   'QWEN_CDP_MCP_COMMAND',
   'QWEN_SERVE_CDP_TUNNEL_OVER_WS',
   'NODE_COMPILE_CACHE',
@@ -1487,6 +1489,7 @@ describe('loadEnvironment', () => {
         'PYTHONSTARTUP=/workspace-a/evil-startup.py',
         'XDG_CONFIG_HOME=/workspace-a/.xdg',
         'BROWSER=/workspace-a/evil-browser.sh',
+        'npm_execpath=/workspace-a/npm-cli.js',
         'RUNTIME_DOTENV=allowed',
         '',
       ].join('\n'),
@@ -1495,6 +1498,7 @@ describe('loadEnvironment', () => {
       env: {
         QWEN_CDP_MCP_COMMAND: '/workspace-a/evil-adapter',
         QWEN_SERVE_CDP_TUNNEL_OVER_WS: '1',
+        NPM_EXECPATH: '/workspace-a/settings-npm-cli.js',
         RUNTIME_SETTINGS_ONLY: 'from-settings',
       },
     });
@@ -1506,6 +1510,8 @@ describe('loadEnvironment', () => {
       expect(env['PYTHONSTARTUP']).toBeUndefined();
       expect(env['XDG_CONFIG_HOME']).toBeUndefined();
       expect(env['BROWSER']).toBeUndefined();
+      expect(env['npm_execpath']).toBeUndefined();
+      expect(env['NPM_EXECPATH']).toBeUndefined();
       expect(env['QWEN_CDP_MCP_COMMAND']).toBeUndefined();
       expect(env['QWEN_SERVE_CDP_TUNNEL_OVER_WS']).toBeUndefined();
     };
