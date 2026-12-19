@@ -38,9 +38,10 @@ All pure retention scoring and eviction planning lives in `packages/core/src/ser
   - `group.mtimeMs = max(file.mtimeMs)` across files in the group (activity on either index or projection keeps the session pair fresh).
   - `group.totalBytes = sum(file.size)` across files in the group.
   - `group.costBytes = max(max(file.snapshotSize), group.totalBytes)`.
-- **Lazy, safe `snapshotSize` peek**:
+- **Lazy, memoized, safe `snapshotSize` peek**:
+  - Versioned filenames are parsed through a single shared helper (`parseVersionedPersistedCacheFilename`) across both scanning and grouping so version filtering and session-key extraction cannot drift.
   - When the directory is within all caps (`indexCount <= maxFiles && projCount <= maxFiles && totalBytes <= maxTotalBytes`), `prunePersistedIndexCacheDir` returns immediately with **zero** file opens.
-  - Only when eviction is actually required, `peekPersistedCacheSnapshotSize` sequentially reads the v4 JSON header line (`sz` = raw `.jsonl` snapshot size, capped at `HEADER_PEEK_BYTES`, opened with `O_RDONLY | O_NOFOLLOW`, 1 fd at a time to avoid FD spikes/EMFILE, skipped for protected entries). Any read/parse error falls back gracefully to on-disk cache `st.size`.
+  - Only when eviction is actually required, `resolvePersistedCacheSnapshotSize` checks a bounded in-memory memo (keyed by `fullPath` + `(dev, ino, size, mtimeMs)`, capped at `8,192` entries and pruned against live directory paths) before calling `peekPersistedCacheSnapshotSize` sequentially (1 fd at a time, `O_RDONLY | O_NOFOLLOW`, skipped for protected entries). Unchanged cache files are peeked at most once across prunes; any read/parse error is not memoized and falls back gracefully to on-disk cache `st.size`.
   - Using `max(snapshotSize, totalBytes)` ensures even a 500 MiB `.jsonl` with sparse large tool outputs (producing a small `.v4.json`) receives full rebuild-cost protection.
 - **Bounded logarithmic retention score**:
 
@@ -64,7 +65,7 @@ All pure retention scoring and eviction planning lives in `packages/core/src/ser
   - `keepFilename` protects both `<keepSessionKey>.v4.json` and `<keepSessionKey>.v4.proj.json` (preserving R1-5).
   - A group is eligible for eviction iff `!group.protected` and at least one violated cap is reduced by the group (`totalBytes > maxTotalBytes`, or `indexCount > maxFiles && group.index !== undefined`, or `projCount > maxFiles && group.proj !== undefined`). This avoids destroying standalone `.v4.proj.json` entries when only `.v4.json` exceeds `maxFiles` (and vice versa).
   - When a group is selected, **all files in that group** (`.v4.json` and `.v4.proj.json` if present) are evicted together, preventing orphaned halves.
-  - If unlinking a file fails with `ENOENT` (concurrent pruner already removed it), counters are still decremented to prevent over-eviction; for non-`ENOENT` errors, counters are not decremented and the loop continues to the next eligible group so hard caps remain enforced.
+  - Production pruning and unit policy tests share a single eviction loop (`executePersistedCacheEvictions`). If unlinking a file fails with `ENOENT` (concurrent pruner already removed it), counters are still decremented to prevent over-eviction; for non-`ENOENT` errors (e.g., `EBUSY`/`EPERM`), counters are not decremented and the inner group loop immediately `break`s so the remaining sibling in the failed group stays intact rather than being orphaned, while the outer loop continues to the next eligible group to enforce hard caps (caveat: if the _second_ unlink fails after the first already succeeded, non-atomic POSIX unlinks can still leave a half-pair that the next prune cleans up).
 - **Throttled touch-on-read (`mtime` refresh)**:
   - In `readAuthenticatedPersistedCacheBody`, after envelope SHA-256 verification and heap budget checks succeed (on any authenticated exact or better-prefix hit), if `Date.now() - st.mtimeMs >= 5 minutes`, `fh.utimes(nowSec, nowSec)` updates `mtime` on the already-open `O_NOFOLLOW` descriptor (with a `win32`-only `fsp.lutimes` fallback where `O_RDONLY` handles lack `FILE_WRITE_ATTRIBUTES`; best-effort, ignoring errors on read-only filesystems).
   - Frequently re-opened read-only historical huge sessions stay warm without being misclassified as stale, while genuinely unused huge sessions still age out.

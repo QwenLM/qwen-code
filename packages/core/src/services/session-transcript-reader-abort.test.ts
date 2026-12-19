@@ -15,8 +15,10 @@ import {
   getSessionTranscriptPersistedIndexCachePathForTest,
   resetSessionTranscriptIndexCacheForTest,
   setSessionTranscriptCooperativeReadBudgetForTest,
+  setSessionTranscriptIndexBuildCompleteHookForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   setSessionTranscriptPersistedIndexWriteDebounceMsForTest,
+  setSessionTranscriptSelectedLineReadHookForTest,
 } from './session-transcript-reader.js';
 
 async function writeMultiTurnTranscript(
@@ -123,8 +125,13 @@ describe('SessionTranscriptReader signal propagation on record reads and index a
     expect(pageYields).toBe(2);
 
     // 2. Abort readTurnIndexPage (warm full-index path -> forEachAggregatedRecord) mid-preview-read.
+    // Pin exact selected-line read count (2, not 3) to verify signal propagation stops before reading another record.
     const turnAc = new AbortController();
     let turnYields = 0;
+    let turnLineReads = 0;
+    setSessionTranscriptSelectedLineReadHookForTest(() => {
+      turnLineReads += 1;
+    });
     setSessionTranscriptCooperativeReadBudgetForTest(1, 0, () => {
       turnYields += 1;
       if (turnYields === 2) {
@@ -138,6 +145,47 @@ describe('SessionTranscriptReader signal propagation on record reads and index a
       }),
     ).rejects.toThrow('turn client gone');
     expect(turnYields).toBe(2);
+    expect(turnLineReads).toBe(2);
+  });
+
+  it('aborts after index build completion without admitting to memory or persisting disk caches', async () => {
+    const sessionId = '33333333-3333-4333-8333-333333333333';
+    const filePath = await writeMultiTurnTranscript(
+      workspaceCwd,
+      runtimeBaseDir,
+      sessionId,
+      10,
+    );
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(0);
+    const reader = new SessionTranscriptReader(
+      workspaceCwd,
+      undefined,
+      runtimeBaseDir,
+    );
+    const ac = new AbortController();
+    setSessionTranscriptIndexBuildCompleteHookForTest(() => {
+      ac.abort(new DOMException('after-build abort', 'AbortError'));
+    });
+
+    await expect(
+      reader.readPage(sessionId, {
+        limit: 6,
+        direction: 'backward',
+        signal: ac.signal,
+      }),
+    ).rejects.toThrow('after-build abort');
+    await flushPersistedTranscriptIndexWrites();
+
+    const idxCachePath = getSessionTranscriptPersistedIndexCachePathForTest(
+      runtimeBaseDir,
+      filePath,
+    );
+    const projCachePath = persistedTranscriptTurnProjectionCachePath(
+      runtimeBaseDir,
+      filePath,
+    );
+    await expect(fs.stat(idxCachePath)).rejects.toThrow();
+    await expect(fs.stat(projCachePath)).rejects.toThrow();
   });
 
   it('aborts cold index build without persisting disk index or turn projection caches', async () => {

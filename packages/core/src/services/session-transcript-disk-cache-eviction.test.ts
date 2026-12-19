@@ -10,7 +10,6 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   PERSISTED_CACHE_COST_CREDIT_FLOOR_BYTES,
-  PERSISTED_CACHE_HIT_TOUCH_INTERVAL_MS,
   PERSISTED_CACHE_MAX_COST_CREDIT_MS,
   PERSISTED_INDEX_CACHE_MAX_FILES_ENV_VAR,
   PERSISTED_INDEX_CACHE_MAX_FILES_MAX,
@@ -23,7 +22,7 @@ import {
   orderPersistedCacheEvictionGroups,
   parsePersistedCacheHeaderSnapshotSize,
   resolvePersistedDiskCacheLimits,
-  selectPersistedCacheEvictions,
+  selectPersistedCacheEvictionsForTest,
   type PersistedDiskCacheEntry,
 } from './session-transcript-disk-cache-eviction.js';
 import {
@@ -277,7 +276,7 @@ describe('session-transcript-disk-cache-eviction policy', () => {
     expect(credit10G).toBe(PERSISTED_CACHE_MAX_COST_CREDIT_MS);
   });
 
-  it('protects large sessions over newer small sessions, yet evicts truly stale large sessions', () => {
+  it('protects large sessions over newer small sessions, yet evicts truly stale large sessions', async () => {
     const now = Date.UTC(2026, 11, 19, 12, 0, 0);
     const entries: PersistedDiskCacheEntry[] = [
       {
@@ -315,7 +314,7 @@ describe('session-transcript-disk-cache-eviction policy', () => {
     ];
 
     // maxFiles=3: must evict the 10-day stale huge session first (no quota lock).
-    const evictOne = selectPersistedCacheEvictions(entries, {
+    const evictOne = await selectPersistedCacheEvictionsForTest(entries, {
       keepFilename: 'fresh-keep.v4.json',
       expectedVersion: 4,
       maxFiles: 3,
@@ -324,7 +323,7 @@ describe('session-transcript-disk-cache-eviction policy', () => {
     expect(evictOne.map((e) => e.name)).toEqual(['large-stale.v4.json']);
 
     // maxFiles=2: evict stale large first, then newer 1 MiB small — keeping 2-day-old 799 MiB + protected.
-    const evictTwo = selectPersistedCacheEvictions(entries, {
+    const evictTwo = await selectPersistedCacheEvictionsForTest(entries, {
       keepFilename: 'fresh-keep.v4.json',
       expectedVersion: 4,
       maxFiles: 2,
@@ -336,7 +335,7 @@ describe('session-transcript-disk-cache-eviction policy', () => {
     ]);
 
     // Hard byte cap (4 MiB): even the 2-day-old 799 MiB session MUST be evicted when bytes exceed cap.
-    const evictForBytes = selectPersistedCacheEvictions(entries, {
+    const evictForBytes = await selectPersistedCacheEvictionsForTest(entries, {
       keepFilename: 'fresh-keep.v4.json',
       expectedVersion: 4,
       maxFiles: 10,
@@ -349,7 +348,7 @@ describe('session-transcript-disk-cache-eviction policy', () => {
     ]);
   });
 
-  it('coordinates .v4.json and .v4.proj.json pairs without leaving orphans or touching unrelated buckets', () => {
+  it('coordinates .v4.json and .v4.proj.json pairs without leaving orphans or touching unrelated buckets', async () => {
     const now = Date.UTC(2026, 11, 19, 12, 0, 0);
     const entries: PersistedDiskCacheEntry[] = [
       // Large session: .v4.json is 8 MiB (fresh), .v4.proj.json is tiny 20 KiB (older).
@@ -411,7 +410,7 @@ describe('session-transcript-disk-cache-eviction policy', () => {
     // 1. proj-only is evicted first (reduces projCount 3 -> 2, indexCount stays 3 > 2).
     // 2. small pair is evicted next together (reduces indexCount 3 -> 2, projCount 2 -> 1).
     // 3. big's .v4.json AND .v4.proj.json BOTH survive!
-    const evicted = selectPersistedCacheEvictions(entries, {
+    const evicted = await selectPersistedCacheEvictionsForTest(entries, {
       keepFilename: 'keep.v4.json',
       expectedVersion: 4,
       maxFiles: 2,
@@ -428,12 +427,15 @@ describe('session-transcript-disk-cache-eviction policy', () => {
     const asymmetricEntries = entries.filter(
       (e) => e.name !== 'big.v4.proj.json',
     );
-    const evictedAsym = selectPersistedCacheEvictions(asymmetricEntries, {
-      keepFilename: 'keep.v4.json',
-      expectedVersion: 4,
-      maxFiles: 2,
-      maxTotalBytes: 512 * MIB,
-    });
+    const evictedAsym = await selectPersistedCacheEvictionsForTest(
+      asymmetricEntries,
+      {
+        keepFilename: 'keep.v4.json',
+        expectedVersion: 4,
+        maxFiles: 2,
+        maxTotalBytes: 512 * MIB,
+      },
+    );
     expect(evictedAsym.map((e) => e.name)).toEqual([
       'small.v4.json',
       'small.v4.proj.json',
@@ -711,10 +713,8 @@ describe('session-transcript-index-cache end-to-end disk eviction', () => {
     const afterHit = (await fs.stat(cachePath)).mtimeMs;
     expect(afterHit - beforeHit).toBeGreaterThan(9 * DAY_MS);
 
-    // Immediate second hit within touch interval does not bump mtime again.
-    const recentSec =
-      (Date.now() - Math.floor(PERSISTED_CACHE_HIT_TOUCH_INTERVAL_MS / 2)) /
-      1000;
+    // Literal 2.5 min age (< 5 min throttle) must NOT bump mtime (pins throttle duration).
+    const recentSec = (Date.now() - 150_000) / 1000;
     await fs.utimes(cachePath, recentSec, recentSec);
     const mtimeBeforeSecond = (await fs.stat(cachePath)).mtimeMs;
     const hit2 = await lookupPersistedTranscriptIndex({
@@ -727,6 +727,21 @@ describe('session-transcript-index-cache end-to-end disk eviction', () => {
     expect(hit2.kind).toBe('exact');
     const mtimeAfterSecond = (await fs.stat(cachePath)).mtimeMs;
     expect(Math.abs(mtimeAfterSecond - mtimeBeforeSecond)).toBeLessThan(50);
+
+    // Literal 5m 5s age (> 5 min throttle) MUST bump mtime forward.
+    const justPastThrottleSec = (Date.now() - 305_000) / 1000;
+    await fs.utimes(cachePath, justPastThrottleSec, justPastThrottleSec);
+    const mtimeBeforeThird = (await fs.stat(cachePath)).mtimeMs;
+    const hit3 = await lookupPersistedTranscriptIndex({
+      runtimeBaseDir,
+      filePath: fp,
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      snapshotSize: st.size,
+      lastUpdated: st.lastUpdated,
+    });
+    expect(hit3.kind).toBe('exact');
+    const mtimeAfterThird = (await fs.stat(cachePath)).mtimeMs;
+    expect(mtimeAfterThird - mtimeBeforeThird).toBeGreaterThan(290_000);
   });
 
   it('honors env var overrides through getPersistedTranscriptIndexCacheLimitsForTest and falls through unlink failures to enforce caps', async () => {

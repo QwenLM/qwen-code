@@ -27,6 +27,42 @@ export const PERSISTED_CACHE_HIT_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 
 const POSITIVE_INT_RE = /^\d+$/;
 const VERSIONED_CACHE_FILENAME_RE = /\.v(\d+)(\.proj)?\.json$/;
+const MAX_SNAPSHOT_SIZE_MEMO_ENTRIES = 8192;
+
+interface SnapshotSizeMemoEntry {
+  readonly identity: string;
+  readonly snapshotSize: number;
+}
+
+const snapshotSizeMemo = new Map<string, SnapshotSizeMemoEntry>();
+let snapshotSizePeekCountForTest = 0;
+
+export function resetPersistedCacheSnapshotSizeMemoForTest(): void {
+  snapshotSizeMemo.clear();
+  snapshotSizePeekCountForTest = 0;
+}
+
+export function getPersistedCacheSnapshotSizePeekCountForTest(): number {
+  return snapshotSizePeekCountForTest;
+}
+
+export interface ParsedVersionedCacheFilename {
+  readonly version: number;
+  readonly sessionKey: string;
+  readonly isProj: boolean;
+}
+
+export function parseVersionedPersistedCacheFilename(
+  filename: string,
+): ParsedVersionedCacheFilename | undefined {
+  const match = VERSIONED_CACHE_FILENAME_RE.exec(filename);
+  if (!match) return undefined;
+  const version = Number(match[1]);
+  if (!Number.isSafeInteger(version) || version < 0) return undefined;
+  const sessionKey =
+    match.index > 0 ? filename.slice(0, match.index) : filename;
+  return { version, sessionKey, isProj: match[2] === '.proj' };
+}
 
 export interface PersistedDiskCacheLimits {
   readonly maxFiles: number;
@@ -84,11 +120,9 @@ export function extractPersistedCacheSessionKey(
   filename: string,
   expectedVersion: number,
 ): { readonly sessionKey: string; readonly isProj: boolean } | undefined {
-  const match = VERSIONED_CACHE_FILENAME_RE.exec(filename);
-  if (!match || Number(match[1]) !== expectedVersion) return undefined;
-  const sessionKey =
-    match.index > 0 ? filename.slice(0, match.index) : filename;
-  return { sessionKey, isProj: match[2] === '.proj' };
+  const parsed = parseVersionedPersistedCacheFilename(filename);
+  if (!parsed || parsed.version !== expectedVersion) return undefined;
+  return { sessionKey: parsed.sessionKey, isProj: parsed.isProj };
 }
 
 export function parsePersistedCacheHeaderSnapshotSize(
@@ -157,6 +191,98 @@ export async function peekPersistedCacheSnapshotSize(params: {
   } finally {
     await fh?.close().catch(() => {});
   }
+}
+
+export async function resolvePersistedCacheSnapshotSize(params: {
+  readonly fullPath: string;
+  readonly fileSize: number;
+  readonly dev: number;
+  readonly ino: number;
+  readonly mtimeMs: number;
+  readonly expectedVersion: number;
+  readonly openFlags: number;
+  readonly maxHeaderBytes: number;
+}): Promise<number | undefined> {
+  const identity = `${params.dev}:${params.ino}:${params.fileSize}:${params.mtimeMs}`;
+  const cached = snapshotSizeMemo.get(params.fullPath);
+  if (cached && cached.identity === identity) {
+    snapshotSizeMemo.delete(params.fullPath);
+    snapshotSizeMemo.set(params.fullPath, cached);
+    return cached.snapshotSize;
+  }
+  snapshotSizePeekCountForTest += 1;
+  const snapshotSize = await peekPersistedCacheSnapshotSize({
+    fullPath: params.fullPath,
+    fileSize: params.fileSize,
+    expectedVersion: params.expectedVersion,
+    openFlags: params.openFlags,
+    maxHeaderBytes: params.maxHeaderBytes,
+  });
+  if (snapshotSize !== undefined) {
+    if (snapshotSizeMemo.has(params.fullPath)) {
+      snapshotSizeMemo.delete(params.fullPath);
+    } else if (snapshotSizeMemo.size >= MAX_SNAPSHOT_SIZE_MEMO_ENTRIES) {
+      const oldestKey = snapshotSizeMemo.keys().next().value;
+      if (oldestKey !== undefined) snapshotSizeMemo.delete(oldestKey);
+    }
+    snapshotSizeMemo.set(params.fullPath, { identity, snapshotSize });
+  } else if (cached) {
+    snapshotSizeMemo.delete(params.fullPath);
+  }
+  return snapshotSize;
+}
+
+export function prunePersistedCacheSnapshotSizeMemo(
+  dirPrefix: string,
+  livePaths: ReadonlySet<string>,
+): void {
+  const hasTrailingSep = dirPrefix.endsWith('/') || dirPrefix.endsWith('\\');
+  const slashPrefix = hasTrailingSep ? dirPrefix : `${dirPrefix}/`;
+  const backslashPrefix = hasTrailingSep ? dirPrefix : `${dirPrefix}\\`;
+  for (const key of snapshotSizeMemo.keys()) {
+    if (
+      (key.startsWith(slashPrefix) || key.startsWith(backslashPrefix)) &&
+      !livePaths.has(key)
+    ) {
+      snapshotSizeMemo.delete(key);
+    }
+  }
+}
+
+export async function touchPersistedCacheOnHit(params: {
+  readonly fh: Pick<fsp.FileHandle, 'utimes'>;
+  readonly cachePath: string;
+  readonly mtimeMs: number;
+  readonly nowMs?: number;
+  readonly platform?: NodeJS.Platform;
+  readonly lutimesFn?: typeof fsp.lutimes;
+}): Promise<'skipped' | 'fd' | 'win32_lutimes' | 'failed'> {
+  const nowMs = params.nowMs ?? Date.now();
+  if (nowMs - params.mtimeMs < PERSISTED_CACHE_HIT_TOUCH_INTERVAL_MS) {
+    return 'skipped';
+  }
+  const touchSec = nowMs / 1000;
+  try {
+    if (typeof params.fh.utimes === 'function') {
+      await params.fh.utimes(touchSec, touchSec);
+      return 'fd';
+    }
+  } catch {
+    // Fall through to win32 no-follow fallback when O_RDONLY handles reject utimes.
+  }
+  if ((params.platform ?? process.platform) === 'win32') {
+    try {
+      await (params.lutimesFn ?? fsp.lutimes)(
+        params.cachePath,
+        touchSec,
+        touchSec,
+      );
+      return 'win32_lutimes';
+    } catch {
+      return 'failed';
+    }
+  }
+  return 'failed';
 }
 
 export function computePersistedCacheCostCreditMs(costBytes: number): number {
@@ -311,15 +437,20 @@ export function isEvictionGroupEligible(
   return false;
 }
 
-export function selectPersistedCacheEvictions(
+export type PersistedCacheUnlinkOutcome = 'deleted' | 'enoent' | 'failed';
+
+export async function executePersistedCacheEvictions(
   entries: readonly PersistedDiskCacheEntry[],
   options: {
     readonly keepFilename: string;
     readonly expectedVersion: number;
     readonly maxFiles: number;
     readonly maxTotalBytes: number;
+    readonly unlinkEntry: (
+      entry: PersistedDiskCacheEntry,
+    ) => Promise<PersistedCacheUnlinkOutcome>;
   },
-): PersistedDiskCacheEntry[] {
+): Promise<PersistedDiskCacheEntry[]> {
   let indexCount = 0;
   let projCount = 0;
   let totalBytes = 0;
@@ -360,6 +491,13 @@ export function selectPersistedCacheEvictions(
       continue;
     }
     for (const file of group.files) {
+      const outcome = await options.unlinkEntry(file);
+      if (outcome === 'failed') {
+        // Leave the remaining sibling in this session group untouched so a
+        // transient unlink failure on the first file never orphans its pair;
+        // outer iteration falls through to the next eligible group to enforce caps.
+        break;
+      }
       evicted.push(file);
       if (file.isProj) projCount -= 1;
       else indexCount -= 1;
@@ -367,4 +505,19 @@ export function selectPersistedCacheEvictions(
     }
   }
   return evicted;
+}
+
+export function selectPersistedCacheEvictionsForTest(
+  entries: readonly PersistedDiskCacheEntry[],
+  options: {
+    readonly keepFilename: string;
+    readonly expectedVersion: number;
+    readonly maxFiles: number;
+    readonly maxTotalBytes: number;
+  },
+): Promise<PersistedDiskCacheEntry[]> {
+  return executePersistedCacheEvictions(entries, {
+    ...options,
+    unlinkEntry: async () => 'deleted',
+  });
 }

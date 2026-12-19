@@ -12,6 +12,7 @@ import * as path from 'node:path';
 import express, { type Response } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   SessionNotFoundError,
@@ -477,5 +478,68 @@ describe('HTTP GET /transcript and GET /turn-index client disconnect single-flig
     const body2 = (await res2.json()) as { turns: unknown[] };
     expect(body2.turns).toHaveLength(1);
     expect(callCount).toBe(1);
+  });
+
+  it('skips follow-up getSessionLocation disk probes when aborted readPage or readTurnIndexPage rejects with ENOENT', async () => {
+    const sessionId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    await writeSessionTranscript(workspaceCwd, sessionId);
+    const locationSpy = vi.spyOn(
+      SessionService.prototype,
+      'getSessionLocation',
+    );
+
+    // 1. GET /transcript: abort first, then reject readPage with ENOENT -> catch must short-circuit.
+    const trEntered = deferred<void>();
+    const trRelease = deferred<void>();
+    let trSignal: AbortSignal | undefined;
+    vi.spyOn(SessionTranscriptReader.prototype, 'readPage').mockImplementation(
+      async (_id, opts) => {
+        trSignal = opts?.signal;
+        trEntered.resolve();
+        await trRelease.promise;
+        throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+      },
+    );
+
+    const ac1 = new AbortController();
+    const p1 = fetch(
+      `${baseUrl}/session/${sessionId}/transcript?direction=backward&limit=20`,
+      { signal: ac1.signal },
+    ).catch((err: unknown) => err);
+    await trEntered.promise;
+    locationSpy.mockClear();
+    ac1.abort();
+    await p1;
+    await waitForCondition(() => trSignal?.aborted === true);
+    trRelease.resolve();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(locationSpy).not.toHaveBeenCalled();
+
+    // 2. GET /turn-index: abort first, then reject readTurnIndexPage with ENOENT -> catch must short-circuit.
+    const tiEntered = deferred<void>();
+    const tiRelease = deferred<void>();
+    let tiSignal: AbortSignal | undefined;
+    vi.spyOn(
+      SessionTranscriptReader.prototype,
+      'readTurnIndexPage',
+    ).mockImplementation(async (_id, opts) => {
+      tiSignal = opts?.signal;
+      tiEntered.resolve();
+      await tiRelease.promise;
+      throw Object.assign(new Error('gone'), { code: 'ENOENT' });
+    });
+
+    const ac2 = new AbortController();
+    const p2 = fetch(`${baseUrl}/session/${sessionId}/turn-index?limit=50`, {
+      signal: ac2.signal,
+    }).catch((err: unknown) => err);
+    await tiEntered.promise;
+    locationSpy.mockClear();
+    ac2.abort();
+    await p2;
+    await waitForCondition(() => tiSignal?.aborted === true);
+    tiRelease.resolve();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(locationSpy).not.toHaveBeenCalled();
   });
 });

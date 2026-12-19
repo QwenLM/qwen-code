@@ -38,9 +38,10 @@
   - `group.mtimeMs = max(file.mtimeMs)`：任一文件近期被读写，整组视为活跃。
   - `group.totalBytes = sum(file.size)`：该会话磁盘缓存总占用字节。
   - `group.costBytes = max(max(file.snapshotSize), group.totalBytes)`：重建代价字节量。
-- **按需且安全的头部 `snapshotSize` 探测**：
+- **按需、记忆化且安全的头部 `snapshotSize` 探测**：
+  - 版本化缓存文件名在目录扫描与分组两处统一复用单一解析函数 `parseVersionedPersistedCacheFilename`，避免正则漂移导致条目静默漏淘汰。
   - 当目录满足所有上限（`indexCount <= maxFiles && projCount <= maxFiles && totalBytes <= maxTotalBytes`）时，`prunePersistedIndexCacheDir` 直接返回，**零额外文件打开**。
-  - 仅在确实超限触发淘汰时，`peekPersistedCacheSnapshotSize` 顺序（单 FD 串行，避免 FD 尖峰/EMFILE）以 `O_RDONLY | O_NOFOLLOW` 读取非受保护文件的 v4 首行头部 `sz` 字段（即原始 `.jsonl` 大小，读取上限 `HEADER_PEEK_BYTES`）；任意 I/O 或解析异常自动回退到缓存文件自身 `st.size`。
+  - 仅在确实超限触发淘汰时，`resolvePersistedCacheSnapshotSize` 先查询有界内存 memo（以 `fullPath` 结合 `(dev, ino, size, mtimeMs)` 校验，上限 `8,192` 条并随目录现存文件清理），未命中时再经 `peekPersistedCacheSnapshotSize` 单 FD 串行以 `O_RDONLY | O_NOFOLLOW` 读取非受保护文件的 v4 头部 `sz`（原始 `.jsonl` 大小）；未变化文件跨轮 prune 最多读取一次，任意 I/O 或解析异常不写入 memo 并自动回退至缓存文件自身 `st.size`。
   - 以 `max(snapshotSize, totalBytes)` 作为代价基准，即使 500 MiB `.jsonl` 因单条大附件导致 `.v4.json` 体积不大，仍能获得完整的大文件重建代价保护。
 - **有界对数保留分公式**：
 
@@ -64,7 +65,7 @@
   - `keepFilename` 同时保护 `<keepSessionKey>.v4.json` 与 `<keepSessionKey>.v4.proj.json`（保留 R1-5 同胞保护契约）。
   - 仅当 `!group.protected` 且该组至少能缓解一项当前超限维度（`totalBytes > maxTotalBytes`，或 `indexCount > maxFiles && group.index !== undefined`，或 `projCount > maxFiles && group.proj !== undefined`）时才具淘汰资格，避免在仅 `.v4.json` 超限时误删仅存 `.v4.proj.json` 的独立会话（反之亦然）。
   - 选中某会话组淘汰时，其 `.v4.json` 与 `.v4.proj.json` 一并移除，不留孤儿半成品。
-  - 若某个文件 `unlink` 返回 `ENOENT`（并发清理者已先删除），仍按已释放扣减计数避免误淘汰多余条目；若遇其他瞬态错误，则不扣减计数并继续尝试下一候选组，确保硬上限仍被严格满足。
+  - 生产清理与策略单测共用同一淘汰循环（`executePersistedCacheEvictions`）。若某个文件 `unlink` 返回 `ENOENT`（并发清理者已先删除），仍按已释放扣减计数避免误淘汰多余条目；若遇其他瞬态错误（如 `EBUSY`/`EPERM`），则不扣减计数并立即 `break` 跳过同组剩余同胞文件以保持该组完整不产生孤儿半对，由外层循环继续尝试下一候选组来兜底硬上限（边界说明：因两次 POSIX `unlink` 非原子，若首个文件已删而第二个文件失败，仍可能留下半对并在下次 prune 清理）。
 - **限频命中刷新 `mtime`（Touch-on-Read）**：
   - 在 `readAuthenticatedPersistedCacheBody` 完成信封 SHA-256 与堆预算校验后（涵盖精确命中与更长前缀命中），若 `Date.now() - st.mtimeMs >= 5 分钟`，通过已打开的 `O_NOFOLLOW` 句柄调用 `fh.utimes(nowSec, nowSec)` 刷新 `mtime`（Windows 下 `O_RDONLY` 句柄缺 `FILE_WRITE_ATTRIBUTES` 时仅在 `win32` 回落 `fsp.lutimes`，仍不跟随符号链接；best-effort，只读文件系统失败静默忽略）。
   - 定期只读打开的历史大文件可维持新鲜度而不被误判为陈旧，真正长期不打开的大文件仍会正常老化淘汰。
