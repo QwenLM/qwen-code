@@ -13,19 +13,35 @@ import {
   stripWorkspacePath,
 } from './artifactUtils';
 
+function isTrustedWebPreviewSnapshot(
+  artifact: WebShellSessionArtifact,
+): boolean {
+  return (
+    artifact.storage === 'published' &&
+    (artifact.source === undefined || artifact.source === 'tool') &&
+    (artifact.kind === undefined || artifact.kind === 'html') &&
+    (artifact.toolName === undefined ||
+      artifact.toolName.toLowerCase() === 'artifact') &&
+    isWebPreviewSnapshotArtifact(artifact)
+  );
+}
+
 function getSnapshotPublishedUrl(
   artifact: WebShellSessionArtifact,
 ): string | undefined {
-  if (!isWebPreviewSnapshotArtifact(artifact)) return undefined;
+  if (!isTrustedWebPreviewSnapshot(artifact)) return undefined;
   const publishedUrl = artifact.metadata?.['publishedUrl'];
-  return typeof publishedUrl === 'string' && publishedUrl.length > 0
+  return typeof publishedUrl === 'string' && publishedUrl.trim().length > 0
     ? publishedUrl
     : undefined;
 }
 
 function getArtifactTimestampMs(artifact: WebShellSessionArtifact): number {
-  const raw = artifact.updatedAt ?? artifact.createdAt;
-  return raw ? Date.parse(raw) : Number.NaN;
+  const updated = artifact.updatedAt
+    ? Date.parse(artifact.updatedAt)
+    : Number.NaN;
+  if (Number.isFinite(updated)) return updated;
+  return artifact.createdAt ? Date.parse(artifact.createdAt) : Number.NaN;
 }
 
 function isNewerSameTurnSnapshot(
@@ -217,7 +233,7 @@ export function getArtifactsByTurn(
           );
         }
         return (
-          isWebPreviewSnapshotArtifact(artifact) ||
+          isTrustedWebPreviewSnapshot(artifact) ||
           artifact.storage !== 'published' ||
           !artifact.url ||
           // Only a file:// publication is indistinguishable from its saved

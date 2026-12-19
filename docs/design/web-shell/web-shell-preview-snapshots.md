@@ -119,7 +119,8 @@ releasing this session's reference once durable persistence commits, or rolling
 back atomically on failure), while cross-turn publications keep separate
 historical snapshots. As defense-in-depth for pre-existing transcripts recorded
 before this rule, Web Shell's `getArtifactsByTurn` also displays only the latest
-non-client-retained snapshot per `publishedUrl` within a turn. Older live-link records cannot be
+non-client-retained tool-published snapshot per `publishedUrl` within a turn
+(ignoring untrusted or non-published artifacts with spoofed metadata). Older live-link records cannot be
 retroactively reconstructed. Missing local snapshot bytes are reported as
 unavailable, including when moving a transcript without its runtime storage.
 Local published `file://` pages that are not snapshot descriptors are live-only:

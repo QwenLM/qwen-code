@@ -595,18 +595,17 @@ export class SessionArtifactStore {
                 supersededInBatch.push(toPublicArtifact(prior));
                 continue;
               }
-              const durable =
-                prior.durableTombstoneRequired ||
-                prior.persistedAt !== undefined;
+              const durable = wasDurablyJournaled(prior);
               const removedArtifact = toRemovedPublicArtifact(prior);
-              changes.push({
+              const removeChange: InternalSessionArtifactChange = {
                 action: 'removed',
                 artifactId: prior.id,
                 artifact: removedArtifact,
                 reason: 'explicit',
                 durableTombstoneRequired: durable,
                 removedClientId: prior.clientId,
-              } as InternalSessionArtifactChange);
+              };
+              changes.push(removeChange);
               supersededPriorSnapshots.push({
                 artifact: removedArtifact,
                 durable,
@@ -3774,7 +3773,7 @@ function getNonEmptyPublishedUrl(
   artifact: Pick<DaemonSessionArtifact, 'metadata'>,
 ): string | undefined {
   const publishedUrl = artifact.metadata?.['publishedUrl'];
-  return typeof publishedUrl === 'string' && publishedUrl.length > 0
+  return typeof publishedUrl === 'string' && publishedUrl.trim().length > 0
     ? publishedUrl
     : undefined;
 }
@@ -3814,7 +3813,8 @@ function isDurablePersistenceChange(change: SessionArtifactChange): boolean {
   if (isNonSnapshotPublishedFileUrl(change.artifact)) return false;
   return (
     change.artifact.retention !== 'ephemeral' ||
-    change.artifact.persistenceWarning === 'persistence_unavailable'
+    (change.action !== 'removed' &&
+      change.artifact.persistenceWarning === 'persistence_unavailable')
   );
 }
 

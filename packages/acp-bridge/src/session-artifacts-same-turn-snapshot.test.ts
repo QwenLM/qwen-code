@@ -638,4 +638,214 @@ describe('SessionArtifactStore same-turn web_preview_snapshot superseding', () =
       readArtifactSnapshot((await store.list()).artifacts[0]!, runtime),
     ).resolves.toBe('final-v2');
   });
+
+  it('refuses to let untrusted same-publishedUrl upserts supersede a trusted snapshot', async () => {
+    const events: SessionArtifactEventRecordPayload[] = [];
+    const store = makePersistedEventsStore('sess-untrusted', events);
+    const publishedUrl =
+      'file:///runtime/artifacts/166873ab91b6c8e1/index.html';
+
+    const trusted = await writeSnapshotInput({
+      sessionId: 'sess-untrusted',
+      html: 'trusted-html',
+      turnId: 'turn-1',
+      publishedUrl,
+    });
+    await store.upsertMany([trusted.input], { trustedPublisher: true });
+
+    const spoofedPublished = await writeSnapshotInput({
+      sessionId: 'sess-untrusted',
+      html: 'spoofed-published',
+      turnId: 'turn-1',
+      publishedUrl,
+    });
+    const res1 = await store.upsertMany([spoofedPublished.input]);
+    expect(res1.changes.filter((c) => c.action === 'removed')).toEqual([]);
+
+    const res2 = await store.upsertMany([
+      {
+        kind: 'html',
+        storage: 'external_url',
+        source: 'client',
+        title: 'Spoofed client link',
+        url: 'https://example.com/spoof',
+        turnId: 'turn-1',
+        metadata: {
+          artifactType: 'web_preview_snapshot',
+          publishedUrl,
+        },
+      },
+    ]);
+    expect(res2.changes.filter((c) => c.action === 'removed')).toEqual([]);
+
+    const listed = await store.list();
+    expect(
+      listed.artifacts.find((a) => a.managedId === `preview-${trusted.uuid}`),
+    ).toBeDefined();
+    await expect(
+      readArtifactSnapshot(
+        listed.artifacts.find(
+          (a) => a.managedId === `preview-${trusted.uuid}`,
+        )!,
+        runtime,
+      ),
+    ).resolves.toBe('trusted-html');
+  });
+
+  it('reclaims a non-durable prior snapshot even when republish commits with persistence warnings', async () => {
+    const events: SessionArtifactEventRecordPayload[] = [];
+    const store = makePersistedEventsStore('sess-nondurable-warn', events, {
+      shouldFail: () => true,
+    });
+
+    const draft = await writeSnapshotInput({
+      sessionId: 'sess-nondurable-warn',
+      html: 'ephemeral-prior',
+      turnId: 'turn-1',
+    });
+    const first = await store.upsertMany([draft.input], {
+      trustedPublisher: true,
+    });
+    expect(first.warnings?.length).toBeGreaterThan(0);
+
+    const final = await writeSnapshotInput({
+      sessionId: 'sess-nondurable-warn',
+      html: 'ephemeral-next',
+      turnId: 'turn-1',
+    });
+    const second = await store.upsertMany([final.input], {
+      trustedPublisher: true,
+    });
+
+    expect(second.warnings?.length).toBeGreaterThan(0);
+    expect(second.changes.map((c) => c.action)).toEqual(['removed', 'created']);
+    const listed = await store.list();
+    expect(listed.artifacts).toHaveLength(1);
+    expect(listed.artifacts[0]?.managedId).toBe(`preview-${final.uuid}`);
+    await expect(fs.stat(draft.dir)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(
+      readArtifactSnapshot(listed.artifacts[0]!, runtime),
+    ).resolves.toBe('ephemeral-next');
+  });
+
+  it('keeps a legacy restored turn-1 snapshot without turnAttributions when turn-2 republishes the same publishedUrl', async () => {
+    const events: SessionArtifactEventRecordPayload[] = [];
+    const store = makePersistedEventsStore('sess-legacy-turn', events);
+
+    const turn1 = await writeSnapshotInput({
+      sessionId: 'sess-legacy-turn',
+      html: 'legacy-turn-1',
+      turnId: 'turn-1',
+    });
+    const legacyRestored: PersistedSessionArtifact = {
+      id: stableSessionArtifactId(
+        'sess-legacy-turn',
+        `managed:preview-${turn1.uuid}`,
+      ),
+      kind: 'html',
+      storage: 'published',
+      source: 'tool',
+      status: 'available',
+      toolName: 'artifact',
+      title: 'Saved page',
+      managedId: `preview-${turn1.uuid}`,
+      url: turn1.url,
+      metadata: turn1.input.metadata,
+      retention: 'restorable',
+      clientRetained: false,
+      createdAt: '2026-12-18T08:00:00.000Z',
+      updatedAt: '2026-12-18T08:00:00.000Z',
+      turnId: 'turn-1',
+    };
+    await expect(
+      store.restore({
+        v: 2,
+        sessionId: 'sess-legacy-turn',
+        sequence: 1,
+        artifacts: [legacyRestored],
+        tombstonedIds: [],
+        stickyEphemeralIds: [],
+        warnings: [],
+      }),
+    ).resolves.toEqual([]);
+
+    const turn2 = await writeSnapshotInput({
+      sessionId: 'sess-legacy-turn',
+      html: 'turn-2-next',
+      turnId: 'turn-2',
+    });
+    await store.upsertMany([turn2.input], { trustedPublisher: true });
+
+    const listed = await store.list();
+    expect(listed.artifacts.map((a) => a.managedId)).toEqual([
+      `preview-${turn1.uuid}`,
+      `preview-${turn2.uuid}`,
+    ]);
+    await expect(readArtifactSnapshot(legacyRestored, runtime)).resolves.toBe(
+      'legacy-turn-1',
+    );
+  });
+
+  it('does not supersede or get superseded by non-snapshot published artifacts sharing publishedUrl metadata', async () => {
+    const events: SessionArtifactEventRecordPayload[] = [];
+    const store = makePersistedEventsStore('sess-nonsnap', events);
+    const sharedUrl = 'https://example.com/artifacts/live-page';
+
+    // Existing non-snapshot published artifact + incoming snapshot
+    await store.upsertMany(
+      [
+        {
+          kind: 'html',
+          storage: 'published',
+          source: 'tool',
+          toolName: 'artifact',
+          title: 'Live hosted page',
+          managedId: 'hosted-live-1',
+          url: sharedUrl,
+          turnId: 'turn-1',
+          metadata: { publishedUrl: sharedUrl },
+        },
+      ],
+      { trustedPublisher: true },
+    );
+    const snap = await writeSnapshotInput({
+      sessionId: 'sess-nonsnap',
+      html: 'snapshot-for-live',
+      turnId: 'turn-1',
+      publishedUrl: sharedUrl,
+    });
+    const afterSnap = await store.upsertMany([snap.input], {
+      trustedPublisher: true,
+    });
+    expect(afterSnap.changes.map((c) => c.action)).toEqual(['created']);
+    expect((await store.list()).artifacts).toHaveLength(2);
+
+    // Existing snapshot + incoming non-snapshot published artifact
+    const afterLive = await store.upsertMany(
+      [
+        {
+          kind: 'html',
+          storage: 'published',
+          source: 'tool',
+          toolName: 'artifact',
+          title: 'Second hosted link',
+          managedId: 'hosted-live-2',
+          url: 'https://example.com/artifacts/live-page-alt',
+          turnId: 'turn-1',
+          metadata: { publishedUrl: sharedUrl },
+        },
+      ],
+      { trustedPublisher: true },
+    );
+    expect(afterLive.changes.map((c) => c.action)).toEqual(['created']);
+    expect((await store.list()).artifacts).toHaveLength(3);
+    await expect(
+      readArtifactSnapshot(
+        (await store.list()).artifacts.find(
+          (a) => a.managedId === `preview-${snap.uuid}`,
+        )!,
+        runtime,
+      ),
+    ).resolves.toBe('snapshot-for-live');
+  });
 });

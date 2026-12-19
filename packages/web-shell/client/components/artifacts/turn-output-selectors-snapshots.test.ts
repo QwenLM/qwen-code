@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import { describe, expect, it } from 'vitest';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import type { ACPToolCall, Message } from '../../adapters/types';
@@ -377,5 +383,250 @@ describe('getArtifactsByTurn same-turn web_preview_snapshot deduplication', () =
         .get('u1')
         ?.map((a) => a.id),
     ).toEqual(['snap-ts']);
+
+    const emptyUpdatedValidCreated = savedSnapshot({
+      id: 'snap-fallback-created',
+      turnId: 'turn-1',
+      publishedUrl,
+      createdAt: '2026-12-18T08:15:00.000Z',
+      updatedAt: '',
+    });
+    expect(
+      getArtifactsByTurn(messages, [timestamped, emptyUpdatedValidCreated])
+        .get('u1')
+        ?.map((a) => a.id),
+    ).toEqual(['snap-fallback-created']);
+  });
+
+  it('prevents client-supplied or non-published artifacts with spoofed snapshot metadata from displacing real snapshots or hiding local links', () => {
+    const publishedUrl = 'file:///runtime/artifacts/spoof-target/index.html';
+    const messages = [
+      userMessage('u1', 'build', 'turn-1'),
+      toolGroup('tg1', [
+        { callId: 'pub-1', toolName: 'artifact', status: 'completed' },
+      ]),
+    ];
+    const genuine = savedSnapshot({
+      id: 'snap-genuine',
+      turnId: 'turn-1',
+      toolCallId: 'pub-1',
+      publishedUrl,
+      createdAt: '2026-12-18T08:09:00.000Z',
+      updatedAt: '2026-12-18T08:09:00.000Z',
+    });
+    const spoofedClientExternal = {
+      id: 'spoof-client-ext',
+      kind: 'html',
+      storage: 'external_url',
+      source: 'client',
+      status: 'available',
+      title: 'Spoofed external',
+      url: 'https://example.com/spoof',
+      turnId: 'turn-1',
+      retention: 'restorable',
+      clientRetained: false,
+      createdAt: '2026-12-18T08:20:00.000Z',
+      updatedAt: '2026-12-18T08:20:00.000Z',
+      metadata: {
+        artifactType: 'web_preview_snapshot',
+        publishedUrl,
+      },
+    } as DaemonSessionArtifact;
+    const spoofedClientPublished = {
+      ...spoofedClientExternal,
+      id: 'spoof-client-pub',
+      storage: 'published',
+      url: 'file:///runtime/artifacts/snapshots/fake/index.html',
+    } as DaemonSessionArtifact;
+    const spoofedRecordArtifact = {
+      ...spoofedClientExternal,
+      id: 'spoof-record-tool',
+      source: 'tool',
+      toolName: 'record_artifact',
+      storage: 'published',
+    } as DaemonSessionArtifact;
+    const spoofedWorkspaceArtifactTool = {
+      ...spoofedClientExternal,
+      id: 'spoof-workspace-artifact',
+      storage: 'workspace',
+      workspacePath: 'spoof.html',
+      source: 'tool',
+      toolName: 'artifact',
+      kind: 'html',
+    } as DaemonSessionArtifact;
+    const spoofedNonHtmlPublished = {
+      ...spoofedClientExternal,
+      id: 'spoof-non-html-pub',
+      storage: 'published',
+      source: 'tool',
+      toolName: 'artifact',
+      kind: 'markdown',
+    } as DaemonSessionArtifact;
+
+    expect(
+      getArtifactsByTurn(messages, [
+        genuine,
+        spoofedClientExternal,
+        spoofedClientPublished,
+        spoofedRecordArtifact,
+        spoofedWorkspaceArtifactTool,
+        spoofedNonHtmlPublished,
+      ])
+        .get('u1')
+        ?.map((a) => a.id),
+    ).toEqual([
+      'snap-genuine',
+      'spoof-client-ext',
+      'spoof-client-pub',
+      'spoof-record-tool',
+      'spoof-workspace-artifact',
+      'spoof-non-html-pub',
+    ]);
+
+    // A spoofed client artifact alone must not suppress a local file:// publication card.
+    const localPublished = {
+      id: 'local-file-card',
+      kind: 'html',
+      storage: 'published',
+      source: 'tool',
+      status: 'available',
+      title: 'Local published page',
+      toolCallId: 'pub-1',
+      toolName: 'artifact',
+      turnId: 'turn-1',
+      url: publishedUrl,
+      retention: 'ephemeral',
+      clientRetained: false,
+      createdAt: '2026-12-18T08:09:00.000Z',
+      updatedAt: '2026-12-18T08:09:00.000Z',
+    } as DaemonSessionArtifact;
+    expect(
+      getArtifactsByTurn(messages, [localPublished, spoofedClientExternal])
+        .get('u1')
+        ?.map((a) => a.id),
+    ).toEqual(['local-file-card', 'spoof-client-ext']);
+  });
+
+  it('keeps the latest non-retained snapshot even when a client-retained snapshot in the same turn has a newer timestamp', () => {
+    const publishedUrl = 'file:///runtime/artifacts/retained-newer/index.html';
+    const messages = [userMessage('u1', 'build', 'turn-1')];
+    const olderDraft = savedSnapshot({
+      id: 'snap-older-draft',
+      turnId: 'turn-1',
+      publishedUrl,
+      createdAt: '2026-12-18T08:01:00.000Z',
+      updatedAt: '2026-12-18T08:01:00.000Z',
+    });
+    const latestNonRetained = savedSnapshot({
+      id: 'snap-latest-non-retained',
+      turnId: 'turn-1',
+      publishedUrl,
+      createdAt: '2026-12-18T08:02:00.000Z',
+      updatedAt: '2026-12-18T08:02:00.000Z',
+    });
+    const newerRetained = savedSnapshot({
+      id: 'snap-newer-retained',
+      turnId: 'turn-1',
+      publishedUrl,
+      clientRetained: true,
+      createdAt: '2026-12-18T08:05:00.000Z',
+      updatedAt: '2026-12-18T08:05:00.000Z',
+    });
+
+    expect(
+      getArtifactsByTurn(messages, [
+        olderDraft,
+        latestNonRetained,
+        newerRetained,
+      ])
+        .get('u1')
+        ?.map((a) => a.id),
+    ).toEqual(['snap-latest-non-retained', 'snap-newer-retained']);
+  });
+
+  it('prefers the newer timestamp over a later tool-call order when they disagree', () => {
+    const publishedUrl = 'file:///runtime/artifacts/ts-vs-order/index.html';
+    const messages = [
+      userMessage('u1', 'build', 'turn-1'),
+      toolGroup('tg1', [
+        { callId: 'pub-1', toolName: 'artifact', status: 'completed' },
+        { callId: 'pub-2', toolName: 'artifact', status: 'completed' },
+      ]),
+    ];
+    const earlierCallNewerTs = savedSnapshot({
+      id: 'snap-earlier-call-newer-ts',
+      turnId: 'turn-1',
+      toolCallId: 'pub-1',
+      publishedUrl,
+      createdAt: '2026-12-18T08:12:00.000Z',
+      updatedAt: '2026-12-18T08:12:00.000Z',
+    });
+    const laterCallOlderTs = savedSnapshot({
+      id: 'snap-later-call-older-ts',
+      turnId: 'turn-1',
+      toolCallId: 'pub-2',
+      publishedUrl,
+      createdAt: '2026-12-18T08:10:00.000Z',
+      updatedAt: '2026-12-18T08:10:00.000Z',
+    });
+
+    expect(
+      getArtifactsByTurn(messages, [earlierCallNewerTs, laterCallOlderTs])
+        .get('u1')
+        ?.map((a) => a.id),
+    ).toEqual(['snap-earlier-call-newer-ts']);
+  });
+
+  it('keeps the later list entry deterministically on a full timestamp and tool-order tie', () => {
+    const publishedUrl = 'file:///runtime/artifacts/full-tie/index.html';
+    const sameTs = '2026-12-18T08:10:00.000Z';
+    const messages = [
+      userMessage('u1', 'build', 'turn-1'),
+      toolGroup('tg1', [
+        { callId: 'shared-call', toolName: 'artifact', status: 'completed' },
+      ]),
+    ];
+
+    const sharedA = savedSnapshot({
+      id: 'snap-shared-a',
+      turnId: 'turn-1',
+      toolCallId: 'shared-call',
+      publishedUrl,
+      createdAt: sameTs,
+      updatedAt: sameTs,
+    });
+    const sharedB = savedSnapshot({
+      id: 'snap-shared-b',
+      turnId: 'turn-1',
+      toolCallId: 'shared-call',
+      publishedUrl,
+      createdAt: sameTs,
+      updatedAt: sameTs,
+    });
+    expect(
+      getArtifactsByTurn(messages, [sharedA, sharedB])
+        .get('u1')
+        ?.map((a) => a.id),
+    ).toEqual(['snap-shared-b']);
+
+    const unmappedA = savedSnapshot({
+      id: 'snap-unmapped-a',
+      turnId: 'turn-1',
+      publishedUrl,
+      createdAt: sameTs,
+      updatedAt: sameTs,
+    });
+    const unmappedB = savedSnapshot({
+      id: 'snap-unmapped-b',
+      turnId: 'turn-1',
+      publishedUrl,
+      createdAt: sameTs,
+      updatedAt: sameTs,
+    });
+    expect(
+      getArtifactsByTurn(messages, [unmappedA, unmappedB])
+        .get('u1')
+        ?.map((a) => a.id),
+    ).toEqual(['snap-unmapped-b']);
   });
 });
