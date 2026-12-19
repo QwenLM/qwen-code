@@ -165,23 +165,15 @@ describe('startSpeculation', () => {
       getSessionId: vi.fn().mockReturnValue('spec-session'),
       getTargetDir: vi.fn().mockReturnValue('/spec/cwd'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
       jsonResult: { suggestion: '' },
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
-      yield {
-        type: 'chunk',
-        value: {
-          candidates: [
-            {
-              content: {
-                parts: [fnCall('read_file', { path: '.env' }, 'call-marker')],
-              },
-            },
-          ],
-        },
-      };
+      yield responseChunk([
+        fnCall('read_file', { path: '.env' }, 'call-marker'),
+      ]);
     });
 
     const state = await startSpeculation(config, 'read .env');
@@ -205,6 +197,7 @@ describe('startSpeculation', () => {
       getSessionId: vi.fn().mockReturnValue('spec-session'),
       getTargetDir: vi.fn().mockReturnValue('/spec/cwd'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
 
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -212,24 +205,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: '.env' },
-                      'call-permission-deferred',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: '.env' }, 'call-permission-deferred'),
+        ]);
       }
     });
 
@@ -264,6 +242,7 @@ describe('startSpeculation', () => {
       getTargetDir: vi.fn().mockReturnValue('/spec/cwd'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
       getToolInvocationGuard: vi.fn().mockReturnValue(guard),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
 
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -271,24 +250,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: 'a.ts' },
-                      'call-speculation-guard',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call-speculation-guard'),
+        ]);
       }
     });
 
@@ -333,6 +297,7 @@ describe('startSpeculation', () => {
       getTargetDir: vi.fn().mockReturnValue('/spec/cwd'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
       getToolInvocationGuard: vi.fn().mockReturnValue(guard),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
 
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -340,24 +305,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: 'a.ts' },
-                      'call-speculation-guard-allow',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call-speculation-guard-allow'),
+        ]);
       }
     });
 
@@ -405,6 +355,7 @@ describe('startSpeculation', () => {
       getFastModel: vi.fn().mockReturnValue(undefined),
       getSessionId: vi.fn().mockReturnValue('spec-session'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
 
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -412,24 +363,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: 'a.ts' },
-                      'call-speculation-reject',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call-speculation-reject'),
+        ]);
       }
     });
 
@@ -487,6 +423,7 @@ describe('startSpeculation', () => {
       getFastModel: vi.fn().mockReturnValue(undefined),
       getSessionId: vi.fn().mockReturnValue('spec-session'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
 
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -494,24 +431,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall(
-                      'read_file',
-                      { path: 'a.ts' },
-                      'call-speculation-metadata',
-                    ),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call-speculation-metadata'),
+        ]);
       }
     });
 
@@ -548,6 +470,7 @@ describe('startSpeculation', () => {
       getFastModel: vi.fn().mockReturnValue(undefined),
       getSessionId: vi.fn().mockReturnValue('spec-session'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
 
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -555,18 +478,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [fnCall('read_file', { path: 'a.ts' }, 'call_123')],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call_123'),
+        ]);
       }
     });
 
@@ -602,6 +516,7 @@ describe('startSpeculation', () => {
       getFastModel: vi.fn().mockReturnValue(undefined),
       getSessionId: vi.fn().mockReturnValue('spec-session'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
 
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -609,38 +524,26 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    {
-                      functionCall: {
-                        ...(callId ? { id: callId } : {}),
-                        name: 'read_file',
-                        args: { path: 'a.ts' },
-                      },
-                    },
-                  ],
-                },
-              },
-            ],
+        yield responseChunk([
+          {
+            functionCall: {
+              ...(callId ? { id: callId } : {}),
+              name: 'read_file',
+              args: { path: 'a.ts' },
+            },
           },
-        };
+        ]);
       }
     });
 
     const state = await startSpeculation(config, 'run command');
     await vi.waitFor(() => expect(state.status).toBe('completed'));
 
+    // An id-less call gets a generated id, and its response carries it.
+    const sentId = state.messages[1].parts?.[0].functionCall?.id;
+    expect(sentId).toEqual(callId ?? expect.any(String));
     const response = state.messages[2].parts?.[0].functionResponse;
-    if (callId) {
-      expect(response?.id).toBe(callId);
-    } else {
-      expect(response).not.toHaveProperty('id');
-    }
+    expect(response?.id).toBe(sentId);
     expect(response?.response).toEqual({
       error: 'Command timed out.\npartial output',
     });
@@ -670,6 +573,7 @@ describe('startSpeculation', () => {
       getFastModel: vi.fn().mockReturnValue(undefined),
       getSessionId: vi.fn().mockReturnValue('spec-session'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
 
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -677,20 +581,9 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall('read_file', { path: 'a.ts' }, 'call_error_raw'),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'a.ts' }, 'call_error_raw'),
+        ]);
       }
     });
 
@@ -727,6 +620,7 @@ describe('startSpeculation', () => {
       getSessionId: vi.fn().mockReturnValue('spec-session'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
       getToolOutputBatchBudget: vi.fn().mockReturnValue(10_000),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
 
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -734,24 +628,15 @@ describe('startSpeculation', () => {
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: ['one', 'two'].map((id) => ({
-                    functionCall: {
-                      id,
-                      name: 'read_file',
-                      args: { path: `${id}.ts` },
-                    },
-                  })),
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk(
+          ['one', 'two'].map((id) => ({
+            functionCall: {
+              id,
+              name: 'read_file',
+              args: { path: `${id}.ts` },
+            },
+          })),
+        );
       }
     });
 
@@ -790,26 +675,16 @@ describe('startSpeculation', () => {
       getFastModel: vi.fn().mockReturnValue(undefined),
       getSessionId: vi.fn().mockReturnValue('spec-session'),
       getToolRegistry: vi.fn().mockReturnValue(toolRegistry),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
     forkedAgentMocks.runForkedAgent.mockResolvedValue({
       jsonResult: { suggestion: '' },
     });
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
       if (forkedAgentMocks.sendMessageStream.mock.calls.length === 1) {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    fnCall('read_file', { path: 'image.png' }, 'call-image'),
-                  ],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([
+          fnCall('read_file', { path: 'image.png' }, 'call-image'),
+        ]);
       }
     });
 
@@ -831,6 +706,7 @@ describe('startSpeculation', () => {
       getCwd: vi.fn().mockReturnValue(process.cwd()),
       getFastModel: vi.fn().mockReturnValue(undefined),
       getSessionId: vi.fn().mockReturnValue('spec-session'),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
     } as unknown as Config;
     forkedAgentMocks.getCacheSafeParams
       .mockReturnValueOnce({
@@ -841,12 +717,7 @@ describe('startSpeculation', () => {
       })
       .mockReturnValueOnce(null);
     forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
-      yield {
-        type: 'chunk',
-        value: {
-          candidates: [{ content: { parts: [{ text: 'done' }] } }],
-        },
-      };
+      yield responseChunk([{ text: 'done' }]);
     });
 
     const state = await startSpeculation(config, 'do something');
@@ -892,6 +763,7 @@ describe.each([
             }),
           }),
         }),
+        isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
       } as unknown as Config;
 
       forkedAgentMocks.runForkedAgent.mockResolvedValue({
@@ -899,18 +771,7 @@ describe.each([
       });
 
       forkedAgentMocks.sendMessageStream.mockImplementation(async function* () {
-        yield {
-          type: 'chunk',
-          value: {
-            candidates: [
-              {
-                content: {
-                  parts: [{ text: 'done' }],
-                },
-              },
-            ],
-          },
-        };
+        yield responseChunk([{ text: 'done' }]);
       });
 
       const state = await startSpeculation(config, 'do something');

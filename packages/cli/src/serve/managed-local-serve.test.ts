@@ -224,6 +224,31 @@ describe('Managed local service environment', () => {
     );
   });
 
+  it('preserves an empty GIT_CEILING_DIRECTORIES entry that disables symlink resolution', () => {
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', `${path.delimiter}/slow/nfs/mount`);
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: 'local-id',
+      publicToken: 'public',
+      harnessToken: 'harness',
+      brokerToken: 'broker',
+      signingKey: 'signing',
+      writerBindingKey: 'writer',
+      runtimeCredentialKey: 'runtime-key',
+      capabilityDigest: 'sha256:digest',
+      javaPort: 5011,
+      harnessPort: 5012,
+    };
+    const environment = managedLocalJavaEnvironment(state, '/private/data', {
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    expect(environment['GIT_CEILING_DIRECTORIES']).toBe(
+      `${path.delimiter}/slow/nfs/mount${path.delimiter}/private/data`,
+    );
+  });
+
   it('preserves trailing spaces in the managed data directory ceiling entry', () => {
     vi.stubEnv('GIT_CEILING_DIRECTORIES', '');
     const state: ManagedLocalState = {

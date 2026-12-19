@@ -61,7 +61,7 @@ class ManagedLocalConfigurationTest {
                     assertThat(context.getBean(DruidDataSource.class).getUsername())
                             .isEqualTo(ManagedLocalConfiguration.H2_USERNAME);
                     assertThat(context.getBean(DruidDataSource.class).getPassword()).isEmpty();
-                    assertThat(ManagedSchema.schemaVersion(context.getBean(DruidDataSource.class))).isEqualTo(6);
+                    assertThat(ManagedSchema.schemaVersion(context.getBean(DruidDataSource.class))).isEqualTo(7);
                     var managed = context.getBean(ManagedAgentProperties.class);
                     assertThat(managed.getRuntimeBroker().getWorkspaceId()).isEqualTo(workspaceId);
                     assertThat(managed.getSessionStore().getWorkspaceId()).isEqualTo(workspaceId);

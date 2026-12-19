@@ -424,6 +424,151 @@ describe('DaemonMetricsRing', () => {
       false,
     );
   });
+
+  it('aggregates turn critical-path summaries across windows, evicts old windows, and ignores malformed inputs', () => {
+    const ring = new DaemonMetricsRing({ capacity: 2 });
+
+    // Idle snapshot produces clean zeros (no NaNs).
+    expect(ring.turnTimingSnapshot()).toEqual({
+      samples: 0,
+      completeSamples: 0,
+      incompleteSamples: 0,
+      durationP50Ms: 0,
+      durationP95Ms: 0,
+      avgMs: {
+        sampling: 0,
+        retryBackoff: 0,
+        compaction: 0,
+        autoReview: 0,
+        userWait: 0,
+        tools: 0,
+        overhead: 0,
+        unknown: 0,
+      },
+      milestonesP95Ms: {
+        ttft: 0,
+        firstVisibleText: 0,
+        firstToolStart: 0,
+      },
+      incompleteReasons: {},
+    });
+
+    // Window 1: complete turn (will later be evicted past capacity=2).
+    ring.recordTurnTiming({
+      status: 'complete',
+      outcome: 'ok',
+      durationMs: 1000,
+      durations: {
+        samplingMs: 600,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 0,
+        toolsMs: 350,
+        overheadMs: 50,
+        unknownMs: 0,
+      },
+      milestones: { ttftMs: 120, firstVisibleTextMs: 180 },
+    });
+    ring.sample(1_000, GAUGES);
+
+    // Window 2: complete turn + malformed payload (ignored).
+    ring.recordTurnTiming({
+      status: 'complete',
+      outcome: 'ok',
+      durationMs: 400,
+      durations: {
+        samplingMs: 200,
+        retryBackoffMs: 40,
+        compactionMs: 20,
+        autoReviewMs: 10,
+        userWaitMs: 30,
+        toolsMs: 80,
+        overheadMs: 15,
+        unknownMs: 5,
+      },
+      milestones: {
+        ttftMs: 60,
+        firstVisibleTextMs: 90,
+        firstToolStartMs: 250,
+      },
+    });
+    ring.recordTurnTiming({
+      status: 'complete',
+      outcome: 'ok',
+      durationMs: -10,
+      durations: {
+        samplingMs: 0,
+        retryBackoffMs: 0,
+        compactionMs: 0,
+        autoReviewMs: 0,
+        userWaitMs: 0,
+        toolsMs: 0,
+        overheadMs: 0,
+        unknownMs: 0,
+      },
+    });
+    ring.sample(6_000, GAUGES);
+
+    // Window 3: incomplete turn (evicts Window 1).
+    ring.recordTurnTiming({
+      status: 'incomplete',
+      outcome: 'cancelled',
+      durationMs: 200,
+      incompleteReasons: ['unattributed_tool_batch'],
+      milestones: { ttftMs: 50 },
+    });
+    ring.sample(11_000, GAUGES);
+
+    // Open window: another complete turn.
+    ring.recordTurnTiming({
+      status: 'complete',
+      outcome: 'ok',
+      durationMs: 600,
+      durations: {
+        samplingMs: 300,
+        retryBackoffMs: 60,
+        compactionMs: 0,
+        autoReviewMs: 30,
+        userWaitMs: 50,
+        toolsMs: 120,
+        overheadMs: 35,
+        unknownMs: 5,
+      },
+      milestones: {
+        ttftMs: 100,
+        firstVisibleTextMs: 130,
+        firstToolStartMs: 300,
+      },
+    });
+
+    // Retained: Window 2 (400ms complete), Window 3 (200ms incomplete), Open (600ms complete).
+    expect(ring.turnTimingSnapshot()).toEqual({
+      samples: 3,
+      completeSamples: 2,
+      incompleteSamples: 1,
+      durationP50Ms: 400,
+      durationP95Ms: 600,
+      avgMs: {
+        sampling: 250,
+        retryBackoff: 50,
+        compaction: 10,
+        autoReview: 20,
+        userWait: 40,
+        tools: 100,
+        overhead: 25,
+        unknown: 5,
+      },
+      milestonesP95Ms: {
+        ttft: 100,
+        firstVisibleText: 130,
+        firstToolStart: 300,
+      },
+      incompleteReasons: {
+        unattributed_tool_batch: 1,
+      },
+    });
+  });
 });
 
 describe('computeCpuPercent', () => {

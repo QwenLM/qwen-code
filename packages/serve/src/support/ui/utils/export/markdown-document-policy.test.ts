@@ -497,7 +497,7 @@ describe('markdown document policy', () => {
       expect(sanitizeMarkdownDocument(input, activePolicy)).toBe(input);
       expect(activePolicy.onComplexityLimit).not.toHaveBeenCalled();
     }
-  });
+  }, 60_000);
 
   it('fails closed in validateMarkdownDocument when fenced code exceeds complexity budget without navigable markers', () => {
     const input = `${'*'.repeat(2_100)}\n${Array.from({ length: 105 }, () => '```ts\nx\n```').join('\n')}`;

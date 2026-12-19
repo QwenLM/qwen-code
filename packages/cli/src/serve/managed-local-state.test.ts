@@ -555,7 +555,7 @@ describe.skipIf(process.platform === 'win32')(
       });
     });
 
-    it('repairs a tampered .gitignore on reopen under ambient $HOME/.git', async () => {
+    it('repairs tampered, equal-length, or readable .gitignore files on reopen under ambient $HOME/.git', async () => {
       const fakeHome = path.join(temporary, 'home-gitignore-tamper');
       await mkdir(fakeHome, { recursive: true });
       await runGit(fakeHome, ['init', '-q']);
@@ -576,6 +576,35 @@ describe.skipIf(process.platform === 'win32')(
         expect(repaired).toContain('\n*\n');
       } finally {
         await reopened.release();
+      }
+
+      const canonicalIgnore = await readFile(gitignorePath, 'utf8');
+      await chmod(gitignorePath, 0o644);
+      const modeReopened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      try {
+        expect((await stat(gitignorePath)).mode & 0o777).toBe(0o600);
+      } finally {
+        await modeReopened.release();
+      }
+
+      const equalLengthRewrite = canonicalIgnore.replace(
+        'do not commit',
+        'DO NOT COMMIT',
+      );
+      expect(Buffer.byteLength(equalLengthRewrite)).toBe(
+        Buffer.byteLength(canonicalIgnore),
+      );
+      await writeFile(gitignorePath, equalLengthRewrite, { mode: 0o600 });
+      const contentReopened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      try {
+        expect(await readFile(gitignorePath, 'utf8')).toBe(canonicalIgnore);
+        expect((await stat(gitignorePath)).mode & 0o777).toBe(0o600);
+      } finally {
+        await contentReopened.release();
       }
     });
 
