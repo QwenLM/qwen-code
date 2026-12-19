@@ -547,10 +547,13 @@ export function captureWorkspaceEntryCurrency(
   isCurrent: () => boolean;
 } {
   const generation = entry.current;
+  const isRegistered = () =>
+    registry.getEntryByWorkspaceId(entry.workspaceId) ??
+    registry.getManagedEntryByWorkspaceId?.(entry.workspaceId);
   return {
     generation,
     isCurrent: () =>
-      registry.getManagedEntryByWorkspaceId(entry.workspaceId) === entry &&
+      isRegistered() === entry &&
       entry.state === 'active' &&
       entry.current?.generationId === generation?.generationId &&
       generation !== undefined &&

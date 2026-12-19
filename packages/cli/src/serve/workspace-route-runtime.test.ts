@@ -1533,4 +1533,17 @@ describe('captureWorkspaceEntryCurrency', () => {
       false,
     );
   });
+
+  it('tolerates minimal registry doubles without managed-entry lookups', () => {
+    const registry = createWorkspaceRegistry([makeRuntime()]);
+    const entry = registry.getEntryByWorkspaceId('ws-primary');
+    expect(entry).toBeDefined();
+    const minimal = {
+      getEntryByWorkspaceId: (id: string) =>
+        id === entry!.workspaceId ? entry : undefined,
+    } as unknown as WorkspaceRegistry;
+    expect(captureWorkspaceEntryCurrency(minimal, entry!).isCurrent()).toBe(
+      true,
+    );
+  });
 });
