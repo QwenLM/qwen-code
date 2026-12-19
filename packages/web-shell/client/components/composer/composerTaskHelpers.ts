@@ -15,8 +15,11 @@ const LEADING_ENV_ASSIGNMENT_RE =
   /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s]+)\s+)+/;
 const LEADING_BOILERPLATE_SEGMENT_RE =
   /^(?:export\s+.+|set\s+[-+].+|shopt\s+[-+].+|unset\s+.+|umask\s+.+|cd\s+.+)$/;
+// The unquoted alternative excludes quote characters so it cannot consume the
+// same span as the quoted ones: overlapping alternatives give each assignment
+// two parses, and the `$` anchor then explores 2^k of them on a failing chain.
 const PURE_ENV_ASSIGNMENT_SEGMENT_RE =
-  /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s]+)(?:\s+|$))+$/;
+  /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"']+)(?:\s+|$))+$/;
 
 function splitChainedSegments(line: string): string[] {
   const segments: string[] = [];

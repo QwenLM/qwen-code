@@ -272,4 +272,28 @@ describe('composerTaskHelpers', () => {
       expect(onMutated).toHaveBeenCalledOnce();
     }
   });
+
+  it('classifies quoted env-only chains without exponential backtracking', () => {
+    // Each quoted assignment used to offer two parses (quoted vs unquoted
+    // alternative), so a failing chain of k assignments cost 2^k steps and
+    // froze the main thread from a model-authored command.
+    const ambiguous = 'A="a" '.repeat(40) + 'x';
+    const startedAt = performance.now();
+    const summary = formatShellTaskSummary(ambiguous);
+    const elapsedMs = performance.now() - startedAt;
+    expect(elapsedMs).toBeLessThan(500);
+    // The chain is not a pure-env segment, so the leading assignments are
+    // stripped and the meaningful tail survives.
+    expect(summary).toBe('x');
+
+    expect(formatShellTaskSummary('A="a" B="b"')).toBe('A="a" B="b"');
+    expect(formatShellTaskSummary('A="a" B="b" && npm test')).toBe('npm test');
+    expect(formatShellTaskSummary("A='a' B='b' && npm test")).toBe('npm test');
+    // An unquoted value that runs into a quote is no longer a pure assignment;
+    // the unmatched quote also fail-closes the summary to the whole command.
+    expect(formatShellTaskSummary('A=foo"bar && npm test')).toBe(
+      'A=foo"bar && npm test',
+    );
+    expect(formatShellTaskSummary('A=foo"bar')).toBe('A=foo"bar');
+  });
 });
