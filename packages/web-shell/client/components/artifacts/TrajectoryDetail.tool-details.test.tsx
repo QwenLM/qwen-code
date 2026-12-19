@@ -14,7 +14,8 @@ import {
   type LoadedToolDetails,
   type ToolDetailsLoader,
 } from '../messages/tools/ToolDetailsContext';
-import type { TrajectoryToolRow } from '../../trajectory/types';
+import type { TrajectoryToolRow, TrajectoryTurn } from '../../trajectory/types';
+import type { TrajectoryExecutionRow } from '../../trajectory/project-trajectory-executions';
 import { TrajectoryDetail } from './TrajectoryDetail';
 
 (
@@ -74,19 +75,18 @@ async function flush(ticks = 6) {
   }
 }
 
-function mountDetail(
-  props: {
-    row?: TrajectoryToolRow;
-    loader?: ToolDetailsLoader;
-  } = {},
-) {
+interface DetailProps {
+  row?: TrajectoryToolRow;
+  loader?: ToolDetailsLoader;
+  turn?: TrajectoryTurn;
+  execution?: TrajectoryExecutionRow;
+}
+
+function mountDetail(props: DetailProps = {}) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  const render = (next: {
-    row?: TrajectoryToolRow;
-    loader?: ToolDetailsLoader;
-  }) => {
+  const render = (next: DetailProps) => {
     act(() => {
       root!.render(
         <I18nProvider language="en">
@@ -95,6 +95,8 @@ function mountDetail(
               presentation="side"
               title="Read README.md"
               row={next.row}
+              turn={next.turn}
+              execution={next.execution}
               onClose={vi.fn()}
             />
           </ToolDetailsContext.Provider>
@@ -274,6 +276,108 @@ describe('TrajectoryDetail on-demand tool details', () => {
     );
     expect(el.querySelector('[data-section="output"]')?.textContent).toContain(
       'failed:item_cancelled_2',
+    );
+  });
+
+  it('prefers a trimmed segmentId over sourceRecordIds when both are present', async () => {
+    const loader = vi.fn(async (id: string) => ({
+      args: { file_path: `${id}.ts` },
+      rawOutput: `loaded:${id}`,
+      notes: [],
+    }));
+    const { container: el } = mountDetail({
+      row: toolRow({
+        segmentId: '  item_segment_1  ',
+        sourceRecordIds: ['record_fallback'],
+      }),
+      loader,
+    });
+    await flush();
+
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(loader).toHaveBeenCalledWith(
+      'item_segment_1',
+      expect.any(AbortSignal),
+    );
+    expect(el.querySelector('[data-section="output"]')?.textContent).toContain(
+      'loaded:item_segment_1',
+    );
+  });
+
+  it('skips loading when a turn or execution is selected even if a tool row is passed', async () => {
+    const loader = vi.fn(async () => ({
+      args: { file_path: 'README.md' },
+      rawOutput: 'loaded',
+      notes: [],
+    }));
+    const turn = {
+      index: 1,
+      rowKeys: ['tool:call-1'],
+      requestCount: 1,
+      toolCount: 1,
+      requestMs: 10,
+      partial: false,
+    };
+    const { rerender } = mountDetail({
+      row: toolRow(),
+      loader,
+      turn,
+    });
+    await flush();
+    expect(loader).not.toHaveBeenCalled();
+
+    const execution = {
+      key: 'execution',
+      name: 'shell',
+      status: 'success',
+      startedAt: 100,
+      endedAt: 500,
+      durationMs: 123,
+      entry: {
+        status: 'success',
+        conflicted: false,
+        event: {
+          v: 1,
+          kind: 'tool',
+          phase: 'ended',
+          executionId: 'execution',
+          sessionId: 's',
+          callId: 'call',
+          toolName: 'shell',
+          executionStatus: 'success',
+          outcome: 'cancelled',
+          startedAt: 100,
+          endedAt: 500,
+          executionDurationMs: 123,
+        },
+      } as TrajectoryExecutionRow['entry'],
+    };
+    rerender({ row: toolRow(), loader, execution });
+    await flush();
+    expect(loader).not.toHaveBeenCalled();
+  });
+
+  it('keeps recorded payloads while filling only the missing one from the loader', async () => {
+    const loader = vi.fn(async () => ({
+      args: { loaded: true },
+      rawOutput: 'loaded output',
+      notes: [],
+    }));
+    const { container: el } = mountDetail({
+      row: toolRow({ rawInput: { existing: true } }),
+      loader,
+    });
+    await flush();
+
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('[data-section="input"]')?.textContent).toContain(
+      '"existing": true',
+    );
+    expect(
+      el.querySelector('[data-section="input"]')?.textContent,
+    ).not.toContain('"loaded": true');
+    expect(el.querySelector('[data-section="output"]')?.textContent).toContain(
+      'loaded output',
     );
   });
 

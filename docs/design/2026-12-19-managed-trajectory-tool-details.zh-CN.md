@@ -46,6 +46,8 @@ Managed Agent 会话已经复用共享的 `TrajectoryPanel` 与 `TrajectoryDetai
 - 仅对非 turn、非 execution 的 `tool` 行提取持久化 `toolItemId`：`row.block.segmentId?.trim() || row.block.sourceRecordIds?.find((id) => id.trim().length > 0)?.trim()`。缺少持久化 item id 的行绝不拿 `toolCallId` 去查 `tool-details/get`。
 - 调用 `useToolDetails(toolLookup, Boolean(toolItemId))`，其中 `toolLookup` 由 `daemonToolBlockToToolCall(row.block, false)` 替换 `callId: toolItemId` 得到。`useToolDetails` 会自动跳过运行态工具（`pending`、`in_progress`、`running`、`confirming`、`background`）、跳过已有 `rawInput` 与 `rawOutput` 的块，并对成功结果做内存缓存。
 - 将加载到的 `args` 与 `rawOutput` 无破坏合并到 `effectiveRow.block`（仅填补 `undefined` 字段），随后走既有的 `rowContent` -> `toolCallContent` 管线，使 `Path`/`Pattern` 摘要、`Command`/`Input`/`Output`/`Other`/`Raw JSON` 分节及 `edit` 的 Unified Diff 与 Daemon 会话完全一致。
+- 刷新记录窗口（例如保活标签页重新激活触发的刷新）时，只要刷新后的窗口仍包含已选记录的 key，就保留打开的详情选中态并原地渲染刷新后的记录；刷新后该 key 消失时，选中态标记为过期提示；切换到其他窗口时仍按既有逻辑清空选中态。
+
 - 将 `{ loading, notes }` 传入 `rowContent`，在 `sectionBody` 中诚实呈现：
   - 无输出且 `loading` 为真时渲染 `role="status"` 的加载提示，不先闪 `Not recorded`。
   - `input_too_large` 时渲染 `Input` 节并展示参数过大提示，不显示 Copy 按钮。
@@ -61,5 +63,5 @@ Managed Agent 会话已经复用共享的 `TrajectoryPanel` 与 `TrajectoryDetai
 ## 验证计划与验收标准
 
 - 单元测试（`managed-tool-details.test.ts`、`TrajectoryDetail.tool-details.test.tsx`）：覆盖 `stripTurnPrefix: false`、纯 error 与 output+error、加载态与填充后的 `Path`/Input/Output/Raw JSON、`edit` Unified Diff + 提示、结构化 `shellResult` 的 Command/Output/Other、`input_too_large`/`result_unavailable`/`media_omitted` 且空节无 Copy 按钮、失败/取消工具加载、`sourceRecordIds` 回退、跳过运行中/无 itemId/已有载荷的行，以及请求失败兜底。
-- 集成测试（`ManagedTrajectoryView.tool-details.test.tsx`）：覆盖打开工具行才懒加载、含冒号 `itemId` 不截断、重开同一行命中缓存零请求、`active: false` 中止在途请求并在 `active: true` 恢复、以及 `provider.toolDetails` 缺失时干净降级。
+- 集成测试（`ManagedTrajectoryView.tool-details.test.tsx`）：覆盖打开工具行才懒加载、含冒号 `itemId` 不截断、重开同一行命中缓存零请求、`active: false` 中止在途请求并在 `active: true` 使用全新窗口对象恢复、以及 `provider.toolDetails` 缺失时干净降级。
 - 构建、静态与真实浏览器验证：`web-shell` typecheck/build/`build:managed-host`、`web-templates` 文档导出预算、Oxlint/ESLint/Prettier、`ts-file-size-ratchet.mjs`、`boundary.test.ts`，以及无头 Chromium 跑生产 `packages/web-shell/dist` 对接本地 HTTP+SSE 服务（实现 `/api/agent/web-shell/v1/tool-details/get`）的端到端验收。

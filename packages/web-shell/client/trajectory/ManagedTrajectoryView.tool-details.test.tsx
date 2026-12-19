@@ -321,6 +321,25 @@ describe('ManagedTrajectoryView on-demand tool details', () => {
       },
     );
     const provider = makeProvider(HISTORY_EVENTS, { get });
+    // Each window read returns a fresh page object, as the real provider does.
+    provider.getTranscript = vi.fn(async () => ({
+      events: [...HISTORY_EVENTS],
+      lastEventId: HISTORY_EVENTS.at(-1)!.id,
+      hasMore: false,
+      olderCursor: null,
+    }));
+    provider.subscribeEvents = vi.fn(async function* (
+      _sessionId: string,
+      options: { signal: AbortSignal },
+    ) {
+      if (options.signal.aborted) return;
+      await new Promise<void>((resolve) => {
+        options.signal.addEventListener('abort', () => resolve(), {
+          once: true,
+        });
+      });
+      yield* [] as ManagedAgentSessionEvent[];
+    });
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -391,7 +410,18 @@ describe('ManagedTrajectoryView on-demand tool details', () => {
     });
     await flush(10);
 
-    await openToolRow(container, 'Read README.md');
+    const row = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        '[data-testid="trajectory-row-tool"]',
+      ),
+    ).find((node) => node.textContent?.includes('Read README.md'));
+    expect(row).toBeDefined();
+    act(() => {
+      row!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="trajectory-detail"]')?.textContent,
+    ).not.toContain('Loading…');
     await flush(6);
     const detail = container.querySelector('[data-testid="trajectory-detail"]');
     expect(detail?.textContent).toContain('Not recorded');

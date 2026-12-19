@@ -29,6 +29,39 @@ it('reads the Item named by the call ID and maps its saved fields', async () => 
   });
 });
 
+it('prefers a structured shell result over the legacy text fields', async () => {
+  const shellResult = {
+    type: 'shell_result' as const,
+    version: 1 as const,
+    text: 'structured text',
+    output: 'structured output',
+    directory: '/workspace',
+    exitCode: 0,
+    signal: null,
+    pid: 1,
+    error: null,
+    outcome: 'completed' as const,
+    notices: [],
+    truncated: false,
+    outputFiles: [],
+  };
+  const get = vi.fn().mockResolvedValue(
+    details({
+      output: 'legacy output',
+      error: 'legacy error',
+      shellResult,
+    }),
+  );
+  const load = managedToolDetailsLoader({ get }, 's1', 'client-1', '[cut]');
+  await expect(
+    load('p1:item-7', new AbortController().signal),
+  ).resolves.toEqual({
+    args: { query: 'open pull requests' },
+    rawOutput: shellResult,
+    notes: [],
+  });
+});
+
 it('turns missing and omitted data into notes', async () => {
   const get = vi.fn().mockResolvedValue(
     details({
