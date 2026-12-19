@@ -14,7 +14,7 @@ import {
   makeRestoreSettings,
   lastSessionMock,
 } from './__tests__/acp-restore-fixture.js';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -54,7 +54,12 @@ async function makeWorkspaceWithWorktree(): Promise<{
   return { workspaceDir, worktreesRoot, worktreeDir, outsideDir };
 }
 
+beforeEach(() => {
+  vi.stubEnv('QWEN_CODE_SERVE', '');
+});
+
 afterEach(async () => {
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     await realFsPromises.rm(dir, { recursive: true, force: true });
