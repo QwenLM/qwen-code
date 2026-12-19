@@ -560,7 +560,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,175,422 injected JS bytes on Node 26.12.1 (component CSS
 // 2,017,959), +405 over the 2,175,017 row above. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_422;
+// Merging main through b2089cd74b1d (including 70193acd5036: Watch and Fix
+// round strip, model route health, multi-workspace loading, desktop model
+// effort, and the model-health ChatPane hook) onto the c245228e00a7 row plus
+// this PR measures 2,175,293 injected JS bytes on Node 26.12.1 (component CSS
+// 2,018,675), -129 under the 2,175,422 row above. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_293;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
