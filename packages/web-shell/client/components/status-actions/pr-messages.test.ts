@@ -14,6 +14,7 @@ import type { PrSuggestionKind } from '../../utils/pr-suggestions';
 const kinds: readonly PrSuggestionKind[] = [
   'conflict',
   'ci',
+  'verification',
   'review',
   'changes',
   'comment',
@@ -42,6 +43,11 @@ describe('pr-messages i18n catalog', () => {
         expect(prompt).toContain(messages.labels[kind]);
         expect(prompt).toContain('https://github.com/o/r/pull/1');
       }
+      expect(
+        prPrompt(messages, 'verification', 'https://github.com/o/r/pull/1'),
+      ).toContain(messages.push);
+      expect(prMessages.en.all.toLowerCase()).toContain('verification');
+      expect(prMessages['zh-CN'].all).toContain('验证');
     }
   });
 

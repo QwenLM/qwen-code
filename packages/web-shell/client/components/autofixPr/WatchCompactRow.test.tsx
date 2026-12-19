@@ -511,4 +511,50 @@ describe('WatchCompactRow', () => {
     );
     expect(row()?.textContent).toContain('Interrupted');
   });
+
+  it('renders optional quickAction slot on the collapsed row without expanding', async () => {
+    const onQuick = vi.fn();
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={makeCatalogItem({ bucket: 'ready_to_merge' })}
+        quickAction={
+          <button
+            type="button"
+            data-testid="custom-quick-merge"
+            onClick={onQuick}
+          >
+            Merge
+          </button>
+        }
+      />,
+    );
+    expect(details()).toBeNull();
+    const btn = container?.querySelector<HTMLButtonElement>(
+      '[data-testid="custom-quick-merge"]',
+    );
+    await click(btn ?? null);
+    expect(onQuick).toHaveBeenCalledTimes(1);
+    expect(details()).toBeNull();
+  });
+
+  it('includes Verification failed text in catalog-only activity summary when hasFailingVerification is set', async () => {
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        defaultExpanded
+        item={makeCatalogItem({
+          bucket: 'needs_human',
+          hasFailingVerification: true,
+          activity: {
+            observedAt: '2026-12-19T00:00:00Z',
+            checks: 'passing',
+            reviewDecision: 'approved',
+          },
+        })}
+      />,
+    );
+    expect(row()?.textContent).toContain('Verification failed');
+    expect(details()?.textContent).toContain('Verification failed');
+  });
 });

@@ -644,6 +644,28 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
   ) {
     return null;
   }
+  let verification: PrWatchEvalState['verification'];
+  if (raw.verification === null) {
+    verification = null;
+  } else if (raw.verification !== undefined) {
+    if (typeof raw.verification !== 'object' || Array.isArray(raw.verification))
+      return null;
+    const v = raw.verification;
+    if (
+      (v.status !== undefined && !isSafeText(v.status, 64)) ||
+      (v.headSha !== undefined && !isSafeText(v.headSha, 64)) ||
+      (v.verdict !== undefined && !isSafeText(v.verdict, 64)) ||
+      (v.summary !== undefined && !isSafeText(v.summary, 256))
+    ) {
+      return null;
+    }
+    verification = {
+      ...(v.status !== undefined ? { status: v.status } : {}),
+      ...(v.headSha !== undefined ? { headSha: v.headSha } : {}),
+      ...(v.verdict !== undefined ? { verdict: v.verdict } : {}),
+      ...(v.summary !== undefined ? { summary: v.summary } : {}),
+    };
+  }
   return {
     startedAt: raw.startedAt,
     ...(raw.headSha !== undefined ? { headSha: raw.headSha } : {}),
@@ -668,6 +690,7 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
     ...(raw.mergeQueueRemovalId !== undefined
       ? { mergeQueueRemovalId: raw.mergeQueueRemovalId }
       : {}),
+    ...(verification !== undefined ? { verification } : {}),
   };
 }
 

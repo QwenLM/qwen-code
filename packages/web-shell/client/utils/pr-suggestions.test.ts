@@ -66,6 +66,17 @@ describe('prSuggestions', () => {
   it.each([
     ['conflict', attention({ mergeable: 'conflicting' })],
     ['ci', attention({ checks: 'failing' })],
+    [
+      'verification',
+      attention({
+        headSha: 'abcdef1234567890abcdef1234567890abcdef12',
+        verification: {
+          status: 'failed',
+          headSha: 'abcdef1',
+          updatedAt: observedAt,
+        },
+      }),
+    ],
     ['review', attention({ unresolvedReviewThreads: 2 })],
     [
       'changes',
@@ -82,6 +93,32 @@ describe('prSuggestions', () => {
       }),
     ],
     ['all', attention({ mergeable: 'conflicting', checks: 'failing' })],
+    [
+      'all',
+      attention({
+        headSha: 'abcdef1234567890abcdef1234567890abcdef12',
+        checks: 'failing',
+        verification: {
+          status: 'failed',
+          headSha: 'abcdef1',
+          updatedAt: observedAt,
+        },
+      }),
+    ],
+    [
+      'all',
+      {
+        ...attention({
+          headSha: 'abcdef1234567890abcdef1234567890abcdef12',
+          verification: {
+            status: 'failed',
+            headSha: 'abcdef1',
+            updatedAt: observedAt,
+          },
+        }),
+        hasNewComment: true,
+      },
+    ],
     ['all', { ...attention({ checks: 'failing' }), hasNewComment: true }],
   ] as const)(
     'orders %s before analysis and deep verification (case %#)',
@@ -90,4 +127,25 @@ describe('prSuggestions', () => {
       expect(prSuggestions(state, true)).toEqual([]);
     },
   );
+
+  it('ignores stale-head or non-failed verification statuses', () => {
+    const staleHead = attention({
+      headSha: 'abcdef1234567890abcdef1234567890abcdef12',
+      verification: {
+        status: 'failed',
+        headSha: '1111111',
+        updatedAt: observedAt,
+      },
+    });
+    const passed = attention({
+      headSha: 'abcdef1234567890abcdef1234567890abcdef12',
+      verification: {
+        status: 'passed',
+        headSha: 'abcdef1',
+        updatedAt: observedAt,
+      },
+    });
+    expect(prSuggestions(staleHead, false)).toEqual([]);
+    expect(prSuggestions(passed, false)).toEqual([]);
+  });
 });

@@ -4,12 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { DaemonGitHubPullRequest } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonGitHubPullRequest,
+  DaemonSessionPrActivity,
+} from '@qwen-code/sdk/daemon';
 import {
   findWatchForPr,
   isWatchActivePhase,
   type IndexedAutofixPrWatch,
 } from '../../utils/autofixPrWatches';
+import { canonicalSessionPrUrl } from '../../utils/pr-command';
+import { matchesHexShaPrefix } from '../../utils/prAttention';
 
 export type GitHubPrStateFilter = 'open' | 'merged' | 'closed';
 
@@ -17,10 +22,19 @@ export type GitHubPrQuickFilter =
   | 'all'
   | 'mine'
   | 'attention'
+  | 'ready_to_merge'
   | 'draft'
   | 'watching';
 
 export type GitHubPrSortOrder = 'updated' | 'attentionFirst';
+
+export type FilterableGitHubPullRequest = DaemonGitHubPullRequest & {
+  isDraft?: boolean;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  unresolvedReviewThreads?: number;
+  verification?: { status?: string; headSha?: string } | null;
+};
 
 export const PR_LIST_DEFAULT_LIMIT = 30;
 export const PR_LIST_LOAD_MORE_STEPS = [30, 60, 100] as const;
@@ -35,10 +49,135 @@ export function nextPrListLimit(current: number): number | null {
   return null;
 }
 
-export function isPrNeedsAttention(
-  pr: Pick<DaemonGitHubPullRequest, 'checks' | 'reviewDecision'>,
+function getEffectiveVerificationStatus(
+  pr: Pick<FilterableGitHubPullRequest, 'headSha' | 'verification'>,
+): string {
+  const verification = pr.verification;
+  if (!verification?.status) return '';
+  if (pr.headSha && !matchesHexShaPrefix(verification.headSha, pr.headSha)) {
+    return '';
+  }
+  return verification.status.trim().toLowerCase();
+}
+
+export function isPrVerificationFailed(
+  pr: Pick<FilterableGitHubPullRequest, 'headSha' | 'verification'>,
 ): boolean {
-  return pr.checks === 'failing' || pr.reviewDecision === 'changes_requested';
+  return getEffectiveVerificationStatus(pr) === 'failed';
+}
+
+function isPrVerificationBlockingReady(
+  pr: Pick<FilterableGitHubPullRequest, 'headSha' | 'verification'>,
+): boolean {
+  const status = getEffectiveVerificationStatus(pr);
+  return (
+    status === 'failed' ||
+    status === 'running' ||
+    status === 'inconclusive' ||
+    status === 'incomplete'
+  );
+}
+
+/**
+ * Enriches workspace PR list items with live session/watch PR activity
+ * (verification status, unresolved review threads, fallback mergeability)
+ * while guarding against stale-head carryover.
+ */
+export function enrichGitHubPullRequestsWithActivity(
+  prs: readonly DaemonGitHubPullRequest[],
+  activityByPrUrl?: ReadonlyMap<string, DaemonSessionPrActivity>,
+): FilterableGitHubPullRequest[] {
+  if (!activityByPrUrl || activityByPrUrl.size === 0) {
+    return [...prs];
+  }
+  return prs.map((pr) => {
+    const key = canonicalSessionPrUrl(pr.url);
+    const activity = key ? activityByPrUrl.get(key) : undefined;
+    if (!activity) return pr;
+
+    const prHead = pr.headSha;
+    const activityMatchesHead =
+      !prHead ||
+      !activity.headSha ||
+      matchesHexShaPrefix(activity.headSha, prHead);
+    const effectiveHead = prHead ?? activity.headSha;
+
+    const mergeable: FilterableGitHubPullRequest['mergeable'] =
+      pr.mergeable === 'mergeable' || pr.mergeable === 'conflicting'
+        ? pr.mergeable
+        : activityMatchesHead &&
+            (activity.mergeable === 'mergeable' ||
+              activity.mergeable === 'conflicting')
+          ? activity.mergeable
+          : pr.mergeable;
+
+    const unresolvedReviewThreads =
+      activityMatchesHead &&
+      typeof activity.unresolvedReviewThreads === 'number'
+        ? activity.unresolvedReviewThreads
+        : undefined;
+
+    const verification =
+      activity.verification &&
+      effectiveHead &&
+      matchesHexShaPrefix(activity.verification.headSha, effectiveHead)
+        ? activity.verification
+        : undefined;
+
+    return {
+      ...pr,
+      ...(effectiveHead ? { headSha: effectiveHead } : {}),
+      ...(mergeable ? { mergeable } : {}),
+      ...(unresolvedReviewThreads !== undefined
+        ? { unresolvedReviewThreads }
+        : {}),
+      ...(verification ? { verification } : {}),
+    };
+  });
+}
+
+export function isPrNeedsAttention(
+  pr: Pick<
+    FilterableGitHubPullRequest,
+    | 'checks'
+    | 'reviewDecision'
+    | 'headSha'
+    | 'mergeable'
+    | 'unresolvedReviewThreads'
+    | 'verification'
+  >,
+): boolean {
+  return (
+    pr.checks === 'failing' ||
+    pr.reviewDecision === 'changes_requested' ||
+    pr.mergeable === 'conflicting' ||
+    (pr.unresolvedReviewThreads ?? 0) > 0 ||
+    isPrVerificationFailed(pr)
+  );
+}
+
+export function isPrReadyToMerge(
+  pr: Pick<
+    FilterableGitHubPullRequest,
+    | 'state'
+    | 'isDraft'
+    | 'headSha'
+    | 'reviewDecision'
+    | 'checks'
+    | 'mergeable'
+    | 'unresolvedReviewThreads'
+    | 'verification'
+  >,
+): boolean {
+  return (
+    pr.state === 'open' &&
+    pr.isDraft !== true &&
+    pr.reviewDecision === 'approved' &&
+    pr.checks === 'passing' &&
+    pr.mergeable !== 'conflicting' &&
+    (pr.unresolvedReviewThreads ?? 0) === 0 &&
+    !isPrVerificationBlockingReady(pr)
+  );
 }
 
 export function isPrActivelyWatched(
@@ -97,13 +236,26 @@ export function matchesPrLocalSearch(
 }
 
 function attentionRank(
-  pr: Pick<DaemonGitHubPullRequest, 'checks' | 'reviewDecision'>,
+  pr: Pick<
+    FilterableGitHubPullRequest,
+    | 'checks'
+    | 'reviewDecision'
+    | 'headSha'
+    | 'mergeable'
+    | 'unresolvedReviewThreads'
+    | 'verification'
+  >,
 ): number {
-  if (pr.checks === 'failing' && pr.reviewDecision === 'changes_requested') {
-    return 3;
-  }
-  if (pr.checks === 'failing') return 2;
-  if (pr.reviewDecision === 'changes_requested') return 1;
+  const severe =
+    pr.checks === 'failing' ||
+    pr.mergeable === 'conflicting' ||
+    isPrVerificationFailed(pr);
+  const review =
+    pr.reviewDecision === 'changes_requested' ||
+    (pr.unresolvedReviewThreads ?? 0) > 0;
+  if (severe && review) return 3;
+  if (severe) return 2;
+  if (review) return 1;
   return 0;
 }
 
@@ -114,16 +266,17 @@ export interface FilterAndSortPullRequestsOptions {
   watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>;
 }
 
-export function filterAndSortPullRequests(
-  prs: readonly DaemonGitHubPullRequest[],
-  options: FilterAndSortPullRequestsOptions,
-): DaemonGitHubPullRequest[] {
+export function filterAndSortPullRequests<
+  T extends FilterableGitHubPullRequest,
+>(prs: readonly T[], options: FilterAndSortPullRequestsOptions): T[] {
   const { search, quickFilter, sortOrder, watchIndex } = options;
   const filtered = prs.filter((pr) => {
     if (!matchesPrLocalSearch(pr, search)) return false;
     switch (quickFilter) {
       case 'attention':
         return isPrNeedsAttention(pr);
+      case 'ready_to_merge':
+        return isPrReadyToMerge(pr);
       case 'draft':
         return pr.state === 'draft';
       case 'watching':
@@ -150,23 +303,26 @@ export function filterAndSortPullRequests(
 export interface PrQuickFilterCounts {
   all: number;
   attention: number;
+  readyToMerge: number;
   draft: number;
   watching: number;
 }
 
 export function computePrQuickFilterCounts(
-  prs: readonly DaemonGitHubPullRequest[],
+  prs: readonly FilterableGitHubPullRequest[],
   watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>,
 ): PrQuickFilterCounts {
   let attention = 0;
+  let readyToMerge = 0;
   let draft = 0;
   let watching = 0;
   for (const pr of prs) {
     if (isPrNeedsAttention(pr)) attention += 1;
+    if (isPrReadyToMerge(pr)) readyToMerge += 1;
     if (pr.state === 'draft') draft += 1;
     if (isPrActivelyWatched(pr, watchIndex)) watching += 1;
   }
-  return { all: prs.length, attention, draft, watching };
+  return { all: prs.length, attention, readyToMerge, draft, watching };
 }
 
 export interface FormattedPrBranchDisplay {

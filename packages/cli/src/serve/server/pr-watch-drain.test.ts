@@ -255,6 +255,62 @@ describe('buildDrainPrompt', () => {
     const roleAware = buildDrainPrompt(state, entry, recipient, actions);
     expect(roleAware).toContain('Please fix owner/repo #42');
   });
+
+  it('includes Verification line only when failing verification matches current headSha', () => {
+    const recipient: PrWatchRecipient = {
+      sessionId: 's1',
+      workspaceCwd: '/ws',
+      url: prUrl(),
+      role: 'fix',
+    };
+    const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const matching = pendingState({
+      headSha,
+      verification: {
+        status: 'failed',
+        reason: 'findings',
+        headSha: 'A1B2C3D',
+        assertionsPassed: 3,
+        assertionsFailed: 2,
+        assertionsTotal: 5,
+        updatedAt: T0,
+      },
+    });
+    const promptWithMatch = buildDrainPrompt(
+      matching,
+      matching.pending![0],
+      recipient,
+      undefined,
+    );
+    expect(promptWithMatch).toContain(
+      'Verification: failed, reason=findings, assertions=2/5 failed',
+    );
+
+    const stale = pendingState({
+      headSha,
+      verification: {
+        status: 'failed',
+        reason: 'findings',
+        headSha: 'bbbbbbb',
+        updatedAt: T0,
+      },
+    });
+    expect(
+      buildDrainPrompt(stale, stale.pending![0], recipient, undefined),
+    ).not.toContain('Verification:');
+
+    const passed = pendingState({
+      headSha,
+      verification: {
+        status: 'passed',
+        headSha,
+        updatedAt: T0,
+      },
+    });
+    expect(
+      buildDrainPrompt(passed, passed.pending![0], recipient, undefined),
+    ).not.toContain('Verification:');
+  });
 });
 
 describe('buildDrainPrompt language', () => {

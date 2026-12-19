@@ -72,6 +72,7 @@ interface WatchCompactRowCommonProps {
   onExpandedChange?: (expanded: boolean) => void;
   badges?: ReactNode;
   auditBadge?: ReactNode;
+  quickAction?: ReactNode;
   className?: string;
   testId?: string;
 }
@@ -461,6 +462,8 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
       chip = status;
       const activityParts = item.activity
         ? [
+            item.hasFailingVerification &&
+              t('watchFleet.badge.verificationFailed'),
             activityLabel(checkLabels, item.activity.checks, t),
             activityLabel(reviewLabels, item.activity.reviewDecision, t),
             item.activity.observedAt &&
@@ -574,6 +577,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
           </div>
           {meta && <div className={styles.lineTwo}>{meta}</div>}
         </div>
+        {props.quickAction}
         <button
           type="button"
           className={styles.toggle}

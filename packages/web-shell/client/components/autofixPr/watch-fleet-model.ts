@@ -13,6 +13,7 @@ import {
   prKeyToPrUrl,
   type IndexedAutofixPrWatch,
 } from '../../utils/autofixPrWatches';
+import { matchesHexShaPrefix } from '../../utils/prAttention';
 import {
   getApplicableAuditEntry,
   isAuditActivePhase,
@@ -411,6 +412,7 @@ export interface ClassifiedFleetPr {
   isQueued: boolean;
   isAutonomous: boolean;
   hasConflict: boolean;
+  hasFailingVerification?: boolean;
   needsHumanCount: number;
   queuePosition?: number;
   fleetState?: AutofixPrFleetItemState;
@@ -443,6 +445,40 @@ function isMergeStateReady(value: string | undefined): boolean {
   const normalized = normalizeLower(value);
   return (
     normalized === '' || normalized === 'clean' || normalized === 'has_hooks'
+  );
+}
+
+function getCurrentHeadVerificationStatus(
+  activity: WatchFleetPrActivityInput | undefined,
+  effectiveHeadSha: string | undefined,
+): string {
+  const verification = activity?.verification;
+  if (!verification) return '';
+  if (!matchesHexShaPrefix(verification.headSha, effectiveHeadSha)) {
+    return '';
+  }
+  return normalizeLower(verification.status);
+}
+
+function isVerificationFailingForHead(
+  activity: WatchFleetPrActivityInput | undefined,
+  effectiveHeadSha: string | undefined,
+): boolean {
+  return (
+    getCurrentHeadVerificationStatus(activity, effectiveHeadSha) === 'failed'
+  );
+}
+
+function isVerificationBlockingReadyToMerge(
+  activity: WatchFleetPrActivityInput | undefined,
+  effectiveHeadSha: string | undefined,
+): boolean {
+  const status = getCurrentHeadVerificationStatus(activity, effectiveHeadSha);
+  return (
+    status === 'failed' ||
+    status === 'running' ||
+    status === 'inconclusive' ||
+    status === 'incomplete'
   );
 }
 
@@ -516,12 +552,21 @@ export function classifyPrDecisionBucket(input: {
     activity?.mergeable,
     activity?.mergeStateStatus,
   );
+  const hasFailingVerification = isVerificationFailingForHead(
+    activity,
+    effectiveHeadSha,
+  );
+  const verificationBlocksReadyToMerge = isVerificationBlockingReadyToMerge(
+    activity,
+    effectiveHeadSha,
+  );
   const isFleetBlockedOrFailed =
     fleetState === 'blocked' || fleetState === 'failed';
 
   if (
     needsHumanCount > 0 ||
     hasConflict ||
+    hasFailingVerification ||
     isFleetBlockedOrFailed ||
     phase === 'needs_human' ||
     phase === 'abandonedFix' ||
@@ -569,6 +614,7 @@ export function classifyPrDecisionBucket(input: {
 
   if (
     !auditBlocksReadyToMerge &&
+    !verificationBlocksReadyToMerge &&
     !isDraft &&
     isApprovedDecision(activity?.reviewDecision) &&
     isChecksPassing(activity?.checks) &&
@@ -637,6 +683,10 @@ export function classifyOpenPrFleet(
       input.activity?.headSha ??
       input.headSha ??
       input.watchEntry?.watch.headSha;
+    const hasFailingVerification = isVerificationFailingForHead(
+      input.activity,
+      effectiveHeadSha,
+    );
     const bucket = classifyPrDecisionBucket({
       activity: input.activity,
       watchEntry: input.watchEntry,
@@ -691,6 +741,7 @@ export function classifyOpenPrFleet(
       isQueued,
       isAutonomous,
       hasConflict,
+      hasFailingVerification,
       needsHumanCount,
       ...(input.fleetItem?.queuePosition !== undefined
         ? { queuePosition: input.fleetItem.queuePosition }

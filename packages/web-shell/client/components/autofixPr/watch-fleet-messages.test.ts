@@ -70,6 +70,8 @@ describe('watch-fleet i18n catalog parity & transcript stub', () => {
       total: 4,
       position: 2,
       started: 3,
+      merged: 2,
+      autoMerged: 1,
       failed: 1,
       files: 3,
       prs: 2,

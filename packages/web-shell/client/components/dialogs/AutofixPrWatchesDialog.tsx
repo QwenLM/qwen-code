@@ -64,6 +64,11 @@ import {
   AutofixPrFleetBar,
   WatchFleetPrBadges,
 } from '../autofixPr/AutofixPrFleetBar';
+import { useWatchFleetBatchMerge } from '../autofixPr/watch-fleet-batch-merge';
+import {
+  WatchFleetBatchMergeDialog,
+  WatchFleetRowMergeButton,
+} from '../autofixPr/WatchFleetBatchMergeDialog';
 import { useAutofixPrFleet } from '../autofixPr/use-autofix-pr-fleet';
 import { useLocallyStartedPrs } from '../autofixPr/use-locally-started-prs';
 import {
@@ -1338,6 +1343,23 @@ export function AutofixPrWatchesDialog({
       .retryFailed()
       .then((summary) => recordStarted(summary, targets));
   };
+  const batchMerge = useWatchFleetBatchMerge({
+    visibleClassified: [...firstCard.values()].flatMap(
+      (c) => c.classified ?? [],
+    ),
+    watchSelectedTargets: selection.selectedTargets,
+    decisionFilter,
+    disabled:
+      !client ||
+      fleet.busyAction !== null ||
+      busyRow !== null ||
+      selection.submitting,
+    onRefreshAfterMerge: () => {
+      void (watches.refresh ?? watches.reload)();
+      void fleet.reloadFleet();
+      setTasksReloadTick((n) => n + 1);
+    },
+  });
   const renderCard = (card: VisibleCard) => {
     const { classified, key } = card;
     const first = firstCard.get(key) === card;
@@ -1346,21 +1368,23 @@ export function AutofixPrWatchesDialog({
     const common = {
       defaultExpanded: targeted,
       auditBadge: first && renderAuditBadge(classified),
-      selection:
-        first && classified && selection.isSelectable(classified)
-          ? {
-              checked: selection.isSelected(classified),
-              label: t('watchFleet.selection.selectPr', {
-                pr: classified.prNumber,
-                repo: classified.repo ?? classified.prKey.split('#')[0],
-              }),
-              disabled:
-                fleet.busyAction !== null ||
-                busyRow !== null ||
-                selection.submitting,
-              onCheckedChange: () => selection.toggle(classified),
-            }
-          : undefined,
+      quickAction: first && (
+        <WatchFleetRowMergeButton
+          item={classified}
+          disabled={batchMerge.disabled}
+          onMerge={batchMerge.openSingleMerge}
+        />
+      ),
+      selection: first
+        ? batchMerge.resolveRowSelection(
+            classified,
+            selection,
+            (pr, repo) => t('watchFleet.selection.selectPr', { pr, repo }),
+            fleet.busyAction !== null ||
+              busyRow !== null ||
+              selection.submitting,
+          )
+        : undefined,
     };
     const renderKey = targeted ? `${rowKey}:${targetNonce ?? 0}` : rowKey;
     const badges = first && classified && (
@@ -1677,6 +1701,7 @@ export function AutofixPrWatchesDialog({
             onStartSelected: startSelected,
             onRetryFailed: retryFailed,
           }}
+          batchMerge={batchMerge.barAction}
           preferences={fleet.preferences}
           onModeChange={fleet.setMode}
           onAuditOnStartChange={fleet.setAuditOnStart}
@@ -1802,6 +1827,11 @@ export function AutofixPrWatchesDialog({
           onClose={() => setShowStartDialog(false)}
         />
       )}
+      <WatchFleetBatchMergeDialog
+        targets={batchMerge.dialogTargets}
+        client={client}
+        onClose={batchMerge.closeDialog}
+      />
     </div>
   );
 }

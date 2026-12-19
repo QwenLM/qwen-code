@@ -930,4 +930,60 @@ describe('classifyPrDecisionBucket & classifyOpenPrFleet', () => {
       selectBatchWatchTargets(fleet).map((item) => item.prNumber),
     ).not.toContain(20);
   });
+
+  it('classifies matching-head verification failure as needs_human and conservatively blocks ready_to_merge on non-passed verification', () => {
+    const HEAD = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const ready = {
+      observedAt: '2026-12-19T00:00:00Z',
+      headSha: HEAD,
+      isDraft: false,
+      reviewDecision: 'approved',
+      checks: 'passing',
+      unresolvedReviewThreads: 0,
+      mergeable: 'mergeable',
+      mergeStateStatus: 'clean',
+    };
+    const withVerify = (
+      status: 'failed' | 'running' | 'inconclusive' | 'incomplete' | 'passed',
+      headSha = HEAD,
+    ) => ({
+      ...ready,
+      verification: { status, headSha, updatedAt: '2026-12-19T00:01:00Z' },
+    });
+
+    // Matching-head verification failure → needs_human, never ready_to_merge.
+    expect(
+      classifyPrDecisionBucket({ activity: withVerify('failed', 'A1B2C3D') }),
+    ).toBe('needs_human');
+
+    // Non-passed current-head statuses conservatively block ready_to_merge.
+    for (const status of ['running', 'inconclusive', 'incomplete'] as const) {
+      expect(
+        classifyPrDecisionBucket({ activity: withVerify(status) }),
+      ).not.toBe('ready_to_merge');
+    }
+
+    // Passed current-head and stale-head failures do not block ready_to_merge.
+    expect(classifyPrDecisionBucket({ activity: withVerify('passed') })).toBe(
+      'ready_to_merge',
+    );
+    expect(
+      classifyPrDecisionBucket({
+        activity: withVerify('failed', 'b'.repeat(40)),
+      }),
+    ).toBe('ready_to_merge');
+
+    // classifyOpenPrFleet exposes hasFailingVerification accurately.
+    const [item] = classifyOpenPrFleet([
+      {
+        prNumber: 901,
+        prUrl: 'https://github.com/acme/widgets/pull/901',
+        prState: 'open',
+        workspaceCwd: '/repo',
+        activity: withVerify('failed', 'a1b2c3d'),
+      },
+    ]);
+    expect(item?.bucket).toBe('needs_human');
+    expect(item?.hasFailingVerification).toBe(true);
+  });
 });

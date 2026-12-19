@@ -5,23 +5,25 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { DaemonGitHubPullRequest } from '@qwen-code/sdk/daemon';
 import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
 import {
   computePrQuickFilterCounts,
+  enrichGitHubPullRequestsWithActivity,
   filterAndSortPullRequests,
   formatPrBranchDisplay,
   isLocalOnlySearchQuery,
   isPrActivelyWatched,
   isPrNeedsAttention,
+  isPrReadyToMerge,
   matchesPrLocalSearch,
   nextPrListLimit,
   sanitizeServerSearchQuery,
+  type FilterableGitHubPullRequest,
 } from './github-prs-filter-model';
 
 function makePr(
-  overrides: Partial<DaemonGitHubPullRequest> = {},
-): DaemonGitHubPullRequest {
+  overrides: Partial<FilterableGitHubPullRequest> = {},
+): FilterableGitHubPullRequest {
   return {
     number: 100,
     title: 'Improve PR menu filtering',
@@ -192,9 +194,217 @@ describe('github-prs-filter-model', () => {
     expect(computePrQuickFilterCounts(input, watchIndex)).toEqual({
       all: 3,
       attention: 2,
+      readyToMerge: 1,
       draft: 0,
       watching: 1,
     });
+  });
+
+  it('recognizes conflicts, unresolved review threads, and failing verification in isPrNeedsAttention and supports ready_to_merge quick filter', () => {
+    const ready = makePr({
+      number: 201,
+      state: 'open',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      mergeable: 'mergeable',
+      verification: { status: 'passed' },
+    });
+    const conflicting = makePr({
+      number: 202,
+      state: 'open',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      mergeable: 'conflicting',
+    });
+    const unresolved = makePr({
+      number: 203,
+      state: 'open',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      unresolvedReviewThreads: 2,
+    });
+    const verifyFailed = makePr({
+      number: 204,
+      state: 'open',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      verification: { status: 'failed' },
+    });
+    const draftFlag = makePr({
+      number: 205,
+      state: 'open',
+      isDraft: true,
+      reviewDecision: 'approved',
+      checks: 'passing',
+    });
+    const merged = makePr({
+      number: 206,
+      state: 'merged',
+      reviewDecision: 'approved',
+      checks: 'passing',
+    });
+
+    expect(isPrNeedsAttention(ready)).toBe(false);
+    expect(isPrNeedsAttention(conflicting)).toBe(true);
+    expect(isPrNeedsAttention(unresolved)).toBe(true);
+    expect(isPrNeedsAttention(verifyFailed)).toBe(true);
+
+    expect(isPrReadyToMerge(ready)).toBe(true);
+    expect(isPrReadyToMerge(conflicting)).toBe(false);
+    expect(isPrReadyToMerge(unresolved)).toBe(false);
+    expect(isPrReadyToMerge(verifyFailed)).toBe(false);
+    expect(isPrReadyToMerge(draftFlag)).toBe(false);
+    expect(isPrReadyToMerge(merged)).toBe(false);
+
+    const all = [
+      ready,
+      conflicting,
+      unresolved,
+      verifyFailed,
+      draftFlag,
+      merged,
+    ];
+    expect(
+      filterAndSortPullRequests(all, {
+        search: '',
+        quickFilter: 'ready_to_merge',
+        sortOrder: 'updated',
+      }).map((p) => p.number),
+    ).toEqual([201]);
+    expect(
+      filterAndSortPullRequests(all, {
+        search: '',
+        quickFilter: 'attention',
+        sortOrder: 'attentionFirst',
+      })
+        .map((p) => p.number)
+        .sort((a, b) => a - b),
+    ).toEqual([202, 203, 204]);
+  });
+
+  it('enriches PR list items with live session activity while blocking stale-head verification carryover', () => {
+    const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const HEAD_B = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
+    const prs = [
+      makePr({
+        number: 301,
+        url: 'https://github.com/o/r/pull/301',
+        headSha: HEAD_A,
+        mergeable: 'mergeable',
+      }),
+      makePr({
+        number: 302,
+        url: 'https://github.com/o/r/pull/302',
+        headSha: HEAD_B,
+        mergeable: 'mergeable',
+      }),
+      makePr({
+        number: 303,
+        url: 'https://github.com/o/r/pull/303',
+        headSha: HEAD_A,
+        mergeable: 'unknown',
+      }),
+    ];
+    const activityByPrUrl = new Map([
+      [
+        'https://github.com/o/r/pull/301',
+        {
+          observedAt: '2026-12-19T00:01:00Z',
+          headSha: HEAD_A,
+          unresolvedReviewThreads: 1,
+          verification: {
+            status: 'failed' as const,
+            headSha: HEAD_A.slice(0, 7).toUpperCase(),
+            updatedAt: '2026-12-19T00:01:00Z',
+          },
+        },
+      ],
+      [
+        'https://github.com/o/r/pull/302',
+        {
+          observedAt: '2026-12-19T00:01:00Z',
+          headSha: HEAD_A,
+          unresolvedReviewThreads: 3,
+          verification: {
+            status: 'failed' as const,
+            headSha: HEAD_A,
+            updatedAt: '2026-12-19T00:01:00Z',
+          },
+        },
+      ],
+      [
+        'https://github.com/o/r/pull/303',
+        {
+          observedAt: '2026-12-19T00:01:00Z',
+          headSha: HEAD_A,
+          mergeable: 'conflicting' as const,
+          verification: {
+            status: 'running' as const,
+            headSha: HEAD_A,
+            updatedAt: '2026-12-19T00:01:00Z',
+          },
+        },
+      ],
+    ]);
+
+    const enriched = enrichGitHubPullRequestsWithActivity(prs, activityByPrUrl);
+    // PR #301: matching head verification failure + unresolved threads -> attention, not ready.
+    expect(isPrNeedsAttention(enriched[0]!)).toBe(true);
+    expect(isPrReadyToMerge(enriched[0]!)).toBe(false);
+
+    // PR #302: stale-head activity pointing at HEAD_A does not poison HEAD_B.
+    expect(isPrNeedsAttention(enriched[1]!)).toBe(false);
+    expect(isPrReadyToMerge(enriched[1]!)).toBe(true);
+
+    // PR #303: fallback mergeable='conflicting' from matching-head activity + running verification.
+    expect(enriched[2]?.mergeable).toBe('conflicting');
+    expect(isPrNeedsAttention(enriched[2]!)).toBe(true);
+    expect(isPrReadyToMerge(enriched[2]!)).toBe(false);
+
+    // Verification missing headSha on a PR with a known headSha is ignored fail-closed.
+    const missingVerifyHead = makePr({
+      number: 304,
+      headSha: HEAD_A,
+      mergeable: 'mergeable',
+      verification: { status: 'failed' },
+    });
+    expect(isPrNeedsAttention(missingVerifyHead)).toBe(false);
+    expect(isPrReadyToMerge(missingVerifyHead)).toBe(true);
+
+    // attentionFirst ranks verification-failed + review issues above single severe, review-only, and clean PRs.
+    const cleanLatest = makePr({
+      number: 401,
+      updatedAt: 900,
+      checks: 'passing',
+      reviewDecision: 'approved',
+    });
+    const reviewOnly = makePr({
+      number: 402,
+      updatedAt: 800,
+      checks: 'passing',
+      unresolvedReviewThreads: 1,
+    });
+    const verifyOnly = makePr({
+      number: 403,
+      updatedAt: 700,
+      headSha: HEAD_A,
+      checks: 'passing',
+      verification: { status: 'failed', headSha: HEAD_A },
+    });
+    const verifyAndReview = makePr({
+      number: 404,
+      updatedAt: 600,
+      headSha: HEAD_A,
+      checks: 'passing',
+      unresolvedReviewThreads: 2,
+      verification: { status: 'failed', headSha: HEAD_A },
+    });
+    expect(
+      filterAndSortPullRequests(
+        [cleanLatest, reviewOnly, verifyOnly, verifyAndReview],
+        { search: '', quickFilter: 'all', sortOrder: 'attentionFirst' },
+      ).map((p) => p.number),
+    ).toEqual([404, 403, 402, 401]);
   });
 
   it('breaks attentionFirst ties by PR number descending while updated stays pure updatedAt order', () => {
@@ -285,7 +495,13 @@ describe('github-prs-filter-model', () => {
     expect(draftOnly.map((p) => p.number)).toEqual([12]);
 
     const counts = computePrQuickFilterCounts(input);
-    expect(counts).toEqual({ all: 3, attention: 2, draft: 1, watching: 0 });
+    expect(counts).toEqual({
+      all: 3,
+      attention: 2,
+      readyToMerge: 0,
+      draft: 1,
+      watching: 0,
+    });
   });
 
   it('formats stacked PR target branches when baseRefName is non-default', () => {

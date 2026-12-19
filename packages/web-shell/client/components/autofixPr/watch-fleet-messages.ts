@@ -83,8 +83,37 @@ export const WATCH_FLEET_MESSAGES_EN: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': 'Unwatched',
   'watchFleet.badge.starting': 'Starting…',
   'watchFleet.badge.conflict': 'Merge conflict',
+  'watchFleet.badge.verificationFailed': 'Verification failed',
   'watchFleet.badge.blocked': 'Blocked',
   'watchFleet.badge.failed': 'Failed',
+  'watchFleet.action.merge': 'Merge',
+  'watchFleet.batchMerge.action': (v) => `Batch merge (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `Merge PR #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `Batch merge PRs (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    'Each PR is verified for latest HEAD SHA and mergeability before merging sequentially.',
+  'watchFleet.batchMerge.methodLabel': 'Merge method',
+  'watchFleet.batchMerge.method.squash': 'Squash',
+  'watchFleet.batchMerge.method.merge': 'Merge commit',
+  'watchFleet.batchMerge.method.rebase': 'Rebase',
+  'watchFleet.batchMerge.autoMergeFallback':
+    'Enable Auto-Merge if blocked by branch protection',
+  'watchFleet.batchMerge.confirmSingle': 'Confirm merge',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `Confirm merge (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': 'Stop remaining',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `Retry failed (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': 'Pending',
+  'watchFleet.batchMerge.status.running': 'Merging…',
+  'watchFleet.batchMerge.status.merged': 'Merged',
+  'watchFleet.batchMerge.status.auto_merged': 'Auto-merge enabled',
+  'watchFleet.batchMerge.status.failed': 'Failed',
+  'watchFleet.batchMerge.summary': (v) =>
+    `Merged ${v?.['merged'] ?? 0} · Auto-merge ${v?.['autoMerged'] ?? 0} · Failed ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable':
+    'Daemon client is unavailable for merging.',
   'watchFleet.audit.phase.queued': 'Auditing (Queued)',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `Auditing (Open-ended ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,
@@ -211,8 +240,37 @@ export const WATCH_FLEET_MESSAGES_ZH: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': '未监视',
   'watchFleet.badge.starting': '启动中…',
   'watchFleet.badge.conflict': '合并冲突',
+  'watchFleet.badge.verificationFailed': '验证失败',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失败',
+  'watchFleet.action.merge': '合并',
+  'watchFleet.batchMerge.action': (v) => `批量合并 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `合并 PR #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `批量合并 PR (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    '将按顺序逐条核验最新 HEAD SHA 与可合并状态后再执行合并。',
+  'watchFleet.batchMerge.methodLabel': '合并方式',
+  'watchFleet.batchMerge.method.squash': '压缩合并',
+  'watchFleet.batchMerge.method.merge': '合并提交',
+  'watchFleet.batchMerge.method.rebase': '变基合并',
+  'watchFleet.batchMerge.autoMergeFallback':
+    '分支保护阻断时尝试开启自动合并 (Auto-Merge)',
+  'watchFleet.batchMerge.confirmSingle': '确认合并',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `确认合并 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': '停止剩余项',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `重试失败项 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': '待执行',
+  'watchFleet.batchMerge.status.running': '合并中…',
+  'watchFleet.batchMerge.status.merged': '已合并',
+  'watchFleet.batchMerge.status.auto_merged': '已开启自动合并',
+  'watchFleet.batchMerge.status.failed': '失败',
+  'watchFleet.batchMerge.summary': (v) =>
+    `已合并 ${v?.['merged'] ?? 0} · 自动合并 ${v?.['autoMerged'] ?? 0} · 失败 ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable':
+    '当前守护进程客户端不可用，无法执行合并。',
   'watchFleet.audit.phase.queued': '审计排队中',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `审计中（无方向 ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0}）`,
@@ -329,8 +387,37 @@ export const WATCH_FLEET_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': '未監視',
   'watchFleet.badge.starting': '啟動中…',
   'watchFleet.badge.conflict': '合併衝突',
+  'watchFleet.badge.verificationFailed': '驗證失敗',
   'watchFleet.badge.blocked': '已阻塞',
   'watchFleet.badge.failed': '失敗',
+  'watchFleet.action.merge': '合併',
+  'watchFleet.batchMerge.action': (v) => `批次合併 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `合併 PR #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `批次合併 PR (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    '將依序逐條核驗最新 HEAD SHA 與可合併狀態後再執行合併。',
+  'watchFleet.batchMerge.methodLabel': '合併方式',
+  'watchFleet.batchMerge.method.squash': '壓縮合併',
+  'watchFleet.batchMerge.method.merge': '合併提交',
+  'watchFleet.batchMerge.method.rebase': '變基合併',
+  'watchFleet.batchMerge.autoMergeFallback':
+    '分支保護阻斷時嘗試開啟自動合併 (Auto-Merge)',
+  'watchFleet.batchMerge.confirmSingle': '確認合併',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `確認合併 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': '停止剩餘項目',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `重試失敗項目 (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': '待執行',
+  'watchFleet.batchMerge.status.running': '合併中…',
+  'watchFleet.batchMerge.status.merged': '已合併',
+  'watchFleet.batchMerge.status.auto_merged': '已開啟自動合併',
+  'watchFleet.batchMerge.status.failed': '失敗',
+  'watchFleet.batchMerge.summary': (v) =>
+    `已合併 ${v?.['merged'] ?? 0} · 自動合併 ${v?.['autoMerged'] ?? 0} · 失敗 ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable':
+    '目前背景服務用戶端無法使用，無法執行合併。',
   'watchFleet.audit.phase.queued': '審計排隊中',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `審計中（無方向 ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0}）`,
@@ -453,8 +540,37 @@ export const WATCH_FLEET_MESSAGES_RU: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': 'Без наблюдения',
   'watchFleet.badge.starting': 'Запуск…',
   'watchFleet.badge.conflict': 'Конфликт слияния',
+  'watchFleet.badge.verificationFailed': 'Ошибка проверки',
   'watchFleet.badge.blocked': 'Заблокировано',
   'watchFleet.badge.failed': 'Ошибка',
+  'watchFleet.action.merge': 'Слить',
+  'watchFleet.batchMerge.action': (v) =>
+    `Пакетное слияние (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) => `Слияние PR #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `Пакетное слияние PR (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    'Перед последовательным слиянием для каждого PR проверяются актуальный HEAD SHA и возможность слияния.',
+  'watchFleet.batchMerge.methodLabel': 'Способ слияния',
+  'watchFleet.batchMerge.method.squash': 'Сжатие (Squash)',
+  'watchFleet.batchMerge.method.merge': 'Коммит слияния',
+  'watchFleet.batchMerge.method.rebase': 'Перебазирование',
+  'watchFleet.batchMerge.autoMergeFallback':
+    'Включить автослияние при блокировке защитой ветки',
+  'watchFleet.batchMerge.confirmSingle': 'Подтвердить слияние',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `Подтвердить слияние (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': 'Остановить оставшиеся',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `Повторить ошибки (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': 'В ожидании',
+  'watchFleet.batchMerge.status.running': 'Слияние…',
+  'watchFleet.batchMerge.status.merged': 'Слит',
+  'watchFleet.batchMerge.status.auto_merged': 'Автослияние включено',
+  'watchFleet.batchMerge.status.failed': 'Ошибка',
+  'watchFleet.batchMerge.summary': (v) =>
+    `Слито ${v?.['merged'] ?? 0} · Автослияние ${v?.['autoMerged'] ?? 0} · Ошибки ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable': 'Клиент демона недоступен для слияния.',
   'watchFleet.audit.phase.queued': 'Аудит (в очереди)',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `Аудит (свободный ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,
@@ -586,8 +702,37 @@ export const WATCH_FLEET_MESSAGES_AR: Record<string, MessageEntry> = {
   'watchFleet.badge.unwatched': 'غير مراقب',
   'watchFleet.badge.starting': 'جارٍ البدء…',
   'watchFleet.badge.conflict': 'تعارض دمج',
+  'watchFleet.badge.verificationFailed': 'فشل التحقق',
   'watchFleet.badge.blocked': 'محظور',
   'watchFleet.badge.failed': 'فشل',
+  'watchFleet.action.merge': 'دمج',
+  'watchFleet.batchMerge.action': (v) => `دمج جماعي (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.titleSingle': (v) =>
+    `دمج طلب السحب #${v?.['pr'] ?? ''}`,
+  'watchFleet.batchMerge.titleBatch': (v) =>
+    `دمج جماعي لطلبات السحب (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.description':
+    'يتم التحقق من أحدث HEAD SHA وإمكانية الدمج لكل طلب سحب قبل الدمج بالتتابع.',
+  'watchFleet.batchMerge.methodLabel': 'طريقة الدمج',
+  'watchFleet.batchMerge.method.squash': 'دمج مضغوط',
+  'watchFleet.batchMerge.method.merge': 'التزام دمج',
+  'watchFleet.batchMerge.method.rebase': 'إعادة أساس',
+  'watchFleet.batchMerge.autoMergeFallback':
+    'تفعيل الدمج التلقائي عند الحظر بحماية الفرع',
+  'watchFleet.batchMerge.confirmSingle': 'تأكيد الدمج',
+  'watchFleet.batchMerge.confirmBatch': (v) =>
+    `تأكيد الدمج (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.stopRemaining': 'إيقاف المتبقي',
+  'watchFleet.batchMerge.retryFailed': (v) =>
+    `إعادة محاولة الفاشل (${v?.['count'] ?? 0})`,
+  'watchFleet.batchMerge.status.pending': 'قيد الانتظار',
+  'watchFleet.batchMerge.status.running': 'جارٍ الدمج…',
+  'watchFleet.batchMerge.status.merged': 'تم الدمج',
+  'watchFleet.batchMerge.status.auto_merged': 'تم تفعيل الدمج التلقائي',
+  'watchFleet.batchMerge.status.failed': 'فشل',
+  'watchFleet.batchMerge.summary': (v) =>
+    `تم الدمج ${v?.['merged'] ?? 0} · دمج تلقائي ${v?.['autoMerged'] ?? 0} · فشل ${v?.['failed'] ?? 0} / ${v?.['total'] ?? 0}`,
+  'watchFleet.batchMerge.unavailable': 'عميل الخادم غير متاح للدمج.',
   'watchFleet.audit.phase.queued': 'التدقيق (في الانتظار)',
   'watchFleet.audit.phase.openEndedProgress': (v) =>
     `قيد التدقيق (مفتوح ${v?.['completed'] ?? 0}/${v?.['required'] ?? 0})`,
