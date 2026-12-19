@@ -30,6 +30,7 @@ const mocks = vi.hoisted(() => {
   const release = vi.fn(async () => {});
   const ensureProcessManagedNpmVersionLease = vi.fn(async () => ({ release }));
   const registerDaemonCleanupRoutes = vi.fn();
+  const registerDaemonLogsRoutes = vi.fn();
   const registerDaemonStatusRoutes = vi.fn();
   const registerDaemonStorageInventoryRoute = vi.fn();
   const registerDaemonUpdateRoutes = vi.fn();
@@ -42,6 +43,7 @@ const mocks = vi.hoisted(() => {
     release,
     ensureProcessManagedNpmVersionLease,
     registerDaemonCleanupRoutes,
+    registerDaemonLogsRoutes,
     registerDaemonStatusRoutes,
     registerDaemonStorageInventoryRoute,
     registerDaemonUpdateRoutes,
@@ -57,6 +59,9 @@ vi.mock('../utils/managed-npm-update.js', () => ({
 }));
 vi.mock('./routes/daemon-cleanup.js', () => ({
   registerDaemonCleanupRoutes: mocks.registerDaemonCleanupRoutes,
+}));
+vi.mock('./routes/daemon-logs.js', () => ({
+  registerDaemonLogsRoutes: mocks.registerDaemonLogsRoutes,
 }));
 vi.mock('./routes/daemon-status.js', () => ({
   registerDaemonStatusRoutes: mocks.registerDaemonStatusRoutes,
@@ -116,6 +121,7 @@ describe('registerDaemonControlRoutes', () => {
     expect(mocks.registerDaemonStorageInventoryRoute).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
     expect(handle.getCleanupSnapshot()).toBeUndefined();
+    expect(mocks.registerDaemonLogsRoutes).toHaveBeenCalledTimes(1);
     expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledTimes(1);
   });
 

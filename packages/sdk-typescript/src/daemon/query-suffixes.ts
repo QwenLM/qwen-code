@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonLogsQuery } from './logs-types.js';
 import type {
   DaemonChannelEventsQuery,
   DaemonSessionListPageOptions,
@@ -102,6 +103,23 @@ export function daemonStatusQuerySuffix(
   }
   const query = params.toString();
   return query ? `?${query}` : '';
+}
+
+export function daemonLogsQuerySuffix(
+  query: DaemonLogsQuery | undefined,
+): string {
+  const params = new URLSearchParams();
+  if (query?.tailLines !== undefined) {
+    params.set('tailLines', String(query.tailLines));
+  }
+  if (query?.level !== undefined) {
+    params.set('level', query.level);
+  }
+  if (query?.search !== undefined && query.search.length > 0) {
+    params.set('search', query.search);
+  }
+  const encoded = params.toString();
+  return encoded ? `?${encoded}` : '';
 }
 
 export function channelEventsQuerySuffix(

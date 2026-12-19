@@ -1,0 +1,761 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as nodeFs from 'node:fs';
+import type {
+  DaemonLogEntry,
+  DaemonLogLevelFilter,
+  DaemonLogsResponse,
+} from '@qwen-code/sdk/daemon';
+import type { Application, Request, RequestHandler } from 'express';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import type { DaemonLogger } from '../daemon-logger.js';
+
+export const DEFAULT_DAEMON_LOG_TAIL_LINES = 200;
+export const MAX_DAEMON_LOG_TAIL_LINES = 500;
+export const MAX_DAEMON_LOG_SEARCH_LENGTH = 200;
+export const MAX_DAEMON_LOG_READ_BYTES = 512 * 1024;
+
+export interface DaemonLogsRouteDeps {
+  daemonLog?: DaemonLogger;
+  runtimeToken?: string;
+}
+
+type ParsedLogsQuery =
+  | {
+      ok: true;
+      tailLines: number;
+      level?: DaemonLogLevelFilter;
+      search?: string;
+    }
+  | {
+      ok: false;
+      code: 'invalid_tail_lines' | 'invalid_log_level' | 'invalid_log_search';
+      error: string;
+    };
+
+const VALID_LEVELS = new Set<DaemonLogLevelFilter>(['INFO', 'WARN', 'ERROR']);
+const DAEMON_LOG_HEADER_RE =
+  /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z) \[(INFO|WARN|ERROR)\] \[DAEMON\] (.*)$/;
+// Rejects ASCII C0 controls and DEL so user input cannot inject line breaks or
+// terminal escapes into query handling.
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+// Linear-time redaction patterns (no nested quantifiers or catastrophic
+// backtracking). Applied BEFORE search filtering so callers cannot probe
+// secret values via `?search=`. Closing quotes are optional at end-of-line so
+// truncated log lines with unclosed quotes still redact through the line end.
+const ESCAPED_QUOTED_VALUE =
+  '(?:"(?:[^"\\\\\\r\\n]|\\\\.)*(?:"|\\\\?$)|\'(?:[^\'\\\\\\r\\n]|\\\\.)*(?:\'|\\\\?$))';
+const BEARER_OR_BASIC_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
+// Bounded scheme length (RFC 3986 schemes are short) keeps worst-case matching
+// linear even on adversarial hyphenated text with no `://`.
+const URL_USERINFO_RE =
+  /(?<![A-Za-z0-9+.-])([a-z][a-z0-9+.-]{0,31}:\/\/)([^:@/\s]*):([^@/\s]+)@/gi;
+const AUTH_HEADER_QUOTED_RE = new RegExp(
+  `(["']?(?:proxy-)?authorization["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
+  'gi',
+);
+const DIGEST_AUTH_RE =
+  /\b((?:proxy-)?authorization\s*[:=]\s*Digest\s+)[^\r\n]*/gi;
+const AUTH_HEADER_UNQUOTED_RE =
+  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|(?:Bearer|Basic|Digest)\s+\[REDACTED\])(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
+// Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
+// without crossing into subsequent space-separated log fields.
+const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;"'&}\\]]+)`;
+const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
+  `((?<![A-Za-z0-9])(?:set-)?cookie\\s*:\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
+  'gi',
+);
+const SENSITIVE_KEY_ALT =
+  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
+// Keys separate their words with spaces as well as `_` or `-` (`api key`,
+// `x api key`), so both passes accept the same spellings.
+const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
+  /\[_-\]\?|-/g,
+  '[\\s_-]*',
+);
+// No left boundary guard: composite keys (`dbPassword`, `webhookSecret`,
+// `jwtSecretKey`) must match from their sensitive suffix, keeping the prefix in
+// the key name. Over-redacting a word that merely ends in a sensitive token is
+// the fail-safe direction; leaking the value is not.
+const SENSITIVE_KV_QUOTED_RE = new RegExp(
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
+  'gi',
+);
+const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
+  `(${SENSITIVE_KEY_ALT_FLEX}\\s*[:=]\\s*)(?!\\[REDACTED\\])([^\\s,;"'&}\\]]+)`,
+  'gi',
+);
+// JSON-escaped pairs (`{\"password\":\"v\"}`, deeper `\\\"…\\\"`, `\u0022…`)
+// hide the colon behind escapes, so the plain patterns never reach them.
+// Escaped keys are free-form text (`auth/api_key`, `api key`, `用户password`).
+const ESCAPED_KEY_SUFFIX_RE = new RegExp(
+  `(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)$`,
+  'i',
+);
+const ESCAPED_COLON_RE = /\s*(?:[:=]|\\+u003a)\s*/iy;
+const SK_TOKEN_RE = /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
+const GITHUB_TOKEN_RE = /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/g;
+const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
+const AWS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const JWT_TOKEN_RE =
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
+// RFC 4716 SSH2 armor uses four dashes and a space; only private-key armor is
+// secret, so `---- BEGIN SSH2 PUBLIC KEY ----` must stay untouched.
+const PEM_PRIVATE_KEY_BEGIN_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE KEY ----/i;
+const PEM_PRIVATE_KEY_BEGIN_SCAN_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- BEGIN SSH2 (?:ENCRYPTED )?PRIVATE KEY ----/gi;
+const PEM_PRIVATE_KEY_END_SCAN_RE =
+  /-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|---- END SSH2 (?:ENCRYPTED )?PRIVATE KEY ----/gi;
+
+function findFrom(
+  re: RegExp,
+  text: string,
+  from: number,
+): RegExpExecArray | null {
+  re.lastIndex = from;
+  const match = re.exec(text);
+  re.lastIndex = 0;
+  return match;
+}
+
+type EscapedQuoteToken = {
+  start: number;
+  end: number;
+  run: number;
+  unicode: boolean;
+  char: string;
+};
+
+// Each extra JSON.stringify doubles every backslash, so a structural quote at
+// the opener's depth carries `run` backslashes while a quote one level deeper
+// carries `2 * (run + 1) - 1` (`\u0022` spells it `2 * run`). Comparing runs
+// modulo that doubling closes a value at its own depth even when the value ends
+// in literal backslashes, and keeps deeper inner quotes inside the span.
+function closesEscapedValue(
+  open: EscapedQuoteToken,
+  token: EscapedQuoteToken,
+): boolean {
+  if (token.unicode !== open.unicode || token.char !== open.char) {
+    return false;
+  }
+  const period = 2 * (open.unicode ? open.run : open.run + 1);
+  return token.run % period === open.run;
+}
+
+// Log writers that escape quotes without doubling backslashes spell a
+// backslash-terminated value's close one level deeper (`abc\\\"`). Such a token
+// is the real close only when a comma and a fresh quote at the opener's depth
+// follow it; an inner quote followed by more value text must stay inside.
+function closesBeforeSiblingField(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  index: number,
+  open: EscapedQuoteToken,
+): boolean {
+  let cursor = tokens[index]!.end;
+  while (cursor < line.length && /\s/.test(line[cursor]!)) {
+    cursor += 1;
+  }
+  if (line[cursor] !== ',') {
+    return false;
+  }
+  cursor += 1;
+  while (cursor < line.length && /\s/.test(line[cursor]!)) {
+    cursor += 1;
+  }
+  const next = tokens[index + 1];
+  const nextClose = tokens[index + 2];
+  if (
+    !next ||
+    next.start !== cursor ||
+    next.run !== open.run ||
+    next.unicode !== open.unicode ||
+    !nextClose ||
+    !closesEscapedValue(next, nextClose)
+  ) {
+    return false;
+  }
+  ESCAPED_COLON_RE.lastIndex = nextClose.end;
+  return ESCAPED_COLON_RE.exec(line) !== null;
+}
+
+// One left-to-right pass: a backslash run is consumed whole, so a long run
+// without a trailing quote costs its own length instead of being re-tested from
+// every offset (which is quadratic and stalls the daemon event loop).
+function collectEscapedQuoteTokens(line: string): EscapedQuoteToken[] {
+  const tokens: EscapedQuoteToken[] = [];
+  let index = 0;
+  while (index < line.length) {
+    if (line[index] !== '\\') {
+      index += 1;
+      continue;
+    }
+    const start = index;
+    while (index < line.length && line[index] === '\\') {
+      index += 1;
+    }
+    const run = index - start;
+    const quote = line[index];
+    if (quote === '"' || quote === "'") {
+      tokens.push({ start, end: index + 1, run, unicode: false, char: quote });
+      index += 1;
+      continue;
+    }
+    const escape = line.slice(index, index + 5).toLowerCase();
+    if (escape === 'u0022' || escape === 'u0027') {
+      tokens.push({ start, end: index + 5, run, unicode: true, char: escape });
+      index += 5;
+    }
+  }
+  return tokens;
+}
+
+// Redacts sensitive values between matching escaped quote tokens, so escape
+// depth, inner escaped quotes and sibling fields are handled without a greedy
+// regex that could swallow the rest of the line.
+function redactEscapedJsonPairs(line: string): string {
+  const tokens = collectEscapedQuoteTokens(line);
+
+  let out = '';
+  let cursor = 0;
+  let index = 0;
+  while (index < tokens.length - 1) {
+    const keyOpen = tokens[index]!;
+    const keyClose = tokens[index + 1]!;
+    if (!closesEscapedValue(keyOpen, keyClose)) {
+      index += 1;
+      continue;
+    }
+    // A key may itself end in escaped backslashes; they are not part of its name.
+    const key = line.slice(keyOpen.end, keyClose.start).replace(/\\+$/, '');
+    if (!key || key.includes(':') || !ESCAPED_KEY_SUFFIX_RE.test(key)) {
+      index += 1;
+      continue;
+    }
+    ESCAPED_COLON_RE.lastIndex = keyClose.end;
+    const colon = ESCAPED_COLON_RE.exec(line);
+    if (!colon) {
+      index += 1;
+      continue;
+    }
+    let valueStart = ESCAPED_COLON_RE.lastIndex;
+    const valueOpen = tokens[index + 2];
+    let valueEnd: number;
+    let next: number;
+    if (valueOpen && valueOpen.start === valueStart) {
+      valueStart = valueOpen.end;
+      let closing = index + 3;
+      while (
+        closing < tokens.length &&
+        !closesEscapedValue(valueOpen, tokens[closing]!) &&
+        !closesBeforeSiblingField(line, tokens, closing, valueOpen)
+      ) {
+        closing += 1;
+      }
+      const closingToken = tokens[closing];
+      // Keep the closing escape itself; backslashes ahead of it belong to the
+      // value and must not survive redaction.
+      valueEnd = closingToken
+        ? Math.max(
+            closingToken.start,
+            closingToken.end - (valueOpen.run + (valueOpen.unicode ? 5 : 1)),
+          )
+        : line.length;
+      next = closing + 1;
+    } else {
+      valueEnd = valueStart;
+      // Backslashes stay inside the value (a password may be a Windows path);
+      // only a quote, comma, brace or whitespace ends an unquoted value.
+      while (valueEnd < line.length && !/[,}\s"']/.test(line[valueEnd]!)) {
+        valueEnd += 1;
+      }
+      next = index + 2;
+    }
+    if (valueEnd <= valueStart) {
+      index += 1;
+      continue;
+    }
+    out += `${line.slice(cursor, valueStart)}[REDACTED]`;
+    cursor = valueEnd;
+    index = next;
+  }
+  return out ? out + line.slice(cursor) : line;
+}
+
+function redactSingleLogLine(line: string): string {
+  return redactEscapedJsonPairs(line)
+    .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
+    .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
+    .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')
+    .replace(DIGEST_AUTH_RE, '$1[REDACTED]')
+    .replace(AUTH_HEADER_UNQUOTED_RE, '$1[REDACTED]')
+    .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')
+    .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"')
+    .replace(SENSITIVE_KV_UNQUOTED_RE, '$1[REDACTED]')
+    .replace(SK_TOKEN_RE, '[REDACTED]')
+    .replace(GITHUB_TOKEN_RE, '[REDACTED]')
+    .replace(GITHUB_PAT_RE, '[REDACTED]')
+    .replace(AWS_KEY_RE, '[REDACTED]')
+    .replace(JWT_TOKEN_RE, '[REDACTED]');
+}
+
+function redactPemAwareLine(
+  line: string,
+  inPemPrivateKey: boolean,
+): { redacted: string; inPemPrivateKey: boolean } {
+  // Handles any number of PEM blocks on one line iteratively by index, so a
+  // line packed with blocks costs linear time and no call stack.
+  let prefix = '';
+  let pos = 0;
+  let inPem = inPemPrivateKey;
+
+  for (;;) {
+    if (inPem) {
+      const endMatch = findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, line, pos);
+      if (!endMatch) {
+        return { redacted: `${prefix}[REDACTED]`, inPemPrivateKey: true };
+      }
+      if (endMatch.index > pos) {
+        prefix += '[REDACTED] ';
+      }
+      prefix += endMatch[0];
+      pos = endMatch.index + endMatch[0].length;
+      inPem = false;
+      continue;
+    }
+
+    const beginMatch = findFrom(PEM_PRIVATE_KEY_BEGIN_SCAN_RE, line, pos);
+    if (!beginMatch) {
+      return {
+        redacted: `${prefix}${redactSingleLogLine(line.slice(pos))}`,
+        inPemPrivateKey: false,
+      };
+    }
+    if (beginMatch.index > pos) {
+      prefix += redactSingleLogLine(line.slice(pos, beginMatch.index));
+    }
+    prefix += beginMatch[0];
+    pos = beginMatch.index + beginMatch[0].length;
+    const sameLineEnd = findFrom(PEM_PRIVATE_KEY_END_SCAN_RE, line, pos);
+    if (sameLineEnd) {
+      prefix += ' [REDACTED] ';
+      prefix += sameLineEnd[0];
+      pos = sameLineEnd.index + sameLineEnd[0].length;
+      continue;
+    }
+    const trailing = line.slice(pos).trim().length > 0 ? ' [REDACTED]' : '';
+    return { redacted: `${prefix}${trailing}`, inPemPrivateKey: true };
+  }
+}
+
+export function redactDaemonLogText(text: string): string {
+  if (!text.includes('\n') && !PEM_PRIVATE_KEY_BEGIN_RE.test(text)) {
+    return redactSingleLogLine(text);
+  }
+  const lines = text.split('\n');
+  let inPem = false;
+  const out = new Array<string>(lines.length);
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i]!;
+    const hasCr = rawLine.endsWith('\r');
+    const clean = hasCr ? rawLine.slice(0, -1) : rawLine;
+    if (DAEMON_LOG_HEADER_RE.test(clean)) {
+      inPem = false;
+    }
+    const result = redactPemAwareLine(clean, inPem);
+    inPem = result.inPemPrivateKey;
+    out[i] = hasCr ? `${result.redacted}\r` : result.redacted;
+  }
+  return out.join('\n');
+}
+
+function parseLogsQuery(req: Request): ParsedLogsQuery {
+  let tailLines = DEFAULT_DAEMON_LOG_TAIL_LINES;
+  const rawTail = req.query['tailLines'];
+  if (rawTail !== undefined) {
+    if (typeof rawTail !== 'string' || !/^[1-9]\d*$/.test(rawTail)) {
+      return {
+        ok: false,
+        code: 'invalid_tail_lines',
+        error: `tailLines must be a positive integer between 1 and ${MAX_DAEMON_LOG_TAIL_LINES}`,
+      };
+    }
+    const parsed = Number(rawTail);
+    if (
+      !Number.isSafeInteger(parsed) ||
+      parsed < 1 ||
+      parsed > MAX_DAEMON_LOG_TAIL_LINES
+    ) {
+      return {
+        ok: false,
+        code: 'invalid_tail_lines',
+        error: `tailLines must be a positive integer between 1 and ${MAX_DAEMON_LOG_TAIL_LINES}`,
+      };
+    }
+    tailLines = parsed;
+  }
+
+  let level: DaemonLogLevelFilter | undefined;
+  const rawLevel = req.query['level'];
+  if (rawLevel !== undefined) {
+    if (typeof rawLevel !== 'string') {
+      return {
+        ok: false,
+        code: 'invalid_log_level',
+        error: 'level must be one of INFO, WARN, ERROR',
+      };
+    }
+    const upper = rawLevel.toUpperCase() as DaemonLogLevelFilter;
+    if (!VALID_LEVELS.has(upper)) {
+      return {
+        ok: false,
+        code: 'invalid_log_level',
+        error: 'level must be one of INFO, WARN, ERROR',
+      };
+    }
+    level = upper;
+  }
+
+  let search: string | undefined;
+  const rawSearch = req.query['search'];
+  if (rawSearch !== undefined) {
+    if (
+      typeof rawSearch !== 'string' ||
+      rawSearch.length > MAX_DAEMON_LOG_SEARCH_LENGTH ||
+      CONTROL_CHAR_RE.test(rawSearch)
+    ) {
+      return {
+        ok: false,
+        code: 'invalid_log_search',
+        error: `search must be a string up to ${MAX_DAEMON_LOG_SEARCH_LENGTH} characters without control characters`,
+      };
+    }
+    if (rawSearch.length > 0) {
+      search = rawSearch;
+    }
+  }
+
+  return {
+    ok: true,
+    tailLines,
+    ...(level ? { level } : {}),
+    ...(search ? { search } : {}),
+  };
+}
+
+class UnsafeLogPathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeLogPathError';
+  }
+}
+
+function isErrno(error: unknown, code: string): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    (error as NodeJS.ErrnoException).code === code
+  );
+}
+
+interface TailReadResult {
+  text: string;
+  fileSizeBytes: number;
+  byteWindowTruncated: boolean;
+}
+
+async function readBoundedLogTail(
+  logPath: string,
+  maxBytes: number,
+): Promise<TailReadResult | null> {
+  let preStat: nodeFs.Stats;
+  try {
+    preStat = await nodeFs.promises.lstat(logPath);
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) return null;
+    throw error;
+  }
+  if (preStat.isSymbolicLink() || !preStat.isFile()) {
+    throw new UnsafeLogPathError('Daemon log path is not a regular file');
+  }
+
+  const openFlags =
+    nodeFs.constants.O_RDONLY | (nodeFs.constants.O_NOFOLLOW ?? 0);
+  let handle: nodeFs.promises.FileHandle;
+  try {
+    handle = await nodeFs.promises.open(logPath, openFlags);
+  } catch (error) {
+    if (isErrno(error, 'ENOENT')) return null;
+    if (isErrno(error, 'ELOOP')) {
+      throw new UnsafeLogPathError('Daemon log path is a symbolic link');
+    }
+    throw error;
+  }
+
+  try {
+    const fdStat = await handle.stat();
+    if (!fdStat.isFile()) {
+      throw new UnsafeLogPathError('Daemon log path is not a regular file');
+    }
+
+    const fileSizeBytes = fdStat.size;
+    if (fileSizeBytes === 0) {
+      return { text: '', fileSizeBytes: 0, byteWindowTruncated: false };
+    }
+
+    const byteWindowTruncated = fileSizeBytes > maxBytes;
+    const readLength = Math.min(fileSizeBytes, maxBytes);
+    const offset = fileSizeBytes - readLength;
+    const buffer = Buffer.allocUnsafe(readLength);
+
+    let totalRead = 0;
+    while (totalRead < readLength) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        totalRead,
+        readLength - totalRead,
+        offset + totalRead,
+      );
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+    }
+
+    let slice = buffer.subarray(0, totalRead);
+    if (offset > 0 && slice.length > 0) {
+      const firstNewline = slice.indexOf(0x0a);
+      if (firstNewline >= 0) {
+        slice = slice.subarray(firstNewline + 1);
+      } else {
+        // Single overlong line with no newline in the tail window: drop any
+        // leading UTF-8 continuation bytes so decoding starts on a valid rune.
+        let start = 0;
+        while (start < slice.length && (slice[start]! & 0xc0) === 0x80) {
+          start += 1;
+        }
+        slice = slice.subarray(start);
+      }
+    }
+
+    return {
+      text: slice.toString('utf8'),
+      fileSizeBytes,
+      byteWindowTruncated,
+    };
+  } finally {
+    await handle.close();
+  }
+}
+
+export function parseDaemonLogEntries(text: string): DaemonLogEntry[] {
+  if (!text) return [];
+  const rawLines = text.split(/\r?\n/);
+  if (rawLines.length > 0 && rawLines[rawLines.length - 1] === '') {
+    rawLines.pop();
+  }
+
+  const entries: DaemonLogEntry[] = [];
+  let inPemPrivateKey = false;
+  for (const line of rawLines) {
+    const match = DAEMON_LOG_HEADER_RE.exec(line);
+    if (match) {
+      const timestamp = match[1]!;
+      const level = match[2] as DaemonLogLevelFilter;
+      // A new timestamped daemon log record resets any unclosed PEM state so
+      // an unterminated key fragment cannot swallow subsequent entries.
+      const result = redactPemAwareLine(match[3]!, false);
+      inPemPrivateKey = result.inPemPrivateKey;
+      const message = result.redacted;
+      entries.push({
+        timestamp,
+        level,
+        message,
+        raw: `${timestamp} [${level}] [DAEMON] ${message}`,
+      });
+      continue;
+    }
+
+    const result = redactPemAwareLine(line, inPemPrivateKey);
+    inPemPrivateKey = result.inPemPrivateKey;
+    const redactedLine = result.redacted;
+    const previous = entries[entries.length - 1];
+    if (previous && previous.level !== 'UNKNOWN') {
+      previous.message = `${previous.message}\n${redactedLine}`;
+      previous.raw = `${previous.raw}\n${redactedLine}`;
+    } else {
+      entries.push({
+        timestamp: null,
+        level: 'UNKNOWN',
+        message: redactedLine,
+        raw: redactedLine,
+      });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Registers the process-global read-only daemon log tail endpoint:
+ * - `GET /daemon/logs`: bounded, credential-redacted tail of the active daemon
+ *   log file with optional `tailLines`, `level`, and literal `search` filters.
+ *
+ * Ownership: process-global (exposes the shared daemon process log). Restricted
+ * to the primary listener and runtime credential, matching `/daemon/cleanup`
+ * and `/daemon/update`.
+ */
+export function registerDaemonLogsRoutes(
+  app: Application,
+  deps: DaemonLogsRouteDeps,
+): void {
+  const canControl = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
+
+  const primaryOnly: RequestHandler = (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (canControl(req)) {
+      next();
+      return;
+    }
+    res.status(403).json({
+      error:
+        'Daemon logs require the primary daemon connection and runtime credential',
+      code: 'logs_connection_unsupported',
+    });
+  };
+
+  app.get('/daemon/logs', primaryOnly, async (req, res) => {
+    const parsed = parseLogsQuery(req);
+    if (!parsed.ok) {
+      res.status(400).json({
+        error: parsed.error,
+        code: parsed.code,
+      });
+      return;
+    }
+
+    const generatedAt = new Date().toISOString();
+    const logger = deps.daemonLog;
+    if (!logger) {
+      const body: DaemonLogsResponse = {
+        available: false,
+        reason: 'log_unavailable',
+        mode: 'stderr-only',
+        health: 'degraded',
+        truncated: false,
+        totalMatched: 0,
+        returnedCount: 0,
+        fileSizeBytes: 0,
+        generatedAt,
+        entries: [],
+      };
+      res.status(200).json(body);
+      return;
+    }
+
+    const status = logger.getStatus();
+    const logPath = logger.getLogPath();
+    if (status.mode === 'stderr-only') {
+      const body: DaemonLogsResponse = {
+        available: false,
+        reason: 'stderr_only',
+        mode: status.mode,
+        health: status.health,
+        truncated: false,
+        totalMatched: 0,
+        returnedCount: 0,
+        fileSizeBytes: 0,
+        generatedAt,
+        entries: [],
+      };
+      res.status(200).json(body);
+      return;
+    }
+
+    if (!logPath) {
+      const body: DaemonLogsResponse = {
+        available: false,
+        reason: 'log_unavailable',
+        mode: status.mode,
+        health: status.health,
+        truncated: false,
+        totalMatched: 0,
+        returnedCount: 0,
+        fileSizeBytes: 0,
+        generatedAt,
+        entries: [],
+      };
+      res.status(200).json(body);
+      return;
+    }
+
+    try {
+      const tail = await readBoundedLogTail(logPath, MAX_DAEMON_LOG_READ_BYTES);
+      if (tail === null) {
+        const body: DaemonLogsResponse = {
+          available: false,
+          reason: 'log_unavailable',
+          mode: status.mode,
+          health: status.health,
+          logPath,
+          truncated: false,
+          totalMatched: 0,
+          returnedCount: 0,
+          fileSizeBytes: 0,
+          generatedAt,
+          entries: [],
+        };
+        res.status(200).json(body);
+        return;
+      }
+
+      const allEntries = parseDaemonLogEntries(tail.text);
+      const needle = parsed.search?.toLowerCase();
+      const filtered = allEntries.filter((entry) => {
+        if (parsed.level && entry.level !== parsed.level) {
+          return false;
+        }
+        if (needle !== undefined) {
+          return entry.raw.toLowerCase().includes(needle);
+        }
+        return true;
+      });
+
+      const entries = filtered.slice(-parsed.tailLines);
+      const body: DaemonLogsResponse = {
+        available: true,
+        mode: status.mode,
+        health: status.health,
+        logPath,
+        truncated:
+          tail.byteWindowTruncated || filtered.length > parsed.tailLines,
+        totalMatched: filtered.length,
+        returnedCount: entries.length,
+        fileSizeBytes: tail.fileSizeBytes,
+        generatedAt,
+        entries,
+      };
+      res.status(200).json(body);
+    } catch (error) {
+      if (error instanceof UnsafeLogPathError) {
+        res.status(403).json({
+          error: error.message,
+          code: 'log_path_rejected',
+        });
+        return;
+      }
+      writeStderrLine(
+        `qwen serve: /daemon/logs failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      res.status(500).json({
+        error: 'Failed to read daemon logs',
+        code: 'daemon_logs_read_failed',
+      });
+    }
+  });
+}

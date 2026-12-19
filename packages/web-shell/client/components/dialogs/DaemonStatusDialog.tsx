@@ -112,6 +112,10 @@ import {
   DaemonCleanupSection,
   type DaemonCleanupClient,
 } from './DaemonCleanupSection';
+import {
+  DaemonLogsViewerCard,
+  type DaemonLogsClient,
+} from './DaemonLogsViewerCard';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
 import {
   DAEMON_HEALTH_POLL_INTERVAL_MS,
@@ -1285,6 +1289,7 @@ function DaemonStatusDialogInner({
     ? undefined
     : (workspace as { client?: DaemonUpdateStatusClient }).client;
   const cleanupClient = (workspace as { client?: DaemonCleanupClient }).client;
+  const logsClient = (workspace as { client?: DaemonLogsClient }).client;
   const runtimeStopClient = (
     workspace as { client?: DaemonWorkspaceRuntimeStopClient }
   ).client;
@@ -2831,6 +2836,7 @@ function DaemonStatusDialogInner({
                   daemon={logsDaemon}
                   detailDaemon={fullReport?.daemon}
                 />
+                <DaemonLogsViewerCard client={logsClient} />
               </div>
               {fullReport?.full && fullTargetMatchesSelection ? (
                 <DaemonStatusDiagnosticsDetail

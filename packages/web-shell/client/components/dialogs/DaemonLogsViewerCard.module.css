@@ -1,0 +1,350 @@
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card, var(--background));
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.title {
+  margin: 0;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.toggleButton,
+.actionButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toggleButton:hover:not(:disabled),
+.actionButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+
+.toggleButton:disabled,
+.actionButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* Single horizontally scrollable chip strip so narrow mobile viewports never
+   wrap chips into multi-row stacks. flex: 0 0 auto preserves block height when
+   overflow-x: auto zeroes the automatic minimum size. */
+.levelChips {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.levelChips::-webkit-scrollbar {
+  display: none;
+}
+
+.levelChip {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.levelChipActive {
+  border-color: color-mix(
+    in srgb,
+    var(--primary, var(--foreground)) 55%,
+    var(--border)
+  );
+  background: color-mix(
+    in srgb,
+    var(--primary, var(--foreground)) 12%,
+    transparent
+  );
+  color: var(--foreground);
+  font-weight: 600;
+}
+
+.searchForm {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 160px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.searchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.searchInput::placeholder {
+  color: var(--muted-foreground);
+}
+
+.clearButton {
+  flex-shrink: 0;
+  min-height: 28px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-inline-start: auto;
+}
+
+.metaBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.metaBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+}
+
+.truncatedBadge {
+  color: var(--warning-color, #d97706);
+  background: color-mix(
+    in srgb,
+    var(--warning-color, #f59e0b) 14%,
+    transparent
+  );
+}
+
+.redactedBadge {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
+}
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted-foreground) 6%, transparent);
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  overflow-wrap: anywhere;
+}
+
+.noticeError {
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 45%,
+    var(--border)
+  );
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 8%,
+    transparent
+  );
+  color: var(--error-color, var(--destructive));
+}
+
+.logViewport {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--code-background, var(--background));
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+}
+
+.logList {
+  display: flex;
+  flex-direction: column;
+  min-width: max-content;
+  margin: 0;
+  padding: 6px 0;
+  list-style: none;
+}
+
+.logRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 10px;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 35%, transparent);
+}
+
+.logRow:last-child {
+  border-bottom: none;
+}
+
+.entryLevel {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: var(
+    --web-shell-text-2xs,
+    calc(11px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.entryLevelInfo {
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--muted-foreground) 14%, transparent);
+}
+
+.entryLevelWarn {
+  color: var(--warning-color, #d97706);
+  background: color-mix(
+    in srgb,
+    var(--warning-color, #f59e0b) 16%,
+    transparent
+  );
+}
+
+.entryLevelError {
+  color: var(--error-color, var(--destructive));
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 16%,
+    transparent
+  );
+}
+
+.entryTime {
+  flex-shrink: 0;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+
+.entryText {
+  margin: 0;
+  color: var(--foreground);
+  white-space: pre;
+  font-family: inherit;
+  font-size: inherit;
+}
+
+@media (max-width: 600px) {
+  .card {
+    padding: 10px 12px;
+  }
+
+  .actions {
+    margin-inline-start: 0;
+  }
+}

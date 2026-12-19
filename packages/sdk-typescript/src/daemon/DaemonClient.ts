@@ -34,6 +34,7 @@ import { postDaemonJsonNoTimeout } from './restJson.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type * as Cleanup from './cleanup-types.js';
+import type * as Logs from './logs-types.js';
 import * as InboxAgent from './inbox-agent.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
@@ -59,6 +60,7 @@ import {
 } from './session-artifacts.js';
 import {
   channelEventsQuerySuffix,
+  daemonLogsQuerySuffix,
   daemonStatusQuerySuffix,
   sessionListPageSuffix,
   sessionSortCapability,
@@ -1767,6 +1769,18 @@ export class DaemonClient {
   ): Promise<InboxAgent.DaemonInboxUndoResult> {
     return this.jsonRequest(
       ...InboxAgent.undoInboxActionRequest(request, signal),
+    );
+  }
+
+  /** Read a bounded, redacted tail of the active daemon log file. */
+  async getDaemonLogs(
+    query?: Logs.DaemonLogsQuery,
+    signal?: AbortSignal,
+  ): Promise<Logs.DaemonLogsResponse> {
+    return await this.jsonRequest<Logs.DaemonLogsResponse>(
+      `/daemon/logs${daemonLogsQuerySuffix(query)}`,
+      'GET /daemon/logs',
+      { mode: 'rest', ...(signal ? { signal } : {}) },
     );
   }
 

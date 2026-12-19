@@ -343,6 +343,7 @@ export default defineConfig(({ command }) => ({
       // it the SPA fallback answers with index.html and the dialog fails JSON
       // parsing in dev.
       '/daemon/status': daemonProxy,
+      '/daemon/logs': daemonProxy,
       '/daemon/cleanup': daemonProxy,
       '/daemon/inbox/agent': daemonProxy,
       '/remote-access': daemonProxy,
