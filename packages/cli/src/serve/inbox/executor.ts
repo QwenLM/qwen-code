@@ -93,6 +93,26 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
     promptText: string,
     idempotencyKey: string,
   ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * Optional session-scoped model switch invoked before `dispatchPrompt` when
+   * an explicit `modelServiceId` is passed on `execute()`. Must not persist
+   * workspace or global default model settings.
+   */
+  setSessionModel?: (
+    runtime: TRuntime,
+    sessionId: string,
+    modelServiceId: string,
+  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * Optional default repair model pool applicator invoked before
+   * `dispatchPrompt` when `execute()` omits `modelServiceId`. Must return
+   * `{ ok: true }` (no-op when unconfigured) to proceed, or `{ ok: false, reason }`
+   * to fail closed without dispatching.
+   */
+  applyDefaultRepairModel?: (
+    runtime: TRuntime,
+    sessionId: string,
+  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Optional private audit persistence path (0600 atomic write). */
   auditFilePath?: string;
   now?: () => number;
@@ -104,6 +124,7 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
 export interface InboxExecuteRequest {
   actionIds: readonly string[];
   confirmed: boolean;
+  modelServiceId?: string;
 }
 
 export interface InboxActionExecutor {
@@ -188,6 +209,22 @@ function isValidId(value: unknown, disallowNul = false): value is string {
     value.length <= MAX_ID_LENGTH &&
     (!disallowNul || !value.includes('\0'))
   );
+}
+
+function normalizeOptionalModelServiceId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    value.length > MAX_ID_LENGTH * 2 ||
+    /\p{Cc}/u.test(value)
+  ) {
+    throw new InboxExecutionError('Invalid modelServiceId', 400);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_ID_LENGTH) {
+    throw new InboxExecutionError('Invalid modelServiceId', 400);
+  }
+  return trimmed;
 }
 
 function makeTargetKey(workspaceId: string, sessionId: string): string {
@@ -507,7 +544,10 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     }
   }
 
-  async function executeOne(actionId: string): Promise<InboxAuditEntry> {
+  async function executeOne(
+    actionId: string,
+    modelServiceId?: string,
+  ): Promise<InboxAuditEntry> {
     const candidate = candidateMap.get(actionId);
     if (candidate) {
       candidateMap.delete(actionId);
@@ -604,6 +644,50 @@ export function createInboxActionExecutor<TRuntime = unknown>(
               : 'PR watch status unavailable',
           );
         }
+
+        if (modelServiceId !== undefined) {
+          if (!deps.setSessionModel) {
+            return finish('failed', 'Session model switching is unavailable');
+          }
+          let switchOutcome: { ok: true } | { ok: false; reason: string };
+          try {
+            switchOutcome = await deps.setSessionModel(
+              runtime,
+              candidate.sessionId,
+              modelServiceId,
+            );
+          } catch {
+            return finish('failed', 'Failed to switch session model');
+          }
+          if (!switchOutcome.ok) {
+            return finish(
+              'failed',
+              sanitizeDetail(
+                switchOutcome.reason,
+                'Failed to switch session model',
+              ),
+            );
+          }
+        } else if (deps.applyDefaultRepairModel) {
+          let poolOutcome: { ok: true } | { ok: false; reason: string };
+          try {
+            poolOutcome = await deps.applyDefaultRepairModel(
+              runtime,
+              candidate.sessionId,
+            );
+          } catch {
+            return finish('failed', 'Failed to apply repair model');
+          }
+          if (!poolOutcome.ok) {
+            return finish(
+              'failed',
+              sanitizeDetail(
+                poolOutcome.reason,
+                'Failed to apply repair model',
+              ),
+            );
+          }
+        }
       }
 
       const fallbackError =
@@ -654,6 +738,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     async execute({
       actionIds,
       confirmed,
+      modelServiceId,
     }: InboxExecuteRequest): Promise<InboxAuditEntry[]> {
       if (confirmed !== true) {
         throw new InboxExecutionError(
@@ -670,6 +755,8 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           400,
         );
       }
+      const normalizedModelServiceId =
+        normalizeOptionalModelServiceId(modelServiceId);
       const uniqueActionIds: string[] = [];
       const seen = new Set<string>();
       for (const actionId of actionIds) {
@@ -681,7 +768,11 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           uniqueActionIds.push(actionId);
         }
       }
-      return Promise.all(uniqueActionIds.map(executeOne));
+      return Promise.all(
+        uniqueActionIds.map((actionId) =>
+          executeOne(actionId, normalizedModelServiceId),
+        ),
+      );
     },
 
     async undo(executionId: string): Promise<InboxAuditEntry> {

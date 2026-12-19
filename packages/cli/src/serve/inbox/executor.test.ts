@@ -753,4 +753,113 @@ describe('createInboxActionExecutor', () => {
     await err(restored.undo('old-stale'), 409);
     expect((await restored.undo('new-same')).status).toBe('undone');
   });
+
+  it('validates optional modelServiceId, switches model before dispatch_playbook, and fails closed on switch failure', async () => {
+    const order: string[] = [];
+    const setSessionModel = vi.fn(
+      async (
+        _rt: Rt,
+        sid: string,
+        mid: string,
+      ): Promise<{ ok: true } | { ok: false; reason: string }> => {
+        order.push(`set:${sid}:${mid}`);
+        return { ok: true };
+      },
+    );
+    const dispatchPrompt = vi.fn(async (_rt: Rt, sid: string) => {
+      order.push(`dispatch:${sid}`);
+      return { ok: true as const };
+    });
+    const { deps } = mkDeps({ setSessionModel, dispatchPrompt });
+    const ex = mk(deps);
+    reg(ex, pb('pb-1', 's1'), c('arch-1', 's2'));
+
+    // Malformed modelServiceId throws 400 without consuming candidates.
+    for (const bad of [
+      '',
+      '   ',
+      '\nmodel',
+      'bad\u0007id',
+      'a'.repeat(257),
+      ' '.repeat(513) + 'a',
+      99 as unknown as string,
+    ]) {
+      await err(
+        ex.execute({
+          actionIds: ['pb-1'],
+          confirmed: true,
+          modelServiceId: bad,
+        }),
+        400,
+        'Invalid modelServiceId',
+      );
+    }
+    expect(setSessionModel).not.toHaveBeenCalled();
+    expect(dispatchPrompt).not.toHaveBeenCalled();
+
+    // Valid trimmed modelServiceId switches before dispatch_playbook and skips archive_session.
+    const res = await ex.execute({
+      actionIds: ['pb-1', 'arch-1'],
+      confirmed: true,
+      modelServiceId: '  deepseek-flash(ch-a)  ',
+    });
+    expect(rows(res)).toEqual([
+      ['pb-1', 'succeeded', undefined, false],
+      ['arch-1', 'succeeded', undefined, true],
+    ]);
+    expect(order).toEqual(['set:s1:deepseek-flash(ch-a)', 'dispatch:s1']);
+
+    // Fail-closed when setSessionModel fails or throws: never dispatches prompt.
+    setSessionModel
+      .mockResolvedValueOnce({ ok: false, reason: '429 rate limited' })
+      .mockRejectedValueOnce(new Error('boom'));
+    reg(ex, pb('pb-fail-1', 's1'), pb('pb-fail-2', 's2'));
+    const failRes = await ex.execute({
+      actionIds: ['pb-fail-1', 'pb-fail-2'],
+      confirmed: true,
+      modelServiceId: 'deepseek-flash(ch-a)',
+    });
+    expect(rows(failRes)).toEqual([
+      ['pb-fail-1', 'failed', '429 rate limited', false],
+      ['pb-fail-2', 'failed', 'Failed to switch session model', false],
+    ]);
+    expect(dispatchPrompt).toHaveBeenCalledTimes(1);
+
+    // Fail-closed when modelServiceId is requested but setSessionModel dep is omitted.
+    const { deps: noSwitchDeps } = mkDeps();
+    const exNoSwitch = mk(noSwitchDeps);
+    reg(exNoSwitch, pb('pb-noswitch', 's1'));
+    const noSwitchRes = await exNoSwitch.execute({
+      actionIds: ['pb-noswitch'],
+      confirmed: true,
+      modelServiceId: 'deepseek-flash(ch-a)',
+    });
+    expect(rows(noSwitchRes)).toEqual([
+      [
+        'pb-noswitch',
+        'failed',
+        'Session model switching is unavailable',
+        false,
+      ],
+    ]);
+    expect(noSwitchDeps.dispatchPrompt).not.toHaveBeenCalled();
+
+    // Applies default repair pool when modelServiceId is omitted and fails closed on failure.
+    const applyDefaultRepairModel = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true as const })
+      .mockResolvedValueOnce({ ok: false as const, reason: 'pool exhausted' });
+    const { deps: poolDeps } = mkDeps({ applyDefaultRepairModel });
+    const exPool = mk(poolDeps);
+    reg(exPool, pb('pb-pool-ok', 's1'), pb('pb-pool-fail', 's2'));
+    const poolRes = await exPool.execute({
+      actionIds: ['pb-pool-ok', 'pb-pool-fail'],
+      confirmed: true,
+    });
+    expect(rows(poolRes)).toEqual([
+      ['pb-pool-ok', 'succeeded', undefined, false],
+      ['pb-pool-fail', 'failed', 'pool exhausted', false],
+    ]);
+    expect(poolDeps.dispatchPrompt).toHaveBeenCalledTimes(1);
+  });
 });
