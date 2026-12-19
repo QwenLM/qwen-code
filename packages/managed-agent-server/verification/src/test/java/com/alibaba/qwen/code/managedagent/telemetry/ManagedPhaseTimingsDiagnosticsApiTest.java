@@ -360,6 +360,37 @@ class ManagedPhaseTimingsDiagnosticsApiTest {
     }
 
     @Test
+    void turnTimingsQueryAppliesExplicitLimitToTurnIdsAndReturnsAllWhenLimitOmitted() {
+        ManagedAgentService sessions = mock(ManagedAgentService.class);
+        SessionQueryStore store = mock(SessionQueryStore.class);
+        ManagedAgentProperties settings = new ManagedAgentProperties();
+        List<TurnPhaseDiagnostics> all = IntStream.rangeClosed(1, 25)
+                .mapToObj(index -> new TurnPhaseDiagnostics(
+                        "turn-" + index, "p-" + index,
+                        new TurnPhaseTimings((long) index, null, null, null, 1), TRACE_ID_A))
+                .toList();
+        List<String> requested = all.stream().map(TurnPhaseDiagnostics::turnId).toList();
+        when(store.listTurnPhaseDiagnostics(TENANT, SESSION)).thenReturn(all);
+
+        ManagedSessionTurnTimingsService service =
+                new ManagedSessionTurnTimingsService(sessions, store, settings, JSON);
+
+        // Omitted limit returns all matched turnIds (beyond default 20) without truncation.
+        JsonNode full = service.query(TENANT, ACTOR, SESSION, requested, null, null);
+        assertThat(full.path("items")).hasSize(25);
+        assertThat(full.path("hasMore").asBoolean()).isFalse();
+        assertThat(full.path("nextCursor").isNull()).isTrue();
+
+        // Explicit limit caps matched turnIds and flags hasMore without emitting a cursor.
+        JsonNode capped = service.query(TENANT, ACTOR, SESSION, requested, null, 5);
+        assertThat(capped.path("items")).hasSize(5);
+        assertThat(capped.path("items").get(0).path("turnId").asText()).isEqualTo("turn-1");
+        assertThat(capped.path("items").get(4).path("turnId").asText()).isEqualTo("turn-5");
+        assertThat(capped.path("hasMore").asBoolean()).isTrue();
+        assertThat(capped.path("nextCursor").isNull()).isTrue();
+    }
+
+    @Test
     void sessionActivityIsolatesToolPhaseTimingsAcrossTenantsSharingSameSessionIdInJdbc() {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:activity-tenant-isolation-" + UUID.randomUUID()

@@ -82,6 +82,9 @@ public class ManagedSessionTurnTimingsService {
             }
             Set<String> requested = validateTurnIds(turnIds);
             List<TurnPhaseDiagnostics> matched = findByTurnIds(tenantId, sessionId, requested);
+            if (limit != null && matched.size() > effectiveLimit) {
+                return buildResponse(sessionId, matched.subList(0, effectiveLimit), true, null);
+            }
             return buildResponse(sessionId, matched, false, null);
         }
 

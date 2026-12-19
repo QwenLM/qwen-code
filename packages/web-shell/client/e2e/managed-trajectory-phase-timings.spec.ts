@@ -204,7 +204,7 @@ async function routeP1ManagedTrajectoryApi(
 }
 
 for (const width of [1280, 390]) {
-  test(`Managed trajectory P1 turn/tool phase bars, overhead note, and safe Trace ID drill-down at ${width}px`, async ({
+  test(`Managed trajectory P1 turn/tool phase bars, overhead note, and safe Trace ID drill-down at ${width}px @smoke`, async ({
     page,
   }) => {
     const errors: string[] = [];
@@ -344,7 +344,7 @@ for (const status of [500, 404] as const) {
   });
 }
 
-test('Managed trajectory blocks unsafe javascript: URLs from buildTraceUrl', async ({
+test('Managed trajectory blocks unsafe javascript: URLs from buildTraceUrl @smoke', async ({
   page,
 }) => {
   const errors: string[] = [];
