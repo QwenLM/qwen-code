@@ -42,7 +42,12 @@ import {
 export type SessionGitIntent =
   | { mode: 'current' }
   | { mode: 'branch'; name: string }
-  | { mode: 'worktree'; slug?: string };
+  | {
+      mode: 'worktree';
+      slug?: string;
+      baseRef?: string;
+      branch?: string;
+    };
 
 // Byte-length caps mirroring the server predicate in session.ts; keep in sync.
 // git creates loose refs as files, so each `/`-separated component is bounded
@@ -82,6 +87,8 @@ export function validateBranchName(name: string): boolean {
 export interface GitModePopoverDraft {
   selectedMode: SessionGitIntent['mode'];
   branchName: string;
+  worktreeBaseRef?: string;
+  worktreeBranch?: string;
 }
 
 interface GitModePopoverProps {
@@ -114,6 +121,12 @@ function formatWorktreePreviewTarget(worktreeRoot: string): string {
   }
   const escaped = worktreeRoot.replace(/'/g, `'\\''`);
   return `'${escaped}/<slug>'`;
+}
+
+function formatWorktreePreviewRef(ref: string): string {
+  if (/^[A-Za-z0-9._/@+~^-]+$/.test(ref)) return ref;
+  const escaped = ref.replace(/'/g, `'\\''`);
+  return `'${escaped}'`;
 }
 
 export function GitModePopover({
@@ -158,8 +171,16 @@ export function GitModePopover({
   const [internalBranchName, setInternalBranchName] = useState(
     intent.mode === 'branch' ? intent.name : '',
   );
+  const [internalWorktreeBaseRef, setInternalWorktreeBaseRef] = useState(
+    intent.mode === 'worktree' ? (intent.baseRef ?? '') : '',
+  );
+  const [internalWorktreeBranch, setInternalWorktreeBranch] = useState(
+    intent.mode === 'worktree' ? (intent.branch ?? '') : '',
+  );
   const selectedMode = draft?.selectedMode ?? internalSelectedMode;
   const branchName = draft?.branchName ?? internalBranchName;
+  const worktreeBaseRef = draft?.worktreeBaseRef ?? internalWorktreeBaseRef;
+  const worktreeBranch = draft?.worktreeBranch ?? internalWorktreeBranch;
   const setSelectedMode = useCallback(
     (value: SessionGitIntent['mode']) => {
       setInternalSelectedMode(value);
@@ -171,6 +192,26 @@ export function GitModePopover({
     (value: string) => {
       setInternalBranchName(value);
       onDraftChange?.((current) => ({ ...current, branchName: value }));
+    },
+    [onDraftChange],
+  );
+  const setWorktreeBaseRef = useCallback(
+    (value: string) => {
+      setInternalWorktreeBaseRef(value);
+      onDraftChange?.((current) => ({
+        ...current,
+        worktreeBaseRef: value,
+      }));
+    },
+    [onDraftChange],
+  );
+  const setWorktreeBranch = useCallback(
+    (value: string) => {
+      setInternalWorktreeBranch(value);
+      onDraftChange?.((current) => ({
+        ...current,
+        worktreeBranch: value,
+      }));
     },
     [onDraftChange],
   );
@@ -203,6 +244,21 @@ export function GitModePopover({
     () => validateBranchName(branchName),
     [branchName],
   );
+  const worktreeBaseRefValue = worktreeBaseRef.trim();
+  const worktreeBranchValue = worktreeBranch.trim();
+  const worktreeBranchValid = useMemo(
+    () => !worktreeBranchValue || validateBranchName(worktreeBranchValue),
+    [worktreeBranchValue],
+  );
+  const worktreeCommand = `$ git worktree add ${
+    worktreeBranchValue
+      ? `-b ${formatWorktreePreviewRef(worktreeBranchValue)}`
+      : '--detach'
+  } ${formatWorktreePreviewTarget(worktreeRoot)}${
+    worktreeBaseRefValue
+      ? ` ${formatWorktreePreviewRef(worktreeBaseRefValue)}`
+      : ''
+  }`;
 
   const handleOpenChange = useCallback(
     (v: boolean) => {
@@ -211,9 +267,22 @@ export function GitModePopover({
       if (v) {
         setSelectedMode(intent.mode);
         setBranchName(intent.mode === 'branch' ? intent.name : '');
+        setWorktreeBaseRef(
+          intent.mode === 'worktree' ? (intent.baseRef ?? '') : '',
+        );
+        setWorktreeBranch(
+          intent.mode === 'worktree' ? (intent.branch ?? '') : '',
+        );
       }
     },
-    [intent, setOpen, setSelectedMode, setBranchName],
+    [
+      intent,
+      setBranchName,
+      setOpen,
+      setSelectedMode,
+      setWorktreeBaseRef,
+      setWorktreeBranch,
+    ],
   );
 
   const handleSelectCurrent = useCallback(() => {
@@ -228,9 +297,28 @@ export function GitModePopover({
   }, [branchName, branchValid, onIntentChange, setOpen]);
 
   const handleSelectWorktree = useCallback(() => {
-    onIntentChange({ mode: 'worktree' });
+    setSelectedMode('worktree');
+  }, [setSelectedMode]);
+
+  const handleConfirmWorktree = useCallback(() => {
+    if (worktreeBranchValue && !worktreeBranchValid) return;
+    onIntentChange({
+      mode: 'worktree',
+      ...(intent.mode === 'worktree' && intent.slug !== undefined
+        ? { slug: intent.slug }
+        : {}),
+      ...(worktreeBaseRefValue ? { baseRef: worktreeBaseRefValue } : {}),
+      ...(worktreeBranchValue ? { branch: worktreeBranchValue } : {}),
+    });
     setOpen(false);
-  }, [onIntentChange, setOpen]);
+  }, [
+    intent,
+    onIntentChange,
+    setOpen,
+    worktreeBaseRefValue,
+    worktreeBranchValid,
+    worktreeBranchValue,
+  ]);
 
   const handleClear = useCallback(
     (e: React.MouseEvent) => {
@@ -447,12 +535,97 @@ export function GitModePopover({
         )}
       </button>
 
+      {selectedMode === 'worktree' && (
+        <div
+          className={styles.branchBox}
+          data-testid="git-mode-worktree-options"
+        >
+          <div className={styles.worktreeRows}>
+            <div className={styles.branchRow}>
+              <label
+                className={styles.branchLabel}
+                htmlFor="git-mode-worktree-base-ref-input"
+              >
+                {t('gitMode.worktreeBaseRefLabel')}
+              </label>
+              <span className={styles.branchInputWrap}>
+                <input
+                  className={styles.branchInput}
+                  value={worktreeBaseRef}
+                  onChange={(e) => setWorktreeBaseRef(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && worktreeBranchValid)
+                      handleConfirmWorktree();
+                  }}
+                  placeholder={t('gitMode.worktreeBaseRefPlaceholder')}
+                  autoFocus={!isCoarsePointerDevice()}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="off"
+                  enterKeyHint="done"
+                  id="git-mode-worktree-base-ref-input"
+                  data-testid="git-mode-worktree-base-ref-input"
+                />
+              </span>
+            </div>
+            <div className={styles.branchRow}>
+              <label
+                className={styles.branchLabel}
+                htmlFor="git-mode-worktree-branch-input"
+              >
+                {t('gitMode.branchLabel')}
+              </label>
+              <span className={styles.branchInputWrap}>
+                <input
+                  className={`${styles.branchInput} ${worktreeBranchValue && !worktreeBranchValid ? styles.branchInputInvalid : ''} ${worktreeBranchValue && worktreeBranchValid ? styles.branchInputValid : ''}`}
+                  value={worktreeBranch}
+                  onChange={(e) => setWorktreeBranch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && worktreeBranchValid)
+                      handleConfirmWorktree();
+                  }}
+                  placeholder={t('gitMode.branchPlaceholder')}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  autoComplete="off"
+                  enterKeyHint="done"
+                  id="git-mode-worktree-branch-input"
+                  data-testid="git-mode-worktree-branch-input"
+                />
+                {worktreeBranchValue && (
+                  <span
+                    className={styles.branchStatus}
+                    aria-hidden="true"
+                    style={{
+                      color: worktreeBranchValid
+                        ? 'var(--git-mode-valid)'
+                        : 'var(--git-mode-invalid)',
+                    }}
+                  >
+                    {worktreeBranchValid ? '✓' : '✗'}
+                  </span>
+                )}
+              </span>
+            </div>
+          </div>
+          <div
+            className={`${styles.branchHint} ${worktreeBranchValue && !worktreeBranchValid ? styles.branchHintError : ''}`}
+          >
+            {worktreeBranchValue && !worktreeBranchValid
+              ? t('gitMode.branchInvalidName')
+              : t('gitMode.worktreeHint')}
+          </div>
+        </div>
+      )}
+
       <div className={styles.footer}>
         <span className={styles.cmd}>
           {selectedMode === 'branch'
             ? `$ git checkout -b ${branchName || '…'} ← ${branch}`
             : selectedMode === 'worktree'
-              ? `$ git worktree add --detach ${formatWorktreePreviewTarget(worktreeRoot)}`
+              ? worktreeCommand
               : `$ git checkout ${branch}`}
         </span>
         {selectedMode === 'branch' && (
@@ -464,6 +637,17 @@ export function GitModePopover({
             data-testid="git-mode-confirm-branch"
           >
             {t('gitMode.confirmBranch')}
+          </button>
+        )}
+        {selectedMode === 'worktree' && (
+          <button
+            type="button"
+            className={`${styles.confirmBranch} ${styles.confirmWorktree}`}
+            disabled={Boolean(worktreeBranchValue) && !worktreeBranchValid}
+            onClick={handleConfirmWorktree}
+            data-testid="git-mode-confirm-worktree"
+          >
+            {t('gitMode.confirmWorktree')}
           </button>
         )}
       </div>

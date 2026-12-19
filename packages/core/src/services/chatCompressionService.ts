@@ -412,6 +412,11 @@ export interface CompressOptions {
   force: boolean;
   config: Config;
   onPreparedCompaction?: (candidate: ChatCompressionCandidate) => Promise<void>;
+  /** Include the caller's recovery turn in admission, before any completion effects. */
+  prepareRetry?: (summary: Content[]) => {
+    history: Content[];
+    overhead: number;
+  };
   restoreRecentFiles?: boolean;
   getExistingTranscriptPath?: () => Promise<string | undefined>;
   /**
@@ -2232,6 +2237,15 @@ export class ChatCompressionService {
       }
     }
 
+    let retryOverhead = 0;
+    if (canCalculateNewTokenCount && opts.prepareRetry) {
+      const retry = opts.prepareRetry(extraHistory);
+      retryOverhead = retry.overhead;
+      newTokenCount = Math.max(
+        newTokenCount,
+        estimateContentTokens(retry.history, slimmingConfig.imageTokenEstimate),
+      );
+    }
     logChatCompression(
       config,
       makeChatCompressionEvent({
@@ -2267,7 +2281,8 @@ export class ChatCompressionService {
       // The summary lands in the main model's history, so its window bounds it
       // too even when a larger compaction model produced it.
       opts.repetitiveToolCalls || coldToolCallsFolded
-        ? newTokenCount >= Math.min(budgetWindow, reactiveContextCeiling)
+        ? newTokenCount >= budgetWindow ||
+          newTokenCount + retryOverhead >= reactiveContextCeiling
         : newTokenCount > originalHistoryTokenCount
     ) {
       return {
