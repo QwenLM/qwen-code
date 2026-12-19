@@ -68,7 +68,7 @@ await writeFile(proof, 'x');
 let cli = new HostedHarnessProcess();
 let clientId = '';
 let restoring = false;
-let evictedHeartbeat = false;
+let evictionRequested = false;
 let injected = false;
 let serviceKilled = false;
 let proxyFailure: unknown;
@@ -277,33 +277,7 @@ const proxy = createServer(async (req, res) => {
               report.postFailureCancellationLoads++;
           }
           if (
-            !evictedHeartbeat &&
-            meta.method === 'POST' &&
-            meta.path === `/session/${config.sessionId}/heartbeat` &&
-            existsSync(`${proof}.read-entered`)
-          ) {
-            await enteredTool();
-            evictedHeartbeat = true;
-            outgoingBody = Buffer.from(
-              JSON.stringify({
-                ...reply,
-                status: 404,
-                // Keep the real holder's boot header so the SDK can act on
-                // this 404 instead of treating it as a pre-contract reply.
-                headers: {
-                  ...reply.headers,
-                  'content-type': 'application/json',
-                },
-                body: Buffer.from(
-                  JSON.stringify({
-                    code: 'hosted_session_not_found',
-                    error: 'hosted_session_not_found',
-                  }),
-                ).toString('base64'),
-              }),
-            );
-          } else if (
-            evictedHeartbeat &&
+            evictionRequested &&
             !injected &&
             meta.method === 'POST' &&
             meta.path === `/session/${config.sessionId}/load`
@@ -461,7 +435,7 @@ const proxy = createServer(async (req, res) => {
     if (
       settlement &&
       store &&
-      evictedHeartbeat &&
+      evictionRequested &&
       !injected &&
       url.pathname.endsWith('/events:ingest')
     ) {
@@ -587,7 +561,7 @@ const proxy = createServer(async (req, res) => {
         upstream.status === 409 &&
         store &&
         settlement &&
-        evictedHeartbeat &&
+        evictionRequested &&
         url.pathname.endsWith('/events:ingest')
       ) {
         assert.equal(
@@ -990,6 +964,11 @@ async function runRecoverySettlement() {
     },
     202,
   );
+  await enteredTool();
+  evictionRequested = true;
+  const root = path.dirname(configPath);
+  await writeFile(path.join(root, 'evict-attachment'), '');
+  await waitUntil(() => existsSync(path.join(root, 'attachment-evicted')));
   await waitUntil(() => {
     if (proxyFailure) throw proxyFailure;
     return report.signalEvidence.length === 1;

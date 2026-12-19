@@ -12,7 +12,7 @@ import {
 } from './workspace-settings.js';
 import {
   loadSettings,
-  type SettingScope,
+  SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import {
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
@@ -86,7 +86,14 @@ export function makeApp(
       merged,
       user: { settings: user },
       workspace: { settings: workspace },
-      forScope: vi.fn().mockReturnValue({ settings: {} }),
+      forScope: vi.fn((scope: SettingScope) => ({
+        settings:
+          scope === SettingScope.User
+            ? user
+            : scope === SettingScope.Workspace
+              ? workspace
+              : {},
+      })),
     } as never);
   }
 
