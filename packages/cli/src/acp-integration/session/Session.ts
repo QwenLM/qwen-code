@@ -340,6 +340,7 @@ import {
   MANAGED_RUNTIME_OUTCOME_UNKNOWN,
   ManagedRuntimeOutcomeUnknownError,
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
+import * as tt from './session-turn-timing.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
   canUsePortableApproval,
@@ -7137,7 +7138,8 @@ export class Session implements SessionContext {
               historyPromptId: responseCapture.turnId,
             }),
           );
-        return await withInteractionSpan(
+        const turnTiming = tt.startHostTurnTiming(promptId);
+        const promptInteractionPromise = withInteractionSpan(
           this.config,
           {
             promptId,
@@ -7548,7 +7550,13 @@ export class Session implements SessionContext {
                     0,
                   ),
                 );
-                return { stopReason: 'end_turn' };
+                return {
+                  stopReason:
+                    slashCommandResult.type === 'stream_messages' &&
+                    pendingSend.signal.aborted
+                      ? 'cancelled'
+                      : 'end_turn',
+                };
               }
             } else {
               // Normal processing for non-slash commands. promptLast keeps the
@@ -8567,6 +8575,10 @@ export class Session implements SessionContext {
           },
           (result: { stopReason: PromptResponse['stopReason'] }) =>
             result.stopReason === 'cancelled' ? 'cancelled' : 'ok',
+        );
+        return await turnTiming.settlePrompt(
+          promptInteractionPromise,
+          promptMetadata,
         );
       },
     ).finally(() => {
@@ -11178,7 +11190,10 @@ export class Session implements SessionContext {
             : {}),
           agentOutput: new AgentOutputMessageCapture(this.config),
         };
-        await withInteractionSpan(
+        const cronTurnTiming = tt.startHostTurnTiming(promptId);
+        const getCronOutcome = () =>
+          ac.signal.aborted ? 'cancelled' : cronHadError ? 'error' : 'ok';
+        const cronInteractionPromise = withInteractionSpan(
           this.config,
           {
             promptId,
@@ -11404,9 +11419,9 @@ export class Session implements SessionContext {
               );
             }
           },
-          () =>
-            ac.signal.aborted ? 'cancelled' : cronHadError ? 'error' : 'ok',
+          getCronOutcome,
         );
+        await cronTurnTiming.settleCron(cronInteractionPromise, getCronOutcome);
         if (
           cronCompleted &&
           item.deliveryTargets &&
@@ -13038,11 +13053,13 @@ export class Session implements SessionContext {
     signal: AbortSignal,
     agentId?: string,
   ): Promise<RequestPermissionResponse> {
-    return this.permissionQueue.run(
-      this.client,
-      this.#withPermissionTurn(params),
-      signal,
-      this.usageHistory.beginWait(agentId),
+    return tt.wrapUserWait(() =>
+      this.permissionQueue.run(
+        this.client,
+        this.#withPermissionTurn(params),
+        signal,
+        this.usageHistory.beginWait(agentId),
+      ),
     );
   }
 
@@ -13050,11 +13067,13 @@ export class Session implements SessionContext {
     params: CreateElicitationRequest,
     signal: AbortSignal,
   ) =>
-    this.permissionQueue.runElicitation(
-      this.client,
-      params,
-      signal,
-      this.usageHistory.beginWait(),
+    tt.wrapUserWait(() =>
+      this.permissionQueue.runElicitation(
+        this.client,
+        params,
+        signal,
+        this.usageHistory.beginWait(),
+      ),
     );
 
   async #requestSlashCommandConfirmation(
@@ -14096,6 +14115,7 @@ export class Session implements SessionContext {
     todoWorkChainContext.enterWith(
       this.config.getActiveTodoWorkChainOwner(promptId),
     );
+    const toolBatchTiming = tt.beginAcpToolBatchTiming(promptId);
     const dedupedFunctionCalls = dedupeToolCallsById(functionCalls);
     const admissionSignal =
       this.pendingPrompt?.signal === abortSignal
@@ -14261,6 +14281,7 @@ export class Session implements SessionContext {
     const finalizeRunToolResult = async (
       result: RunToolResult,
     ): Promise<RunToolResult> => {
+      toolBatchTiming?.commit();
       await finalizeAndRecord(
         [...pendingNestedToolResultRecords.values()]
           .flat()
@@ -14658,6 +14679,7 @@ export class Session implements SessionContext {
       onStopAfterPermissionCancel?: () => void,
       shouldSkipUnstarted?: () => boolean,
     ): Promise<RunToolResult[]> => {
+      const subBatchPrefix = toolBatchTiming?.beginSubBatch();
       const maxConcurrency = parsePositiveIntegerEnv(
         process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'],
         10,
@@ -14695,19 +14717,22 @@ export class Session implements SessionContext {
           };
           continue;
         }
-        const p = this.runTool(
-          runAbortSignal,
-          promptId,
-          calls[idx],
-          onStopAfterPermissionCancel,
-          toolLoopState,
-          recordSkippedToolCall,
-          queueToolResultRecord,
-          executionCallIds.get(calls[idx]),
-          onFullTurnModel,
-          undefined,
-          finalizeNestedToolResult,
-        )
+        const p = tt
+          .runCall(toolBatchTiming, subBatchPrefix, () =>
+            this.runTool(
+              runAbortSignal,
+              promptId,
+              calls[idx],
+              onStopAfterPermissionCancel,
+              toolLoopState,
+              recordSkippedToolCall,
+              queueToolResultRecord,
+              executionCallIds.get(calls[idx]),
+              onFullTurnModel,
+              undefined,
+              finalizeNestedToolResult,
+            ),
+          )
           .then((r) => {
             results[idx] = r;
             if (
@@ -14829,22 +14854,26 @@ export class Session implements SessionContext {
           }
         } else {
           for (const fc of batch.calls) {
-            const r = await this.runTool(
-              abortSignal,
-              promptId,
-              fc,
-              undefined,
-              toolLoopState,
-              recordSkippedToolCall,
-              queueToolResultRecord,
-              executionCallIds.get(fc),
-              onFullTurnModel,
-              undefined,
-              finalizeNestedToolResult,
-            ).finally(() => {
-              settledCalls++;
-              this.#settleMovableShell(executionCallIds.get(fc)!);
-            });
+            const r = await tt
+              .runCall(toolBatchTiming, undefined, () =>
+                this.runTool(
+                  abortSignal,
+                  promptId,
+                  fc,
+                  undefined,
+                  toolLoopState,
+                  recordSkippedToolCall,
+                  queueToolResultRecord,
+                  executionCallIds.get(fc),
+                  onFullTurnModel,
+                  undefined,
+                  finalizeNestedToolResult,
+                ),
+              )
+              .finally(() => {
+                settledCalls++;
+                this.#settleMovableShell(executionCallIds.get(fc)!);
+              });
             parts.push(...r.parts);
             collectMemoryWriteCandidates(r);
             batchTerminatesTurn ||= r.terminateTurn === true;
@@ -14879,6 +14908,7 @@ export class Session implements SessionContext {
         memoryWriteCandidates,
       });
     } finally {
+      toolBatchTiming?.commit();
       await refreshMemoryIfNeeded();
     }
   }
@@ -16101,19 +16131,21 @@ export class Session implements SessionContext {
               messages,
               trustedUserAnswers,
             } = prepareAutoModeEvaluation(this.config, policyToolName, params);
-            const decision = await evaluateAutoMode({
-              ctx,
-              pmForcedAsk: forcedAsk,
-              forceReview,
-              toolParams: params,
-              messages,
-              trustedUserAnswers,
-              config: this.config,
-              signal: abortSignal,
-              skipClassifierReason: fallback.fallback
-                ? fallback.reason
-                : undefined,
-            });
+            const decision = await tt.wrapAutoReview(() =>
+              evaluateAutoMode({
+                ctx,
+                pmForcedAsk: forcedAsk,
+                forceReview,
+                toolParams: params,
+                messages,
+                trustedUserAnswers,
+                config: this.config,
+                signal: abortSignal,
+                skipClassifierReason: fallback.fallback
+                  ? fallback.reason
+                  : undefined,
+              }),
+            );
             const autoModeCancellation =
               cancelBeforeExecutionIfAborted(toolName);
             if (autoModeCancellation)
@@ -17469,6 +17501,7 @@ export class Session implements SessionContext {
             executionStatus = 'error';
             executeAttempted = true;
             executionStartedAt = performance.now();
+            tt.markExecutionStart(executionStartedAt);
             try {
               const execute = async () => {
                 if (!codeModeContext)
@@ -17732,6 +17765,7 @@ export class Session implements SessionContext {
                       )
                       .finally(() => executing.delete(settled));
                     executing.add(settled);
+                    tt.markCodeModeConcurrency(executing.size);
                     if (!safe) await settled;
                   });
                   admissionTail = admitted.catch(() => undefined);
@@ -18594,7 +18628,7 @@ export class Session implements SessionContext {
               ]
             : []),
         ];
-        if (outputHistoryItems.length > 0) {
+        if (outputHistoryItems.length > 0 && !abortSignal.aborted) {
           recorder?.recordSlashCommand({
             phase: 'result',
             rawCommand: originalPrompt
