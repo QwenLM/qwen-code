@@ -49,13 +49,17 @@ describe('computeManagedStandaloneSearchItems', () => {
       title: 'Recent Alpha',
       workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
     });
+    const staleFiltered = makeSession('stale-hit', {
+      title: 'Stale search hit',
+      workspace: { workspaceId: 'ws-2', cwdRelative: '.' },
+    });
     const archived = makeSession('arc', {
       title: 'Archived Alpha',
       lifecycleStatus: 'archived',
     });
     const items = computeManagedStandaloneSearchItems({
       query: '   ',
-      sessions: [],
+      sessions: [staleFiltered],
       unfilteredSessions: [a, archived],
       settledQuery: 'old-query',
       workspaceLabelMap: wsMap,
@@ -63,6 +67,22 @@ describe('computeManagedStandaloneSearchItems', () => {
     });
     expect(items.map((i) => i.session.sessionId)).toEqual(['a']);
     expect(items[0]?.workspaceLabel).toBe('Frontend App');
+  });
+
+  it('trusts settled server hits even when title does not literally contain the query', () => {
+    const serverMatch = makeSession('srv-body', {
+      title: 'Weekly triage',
+      workspace: { workspaceId: 'ws-1', cwdRelative: '.' },
+    });
+    const items = computeManagedStandaloneSearchItems({
+      query: 'eviction',
+      sessions: [serverMatch],
+      unfilteredSessions: [],
+      settledQuery: 'eviction',
+      workspaceLabelMap: wsMap,
+      archiveState: 'unarchived',
+    });
+    expect(items.map((i) => i.session.sessionId)).toEqual(['srv-body']);
   });
 
   it('merges settled server hits with client-side workspace and sessionId matches without leaking non-matching selected rows', () => {
