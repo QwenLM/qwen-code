@@ -195,6 +195,46 @@ describe('WeixinChannel', () => {
     expect(channel.inboundEnvelopes[0]?.imageBase64).toBeUndefined();
   });
 
+  it('keeps the poll callback pending until inbound media handling completes', async () => {
+    const download = deferredPromise<Buffer>();
+    mediaMocks.downloadAndDecrypt.mockReturnValue(download.promise);
+    const channel = createChannel();
+    await channel.connect();
+    const onMessage = monitorMocks.startPollLoop.mock.calls[0]?.[0]
+      ?.onMessage as (parsed: ParsedMessage) => Promise<void>;
+    let settled = false;
+    const handling = onMessage({
+      fromUserId: 'user-1',
+      messageId: 'm-slow',
+      text: 'photo',
+      image: { encryptQueryParam: 'query', aesKey: 'key' },
+    }).then(() => {
+      settled = true;
+    });
+
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    download.resolve(Buffer.from('image-bytes'));
+    await handling;
+    expect(settled).toBe(true);
+    expect(channel.inboundEnvelopes).toHaveLength(1);
+  });
+
+  it('propagates inbound handling failures back to the poll loop', async () => {
+    const channel = createChannel();
+    vi.spyOn(
+      channel as unknown as { prepareThenHandleInbound: () => Promise<void> },
+      'prepareThenHandleInbound',
+    ).mockRejectedValueOnce(new Error('inbound failed'));
+    await channel.connect();
+    const onMessage = monitorMocks.startPollLoop.mock.calls[0]?.[0]
+      ?.onMessage as (parsed: ParsedMessage) => Promise<void>;
+
+    await expect(
+      onMessage({ fromUserId: 'user-1', messageId: 'm-fail', text: 'hello' }),
+    ).rejects.toThrow('inbound failed');
+  });
+
   it('applies attribution only after raw image-marker projection', async () => {
     const channel = createChannel();
 
