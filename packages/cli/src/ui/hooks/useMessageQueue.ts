@@ -13,7 +13,7 @@ import type {
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import type { UserPromptSubmitDecision } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
-import { restorePasteDraft } from '../utils/paste-placeholders.js';
+import { joinPasteDrafts } from '../utils/paste-placeholders.js';
 import { isSlashCommand } from '../utils/commandUtils.js';
 import type { PeerQueuedDelivery } from '../../peerMessaging/peer-messaging.js';
 
@@ -169,19 +169,14 @@ function aggregateUserMessages(
   )
     ? messages.map((message) => message.submittedPrompt!).join('\n\n')
     : undefined;
-  let pasteExpansions = new Map<string, string>();
-  const displayTexts = messages.map((message) => {
-    const display =
-      message.displayText ?? message.submittedPrompt ?? message.text;
-    if (!message.pasteExpansions?.size) return display;
-    const restored = restorePasteDraft(
-      display,
-      message.pasteExpansions,
-      pasteExpansions,
-    );
-    pasteExpansions = restored.pasteExpansions;
-    return restored.text;
-  });
+  const { displayText, pasteExpansions } = joinPasteDrafts(
+    messages.map((message) => ({
+      displayText:
+        message.displayText ?? message.submittedPrompt ?? message.text,
+      pasteExpansions: message.pasteExpansions,
+    })),
+    '\n\n',
+  );
   const hasDisplayText =
     messages.some(({ displayText }) => displayText !== undefined) ||
     (submittedPrompt === undefined &&
@@ -201,7 +196,7 @@ function aggregateUserMessages(
     ...(messages.length === 1 && messages[0].promptHook
       ? { promptHook: messages[0].promptHook }
       : {}),
-    ...(hasDisplayText ? { displayText: displayTexts.join('\n\n') } : {}),
+    ...(hasDisplayText ? { displayText } : {}),
     ...(pasteExpansions.size > 0 ? { pasteExpansions } : {}),
     ...(humanTexts.length > 0
       ? {

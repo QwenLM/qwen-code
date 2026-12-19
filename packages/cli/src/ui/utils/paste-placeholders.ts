@@ -23,9 +23,7 @@ export function expandPendingPastePlaceholders(
 function placeholderPattern(pastes: ReadonlyMap<string, string>): RegExp {
   const escapedPlaceholders = Array.from(pastes.keys())
     .sort((a, b) => b.length - a.length)
-    .map((placeholderValue) =>
-      placeholderValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-    );
+    .map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return new RegExp(escapedPlaceholders.join('|'), 'g');
 }
 
@@ -93,17 +91,127 @@ export function collapseRewrite(
 export const REWRITE_CHANGED_PASTE =
   'A prompt.submit hook changed pasted text in this prompt, so it was not sent. A hook keeps a paste out by dropping the prompt.';
 
+const visiblePattern = /\[Pasted Content \d+ chars\](?: #\d+)?/g;
+
+// A literal #25 must not acquire a live #2 (or base) when another paste
+// arrives. A known #2 followed by a typed digit still expands as #2 + digit.
+export function visiblePasteLabels(text: string): Set<string> {
+  const labels = new Set<string>();
+  for (const label of text.match(visiblePattern) ?? []) {
+    labels.add(label);
+    const suffix = label.indexOf(' #');
+    if (suffix === -1) continue;
+    labels.add(label.slice(0, suffix));
+    // Generated IDs are safe integers. Bound the work for arbitrary input.
+    const limit = Math.min(
+      label.length - 1,
+      suffix + 2 + String(Number.MAX_SAFE_INTEGER).length,
+    );
+    for (let end = suffix + 3; end <= limit; end++) {
+      labels.add(label.slice(0, end));
+    }
+  }
+  return labels;
+}
+
+// Match the exact labels used by the merge. Parsing the rendered suffix
+// again would treat a digit typed after a label as part of its ID.
+export function remapPasteCursor(
+  before: string,
+  offset: number,
+  renamed: ReadonlyMap<string, string>,
+): number {
+  if (!renamed.size) return offset;
+  // The editor counts code points, RegExp indices count UTF-16 units.
+  const cursor = Array.from(before).slice(0, offset).join('').length;
+  let moved = offset;
+  for (const match of before.matchAll(placeholderPattern(renamed))) {
+    if (match.index >= cursor) break;
+    const replacement = renamed.get(match[0])!;
+    const inside = cursor - match.index;
+    if (inside < match[0].length) {
+      return moved - Math.max(0, inside - replacement.length);
+    }
+    moved += replacement.length - match[0].length;
+  }
+  return moved;
+}
+
+/** Reserve literal labels before assigning ids, regardless of queue order. */
+export function joinPasteDrafts(
+  drafts: ReadonlyArray<{
+    displayText: string;
+    pasteExpansions?: ReadonlyMap<string, string>;
+  }>,
+  separator: string,
+  pending: ReadonlyMap<string, string> = new Map(),
+) {
+  const occupied = new Set<string>();
+  for (const { displayText, pasteExpansions } of drafts) {
+    for (const label of displayText.match(visiblePattern) ?? []) {
+      if (pasteExpansions?.has(label)) continue;
+      // A typed digit after a paste extends the visible number. Reserve the
+      // longer spellings, but leave the actual paste's own ID alone.
+      const prefixes = visiblePasteLabels(label);
+      let mappedLength = 0;
+      for (const prefix of prefixes) {
+        if (pasteExpansions?.has(prefix))
+          mappedLength = Math.max(mappedLength, prefix.length);
+      }
+      for (const prefix of prefixes) {
+        if (prefix.length > mappedLength) occupied.add(prefix);
+      }
+    }
+  }
+  let pasteExpansions = new Map(pending);
+  for (const label of occupied) pasteExpansions.delete(label);
+  // Renaming #3 followed by a typed 5 to #2 would alias a sibling's #25.
+  const batchLabels = visiblePasteLabels(
+    drafts.map((draft) => draft.displayText).join('\n'),
+  );
+  const parts = drafts.map((draft) => {
+    if (!draft.pasteExpansions?.size)
+      return { text: draft.displayText, renamed: new Map<string, string>() };
+    const restored = restorePasteDraft(
+      draft.displayText,
+      draft.pasteExpansions,
+      pasteExpansions,
+      occupied,
+      batchLabels,
+    );
+    pasteExpansions = restored.pasteExpansions;
+    return { text: restored.text, renamed: restored.renamed };
+  });
+  return {
+    parts,
+    displayText: parts.map((part) => part.text).join(separator),
+    pasteExpansions,
+  };
+}
+
 export function restorePasteDraft(
   text: string,
   restored: ReadonlyMap<string, string>,
   pending: ReadonlyMap<string, string>,
-): { text: string; pasteExpansions: Map<string, string> } {
+  occupied: ReadonlySet<string> = new Set(),
+  batchLabels: ReadonlySet<string> = new Set(),
+) {
   const pasteExpansions = new Map(pending);
-  const reserved = new Set([...pending.keys(), ...restored.keys()]);
+  const keys = [...pending.keys(), ...restored.keys()];
+  const reserved = new Set([
+    ...keys,
+    ...visiblePasteLabels(keys.join('\n')),
+    ...occupied,
+    ...visiblePasteLabels(text),
+    ...batchLabels,
+  ]);
   const renamed = new Map<string, string>();
   for (const [placeholder, body] of restored) {
     let target = placeholder;
-    if (pasteExpansions.has(target) && pasteExpansions.get(target) !== body) {
+    if (
+      (pasteExpansions.has(target) || occupied.has(target)) &&
+      pasteExpansions.get(target) !== body
+    ) {
       const base = placeholder.replace(/ #\d+$/, '');
       let id = 2;
       while (reserved.has(`${base} #${id}`)) id++;
@@ -115,6 +223,7 @@ export function restorePasteDraft(
   }
   return {
     text: expandPendingPastePlaceholders(text, renamed),
+    renamed,
     pasteExpansions,
   };
 }
@@ -171,14 +280,8 @@ export function framePasteExpansion(
   pendingPastes: ReadonlyMap<string, string>,
 ): string {
   if (pendingPastes.size === 0) return value;
-  const placeholders = Array.from(pendingPastes.keys()).sort(
-    (a, b) => b.length - a.length,
-  );
-  const escapedPlaceholders = placeholders.map((placeholder) =>
-    placeholder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'),
-  );
   const placeholderRegex = new RegExp(
-    `[ \\t]*(?:${escapedPlaceholders.join('|')})[ \\t]*`,
+    `[ \\t]*(?:${placeholderPattern(pendingPastes).source})[ \\t]*`,
     'g',
   );
   let matched = 0;

@@ -1812,6 +1812,14 @@ describe('OpenTuiInputPrompt large-paste collapsing (G10)', () => {
     expect(currentBuffer().text).toBe('');
   });
 
+  it('reserves the live literal and its numeric prefixes when pasting', async () => {
+    const handler = registerPasteListener();
+    const label = '[Pasted Content 1200 chars]';
+    act(() => currentBuffer().setText(label + ' #25 '));
+    await emitPaste(handler, 'x'.repeat(1200));
+    expect(currentEditor().plainText).toBe(`${label} #25 ${label} #3`);
+  });
+
   it('collapses a char-threshold paste into a placeholder', async () => {
     const handler = registerPasteListener();
     const big = 'x'.repeat(1001);
