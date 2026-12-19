@@ -43,6 +43,7 @@ describe('session model history recording', () => {
       getApprovalMode: () => ApprovalMode.DEFAULT,
       getFastModel: () => undefined,
       isInteractive: () => false,
+      getExperimentalZedIntegration: () => false,
       getDebugMode: () => false,
       getToolRegistry: () => ({ getTool: () => undefined }),
       getResumedSessionData: () => undefined,
@@ -123,6 +124,78 @@ describe('session model history recording', () => {
       modelId: 'model-c',
       authType: 'openai',
     });
+  });
+
+  it('refreshes the reattached session_model turn count after restoring an earlier turn', async () => {
+    const config = makeConfig();
+    const recorder = new ChatRecordingService(config, undefined, false);
+    const transcriptPath = path.join(chatsDir, `${SESSION_ID}.jsonl`);
+    const args = { file_path: '/repo/a.ts' };
+    recorder.recordUserMessage([{ text: 'first' }]);
+    await recorder.recordSessionModel({
+      modelId: 'model-a',
+      authType: 'openai',
+    });
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ functionCall: { id: 'call-1', name: 'edit', args } }],
+    });
+    await recorder.recordSessionModel({
+      modelId: 'model-b',
+      authType: 'openai',
+    });
+    recorder.recordUserMessage([{ text: 'second' }]);
+    recorder.recordAssistantTurn({
+      model: 'qwen3-coder-plus',
+      message: [{ text: 'second reply' }],
+    });
+    await recorder.recordSessionModel({
+      modelId: 'model-c',
+      authType: 'openai',
+    });
+    await recorder.flush();
+    expect(recorder.getModelHistory().at(-1)?.turnCount).toBe(2);
+
+    const restored = await recorder.restoreToolBranch({
+      sessionId: SESSION_ID,
+      originalCallId: 'call-1',
+      name: 'edit',
+      args,
+      execution: { callId: 'call-2', name: 'edit', args },
+      responseParts: [
+        {
+          functionResponse: {
+            id: 'call-2',
+            name: 'edit',
+            response: { output: 'new' },
+          },
+        },
+      ],
+      toolCallResult: {
+        callId: 'call-2',
+        status: 'success',
+        resultDisplay: 'updated',
+      },
+      truncatedCount: 1,
+      survivingFileHistorySnapshots: [],
+      isCurrent: () => true,
+    });
+    expect(restored).toBe(true);
+    await recorder.flush();
+    const records = fs
+      .readFileSync(transcriptPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as ChatRecord);
+    const modelRecords = records.filter(
+      (record) => record.subtype === 'session_model',
+    );
+    expect(modelRecords.at(-1)?.modelHistoryTurnCount).toBe(1);
+    expect(recorder.getModelHistory().at(-1)?.turnCount).toBe(1);
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-a',
+      'model-c',
+    ]);
   });
 
   it('does not resurrect a dropped previous binding when reattaching session_model metadata', async () => {

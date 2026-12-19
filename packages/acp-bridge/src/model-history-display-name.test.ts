@@ -14,6 +14,9 @@ describe('isSafeModelHistoryName', () => {
     'model:v1.5',
     'qwen:2.5',
     'qwen2.5:latest',
+    'qwen:plus',
+    'model:fp8',
+    'qwen:latest',
     'llama3:latest',
     'openai/gpt-4o:latest',
     'ollama/llama3:8b',
@@ -32,6 +35,9 @@ describe('isSafeModelHistoryName', () => {
 
   it.each([
     'http://secret.example/v1',
+    'ｈｔｔｐ：／／registry／v1',
+    'secret。example。com',
+    'sftp:latest',
     'webdav:secret',
     'webdav:latest',
     'git-ssh:secret',
@@ -55,6 +61,8 @@ describe('isSafeModelHistoryName', () => {
     '100% safe',
     '\\\\server\\share',
     'registry:8080',
+    'model:8080',
+    'qwen:8080',
     'my.registry.example/v1',
     'metadata.google.internal',
     'host.docker.internal/v1',

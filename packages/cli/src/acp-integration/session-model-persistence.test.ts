@@ -77,6 +77,8 @@ describe('session-model-persistence', () => {
       'qwen2.5:7b',
       'model:v1.5',
       'qwen:2.5',
+      'qwen:plus',
+      'model:fp8',
       'qwen2.5:latest',
       'llama3:latest',
       'openai/gpt-4o:latest',
@@ -90,6 +92,9 @@ describe('session-model-persistence', () => {
     const modelIds = [
       ...safeNames,
       'http://secret.example/v1',
+      'ｈｔｔｐ：／／registry／v1',
+      'secret。example。com',
+      'sftp:latest',
       'http:/secret.example/v1',
       'git+https:secret.example/v1',
       'http+unix:/tmp/socket',

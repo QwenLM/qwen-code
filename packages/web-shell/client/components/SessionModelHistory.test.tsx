@@ -106,47 +106,66 @@ it('shows only unique catalog labels and never renders address-like names', () =
     { id: 'angle-name', label: 'bad<name>' },
     { id: 'control-name', label: 'bad\u0000name' },
     { id: 'too-long', label: 'a'.repeat(129) },
+    { id: 'fullwidth-http', label: 'ｈｔｔｐ：／／registry／v1' },
+    { id: 'ideographic-host', label: 'secret。example。com' },
+    { id: 'sftp-latest', label: 'sftp:latest' },
   ];
-  const history = [
-    ...hostileModels.map(({ id }) => ({ id, name: 'safe row name' })),
+  const missingRows = [
     { id: 'missing-route', name: 'https://stored.example/v1' },
     { name: 'http://secret.example/v1' },
-    { id: route.id, name: 'openai/gpt-4o' },
-    { id: tagged.id, name: 'qwen2.5:7b' },
   ];
-  daemon([route, tagged, ...hostileModels], 's', tagged.id, false, history);
+  for (let offset = 0; offset < hostileModels.length; offset += 16) {
+    const batch = hostileModels.slice(offset, offset + 16);
+    const history = [
+      ...missingRows,
+      ...batch.map(({ id }) => ({ id, name: 'safe row name' })),
+      { id: route.id, name: 'openai/gpt-4o' },
+      { id: tagged.id, name: 'qwen2.5:7b' },
+    ];
+    render(null);
+    daemon([route, tagged, ...batch], 's', tagged.id, false, history);
+    expect(toggle().textContent).toContain('openai/gpt-4o → qwen2.5:7b');
+    act(() => toggle().click());
+    expect(container.querySelectorAll('li')).toHaveLength(history.length);
+    const html = container.innerHTML;
+    expect(html).not.toContain('secret.example');
+    expect(html).not.toContain('metadata');
+    expect(html).not.toContain('localhost');
+    expect(html).not.toContain('stored.example');
+    expect(html).not.toContain('my.registry');
+    expect(html).not.toContain('127.1');
+    expect(html).not.toContain('db8');
+    expect(html).not.toContain('unix');
+    expect(html).not.toContain('jar');
+    expect(html).not.toContain('git-ssh');
+    expect(html).not.toContain('host.docker');
+    const text = container.textContent ?? '';
+    for (const label of [
+      ...hostileModels.map(({ label }) => label),
+      '[2001:db8::abcd]:8080',
+      'registry:8080',
+      'user@host',
+      'bad<name>',
+    ]) {
+      expect(text).not.toContain(label);
+    }
+  }
+});
+
+it('caps the timeline at the latest 20 rows', () => {
+  const route = { id: 'route', label: 'openai/gpt-4o' };
+  const tagged = { id: 'tag', label: 'qwen2.5:7b' };
+  const history = [
+    ...Array.from({ length: 23 }, (_, index) => ({
+      id: `missing-${index}`,
+    })),
+    { id: route.id },
+    { id: tagged.id },
+  ];
+  daemon([route, tagged], 's', tagged.id, false, history);
   expect(toggle().textContent).toContain('openai/gpt-4o → qwen2.5:7b');
   act(() => toggle().click());
-  expect(container.querySelectorAll('li')).toHaveLength(
-    Math.min(history.length, 20),
-  );
-  const html = container.innerHTML;
-  expect(html).not.toContain('secret.example');
-  expect(html).not.toContain('metadata');
-  expect(html).not.toContain('localhost');
-  expect(html).not.toContain('stored.example');
-  expect(html).not.toContain('my.registry');
-  expect(html).not.toContain('127.1');
-  expect(html).not.toContain('db8');
-  expect(html).not.toContain('unix');
-  expect(html).not.toContain('jar');
-  expect(html).not.toContain('git-ssh');
-  expect(html).not.toContain('host.docker');
-  const text = container.textContent ?? '';
-  for (const label of [
-    '[2001:db8::abcd]',
-    '[2001:db8::abcd]:8080',
-    '[::1]',
-    'fe80::1%eth0',
-    '\\\\server\\share',
-    'registry:8080',
-    'user@host',
-    'bad<name>',
-    'bad\u0000name',
-    'a'.repeat(129),
-  ]) {
-    expect(text).not.toContain(label);
-  }
+  expect(container.querySelectorAll('li')).toHaveLength(20);
 });
 
 it('keeps preset-generated labels and common tags visible', () => {
