@@ -69,7 +69,7 @@
 
 - **Token 隔离**：代理模式下 `runtime.token` 绝不出现在 `webShellBootstrap` 中。`WebviewDaemonProxy` 会剥离客户端传入的 `Authorization`、`Host`、`Cookie`、`Origin`、`Referer` 及逐跳头，再由宿主侧注入 `Authorization: Bearer <runtime.token>`。
 - **防 SSRF**：`WebviewDaemonProxy.bind()` 只接受 loopback 目标（`isLoopbackHostname`）。每条 `daemonProxyRequest` 的 URL 必须精确匹配哨兵 origin `http://qwen-daemon.invalid` 且 pathname 以单斜杠开头；宿主只提取 `pathname + search` 拼接到已绑定的 loopback `baseUrl`。出站请求强制使用 `redirect: 'manual'`，防止重定向跳离 loopback 或泄漏 bearer 头。
-- **防子 iframe 伪造**：`createWebviewDaemonProxyFetch` 丢弃所有 `event.source !== window.parent` 的 `MessageEvent`，防止沙箱化的 MCP App 或 artifact 预览 iframe 伪造 daemon 响应。
+- **防子 iframe 伪造**：`createWebviewDaemonProxyFetch` 丢弃所有 `event.origin` 与 webview 自身 origin 不一致的 `MessageEvent`，防止沙箱化的 MCP App（daemon loopback origin）与 artifact 预览（opaque origin）iframe 伪造 daemon 响应。不能改用 `event.source` 与 `window.parent` 比较：VS Code 的 webview preload 会把 `window.parent` 重新指向内容窗口自身，宿主消息永远匹配不上。
 - **资源上限与清理**：每个 webview 绑定最多允许 `128` 个并发在途请求。重新 bootstrap（`webShellReady`）、daemon 退出或被替换、侧边栏销毁、面板销毁及 provider 销毁时，均会解绑该 webview 并中止所有在途宿主请求与 SSE 流。
 
 ## 风险与权衡

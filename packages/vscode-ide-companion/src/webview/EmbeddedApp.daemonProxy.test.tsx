@@ -151,7 +151,7 @@ describe('EmbeddedApp host-proxy daemon transport', () => {
             hasBody: false,
           },
         },
-        source: window.parent,
+        origin: window.location.origin,
       }),
     );
     const response = await fetchPromise;

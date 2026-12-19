@@ -18,15 +18,18 @@ import {
   type ProxyWebviewTarget,
 } from './webviewDaemonProxy.js';
 
+// A real VS Code webview content window has `window.parent === window` (the
+// preload reassigns it) and shares its origin with the preload frame.
+const WEBVIEW_ORIGIN = 'vscode-webview://test-webview';
+
 interface TestWindow extends EventTarget {
-  parent: MessagePort;
+  location: { origin: string };
 }
 
 function installTestWindow(): { window: TestWindow; restore(): void } {
   const target = new EventTarget();
-  const channel = new MessageChannel();
   const testWindow = Object.assign(target, {
-    parent: channel.port1,
+    location: { origin: WEBVIEW_ORIGIN },
   }) as TestWindow;
   const previous = (globalThis as { window?: unknown }).window;
   Object.defineProperty(globalThis, 'window', {
@@ -37,8 +40,6 @@ function installTestWindow(): { window: TestWindow; restore(): void } {
   return {
     window: testWindow,
     restore() {
-      channel.port1.close();
-      channel.port2.close();
       if (previous === undefined) {
         delete (globalThis as { window?: unknown }).window;
       } else {
@@ -90,7 +91,7 @@ function createJsonRoundTripBridge(proxy: WebviewDaemonProxy) {
         window.dispatchEvent(
           new MessageEvent('message', {
             data: cloned,
-            source: window.parent as never,
+            origin: WEBVIEW_ORIGIN,
           }),
         );
       });
@@ -384,7 +385,7 @@ describe('WebviewDaemonProxy + createWebviewDaemonProxyFetch', () => {
     expect(upstreamFetch).not.toHaveBeenCalled();
   });
 
-  it('ignores spoofed proxy responses from non-parent frames', async () => {
+  it('ignores spoofed proxy responses from sandboxed child iframes', async () => {
     const posted: Array<{ type: string; data?: { requestId?: string } }> = [];
     const client = createWebviewDaemonProxyFetch({
       postMessage(msg) {
@@ -398,22 +399,25 @@ describe('WebviewDaemonProxy + createWebviewDaemonProxyFetch', () => {
     const requestId = posted[0]?.data?.requestId;
     expect(requestId).toBeTruthy();
 
-    // Dispatch from a sandboxed child frame (source: null) — must be ignored.
-    window.dispatchEvent(
+    const responseFrom = (origin: string, status: number) =>
       new MessageEvent('message', {
         data: {
           type: DAEMON_PROXY_MESSAGE_TYPES.response,
           data: {
             requestId,
-            status: 200,
+            status,
             statusText: 'OK',
             headers: [['content-type', 'application/json']],
             hasBody: false,
           },
         },
-        source: null,
-      }),
-    );
+        origin,
+      });
+
+    // Artifact previews post from an opaque origin and MCP Apps from the
+    // daemon's loopback origin; neither matches the webview's own origin.
+    window.dispatchEvent(responseFrom('null', 200));
+    window.dispatchEvent(responseFrom('http://127.0.0.1:9999', 200));
 
     let settled = false;
     void pendingPromise.then(() => {
@@ -422,22 +426,8 @@ describe('WebviewDaemonProxy + createWebviewDaemonProxyFetch', () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
     expect(settled).toBe(false);
 
-    // Genuine parent-frame response resolves the request.
-    window.dispatchEvent(
-      new MessageEvent('message', {
-        data: {
-          type: DAEMON_PROXY_MESSAGE_TYPES.response,
-          data: {
-            requestId,
-            status: 204,
-            statusText: 'No Content',
-            headers: [],
-            hasBody: false,
-          },
-        },
-        source: window.parent as never,
-      }),
-    );
+    // The preload frame posts with the webview's own origin.
+    window.dispatchEvent(responseFrom(WEBVIEW_ORIGIN, 204));
 
     const response = await pendingPromise;
     expect(response.status).toBe(204);

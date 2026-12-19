@@ -69,7 +69,7 @@ Protocol messages (`packages/vscode-ide-companion/src/webview/daemonProxyProtoco
 
 - **Token isolation**: `runtime.token` is never sent in `webShellBootstrap` in proxy mode. `WebviewDaemonProxy` strips client-supplied `Authorization`, `Host`, `Cookie`, `Origin`, `Referer`, and hop-by-hop headers, then injects `Authorization: Bearer <runtime.token>` on the host.
 - **No SSRF**: `WebviewDaemonProxy.bind()` accepts only loopback targets (`isLoopbackHostname`). Every `daemonProxyRequest` URL must parse with exact origin `http://qwen-daemon.invalid` and a single-slash pathname; only `pathname + search` is re-anchored onto the bound loopback `baseUrl`. Outbound requests pass `redirect: 'manual'` so redirects cannot leave loopback or leak the bearer header.
-- **No child-iframe spoofing**: `createWebviewDaemonProxyFetch` ignores any `MessageEvent` whose `event.source !== window.parent`, blocking sandboxed MCP App or artifact preview iframes from forging daemon responses.
+- **No child-iframe spoofing**: `createWebviewDaemonProxyFetch` ignores any `MessageEvent` whose `event.origin` differs from the webview's own origin, blocking sandboxed MCP App (daemon loopback origin) and artifact preview (opaque origin) iframes from forging daemon responses. Comparing `event.source` with `window.parent` is not usable: VS Code's webview preload reassigns `window.parent` to the content window, so host messages never match it.
 - **Bounded resources & cleanup**: Each webview binding caps concurrent in-flight requests at `128`. Re-bootstrapping (`webShellReady`), daemon exit/supersede, sidebar disposal, panel disposal, and provider disposal all unbind the webview and abort every in-flight host request and SSE stream.
 
 ## Risks & Trade-offs

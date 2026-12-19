@@ -171,10 +171,11 @@ export function createWebviewDaemonProxyFetch(
   };
 
   const handleMessage = (event: MessageEvent) => {
-    // Sandboxed child iframes (MCP apps, artifact previews) can postMessage
-    // into this webview window; only the VS Code preload parent frame may
-    // deliver proxied daemon responses.
-    if (event.source !== window.parent) {
+    // VS Code's webview preload reassigns `window.parent` to the content window
+    // (`Window.parent` is [Replaceable]), so no source comparison can identify
+    // the host. The preload posts with the webview's own origin; sandboxed MCP
+    // App (loopback) and artifact preview (opaque) iframes cannot match it.
+    if (event.origin !== window.location.origin) {
       return;
     }
     const message = event.data as { type?: unknown; data?: unknown } | null;
