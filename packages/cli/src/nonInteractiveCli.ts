@@ -713,14 +713,20 @@ export async function runNonInteractive(
     const truncationMessage = 'Response truncated due to token limits.';
     const deferredTeammateSpans = new Map<
       string,
-      NonNullable<ReturnType<typeof getActiveInteractionSpan>>
+      {
+        owner: ReturnType<typeof getActiveInteractionSpan>;
+        timingOwner: ReturnType<typeof getActiveTurnTiming>;
+      }
     >();
     const endDeferredTeammateSpans = (
       status: 'ok' | 'error' | 'cancelled',
       errorMessage?: string,
     ) => {
-      for (const [promptId, owner] of deferredTeammateSpans) {
-        if (getActiveInteractionSpan(promptId) === owner) {
+      for (const [promptId, { owner, timingOwner }] of deferredTeammateSpans) {
+        if (timingOwner) {
+          finishTurnTiming(promptId, status, { expectedOwner: timingOwner });
+        }
+        if (owner && getActiveInteractionSpan(promptId) === owner) {
           endInteractionSpan(status, {
             promptId,
             ...(errorMessage && { errorMessage }),
@@ -2471,7 +2477,17 @@ export async function runNonInteractive(
             onRoundStart: (round) => {
               roundStartedAt = Date.now();
               attemptPreviewLength = plainTextPreview.length;
-              if (scope.tracksPreview) foregroundStopMessage = undefined;
+              if (scope.tracksPreview) {
+                // A continuation replaces the terminal result that would print this denial.
+                if (
+                  foregroundStopMessage !== undefined &&
+                  terminalReason === 'user_prompt_blocked' &&
+                  outputFormat === OutputFormat.TEXT
+                ) {
+                  process.stderr.write(`${foregroundStopMessage}\n`);
+                }
+                foregroundStopMessage = undefined;
+              }
               scope.onRoundStart(round);
               adapter.startAssistantMessage();
             },
@@ -2771,7 +2787,12 @@ export async function runNonInteractive(
             endActiveInteraction('ok');
           } else {
             const owner = captureActiveInteractionOwner();
-            if (owner) deferredTeammateSpans.set(currentPromptId, owner);
+            if (owner || activeTurnTimingOwner) {
+              deferredTeammateSpans.set(currentPromptId, {
+                owner,
+                timingOwner: activeTurnTimingOwner,
+              });
+            }
           }
           currentPromptId = `${prompt_id}/teammate/${turnCount}`;
           teammateTurnActive = true;
@@ -3729,7 +3750,11 @@ export async function runNonInteractive(
         outputFormat === OutputFormat.TEXT ? t : undefined,
       );
     } finally {
-      endDeferredTeammateSpans('cancelled');
+      endDeferredTeammateSpans(
+        abortController.signal.aborted && !budgetEnforcer.getExceeded()
+          ? 'cancelled'
+          : 'error',
+      );
       await references.close();
       // A prompt a Mod submitted that this run did not start does not wait
       // for the next one, which a stream-json session runs on the same Mods.

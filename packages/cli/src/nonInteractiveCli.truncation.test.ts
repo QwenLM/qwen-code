@@ -26,6 +26,10 @@ import {
 import { FinishReason } from '@google/genai';
 import type { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { Turn } from '@qwen-code/qwen-code-core/core/turn.js';
+import {
+  getActiveTurnTiming,
+  startTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { EventEmitter } from 'node:events';
 import {
   runNonInteractive,
@@ -158,6 +162,7 @@ describe('headless output truncation', () => {
             {
               subtype: 'error_during_execution',
               is_error: true,
+              terminal_reason: 'max_tokens',
               error: { message },
             },
           ],
@@ -171,7 +176,8 @@ describe('headless output truncation', () => {
     [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
     [FinishReason.MAX_TOKENS, FinishReason.MAX_TOKENS, 1],
     [FinishReason.MAX_TOKENS, FinishReason.STOP, 130],
-  ])(
+    [FinishReason.MAX_TOKENS, LlmEventType.Error, 1],
+  ] as const)(
     'uses the teammate-triggered final answer for truncation (first=%s, final=%s, exit=%s)',
     async (initial, final, expected) => {
       setupMetricsMock();
@@ -219,6 +225,7 @@ describe('headless output truncation', () => {
       mockLlmClient.sendMessageStream
         .mockImplementationOnce((_parts, _signal, _id, options) => {
           options.onPromptAdmitted();
+          expect(startTurnTiming(promptId)).toBeDefined();
           onLeaderMessage?.('The teammate finished the delegated task.');
           return stream(initial, 'Initial answer');
         })
@@ -229,16 +236,33 @@ describe('headless output truncation', () => {
           );
           if (expected === 130)
             abortController.abort(new TurnInterruptedError());
+          if (final === LlmEventType.Error)
+            return createStreamFromEvents([
+              {
+                type: final,
+                value: { error: { message: 'boom', status: 500 } },
+              },
+            ]);
           return stream(final, 'Final leader answer');
         });
 
-      const exitCode = await runNonInteractive(
+      const run = runNonInteractive(
         mockConfig,
         mockSettings,
         'Summarize the delegated work',
         'teammate-final-answer',
         { abortController, recoverableCancellation: true },
       );
+      if (final === LlmEventType.Error) {
+        await expect(run).rejects.toThrow('boom');
+        expect(endInteractionSpanSpy).toHaveBeenCalledWith('error', {
+          promptId,
+        });
+        expect(getActiveTurnTiming(promptId)).toBeUndefined();
+        return;
+      }
+      const exitCode = await run;
+      expect(getActiveTurnTiming(promptId)).toBeUndefined();
       if (expected === 130) {
         expect(exitCode).toBe(130);
         expect(endInteractionSpanSpy).toHaveBeenCalledWith('cancelled', {
@@ -346,6 +370,7 @@ describe('headless output truncation', () => {
         expect.objectContaining({
           subtype: 'error_during_execution',
           is_error: true,
+          terminal_reason: 'max_tokens',
           error: { message: 'Response truncated due to token limits.' },
         }),
         expect.objectContaining({
@@ -715,6 +740,7 @@ describe('headless output truncation', () => {
       {
         is_error: true,
         subtype: 'error_during_execution',
+        terminal_reason: 'max_tokens',
         error: { message: 'Response truncated due to token limits.' },
       },
     ]);
@@ -905,6 +931,7 @@ describe('headless output truncation', () => {
         expect(result).toMatchObject({
           is_error: true,
           subtype: 'error_during_execution',
+          terminal_reason: 'max_tokens',
           error: { message: 'Response truncated due to token limits.' },
         });
         expect(result.structured_result).toBeUndefined();

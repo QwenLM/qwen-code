@@ -803,9 +803,13 @@ describe('runNonInteractive', () => {
       // The round that authors the delivered text owns its reason, so a drain
       // round that stays silent keeps the foreground answer's `max_tokens`.
       const silent = drain === 'silent';
+      const foregroundTurn = new Turn({} as LlmChat, 'continuation');
+      foregroundTurn.finishReason = silent
+        ? FinishReason.MAX_TOKENS
+        : FinishReason.STOP;
       const foreground: ServerLlmStreamEvent[] = silent
         ? [{ type: LlmEventType.Content, value: 'prefix suffix' }, finished]
-        : [finished];
+        : [finishedEvent(FinishReason.STOP)];
       const continuation: ServerLlmStreamEvent[] = [
         { type: LlmEventType.Content, value: 'prefix ' },
         finished,
@@ -816,7 +820,7 @@ describe('runNonInteractive', () => {
       if (drain !== 'none') {
         queueMonitorNotification('mon_continuation');
         mockLlmClient.sendMessageStream.mockReturnValueOnce(
-          createStreamFromEvents(foreground),
+          createStreamFromEvents(foreground, foregroundTurn),
         );
       }
       mockLlmClient.sendMessageStream.mockReturnValueOnce(
@@ -827,7 +831,7 @@ describe('runNonInteractive', () => {
 
       await expect(
         runNonInteractive(mockConfig, mockSettings, 'test', 'continuation'),
-      ).resolves.toBe(0);
+      ).resolves.toBe(silent ? 1 : 0);
 
       expect(mockCoreExecuteToolCall).not.toHaveBeenCalled();
       const stdout = processStdoutSpy.mock.calls
@@ -842,6 +846,7 @@ describe('runNonInteractive', () => {
               .map((line) => JSON.parse(line));
       expect(JSON.stringify(messages)).toContain('prefix suffix');
       expect(messages.at(-1).terminal_reason).toBe(terminalReason);
+      expect(messages.at(-1).is_error).toBe(silent);
       if (format === OutputFormat.STREAM_JSON) {
         const assistantMessages = messages.filter(
           (message: { type?: string; message?: { content?: unknown[] } }) =>
@@ -851,6 +856,13 @@ describe('runNonInteractive', () => {
             ),
         );
         expect(assistantMessages).toHaveLength(1);
+        if (silent) {
+          expect(messages.at(-1)).toMatchObject({
+            subtype: 'error_during_execution',
+            error: { message: 'Response truncated due to token limits.' },
+          });
+          return;
+        }
         expect(
           messages.find(
             (message: { type?: string }) => message.type === 'result',
@@ -9413,12 +9425,14 @@ describe('runNonInteractive', () => {
       [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
       [FinishReason.MAX_TOKENS, FinishReason.MAX_TOKENS, 1],
       [LlmEventType.SessionTokenLimitExceeded, FinishReason.STOP, 0],
+      [LlmEventType.UserPromptSubmitBlocked, FinishReason.STOP, 0],
       [FinishReason.MAX_TOKENS, LlmEventType.SessionTokenLimitExceeded, 1],
       [FinishReason.MAX_TOKENS, LlmEventType.UserPromptSubmitBlocked, 1],
     ] as const)(
       'uses the final Goal segment for truncation (first=%s, final=%s, exit=%s)',
       async (initial, final, expected) => {
         setupMetricsMock();
+        const { turn: modTurn } = installModTurn();
         await prepareGoalState('active');
         let host: Parameters<typeof goalRuntime.bindHost>[0] | undefined;
         vi.mocked(mockConfig.bindGoalTurnHost).mockImplementation((bound) => {
@@ -9480,8 +9494,10 @@ describe('runNonInteractive', () => {
                 ])
               : stream(final, 'Final segment');
         mockLlmClient.sendMessageStream
-          .mockReturnValueOnce(
-            initial === LlmEventType.SessionTokenLimitExceeded
+          .mockImplementationOnce((_parts, _signal, _id, options) => {
+            if (initial !== LlmEventType.UserPromptSubmitBlocked)
+              options.onPromptAdmitted?.();
+            return initial === LlmEventType.SessionTokenLimitExceeded
               ? createStreamFromEvents([
                   {
                     type: initial,
@@ -9492,11 +9508,24 @@ describe('runNonInteractive', () => {
                     },
                   },
                 ])
-              : stream(initial, 'First segment'),
-          )
+              : initial === LlmEventType.UserPromptSubmitBlocked
+                ? createStreamFromEvents([
+                    {
+                      type: initial,
+                      value: {
+                        reason: 'Previous segment stopped.',
+                        originalPrompt: 'A real user update',
+                      },
+                    },
+                  ])
+                : stream(initial, 'First segment');
+          })
           .mockImplementationOnce(() => {
+            if (initial === FinishReason.MAX_TOKENS)
+              expect(modTurn.complete).toHaveBeenNthCalledWith(1, 'error');
             expect(endInteractionSpanSpy.mock.calls).toEqual([
-              initial === LlmEventType.SessionTokenLimitExceeded
+              initial === LlmEventType.SessionTokenLimitExceeded ||
+              initial === LlmEventType.UserPromptSubmitBlocked
                 ? [
                     'error',
                     {
@@ -9533,6 +9562,10 @@ describe('runNonInteractive', () => {
         );
         expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
         expect(actual).toBe(expected);
+        if (initial === LlmEventType.UserPromptSubmitBlocked)
+          expect(processStderrSpy.mock.calls).toEqual([
+            ['Previous segment stopped.\n'],
+          ]);
         expect(
           endInteractionSpanSpy.mock.calls.map(([status]) => status),
         ).not.toContain('cancelled');

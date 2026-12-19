@@ -16544,6 +16544,29 @@ describe('LlmChat', async () => {
       },
     );
 
+    it('discards a closed recovery finish reason when its retry fails', async () => {
+      vi.useFakeTimers();
+      serveStreams(
+        truncated('initial'),
+        truncated('escalated'),
+        streamThenThrow(
+          [textChunk('discarded', FinishReason.STOP)],
+          new InvalidStreamError('invalid continuation', 'NO_FINISH_REASON'),
+        ),
+        streamThenThrow([], new Error('retry failed before any chunks')),
+      );
+      const events = await collectStreamWithFakeTimers(
+        await sendPro('essay', 'prompt-recovery-retry-failure'),
+        15_000,
+      );
+      expectStreamCalls(4);
+      expect(hasChunkText(events, 'discarded')).toBe(true);
+      expect(events.at(-1)).toMatchObject({
+        type: StreamEventType.CHUNK,
+        value: { candidates: [{ finishReason: FinishReason.MAX_TOKENS }] },
+      });
+    });
+
     it('should pop dangling recovery message and preserve truncation when recovery throws', async () => {
       serveStreams(
         truncated('partial'),
