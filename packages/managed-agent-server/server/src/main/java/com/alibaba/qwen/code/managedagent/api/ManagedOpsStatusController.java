@@ -87,7 +87,7 @@ public class ManagedOpsStatusController {
                     claimBacklog = new ClaimBacklogSummary(backlog.count(), backlog.oldestAgeMillis());
                 }
             } catch (RuntimeException failure) {
-                LOG.warn("Failed to read control-plane workload snapshot: {}", failure.getMessage());
+                LOG.warn("Failed to read control-plane workload snapshot: {}", failure.getClass().getName());
                 sessions = null;
                 turns = null;
                 pendingActions = null;

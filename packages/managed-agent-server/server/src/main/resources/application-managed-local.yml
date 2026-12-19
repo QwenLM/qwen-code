@@ -16,7 +16,7 @@ management:
       group:
         readiness:
           include: 'readinessState,db,harnessContract'
-          show-details: always
+          show-details: 'always'
 
 qwen:
   managed-agent:
