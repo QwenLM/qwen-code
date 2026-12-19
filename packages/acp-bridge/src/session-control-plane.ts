@@ -4449,6 +4449,7 @@ export function createSessionControlPlane(
   const byId = new Map<string, SessionEntry>();
   const { sessionReaper, capacityEviction } = createSessionIdleControls({
     maxSessions,
+    sharedSessionReaper: opts.sharedSessionReaper,
     sessionReapIntervalMs,
     sessionIdleTimeoutMs,
     isStopped: () => shuttingDown || Boolean(runtimeStop),
@@ -4469,6 +4470,7 @@ export function createSessionControlPlane(
     reclaimDetachedForCapacity: promptSettledClose.reclaimForCapacity,
     writeLog: writeStderrLine,
   });
+
   const forwardRunningPromptCancel = async (
     entry: SessionEntry,
     pending: PendingPromptEntry,
@@ -5189,6 +5191,10 @@ export function createSessionControlPlane(
         }
       },
       opts.onQuerySubSessions,
+      (event) => {
+        telemetry?.metrics?.modelRouteHealth?.(event);
+      },
+      opts.onUpdateAutofixWatch,
       (sessionId, scope, settingsKey, originatorClientId) =>
         publishReasoningSelectionPersisted(
           byId.get(sessionId),
@@ -5374,6 +5380,7 @@ export function createSessionControlPlane(
         touchActivity(sessEntry);
       }
       byId.delete(sid);
+      sessionReaper.start();
       void sessEntry.attachments.close().catch((error) => {
         writeStderrLine(
           `qwen serve: failed to close attachments for closed channel session ${JSON.stringify(sid)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -7627,6 +7634,7 @@ export function createSessionControlPlane(
     }).setLastUserPromptAt(entry.sessionId, undefined);
     ci.sessionIds.add(entry.sessionId);
     byId.set(entry.sessionId, entry);
+    sessionReaper.start();
     // A legitimate owner supersedes any abandoned-restore fence on this id.
     // The fence has no TTL by design, and it silently drops session updates,
     // guardrail events, and notifications — so leaving it standing would hand
@@ -9913,6 +9921,7 @@ export function createSessionControlPlane(
         const restoreEntry = byId.get(req.sessionId);
         if (restoreEntry?.events === restoreEvents) {
           byId.delete(req.sessionId);
+          sessionReaper.start();
           await restoreEntry.attachments.close().catch((error) => {
             writeStderrLine(
               `qwen serve: failed to close attachments after restoring session ${JSON.stringify(req.sessionId)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -10216,6 +10225,7 @@ export function createSessionControlPlane(
       touchActivity(entry);
     }
     byId.delete(sessionId);
+    sessionReaper.start();
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
       type: 'removed',
@@ -18316,6 +18326,7 @@ export function createSessionControlPlane(
       // can't reattach to a session we're tearing down.
       if (defaultEntry === entry) defaultEntry = undefined;
       byId.delete(sessionId);
+      sessionReaper.start();
       telemetry.metrics?.sessionLifecycle('die');
       emitSessionLifecycle({
         type: 'removed',

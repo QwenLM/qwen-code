@@ -16,6 +16,7 @@ import type {
   DaemonTranscriptState,
   DaemonUiEvent,
 } from '@qwen-code/sdk/daemon';
+import { extractManagedPhase, hasManagedPhaseMeta } from './managed-phase-meta';
 import type { TrajectoryEntry } from './types';
 
 /**
@@ -81,7 +82,7 @@ export function projectTrajectoryWindow(
   // of events but only a handful of frames.
   let pending: DaemonUiEvent[] = [];
   const meters: Array<{
-    entry: Extract<TrajectoryEntry, { kind: 'timing' | 'usage' }>;
+    entry: Extract<TrajectoryEntry, { kind: 'timing' | 'usage' | 'turnPhase' }>;
     afterBlockCount: number;
   }> = [];
 
@@ -108,6 +109,21 @@ export function projectTrajectoryWindow(
         },
         afterBlockCount: state.blocks.length,
       });
+      continue;
+    }
+    if (update && hasManagedPhaseMeta(update)) {
+      const phase = extractManagedPhase(update);
+      if (phase) {
+        flush();
+        meters.push({
+          entry: {
+            kind: 'turnPhase',
+            ...(phase.turnId !== undefined ? { turnId: phase.turnId } : {}),
+            phaseTimings: phase.phaseTimings,
+          },
+          afterBlockCount: state.blocks.length,
+        });
+      }
       continue;
     }
     try {
