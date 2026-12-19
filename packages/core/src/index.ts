@@ -121,7 +121,13 @@ export * from './tools/tools.js';
 
 // Individual tools — MCP/SDK infrastructure only (tool classes are lazy-loaded)
 export * from './tools/mcp-client.js';
+export * from './tools/mcp-stderr-buffer.js';
 export * from './tools/mcp-client-manager.js';
+export {
+  expandMcpEnvString,
+  resolveProjectMcpServerEnvVars,
+  setMcpEnvSourceFilter,
+} from './tools/mcp-env-resolver.js';
 // Shared MCP resource content formatter (used by the `@` injection path and
 // the read_mcp_resource tool).
 export * from './tools/mcp-resource-content.js';
@@ -322,6 +328,10 @@ export type {
   ReportFindingsLevel,
 } from './tools/report-findings.js';
 export { CreateSubSessionTool } from './tools/create-sub-session.js';
+export {
+  ListSubSessionsTool,
+  WaitSubSessionsTool,
+} from './tools/sub-session-query.js';
 export type {
   ArtifactPublisher,
   PublishArtifactInput,
@@ -465,6 +475,18 @@ export {
 } from './services/session-turn-state.js';
 export * from './services/session-writer-lease.js';
 export {
+  compactSessionTranscript,
+  inspectSessionTranscriptCompaction,
+  tryAutoCompactOversizedTranscript,
+} from './services/session-transcript-compactor.js';
+export type {
+  CompactSessionTranscriptOptions,
+  SessionTranscriptCompactionInspection,
+  SessionTranscriptCompactResult,
+  SessionTranscriptCompactStatus,
+  TryAutoCompactOptions,
+} from './services/session-transcript-compactor.js';
+export {
   decodeSessionTranscriptCursor,
   decodeSessionTranscriptSnapshot,
   encodeSessionTranscriptCursor,
@@ -560,6 +582,7 @@ export { escapeXml } from './utils/xml.js';
 export * from './services/shellExecutionService.js';
 export * from './services/monitorRegistry.js';
 export * from './services/backgroundShellRegistry.js';
+export * from './services/shell-process-probe.js';
 export * from './agents/background-notification-queue.js';
 export * from './services/web-terminal-registry.js';
 export * from './agents/workflow-run-registry.js';
@@ -615,6 +638,7 @@ export * from './utils/toolResultDisplayCompaction.js';
 // Production code: config.getMemoryManager().method(...)
 // Tests: new MemoryManager()
 export * from './memory/manager.js';
+export * from './memory/automatic-memory-policy.js';
 export { getExtractNoopSkipTurns } from './memory/extract-cadence.js';
 
 // Foundational utilities (paths, storage scaffold, type definitions, constants)

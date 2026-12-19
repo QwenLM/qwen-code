@@ -51,17 +51,15 @@ vi.mock('../../remoteInput/RemoteInputWatcher.js', () => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    createDebugLogger: () => ({ error: vi.fn(), debug: vi.fn() }),
-    writeRuntimeStatus: mockState.writeRuntimeStatus,
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({ error: vi.fn(), debug: vi.fn() }),
+}));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/qwen-code-core/utils/runtimeStatus.js', () => ({
+  writeRuntimeStatus: mockState.writeRuntimeStatus,
+}));
+
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockState.writeStderrLine,
 }));
 

@@ -53,7 +53,7 @@ final class ProjectedMessageParts {
         for (var entry : projectedParts.entrySet()) {
             String item = entry.getKey();
             ProjectedItem projected = entry.getValue();
-            byte[] bytes = storeRows.writeJson(projected.parts).getBytes(StandardCharsets.UTF_8);
+            byte[] bytes = storeRows.writeJson(projected.toPartRecords()).getBytes(StandardCharsets.UTF_8);
             String ownerRef = ManagedIdentityRefs.ref(
                     ManagedIdentityRefs.OWNER_REF_BYTES, tenantId, sessionId, item);
             long revision = projected.revision;
@@ -171,7 +171,7 @@ final class ProjectedMessageParts {
     }
 
     static final class ProjectedItem {
-        final List<ItemPartRecord> parts;
+        private final List<MutablePart> parts;
         boolean exists;
         long revision;
         String bodyResourceRef;
@@ -187,11 +187,78 @@ final class ProjectedMessageParts {
         long createdAt;
         long updatedAt;
 
-        ProjectedItem(List<ItemPartRecord> parts, boolean exists, long revision, String bodyResourceRef) {
-            this.parts = parts;
+        ProjectedItem(List<ItemPartRecord> initialParts, boolean exists, long revision, String bodyResourceRef) {
+            this.parts = new ArrayList<>(initialParts.size());
+            for (ItemPartRecord part : initialParts) {
+                this.parts.add(new MutablePart(part));
+            }
             this.exists = exists;
             this.revision = revision;
             this.bodyResourceRef = bodyResourceRef;
+        }
+
+        boolean isEmpty() {
+            return parts.isEmpty();
+        }
+
+        String firstPartIdOfType(String partType) {
+            for (MutablePart part : parts) {
+                if (partType.equals(part.type)) {
+                    return part.partId;
+                }
+            }
+            return null;
+        }
+
+        void changePart(EventRecord event, String partId, String partType, String text, boolean append) {
+            for (MutablePart part : parts) {
+                if (partId.equals(part.partId)) {
+                    part.apply(event, partType, text, append);
+                    return;
+                }
+            }
+            parts.add(new MutablePart(partId, partType, text,
+                    event.sequence(), event.sequence(), event.createdAt(), event.createdAt(), 1));
+        }
+
+        List<ItemPartRecord> toPartRecords() {
+            List<ItemPartRecord> records = new ArrayList<>(parts.size());
+            for (MutablePart part : parts) {
+                records.add(part.toRecord());
+            }
+            return records;
+        }
+
+        long minFirstSequence() {
+            long min = parts.getFirst().firstSequence;
+            for (int index = 1; index < parts.size(); index++) {
+                min = Math.min(min, parts.get(index).firstSequence);
+            }
+            return min;
+        }
+
+        long maxLastSequence() {
+            long max = parts.getFirst().lastSequence;
+            for (int index = 1; index < parts.size(); index++) {
+                max = Math.max(max, parts.get(index).lastSequence);
+            }
+            return max;
+        }
+
+        long minCreatedAt() {
+            long min = parts.getFirst().createdAt;
+            for (int index = 1; index < parts.size(); index++) {
+                min = Math.min(min, parts.get(index).createdAt);
+            }
+            return min;
+        }
+
+        long maxUpdatedAt() {
+            long max = parts.getFirst().updatedAt;
+            for (int index = 1; index < parts.size(); index++) {
+                max = Math.max(max, parts.get(index).updatedAt);
+            }
+            return max;
         }
 
         void recordTextDelta(EventRecord event) {
@@ -223,6 +290,56 @@ final class ProjectedMessageParts {
             revision++;
             pendingWrite = true;
             updateBounds = true;
+        }
+    }
+
+    private static final class MutablePart {
+        private final String partId;
+        private String type;
+        private StringBuilder text;
+        private final long firstSequence;
+        private long lastSequence;
+        private final long createdAt;
+        private long updatedAt;
+        private long revision;
+
+        private MutablePart(ItemPartRecord record) {
+            this(record.partId(), record.type(), record.text(),
+                    record.firstSequence(), record.lastSequence(),
+                    record.createdAt(), record.updatedAt(), record.revision());
+        }
+
+        private MutablePart(String partId, String type, String text, long firstSequence,
+                long lastSequence, long createdAt, long updatedAt, long revision) {
+            this.partId = partId;
+            this.type = type;
+            this.text = text == null ? null : new StringBuilder(text);
+            this.firstSequence = firstSequence;
+            this.lastSequence = lastSequence;
+            this.createdAt = createdAt;
+            this.updatedAt = updatedAt;
+            this.revision = revision;
+        }
+
+        private void apply(EventRecord event, String nextType, String nextText, boolean append) {
+            this.type = nextType;
+            if (append) {
+                if (this.text == null) {
+                    this.text = new StringBuilder("null").append(nextText);
+                } else {
+                    this.text.append(nextText);
+                }
+            } else {
+                this.text = nextText == null ? null : new StringBuilder(nextText);
+            }
+            this.lastSequence = event.sequence();
+            this.updatedAt = event.createdAt();
+            this.revision++;
+        }
+
+        private ItemPartRecord toRecord() {
+            return new ItemPartRecord(partId, type, text == null ? null : text.toString(),
+                    firstSequence, lastSequence, createdAt, updatedAt, revision);
         }
     }
 }

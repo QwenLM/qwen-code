@@ -4,16 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export enum TelemetryTarget {
-  GCP = 'gcp',
-  LOCAL = 'local',
-}
-
-const DEFAULT_TELEMETRY_TARGET = TelemetryTarget.LOCAL;
-const DEFAULT_OTLP_ENDPOINT = 'http://localhost:4317';
-
-export { DEFAULT_TELEMETRY_TARGET, DEFAULT_OTLP_ENDPOINT };
 export {
+  TelemetryTarget,
+  DEFAULT_TELEMETRY_TARGET,
+  DEFAULT_OTLP_ENDPOINT,
   DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
   SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
   isValidSensitiveSpanAttributeMaxLength,
@@ -264,10 +258,42 @@ export {
   recordDaemonCancel,
   recordDaemonPipeMessage,
 } from './daemon-metrics.js';
+export {
+  TURN_TIMING_REQUEST_META_KEY,
+  TURN_TIMING_META_KEY,
+  TURN_CRITICAL_PATH_CAPTURE,
+  TURN_CRITICAL_PATH_DURATION,
+  TURN_CRITICAL_PATH_COMPONENT,
+  TURN_MILESTONE_LATENCY,
+  initializeTurnTimingMetrics,
+  recordTurnTimingMetrics,
+  serializeTurnTimingSnapshot,
+  parseTurnTimingMeta,
+  resetTurnTimingMetricsForTesting,
+  type TurnTimingComponentDurationsMeta,
+  type TurnTimingMetaSummary,
+} from './turn-timing.js';
 export type {
   DaemonGaugeCallbacks,
   DaemonPipeDirection,
 } from './daemon-metrics.js';
+export {
+  subscribeModelRouteHealth,
+  hasModelRouteHealthListeners,
+  emitModelRouteHealthEvent,
+  extractSanitizedEndpointHost,
+  resolveModelRouteKey,
+  isModelRouteHealthStatus,
+  parseProviderModelHealthEntry,
+  parseProviderModelHealthPayload,
+  type ModelRouteHealthSource,
+  type ModelRouteHealthStatus,
+  type ModelRouteHealthError,
+  type ModelRouteHealthMetrics,
+  type ModelRouteHealthEvent,
+  type ProviderModelHealthReport,
+  type ModelRouteHealthListener,
+} from './model-route-health.js';
 export {
   startEventLoopLagMonitor,
   type EventLoopLagMonitor,

@@ -12,10 +12,10 @@ import {
   captureDaemonTelemetryContext,
   emitDaemonLog,
   runWithDaemonTelemetryContext,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { mapDomainErrorToErrorKind } from '@qwen-code/acp-bridge';
 import type { Application, Response } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import type { DaemonLogger } from '../daemon-logger.js';
@@ -54,6 +54,10 @@ import {
   type SseAdmissionCaps,
 } from '../daemon-status.js';
 import { registerSseMultiplexRoutes } from './sse-events-multiplex.js';
+import {
+  createSseDeltaCoalescer,
+  type SseCoalescerEmitMeta,
+} from './sse-delta-coalescer.js';
 export {
   DEFAULT_WRITER_IDLE_TIMEOUT_MS,
   resolveWriterIdleBudgetMs,
@@ -194,6 +198,10 @@ export interface RegisterSseEventsRoutesDeps {
   writerIdleTimeoutMs?: number;
   /** Test seam: shorten the multiplexed stream heartbeat interval. */
   muxHeartbeatIntervalMs?: number;
+  /** Test/embed seam: override the SSE adjacent delta coalescing window in ms (0 disables). */
+  sseCoalesceWindowMs?: number;
+  /** Test/embed seam: override the SSE coalesced payload UTF-8 byte cap. */
+  sseCoalesceMaxBytes?: number;
   /**
    * Admission caps shared by every stream surface (issue #17554). Absent
    * means unlimited. Enforced BEFORE the subscription handshake so a
@@ -325,6 +333,7 @@ export function registerSseEventsRoutes(
     let eventBusEvictionReason: string | undefined;
     let closeReason: SseCloseReason | undefined;
     let terminalEventType: string | undefined;
+    let disposeCoalescer = () => {};
     const onSubscriberDiagnostic = (
       diagnostic: EventBusSubscriberDiagnostic,
     ): boolean => {
@@ -435,6 +444,7 @@ export function registerSseEventsRoutes(
         );
         closeReason = 'event_bus_evicted';
         terminalEventType = 'client_evicted';
+        disposeCoalescer();
         const evictionData = { ...diagnostic.data };
         Reflect.deleteProperty(evictionData, 'triggerEventType');
         Reflect.deleteProperty(evictionData, 'triggerEventBytes');
@@ -866,11 +876,61 @@ export function registerSseEventsRoutes(
     // (the default) — see writerIdleBudgetMs above.
     let idleTimer: NodeJS.Timeout | undefined;
 
+    const emitEventFrame = async (
+      event: BridgeEvent,
+      meta: SseCoalescerEmitMeta,
+    ): Promise<WriteOutcome> => {
+      if (res.writableEnded || res.destroyed) return 'closed';
+      const liveEvent = liveTimingEnabled;
+      const serverTimestamp =
+        meta.earliestServerTimestamp ?? event._meta?.['serverTimestamp'];
+      const outcome = await writeWithBackpressure(
+        formatSseFrame(event, workspaceTrusted),
+      );
+      if (outcome === 'closed') return 'closed';
+      eventFramesWriteSettled += 1;
+      if (typeof event.id === 'number') {
+        lastEventIdWritten = event.id;
+      }
+      if (
+        liveEvent &&
+        typeof serverTimestamp === 'number' &&
+        Number.isFinite(serverTimestamp)
+      ) {
+        maxLivePublishToWriteSettledMs = Math.max(
+          maxLivePublishToWriteSettledMs,
+          Math.max(0, Date.now() - serverTimestamp),
+        );
+      }
+      if (event.type === 'replay_complete') {
+        liveTimingEnabled = true;
+      }
+      return 'settled';
+    };
+
     const cleanup = () => {
       clearInterval(heartbeatTimer);
       if (idleTimer !== undefined) clearInterval(idleTimer);
+      disposeCoalescer();
       abort.abort();
     };
+
+    const coalescer = createSseDeltaCoalescer({
+      windowMs: deps.sseCoalesceWindowMs,
+      maxCoalescedBytes: deps.sseCoalesceMaxBytes,
+      emit: emitEventFrame,
+      onBackgroundClosed: cleanup,
+      onBackgroundError: () => {
+        if (!closeReason) {
+          closeReason =
+            res.destroyed || res.writableEnded
+              ? 'socket_error'
+              : 'iterator_error';
+        }
+        cleanup();
+      },
+    });
+    disposeCoalescer = () => coalescer.dispose();
 
     // Arm the writer-stall reaper. Distinct from the heartbeat above:
     // heartbeat = "try to ping every 15s"; this = "if a write has been
@@ -1045,7 +1105,11 @@ export function registerSseEventsRoutes(
         while (true) {
           const next = await iter!.next();
           if (next.done) {
-            if (!closeReason) {
+            if (!res.writableEnded && !abort.signal.aborted) {
+              const flushOutcome = await coalescer.flush();
+              if (flushOutcome === 'closed') break;
+            }
+            if (!closeReason && !abort.signal.aborted) {
               closeReason = terminalCandidate ?? 'source_complete';
             }
             break;
@@ -1147,35 +1211,24 @@ export function registerSseEventsRoutes(
               },
             );
           }
-          const liveEvent = liveTimingEnabled;
-          const serverTimestamp = next.value._meta?.['serverTimestamp'];
-          const outcome = await writeWithBackpressure(
-            formatSseFrame(next.value, workspaceTrusted),
-          );
+          const outcome = await coalescer.push(next.value);
           if (outcome === 'closed') break;
-          eventFramesWriteSettled += 1;
-          if (typeof next.value.id === 'number') {
-            lastEventIdWritten = next.value.id;
-          }
-          if (
-            liveEvent &&
-            typeof serverTimestamp === 'number' &&
-            Number.isFinite(serverTimestamp)
-          ) {
-            maxLivePublishToWriteSettledMs = Math.max(
-              maxLivePublishToWriteSettledMs,
-              Math.max(0, Date.now() - serverTimestamp),
-            );
-          }
-          if (next.value.type === 'replay_complete') {
-            liveTimingEnabled = true;
-          }
         }
       } catch (err) {
         if (!closeReason) {
           closeReason = 'iterator_error';
         }
         if (!res.writableEnded && closeReason !== 'socket_error') {
+          const flushOutcome = await coalescer
+            .flush()
+            .catch(() => 'closed' as const);
+          if (
+            flushOutcome === 'closed' ||
+            res.writableEnded ||
+            abort.signal.aborted
+          ) {
+            return;
+          }
           // Don't burn an `id:` slot — `stream_error` is a terminal frame
           // emitted on the daemon side when the bridge iterator throws, so
           // it has no place in the per-session monotonic sequence and a

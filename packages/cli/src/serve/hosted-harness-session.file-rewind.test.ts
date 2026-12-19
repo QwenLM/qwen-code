@@ -34,7 +34,7 @@ import {
   HostedWorkspaceBroker,
   HostedWorkspaceBrokerRejection,
 } from './hosted-workspace-broker.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 describe('Hosted Harness tool approvals', () => {
   useToolApprovals();
@@ -678,7 +678,12 @@ describe('Hosted Harness tool approvals', () => {
     vi.mocked(HostedWorkspaceBroker.prototype.fileHistory).mockImplementation(
       async (operation) => {
         if (operation.action === 'rewind')
-          throw new Error('worker\ngone qwen serve: forged');
+          throw new HostedWorkspaceBrokerRejection(
+            503,
+            'managed_runtime_provider_operation_failed',
+            undefined,
+            'worker\ngone qwen serve: forged',
+          );
         return historyState;
       },
     );
@@ -752,7 +757,7 @@ describe('Hosted Harness tool approvals', () => {
     // replayed into a forged daemon diagnostic.
     expect(tag).not.toMatch(/[\r\n\u2028\u2029]/);
     expect(tag).toContain(
-      'Hosted file undo requires recovery: Error: workergone qwen serve: forged',
+      'Hosted file undo requires recovery: Error: Runtime Broker returned HTTP 503 (managed_runtime_provider_operation_failed). workergone qwen serve: forged',
     );
   });
 
@@ -848,5 +853,161 @@ describe('Hosted Harness tool approvals', () => {
     expect(undone.status).toBe(503);
     expect(undone.body.code).toBe('hosted_file_history_recovery_required');
     expect(undone.body.reason).toBe('writes_stopped');
+  });
+
+  it('refuses cancel and prompt while a non-abortable rewind is active', async () => {
+    const backup = {
+      backupFileName: null,
+      version: 1,
+      backupTime: '2026-09-30T00:00:00.000Z',
+    };
+    const historyState: HostedFileHistoryState = {
+      ownerSessionId: SESSION_ID,
+      snapshots: [
+        {
+          promptId: PROMPT_ID,
+          timestamp: backup.backupTime,
+          trackedFileBackups: { 'notes.txt': backup },
+        },
+      ],
+      files: {
+        'notes.txt': { digest: `sha256:${'a'.repeat(64)}`, mode: 0o644 },
+      },
+    };
+    const defer = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => (resolve = r));
+      return { promise, resolve };
+    };
+    const [started, gate, secondPromptRunning] = [defer(), defer(), defer()];
+    let promptAborted = false;
+    vi.mocked(HostedWorkspaceBroker.prototype.fileHistory).mockImplementation(
+      async (operation) => {
+        if (operation.action !== 'rewind') return historyState;
+        started.resolve();
+        await gate.promise;
+        return {
+          state: { ...historyState, files: { 'notes.txt': null } },
+          filesChanged: ['notes.txt'],
+          filesFailed: [],
+          conflict: false,
+        };
+      },
+    );
+    let turnCount = 0;
+    state.model.mockImplementation(async ({ toolTurn, signal }) => {
+      if (++turnCount === 1) {
+        const args = { file_path: 'notes.txt', content: 'hello' };
+        await toolTurn!.execute(
+          [
+            {
+              name: 'write_file',
+              callId: 'write',
+              args,
+              isClientInitiated: false,
+              prompt_id: PROMPT_ID,
+            },
+          ],
+          [{ functionCall: { id: 'write', name: 'write_file', args } }],
+          'model',
+          signal,
+        );
+        await toolTurn!.consumeResults();
+        return { text: 'done', model: 'test' };
+      }
+      secondPromptRunning.resolve();
+      await new Promise<void>((resolve) =>
+        signal.addEventListener(
+          'abort',
+          () => ((promptAborted = true), resolve()),
+          { once: true },
+        ),
+      );
+      throw new Error('aborted');
+    });
+    const server = await app(true);
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+      toolProfile: files,
+    });
+    expect(created.status).toBe(200);
+    const clientId = created.body.clientId as string;
+    const prompt = [{ type: 'text', text: 'write notes' }];
+    const digest = `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`;
+    const post = (route: string, body: Record<string, unknown>) =>
+      headers(supertest(server).post(`/session/${SESSION_ID}${route}`))
+        .set('X-Qwen-Client-Id', clientId)
+        .send(body);
+    const getStatus = () =>
+      headers(supertest(server).get(`/session/${SESSION_ID}/status`)).set(
+        'X-Qwen-Client-Id',
+        clientId,
+      );
+    await post('/prompt', {
+      promptId: PROMPT_ID,
+      prompt,
+      payloadDigest: digest,
+    }).expect(202);
+    await waitFor(async () =>
+      expect((await getStatus()).body).toMatchObject({
+        hasActivePrompt: false,
+        recoveryBlocked: false,
+      }),
+    );
+    const rewindId = randomUUID();
+    const pendingRewind = post('/files/rewind', {
+      promptId: PROMPT_ID,
+      requestId: rewindId,
+    }).then((res) => res);
+    await started.promise;
+    const journalAppend = vi.spyOn(
+      LocalJsonlManagedSessionJournalHandle.prototype,
+      'appendTransaction',
+    );
+    expect(await post('/cancel', {})).toMatchObject({
+      status: 409,
+      body: { code: 'hosted_file_rewind_active' },
+    });
+    expect(await post('/cancel', { promptId: rewindId })).toMatchObject({
+      status: 409,
+      body: { code: 'hosted_cancel_identity_mismatch' },
+    });
+    expect(journalAppend).not.toHaveBeenCalled();
+    journalAppend.mockRestore();
+    expect(
+      await post('/prompt', {
+        promptId: randomUUID(),
+        prompt,
+        payloadDigest: digest,
+      }),
+    ).toMatchObject({ status: 409, body: { code: 'hosted_turn_active' } });
+    expect(
+      await post('/files/rewind', {
+        promptId: PROMPT_ID,
+        requestId: randomUUID(),
+      }),
+    ).toMatchObject({ status: 409, body: { code: 'hosted_turn_active' } });
+    gate.resolve();
+    expect((await pendingRewind).status).toBe(200);
+    await post('/prompt', {
+      promptId: randomUUID(),
+      prompt,
+      payloadDigest: digest,
+    }).expect(202);
+    await secondPromptRunning.promise;
+    expect(
+      await post('/files/rewind', {
+        promptId: PROMPT_ID,
+        requestId: randomUUID(),
+      }),
+    ).toMatchObject({ status: 409, body: { code: 'hosted_turn_active' } });
+    await post('/cancel', {}).expect(204);
+    expect(promptAborted).toBe(true);
+    await waitFor(async () =>
+      expect((await getStatus()).body.hasActivePrompt).toBe(false),
+    );
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`));
   });
 });

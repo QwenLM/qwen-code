@@ -40,7 +40,7 @@ import type { IncrementalScope } from './lib/report.js';
 // branches on specific stderr strings — so stderr is part of the interface
 // under test, recorded here rather than left to flow to the real terminal.
 const stderrLines: string[] = [];
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn((line: string) => {
     stderrLines.push(line);

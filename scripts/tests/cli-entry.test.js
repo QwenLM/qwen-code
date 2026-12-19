@@ -51,6 +51,8 @@ vi.mock('node:module', () => ({
 }));
 
 const normalizePath = (path) => String(path).replaceAll('\\', '/');
+const UPDATE_COMPLETE_EXIT_CODE = 79;
+const FATAL_SANDBOX_EXIT_CODE = 44;
 
 describe('scripts/cli-entry.js production entry', () => {
   const originalArgv = process.argv;
@@ -70,6 +72,7 @@ describe('scripts/cli-entry.js production entry', () => {
     // top-level invocation, which starts with neither.
     delete process.env.QWEN_CODE_MANAGED_NPM_PIN;
     delete process.env.QWEN_CODE_MANAGED_NPM_ROOT;
+    delete process.env.QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE;
     // A non-fast-path command on Windows, so the entry takes the spawnSync
     // branch (mocked) instead of importing the real dist/cli.js in-process.
     process.argv = ['node', 'scripts/cli-entry.js', 'review', 'check'];
@@ -131,9 +134,9 @@ describe('scripts/cli-entry.js production entry', () => {
   });
 
   it('clears the startup version before a managed-update relaunch', async () => {
-    // Behavioural, not source-text: the update child exits 44, and the
-    // relaunch through the launcher must NOT inherit the old session's
-    // stamp, so the new build stamps its own version.
+    // Behavioural, not source-text: the update child exits with
+    // UPDATE_COMPLETE_EXIT_CODE, and the relaunch through the launcher must NOT
+    // inherit the old session's stamp, so the new build stamps its own version.
     const inherited = process.env.QWEN_CODE_STARTUP_VERSION;
     const inheritedShim = process.env.QWEN_CODE_LAUNCHER_PATH;
     process.env.QWEN_CODE_STARTUP_VERSION = '0.21.3';
@@ -149,16 +152,21 @@ describe('scripts/cli-entry.js production entry', () => {
     spawnSyncMock.mockImplementation((_cmd, _args, opts) => {
       spawnEnvs.push({ ...opts.env });
       return spawnEnvs.length === 1
-        ? { status: 44, signal: null }
+        ? { status: UPDATE_COMPLETE_EXIT_CODE, signal: null }
         : { status: 0, signal: null };
     });
     try {
       await import('../cli-entry.js?clears-version-on-relaunch');
       expect(spawnEnvs).toHaveLength(2);
-      // The pre-update child inherits the session's stamp...
+      // The pre-update child inherits the session's stamp and the update
+      // relaunch exit-code handshake...
       expect(spawnEnvs[0].QWEN_CODE_STARTUP_VERSION).toBe('0.21.3');
+      expect(spawnEnvs[0].QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE).toBe(
+        String(UPDATE_COMPLETE_EXIT_CODE),
+      );
       // ...and the post-update relaunch does not.
       expect('QWEN_CODE_STARTUP_VERSION' in spawnEnvs[1]).toBe(false);
+      expect('QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE' in spawnEnvs[1]).toBe(false);
     } finally {
       spawnSyncMock.mockImplementation(spawnImpl);
       existsSyncMock.mockImplementation(() => false);
@@ -187,13 +195,13 @@ describe('scripts/cli-entry.js production entry', () => {
     spawnSyncMock.mockImplementation(() => {
       spawnCount += 1;
       return spawnCount === 1
-        ? { status: 44, signal: null }
+        ? { status: UPDATE_COMPLETE_EXIT_CODE, signal: null }
         : { status: 0, signal: null };
     });
     try {
       await import('../cli-entry.js?verbatim-cmd-relaunch');
-      // First spawn is the managed-update child (exit 44), second is the
-      // relaunch through the standalone shim. The interpreter mirrors the
+      // First spawn is the managed-update child (exit UPDATE_COMPLETE_EXIT_CODE),
+      // second is the relaunch through the standalone shim. The interpreter mirrors the
       // production `process.env['ComSpec'] ?? 'cmd.exe'` so the assertion
       // also holds on a real Windows host, where ComSpec is always set.
       expect(spawnSyncMock).toHaveBeenCalledTimes(2);
@@ -229,7 +237,7 @@ describe('scripts/cli-entry.js production entry', () => {
     spawnSyncMock.mockImplementation(() => {
       spawnCount += 1;
       return spawnCount === 1
-        ? { status: 44, signal: null }
+        ? { status: UPDATE_COMPLETE_EXIT_CODE, signal: null }
         : { status: 0, signal: null };
     });
     const stderrSpy = vi
@@ -243,6 +251,34 @@ describe('scripts/cli-entry.js production entry', () => {
         expect.stringContaining('next run'),
       );
       expect(exitSpy).toHaveBeenCalledWith(0);
+    } finally {
+      stderrSpy.mockRestore();
+      spawnSyncMock.mockImplementation(spawnImpl);
+      existsSyncMock.mockImplementation(() => false);
+      if (inheritedShim === undefined)
+        delete process.env.QWEN_CODE_LAUNCHER_PATH;
+      else process.env.QWEN_CODE_LAUNCHER_PATH = inheritedShim;
+    }
+  });
+
+  it('propagates FatalSandboxError exit code 44 without relaunching or printing update success', async () => {
+    const inheritedShim = process.env.QWEN_CODE_LAUNCHER_PATH;
+    const launcher = 'C:\\Users\\test\\bin\\qwen.cmd';
+    process.env.QWEN_CODE_LAUNCHER_PATH = launcher;
+    existsSyncMock.mockImplementation((p) => p === launcher);
+    const spawnImpl = spawnSyncMock.getMockImplementation();
+    spawnSyncMock.mockImplementation(() => ({
+      status: FATAL_SANDBOX_EXIT_CODE,
+      signal: null,
+    }));
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    try {
+      await import('../cli-entry.js?sandbox-exit-44');
+      expect(spawnSyncMock).toHaveBeenCalledTimes(1);
+      expect(stderrSpy).not.toHaveBeenCalled();
+      expect(exitSpy).toHaveBeenCalledWith(FATAL_SANDBOX_EXIT_CODE);
     } finally {
       stderrSpy.mockRestore();
       spawnSyncMock.mockImplementation(spawnImpl);
@@ -285,7 +321,7 @@ describe('scripts/cli-entry.js production entry', () => {
       expect(exitSpy).toHaveBeenCalledTimes(1);
       const exitCode = exitSpy.mock.calls[0][0];
       // Distinguishable from a CLI that itself exits 1, and from the
-      // managed-update code 44 that triggers a relaunch.
+      // managed-update code that triggers a relaunch.
       expect(exitCode).toBe(126);
     } finally {
       stderrSpy.mockRestore();
@@ -354,7 +390,7 @@ describe('scripts/cli-entry.js production entry', () => {
     spawnSyncMock.mockImplementation(() => {
       spawnCount += 1;
       return spawnCount === 1
-        ? { status: 44, signal: null }
+        ? { status: UPDATE_COMPLETE_EXIT_CODE, signal: null }
         : {
             status: null,
             signal: null,
@@ -585,6 +621,9 @@ describe('scripts/cli-entry.js production entry', () => {
       );
       try {
         await import('../cli-entry.js?in-process-update');
+        expect(process.env.QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE).toBe(
+          String(UPDATE_COMPLETE_EXIT_CODE),
+        );
         const hook = process
           .listeners('exit')
           .find((l) => !exitListeners.includes(l));
@@ -592,7 +631,11 @@ describe('scripts/cli-entry.js production entry', () => {
         hook(0);
         expect(spawnSyncMock).not.toHaveBeenCalled();
 
-        hook(44);
+        hook(FATAL_SANDBOX_EXIT_CODE);
+        expect(spawnSyncMock).not.toHaveBeenCalled();
+        expect(exitSpy).not.toHaveBeenCalled();
+
+        hook(UPDATE_COMPLETE_EXIT_CODE);
         expect(spawnSyncMock).toHaveBeenCalledWith(
           '/opt/qwen-standalone/bin/qwen',
           [],
@@ -601,6 +644,10 @@ describe('scripts/cli-entry.js production entry', () => {
               QWEN_CODE_RELAUNCH_ARGS: JSON.stringify(['review', 'check']),
             }),
           }),
+        );
+        const relaunchEnv = spawnSyncMock.mock.calls.at(-1)?.[2]?.env;
+        expect('QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE' in relaunchEnv).toBe(
+          false,
         );
         process.removeListener('exit', hook);
       } finally {
@@ -636,7 +683,7 @@ describe('scripts/cli-entry.js production entry', () => {
         hook = process
           .listeners('exit')
           .find((l) => !exitListeners.includes(l));
-        hook(44);
+        hook(UPDATE_COMPLETE_EXIT_CODE);
         const output = stderrSpy.mock.calls.map(([chunk]) => chunk).join('');
         expect(output).toContain('ENOENT');
         expect(output).toContain('next run');

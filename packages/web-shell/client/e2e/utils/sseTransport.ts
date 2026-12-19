@@ -34,10 +34,21 @@ declare global {
   }
 }
 
+const lastInstalledSseTransport = new WeakMap<
+  Page,
+  { baseOrigin: string; transport: SseTransport<unknown> }
+>();
+
 export async function installSseTransport<TEvent>(
   page: Page,
   options: { baseURL: string },
 ): Promise<SseTransport<TEvent>> {
+  const baseOrigin = new URL(options.baseURL).origin;
+  const previous = lastInstalledSseTransport.get(page);
+  if (previous?.baseOrigin === baseOrigin) {
+    return previous.transport as SseTransport<TEvent>;
+  }
+
   await page.addInitScript(({ baseURL }) => {
     const baseOrigin = new URL(baseURL, window.location.href).origin;
     const originalFetch = window.fetch.bind(window);
@@ -225,5 +236,9 @@ export async function installSseTransport<TEvent>(
       );
     },
   };
+  lastInstalledSseTransport.set(page, {
+    baseOrigin,
+    transport: transport as SseTransport<unknown>,
+  });
   return transport;
 }

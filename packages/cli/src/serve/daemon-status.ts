@@ -39,8 +39,11 @@ import type {
 } from '@qwen-code/acp-bridge/childHeapPolicy';
 import {
   computeDaemonMemoryPressure,
+  computeDaemonTreeMemoryPressure,
   type DaemonMemoryPressure,
+  type DaemonTreeMemoryPressure,
 } from './daemon-memory-pressure.js';
+import type { DaemonCleanupSnapshot } from './daemon-cleanup.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
 import type { ServeOptions } from './types.js';
@@ -55,6 +58,7 @@ import {
   dedupeManagedRuntimesByBridge,
   type DaemonMetricsBucket,
   type DaemonSlowRouteSummary,
+  type DaemonTurnTimingSummary,
 } from './daemon-metrics-ring.js';
 import type {
   DaemonWorkspaceService,
@@ -66,6 +70,14 @@ import {
   buildDiskSpaceIssue,
   type DiskSpaceSnapshot,
 } from './disk-space-monitor.js';
+import {
+  applyHostMemoryToIssues,
+  type HostMemorySnapshot,
+} from './host-memory-monitor.js';
+import {
+  buildHostResourceIssues,
+  type HostResourceLimitsSnapshot,
+} from './host-resource-limits.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -73,17 +85,35 @@ import type {
 import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
 import type { ListenerKind } from './local-control/listener-identity.js';
 import type { StreamOccupancySnapshot } from './sse-occupancy.js';
+import {
+  buildBootstrapDaemonStatusHealthResponse,
+  buildDaemonStatusHealthResponse,
+  parseDaemonStatusMetricsSince,
+  type DaemonStatusHealthResponse,
+  type ParseDaemonStatusMetricsSinceResult,
+} from './daemon-status-health.js';
+
+export {
+  buildBootstrapDaemonStatusHealthResponse,
+  parseDaemonStatusMetricsSince,
+  type DaemonStatusHealthResponse,
+  type ParseDaemonStatusMetricsSinceResult,
+};
 
 // Re-export so downstream consumers (server.ts, routes, the SDK type mirror)
 // import the bucket shape from the status module alongside the rest of the
 // response contract, matching how DaemonPerfSnapshot is sourced.
-export type { DaemonMetricsBucket, DaemonSlowRouteSummary };
+export type {
+  DaemonMetricsBucket,
+  DaemonSlowRouteSummary,
+  DaemonTurnTimingSummary,
+};
 
 const DEFAULT_LISTENER_MAX_CONNECTIONS = 256;
 const SECTION_TIMEOUT_MS = 1_000;
 const CAPACITY_WARNING_RATIO = 0.8;
 
-export type DaemonStatusDetail = 'summary' | 'full';
+export type DaemonStatusDetail = 'health' | 'summary' | 'full';
 export type DaemonStatusLevel = 'ok' | 'warning' | 'error';
 type SectionStatus = DaemonStatusLevel | 'unavailable';
 type IssueSeverity = 'warning' | 'error';
@@ -130,8 +160,17 @@ export interface DaemonStatusIssue {
     | 'daemon_runtime_failed'
     | 'daemon_log_degraded'
     | 'daemon_memory_pressure'
+    | 'daemon_host_memory_high'
+    | 'daemon_host_memory_critical'
     | 'daemon_disk_low'
     | 'daemon_disk_critical'
+    | 'daemon_fd_high'
+    | 'daemon_fd_critical'
+    | 'daemon_inotify_high'
+    | 'daemon_inotify_critical'
+    | 'daemon_process_tree_memory_high'
+    | 'daemon_process_tree_memory_critical'
+    | 'daemon_acp_rpc_timeouts_high'
     | 'system_overloaded'
     | 'native_scanner_unavailable';
   severity: IssueSeverity;
@@ -154,11 +193,18 @@ export type ParseDaemonStatusQueryResult =
       ok: true;
       detail: DaemonStatusDetail;
       includeMetrics: boolean;
+      metricsSince?: number;
+      workspace?: string;
     }
   | {
       ok: false;
       error: string;
-      code: 'invalid_detail' | 'invalid_metrics';
+      code:
+        | 'invalid_detail'
+        | 'invalid_metrics'
+        | 'invalid_metrics_since'
+        | 'invalid_workspace'
+        | 'workspace_requires_full_detail';
     };
 
 export interface BuildDaemonStatusOptions {
@@ -167,6 +213,11 @@ export interface BuildDaemonStatusOptions {
   bridge: AcpSessionBridge;
   workspaceRegistry?: WorkspaceRegistry;
   workspace: DaemonWorkspaceService;
+  /**
+   * Active, trusted workspace runtime selected by `?detail=full&workspace=`.
+   * When absent, every full workspace diagnostic reads the primary runtime.
+   */
+  workspaceTarget?: WorkspaceRuntime;
   daemonLog?: DaemonLogger;
   qwenCodeVersion?: string;
   acpHandle?: AcpHttpHandle;
@@ -178,6 +229,7 @@ export interface BuildDaemonStatusOptions {
   supportedDeviceFlowProviders: readonly string[];
   deviceFlowRegistry: DeviceFlowRegistry;
   sessionShellCommandEnabled: boolean;
+  oauthEnabled?: boolean;
   startup?: DaemonStartupSnapshot;
   getChannelWorkerSnapshot?: () => ChannelWorkerSnapshot;
   getChannelWorkerSnapshots?: () => ChannelWorkerGroupSnapshot[];
@@ -186,16 +238,25 @@ export interface BuildDaemonStatusOptions {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
-  /** When false, omit `runtime.metrics` (`series` and `slowRoutes`). Defaults to true. */
+  getTurnTiming?: () => DaemonTurnTimingSummary;
+  /** When false, omit `runtime.metrics` (`series`, `slowRoutes`, `turnTiming`). Defaults to true. */
   includeMetrics?: boolean;
+  /**
+   * Optional timestamp (ms); returns only `runtime.metrics.series` buckets with `t > metricsSince`.
+   * Without it, `summary` keeps only the latest bucket while `full` keeps the entire series.
+   */
+  metricsSince?: number;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getHostMemorySnapshot?: () => HostMemorySnapshot;
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  getHostResourceLimitsSnapshot?: () => HostResourceLimitsSnapshot | undefined;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
   getNativeScannerHealth?: () => DaemonStatusNativeScanner;
+  getCleanupSnapshot?: () => DaemonCleanupSnapshot | undefined;
 }
 
 export interface DaemonStatusNativeScanner {
@@ -282,11 +343,20 @@ interface DaemonStatusSection<T> {
 
 type WorkspaceStatusSection = DaemonStatusSection<unknown>;
 
+export interface DaemonStatusWorkspaceTarget {
+  id: string;
+  cwd: string;
+  displayName?: string;
+  primary: boolean;
+}
+
 interface FullDaemonStatus {
   sessions: BridgeDaemonStatusSnapshot['sessions'];
   acpMounts: AcpHttpSnapshot['mounts'];
   acpConnections: AcpHttpSnapshot['connections'];
   workspace: Record<string, WorkspaceStatusSection>;
+  /** Present when `?workspace=` selected the full diagnostics target. */
+  workspaceTarget?: DaemonStatusWorkspaceTarget;
   auth: {
     supportedDeviceFlowProviders: string[];
     pendingDeviceFlowCount: number;
@@ -307,6 +377,7 @@ interface DaemonStatusSecurity {
   allowOriginConfigured: boolean;
   allowOriginMode: string;
   sessionShellCommandEnabled: boolean;
+  oauthEnabled?: boolean;
 }
 
 interface DaemonStatusLimits {
@@ -541,6 +612,7 @@ interface DaemonStatusRuntime {
    * Absent when no budget resolved.
    */
   memory?: DaemonStatusRuntimeMemory;
+  cleanup?: DaemonCleanupSnapshot;
   /**
    * Load-based fresh-session admission state. `enabled: false` when the
    * operator passed `--no-load-admission`; `overloaded` is the cached
@@ -549,7 +621,9 @@ interface DaemonStatusRuntime {
    * gated by it.
    */
   loadAdmission?: LoadAdmissionSnapshot;
+  hostMemory?: HostMemorySnapshot;
   diskSpace?: DiskSpaceSnapshot;
+  hostResources?: HostResourceLimitsSnapshot;
   nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
   /**
@@ -561,6 +635,7 @@ interface DaemonStatusRuntime {
   metrics?: {
     series: DaemonMetricsBucket[];
     slowRoutes?: DaemonSlowRouteSummary[];
+    turnTiming?: DaemonTurnTimingSummary;
   };
   activity: {
     activePrompts: number;
@@ -702,6 +777,9 @@ interface DaemonStatusRuntimeMemory {
    * `limits.memory.availableMemoryMb`, repeated here in bytes so the ratio can
    * be checked without cross-referencing.
    *
+   * `treePressure` below is the additive process-tree reading (root plus
+   * sampled ACP children); this field remains root-only.
+   *
    * Nested here rather than at `runtime`, so it is absent whenever no budget
    * resolved — even though the heap half of the signal needs no budget. That
    * reaches direct-embed callers, and also the bootstrap `/daemon/status`
@@ -715,6 +793,13 @@ interface DaemonStatusRuntimeMemory {
    * the reading.
    */
   pressure: DaemonMemoryPressure & { mode: 'off' | 'observe' };
+  /**
+   * Daemon root plus sampled ACP children RSS, classified against the same
+   * denominator as `pressure`. Present only when at least one child
+   * contributed a reading; see `coverageComplete` for whether the sum is a
+   * floor. `pressure` remains root-only.
+   */
+  treePressure?: DaemonTreeMemoryPressure;
 }
 
 export interface DaemonPipeStatsSnapshot {
@@ -744,7 +829,7 @@ export interface DaemonPerfSnapshot {
 
 export interface DaemonStatusResponse {
   v: 1;
-  detail: DaemonStatusDetail;
+  detail: 'summary' | 'full';
   generatedAt: string;
   status: DaemonStatusLevel;
   issues: DaemonStatusIssue[];
@@ -791,7 +876,7 @@ export function parseDaemonStatusDetail(
   raw: unknown,
 ): ParseDaemonStatusDetailResult {
   if (raw === undefined) return { ok: true, detail: 'summary' };
-  if (raw === 'summary' || raw === 'full') {
+  if (raw === 'health' || raw === 'summary' || raw === 'full') {
     return { ok: true, detail: raw };
   }
   return { ok: false };
@@ -816,7 +901,7 @@ export function parseDaemonStatusQuery(
   if (!detail.ok || !detail.detail) {
     return {
       ok: false,
-      error: 'detail must be one of: summary, full',
+      error: 'detail must be one of: health, summary, full',
       code: 'invalid_detail',
     };
   }
@@ -828,17 +913,60 @@ export function parseDaemonStatusQuery(
       code: 'invalid_metrics',
     };
   }
+  const metricsSince = parseDaemonStatusMetricsSince(query['metricsSince']);
+  if (!metricsSince.ok) {
+    return {
+      ok: false,
+      error: 'metricsSince must be a non-negative finite integer',
+      code: 'invalid_metrics_since',
+    };
+  }
+  const rawWorkspace = query['workspace'];
+  let workspace: string | undefined;
+  if (rawWorkspace !== undefined) {
+    if (typeof rawWorkspace !== 'string' || rawWorkspace.trim() === '') {
+      return {
+        ok: false,
+        error: 'workspace must be a non-empty workspace id or absolute path',
+        code: 'invalid_workspace',
+      };
+    }
+    if (detail.detail !== 'full') {
+      return {
+        ok: false,
+        error: 'workspace is only supported with detail=full',
+        code: 'workspace_requires_full_detail',
+      };
+    }
+    workspace = rawWorkspace.trim();
+  }
   return {
     ok: true,
     detail: detail.detail,
     includeMetrics: metrics.includeMetrics,
+    ...(metricsSince.metricsSince !== undefined
+      ? { metricsSince: metricsSince.metricsSince }
+      : {}),
+    ...(workspace !== undefined ? { workspace } : {}),
   };
 }
 
 export async function buildDaemonStatusResponse(
+  detail: 'health',
+  input: BuildDaemonStatusOptions,
+): Promise<DaemonStatusHealthResponse>;
+export async function buildDaemonStatusResponse(
+  detail: 'summary' | 'full',
+  input: BuildDaemonStatusOptions,
+): Promise<DaemonStatusResponse>;
+export async function buildDaemonStatusResponse(
   detail: DaemonStatusDetail,
   input: BuildDaemonStatusOptions,
-): Promise<DaemonStatusResponse> {
+): Promise<DaemonStatusResponse | DaemonStatusHealthResponse>;
+export async function buildDaemonStatusResponse(
+  detail: DaemonStatusDetail,
+  input: BuildDaemonStatusOptions,
+): Promise<DaemonStatusResponse | DaemonStatusHealthResponse> {
   const daemonLogStatus = input.daemonLog?.getStatus();
   const bridgeSnapshot = input.bridge.getDaemonStatusSnapshot();
   const lastActivity = input.bridge.lastActivityAt ?? null;
@@ -995,10 +1123,13 @@ export async function buildDaemonStatusResponse(
       if (children === 0) continue;
       const snapshot = runtime.bridge.getChildResourceSnapshot?.();
       if (!snapshot) continue;
-      childRssBytesTotal += snapshot.rssBytes;
       // Capped by the same count `activeAcpChildCount` added for this runtime.
       const sampled = Math.min(children, snapshot.children ?? 1);
-      childRssSampled += sampled;
+      // Invalid readings must not count toward coverage or poison the sum.
+      if (Number.isFinite(snapshot.rssBytes) && snapshot.rssBytes >= 0) {
+        childRssBytesTotal += snapshot.rssBytes;
+        childRssSampled += sampled;
+      }
       // Absent on bridges predating the field; such a child still counts
       // toward the sum, it just cannot say how old its reading is.
       if (snapshot.ageMs !== undefined) {
@@ -1090,6 +1221,19 @@ export async function buildDaemonStatusResponse(
         // shape ever grows a field of this name.
         mode: pressureMode,
       },
+      ...(childRssSampled > 0
+        ? {
+            treePressure: computeDaemonTreeMemoryPressure({
+              rootRssBytes: pressureMemory.rss,
+              childrenRssBytes: childRssBytesTotal,
+              childrenSampled: childRssSampled,
+              activeAcpChildren: activeAcpChildCount,
+              heapUsedBytes: pressureMemory.heapUsed,
+              availableBytes: memoryBudget.availableMemoryMb * 1024 * 1024,
+              availableMemorySource: memoryBudget.availableMemorySource,
+            }),
+          }
+        : {}),
     };
   }
   const aggregatedLastActivity = workspaceSnapshots.reduce<number | null>(
@@ -1233,12 +1377,60 @@ export async function buildDaemonStatusResponse(
     // in sync with this code, so a summary poll clears it once healthy again.
     issues.push(nativeScannerStatus.issue);
   }
+  const runtimeCleanup = input.getCleanupSnapshot?.();
+  const hostMemorySnapshot = applyHostMemoryToIssues(
+    issues,
+    input.getHostMemorySnapshot,
+  );
   const diskSpaceSnapshot = input.getDiskSpaceSnapshot?.();
   const diskSpaceIssue = buildDiskSpaceIssue(diskSpaceSnapshot);
   if (diskSpaceIssue) {
     // Keep SUMMARY_REDERIVED_ISSUE_CODES in the Web Shell DaemonStatusDialog
     // in sync with daemon_disk_low / daemon_disk_critical.
     issues.push(diskSpaceIssue);
+  }
+  const rawHostResourceLimitsSnapshot = input.getHostResourceLimitsSnapshot?.();
+  const hostResourceLimitsSnapshot = rawHostResourceLimitsSnapshot?.enabled
+    ? rawHostResourceLimitsSnapshot
+    : undefined;
+  if (hostResourceLimitsSnapshot) {
+    issues.push(...buildHostResourceIssues(hostResourceLimitsSnapshot));
+  }
+
+  const activity: DaemonStatusRuntime['activity'] = {
+    activePrompts:
+      aggregateRuntimes?.reduce(
+        (sum, runtime) => sum + (runtime.bridge.activePromptCount ?? 0),
+        0,
+      ) ??
+      input.bridge.activePromptCount ??
+      0,
+    pendingPrompts,
+    queuedPrompts,
+    lastActivityAt:
+      aggregatedLastActivity !== null
+        ? new Date(aggregatedLastActivity).toISOString()
+        : null,
+    idleSinceMs:
+      aggregatedLastActivity !== null
+        ? Date.now() - aggregatedLastActivity
+        : null,
+  };
+
+  if (detail === 'health') {
+    return buildDaemonStatusHealthResponse({
+      generatedAt,
+      status: rollupStatus(issues),
+      issues,
+      qwenCodeVersion: input.qwenCodeVersion,
+      runId: daemonLogStatus?.runId,
+      activity,
+      memoryPressure: runtimeMemory?.pressure,
+      loadAdmission: loadAdmissionSnapshot,
+      hostMemory: hostMemorySnapshot,
+      diskSpace: diskSpaceSnapshot,
+      hostResources: hostResourceLimitsSnapshot,
+    });
   }
 
   if (detail === 'full') {
@@ -1297,6 +1489,7 @@ export async function buildDaemonStatusResponse(
         input.opts.allowOrigins.length > 0,
       allowOriginMode: allowOriginMode(input.opts.allowOrigins),
       sessionShellCommandEnabled: input.sessionShellCommandEnabled,
+      ...(input.oauthEnabled ? { oauthEnabled: true } : {}),
     },
     limits: {
       maxRegisteredWorkspaces:
@@ -1439,38 +1632,42 @@ export async function buildDaemonStatusResponse(
       ...(() => {
         if (input.includeMetrics === false) return {};
         const slowRoutes = input.getSlowRoutes?.();
-        if (!input.getMetricsSeries && slowRoutes === undefined) return {};
+        const turnTiming = input.getTurnTiming?.();
+        if (
+          !input.getMetricsSeries &&
+          slowRoutes === undefined &&
+          turnTiming === undefined
+        ) {
+          return {};
+        }
+        const rawSeries = input.getMetricsSeries
+          ? input.getMetricsSeries()
+          : [];
+        const series =
+          input.metricsSince !== undefined
+            ? rawSeries.filter((bucket) => bucket.t > input.metricsSince!)
+            : detail === 'full'
+              ? rawSeries
+              : rawSeries.slice(-1);
         return {
           metrics: {
-            series: input.getMetricsSeries ? input.getMetricsSeries() : [],
+            series,
             ...(slowRoutes !== undefined ? { slowRoutes } : {}),
+            ...(turnTiming !== undefined ? { turnTiming } : {}),
           },
         };
       })(),
-      activity: {
-        activePrompts:
-          aggregateRuntimes?.reduce(
-            (sum, runtime) => sum + (runtime.bridge.activePromptCount ?? 0),
-            0,
-          ) ??
-          input.bridge.activePromptCount ??
-          0,
-        pendingPrompts,
-        queuedPrompts,
-        lastActivityAt:
-          aggregatedLastActivity !== null
-            ? new Date(aggregatedLastActivity).toISOString()
-            : null,
-        idleSinceMs:
-          aggregatedLastActivity !== null
-            ? Date.now() - aggregatedLastActivity
-            : null,
-      },
+      activity,
       ...(runtimeMemory ? { memory: runtimeMemory } : {}),
+      ...(runtimeCleanup ? { cleanup: runtimeCleanup } : {}),
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
         : {}),
+      ...(hostMemorySnapshot ? { hostMemory: hostMemorySnapshot } : {}),
       ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
+      ...(hostResourceLimitsSnapshot
+        ? { hostResources: hostResourceLimitsSnapshot }
+        : {}),
       ...(nativeScannerStatus
         ? { nativeScanner: nativeScannerStatus.nativeScanner }
         : {}),
@@ -1507,35 +1704,56 @@ async function buildFullStatus(
   acpSnapshot: AcpHttpSnapshot | undefined,
   sessions: BridgeDaemonStatusSnapshot['sessions'],
 ): Promise<FullDaemonStatus> {
+  const targetRuntime = input.workspaceTarget;
+  const targetWorkspaceCwd =
+    targetRuntime?.workspaceCwd ?? input.boundWorkspace;
   const ctx: WorkspaceRequestContext = {
     route: 'GET /daemon/status',
-    workspaceCwd: input.boundWorkspace,
+    workspaceCwd: targetWorkspaceCwd,
   };
+  const workspaceService = targetRuntime?.workspaceService ?? input.workspace;
+  const toolsBridge = targetRuntime?.bridge ?? input.bridge;
+  const primaryEntry = input.workspaceRegistry?.primaryEntry;
+  const primaryEnv =
+    primaryEntry?.state === 'active'
+      ? primaryEntry.current?.runtime.env
+      : undefined;
+  const envMetadata = targetRuntime ? targetRuntime.env : primaryEnv;
+  const hooksEnvironment =
+    envMetadata === undefined
+      ? undefined
+      : envMetadata.mode === 'runtime-overlay'
+        ? (envMetadata.effectiveEnv ?? {})
+        : envMetadata.effectiveEnv;
   const [mcp, skills, tools, providers, env, preflight, hooks, extensions] =
     await Promise.all([
       collectSection('workspace.mcp', () =>
-        input.workspace.getWorkspaceMcpStatus(ctx),
+        workspaceService.getWorkspaceMcpStatus(ctx),
       ),
       collectSection('workspace.skills', () =>
-        input.workspace.getWorkspaceSkillsStatus(ctx),
+        workspaceService.getWorkspaceSkillsStatus(ctx),
       ),
       collectSection('workspace.tools', () =>
-        input.bridge.getWorkspaceToolsStatus(),
+        toolsBridge.getWorkspaceToolsStatus(),
       ),
       collectSection('workspace.providers', () =>
-        input.workspace.getWorkspaceProvidersStatus(ctx),
+        workspaceService.getWorkspaceProvidersStatus(ctx),
       ),
       collectSection('workspace.env', () =>
-        input.workspace.getWorkspaceEnvStatus(ctx),
+        workspaceService.getWorkspaceEnvStatus(ctx),
       ),
       collectSection('workspace.preflight', () =>
-        input.workspace.getWorkspacePreflightStatus(ctx),
+        workspaceService.getWorkspacePreflightStatus(ctx),
       ),
       collectSection('workspace.hooks', () =>
-        input.workspace.getWorkspaceHooksStatus(ctx),
+        hooksEnvironment !== undefined
+          ? workspaceService.getWorkspaceHooksStatus(ctx, {
+              environment: hooksEnvironment,
+            })
+          : workspaceService.getWorkspaceHooksStatus(ctx),
       ),
       collectSection('workspace.extensions', () =>
-        input.workspace.getWorkspaceExtensionsStatus(ctx),
+        workspaceService.getWorkspaceExtensionsStatus(ctx),
       ),
     ]);
 
@@ -1566,6 +1784,18 @@ async function buildFullStatus(
       hooks,
       extensions,
     },
+    ...(targetRuntime
+      ? {
+          workspaceTarget: {
+            id: targetRuntime.workspaceId,
+            cwd: targetRuntime.workspaceCwd,
+            ...(targetRuntime.displayName !== undefined
+              ? { displayName: targetRuntime.displayName }
+              : {}),
+            primary: targetRuntime.primary,
+          },
+        }
+      : {}),
     auth: {
       supportedDeviceFlowProviders: [...input.supportedDeviceFlowProviders],
       pendingDeviceFlowCount: input.deviceFlowRegistry.listPending().length,

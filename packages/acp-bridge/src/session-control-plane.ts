@@ -7,12 +7,27 @@
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
+  clearLiveSessionPromptTime,
+  preloadRestoredSessionTimeline,
+} from './live-session-timeline.js';
+import {
   applySessionStartupConfig,
   assertStartupPlanModeApplied,
+  confirmStartupAutomaticMemory,
+  extractAutomaticMemoryMeta,
+  modelIdFromConfigOptionResponse,
   parseStartupOptions,
+  stripInternalAutomaticMemoryMeta,
   type SessionStartupConfig,
 } from './session-startup-config.js';
+import { readConfirmedSessionContextStatus } from './session-model-status.js';
+import {
+  applySessionPrUnbind,
+  validateSessionDisplayName,
+  validateSessionMetadataPrUpdate,
+} from './session-metadata.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
+import { createSessionChapterTitleHandler } from './session-chapter-title.js';
 import {
   createSameHostStagingManager,
   discardStagedLoadReplayState,
@@ -36,66 +51,78 @@ import {
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
 import { forwardPrompt } from './channel-connection.js';
+import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
 import {
+  type CancelNotification,
   type ClientSideConnection,
+  type ContentBlock,
+  type NewSessionResponse,
+  type PromptRequest,
+  type PromptResponse,
   RequestError,
-} from '@agentclientprotocol/sdk';
-import type {
-  CancelNotification,
-  ContentBlock,
-  NewSessionResponse,
-  PromptRequest,
-  PromptResponse,
-  SetSessionConfigOptionRequest,
-  SetSessionConfigOptionResponse,
-  SetSessionModelRequest,
-  SetSessionModelResponse,
-  SessionUpdate,
+  type SessionUpdate,
+  type SetSessionConfigOptionRequest,
+  type SetSessionConfigOptionResponse,
+  type SetSessionModelRequest,
+  type SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
 import type {
   ApprovalMode,
+  InvocationContextV1,
   RebuiltSessionArtifactSnapshot,
   SessionPromptReconciliationResult,
+  ShellOutputEvent,
   TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core';
+import { TrustGateError } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import {
+  TURN_RESULT_CODE_TEXT_TRUNCATED,
+  TURN_RESULT_TEXT_MAX_CHARS,
+  normalizeTurnResultError,
+} from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { GeneratedUiStateError } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
+import {
+  SESSION_ARTIFACT_PERSISTENCE_VERSION,
+  normalizeSnapshotPayload,
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import {
+  SESSION_PR_LIST_LIMIT,
+  canonicalSessionPrUrl,
+  toSessionPrInfo,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { validateSessionSourceInput } from '@qwen-code/qwen-code-core/services/session-sources.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   DAEMON_TRACEPARENT_META_KEY,
   DAEMON_TRACESTATE_META_KEY,
-  INVOCATION_CONTEXT_META_KEY,
+} from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import {
+  TURN_TIMING_META_KEY,
+  TURN_TIMING_REQUEST_META_KEY,
+  parseTurnTimingMeta,
+} from '@qwen-code/qwen-code-core/telemetry/turn-timing.js';
+import {
   PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
   PRIVATE_CONVERSATIONS_RUNTIME_ENV,
+} from '@qwen-code/qwen-code-core/utils/conversations-runtime-marker.js';
+import {
+  INVOCATION_CONTEXT_META_KEY,
   PRIVATE_PARENT_CAPABILITY_META_KEY,
-  SESSION_ARTIFACT_PERSISTENCE_VERSION,
-  SESSION_PR_LIST_LIMIT,
-  SESSION_PR_URL_MAX_LENGTH,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
-  TURN_RESULT_CODE_TEXT_TRUNCATED,
-  TURN_RESULT_TEXT_MAX_CHARS,
-  TrustGateError,
-  SessionSourceError,
-  GeneratedUiStateError,
-  validateSessionSourceInput,
-  canonicalSessionPrUrl,
-  isSessionPrRole,
-  toSessionPrInfo,
-  normalizeTurnResultError,
-  normalizeSnapshotPayload,
-  type InvocationContextV1,
-  type ShellOutputEvent,
-} from '@qwen-code/qwen-code-core';
-import type { ShellCommandResult } from './bridgeTypes.js';
+} from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type { AcpChannel, AcpChannelExitInfo } from './channel.js';
 import { channelFactoryForwardsChildEnv } from './child-env-forwarding.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
-import type { EventBus } from './eventBus.js';
 import {
   DEFAULT_RING_SIZE,
-  normalizeMaxRingBytes,
   EVENT_SCHEMA_VERSION,
+  normalizeMaxRingBytes,
   type BridgeEvent,
+  type EventBus,
   type LiveReplayMode,
 } from './eventBus.js';
+import { MID_TURN_MESSAGES_REORDERED_EVENT } from './daemonEventTypes.js';
+import { clearSessionRetryStatus } from './retry-status.js';
 import {
   JOURNAL_GROWTH_HARD_CAP_BYTES,
   normalizeCompactedReplayMaxBytes,
@@ -121,6 +148,7 @@ import {
   createIdleWorkspaceHooksStatus,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
+  SKIP_RETRY_DELAY_EXT_METHOD,
   STATUS_SCHEMA_VERSION,
   type BridgeModRowAnswer,
   type ServeSessionAgentsStatus,
@@ -137,14 +165,25 @@ import {
   type ServeWorkspaceMcpToolsStatus,
   type ServeWorkspaceSkillsRefreshResult,
 } from './status.js';
-import { SessionStatsCache } from './session-stats-cache.js';
+import {
+  createSessionStatusReadCoordinator,
+  isWorkspaceContextInvalidatingMethod,
+} from './session-status-read-cache.js';
+import {
+  countActiveSessionSlots,
+  createFreshSessionAdmissionReserver,
+  createSessionIdleControls,
+  hasInFlightPromptActivity,
+  hasLocalIdleEvictionBlocker,
+  parseMaxSessions,
+  resolveIdleSessionTimingOptions,
+} from './idle-session-eviction.js';
 import {
   BranchWhilePromptActiveError,
   CdWhilePromptActiveError,
   SessionNotFoundError,
   RestoreInProgressError,
   InvalidSessionScopeError,
-  SessionLimitExceededError,
   PromptQueueFullError,
   WorkspaceMismatchError,
   InvalidClientIdError,
@@ -165,14 +204,15 @@ import {
   BridgeChannelQuarantinedError,
   McpAuthenticationInProgressError,
   SessionResetPendingError,
+  SessionLimitExceededError,
   WorkspaceDrainingError,
   WorkspaceRuntimeStopError,
   StandaloneSessionSpawnError,
   RequestedSessionIdRejectedError,
   ManagedSessionBranchUnsupportedError,
   WorkspaceChangePartiallyAppliedError,
+  type BridgeChannelUnavailableReason,
 } from './bridgeErrors.js';
-import type { BridgeChannelUnavailableReason } from './bridgeErrors.js';
 import {
   resolveSessionRestoreTimeoutMs,
   restoreRetryAfterSeconds,
@@ -192,6 +232,7 @@ import {
 import {
   ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
+  SHELL_COMMAND_TIMEOUT_MS,
   ACTIVE_WORK_HOLD_CATEGORIES,
   ACTIVE_WORK_MAX_SESSION_HOLDS,
   ACTIVE_WORK_STALE_INTERVALS,
@@ -240,7 +281,53 @@ import {
   activeWorkCloseRetryDelayMs,
   getPromptCancelAbortReason,
   isValidTrustedModelPrompt,
+  parseBackgroundNotificationTurn,
   sessionCloseDrainBudgetMs,
+  type ShellCommandResult,
+  type BackgroundNotificationTurn,
+  type BridgeSession,
+  type BridgeSpawnRequest,
+  type BridgeRestoreSessionRequest,
+  type BridgeSessionState,
+  type BridgeRestoredSession,
+  type BridgeSessionGoal,
+  type BridgeSessionSummary,
+  type SessionRetryStatus,
+  type BridgeRuntimeStopRequest,
+  type BridgeRuntimeStopResult,
+  type BridgeRuntimeStopSnapshot,
+  type SessionPrInfo,
+  type BridgeTurnStatus,
+  type BridgeSessionCatalogVersion,
+  type BridgeSessionFeedbackResult,
+  type BridgePendingInteraction,
+  type BridgeClientRequestContext,
+  type CloseSessionOpts,
+  type AcpSessionBridge,
+  type MidTurnQueueEntry,
+  type PendingPromptEntry,
+  type BridgeChannelQuarantineSnapshot,
+  type BridgeDaemonStatusSnapshot,
+  type BridgeConversationDirectoryExpectation,
+  type ChangeSessionCwdRequest,
+  type ChangeSessionCwdResult,
+  type BridgeAutoMemoryTopic,
+  type BridgeWorkspaceMemoryDreamResult,
+  type BridgeWorkspaceMemoryForgetRequest,
+  type BridgeWorkspaceMemoryForgetResult,
+  type BridgeWorkspaceMemoryForgetMatch,
+  type BridgeWorkspaceMemoryRememberRequest,
+  type BridgeWorkspaceMemoryRememberResult,
+  type BridgeSessionTranscriptPage,
+  type BridgeSessionTranscriptPageRequest,
+  type BridgeSessionTurnIndexPage,
+  type BridgeSessionTurnIndexPageRequest,
+  type BridgeGenerationStreamEvent,
+  type BridgeWorkspaceGenerationStreamEvent,
+  type BridgePromptContentBlock,
+  type BridgePromptRequest,
+  type RuntimeMcpServerAddResult,
+  type RuntimeMcpServerRemoveResult,
 } from './bridgeTypes.js';
 import type {
   ChannelWorkExclusions,
@@ -260,6 +347,7 @@ import {
   reconcileCompletedMcpAuthentications,
   fanOutExtMethodToSiblingShards,
   fanOutWorkspaceCommandToShards,
+  isShardFanoutMethod,
 } from './channel-broadcast.js';
 import {
   createChannelResourceTracker,
@@ -272,52 +360,6 @@ import {
 } from './channel-transport.js';
 import { raceLongLived } from './race-long-lived.js';
 import { withTimeout } from './with-timeout.js';
-import { parseBackgroundNotificationTurn } from './bridgeTypes.js';
-import type {
-  BackgroundNotificationTurn,
-  BridgeSession,
-  BridgeSpawnRequest,
-  BridgeRestoreSessionRequest,
-  BridgeSessionState,
-  BridgeRestoredSession,
-  BridgeSessionGoal,
-  BridgeSessionSummary,
-  BridgeRuntimeStopRequest,
-  BridgeRuntimeStopResult,
-  BridgeRuntimeStopSnapshot,
-  SessionPrInfo,
-  BridgeTurnStatus,
-  BridgeSessionCatalogVersion,
-  BridgeSessionFeedbackResult,
-  BridgePendingInteraction,
-  BridgeClientRequestContext,
-  CloseSessionOpts,
-  AcpSessionBridge,
-  MidTurnQueueEntry,
-  PendingPromptEntry,
-  BridgeChannelQuarantineSnapshot,
-  BridgeDaemonStatusSnapshot,
-  BridgeConversationDirectoryExpectation,
-  ChangeSessionCwdRequest,
-  ChangeSessionCwdResult,
-  BridgeAutoMemoryTopic,
-  BridgeWorkspaceMemoryDreamResult,
-  BridgeWorkspaceMemoryForgetRequest,
-  BridgeWorkspaceMemoryForgetResult,
-  BridgeWorkspaceMemoryForgetMatch,
-  BridgeWorkspaceMemoryRememberRequest,
-  BridgeWorkspaceMemoryRememberResult,
-  BridgeSessionTranscriptPage,
-  BridgeSessionTranscriptPageRequest,
-  BridgeSessionTurnIndexPage,
-  BridgeSessionTurnIndexPageRequest,
-  BridgeGenerationStreamEvent,
-  BridgeWorkspaceGenerationStreamEvent,
-  BridgePromptContentBlock,
-  BridgePromptRequest,
-  RuntimeMcpServerAddResult,
-  RuntimeMcpServerRemoveResult,
-} from './bridgeTypes.js';
 import {
   buildChannelQuarantineTelemetry,
   canClearWorkspaceChangeQuarantine,
@@ -333,8 +375,6 @@ import {
 import type {
   BridgeExecutionEngine,
   BridgeExecutionSelection,
-  BridgeFreshSessionAdmissionContext,
-  BridgeFreshSessionReservation,
   BridgeOptions,
   BridgeSessionLifecycleEvent,
   BridgeTelemetry,
@@ -477,39 +517,6 @@ function getChannelPromptDisplayText(
   return entry.sourceType === 'channel' && typeof displayText === 'string'
     ? displayText
     : undefined;
-}
-
-/**
- * Whether the session has prompt work in flight, counting a parked deferred
- * restore prompt (`deferredRestoreAskUserQuestionPrompts`) as active. The
- * parked prompt owns no promptActive/goalTurnActive flag and no
- * pendingInteractions entry, so without this term a session with a deferred
- * restore question reads quiescent to `getSessionSummary` consumers
- * (quiescence preconditions, the Channel busy probe), to the coalesced-restore
- * waiter response, and to the daemon status snapshot's per-session table.
- *
- * Deliberately NOT used for the restore RESPONSE's `hasActivePrompt`
- * (computed as `restorePromptAdmitted || promptActive || goalTurnActive`):
- * the restore route reads that value to decide between relocating the
- * restored session and re-firing the deferred prompt, and counting the
- * parked prompt there would push a working deferred restore into the
- * fail-closed active-session branch.
- */
-function hasInFlightPromptActivity(
-  entry: Pick<
-    SessionEntry,
-    | 'promptActive'
-    | 'goalTurnActive'
-    | 'backgroundTurn'
-    | 'deferredRestoreAskUserQuestionPrompts'
-  >,
-): boolean {
-  return (
-    entry.promptActive ||
-    entry.goalTurnActive === true ||
-    !!entry.backgroundTurn ||
-    (entry.deferredRestoreAskUserQuestionPrompts?.size ?? 0) > 0
-  );
 }
 
 function isDefinitiveAcpRequestError(error: unknown): boolean {
@@ -801,6 +808,7 @@ interface SessionEntry {
     branch: string;
     baseCommit?: string;
     baseBranch?: string;
+    dependsOnSessionIds?: readonly string[];
   };
   /** Branch metadata, when created with branch param. */
   branch?: { name: string; baseBranch: string; baseCommit?: string };
@@ -829,6 +837,8 @@ interface SessionEntry {
   attachments: SessionAttachmentStore;
   /** Sticky in-memory health state for the session's transcript recorder. */
   recordingDegraded: boolean;
+  /** Live model-retry backoff state; absent outside an active retry wait. */
+  retryStatus?: SessionRetryStatus;
   /** Set synchronously while agent-owned state and its writer lease close. */
   closing: boolean;
   deleteCloseUnconfirmed?: boolean;
@@ -864,6 +874,7 @@ interface SessionEntry {
    * workflow actions and goal control. A quarantine drain waits for them.
    */
   sideRequestCount: number;
+  branchSourceCapacityHoldCount: number;
   /**
    * Optional prompt terminal ledger sink (injected via BridgeOptions).
    * Best-effort synchronous appends; absence keeps pre-existing behavior.
@@ -946,6 +957,7 @@ interface SessionEntry {
    * normal prompt FIFO if it remains undrained at idle.
    */
   midTurnMessageQueue: MidTurnQueueEntry[];
+  wakeUserInputWait?: () => void;
   /** Drains that took messages and have not answered the child yet. */
   midTurnDrainsAnswering?: number;
   /** A send-now request held until those drains have answered. */
@@ -1128,6 +1140,8 @@ interface SessionEntry {
   generatedUi?: BridgeSession['generatedUi'];
   generatedUiReceiptKnown?: true;
   generatedUiRefreshGeneration?: number;
+  automaticMemory?: 'on' | 'off';
+  automaticMemoryOptOut?: boolean;
   /** Response-mode `session/load` can return a partial replay prefix. */
   restoreReplayPartial?: true;
   restoreReplayError?: string;
@@ -1140,6 +1154,8 @@ interface SessionEntry {
    * revocation policy. Undefined until the first heartbeat lands.
    */
   sessionLastSeenAt?: number;
+  lastSubscriberLeftAt?: number;
+  lastClientAttachedAt?: number;
   /**
    * Per-`clientId` last heartbeat (Date.now() epoch ms). Only populated
    * when the heartbeat carried a trusted `X-Qwen-Client-Id`. Entries are
@@ -1160,6 +1176,7 @@ interface SessionEntry {
    * Undefined until the first running turn settles in this bridge.
    */
   lastTurnEndedAtMs?: number;
+  lastUserPromptAt?: string;
   recencyAt?: string;
   /**
    * DAEMON-005: timestamp (Date.now()) when the last prompt settled with no
@@ -1188,8 +1205,6 @@ function writeServeDebugLine(message: string): void {
   if (!isServeDebugLoggingEnabled()) return;
   writeStderrLine(`qwen serve debug: ${message}`);
 }
-
-const MAX_DISPLAY_NAME_LENGTH = 256;
 
 /**
  * Upper bound on how many prompt content blocks the bridge echoes per
@@ -1504,7 +1519,7 @@ function broadcastPromptCancelled(
   sessionId: string,
   promptId: string | undefined,
   originatorClientId: string | undefined,
-  reason?: 'forward_failed',
+  reason?: 'forward_failed' | 'user',
 ): void {
   try {
     entry.events.publish({
@@ -1529,7 +1544,7 @@ function broadcastPromptCancelledOnce(
   sessionId: string,
   promptId: string | undefined,
   originatorClientId: string | undefined,
-  reason?: 'forward_failed',
+  reason?: 'forward_failed' | 'user',
 ): void {
   if (
     (promptId !== undefined && entry.cancelBroadcastPromptId === promptId) ||
@@ -1597,6 +1612,9 @@ function broadcastTurnComplete(
         ? {
             cancelledAt: rawPromptCancelled['cancelledAt'],
             elapsedMs: rawPromptCancelled['elapsedMs'],
+            ...(rawPromptCancelled['reason'] === 'user'
+              ? { reason: 'user' }
+              : {}),
           }
         : undefined;
     const published = entry.events.publish({
@@ -1733,6 +1751,7 @@ export function extractErrorCode(err: unknown): string | undefined {
  * `session_info_update`), plus Hook lifecycle diagnostics.
  */
 const REFRESH_APPEND_BOOKKEEPING_EVENT_TYPES = new Set([
+  MID_TURN_MESSAGES_REORDERED_EVENT,
   'pending_prompt_added',
   'pending_prompt_completed',
   'prompt_cancelled',
@@ -2140,6 +2159,7 @@ function publishPromptTerminal(
     return;
   }
   pendingEntry.terminalPublished = true;
+  clearSessionRetryStatus(entry);
   appendPromptLedgerBestEffort(
     entry,
     promptLedgerTerminalRecord(pendingEntry, terminal),
@@ -2237,37 +2257,6 @@ function flushPromptTerminals(
     } catch {
       /* listeners must not break teardown */
     }
-  }
-}
-
-function hasControlCharacter(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function validateSessionDisplayName(displayName: string): void {
-  if (
-    typeof displayName !== 'string' ||
-    displayName.length > MAX_DISPLAY_NAME_LENGTH
-  ) {
-    throw new InvalidSessionMetadataError(
-      'displayName',
-      `must be a string of at most ${MAX_DISPLAY_NAME_LENGTH} characters`,
-    );
-  }
-  if (hasControlCharacter(displayName)) {
-    throw new InvalidSessionMetadataError(
-      'displayName',
-      'must not contain control characters',
-    );
-  }
-  if (displayName.trim() === '') {
-    throw new InvalidSessionMetadataError('displayName', 'must not be empty');
   }
 }
 
@@ -2507,7 +2496,6 @@ const GENERATION_STREAM_QUEUE_CAPACITY = 128;
 const SESSION_BTW_TIMEOUT_MS = 60_000;
 const SESSION_TRANSCRIPT_TIMEOUT_MS = 60_000;
 const MAX_EMPTY_TRANSCRIPT_PAGES = 20;
-const SHELL_COMMAND_TIMEOUT_MS = 120_000;
 const MAX_SHELL_OUTPUT_FOR_HISTORY = 10_000;
 // Per-session cap on undrained mid-turn messages: a busy turn with no drain
 // point (a long tool-free generation) must not let a client pin unbounded
@@ -2562,12 +2550,6 @@ const DEFAULT_PERMISSION_TIMEOUT_MS = 0;
 // the limit being hit. Configurable via
 // `BridgeOptions.maxPendingPermissionsPerSession`.
 const DEFAULT_MAX_PENDING_PER_SESSION = 64;
-const DEFAULT_SESSION_REAP_INTERVAL_MS = 60_000;
-const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
-/** Default grace period for the prompt-settled close deferral. 0 = disabled
- * (original behavior). Poll-based CLI callers opt in via BridgeOptions or the
- * `qwen serve --session-prompt-settled-close-grace-ms` flag. */
-const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 0;
 
 /** Goal and workflow actions that start work rather than stop or record it. */
 const GOAL_ACTIONS_STARTING_WORK: ReadonlySet<string> = new Set([
@@ -2656,28 +2638,11 @@ export function createSessionControlPlane(
   // `0` → explicitly unlimited (operator opt-out).
   // `Infinity` → unlimited (programmatic opt-out — accepted as a
   //              long-standing alias since the cap check is `>= max`).
-  // `NaN` / negative → throw. A typo / parse error in CLI/config
+  // `NaN` / negative / fractional → throw. A typo / parse error in CLI/config
   //                    silently disabling the daemon's only resource
   //                    guard is fail-OPEN behavior — we'd rather fail
   //                    boot than serve unbounded.
-  let maxSessions: number;
-  if (opts.maxSessions === undefined) {
-    maxSessions = DEFAULT_MAX_SESSIONS;
-  } else if (Number.isNaN(opts.maxSessions)) {
-    throw new TypeError(
-      `Invalid maxSessions: NaN. Must be a number >= 0 ` +
-        `(0 / Infinity = unlimited).`,
-    );
-  } else if (opts.maxSessions < 0) {
-    throw new TypeError(
-      `Invalid maxSessions: ${opts.maxSessions}. Must be >= 0 ` +
-        `(0 / Infinity = unlimited).`,
-    );
-  } else if (opts.maxSessions === 0 || opts.maxSessions === Infinity) {
-    maxSessions = Infinity;
-  } else {
-    maxSessions = opts.maxSessions;
-  }
+  const maxSessions = parseMaxSessions(opts.maxSessions, DEFAULT_MAX_SESSIONS);
   /**
    * Why a channel refuses fresh sessions, if it does. A strict quarantine
    * (paired channels, or a single-factory channel once termination or its
@@ -2764,31 +2729,15 @@ export function createSessionControlPlane(
     }
   };
   const assertFreshSessionAdmissionOpen = (): void => {
-    // Paired quarantine is checked after selection so a healthy engine remains usable.
+    if (shuttingDown) throw new Error('AcpSessionBridge is shutting down');
     if (executionEngines) assertRuntimeNotStopping();
     else assertFreshSessionsAvailable(undefined);
   };
-  const reserveFreshSession = (
-    context: BridgeFreshSessionAdmissionContext,
-  ): BridgeFreshSessionReservation | undefined => {
-    assertFreshSessionAdmissionOpen();
-    return opts.freshSessionAdmission?.(context);
-  };
-  const releaseFreshSessionReservation = (
-    reservation: BridgeFreshSessionReservation | undefined,
-  ): void => {
-    if (!reservation) return;
-    try {
-      reservation.release();
-    } catch (err) {
-      opts.onDiagnosticLine?.(
-        `qwen serve: fresh session admission release failed: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-        'warn',
-      );
-    }
-  };
+  const createLazyFreshSessionAdmission = createFreshSessionAdmissionReserver({
+    assertOpen: assertFreshSessionAdmissionOpen,
+    reserve: (context) => opts.freshSessionAdmission?.(context),
+    onReleaseError: (message) => opts.onDiagnosticLine?.(message, 'warn'),
+  });
   // In-memory session-catalog clock for the workspace live-state protocol.
   // The generation changes only with this bridge instance; the revision
   // advances on daemon-observed catalog membership and static-metadata
@@ -3035,7 +2984,28 @@ export function createSessionControlPlane(
   const boundWorkspace = opts.boundWorkspace;
   const persistApprovalMode = opts.persistApprovalMode;
   const telemetry = opts.telemetry ?? NOOP_BRIDGE_TELEMETRY;
-  const sessionStatsCache = new SessionStatsCache();
+  const statusCache = createSessionStatusReadCoordinator<
+    SessionEntry,
+    ChannelInfo
+  >({
+    getEntry: (sessionId) => byId.get(sessionId),
+    allEntries: () => byId.values(),
+    getChannelInfo: (entry) => channelInfoForEntry(entry),
+    getTransportClosedReject: (entry) => getTransportClosedReject(entry),
+    resolveTrustedClientId: (entry, clientId) =>
+      resolveTrustedClientId(entry, clientId),
+    standaloneWorkingDirectoryMissingError,
+    defaultTimeoutMs: initTimeoutMs,
+    isChannelCondemned: channelIsCondemned,
+    isShuttingDown: () => shuttingDown || !!runtimeStop,
+    isTrustedOwner: opts.isWorkflowModeWriteAllowed,
+    hasDaemonOwnedWork: (entry) =>
+      entryHasLocalWork(entry) || hasInFlightPromptActivity(entry),
+    isStandaloneSourceType: isReservedStandaloneSessionSourceType,
+    onDiagnostic: (line) =>
+      opts.onDiagnosticLine?.(`qwen serve: ${line}`, 'warn'),
+    onControlRpcOutcome: opts.onControlRpcOutcome,
+  });
 
   // Per-workspace bridge model: the bridge hosts AT MOST one
   // ATTACH-AVAILABLE channel per engine and one default attach-target entry.
@@ -3068,19 +3038,11 @@ export function createSessionControlPlane(
     ServeWorkspaceMcpResourcesStatus
   >();
 
-  const sessionReapIntervalMs = resolvePositiveFiniteMs(
-    opts.sessionReapIntervalMs,
-    DEFAULT_SESSION_REAP_INTERVAL_MS,
-  );
-  const sessionIdleTimeoutMs = resolvePositiveFiniteMs(
-    opts.sessionIdleTimeoutMs,
-    DEFAULT_SESSION_IDLE_TIMEOUT_MS,
-  );
-  const sessionPromptSettledCloseGraceMs = resolvePositiveFiniteMs(
-    opts.sessionPromptSettledCloseGraceMs,
-    DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS,
-  );
-  let sessionReaper: ReturnType<typeof setInterval> | undefined;
+  const {
+    sessionReapIntervalMs,
+    sessionIdleTimeoutMs,
+    sessionPromptSettledCloseGraceMs,
+  } = resolveIdleSessionTimingOptions(opts);
 
   // Tracks the most recent "activity" event for idle-detection by
   // external schedulers. Updated on prompt start/end and session
@@ -3304,13 +3266,15 @@ export function createSessionControlPlane(
     return !childReportsHeldWork(entry);
   }
 
-  const reclaimedSpawnRequests = new WeakSet<BridgeSpawnRequest>();
   const wedgedShardRetriedRequests = new WeakSet<BridgeSpawnRequest>();
   const activeSessionSlots = (): number =>
-    byId.size +
-    inFlightSpawns.size +
-    inFlightRestores.size +
-    abandonedNewSessionSettlements.size;
+    countActiveSessionSlots({
+      byId,
+      inFlightSpawns,
+      registeredInFlightSpawns,
+      inFlightRestores,
+      abandonedNewSessionSettlements,
+    });
 
   /**
    * Whether this Session is off-limits to new work.
@@ -3438,8 +3402,11 @@ export function createSessionControlPlane(
       return;
     }
     entry.activeWorkCloseInFlight = true;
+    const graceStampAtStart = entry.promptSettledAt;
+    let probeRefused = false;
     try {
       if (!(await confirmChildUnheld(entry, opts.allowCondemnedOwnerClose))) {
+        probeRefused = true;
         return;
       }
       // Re-check identity, not just liveness. `closeSessionImpl` re-resolves
@@ -3468,11 +3435,24 @@ export function createSessionControlPlane(
       }).catch((err) => {
         writeStderrLine(
           `qwen serve: deferred close (${opts.trigger}) failed for ` +
-            `${JSON.stringify(entry.sessionId)}: ${err instanceof Error ? (err.stack ?? err.message) : extractErrorMessage(err)}`,
+            `${JSON.stringify(entry.sessionId)}: ${extractErrorMessage(err)}`,
         );
       });
     } finally {
       entry.activeWorkCloseInFlight = false;
+      // A refused probe can outlive the grace deadline (the expiry no-ops
+      // against the in-flight flag yet consumes the stamp) or swallow a
+      // reconnect's timer cancel (the disconnect cannot re-arm while the flag
+      // is set). Never re-evaluate or re-arm after a granted probe whose
+      // teardown was refused (`closeSessionImpl` already enforces no retry),
+      // and never re-arm while a subscriber is still watching.
+      if (probeRefused && byId.get(entry.sessionId) === entry) {
+        if (graceStampAtStart !== null && entry.promptSettledAt === null) {
+          void maybeCloseIdleSession(entry, 'prompt_settled_after_probe');
+        } else if (entry.events.subscriberCount === 0) {
+          rearmPromptSettledClose(entry);
+        }
+      }
     }
   }
 
@@ -3673,7 +3653,13 @@ export function createSessionControlPlane(
           entry.activeWorkCloseFailures = 0;
           entry.activeWorkCloseRetryAt = null;
         }
-        sessionStatsCache.invalidate(entry);
+        // Steady idle reports must not evict the fallback snapshot. Only a
+        // hold release, or the first report establishing the baseline, changes
+        // context; stats move independently, so they always refresh.
+        statusCache.invalidate(entry.events, 'stats');
+        if (previouslyHeld !== false) {
+          statusCache.invalidate(entry.events, 'context');
+        }
         void maybeCloseIdleSession(
           entry,
           reported.has(sessionId) ? 'child_idle' : 'child_dropped',
@@ -3704,6 +3690,7 @@ export function createSessionControlPlane(
    */
   function settleActivePromptState(entry: SessionEntry, promptId: string) {
     if (entry.activePromptId !== promptId) return;
+    entry.wakeUserInputWait?.();
     entry.events.setEventDetailMode('full');
     delete entry.activePromptId;
     delete entry.activePromptOriginatorClientId;
@@ -3713,16 +3700,6 @@ export function createSessionControlPlane(
       entry.sessionLastSeenAt = Date.now();
       touchActivity(entry);
     }
-  }
-
-  function resolvePositiveFiniteMs(
-    raw: number | undefined,
-    fallback: number,
-  ): number {
-    if (raw === undefined) return fallback;
-    // Clamp to 2^31-1: Node.js treats setInterval delays larger than
-    // this as 1ms, which would cause a tight CPU-burning loop.
-    return raw > 0 && Number.isFinite(raw) ? Math.min(raw, 2_147_483_647) : 0;
   }
 
   function hasNoSessionWork(
@@ -4090,7 +4067,7 @@ export function createSessionControlPlane(
       if (ended) return;
       ended = true;
       entry.sideRequestCount = Math.max(0, entry.sideRequestCount - 1);
-      sessionStatsCache.invalidate(entry);
+      statusCache.invalidateContextAndStats(entry.events);
       drainQuarantinedChannelFor(entry);
       void maybeCloseIdleSession(entry, 'side_request_settled');
     };
@@ -4333,53 +4310,55 @@ export function createSessionControlPlane(
     const unacknowledged: string[] = [];
     let skillsRefreshFailed = false;
     await Promise.all(
-      targets.map(async (ci) => {
-        // Sent outside workspace control, like a Managed resource read: a slow
-        // answer quarantines the channel rather than retiring it, so a late
-        // acknowledgement can still end that quarantine.
-        const request = ci.connection.extMethod(
-          SERVE_CONTROL_EXT_METHODS.workspaceChange,
-          params,
-        );
-        try {
-          const pending = raceLongLived(request, getChannelClosedReject(ci));
-          const response = await withTimeout(
-            change.kind === 'settings'
-              ? trackApprovalModeReload(ci, pending)
-              : pending,
-            timeoutMs,
+      targets.map(async (ci) =>
+        statusCache.withChannelContextMutation(ci, async () => {
+          // Sent outside workspace control, like a Managed resource read: a slow
+          // answer quarantines the channel rather than retiring it, so a late
+          // acknowledgement can still end that quarantine.
+          const request = ci.connection.extMethod(
             SERVE_CONTROL_EXT_METHODS.workspaceChange,
+            params,
           );
-          if (acknowledges(response)) {
-            if (
-              change.kind === 'skills' &&
-              change.payload['includeUserSettings'] === true &&
-              isRecord(response) &&
-              (Number(response['sessionsFailed'] ?? 0) > 0 ||
-                Number(response['configsFailed'] ?? 0) > 0)
-            ) {
-              skillsRefreshFailed = true;
-            }
-            return;
-          }
-        } catch (error) {
-          // An exited channel's sessions are gone, and a fresh session starts
-          // a new channel that reads current settings.
-          if (error instanceof BridgeChannelClosedError) return;
-          if (error instanceof BridgeTimeoutError) {
-            void request.then(
-              (response) => {
-                if (acknowledges(response)) {
-                  acknowledgeMissingWorkspaceChange(ci, revision);
-                }
-              },
-              () => undefined,
+          try {
+            const pending = raceLongLived(request, getChannelClosedReject(ci));
+            const response = await withTimeout(
+              change.kind === 'settings'
+                ? trackApprovalModeReload(ci, pending)
+                : pending,
+              timeoutMs,
+              SERVE_CONTROL_EXT_METHODS.workspaceChange,
             );
+            if (acknowledges(response)) {
+              if (
+                change.kind === 'skills' &&
+                change.payload['includeUserSettings'] === true &&
+                isRecord(response) &&
+                (Number(response['sessionsFailed'] ?? 0) > 0 ||
+                  Number(response['configsFailed'] ?? 0) > 0)
+              ) {
+                skillsRefreshFailed = true;
+              }
+              return;
+            }
+          } catch (error) {
+            // An exited channel's sessions are gone, and a fresh session starts
+            // a new channel that reads current settings.
+            if (error instanceof BridgeChannelClosedError) return;
+            if (error instanceof BridgeTimeoutError) {
+              void request.then(
+                (response) => {
+                  if (acknowledges(response)) {
+                    acknowledgeMissingWorkspaceChange(ci, revision);
+                  }
+                },
+                () => undefined,
+              );
+            }
           }
-        }
-        unacknowledged.push(ci.id);
-        refuseUnacknowledgedChannel(ci, revision, change.tightening);
-      }),
+          unacknowledged.push(ci.id);
+          refuseUnacknowledgedChannel(ci, revision, change.tightening);
+        }),
+      ),
     );
     return { revision, unacknowledged, skillsRefreshFailed };
   }
@@ -4446,6 +4425,7 @@ export function createSessionControlPlane(
       const entry = byId.get(sessionId);
       if (entry?.channel === ci.channel) delete entry.workspaceChangeFence;
     }
+    statusCache.invalidateChannelContext(ci);
     const episode = ci.quarantine;
     if (
       !canClearWorkspaceChangeQuarantine(
@@ -4469,64 +4449,31 @@ export function createSessionControlPlane(
     );
   }
 
-  function startSessionReaper(): void {
-    if (sessionReapIntervalMs <= 0) return;
-    writeStderrLine(
-      `qwen serve: session reaper started ` +
-        `(interval ${sessionReapIntervalMs}ms, ` +
-        `idle threshold ${sessionIdleTimeoutMs}ms)`,
-    );
-    sessionReaper = setInterval(() => {
-      if (shuttingDown || runtimeStop) return;
-      const now = Date.now();
-      for (const [id, entry] of byId) {
-        if (sessionIdleTimeoutMs <= 0) break;
-        // Shared guards first (`pendingPromptCount` rather than `promptActive`,
-        // so queued prompts and the FIFO hand-off gap between two prompts also
-        // block the reap), then the reaper's own TTL policy on top.
-        if (
-          !entryIsAutoCloseCandidate(entry, {
-            allowChannelSubscribers: true,
-          })
-        ) {
-          continue;
-        }
-        // Note: clientIds.size is NOT checked here. Close-on-last-detach
-        // handles the normal path (client sends detach → immediate close).
-        // The reaper covers the crash path where detach was never sent —
-        // clientIds still > 0 but no SSE subscriber and no heartbeat for
-        // the configured TTL.
-        const lastActive =
-          entry.sessionLastSeenAt ?? Date.parse(entry.createdAt);
-        const idle = now - lastActive;
-        if (idle < sessionIdleTimeoutMs) continue;
-        writeStderrLine(
-          `qwen serve: reaping idle session ${JSON.stringify(id)} ` +
-            `(idle for ${Math.round(idle / 1000)}s, ` +
-            `threshold ${Math.round(sessionIdleTimeoutMs / 1000)}s)`,
-        );
-        // The TTL says the *client* stopped caring, which is not the same as
-        // the child having nothing left to run. Ask before destroying, on the
-        // same terms as every other automatic path: an idle-looking cache is
-        // never enough on its own.
-        void closeIfChildUnheld(entry, {
-          trigger: 'idle_timeout',
-          closeReason: 'idle_timeout',
-          allowCondemnedOwnerClose: true,
-        });
-      }
-    }, sessionReapIntervalMs);
-    sessionReaper.unref();
-  }
-
-  function stopSessionReaper(): void {
-    if (sessionReaper !== undefined) {
-      clearInterval(sessionReaper);
-      sessionReaper = undefined;
-    }
-  }
-
   const byId = new Map<string, SessionEntry>();
+  const { sessionReaper, capacityEviction } = createSessionIdleControls({
+    maxSessions,
+    sharedSessionReaper: opts.sharedSessionReaper,
+    sessionReapIntervalMs,
+    sessionIdleTimeoutMs,
+    isStopped: () => shuttingDown || Boolean(runtimeStop),
+    getEntries: () => byId,
+    getUsedSlots: activeSessionSlots,
+    isAutoCloseCandidate: (entry, allowChannelSubscribers) =>
+      entryIsAutoCloseCandidate(entry, { allowChannelSubscribers }),
+    hasLocalBlocker: (entry, ignoreParkedDeferredRestore) =>
+      hasLocalIdleEvictionBlocker(entry, retiringSessions, {
+        ignoreParkedDeferredRestore,
+      }),
+    closeForReason: (entry, reason) =>
+      closeIfChildUnheld(entry, {
+        trigger: reason,
+        closeReason: reason,
+        allowCondemnedOwnerClose: true,
+      }),
+    reclaimDetachedForCapacity: promptSettledClose.reclaimForCapacity,
+    writeLog: writeStderrLine,
+  });
+
   const forwardRunningPromptCancel = async (
     entry: SessionEntry,
     pending: PendingPromptEntry,
@@ -4669,6 +4616,9 @@ export function createSessionControlPlane(
       sessionId: entry.sessionId,
       workspaceCwd: entry.workspaceCwd,
       createdAt: entry.createdAt,
+      ...(entry.lastUserPromptAt !== undefined
+        ? { lastUserPromptAt: entry.lastUserPromptAt }
+        : {}),
       ...(entry.recencyAt !== undefined ? { recencyAt: entry.recencyAt } : {}),
       ...(entry.lastTurnEndedAtMs !== undefined
         ? { updatedAt: new Date(entry.lastTurnEndedAtMs).toISOString() }
@@ -4690,8 +4640,14 @@ export function createSessionControlPlane(
       pendingInteractionCount: entry.pendingInteractions.size,
       hasTurnError: entry.turnError !== undefined,
       ...(entry.turnError !== undefined ? { turnError: entry.turnError } : {}),
+      ...(entry.retryStatus !== undefined
+        ? { retryStatus: entry.retryStatus }
+        : {}),
       pendingInteractions: [...entry.pendingInteractions.values()],
       ...(entry.worktree ? { worktree: entry.worktree } : {}),
+      ...(entry.worktree?.dependsOnSessionIds
+        ? { dependsOnSessionIds: entry.worktree.dependsOnSessionIds }
+        : {}),
       ...(entry.branch ? { branch: entry.branch } : {}),
       ...(entry.baseCommit ? { baseCommit: entry.baseCommit } : {}),
       ...(entry.prs && entry.prs.length > 0 ? { prs: entry.prs } : {}),
@@ -4803,6 +4759,7 @@ export function createSessionControlPlane(
   // simultaneous calls don't collide while still being awaitable from
   // `shutdown()`.
   const inFlightSpawns = new Map<string, Promise<BridgeSession>>();
+  const registeredInFlightSpawns = new Set<string>();
   let unboundSessionSpawns = 0;
   const abandonedNewSessionSettlements = new Set<Promise<void>>();
   // Reserves ids before caller-supplied spawns and exact-id late cleanup
@@ -4906,6 +4863,7 @@ export function createSessionControlPlane(
     entry: SessionEntry,
     requestedClientId?: string,
   ): string => {
+    entry.lastClientAttachedAt = Date.now();
     promptSettledClose.clearDetachedOnAttach(entry);
     if (requestedClientId && entry.clientIds.has(requestedClientId)) {
       entry.clientIds.set(
@@ -5150,7 +5108,7 @@ export function createSessionControlPlane(
       (sessionId) => {
         const entry = byId.get(sessionId);
         if (entry?.channel !== channel) return;
-        sessionStatsCache.invalidate(entry);
+        statusCache.invalidateContextAndStats(entry.events);
         settleMidTurnQueueAfterAutomaticTurn(sessionId);
         drainQuarantinedChannelFor(entry);
       },
@@ -5190,6 +5148,7 @@ export function createSessionControlPlane(
         )
           return false;
         entry.backgroundTurn = turn;
+        statusCache.onPromptStart(entry.events);
         entry.artifacts.resolveTurnOrder(turn.turnId);
         delete entry.cancelBroadcastWithoutPrompt;
         // turnError/turnErrorEvent stay: only a new user prompt
@@ -5204,11 +5163,9 @@ export function createSessionControlPlane(
       // cancelled as soon as they are reported.
       (sessionId) => {
         const entry = byId.get(sessionId);
-        if (
-          entry?.channel !== channel ||
-          entry.workspaceChangeFence === undefined
-        )
-          return;
+        if (entry?.channel !== channel) return;
+        statusCache.onPromptStart(entry.events);
+        if (entry.workspaceChangeFence === undefined) return;
         void bridgeApi
           .cancelSession(sessionId, {
             sessionId,
@@ -5217,10 +5174,12 @@ export function createSessionControlPlane(
           .catch(() => undefined);
       },
       opts.onWorkflowAncestorTrust,
-      async (entry, timestamp) => {
-        await new SessionService(entry.workspaceCwd, {
+      async (reportedEntry, timestamp) => {
+        const entry = byId.get(reportedEntry.sessionId);
+        if (entry === reportedEntry) entry.lastUserPromptAt = timestamp;
+        await new SessionService(reportedEntry.workspaceCwd, {
           runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
-        }).setLastUserPromptAt(entry.sessionId, timestamp);
+        }).setLastUserPromptAt(reportedEntry.sessionId, timestamp);
       },
       opts.onResolveSubSessionWorkspace,
       () => staging.getDir(),
@@ -5234,6 +5193,11 @@ export function createSessionControlPlane(
           entry.recencyAt = timestamp;
         }
       },
+      opts.onQuerySubSessions,
+      (event) => {
+        telemetry?.metrics?.modelRouteHealth?.(event);
+      },
+      opts.onUpdateAutofixWatch,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5319,6 +5283,7 @@ export function createSessionControlPlane(
     info: ChannelInfo,
     exitInfo: AcpChannelExitInfo | undefined,
   ): void {
+    info.client.abortSubSessionQueries();
     const sessions = Array.from(info.sessionIds);
     info.sessionIds.clear();
     // Operator breadcrumb for UNEXPECTED channel exits. Without
@@ -5404,11 +5369,13 @@ export function createSessionControlPlane(
         /* bus already closed */
       }
       if (sessEntry.promptActive) {
+        sessEntry.wakeUserInputWait?.();
         sessEntry.promptActive = false;
         activePromptCounter--;
         touchActivity(sessEntry);
       }
       byId.delete(sid);
+      sessionReaper.start();
       void sessEntry.attachments.close().catch((error) => {
         writeStderrLine(
           `qwen serve: failed to close attachments for closed channel session ${JSON.stringify(sid)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -5769,7 +5736,8 @@ export function createSessionControlPlane(
     mcpServers?: BridgeSpawnRequest['mcpServers'],
     worktreeInit?: BridgeSpawnRequest,
   ): Promise<BridgeSession> {
-    const { initialCwd, onFailedSpawnTeardown, planMode } = worktreeInit ?? {};
+    const { initialCwd, onFailedSpawnTeardown, planMode, automaticMemory } =
+      worktreeInit ?? {};
     // Get-or-create the daemon's single channel, then call
     // `connection.newSession()` on it. Sessions share the child's
     // process / OAuth / file-cache / hierarchy-memory parse.
@@ -5886,6 +5854,7 @@ export function createSessionControlPlane(
                         startupSubscriptionModel,
                     }
                   : {}),
+                ...(automaticMemory ? { automaticMemory } : {}),
               },
             });
             const newSessionRequest = harness.withWorktreeInitialization(
@@ -6091,6 +6060,17 @@ export function createSessionControlPlane(
       sessionRegistered = true;
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
+      await confirmStartupAutomaticMemory(
+        automaticMemory,
+        entry,
+        async () => {
+          await closeSessionImpl(entry.sessionId, undefined, {
+            reason: 'automatic_memory_not_honored',
+          });
+          sessionRemovedDuringInitialization = true;
+        },
+        () => onFailedSpawnTeardown?.(Promise.resolve(false)),
+      );
       const clientId = registerClient(entry, requestedClientId);
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
@@ -6277,6 +6257,9 @@ export function createSessionControlPlane(
         clientId,
         createdAt: entry.createdAt,
         ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
+        ...(entry.automaticMemory
+          ? { automaticMemory: entry.automaticMemory }
+          : {}),
         ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
         ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
         ...(entry.sourceType
@@ -6361,6 +6344,7 @@ export function createSessionControlPlane(
       unstable_setSessionModel(p: {
         sessionId: string;
         modelId: string;
+        _meta?: Record<string, unknown>;
       }): Promise<unknown>;
     };
     // Race against `transportClosedReject` so a child crash during
@@ -6380,6 +6364,7 @@ export function createSessionControlPlane(
       // the create/attach path), so reconciling would emit a corrective
       // model_switched right beside the model_switch_failed below.
       let succeeded = false;
+      statusCache.invalidate(entry.events, 'context');
       try {
         const persistDefault = !isScheduledTaskRunSource({
           sourceType: entry.sourceType,
@@ -6390,13 +6375,9 @@ export function createSessionControlPlane(
             conn.unstable_setSessionModel({
               sessionId: entry.sessionId,
               modelId,
-              ...(!persistDefault
-                ? {
-                    _meta: {
-                      [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
-                    },
-                  }
-                : {}),
+              _meta: {
+                [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: persistDefault,
+              },
             }),
             timeoutMs,
             'setSessionModel',
@@ -6434,6 +6415,7 @@ export function createSessionControlPlane(
         });
         throw err;
       } finally {
+        statusCache.invalidate(entry.events, 'context');
         entry.modelRoundtripInFlight = false;
         if (succeeded) {
           void reconcileAfterRoundtrip(entry, 'model');
@@ -6478,6 +6460,7 @@ export function createSessionControlPlane(
     const approvalWork = entry.approvalModeQueue.then(async () => {
       entry.approvalModeRoundtripInFlight = true;
       let succeeded = false;
+      statusCache.invalidate(entry.events, 'context');
       try {
         const response = (await raceLongLived(
           withTimeout(
@@ -6569,6 +6552,7 @@ export function createSessionControlPlane(
           ...(planExecutionMode ? { planExecutionMode } : {}),
         };
       } finally {
+        statusCache.invalidate(entry.events, 'context');
         entry.approvalModeRoundtripInFlight = false;
         if (succeeded) {
           void reconcileAfterRoundtrip(entry, 'approvalMode');
@@ -7045,17 +7029,19 @@ export function createSessionControlPlane(
       scope?: 'workspace';
     },
   ): Promise<{ language: string; sessions: number; failed: number }> => {
-    const response = withTimeout(
-      raceLongLived(
-        info.connection.extMethod(SERVE_CONTROL_EXT_METHODS.userLanguage, {
-          language: params.language,
-          syncOutputLanguage: params.syncOutputLanguage,
-          ...(params.scope ? { scope: params.scope } : {}),
-        }),
-        getChannelClosedReject(info),
+    const response = statusCache.withChannelContextMutation(info, () =>
+      withTimeout(
+        raceLongLived(
+          info.connection.extMethod(SERVE_CONTROL_EXT_METHODS.userLanguage, {
+            language: params.language,
+            syncOutputLanguage: params.syncOutputLanguage,
+            ...(params.scope ? { scope: params.scope } : {}),
+          }),
+          getChannelClosedReject(info),
+        ),
+        initTimeoutMs,
+        SERVE_CONTROL_EXT_METHODS.userLanguage,
       ),
-      initTimeoutMs,
-      SERVE_CONTROL_EXT_METHODS.userLanguage,
     ) as Promise<{ language: string; sessions: number; failed: number }>;
     info.userLanguageDelivery = response.then(
       () => undefined,
@@ -7081,46 +7067,11 @@ export function createSessionControlPlane(
     await info.userLanguageDelivery;
   };
 
-  const requestSessionStatus = async <T>(
-    sessionId: string,
-    method: string,
-    params: Record<string, unknown> = {},
-    timeoutMs = initTimeoutMs,
-  ): Promise<T> => {
-    const entry = byId.get(sessionId);
-    if (!entry) throw new SessionNotFoundError(sessionId);
-    const info = channelInfoForEntry(entry);
-    if (!info || info.harness.isDying)
-      throw new SessionNotFoundError(sessionId);
-    const response = await raceLongLived(
-      withTimeout(
-        entry.connection.extMethod(method, { ...params, sessionId }),
-        timeoutMs,
-        method,
-      ),
-      getTransportClosedReject(entry),
-    );
-    return response as unknown as T;
-  };
-
-  const requestSessionSources = async <T>(
-    sessionId: string,
-    method: string,
-    params: Record<string, unknown> = {},
-  ): Promise<T> => {
-    const result = await requestSessionStatus<
-      T & {
-        sourceError?: { code: SessionSourceError['code']; message: string };
-      }
-    >(sessionId, method, params);
-    if (result.sourceError) {
-      throw new SessionSourceError(
-        result.sourceError.code,
-        result.sourceError.message,
-      );
-    }
-    return result;
-  };
+  const {
+    requestSessionStatus,
+    requestSessionSources,
+    resolveSessionSourcesEntry,
+  } = statusCache;
 
   const requestGeneratedUiState = async <T>(
     sessionId: string,
@@ -7303,10 +7254,13 @@ export function createSessionControlPlane(
       isSessionAccounted: () =>
         byId.has(sessionId) || pendingRestoreEvents.has(sessionId),
       teeServeDebugLine,
+      onPublish: (event, bus) => statusCache.onEvent(bus, event),
+      onClose: (bus) => statusCache.delete(bus),
       onLastSubscriberRemoved: (bus) => {
         if (shuttingDown) return;
         const entry = byId.get(sessionId);
         if (!entry || entry.events !== bus) return;
+        entry.lastSubscriberLeftAt = Date.now();
         if (isClosingOrAuthorizingClose(entry)) return;
         void promptSettledClose.finishIdleDetach(
           entry,
@@ -7366,7 +7320,9 @@ export function createSessionControlPlane(
     }
     if (Array.isArray(state.configOptions)) {
       state.configOptions = state.configOptions.map((option) =>
-        option.id === 'mode' ? { ...option, currentValue: mode } : option,
+        option.id === 'mode' && option.type === 'select'
+          ? { ...option, currentValue: mode }
+          : option,
       );
     }
   };
@@ -7530,6 +7486,7 @@ export function createSessionControlPlane(
     options: {
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
+      lastUserPromptAt?: string;
       recencyAt?: string;
       effectiveCwd?: string;
       parentSessionId?: string;
@@ -7559,6 +7516,9 @@ export function createSessionControlPlane(
       workspaceCwd,
       effectiveCwd: options.effectiveCwd ?? workspaceCwd,
       createdAt,
+      ...(options.lastUserPromptAt !== undefined
+        ? { lastUserPromptAt: options.lastUserPromptAt }
+        : {}),
       ...(recencyAt !== undefined ? { recencyAt } : {}),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
@@ -7601,6 +7561,7 @@ export function createSessionControlPlane(
       cancelGeneration: 0,
       pendingAgentNotificationCount: 0,
       sideRequestCount: 0,
+      branchSourceCapacityHoldCount: 0,
       ...(opts.promptLedger ? { promptLedger: opts.promptLedger } : {}),
       pendingPromptList: [],
       terminalTurnStatuses: new Map(),
@@ -7647,6 +7608,7 @@ export function createSessionControlPlane(
     }).setLastUserPromptAt(entry.sessionId, undefined);
     ci.sessionIds.add(entry.sessionId);
     byId.set(entry.sessionId, entry);
+    sessionReaper.start();
     // A legitimate owner supersedes any abandoned-restore fence on this id.
     // The fence has no TTL by design, and it silently drops session updates,
     // guardrail events, and notifications — so leaving it standing would hand
@@ -7908,6 +7870,7 @@ export function createSessionControlPlane(
     status: BridgeSession['generatedUi'],
   ): void => {
     entry.generatedUi = status;
+    statusCache.invalidate(entry.events, 'context');
     if (!entry.restoreState) return;
     const { generatedUi: _previous, ...meta } = entry.restoreState._meta ?? {};
     entry.restoreState = {
@@ -7976,6 +7939,7 @@ export function createSessionControlPlane(
       entry.generatedUiReceiptKnown = true;
       entry.generatedUi = generatedUi;
     }
+    Object.assign(entry, extractAutomaticMemoryMeta(resp._meta));
     const model = resp.models?.currentModelId;
     if (typeof model === 'string' && model.length > 0) {
       entry.currentModelId = model;
@@ -8164,7 +8128,7 @@ export function createSessionControlPlane(
       artifactSnapshotUnavailable: _artifactSnapshotUnavailable,
       ...publicState
     } = state;
-    return publicState;
+    return stripInternalAutomaticMemoryMeta(publicState);
   };
 
   async function withSessionReadControl<T>(
@@ -8234,6 +8198,20 @@ export function createSessionControlPlane(
       }
       throw err;
     }
+  }
+
+  function entryMetadataFields(entry: SessionEntry) {
+    return {
+      ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
+      ...(entry.automaticMemory
+        ? { automaticMemory: entry.automaticMemory }
+        : {}),
+      ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
+      ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
+      ...(entry.displayName !== undefined
+        ? { displayName: entry.displayName }
+        : {}),
+    };
   }
 
   async function refreshedReplayFieldsFor(
@@ -8672,6 +8650,7 @@ export function createSessionControlPlane(
     req: BridgeRestoreSessionRequest,
     options: {
       skipFreshSessionAdmission?: boolean;
+      capacityReservation?: () => void;
       suppressRestorePrompt?: boolean;
       deferRestorePrompt?: boolean;
       daemonOwnedStandaloneRestore?: boolean;
@@ -8713,13 +8692,13 @@ export function createSessionControlPlane(
     req: BridgeRestoreSessionRequest,
     options: {
       skipFreshSessionAdmission?: boolean;
+      capacityReservation?: () => void;
       suppressRestorePrompt?: boolean;
       deferRestorePrompt?: boolean;
       daemonOwnedStandaloneRestore?: boolean;
       expectedExecutionEngine?: BridgeExecutionEngine;
       onRestoreChannel?: (channel: ChannelInfo) => void;
     } = {},
-    alreadyReclaimed = false,
   ): Promise<BridgeRestoredSession> {
     function assertExpectedEngine(engine: BridgeExecutionEngine | undefined) {
       if (
@@ -8860,11 +8839,7 @@ export function createSessionControlPlane(
         attached: true,
         clientId,
         createdAt: existing.createdAt,
-        ...(existing.generatedUi ? { generatedUi: existing.generatedUi } : {}),
-        ...(existing.sourceType ? { sourceType: existing.sourceType } : {}),
-        ...(existing.sourceId !== undefined
-          ? { sourceId: existing.sourceId }
-          : {}),
+        ...entryMetadataFields(existing),
         // Late attachers get the same ACP state the original restore
         // caller saw; spawn-only sessions don't carry a state payload.
         state: existing.restoreState ?? {},
@@ -9057,7 +9032,7 @@ export function createSessionControlPlane(
         attached: true,
         clientId,
         createdAt: entry.createdAt,
-        ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
+        ...entryMetadataFields(entry),
         // Unlike the owner-side restore responses, the waiter has no
         // `restorePromptAdmitted` term; a prompt the owner parked while the
         // restore was in flight must still read as active here so the
@@ -9067,45 +9042,60 @@ export function createSessionControlPlane(
         ...(entry.backgroundTurn
           ? { backgroundTurn: entry.backgroundTurn }
           : {}),
-        ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
-        ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
         ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
         ...(waiterReplayFields ?? {}),
       };
     }
 
     assertFreshSessionAdmissionOpen();
-    if (activeSessionSlots() >= maxSessions) {
-      if (
-        !alreadyReclaimed &&
-        (await promptSettledClose.reclaimForCapacity())
-      ) {
-        return restoreSessionWithReplay(action, req, options, true);
+    const admission = createLazyFreshSessionAdmission(
+      {
+        operation: action,
+        workspaceCwd: workspaceKey,
+        sessionId: req.sessionId,
+      },
+      options.skipFreshSessionAdmission === true,
+    );
+    const releaseAdmissionOnce = admission.releaseOnce;
+    let releaseCapacity: (() => void) | undefined;
+    let restoreEvents: EventBus;
+    try {
+      if (options.capacityReservation) {
+        releaseCapacity = options.capacityReservation;
+      } else {
+        const syncRelease = capacityEviction.tryReserveSlotSync();
+        if (syncRelease) {
+          releaseCapacity = syncRelease;
+        } else {
+          const acquired = await capacityEviction.acquireSlotWithEviction({
+            beforeCheck: assertFreshSessionAdmissionOpen,
+            beforeEvict: admission.ensure,
+            shouldBypass: () =>
+              byId.has(req.sessionId) ||
+              inFlightRestores.has(req.sessionId) ||
+              inFlightSessionIdReservations.has(req.sessionId),
+            holdMutexUntilRelease: true,
+          });
+          if (acquired.bypassed) {
+            releaseAdmissionOnce();
+            return restoreSessionWithReplay(action, req, options);
+          }
+          releaseCapacity = acquired.release;
+        }
       }
-      throw new SessionLimitExceededError(maxSessions);
+      restoreEvents = createSessionEventBus(req.sessionId);
+      admission.ensure();
+    } catch (error) {
+      releaseCapacity?.();
+      releaseAdmissionOnce();
+      throw error;
     }
-
-    const restoreEvents = createSessionEventBus(req.sessionId);
     let registeredEntry: SessionEntry | undefined;
     let ci: ChannelInfo | undefined;
     // Live counter shared with coalesced waiters (see InFlightRestore
     // doc comment). Mutated synchronously by the coalesce branch above
     // and read once by the IIFE when seeding `entry.attachCount`.
     const coalesceState = { count: 0 };
-    const admission =
-      options.skipFreshSessionAdmission === true
-        ? undefined
-        : reserveFreshSession({
-            operation: action,
-            workspaceCwd: workspaceKey,
-            sessionId: req.sessionId,
-          });
-    let admissionReleased = false;
-    const releaseAdmissionOnce = () => {
-      if (admissionReleased) return;
-      admissionReleased = true;
-      releaseFreshSessionReservation(admission);
-    };
     let resolveSettlement!: () => void;
     const settlementPromise = new Promise<void>((resolve) => {
       resolveSettlement = resolve;
@@ -9297,7 +9287,7 @@ export function createSessionControlPlane(
         );
       }
       // Mark this id as in-flight restore BEFORE the ACP
-      // `loadSession`/`unstable_resumeSession` call. Restore-time
+      // `loadSession`/`resumeSession` call. Restore-time
       // guardrail events arriving during that ACP call hit
       // `bufferEarlyEvent` BEFORE the post-restore
       // `createSessionEntry -> drainEarlyEvents` clears the tombstone,
@@ -9417,9 +9407,7 @@ export function createSessionControlPlane(
                   : {}),
               },
             });
-            return await restoreChannel.connection.unstable_resumeSession(
-              request,
-            );
+            return await restoreChannel.connection.resumeSession(request);
           },
         );
         const observedRestore = raceChannelUnavailable(
@@ -9564,14 +9552,14 @@ export function createSessionControlPlane(
         throw err;
       }
 
-      const restoredRecencyAt =
+      const restoredTimeline =
         ci.harness.executionEngine === 'managed'
-          ? undefined
-          : await new SessionService(workspaceKey, {
-              runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
-            })
-              .getSessionRecencyAt(req.sessionId)
-              .catch(() => undefined);
+          ? {}
+          : await preloadRestoredSessionTimeline(
+              workspaceKey,
+              req.sessionId,
+              opts.artifactSnapshotRuntimeBaseDir,
+            );
       if (shuttingDown) {
         restoreEvents.close();
         throw new Error('AcpSessionBridge is shutting down');
@@ -9679,15 +9667,7 @@ export function createSessionControlPlane(
           attached: true,
           clientId,
           createdAt: racedEntry.createdAt,
-          ...(racedEntry.generatedUi
-            ? { generatedUi: racedEntry.generatedUi }
-            : {}),
-          ...(racedEntry.sourceType
-            ? { sourceType: racedEntry.sourceType }
-            : {}),
-          ...(racedEntry.sourceId !== undefined
-            ? { sourceId: racedEntry.sourceId }
-            : {}),
+          ...entryMetadataFields(racedEntry),
           state: racedEntry.restoreState ?? {},
           ...(racedArtifacts.length > 0 ? { artifacts: racedArtifacts } : {}),
           hasRunningBackgroundTasks: racedEntry.hasRunningBackgroundTasks,
@@ -9712,7 +9692,8 @@ export function createSessionControlPlane(
         {
           drainEarlyEvents: replayUpdates.length === 0,
           lifecycleReason: action,
-          recencyAt: restoredRecencyAt,
+          lastUserPromptAt: restoredTimeline.lastUserPromptAt,
+          recencyAt: restoredTimeline.recencyAt,
           // Re-seed the persisted parent lineage the caller recovered from the
           // transcript, so a restored sub-session's status reports its parent.
           ...(req.parentSessionId
@@ -9733,6 +9714,7 @@ export function createSessionControlPlane(
         entry.hasRunningBackgroundTasks =
           state._meta['hasRunningBackgroundTasks'];
       }
+      Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -9871,9 +9853,7 @@ export function createSessionControlPlane(
         attached: false,
         clientId,
         createdAt: entry.createdAt,
-        ...(entry.generatedUi ? { generatedUi: entry.generatedUi } : {}),
-        ...(entry.sourceType ? { sourceType: entry.sourceType } : {}),
-        ...(entry.sourceId !== undefined ? { sourceId: entry.sourceId } : {}),
+        ...entryMetadataFields(entry),
         ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
         state: entry.restoreState ?? {},
         ...(deferArtifactWorkspace || artifactRestoreWarnings.length > 0
@@ -9915,6 +9895,7 @@ export function createSessionControlPlane(
         const restoreEntry = byId.get(req.sessionId);
         if (restoreEntry?.events === restoreEvents) {
           byId.delete(req.sessionId);
+          sessionReaper.start();
           await restoreEntry.attachments.close().catch((error) => {
             writeStderrLine(
               `qwen serve: failed to close attachments after restoring session ${JSON.stringify(req.sessionId)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -9992,6 +9973,7 @@ export function createSessionControlPlane(
       lifecycle: restoreLifecycle,
       coalesceState,
     });
+    releaseCapacity();
     void settlementPromise.finally(() => {
       const current = inFlightRestores.get(req.sessionId);
       if (current?.settlementPromise === settlementPromise) {
@@ -10211,11 +10193,13 @@ export function createSessionControlPlane(
     // Agent-owned state, including the writer lease, is gone before bridge
     // visibility is removed. A failed strict close remains retryable.
     if (entry.promptActive) {
+      entry.wakeUserInputWait?.();
       entry.promptActive = false;
       activePromptCounter--;
       touchActivity(entry);
     }
     byId.delete(sessionId);
+    sessionReaper.start();
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
       type: 'removed',
@@ -10551,7 +10535,7 @@ export function createSessionControlPlane(
     return operation.promise;
   }
 
-  startSessionReaper();
+  sessionReaper.start();
 
   const rememberMidTurnId = (ring: string[], messageId: string) => {
     ring.push(messageId);
@@ -10809,6 +10793,10 @@ export function createSessionControlPlane(
       .then((raw) => {
         if (request.settled) return;
         const response = raw as Record<string, unknown>;
+        if (response['cancelled'] === true) {
+          queue.close();
+          return;
+        }
         const model = response['model'];
         const modelSource = response['modelSource'];
         if (
@@ -11218,6 +11206,9 @@ export function createSessionControlPlane(
         ...(req.approvalMode !== undefined
           ? { approvalMode: req.approvalMode }
           : {}),
+        ...(req.automaticMemory
+          ? { automaticMemory: req.automaticMemory }
+          : {}),
       };
       const state = { dispatched: false };
       trustedStandaloneSpawnRequests.set(spawnRequest, state);
@@ -11389,13 +11380,7 @@ export function createSessionControlPlane(
             attached: true,
             clientId,
             createdAt: existing.createdAt,
-            ...(existing.generatedUi
-              ? { generatedUi: existing.generatedUi }
-              : {}),
-            ...(existing.sourceType ? { sourceType: existing.sourceType } : {}),
-            ...(existing.sourceId !== undefined
-              ? { sourceId: existing.sourceId }
-              : {}),
+            ...entryMetadataFields(existing),
             hasRunningBackgroundTasks: existing.hasRunningBackgroundTasks,
             hasActivePrompt:
               existing.promptActive ||
@@ -11477,6 +11462,7 @@ export function createSessionControlPlane(
           }
           return {
             ...session,
+            ...entryMetadataFields(attachedEntry),
             attached: true,
             clientId,
             hasRunningBackgroundTasks: attachedEntry.hasRunningBackgroundTasks,
@@ -11541,26 +11527,47 @@ export function createSessionControlPlane(
           );
         }
       }
-      // Cap check: count both registered sessions and in-flight spawns
-      // (a fresh-spawn race that's about to register hasn't hit
-      // `byId` yet but should still count toward the limit). Attaches
-      // returned above bypass this — only NEW children are gated.
       assertFreshSessionAdmissionOpen();
-      if (activeSessionSlots() >= maxSessions) {
-        if (
-          !reclaimedSpawnRequests.has(originalReq) &&
-          (await promptSettledClose.reclaimForCapacity())
-        ) {
-          reclaimedSpawnRequests.add(originalReq);
-          if (trustedStandaloneSpawn) {
-            trustedStandaloneSpawnRequests.set(
-              originalReq,
-              trustedStandaloneSpawn,
-            );
+      const admission = createLazyFreshSessionAdmission({
+        operation: 'spawn',
+        workspaceCwd: workspaceKey,
+        ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
+      });
+      const releaseAdmissionOnce = admission.releaseOnce;
+      let releaseCapacity: (() => void) | undefined;
+      try {
+        releaseCapacity = capacityEviction.tryReserveSlotSync() ?? undefined;
+        if (!releaseCapacity) {
+          const acquired = await capacityEviction.acquireSlotWithEviction({
+            beforeCheck: assertFreshSessionAdmissionOpen,
+            beforeEvict: admission.ensure,
+            shouldBypass: () =>
+              (effectiveScope === 'single' &&
+                (defaultEntry !== undefined ||
+                  inFlightSpawns.has(workspaceKey))) ||
+              (req.sessionId !== undefined &&
+                ((executionEngines !== undefined && byId.has(req.sessionId)) ||
+                  inFlightRestores.has(req.sessionId) ||
+                  inFlightSessionIdReservations.has(req.sessionId))),
+            holdMutexUntilRelease: true,
+          });
+          if (acquired.bypassed) {
+            releaseAdmissionOnce();
+            if (trustedStandaloneSpawn) {
+              trustedStandaloneSpawnRequests.set(
+                originalReq,
+                trustedStandaloneSpawn,
+              );
+            }
+            return bridgeApi.spawnOrAttach(originalReq);
           }
-          return bridgeApi.spawnOrAttach(originalReq);
+          releaseCapacity = acquired.release;
         }
-        throw new SessionLimitExceededError(maxSessions);
+        admission.ensure();
+      } catch (error) {
+        releaseCapacity?.();
+        releaseAdmissionOnce();
+        throw error;
       }
 
       const requestedSessionRegistrationOwner =
@@ -11597,30 +11604,20 @@ export function createSessionControlPlane(
           resolveRequestedSessionSpawnSettlement = undefined;
         }
       };
-      let admission: BridgeFreshSessionReservation | undefined;
-      try {
-        admission = reserveFreshSession({
-          operation: 'spawn',
-          workspaceCwd: workspaceKey,
-          ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
-        });
-      } catch (error) {
-        releaseRequestedSessionRegistration();
-        throw error;
-      }
-      let admissionReleased = false;
-      const releaseAdmissionOnce = () => {
-        if (admissionReleased) return;
-        admissionReleased = true;
-        releaseFreshSessionReservation(admission);
-      };
+      const tracker =
+        effectiveScope === 'single'
+          ? workspaceKey
+          : `${workspaceKey}#${randomUUID()}`;
       let abandonedSettlement: Promise<void> | undefined;
       const promise = doSpawn(
         req.modelServiceId,
         effectiveScope,
         req.approvalMode,
         req.clientId,
-        releaseAdmissionOnce,
+        () => {
+          registeredInFlightSpawns.add(tracker);
+          releaseAdmissionOnce();
+        },
         req.parentSessionId,
         source.sourceType,
         source.sourceId,
@@ -11670,14 +11667,11 @@ export function createSessionControlPlane(
       // claimed graceful shutdown. Use a unique key per spawn so
       // simultaneous thread-scope spawns don't collide on the
       // workspace key.
-      const tracker =
-        effectiveScope === 'single'
-          ? workspaceKey
-          : `${workspaceKey}#${randomUUID()}`;
       // Coalesced callers must see the retried outcome, not the rejection.
       const coalesced = createDeferred<Awaited<typeof promise>>();
       void coalesced.promise.catch(() => {});
       inFlightSpawns.set(tracker, coalesced.promise);
+      releaseCapacity();
       let spawnFailure: unknown;
       let spawned: Awaited<typeof promise> | undefined;
       try {
@@ -11704,6 +11698,7 @@ export function createSessionControlPlane(
         // or rejected — leaving a rejected promise behind would
         // poison every future coalescing-path call for this
         // workspace (single-scope) or grow unbounded (thread-scope).
+        registeredInFlightSpawns.delete(tracker);
         inFlightSpawns.delete(tracker);
       }
       if (spawnFailure === undefined) {
@@ -11839,7 +11834,7 @@ export function createSessionControlPlane(
         if (promptSlotReleased) return;
         promptSlotReleased = true;
         entry.pendingPromptCount = Math.max(0, entry.pendingPromptCount - 1);
-        sessionStatsCache.invalidate(entry);
+        statusCache.invalidateContextAndStats(entry.events);
       };
       // Track this prompt in the pending queue for observability. Only
       // publish an SSE `pending_prompt_added` event when the prompt is
@@ -12178,6 +12173,10 @@ export function createSessionControlPlane(
                   delete meta[DAEMON_RETRY_META_KEY];
                   delete meta[INVOCATION_CONTEXT_META_KEY];
                   delete meta[PRIVATE_PARENT_CAPABILITY_META_KEY];
+                  delete meta[TURN_TIMING_REQUEST_META_KEY];
+                  if (telemetry.metrics?.turnTiming) {
+                    meta[TURN_TIMING_REQUEST_META_KEY] = true;
+                  }
                   // External prompt callers cannot self-trigger a continuation;
                   // only `continueSession` (via the trusted `isContinue` flag
                   // below) re-arms it after this strip.
@@ -12220,6 +12219,9 @@ export function createSessionControlPlane(
                   delete meta[CHANNEL_OUTPUT_MODE_META_KEY];
                   delete meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
                   delete meta['qwen.goalProposalApproval'];
+                  const asyncQuestions =
+                    meta['qwen.asyncUserQuestions'] === true;
+                  delete meta['qwen.asyncUserQuestions'];
                   if (
                     originatorClientId !== undefined &&
                     entry.clientIds.has(originatorClientId) &&
@@ -12228,6 +12230,7 @@ export function createSessionControlPlane(
                     !isRestoreAskUserQuestion
                   ) {
                     meta['qwen.goalProposalApproval'] = true;
+                    if (asyncQuestions) meta['qwen.asyncUserQuestions'] = true;
                   }
                   if (isRetry) {
                     meta[DAEMON_RETRY_META_KEY] = true;
@@ -12319,9 +12322,11 @@ export function createSessionControlPlane(
                   entry.activePromptTerminal.resolve();
                 }
                 entry.promptActive = true;
+                statusCache.onPromptStart(entry.events);
                 entry.activePromptId = pendingEntry.promptId;
                 entry.artifacts.resolveTurnOrder(pendingEntry.promptId);
                 delete entry.cancelBroadcastWithoutPrompt;
+                clearSessionRetryStatus(entry);
                 delete entry.turnError;
                 delete entry.turnErrorEvent;
                 activePromptCounter++;
@@ -12542,11 +12547,15 @@ export function createSessionControlPlane(
                 // trigger the cancel path on running prompts too.
                 const abortSignal = pendingAbort.signal;
                 const onAbort = () => {
+                  const isUserCancel =
+                    abortSignal.reason === USER_CANCEL_ABORT_REASON ||
+                    pendingEntry.userCancelRequested;
                   broadcastPromptCancelledOnce(
                     entry,
                     sessionId,
                     pendingEntry.promptId,
                     originatorClientId,
+                    isUserCancel ? 'user' : undefined,
                   );
                   cancelDispatchedTurnApprovals();
                   if (
@@ -12556,11 +12565,9 @@ export function createSessionControlPlane(
                     void forwardRunningPromptCancel(entry, pendingEntry, {
                       sessionId,
                       _meta: {
-                        [PROMPT_CANCEL_REASON_META_KEY]:
-                          abortSignal.reason === USER_CANCEL_ABORT_REASON ||
-                          pendingEntry.userCancelRequested
-                            ? 'user'
-                            : 'interrupted',
+                        [PROMPT_CANCEL_REASON_META_KEY]: isUserCancel
+                          ? 'user'
+                          : 'interrupted',
                       },
                     }).catch((err) => {
                       writeStderrLine(
@@ -12597,6 +12604,19 @@ export function createSessionControlPlane(
       // close-on-prompt-complete in `result.finally`.
       result.then(
         (promptResult) => {
+          if (telemetry.metrics?.turnTiming) {
+            const rawTurnTiming = (
+              promptResult._meta as Record<string, unknown> | undefined
+            )?.[TURN_TIMING_META_KEY];
+            const parsedTurnTiming = parseTurnTimingMeta(rawTurnTiming);
+            if (parsedTurnTiming) {
+              try {
+                telemetry.metrics.turnTiming(parsedTurnTiming);
+              } catch {
+                // Telemetry must never affect prompt settlement.
+              }
+            }
+          }
           publishPromptTerminal(entry, pendingEntry, {
             kind: 'complete',
             result: promptResult,
@@ -12722,6 +12742,21 @@ export function createSessionControlPlane(
       return result;
     },
 
+    async skipRetryDelay(sessionId) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      if (!entry.retryStatus) return { skipped: false };
+      try {
+        const response = await entry.connection.extMethod(
+          SKIP_RETRY_DELAY_EXT_METHOD,
+          { sessionId },
+        );
+        return { skipped: response['skipped'] === true };
+      } catch {
+        return { skipped: false };
+      }
+    },
+
     async cancelSession(sessionId, req, context) {
       opts.onDiagnosticLine?.(
         `qwen serve: bridge cancelSession for session=${sessionId}`,
@@ -12769,6 +12804,9 @@ export function createSessionControlPlane(
           entry.backgroundTurn?.turnId ??
           runningPrompt?.promptId,
         cancelOriginatorClientId,
+        req?._meta?.[PROMPT_CANCEL_REASON_META_KEY] === 'user'
+          ? 'user'
+          : undefined,
       );
       // ACP spec: cancelling a prompt MUST resolve outstanding
       // requestPermission calls with outcome.cancelled. Do this *before*
@@ -12843,7 +12881,8 @@ export function createSessionControlPlane(
       // subscribe → drain → detach cycle. `detachClient` re-arms the timer
       // for the remaining window once the last subscriber drops. Only cancel
       // after subscribe succeeds so a failed subscribe preserves the pending
-      // close.
+      // close. A probe in flight may refuse and leave the session live; its
+      // refusal path re-arms the remaining window (`closeIfChildUnheld`).
       cancelPromptSettledTimer(entry);
       if (!subOpts?.snapshot) return raw;
 
@@ -13116,313 +13155,358 @@ export function createSessionControlPlane(
       const branchResult = (
         concurrentSideTask ? Promise.resolve() : entry.promptQueue
       ).then(async () => {
-        const sourceCi = assertLivePromptEntry(sessionId, entry);
-        if (isClosingOrAuthorizingClose(entry)) {
-          throw new SessionNotFoundError(sessionId, 'The session is closing');
-        }
-        if ((entry.promptActive || entry.backgroundTurn) && !isSideTask) {
-          throw new BranchWhilePromptActiveError(sessionId);
-        }
-
-        assertFreshSessionsAvailable(sourceCi.harness.executionEngine);
-        let admission: ReturnType<typeof reserveFreshSession> | undefined;
-        if (
-          (restoreBranch || req.persistOnly) &&
-          activeSessionSlots() >= maxSessions
-        ) {
-          await promptSettledClose.reclaimForCapacity();
-          if (shuttingDown || byId.get(sessionId) !== entry) {
-            throw new SessionNotFoundError(sessionId);
-          }
-          assertFreshSessionsAvailable(sourceCi.harness.executionEngine);
-          if (activeSessionSlots() >= maxSessions) {
-            throw new SessionLimitExceededError(maxSessions);
-          }
-        }
-        if (restoreBranch) {
-          admission = reserveFreshSession({
-            operation: 'branch',
-            workspaceCwd: boundWorkspace,
-            sourceSessionId: sessionId,
-          });
-        }
-        let admissionReleased = false;
-        const releaseAdmissionOnce = () => {
-          if (admissionReleased || !admission) return;
-          admissionReleased = true;
-          releaseFreshSessionReservation(admission);
-        };
-        harness.reserveRuntimeOperation(sourceCi.harness.executionEngine);
+        entry.branchSourceCapacityHoldCount++;
         try {
-          // HAZARD: dispatch the source-session mutation on the entry's
-          // OWN connection, not `ci.connection` (the current attach
-          // target). During the channel-overlap window (A dying, B
-          // freshly spawned as `channelInfo`) the source session still
-          // lives on A; routing through B reports session-not-found or
-          // operates on the wrong runtime state. The NEW session's
-          // restore below stays on the intended channel.
-          const mutation = entry.connection.extMethod(
-            isSideTask
-              ? SERVE_CONTROL_EXT_METHODS.sessionSideTask
-              : SERVE_CONTROL_EXT_METHODS.sessionBranch,
-            {
-              sessionId,
-              cwd: boundWorkspace,
-              name: req.name,
-              ...(req.atRecordId !== undefined
-                ? { atRecordId: req.atRecordId }
-                : {}),
-              ...(req.targetSessionId !== undefined
-                ? { targetSessionId: req.targetSessionId }
-                : {}),
-            },
-          );
-          // ACP cannot cancel a branch after dispatch. Keep the queue and
-          // reservation until its real outcome is known so a caller never sees
-          // a timeout followed by an unobserved committed session. The
-          // transport-closed race rejects only when the channel exits — a
-          // branch whose channel died cannot be observed or delivered anyway —
-          // so a slow-but-alive fork still waits for its real outcome.
-          const result = await harness.withWorkspaceControl(
-            sourceCi.harness,
-            async () => {
-              let settled: {
-                newSessionId: string;
-                title?: string;
-                displayName?: string;
-              };
-              try {
-                settled = (await raceLongLived(
-                  mutation,
-                  getTransportClosedReject(entry),
-                )) as typeof settled;
-              } catch (err) {
-                const data = (err as { data?: unknown })?.data;
-                if (
-                  !isSideTask &&
-                  data &&
-                  typeof data === 'object' &&
-                  (data as { errorKind?: unknown }).errorKind === 'session_busy'
-                ) {
-                  const msg =
-                    (err as { message?: string })?.message ?? 'Branch failed';
-                  throw new SessionBusyError(sessionId, msg);
-                }
-                throw err;
-              }
-              return settled;
-            },
-          );
-
-          if (!result || typeof result.newSessionId !== 'string') {
-            throw new Error(
-              `branchSession: agent returned invalid response: ${JSON.stringify(result)}`,
-            );
-          }
-          if (
-            req.targetSessionId !== undefined &&
-            result.newSessionId !== req.targetSessionId
-          ) {
-            throw new Error(
-              'branchSession: agent returned a different target session id',
-            );
-          }
-          // The fork is durably committed at this point, including the
-          // persisted-only path that never becomes a live session. Mark
-          // before any restore attempt so a committed branch is visible to
-          // catalog-version watchers even when the restore later fails.
-          markSessionCatalogChanged();
-          const sourceWarnings: string[] = [];
-          const copySources = async (attachments?: SessionAttachmentStore) => {
-            try {
-              const attachmentIds = attachments
-                ? (await attachments.list()).map((item) => item.attachmentId)
-                : [];
-              // Let the child release the target writer before restore, even
-              // if copying sources exceeds the normal request timeout.
-              const copied = (await raceLongLived(
-                entry.connection.extMethod('qwen/session/sources/copy', {
-                  sessionId,
-                  targetSessionId: result.newSessionId,
-                  targetCwd: boundWorkspace,
-                  attachmentIds,
-                }),
-                getTransportClosedReject(entry),
-              )) as { warnings?: string[]; sourceError?: unknown };
-              if (copied.sourceError) {
-                sourceWarnings.push('Session sources could not be copied.');
-              } else {
-                sourceWarnings.push(...(copied.warnings ?? []));
-              }
-            } catch {
-              sourceWarnings.push('Session sources could not be copied.');
-            }
-          };
-          if (opts.sessionAttachmentsRoot) {
-            const branchAttachments = new SessionAttachmentStore(
-              opts.sessionAttachmentsRoot,
-              result.newSessionId,
-              opts.sessionAttachmentsFallbackRoot,
-            );
-            try {
-              await branchAttachments.copyFrom(entry.attachments);
-            } catch (error) {
-              writeStderrLine(
-                `qwen serve: failed to copy attachments for branched session ${result.newSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+          const assertBranchReady = () => {
+            if (shuttingDown)
+              throw new Error('AcpSessionBridge is shutting down');
+            const ci = assertLivePromptEntry(sessionId, entry);
+            if (isClosingOrAuthorizingClose(entry)) {
+              throw new SessionNotFoundError(
+                sessionId,
+                'The session is closing',
               );
-            } finally {
-              await copySources(branchAttachments);
-              await branchAttachments.close();
             }
-          } else if (!restoreBranch) {
-            await copySources();
+            if ((entry.promptActive || entry.backgroundTurn) && !isSideTask) {
+              throw new BranchWhilePromptActiveError(sessionId);
+            }
+            assertFreshSessionsAvailable(ci.harness.executionEngine);
+            return ci;
+          };
+          let sourceCi = assertBranchReady();
+          const admission = createLazyFreshSessionAdmission(
+            {
+              operation: 'branch',
+              workspaceCwd: boundWorkspace,
+              sourceSessionId: sessionId,
+            },
+            !restoreBranch,
+          );
+          const releaseAdmissionOnce = admission.releaseOnce;
+          let releaseBranchCapacity: (() => void) | undefined;
+          try {
+            if (restoreBranch) {
+              releaseBranchCapacity =
+                capacityEviction.tryReserveSlotSync() ?? undefined;
+              if (!releaseBranchCapacity) {
+                const acquired = await capacityEviction.acquireSlotWithEviction(
+                  {
+                    excludeSessionId: sessionId,
+                    beforeCheck: () => {
+                      sourceCi = assertBranchReady();
+                    },
+                    beforeEvict: admission.ensure,
+                    holdMutexUntilRelease: false,
+                  },
+                );
+                releaseBranchCapacity = acquired.release;
+              }
+              admission.ensure();
+            } else if (req.persistOnly) {
+              // A persist-only branch consumes live slots, not another
+              // caller's reservation: counting reservations here would make
+              // the reclaim's stop condition unsatisfiable and close every
+              // detached-retained session before rejecting anyway.
+              if (activeSessionSlots() >= maxSessions) {
+                await promptSettledClose.reclaimForCapacity(
+                  sessionId,
+                  () => activeSessionSlots() < maxSessions,
+                  (e) => !hasLocalIdleEvictionBlocker(e, retiringSessions),
+                );
+                sourceCi = assertBranchReady();
+                if (activeSessionSlots() >= maxSessions) {
+                  throw new SessionLimitExceededError(maxSessions);
+                }
+              }
+            }
+            harness.reserveRuntimeOperation(sourceCi.harness.executionEngine);
+          } catch (error) {
+            releaseBranchCapacity?.();
+            releaseAdmissionOnce();
+            throw error;
           }
-          const rawBranchName = result.displayName ?? result.title;
-          const branchDisplayName =
-            typeof rawBranchName === 'string'
-              ? rawBranchName
-              : result.newSessionId.slice(0, 8);
+          try {
+            // HAZARD: dispatch the source-session mutation on the entry's
+            // OWN connection, not `ci.connection` (the current attach
+            // target). During the channel-overlap window (A dying, B
+            // freshly spawned as `channelInfo`) the source session still
+            // lives on A; routing through B reports session-not-found or
+            // operates on the wrong runtime state. The NEW session's
+            // restore below stays on the intended channel.
+            const mutation = entry.connection.extMethod(
+              isSideTask
+                ? SERVE_CONTROL_EXT_METHODS.sessionSideTask
+                : SERVE_CONTROL_EXT_METHODS.sessionBranch,
+              {
+                sessionId,
+                cwd: boundWorkspace,
+                name: req.name,
+                ...(req.atRecordId !== undefined
+                  ? { atRecordId: req.atRecordId }
+                  : {}),
+                ...(req.targetSessionId !== undefined
+                  ? { targetSessionId: req.targetSessionId }
+                  : {}),
+              },
+            );
+            // ACP cannot cancel a branch after dispatch. Keep the queue and
+            // reservation until its real outcome is known so a caller never sees
+            // a timeout followed by an unobserved committed session. The
+            // transport-closed race rejects only when the channel exits — a
+            // branch whose channel died cannot be observed or delivered anyway —
+            // so a slow-but-alive fork still waits for its real outcome.
+            const result = await harness.withWorkspaceControl(
+              sourceCi.harness,
+              async () => {
+                let settled: {
+                  newSessionId: string;
+                  title?: string;
+                  displayName?: string;
+                };
+                try {
+                  settled = (await raceLongLived(
+                    mutation,
+                    getTransportClosedReject(entry),
+                  )) as typeof settled;
+                } catch (err) {
+                  const data = (err as { data?: unknown })?.data;
+                  if (
+                    !isSideTask &&
+                    data &&
+                    typeof data === 'object' &&
+                    (data as { errorKind?: unknown }).errorKind ===
+                      'session_busy'
+                  ) {
+                    const msg =
+                      (err as { message?: string })?.message ?? 'Branch failed';
+                    throw new SessionBusyError(sessionId, msg);
+                  }
+                  throw err;
+                }
+                return settled;
+              },
+            );
 
-          if (!restoreBranch) {
+            if (!result || typeof result.newSessionId !== 'string') {
+              throw new Error(
+                `branchSession: agent returned invalid response: ${JSON.stringify(result)}`,
+              );
+            }
+            if (
+              req.targetSessionId !== undefined &&
+              result.newSessionId !== req.targetSessionId
+            ) {
+              throw new Error(
+                'branchSession: agent returned a different target session id',
+              );
+            }
+            // The fork is durably committed at this point, including the
+            // persisted-only path that never becomes a live session. Mark
+            // before any restore attempt so a committed branch is visible to
+            // catalog-version watchers even when the restore later fails.
+            markSessionCatalogChanged();
+            const sourceWarnings: string[] = [];
+            const copySources = async (
+              attachments?: SessionAttachmentStore,
+            ) => {
+              try {
+                const attachmentIds = attachments
+                  ? (await attachments.list()).map((item) => item.attachmentId)
+                  : [];
+                // Let the child release the target writer before restore, even
+                // if copying sources exceeds the normal request timeout.
+                const copied = (await raceLongLived(
+                  entry.connection.extMethod('qwen/session/sources/copy', {
+                    sessionId,
+                    targetSessionId: result.newSessionId,
+                    targetCwd: boundWorkspace,
+                    attachmentIds,
+                  }),
+                  getTransportClosedReject(entry),
+                )) as { warnings?: string[]; sourceError?: unknown };
+                if (copied.sourceError) {
+                  sourceWarnings.push('Session sources could not be copied.');
+                } else {
+                  sourceWarnings.push(...(copied.warnings ?? []));
+                }
+              } catch {
+                sourceWarnings.push('Session sources could not be copied.');
+              }
+            };
+            if (opts.sessionAttachmentsRoot) {
+              const branchAttachments = new SessionAttachmentStore(
+                opts.sessionAttachmentsRoot,
+                result.newSessionId,
+                opts.sessionAttachmentsFallbackRoot,
+              );
+              try {
+                await branchAttachments.copyFrom(entry.attachments);
+              } catch (error) {
+                writeStderrLine(
+                  `qwen serve: failed to copy attachments for branched session ${result.newSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              } finally {
+                await copySources(branchAttachments);
+                await branchAttachments.close();
+              }
+            } else if (!restoreBranch) {
+              await copySources();
+            }
+            const rawBranchName = result.displayName ?? result.title;
+            const branchDisplayName =
+              typeof rawBranchName === 'string'
+                ? rawBranchName
+                : result.newSessionId.slice(0, 8);
+
+            if (!restoreBranch) {
+              return {
+                ...(sourceWarnings.length > 0 ? { sourceWarnings } : {}),
+                sessionId: result.newSessionId,
+                displayName: branchDisplayName,
+                forkedFrom: {
+                  sessionId,
+                  displayName: entry.displayName ?? sessionId.slice(0, 8),
+                },
+              };
+            }
+
+            let restoreChannel: ChannelInfo | undefined;
+            let restored;
+            try {
+              const hideInheritedHistory = req.replayInheritedHistory === false;
+              restored = await restoreSession(
+                'load',
+                {
+                  sessionId: result.newSessionId,
+                  workspaceCwd: boundWorkspace,
+                  clientId: context?.clientId,
+                  ...(hideInheritedHistory
+                    ? {
+                        historyReplay: 'response',
+                        hideInheritedHistory: true,
+                      }
+                    : {}),
+                  ...source,
+                },
+                {
+                  skipFreshSessionAdmission: true,
+                  capacityReservation: releaseBranchCapacity,
+                  expectedExecutionEngine: sourceCi.harness.executionEngine,
+                  onRestoreChannel: (channel) => {
+                    restoreChannel = channel;
+                  },
+                  // A fork inherits the parent's dangling ask_user_question
+                  // tail, but forks cannot run that tool — never fire a
+                  // restore prompt into a brand-new branch.
+                  suppressRestorePrompt: true,
+                },
+              );
+              releaseAdmissionOnce();
+            } catch (restoreErr) {
+              writeStderrLine(
+                `qwen serve: branchSession load failed for ${result.newSessionId}; closing partial live state while preserving the committed session...`,
+              );
+              try {
+                if (restoreChannel && !restoreChannel.harness.isDying) {
+                  const cleanupChannel = restoreChannel;
+                  await harness.withWorkspaceControl(
+                    cleanupChannel.harness,
+                    () =>
+                      withTimeout(
+                        raceChannelUnavailable(
+                          cleanupChannel.channel,
+                          cleanupChannel.connection.extMethod(
+                            SERVE_CONTROL_EXT_METHODS.sessionClose,
+                            {
+                              sessionId: result.newSessionId,
+                              cwd: boundWorkspace,
+                              drainTimeoutMs:
+                                sessionCloseDrainBudgetMs(initTimeoutMs),
+                            },
+                          ),
+                          'during branchSession cleanup',
+                        ),
+                        initTimeoutMs,
+                        'branchSession cleanup',
+                      ),
+                  );
+                }
+              } catch (cleanupErr) {
+                // Same wire-shape hazard as `notifyAgentSessionClose`: a
+                // child refusal arrives as a plain JSON-RPC error record.
+                writeStderrLine(
+                  `qwen serve: branchSession live-state close for ${result.newSessionId} failed: ${extractErrorMessage(cleanupErr)}`,
+                );
+              }
+              throw restoreErr;
+            }
+
+            const newEntry = byId.get(result.newSessionId);
+            if (newEntry && !opts.sessionAttachmentsRoot) {
+              try {
+                await newEntry.attachments.copyFrom(entry.attachments);
+              } catch (error) {
+                writeStderrLine(
+                  `qwen serve: failed to copy attachments for branched session ${result.newSessionId}: ${error instanceof Error ? error.message : String(error)}`,
+                );
+              }
+            }
+            if (!opts.sessionAttachmentsRoot) {
+              await copySources(newEntry?.attachments);
+            }
+            if (newEntry) newEntry.displayName = branchDisplayName;
+            let sourcePersisted: boolean | undefined;
+            if (newEntry?.sourceType) {
+              try {
+                const sourceResult = await withTimeout(
+                  newEntry.connection.extMethod(
+                    SERVE_CONTROL_EXT_METHODS.sessionSource,
+                    {
+                      sessionId: newEntry.sessionId,
+                      sourceType: newEntry.sourceType,
+                      ...(newEntry.sourceId !== undefined
+                        ? { sourceId: newEntry.sourceId }
+                        : {}),
+                    },
+                  ),
+                  initTimeoutMs,
+                  'sessionSource',
+                );
+                sourcePersisted =
+                  (sourceResult as { persisted?: boolean } | undefined)
+                    ?.persisted === true;
+              } catch (error) {
+                sourcePersisted = false;
+                writeStderrLine(
+                  `qwen serve: source metadata for branched session ${result.newSessionId} was not persisted: ${
+                    error instanceof Error ? error.message : String(error)
+                  }`,
+                );
+              }
+            }
+
             return {
+              ...restored,
               ...(sourceWarnings.length > 0 ? { sourceWarnings } : {}),
-              sessionId: result.newSessionId,
               displayName: branchDisplayName,
               forkedFrom: {
                 sessionId,
                 displayName: entry.displayName ?? sessionId.slice(0, 8),
               },
+              ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
             };
-          }
-
-          let restoreChannel: ChannelInfo | undefined;
-          let restored;
-          try {
-            const hideInheritedHistory = req.replayInheritedHistory === false;
-            restored = await restoreSession(
-              'load',
-              {
-                sessionId: result.newSessionId,
-                workspaceCwd: boundWorkspace,
-                clientId: context?.clientId,
-                ...(hideInheritedHistory
-                  ? {
-                      historyReplay: 'response',
-                      hideInheritedHistory: true,
-                    }
-                  : {}),
-                ...source,
-              },
-              {
-                skipFreshSessionAdmission: true,
-                expectedExecutionEngine: sourceCi.harness.executionEngine,
-                onRestoreChannel: (channel) => {
-                  restoreChannel = channel;
-                },
-                // A fork inherits the parent's dangling ask_user_question
-                // tail, but forks cannot run that tool — never fire a
-                // restore prompt into a brand-new branch.
-                suppressRestorePrompt: true,
-              },
-            );
+          } finally {
+            releaseBranchCapacity?.();
             releaseAdmissionOnce();
-          } catch (restoreErr) {
-            writeStderrLine(
-              `qwen serve: branchSession load failed for ${result.newSessionId}; closing partial live state while preserving the committed session...`,
+            await harness.releaseRuntimeOperationReservation(
+              'session branch',
+              sourceCi.harness.executionEngine,
             );
-            try {
-              if (restoreChannel && !restoreChannel.harness.isDying) {
-                const cleanupChannel = restoreChannel;
-                await harness.withWorkspaceControl(cleanupChannel.harness, () =>
-                  withTimeout(
-                    raceChannelUnavailable(
-                      cleanupChannel.channel,
-                      cleanupChannel.connection.extMethod(
-                        SERVE_CONTROL_EXT_METHODS.sessionClose,
-                        {
-                          sessionId: result.newSessionId,
-                          cwd: boundWorkspace,
-                          drainTimeoutMs:
-                            sessionCloseDrainBudgetMs(initTimeoutMs),
-                        },
-                      ),
-                      'during branchSession cleanup',
-                    ),
-                    initTimeoutMs,
-                    'branchSession cleanup',
-                  ),
-                );
-              }
-            } catch (cleanupErr) {
-              // Same wire-shape hazard as `notifyAgentSessionClose`: a
-              // child refusal arrives as a plain JSON-RPC error record.
-              writeStderrLine(
-                `qwen serve: branchSession live-state close for ${result.newSessionId} failed: ${extractErrorMessage(cleanupErr)}`,
-              );
-            }
-            throw restoreErr;
           }
-
-          const newEntry = byId.get(result.newSessionId);
-          if (newEntry && !opts.sessionAttachmentsRoot) {
-            try {
-              await newEntry.attachments.copyFrom(entry.attachments);
-            } catch (error) {
-              writeStderrLine(
-                `qwen serve: failed to copy attachments for branched session ${result.newSessionId}: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-          }
-          if (!opts.sessionAttachmentsRoot) {
-            await copySources(newEntry?.attachments);
-          }
-          if (newEntry) newEntry.displayName = branchDisplayName;
-          let sourcePersisted: boolean | undefined;
-          if (newEntry?.sourceType) {
-            try {
-              const sourceResult = await withTimeout(
-                newEntry.connection.extMethod(
-                  SERVE_CONTROL_EXT_METHODS.sessionSource,
-                  {
-                    sessionId: newEntry.sessionId,
-                    sourceType: newEntry.sourceType,
-                    ...(newEntry.sourceId !== undefined
-                      ? { sourceId: newEntry.sourceId }
-                      : {}),
-                  },
-                ),
-                initTimeoutMs,
-                'sessionSource',
-              );
-              sourcePersisted =
-                (sourceResult as { persisted?: boolean } | undefined)
-                  ?.persisted === true;
-            } catch (error) {
-              sourcePersisted = false;
-              writeStderrLine(
-                `qwen serve: source metadata for branched session ${result.newSessionId} was not persisted: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
-              );
-            }
-          }
-
-          return {
-            ...restored,
-            ...(sourceWarnings.length > 0 ? { sourceWarnings } : {}),
-            displayName: branchDisplayName,
-            forkedFrom: {
-              sessionId,
-              displayName: entry.displayName ?? sessionId.slice(0, 8),
-            },
-            ...(sourcePersisted !== undefined ? { sourcePersisted } : {}),
-          };
         } finally {
-          releaseAdmissionOnce();
-          await harness.releaseRuntimeOperationReservation(
-            'session branch',
-            sourceCi.harness.executionEngine,
-          );
+          entry.branchSourceCapacityHoldCount--;
+          statusCache.invalidateContextAndStats(entry.events);
+          void maybeCloseIdleSession(entry, 'side_request_settled');
         }
       });
       if (!concurrentSideTask) {
@@ -13495,7 +13579,7 @@ export function createSessionControlPlane(
           if (entry.promptActive || entry.backgroundTurn) {
             throw new CdWhilePromptActiveError(sessionId);
           }
-
+          statusCache.invalidate(entry.events, 'context');
           const raw = await harness.withWorkspaceControl(ci.harness, () =>
             raceLongLived(
               harness.changeSessionCwd(ci.harness, sessionId, req),
@@ -13558,6 +13642,7 @@ export function createSessionControlPlane(
               ci.harness.executionEngine,
             );
           } finally {
+            statusCache.invalidate(entry.events, 'context');
             entry.cwdChangeEpoch += 1;
           }
         }
@@ -14009,6 +14094,7 @@ export function createSessionControlPlane(
             ) {
               return;
             }
+            entry.displayName = displayName;
             entry.events.publish({
               type: 'session_metadata_updated',
               data: { sessionId, displayName, titleSource: 'auto' },
@@ -14037,36 +14123,9 @@ export function createSessionControlPlane(
           ? resolveTrustedClientId(entry, context.clientId)
           : undefined;
       // Validate everything before mutating anything: a combined
-      // displayName+pr request must not partially apply when the pr is
-      // invalid.
-      if (metadata.pr !== undefined) {
-        const pr = metadata.pr as unknown;
-        if (
-          pr === null ||
-          typeof pr !== 'object' ||
-          typeof (pr as SessionPrInfo).number !== 'number' ||
-          !Number.isInteger((pr as SessionPrInfo).number) ||
-          (pr as SessionPrInfo).number <= 0 ||
-          typeof (pr as SessionPrInfo).url !== 'string' ||
-          (pr as SessionPrInfo).url.length > SESSION_PR_URL_MAX_LENGTH ||
-          !/^https?:\/\//i.test((pr as SessionPrInfo).url) ||
-          // The url is interpolated into the stderr audit line — control
-          // characters would let a client forge log lines (the displayName
-          // branch rejects them for the same reason).
-          hasControlCharacter((pr as SessionPrInfo).url) ||
-          ((pr as SessionPrInfo).state !== undefined &&
-            (pr as SessionPrInfo).state !== 'open' &&
-            (pr as SessionPrInfo).state !== 'merged' &&
-            (pr as SessionPrInfo).state !== 'closed') ||
-          ((pr as SessionPrInfo).role !== undefined &&
-            !isSessionPrRole((pr as SessionPrInfo).role))
-        ) {
-          throw new InvalidSessionMetadataError(
-            'pr',
-            `must be an object with a positive integer \`number\` and an http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters, an optional \`state\` that is one of \`open\`, \`merged\`, or \`closed\`, and an optional \`role\` that is one of \`review\`, \`verify\`, or \`fix\``,
-          );
-        }
-      }
+      // displayName+pr/unbindPr request must not partially apply when the PR
+      // payload is invalid.
+      validateSessionMetadataPrUpdate(metadata);
       if (metadata.displayName !== undefined) {
         if (
           metadata.titleSource !== undefined &&
@@ -14083,7 +14142,13 @@ export function createSessionControlPlane(
         validateSessionDisplayName(metadata.displayName);
         const nextDisplayName = metadata.displayName || undefined;
         const titleSource = metadata.titleSource ?? 'manual';
-        if (entry.displayName !== nextDisplayName) {
+        const wasUntitled = entry.displayName === undefined;
+        // A folded initial automatic title must never clobber a title that
+        // already exists (for example a manual rename that landed while the
+        // fresh spawn was still attaching).
+        const skipInitialTitleClobber =
+          metadata.initialTitle === true && !wasUntitled;
+        if (!skipInitialTitleClobber && entry.displayName !== nextDisplayName) {
           entry.displayName = nextDisplayName;
           // The catalog exposes display names; an actual rename is a
           // static-metadata change. Mark before the SSE publish so the
@@ -14098,11 +14163,16 @@ export function createSessionControlPlane(
           );
           if (nextDisplayName) {
             entry.connection
-              .extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
-                sessionId,
-                displayName: nextDisplayName,
-                titleSource,
-              })
+              .extMethod(
+                SERVE_CONTROL_EXT_METHODS.sessionTitle,
+                metadata.initialTitle === true && wasUntitled
+                  ? { sessionId, initialDisplayName: nextDisplayName }
+                  : {
+                      sessionId,
+                      displayName: nextDisplayName,
+                      titleSource,
+                    },
+              )
               .then((res: unknown) => {
                 const r = res as { persisted?: boolean } | undefined;
                 if (r && r.persisted === false) {
@@ -14210,9 +14280,51 @@ export function createSessionControlPlane(
           }
         }
       }
+      let removedLivePr: SessionPrInfo | undefined;
+      if (metadata.unbindPr !== undefined) {
+        const { next, removed } = applySessionPrUnbind(
+          entry.prs ?? [],
+          metadata.unbindPr,
+        );
+        if (removed) {
+          removedLivePr = removed;
+          entry.prs = next;
+          markSessionCatalogChanged();
+          writeStderrLine(
+            `qwen serve: updated session metadata ${JSON.stringify(sessionId)} ` +
+              `pr=${removed.number} unbound (${removed.url})` +
+              (context?.clientId
+                ? ` by client ${JSON.stringify(context.clientId)}`
+                : ''),
+          );
+          try {
+            entry.events.publish({
+              type: 'session_metadata_updated',
+              data: {
+                sessionId,
+                ...(entry.displayName !== undefined
+                  ? { displayName: entry.displayName }
+                  : {}),
+                prs: entry.prs,
+              },
+              ...(metadataOriginatorClientId
+                ? { originatorClientId: metadataOriginatorClientId }
+                : {}),
+            });
+          } catch {
+            /* bus already closed */
+          }
+        }
+      }
       return {
         displayName: entry.displayName,
-        ...(entry.prs && entry.prs.length > 0 ? { prs: entry.prs } : {}),
+        ...(entry.prs !== undefined &&
+        (entry.prs.length > 0 || metadata.unbindPr !== undefined)
+          ? { prs: entry.prs }
+          : metadata.unbindPr !== undefined
+            ? { prs: [] }
+            : {}),
+        ...(removedLivePr ? { unboundPr: removedLivePr } : {}),
       };
     },
 
@@ -14222,7 +14334,7 @@ export function createSessionControlPlane(
       entry.prs = prs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT);
     },
 
-    setSessionPrs(sessionId, prs) {
+    setSessionPrs(sessionId, prs, options) {
       const entry = byId.get(sessionId);
       if (!entry) return;
       const next = prs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT);
@@ -14248,7 +14360,7 @@ export function createSessionControlPlane(
             sameIssueList(p.issues, next[index]!.issues),
         );
       entry.prs = next;
-      if (unchanged) return;
+      if (unchanged && !options?.forceNotify) return;
       // The reconciled list DIVERGES from what the caller's mutation
       // already published: past the cap the positional merge above and the
       // sidecar's provenance-ranked cap evict different entries, so the
@@ -14279,37 +14391,18 @@ export function createSessionControlPlane(
     },
 
     async getSessionSources(sessionId, context) {
-      const entry = byId.get(sessionId);
-      if (!entry) throw new SessionNotFoundError(sessionId);
-      if (
-        isReservedStandaloneSessionSourceType(entry.sourceType) &&
-        entry.managedConversationBinding?.released !== true
-      ) {
-        throw standaloneWorkingDirectoryMissingError();
-      }
-      resolveTrustedClientId(entry, context?.clientId);
-      return requestSessionSources(sessionId, 'qwen/session/sources/list');
+      resolveSessionSourcesEntry(sessionId, context?.clientId, false);
+      return statusCache.read(sessionId, 'sources', () =>
+        requestSessionSources(sessionId, 'qwen/session/sources/list'),
+      );
     },
 
     async upsertSessionSource(sessionId, input, context) {
-      const entry = byId.get(sessionId);
-      if (!entry) throw new SessionNotFoundError(sessionId);
-      if (
-        isReservedStandaloneSessionSourceType(entry.sourceType) &&
-        entry.managedConversationBinding?.released !== true
-      ) {
-        throw standaloneWorkingDirectoryMissingError();
-      }
-      const clientId = resolveTrustedClientId(entry, context.clientId);
-      if (!clientId) {
-        throw new RequestError(
-          -32602,
-          'A session-bound client id is required',
-          {
-            errorKind: 'client_id_required',
-          },
-        );
-      }
+      const entry = resolveSessionSourcesEntry(
+        sessionId,
+        context.clientId,
+        true,
+      );
       const validated = validateSessionSourceInput(input);
       if (validated.locator.type === 'attachment') {
         const attachmentId = validated.locator.attachmentId;
@@ -14330,24 +14423,7 @@ export function createSessionControlPlane(
     },
 
     async removeSessionSource(sessionId, sourceId, context) {
-      const entry = byId.get(sessionId);
-      if (!entry) throw new SessionNotFoundError(sessionId);
-      if (
-        isReservedStandaloneSessionSourceType(entry.sourceType) &&
-        entry.managedConversationBinding?.released !== true
-      ) {
-        throw standaloneWorkingDirectoryMissingError();
-      }
-      const clientId = resolveTrustedClientId(entry, context.clientId);
-      if (!clientId) {
-        throw new RequestError(
-          -32602,
-          'A session-bound client id is required',
-          {
-            errorKind: 'client_id_required',
-          },
-        );
-      }
+      resolveSessionSourcesEntry(sessionId, context.clientId, true);
       return requestSessionSources(sessionId, 'qwen/session/sources/remove', {
         sourceId,
       });
@@ -14454,6 +14530,15 @@ export function createSessionControlPlane(
       return toSessionSummary(entry);
     },
 
+    getLiveAndPendingSessionIds() {
+      return [
+        ...new Set([
+          ...byId.keys(),
+          ...inFlightRestores.keys(),
+          ...inFlightSessionIdReservations.keys(),
+        ]),
+      ];
+    },
     hasSessionOrPendingRegistration(sessionId) {
       const id = sessionId.toLowerCase();
       for (const sessions of [
@@ -14475,6 +14560,7 @@ export function createSessionControlPlane(
         workspaceCwd: entry.workspaceCwd,
         effectiveCwd: entry.effectiveCwd,
         ...(entry.worktree ? { worktree: { ...entry.worktree } } : {}),
+        ...(entry.automaticMemoryOptOut ? { automaticMemoryOptOut: true } : {}),
       };
     },
 
@@ -14660,14 +14746,19 @@ export function createSessionControlPlane(
         const targets = [...groups];
         const results = await Promise.allSettled(
           targets.map(async ([info, sessionIds]) =>
-            harness.withWorkspaceControl(info.harness, async () =>
-              withTimeout(
-                raceLongLived(
-                  info.connection.extMethod(method, { ...params, sessionIds }),
-                  getChannelClosedReject(info),
+            statusCache.withChannelContextMutation(info, () =>
+              harness.withWorkspaceControl(info.harness, async () =>
+                withTimeout(
+                  raceLongLived(
+                    info.connection.extMethod(method, {
+                      ...params,
+                      sessionIds,
+                    }),
+                    getChannelClosedReject(info),
+                  ),
+                  invokeOpts?.timeoutMs ?? initTimeoutMs,
+                  method,
                 ),
-                invokeOpts?.timeoutMs ?? initTimeoutMs,
-                method,
               ),
             ),
           ),
@@ -14706,49 +14797,65 @@ export function createSessionControlPlane(
         method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories ||
         method === SERVE_CONTROL_EXT_METHODS.workspaceMemoryImportPlan;
       const invoke = async (info: ChannelInfo) => {
-        const timeout = invokeOpts?.timeoutMs ?? initTimeoutMs;
-        const pending = raceLongLived(
-          info.connection.extMethod(method, params ?? {}),
-          getChannelClosedReject(info),
-        );
-        const response = await withTimeout(
-          method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-            params?.['generatedUiOnly'] !== true
-            ? trackApprovalModeReload(info, pending)
-            : pending,
-          timeout,
-          method,
-        );
-        if (
-          method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart &&
-          typeof params?.['serverName'] === 'string'
-        ) {
-          invalidateWorkspaceMcpDetailCache(params['serverName']);
-          await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
-            SERVE_STATUS_EXT_METHODS.workspaceMcp,
-            () => {
-              throw new BridgeChannelClosedError(
-                'workspace MCP restart status refresh',
-              );
-            },
-            {},
-            new Set([params['serverName']]),
+        const run = async (): Promise<T> => {
+          const timeout = invokeOpts?.timeoutMs ?? initTimeoutMs;
+          const pending = raceLongLived(
+            info.connection.extMethod(method, params ?? {}),
+            getChannelClosedReject(info),
           );
-        }
-        return response as T;
+          const response = await withTimeout(
+            method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+              params?.['generatedUiOnly'] !== true
+              ? trackApprovalModeReload(info, pending)
+              : pending,
+            timeout,
+            method,
+          );
+          if (
+            method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart &&
+            typeof params?.['serverName'] === 'string'
+          ) {
+            invalidateWorkspaceMcpDetailCache(params['serverName']);
+            await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
+              SERVE_STATUS_EXT_METHODS.workspaceMcp,
+              () => {
+                throw new BridgeChannelClosedError(
+                  'workspace MCP restart status refresh',
+                );
+              },
+              {},
+              new Set([params['serverName']]),
+            );
+          }
+          return response as T;
+        };
+        return isWorkspaceContextInvalidatingMethod(method)
+          ? statusCache.withChannelContextMutation(info, run)
+          : run();
+      };
+      // Only a command that reaches siblings may drop their snapshots.
+      const fanOutToSiblings = (
+        primary: ChannelInfo,
+        primaryResult: unknown,
+      ) => {
+        const run = () =>
+          fanOutWorkspaceCommandToShards(
+            shardBroadcastContext(),
+            primary,
+            primaryResult,
+            method,
+            params,
+            invokeOpts?.timeoutMs ?? initTimeoutMs,
+          );
+        return isShardFanoutMethod(method)
+          ? statusCache.withAllContextMutation(run)
+          : run();
       };
       if (startsWorkspaceChannel) {
         return await withEnsuredWorkspaceControl(async (primary) => {
           const primaryResult = await invoke(primary);
           if (shardingEnabled) {
-            return (await fanOutWorkspaceCommandToShards(
-              shardBroadcastContext(),
-              primary,
-              primaryResult,
-              method,
-              params,
-              invokeOpts?.timeoutMs ?? initTimeoutMs,
-            )) as T;
+            return (await fanOutToSiblings(primary, primaryResult)) as T;
           }
           return primaryResult;
         });
@@ -14769,14 +14876,7 @@ export function createSessionControlPlane(
           () => invoke(info),
         );
         if (shardingEnabled) {
-          return (await fanOutWorkspaceCommandToShards(
-            shardBroadcastContext(),
-            info,
-            primaryResult,
-            method,
-            params,
-            invokeOpts?.timeoutMs ?? initTimeoutMs,
-          )) as T;
+          return (await fanOutToSiblings(info, primaryResult)) as T;
         }
         return primaryResult;
       }
@@ -14975,10 +15075,32 @@ export function createSessionControlPlane(
     },
 
     async getSessionContextStatus(sessionId) {
-      return requestSessionStatus(
-        sessionId,
-        SERVE_STATUS_EXT_METHODS.sessionContext,
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      return statusCache.read(sessionId, 'context', async () =>
+        modelSwitch.guardedContext(
+          entry,
+          await requestSessionStatus<ServeSessionContextStatus>(
+            sessionId,
+            SERVE_STATUS_EXT_METHODS.sessionContext,
+          ),
+        ),
       );
+    },
+
+    async getConfirmedSessionContextStatus(sessionId) {
+      return readConfirmedSessionContextStatus(sessionId, {
+        getEntry: (id) => byId.get(id),
+        readContext: (id) =>
+          statusCache.read<ServeSessionContextStatus>(id, 'context', () =>
+            requestSessionStatus<ServeSessionContextStatus>(
+              id,
+              SERVE_STATUS_EXT_METHODS.sessionContext,
+            ),
+          ),
+        invalidateContext: (entry) =>
+          statusCache.invalidate(entry.events, 'context'),
+      });
     },
 
     captureSessionApprovalModeGuard(sessionId) {
@@ -15023,6 +15145,7 @@ export function createSessionControlPlane(
       const entryBeforeTasks = byId.get(sessionId);
       return resolveSessionTasksStatus({
         includeWorkflows: reqOpts?.includeWorkflows === true,
+        includeMonitorEvents: reqOpts?.includeMonitorEvents === true,
         request: (p) =>
           requestSessionStatus<SessionTasksResponseWithAnchor>(
             sessionId,
@@ -15035,11 +15158,13 @@ export function createSessionControlPlane(
       });
     },
 
-    async getSessionTaskRuntime(sessionId, taskId) {
+    async getSessionTaskRuntime(sessionId, taskId, options) {
       return requestSessionStatus<ServeSessionTaskRuntimeStatus>(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionTaskRuntime,
-        { taskId },
+        options?.tailBytes !== undefined
+          ? { taskId, tailBytes: options.tailBytes }
+          : { taskId },
       );
     },
 
@@ -15401,13 +15526,7 @@ export function createSessionControlPlane(
     },
 
     async getSessionStatsStatus(sessionId) {
-      const entry = byId.get(sessionId);
-      if (!entry) throw new SessionNotFoundError(sessionId);
-      const info = channelInfoForEntry(entry);
-      if (!info || info.harness.isDying) {
-        throw new SessionNotFoundError(sessionId);
-      }
-      return sessionStatsCache.get(entry, () =>
+      return statusCache.read(sessionId, 'stats', () =>
         requestSessionStatus<ServeSessionStatsStatus>(
           sessionId,
           SERVE_STATUS_EXT_METHODS.sessionStats,
@@ -15470,16 +15589,20 @@ export function createSessionControlPlane(
           inFlight.connection !== entry.connection ||
           (refreshBootstrap && !inFlight.refreshBootstrap)
         ) {
-          const promise = (async () => {
-            await entry.connection.extMethod(
-              SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh,
-              {
-                sessionId: entry.sessionId,
-                ...(refreshBootstrap ? {} : { refreshBootstrap: false }),
-                ...(skillsOnly ? { skillsOnly: true } : {}),
-              },
-            );
-          })();
+          const promise = statusCache.withInvalidation(
+            entry.events,
+            'context',
+            async () => {
+              await entry.connection.extMethod(
+                SERVE_CONTROL_EXT_METHODS.workspaceExtensionsRefresh,
+                {
+                  sessionId: entry.sessionId,
+                  ...(refreshBootstrap ? {} : { refreshBootstrap: false }),
+                  ...(skillsOnly ? { skillsOnly: true } : {}),
+                },
+              );
+            },
+          );
           let rejectUnavailable!: () => void;
           const unavailable = new Promise<never>((_resolve, reject) => {
             rejectUnavailable = () =>
@@ -15596,12 +15719,25 @@ export function createSessionControlPlane(
 
     async setSessionModel(sessionId, req, context) {
       const entry = byId.get(sessionId);
-      if (!entry) throw new SessionNotFoundError(sessionId);
+      if (!entry) {
+        if (modelSwitch.hasModelSwitchGuard(req))
+          throw new SessionBusyError(sessionId, 'Session no longer live');
+        throw new SessionNotFoundError(sessionId);
+      }
       const originatorClientId = resolveTrustedClientId(
         entry,
         context?.clientId,
       );
-      const normalized: SetSessionModelRequest = { ...req, sessionId };
+      const persistDefault =
+        req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
+      const normalized: SetSessionModelRequest = {
+        ...req,
+        sessionId,
+        _meta: {
+          ...(req._meta && typeof req._meta === 'object' ? req._meta : {}),
+          [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: persistDefault,
+        },
+      };
       // The ACP SDK marks setSessionModel as unstable (not in spec yet); the
       // method on AgentSideConnection is `unstable_setSessionModel`. Cast
       // through the shape we know rather than couple to the prefix in case
@@ -15638,7 +15774,7 @@ export function createSessionControlPlane(
       // `model_switch_failed`). Both depend on ACP exposing a cancel
       // signal for `unstable_setSessionModel`.
       const transportClosed = getTransportClosedReject(entry);
-      const work = entry.modelChangeQueue.then(async () => {
+      const apply = async (track: (call: Promise<unknown>) => void) => {
         // A1: suppress the agent's current_model_update notification (this
         // path drives Session.setModel, which emits it) while the bridge
         // owns the change. Publish the authoritative model_switched INSIDE
@@ -15652,12 +15788,15 @@ export function createSessionControlPlane(
         // a confusing corrective `model_switched` alongside the
         // `model_switch_failed` the catch block already publishes.
         let succeeded = false;
+        statusCache.invalidate(entry.events, 'context');
         try {
+          const call = conn.unstable_setSessionModel(normalized);
+          track(call);
           const result = await raceLongLived(
             withTimeout(
-              conn.unstable_setSessionModel(normalized),
+              call,
               initTimeoutMs,
-              'setSessionModel',
+              modelSwitch.modelSwitchTimeoutLabel(normalized),
             ),
             transportClosed,
           );
@@ -15666,7 +15805,7 @@ export function createSessionControlPlane(
           // agent's authoritative selector and re-publishes if it differs.
           publishModelSwitched(entry, req.modelId, originatorClientId);
           if (
-            req._meta?.[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false &&
+            persistDefault &&
             !isReservedStandaloneSessionSourceType(entry.sourceType)
           ) {
             broadcastWorkspaceEvent({
@@ -15681,6 +15820,7 @@ export function createSessionControlPlane(
           succeeded = true;
           return result;
         } finally {
+          statusCache.invalidate(entry.events, 'context');
           entry.modelRoundtripInFlight = false;
           if (succeeded) {
             void reconcileAfterRoundtrip(entry, 'model');
@@ -15690,13 +15830,27 @@ export function createSessionControlPlane(
             );
           }
         }
+      };
+      const work = modelSwitch.queueModelChange(entry, normalized, apply, {
+        beginSideRequest,
+        transportClosed,
+        readContext: () =>
+          requestSessionStatus<ServeSessionContextStatus>(
+            sessionId,
+            SERVE_STATUS_EXT_METHODS.sessionContext,
+          ),
+        assertOwner: () => {
+          assertAttachableSessionEntry(sessionId, entry);
+          assertSessionResetNotPending(sessionId);
+          assertChannelAdmitsPrompts(entry);
+          resolveTrustedClientId(entry, context?.clientId);
+        },
+        busy: () =>
+          hasLocalIdleEvictionBlocker(entry, retiringSessions) ||
+          !!entry.mcpAppCalls?.size ||
+          childWorkIsUnknown(entry) ||
+          childReportsHeldWork(entry),
       });
-      // Tail-swallow on the queue so a model-change failure doesn't poison
-      // every subsequent change (matches `applyModelServiceId`'s pattern).
-      entry.modelChangeQueue = work.then(
-        () => undefined,
-        () => undefined,
-      );
       let response: SetSessionModelResponse;
       try {
         response = await work;
@@ -15706,15 +15860,17 @@ export function createSessionControlPlane(
         // their UI / retry. Without this the only signal is the HTTP
         // 5xx, which doesn't reach passive viewers. `publish()` never
         // throws (see `publishModelSwitched`), so no wrapper.
-        entry.events.publish({
-          type: 'model_switch_failed',
-          data: {
-            sessionId: entry.sessionId,
-            requestedModelId: req.modelId,
-            error: extractErrorMessage(err),
-          },
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
+        if (!modelSwitch.isModelSwitchGuardRefusal(err)) {
+          entry.events.publish({
+            type: 'model_switch_failed',
+            data: {
+              sessionId: entry.sessionId,
+              requestedModelId: req.modelId,
+              error: extractErrorMessage(err),
+            },
+            ...(originatorClientId ? { originatorClientId } : {}),
+          });
+        }
         throw err;
       }
       return response;
@@ -15731,21 +15887,38 @@ export function createSessionControlPlane(
       assertCurrentOwner();
       const normalized: SetSessionConfigOptionRequest = { ...req, sessionId };
       const transportClosed = getTransportClosedReject(entry);
+      const isModelChange = normalized.configId === 'model';
       const work = entry.modelChangeQueue.then(async () => {
         assertCurrentOwner();
-        const response = await raceLongLived(
-          withTimeout(
-            entry.connection.setSessionConfigOption(normalized),
-            initTimeoutMs,
-            'setSessionConfigOption',
-          ),
-          transportClosed,
-        );
-        assertCurrentOwner();
-        if (entry.restoreState) {
-          entry.restoreState.configOptions = response.configOptions;
+        if (isModelChange) entry.modelRoundtripInFlight = true;
+        try {
+          const response = await statusCache.withInvalidation(
+            entry.events,
+            'context',
+            () =>
+              raceLongLived(
+                withTimeout(
+                  entry.connection.setSessionConfigOption(normalized),
+                  initTimeoutMs,
+                  'setSessionConfigOption',
+                ),
+                transportClosed,
+              ),
+          );
+          assertCurrentOwner();
+          if (entry.restoreState) {
+            entry.restoreState.configOptions = response.configOptions;
+          }
+          if (isModelChange) {
+            const currentModel = modelIdFromConfigOptionResponse(response);
+            if (currentModel) {
+              publishModelSwitched(entry, currentModel, undefined);
+            }
+          }
+          return response;
+        } finally {
+          if (isModelChange) entry.modelRoundtripInFlight = false;
         }
-        return response;
       });
       entry.modelChangeQueue = work.then(
         () => undefined,
@@ -15765,20 +15938,25 @@ export function createSessionControlPlane(
         context?.clientId,
       );
 
-      const result = (await raceLongLived(
-        withTimeout(
-          entry.connection.extMethod(
-            SERVE_CONTROL_EXT_METHODS.sessionLanguage,
-            {
-              sessionId,
-              language: params.language,
-              syncOutputLanguage: params.syncOutputLanguage,
-            },
+      const result = (await statusCache.withInvalidation(
+        entry.events,
+        'context',
+        () =>
+          raceLongLived(
+            withTimeout(
+              entry.connection.extMethod(
+                SERVE_CONTROL_EXT_METHODS.sessionLanguage,
+                {
+                  sessionId,
+                  language: params.language,
+                  syncOutputLanguage: params.syncOutputLanguage,
+                },
+              ),
+              initTimeoutMs,
+              SERVE_CONTROL_EXT_METHODS.sessionLanguage,
+            ),
+            getTransportClosedReject(entry),
           ),
-          initTimeoutMs,
-          SERVE_CONTROL_EXT_METHODS.sessionLanguage,
-        ),
-        getTransportClosedReject(entry),
       )) as {
         language: string;
         outputLanguage: string | null;
@@ -15944,8 +16122,20 @@ export function createSessionControlPlane(
       }
     },
 
-    async generateSessionRecap(sessionId) {
-      return await runGenerateSessionRecap(titleSuggestionDeps, sessionId);
+    generateSessionChapterTitle: createSessionChapterTitleHandler({
+      sessions: byId,
+      resolveTrustedClientId,
+      assertSessionResetNotPending,
+      beginSideRequest,
+      requestSessionStatus,
+    }),
+
+    async generateSessionRecap(sessionId, context) {
+      return await runGenerateSessionRecap(
+        titleSuggestionDeps,
+        sessionId,
+        context?.trigger,
+      );
     },
 
     async suggestSessionTitle(sessionId, options, context) {
@@ -16447,6 +16637,7 @@ export function createSessionControlPlane(
           : {}),
       };
       entry.midTurnMessageQueue.push(queuedMessage);
+      if (!queuedMessage.queueOnly) entry.wakeUserInputWait?.();
       // UI enqueues only: an anonymous enqueue (live steering) is an internal
       // delegation prompt — publishing it would surface its raw text in every
       // attached client's queue view and reconciliation snapshot.
@@ -16525,6 +16716,33 @@ export function createSessionControlPlane(
         request();
       }
       return { requested: true };
+    },
+
+    reorderMidTurnMessages(sessionId, messageId, targetId, position, context) {
+      const entry = byId.get(sessionId);
+      if (!entry) throw new SessionNotFoundError(sessionId);
+      resolveTrustedClientId(entry, context?.clientId);
+      const queue = entry.midTurnMessageQueue;
+      const visible = (message: MidTurnQueueEntry) =>
+        message.originatorClientId !== undefined && !message.queueOnly;
+      const messages = queue.filter(visible);
+      const from = messages.findIndex((item) => item.messageId === messageId);
+      const to = messages.findIndex((item) => item.messageId === targetId);
+      if (from < 0 || to < 0) return { reordered: false };
+      if (position === 'before' ? from <= to : from >= to) {
+        return { reordered: false };
+      }
+      const [moved] = messages.splice(from, 1);
+      messages.splice(to, 0, moved);
+      let next = 0;
+      for (const [index, message] of queue.entries()) {
+        if (visible(message)) queue[index] = messages[next++];
+      }
+      entry.events.publish({
+        type: MID_TURN_MESSAGES_REORDERED_EVENT,
+        data: { sessionId },
+      });
+      return { reordered: true };
     },
 
     removeMidTurnMessage(sessionId, messageId, context) {
@@ -16646,7 +16864,9 @@ export function createSessionControlPlane(
             `${SERVE_CONTROL_EXT_METHODS.sessionExternalRecord} returned no recordId`,
           );
         }
-        return { sessionId, recordId, created: response['created'] === true };
+        const created = response['created'] === true;
+        if (created) markSessionCatalogChanged();
+        return { sessionId, recordId, created };
       } finally {
         entry.pendingAgentNotificationCount = Math.max(
           0,
@@ -16858,7 +17078,7 @@ export function createSessionControlPlane(
       assertSessionAdmitsSideRequest(entry);
 
       if (signal?.aborted) {
-        return { exitCode: null, output: '', aborted: true };
+        return { exitCode: null, output: '', aborted: true, timedOut: false };
       }
 
       // Race the cwd queue against the caller's abort signal so a shell
@@ -16879,19 +17099,21 @@ export function createSessionControlPlane(
         signal?.removeEventListener('abort', onAbort);
       }
       if (signal?.aborted) {
-        return { exitCode: null, output: '', aborted: true };
+        return { exitCode: null, output: '', aborted: true, timedOut: false };
       }
       assertSessionAdmitsSideRequest(entry);
       const cwd = entry.effectiveCwd;
+      const executionId = context.shellExecutionId?.trim() || randomUUID();
 
       entry.events.publish({
         type: 'user_shell_command',
-        data: { sessionId, command, cwd },
+        data: { sessionId, command, cwd, executionId },
         ...(originatorClientId ? { originatorClientId } : {}),
       });
 
       const outputChunks: string[] = [];
       const abort = new AbortController();
+      let shellTimedOut = false;
       const onSignalAbort = () => abort.abort();
       signal?.addEventListener('abort', onSignalAbort, { once: true });
 
@@ -16920,6 +17142,7 @@ export function createSessionControlPlane(
                     _meta: {
                       serverTimestamp: Date.now(),
                       source: 'user-shell',
+                      executionId,
                     },
                   },
                 },
@@ -16930,10 +17153,10 @@ export function createSessionControlPlane(
           abort.signal,
         );
 
-        const timeoutId = setTimeout(
-          () => abort.abort(),
-          SHELL_COMMAND_TIMEOUT_MS,
-        );
+        const timeoutId = setTimeout(() => {
+          shellTimedOut = true;
+          abort.abort();
+        }, SHELL_COMMAND_TIMEOUT_MS);
         timeoutId.unref();
 
         const result = await handle.result;
@@ -16950,6 +17173,8 @@ export function createSessionControlPlane(
             exitCode,
             signal: result.signal,
             aborted,
+            timedOut: shellTimedOut,
+            executionId,
             _meta: { serverTimestamp: Date.now() },
           },
           ...(originatorClientId ? { originatorClientId } : {}),
@@ -16979,7 +17204,7 @@ export function createSessionControlPlane(
           );
         }
 
-        return { exitCode, output, aborted };
+        return { exitCode, output, aborted, timedOut: shellTimedOut };
       } catch (err) {
         entry.events.publish({
           type: 'user_shell_result',
@@ -16988,7 +17213,9 @@ export function createSessionControlPlane(
             exitCode: null,
             signal: null,
             aborted: false,
+            timedOut: shellTimedOut,
             error: err instanceof Error ? err.message : String(err),
+            executionId,
             _meta: { serverTimestamp: Date.now() },
           },
           ...(originatorClientId ? { originatorClientId } : {}),
@@ -17036,6 +17263,7 @@ export function createSessionControlPlane(
         let response: { deletedGroupIds: string[]; deletedPromptIds: string[] };
         let contextError: unknown;
         try {
+          statusCache.invalidateContextAndStats(entry.events);
           response = (await raceLongLived(
             entry.connection.extMethod(
               SERVE_CONTROL_EXT_METHODS.sessionMessagesDelete,
@@ -17064,6 +17292,10 @@ export function createSessionControlPlane(
         entry.terminalTurnStatuses.clear();
         entry.enrichedTerminalPromptIds.clear();
         entry.rewindGeneration += 1;
+        await clearLiveSessionPromptTime(
+          entry,
+          opts.artifactSnapshotRuntimeBaseDir,
+        );
         entry.turnErrorEvent = undefined;
         // Clear both reconnect replay and compacted content before publishing
         // invalidation. Reloading clients fetch the authoritative transcript.
@@ -17104,14 +17336,7 @@ export function createSessionControlPlane(
         if (contextError) throw contextError;
         return response;
       });
-      const settled = result.then(
-        () => {
-          sessionStatsCache.invalidate(entry);
-        },
-        () => {
-          sessionStatsCache.invalidate(entry);
-        },
-      );
+      const settled = statusCache.invalidateOnSettle(result, entry.events);
       entry.promptQueue = settled;
       entry.rewindTail = settled;
       return result;
@@ -17329,6 +17554,7 @@ export function createSessionControlPlane(
           // its real outcome is known so a caller never sees a timeout
           // followed by an unobserved history truncation + file restores —
           // same hazard the branch path documents.
+          statusCache.invalidateContextAndStats(entry.events);
           response = (await raceLongLived(
             entry.connection.extMethod(
               SERVE_CONTROL_EXT_METHODS.sessionRewind,
@@ -17356,6 +17582,10 @@ export function createSessionControlPlane(
           throw err;
         }
 
+        await clearLiveSessionPromptTime(
+          entry,
+          opts.artifactSnapshotRuntimeBaseDir,
+        );
         entry.events.resetReplay();
         const survivingReplay = entry.events.seedReplayEvents(
           prefix.map(({ id: _id, v: _v, ...event }) => event),
@@ -17464,13 +17694,9 @@ export function createSessionControlPlane(
             : {}),
         };
       });
-      const rewindSettled = rewindResult.then(
-        () => {
-          sessionStatsCache.invalidate(entry);
-        },
-        () => {
-          sessionStatsCache.invalidate(entry);
-        },
+      const rewindSettled = statusCache.invalidateOnSettle(
+        rewindResult,
+        entry.events,
       );
       entry.promptQueue = rewindSettled;
       entry.rewindTail = rewindSettled;
@@ -17518,16 +17744,18 @@ export function createSessionControlPlane(
               pending?: boolean;
             };
             try {
-              response = (await raceLongLived(
-                withTimeout(
-                  info.connection.extMethod(
+              response = (await statusCache.withAllContextMutation(() =>
+                raceLongLived(
+                  withTimeout(
+                    info.connection.extMethod(
+                      SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
+                      { serverName, action, originatorClientId },
+                    ),
+                    timeout,
                     SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
-                    { serverName, action, originatorClientId },
                   ),
-                  timeout,
-                  SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
+                  getChannelClosedReject(info),
                 ),
-                getChannelClosedReject(info),
               )) as typeof response;
             } catch (error) {
               if (
@@ -17611,54 +17839,58 @@ export function createSessionControlPlane(
     },
 
     async initializeWorkspaceMcp() {
-      return await withEnsuredWorkspaceControl(async (info) => {
-        info.workspaceMcpDiscoveryRequested = true;
-        const result = (await raceLongLived(
-          withTimeout(
-            info.connection.extMethod(
+      return await statusCache.withAllContextMutation(() =>
+        withEnsuredWorkspaceControl(async (info) => {
+          info.workspaceMcpDiscoveryRequested = true;
+          const result = (await raceLongLived(
+            withTimeout(
+              info.connection.extMethod(
+                SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize,
+                { cwd: boundWorkspace },
+              ),
+              initTimeoutMs,
               SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize,
-              { cwd: boundWorkspace },
             ),
-            initTimeoutMs,
-            SERVE_CONTROL_EXT_METHODS.workspaceMcpInitialize,
-          ),
-          getChannelClosedReject(info),
-        )) as { accepted: boolean };
-        if (result.accepted) {
-          beginWorkspaceMcpDiscovery(info);
-        }
-        return result;
-      });
+            getChannelClosedReject(info),
+          )) as { accepted: boolean };
+          if (result.accepted) {
+            beginWorkspaceMcpDiscovery(info);
+          }
+          return result;
+        }),
+      );
     },
 
     async reloadWorkspaceMcp(options) {
-      return await withEnsuredWorkspaceControl(async (info) => {
-        info.workspaceMcpDiscoveryRequested = true;
-        const result = (await raceLongLived(
-          withTimeout(
-            info.connection.extMethod(
+      return await statusCache.withAllContextMutation(() =>
+        withEnsuredWorkspaceControl(async (info) => {
+          info.workspaceMcpDiscoveryRequested = true;
+          const result = (await raceLongLived(
+            withTimeout(
+              info.connection.extMethod(
+                SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
+                { cwd: boundWorkspace, ...options },
+              ),
+              initTimeoutMs,
+              SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
+            ),
+            getChannelClosedReject(info),
+          )) as { accepted: boolean };
+          if (result.accepted) {
+            beginWorkspaceMcpDiscovery(info);
+          }
+          if (shardingEnabled) {
+            await fanOutExtMethodToSiblingShards(
+              shardBroadcastContext(),
+              info,
               SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
               { cwd: boundWorkspace, ...options },
-            ),
-            initTimeoutMs,
-            SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
-          ),
-          getChannelClosedReject(info),
-        )) as { accepted: boolean };
-        if (result.accepted) {
-          beginWorkspaceMcpDiscovery(info);
-        }
-        if (shardingEnabled) {
-          await fanOutExtMethodToSiblingShards(
-            shardBroadcastContext(),
-            info,
-            SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
-            { cwd: boundWorkspace, ...options },
-            initTimeoutMs,
-          );
-        }
-        return result;
-      });
+              initTimeoutMs,
+            );
+          }
+          return result;
+        }),
+      );
     },
 
     async generateWorkspaceAgent(description, _originatorClientId) {
@@ -17744,6 +17976,10 @@ export function createSessionControlPlane(
             );
             if (request.settled) return;
             const response = raw as Record<string, unknown>;
+            if (response['cancelled'] === true) {
+              queue.close();
+              return;
+            }
             const model = response['model'];
             const modelSource = response['modelSource'];
             if (
@@ -17824,55 +18060,57 @@ export function createSessionControlPlane(
         reason: 'budget_warning_only' | 'runtime_name_conflict';
       };
       return await runtimeMcpShards.serialize(() =>
-        harness.withWorkspaceControl(info.harness, async () => {
-          const response = (await raceLongLived(
-            withTimeout(
-              info.connection.extMethod(
-                SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
-                { name, config, originatorClientId },
-              ),
-              MCP_RESTART_SERVER_DEADLINE_MS,
-              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
-            ),
-            getChannelClosedReject(info),
-          )) as AddOk | AddSkip;
-          const addSkipped =
-            (response as { skipped?: boolean }).skipped === true;
-          if (!addSkipped) {
-            const ok = response as AddOk;
-            // Names recorded on a replaced child are gone with it; do not let
-            // a later add on the new child inherit them.
-            if (runtimeMcpServerChannelId !== info.id) {
-              runtimeMcpServerNames.clear();
-              runtimeMcpServerChannelId = info.id;
-            }
-            runtimeMcpServerNames.add(ok.name);
-            if (shardingEnabled) {
-              runtimeMcpServerConfigs.set(ok.name, config);
-              runtimeMcpServerConfigRevision++;
-              await fanOutExtMethodToSiblingShards(
-                shardBroadcastContext(),
-                info,
-                SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
-                { name, config, originatorClientId },
+        statusCache.withAllContextMutation(() =>
+          harness.withWorkspaceControl(info.harness, async () => {
+            const response = (await raceLongLived(
+              withTimeout(
+                info.connection.extMethod(
+                  SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+                  { name, config, originatorClientId },
+                ),
                 MCP_RESTART_SERVER_DEADLINE_MS,
-              );
+                SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+              ),
+              getChannelClosedReject(info),
+            )) as AddOk | AddSkip;
+            const addSkipped =
+              (response as { skipped?: boolean }).skipped === true;
+            if (!addSkipped) {
+              const ok = response as AddOk;
+              // Names recorded on a replaced child are gone with it; do not let
+              // a later add on the new child inherit them.
+              if (runtimeMcpServerChannelId !== info.id) {
+                runtimeMcpServerNames.clear();
+                runtimeMcpServerChannelId = info.id;
+              }
+              runtimeMcpServerNames.add(ok.name);
+              if (shardingEnabled) {
+                runtimeMcpServerConfigs.set(ok.name, config);
+                runtimeMcpServerConfigRevision++;
+                await fanOutExtMethodToSiblingShards(
+                  shardBroadcastContext(),
+                  info,
+                  SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+                  { name, config, originatorClientId },
+                  MCP_RESTART_SERVER_DEADLINE_MS,
+                );
+              }
+              broadcastWorkspaceEvent({
+                type: 'mcp_server_added',
+                data: {
+                  name: ok.name,
+                  transport: ok.transport,
+                  replaced: ok.replaced,
+                  shadowedSettings: ok.shadowedSettings,
+                  toolCount: ok.toolCount,
+                  originatorClientId: ok.originatorClientId,
+                },
+                ...(originatorClientId ? { originatorClientId } : {}),
+              });
             }
-            broadcastWorkspaceEvent({
-              type: 'mcp_server_added',
-              data: {
-                name: ok.name,
-                transport: ok.transport,
-                replaced: ok.replaced,
-                shadowedSettings: ok.shadowedSettings,
-                toolCount: ok.toolCount,
-                originatorClientId: ok.originatorClientId,
-              },
-              ...(originatorClientId ? { originatorClientId } : {}),
-            });
-          }
-          return response;
-        }),
+            return response;
+          }),
+        ),
       );
     },
 
@@ -17895,56 +18133,59 @@ export function createSessionControlPlane(
       };
       type RemoveSkip = { name: string; skipped: true; reason: 'not_present' };
       return await runtimeMcpShards.serialize(() =>
-        harness.withWorkspaceControl(info.harness, async () => {
-          const response = (await raceLongLived(
-            withTimeout(
-              info.connection.extMethod(
+        statusCache.withAllContextMutation(() =>
+          harness.withWorkspaceControl(info.harness, async () => {
+            const response = (await raceLongLived(
+              withTimeout(
+                info.connection.extMethod(
+                  SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
+                  { name, originatorClientId },
+                ),
+                MCP_RESTART_SERVER_DEADLINE_MS,
+                SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
+              ),
+              getChannelClosedReject(info),
+            )) as RemoveOk | RemoveSkip;
+            const removeSkipped =
+              (response as { skipped?: boolean }).skipped === true;
+            const hadDesiredConfig = shardingEnabled
+              ? runtimeMcpServerConfigs.delete(name)
+              : false;
+            // Before the throwing fan-out: a retry answers `not_present`.
+            if (!removeSkipped || hadDesiredConfig) {
+              runtimeMcpServerDisabled.delete(name);
+              runtimeMcpServerNames.delete(name);
+              if (runtimeMcpServerNames.size === 0) {
+                runtimeMcpServerChannelId = undefined;
+              }
+            }
+            if (!removeSkipped || hadDesiredConfig) {
+              const ok = response as RemoveOk;
+              broadcastWorkspaceEvent({
+                type: 'mcp_server_removed',
+                data: {
+                  name: ok.name ?? name,
+                  wasShadowingSettings: ok.wasShadowingSettings ?? false,
+                  originatorClientId:
+                    ok.originatorClientId ?? originatorClientId,
+                },
+                ...(originatorClientId ? { originatorClientId } : {}),
+              });
+            }
+            if (shardingEnabled && (!removeSkipped || hadDesiredConfig)) {
+              runtimeMcpServerConfigRevision++;
+              await fanOutExtMethodToSiblingShards(
+                shardBroadcastContext(),
+                info,
                 SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
                 { name, originatorClientId },
-              ),
-              MCP_RESTART_SERVER_DEADLINE_MS,
-              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
-            ),
-            getChannelClosedReject(info),
-          )) as RemoveOk | RemoveSkip;
-          const removeSkipped =
-            (response as { skipped?: boolean }).skipped === true;
-          const hadDesiredConfig = shardingEnabled
-            ? runtimeMcpServerConfigs.delete(name)
-            : false;
-          // Before the throwing fan-out: a retry answers `not_present`.
-          if (!removeSkipped || hadDesiredConfig) {
-            runtimeMcpServerDisabled.delete(name);
-            runtimeMcpServerNames.delete(name);
-            if (runtimeMcpServerNames.size === 0) {
-              runtimeMcpServerChannelId = undefined;
+                MCP_RESTART_SERVER_DEADLINE_MS,
+                { kind: 'mcpRuntimeRemove', result: response },
+              );
             }
-          }
-          if (!removeSkipped || hadDesiredConfig) {
-            const ok = response as RemoveOk;
-            broadcastWorkspaceEvent({
-              type: 'mcp_server_removed',
-              data: {
-                name: ok.name ?? name,
-                wasShadowingSettings: ok.wasShadowingSettings ?? false,
-                originatorClientId: ok.originatorClientId ?? originatorClientId,
-              },
-              ...(originatorClientId ? { originatorClientId } : {}),
-            });
-          }
-          if (shardingEnabled && (!removeSkipped || hadDesiredConfig)) {
-            runtimeMcpServerConfigRevision++;
-            await fanOutExtMethodToSiblingShards(
-              shardBroadcastContext(),
-              info,
-              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
-              { name, originatorClientId },
-              MCP_RESTART_SERVER_DEADLINE_MS,
-              { kind: 'mcpRuntimeRemove', result: response },
-            );
-          }
-          return response;
-        }),
+            return response;
+          }),
+        ),
       );
     },
 
@@ -17953,20 +18194,35 @@ export function createSessionControlPlane(
       name,
       config,
       originatorClientId,
+      options,
     ) {
       return requestSessionStatus<RuntimeMcpServerAddResult>(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
-        { name, config, originatorClientId },
+        {
+          name,
+          config,
+          originatorClientId,
+          ...(options?.firstParty === true ? { firstParty: true } : {}),
+        },
         MCP_RESTART_SERVER_DEADLINE_MS,
       );
     },
 
-    async removeSessionRuntimeMcpServer(sessionId, name, originatorClientId) {
+    async removeSessionRuntimeMcpServer(
+      sessionId,
+      name,
+      originatorClientId,
+      options,
+    ) {
       return requestSessionStatus<RuntimeMcpServerRemoveResult>(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
-        { name, originatorClientId },
+        {
+          name,
+          originatorClientId,
+          ...(options?.firstParty === true ? { firstParty: true } : {}),
+        },
         MCP_RESTART_SERVER_DEADLINE_MS,
       );
     },
@@ -18068,6 +18324,7 @@ export function createSessionControlPlane(
         throw error;
       }
       if (entry.promptActive) {
+        entry.wakeUserInputWait?.();
         entry.promptActive = false;
         activePromptCounter--;
         touchActivity(entry);
@@ -18076,6 +18333,7 @@ export function createSessionControlPlane(
       // can't reattach to a session we're tearing down.
       if (defaultEntry === entry) defaultEntry = undefined;
       byId.delete(sessionId);
+      sessionReaper.start();
       telemetry.metrics?.sessionLifecycle('die');
       emitSessionLifecycle({
         type: 'removed',
@@ -18200,7 +18458,10 @@ export function createSessionControlPlane(
       }
       unregisterClient(entry, clientId);
       if (clientId !== undefined && !entry.clientIds.has(clientId)) {
-        entry.events.closeClientSubscribers(clientId);
+        const closed = entry.events.closeClientSubscribers(clientId);
+        if (closed > 0 && entry.events.subscriberCount === 0) {
+          entry.lastSubscriberLeftAt = Date.now();
+        }
       }
       await promptSettledClose.finishIdleDetach(
         entry,
@@ -18221,12 +18482,13 @@ export function createSessionControlPlane(
       // `channel.exited` hasn't fired yet.
       shuttingDown = true;
       harness.cancelIdleTimer();
-      stopSessionReaper();
+      sessionReaper.stop();
       const channels = Array.from(harness.values());
       const entries = Array.from(byId.values());
       defaultEntry = undefined;
       byId.clear();
       for (const entry of entries) {
+        statusCache.delete(entry.events);
         emitSessionLifecycle({
           type: 'removed',
           sessionId: entry.sessionId,
@@ -18254,7 +18516,7 @@ export function createSessionControlPlane(
         shuttingDown = true;
         unregisterJournalGrowthSessionLimits?.();
         harness.cancelIdleTimer();
-        stopSessionReaper();
+        sessionReaper.stop();
         const entries = Array.from(byId.values());
         // Snapshot every alive channel (typically 1; up to 2 during a
         // `killSession`-then-`spawnOrAttach` overlap) — entries are

@@ -179,7 +179,7 @@
         "operationId": "listSessionsCatalog",
         "tags": ["Sessions"],
         "summary": "Read independent workspace catalogs",
-        "description": "Reads up to 20 independently paginated workspace catalogs in one request. A selector may carry the ETag from its previous identical member representation; unchanged members return notModified inside the HTTP 200 envelope instead of a full page.",
+        "description": "Reads up to 64 independently paginated workspace catalogs in one request. A selector may carry the ETag from its previous identical member representation; unchanged members return notModified inside the HTTP 200 envelope instead of a full page.",
         "externalDocs": {
           "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionscatalog"
         },
@@ -1305,6 +1305,70 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The live session does not exist.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/session/{id}/retry-now": {
+      "post": {
+        "operationId": "retrySessionNow",
+        "tags": ["Prompts and events"],
+        "summary": "Skip the active retry backoff wait",
+        "description": "Wakes an active model-retry backoff wait on the live session so the next attempt runs immediately. Idempotent: returns skipped=false when no wait is active or the runtime does not support the extension.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionidretry-now"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": null,
+        "x-qwen-scope": "live-session-owner",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.retryNow",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Daemon session identifier."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether an active backoff wait was skipped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionRetryNowResult"
                 }
               }
             }
@@ -3048,7 +3112,7 @@
               {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": 20,
+                "maxItems": 64,
                 "items": {
                   "$ref": "#/components/schemas/SessionCatalogSelector"
                 }
@@ -3079,12 +3143,19 @@
               },
               "sortBy": {
                 "type": "string",
+                "description": "Ordering key for session summaries. `archivedAt` is valid only when `archiveState` is `archived` (otherwise the route returns `400`).",
                 "enum": [
                   "updatedAt",
                   "lastUserPromptAt",
                   "recencyAt",
-                  "createdAt"
+                  "createdAt",
+                  "archivedAt",
+                  "alphabetical"
                 ]
+              },
+              "groupByParent": {
+                "type": "boolean",
+                "description": "Rank active parents by descendant activity before pagination; requires `session_parent_activity_sort` and only applies to `updatedAt`, `recencyAt`, or `lastUserPromptAt` sorting."
               },
               "parentSessionId": {
                 "type": "string",
@@ -3097,6 +3168,22 @@
               "sourceId": {
                 "type": "string"
               }
+            },
+            "if": {
+              "properties": {
+                "sortBy": {
+                  "const": "archivedAt"
+                }
+              },
+              "required": ["sortBy"]
+            },
+            "then": {
+              "properties": {
+                "archiveState": {
+                  "const": "archived"
+                }
+              },
+              "required": ["archiveState"]
             },
             "additionalProperties": false
           },
@@ -3187,6 +3274,11 @@
             "format": "date-time",
             "description": "Latest logical turn start, independent of output and maintenance writes."
           },
+          "groupSortAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Derived ISO activity time for an ancestor promoted by a descendant when groupByParent is enabled; the session's stored activity fields are unchanged."
+          },
           "displayName": {
             "type": "string"
           },
@@ -3199,6 +3291,10 @@
           },
           "sourceType": {
             "type": "string"
+          },
+          "scheduledTaskPending": {
+            "type": "boolean",
+            "description": "The bound scheduled task is awaiting its first run. Hide this row in conversation lists while preserving direct access."
           },
           "sourceId": {
             "type": "string"
@@ -3284,6 +3380,38 @@
             },
             "additionalProperties": false
           },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "pendingInteractions": {
             "type": "array",
             "items": {
@@ -3292,6 +3420,11 @@
           },
           "isArchived": {
             "type": "boolean"
+          },
+          "archivedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "ISO 8601 timestamp when the session was archived. Absent for active sessions and pre-upgrade legacy archives."
           },
           "isPinned": {
             "type": "boolean"
@@ -3326,6 +3459,13 @@
               "baseBranch": {
                 "type": "string"
               },
+              "dependsOnSessionIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Read-only stack metadata persisted with the worktree binding."
+              },
               "worktreeRemoved": {
                 "type": "object",
                 "required": ["archiveKey"],
@@ -3341,6 +3481,13 @@
               }
             },
             "additionalProperties": false
+          },
+          "dependsOnSessionIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Read-only stack metadata: the sessions this one builds on, lifted from the worktree binding. Never orders or blocks execution."
           },
           "branch": {
             "type": "object",
@@ -3796,6 +3943,16 @@
           "sourceId": {
             "type": "string"
           },
+          "displayName": {
+            "type": "string",
+            "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
+            "description": "Optional initial display title applied best-effort on fresh spawns (attached: false) before the 200 response. Values longer than 200 UTF-16 code units are truncated; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when empty, whitespace-only, or containing C0 control characters or DEL. The response echoes displayName only when the title was applied; it is omitted for attached sessions or when the write failed."
+          },
+          "titleSource": {
+            "type": "string",
+            "enum": ["manual", "auto"],
+            "description": "Optional title provenance paired with displayName (defaults to auto). Rejected with 400 invalid_metadata if supplied without displayName."
+          },
           "worktree": {
             "$ref": "#/components/schemas/WorktreeRequest"
           },
@@ -3849,6 +4006,10 @@
           },
           "sourcePersisted": {
             "type": "boolean"
+          },
+          "displayName": {
+            "type": "string",
+            "description": "Initial or live display title when applied on a fresh spawn (attached: false)."
           },
           "modelApplied": {
             "type": "boolean",
@@ -4057,10 +4218,30 @@
           "displayName": {
             "type": "string",
             "pattern": "^[^\\u0000-\\u001F\\u007F]*$",
-            "description": "The daemon first truncates values longer than 256 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
+            "description": "The daemon first truncates values longer than 200 UTF-16 code units; the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. The truncated value is rejected with 400 invalid_metadata when it is empty, whitespace-only, or contains a C0 control character or DEL. Omit the field to leave the name unchanged."
           },
           "pr": {
             "$ref": "#/components/schemas/SessionPrInput"
+          },
+          "unbindPr": {
+            "$ref": "#/components/schemas/SessionPrUnbindInput"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrUnbindInput": {
+        "type": "object",
+        "description": "Remove an existing pull request binding from the session. Mutually exclusive with `pr` in the same request; requires the `session_pr_unbind` capability.",
+        "required": ["number"],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\u0000-\\u001F\\u007F]*$"
           }
         },
         "additionalProperties": false
@@ -4122,7 +4303,79 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
+          },
+          "excerpt": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
           }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrVerification": {
+        "type": "object",
+        "required": ["status", "updatedAt"],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "passed",
+              "passed_with_findings",
+              "failed",
+              "inconclusive",
+              "incomplete"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "merge_ready",
+              "findings",
+              "blocked",
+              "flaky",
+              "build_failed",
+              "cancelled",
+              "timeout",
+              "infra_error",
+              "skipped",
+              "unavailable",
+              "inconclusive"
+            ]
+          },
+          "headSha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "assertionsPassed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsFailed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "assertionsTotal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100000
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "commentId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "dependentRequired": {
+          "assertionsPassed": ["assertionsFailed", "assertionsTotal"],
+          "assertionsFailed": ["assertionsPassed", "assertionsTotal"],
+          "assertionsTotal": ["assertionsPassed", "assertionsFailed"]
         },
         "additionalProperties": false
       },
@@ -4215,6 +4468,9 @@
           "latestComment": {
             "$ref": "#/components/schemas/SessionPrCommentActivity"
           },
+          "verification": {
+            "$ref": "#/components/schemas/SessionPrVerification"
+          },
           "unresolvedReviewThreads": {
             "type": "integer",
             "minimum": 1,
@@ -4261,6 +4517,18 @@
             "items": {
               "$ref": "#/components/schemas/SessionIssue"
             }
+          },
+          "headRefName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Head branch snapshotted by the daemon refresh sweep; absent on bindings persisted before branch refs were recorded and on entries the sweep could not list."
+          },
+          "baseRefName": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "Base branch the PR targets — the upstream a stacked PR builds on. Same absence semantics as headRefName."
           }
         },
         "additionalProperties": false
@@ -4280,6 +4548,10 @@
             "items": {
               "$ref": "#/components/schemas/SessionPr"
             }
+          },
+          "unboundPr": {
+            "$ref": "#/components/schemas/SessionPr",
+            "description": "Present when an `unbindPr` request matched and removed a binding; omitted when no binding matched."
           }
         },
         "additionalProperties": false
@@ -4304,6 +4576,16 @@
           }
         },
         "additionalProperties": true
+      },
+      "SessionRetryNowResult": {
+        "type": "object",
+        "required": ["skipped"],
+        "properties": {
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "PendingInteraction": {
         "type": "object",
@@ -4465,6 +4747,38 @@
               }
             }
           },
+          "retryStatus": {
+            "type": "object",
+            "required": ["attempt", "maxRetries", "delayMs", "retryAt"],
+            "properties": {
+              "attempt": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "maxRetries": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "delayMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "retryAt": {
+                "type": "number"
+              },
+              "statusCode": {
+                "type": "integer"
+              },
+              "phase": {
+                "type": "string",
+                "enum": ["http", "rate_limit"]
+              },
+              "errorMessage": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
           "pendingInteractions": {
             "type": "array",
             "items": {
@@ -4483,9 +4797,23 @@
               },
               "branch": {
                 "type": "string"
+              },
+              "dependsOnSessionIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Read-only stack metadata persisted with the worktree binding."
               }
             },
             "additionalProperties": false
+          },
+          "dependsOnSessionIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Read-only stack metadata: the sessions this one builds on, lifted from the worktree binding. Never orders or blocks execution."
           },
           "branch": {
             "type": "object",

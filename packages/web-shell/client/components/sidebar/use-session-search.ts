@@ -11,6 +11,7 @@ import {
   type DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { sessionMatchesGitQuery, sessionMatchesSource } from './sessionSearch';
+import { rememberSessionDisplayName } from '../../session-catalog/session-catalog-store';
 
 export interface SessionSearchEntry {
   session: DaemonSessionSummary;
@@ -207,6 +208,14 @@ export function useSessionSearch({
       }
     };
     const add = (entry: SessionSearchEntry) => {
+      if (client) {
+        rememberSessionDisplayName(
+          client,
+          entry.session.sessionId,
+          entry.session.displayName,
+          entry.workspaceCwd ?? entry.session.workspaceCwd,
+        );
+      }
       if (entry.session.isArchived || !matchesSource(entry, source)) return;
       const id = entryId(entry);
       const previous = entries.get(id);

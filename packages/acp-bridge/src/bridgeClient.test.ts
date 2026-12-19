@@ -85,73 +85,7 @@ import {
   SESSION_ATTACHMENT_MAX_ITEM_BYTES,
   SessionAttachmentStore,
 } from './sessionAttachments.js';
-
-/**
- * Minimal-stub constructor for a `BridgeClient` whose only purpose is
- * to exercise `writeTextFile` / `readTextFile`. The 5 callback args
- * before `fileSystem` are filled with thrower-defaults so any test
- * that accidentally hits the permission path (instead of the fs path)
- * fails loudly instead of silently. F3 Commit 3 replaced the pre-F3
- * `registerPending` + `rollbackPending` callbacks with a single
- * `MultiClientPermissionMediator` reference; the test stub provides
- * a thrower-Mediator that fails any unexpected `request()` /
- * `vote()` / `forgetSession()` call.
- */
-function makeClient(
-  fileSystem?: BridgeFileSystem,
-  managedGuard?: {
-    resolveEntry: (sessionId?: string) => unknown;
-    ownsSession?: (sessionId: string) => boolean;
-    handler: ExternalToolGuardHandler;
-  },
-  currentSessionTask?: {
-    resolveEntry: (sessionId?: string) => unknown;
-    ownsSession?: (sessionId: string) => boolean;
-    handler: NonNullable<
-      import('./bridgeOptions.js').BridgeOptions['onCreateCurrentSessionScheduledTask']
-    >;
-  },
-): BridgeClient {
-  const noPermissionFlow = () => {
-    throw new Error('test: permission flow should not run in fs-path tests');
-  };
-  // Wenshao review #4335 / 3272581569 — `BridgeClient.mediator` is
-  // narrowed to `Pick<PermissionMediator, 'request'>`, so the
-  // thrower stub only needs to provide `request`. Eliminates the
-  // 5 unused-method placeholders the pre-narrowing version
-  // required (policy/vote/forgetSession/peekSessionFor/pendingCount).
-  const throwerMediator = { request: noPermissionFlow } as never;
-  return new BridgeClient(
-    (managedGuard?.resolveEntry ??
-      currentSessionTask?.resolveEntry ??
-      noPermissionFlow) as never, // resolveEntry
-    noPermissionFlow as never, // resolvePendingRestoreEvents
-    throwerMediator, // mediator (F3 Commit 3)
-    0, // permissionTimeoutMs (disabled)
-    Infinity, // maxPendingPerSession (disabled)
-    fileSystem,
-    undefined,
-    undefined,
-    undefined,
-    managedGuard?.ownsSession ??
-      currentSessionTask?.ownsSession ??
-      (() => true),
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    () => false,
-    undefined,
-    undefined,
-    undefined,
-    managedGuard?.handler,
-    undefined,
-    undefined,
-    undefined,
-    currentSessionTask?.handler,
-  );
-}
+import { makeClient } from './internal/bridge-client-test-fixtures.js';
 
 function makeLiveSpeakClient(
   handler: LiveSpeakToUserHandler,
@@ -1752,6 +1686,35 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
 
   const METHOD = 'qwen/control/create-sub-session';
 
+  it('round-trips local worktree isolation and rejects conflicting requests', async () => {
+    const result = {
+      sessionId: 'sub',
+      workspaceCwd: '/repo',
+      worktreePath: '/repo/.qwen/worktrees/task',
+    };
+    const create = vi.fn(async () => result);
+    const client = makeClientWithCreateSubSession(create);
+    const args = {
+      prompt: 'edit',
+      completion: 'sent',
+      callerSessionId: 'parent',
+      isolation: 'worktree',
+    };
+    await expect(client.extMethod(METHOD, args)).resolves.toEqual(result);
+    expect(create).toHaveBeenCalledWith(args);
+    for (const extra of [
+      { isolation: 'other' },
+      { sessionId: 'existing' },
+      { workspace: '/other', workspaceGeneration: 'x'.repeat(36) },
+      { sourceType: 'default', sourceId: 'scheduled_task_run:task-1' },
+    ]) {
+      await expect(
+        client.extMethod(METHOD, { ...args, ...extra }),
+      ).rejects.toThrow(/isolation/);
+    }
+    expect(create).toHaveBeenCalledOnce();
+  });
+
   it('forwards a valid request to the host handler and returns its result', async () => {
     const onCreate = vi.fn(async () => ({
       sessionId: 'sub-9',
@@ -1788,34 +1751,29 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
     });
   });
 
-  it('forwards a linked daemon with its workspace, and refuses it otherwise', async () => {
+  it('forwards linked launches and follow-ups only with a workspace', async () => {
     const onCreate = vi.fn(async () => ({ sessionId: 'child-1' }));
     const client = makeClientWithCreateSubSession(onCreate);
     const workspaceGeneration = '5103aa8c-9a6e-4ad6-9b3b-7c765cdcbee5';
-    await client.extMethod(METHOD, {
+    const linked = {
       prompt: 'go',
       completion: 'first-turn',
       workspace: 'repo',
       workspaceGeneration,
       daemon: 'devbox',
       callerSessionId: 'caller-1',
-    });
-    expect(onCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspace: 'repo',
-        workspaceGeneration,
-        daemon: 'devbox',
-      }),
-    );
+    };
+    await client.extMethod(METHOD, linked);
+    expect(onCreate).toHaveBeenCalledWith(linked);
+    const followUp = { ...linked, sessionId: 'child-1' };
+    await client.extMethod(METHOD, followUp);
+    expect(onCreate).toHaveBeenLastCalledWith(followUp);
     for (const params of [
       { daemon: 'devbox' },
       { daemon: 'dev box', workspace: 'repo', workspaceGeneration },
-      {
-        daemon: 'devbox',
-        workspace: 'repo',
-        workspaceGeneration,
-        sessionId: 'kid',
-      },
+      { ...followUp, model: 'other' },
+      { ...followUp, name: 'other' },
+      { ...followUp, workspaceGeneration: undefined },
     ]) {
       await expect(
         client.extMethod(METHOD, {
@@ -1826,7 +1784,7 @@ describe('BridgeClient — create-sub-session extMethod dispatch', () => {
         }),
       ).rejects.toThrow();
     }
-    expect(onCreate).toHaveBeenCalledTimes(1);
+    expect(onCreate).toHaveBeenCalledTimes(2);
   });
 
   it('forwards a target workspace and its YOLO requirement', async () => {

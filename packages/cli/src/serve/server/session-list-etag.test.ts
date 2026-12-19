@@ -10,16 +10,18 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionOrganizationService,
-  SessionService,
-  Storage,
   WORKTREE_SESSION_FILE,
   createWorktreeSessionMarkerExclusive,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
   sessionArtifactSummarySidecarPath,
   writeSessionArtifactSummarySidecar,
-  writeWorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-artifact-summary-sidecar.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
@@ -198,6 +200,18 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       }
     },
   );
+
+  it('accepts only boolean grouping and rejects live-only family queries', async () => {
+    const { get } = makeApp();
+    const base = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions`;
+    await get(`${base}?groupByParent=1`).expect(400);
+    await get(`${base}?groupByParent=true&liveOnly=1`).expect(400);
+    await get(`${base}?groupByParent=false&liveOnly=1`).expect(200);
+    const cursor = Buffer.from(
+      JSON.stringify({ sessionId: sessionA, activityTime: 1, familyHeight: 1 }),
+    ).toString('base64url');
+    await get(`${base}?liveOnly=1&cursor=${cursor}`).expect(400);
+  });
 
   it('accepts recency sorting and invalidates conditional responses on a new live turn', async () => {
     await writeTranscript(sessionA, 'older', '2026-06-01T00:01:00.000Z');
@@ -938,6 +952,11 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
         field: 'group',
         baselineQuery: 'view=organized&size=20',
         variantQuery: `view=organized&size=20&group=${encodeURIComponent(grp.id)}`,
+      },
+      {
+        field: 'groupByParent',
+        baselineQuery: 'view=organized&size=20',
+        variantQuery: 'view=organized&size=20&groupByParent=true',
       },
       {
         // R3-19: baseline is organized without sortBy; variant adds ONLY sortBy

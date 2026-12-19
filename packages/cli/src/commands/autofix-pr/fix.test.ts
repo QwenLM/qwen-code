@@ -550,7 +550,7 @@ describe('fix-start and fix-end', () => {
     expect(existsSync(paths.fixPath)).toBe(false);
   });
 
-  it('keeps every helper that acts on the worktree or the PR off while it is fresh', () => {
+  it('keeps every helper that acts on the worktree or the PR off while it is fresh', async () => {
     runFixStart({ pr: 7, attempt: ATTEMPT });
     const plan = join(dirname(paths.statePath), 'autofix-pr-7-plan.json');
     writeFileSync(
@@ -577,14 +577,15 @@ describe('fix-start and fix-end', () => {
       ['cleanup --force', () => runCleanup(7, true)],
       ['prepare', () => runPrepare({ pr: 7, repo: 'o/r' })],
     ];
-    const refusals = helpers.map(([name, run]) => {
+    const refusals: string[] = [];
+    for (const [name, run] of helpers) {
       try {
-        run();
-        return `${name}: ran`;
+        await run();
+        refusals.push(`${name}: ran`);
       } catch (err) {
-        return `${name}: ${(err as Error).message.split(' (')[0]}`;
+        refusals.push(`${name}: ${(err as Error).message.split(' (')[0]}`);
       }
-    });
+    }
     expect(refusals).toEqual(
       helpers.map(
         ([name]) => `${name}: a fix agent is working in PR #7's worktree`,

@@ -580,6 +580,8 @@ export function createWebShellDaemonScenario(
 interface DaemonPeer {
   scenario: WebShellDaemonScenario;
   requests: DaemonRequestRecord[];
+  routePattern?: RegExp;
+  routeHandler?: (route: Route) => Promise<void>;
 }
 
 /**
@@ -602,7 +604,7 @@ export async function installMockDaemon(
   const requests: DaemonRequestRecord[] = [];
   const peers = installedDaemons.get(page) ?? new Map<string, DaemonPeer>();
   installedDaemons.set(page, peers);
-  peers.set(baseOrigin, { scenario, requests });
+  const previousPeer = peers.get(baseOrigin);
   const resolvePeer = (origin: string): DaemonPeer | undefined =>
     origin ? peers.get(origin) : undefined;
   // Most app specs install their daemon before navigating, so hooking the
@@ -610,7 +612,11 @@ export async function installMockDaemon(
   await installBootRetry(page);
   const sse = await installSseTransport<DaemonEvent>(page, { baseURL });
 
-  await page.route(`${baseOrigin}/**`, async (route) => {
+  // Match only daemon endpoints via a server-side RegExp so Playwright
+  // continues Vite dev-server module requests in-process without a per-module
+  // RPC round-trip to the test worker.
+  const routePattern = daemonUrlPattern(baseOrigin);
+  const routeHandler = async (route: Route) => {
     const request = route.request();
     const url = new URL(request.url());
     const method = request.method();
@@ -648,7 +654,13 @@ export async function installMockDaemon(
       url.searchParams,
       resolvePeer,
     );
-  });
+  };
+
+  peers.set(baseOrigin, { scenario, requests, routePattern, routeHandler });
+  await page.route(routePattern, routeHandler);
+  if (previousPeer?.routePattern && previousPeer.routeHandler) {
+    await page.unroute(previousPeer.routePattern, previousPeer.routeHandler);
+  }
 
   return {
     scenario,
@@ -808,7 +820,7 @@ export function permissionRequestEvent(
   };
 }
 
-function sessionUpdateEvent(
+export function sessionUpdateEvent(
   update: Record<string, unknown>,
   id?: number,
 ): DaemonEvent {
@@ -905,85 +917,47 @@ function matchWorkspaceSessionsRoute(
   };
 }
 
-function isDaemonPath(path: string): boolean {
-  return (
-    path === '/health' ||
-    path === '/daemon/status' ||
-    path === '/capabilities' ||
-    path === '/workspace-order' ||
-    path === '/brand' ||
-    path === '/auth/subscription' ||
-    path === '/workspace/models' ||
-    path === '/workspace/settings' ||
-    path === '/workspace/hooks' ||
-    path === '/workspace/providers' ||
-    path === '/workspace/skills' ||
-    path === '/workspace/tools' ||
-    path === '/workspace/extensions' ||
-    path === '/workspace/extensions/operations' ||
-    path === '/workspace/extensions/check-updates' ||
-    path === '/workspace/mcp' ||
-    path === '/workspace/voice' ||
-    path === '/workspace-path-suggestions' ||
-    path === '/remote-workspace-path-suggestions' ||
-    path === '/remote-workspaces' ||
-    path === '/workspaces' ||
-    /^\/workspaces\/[^/]+\/(voice|providers|settings)\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/skills\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/(mcp|extensions|memory|hooks)\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/open\/?$/.test(path) ||
-    /^\/workspace\/mcp\/[^/]+\/tools\/?$/.test(path) ||
-    /^\/workspace\/mcp\/[^/]+\/resources\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/channel-types\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/channels\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/channels\/[^/]+\/pairing-requests(?:\/approve)?\/?$/.test(
-      path,
-    ) ||
-    /^\/workspaces\/[^/]+\/channels\/[^/]+\/pairing-approvals\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/channels\/[^/]+\/?$/.test(path) ||
-    Boolean(matchWorkspaceSessionsRoute(path)) ||
-    /^\/workspace\/.+\/sessions\/search\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/sessions\/search\/?$/.test(path) ||
-    /^\/workspace\/.+\/session-groups\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/session-groups\/?$/.test(path) ||
-    /^\/workspaces\/.+\/git\/?$/.test(path) ||
-    /^\/workspaces\/.+\/git\/(branches|checkout|branch|push|pull|commit|diff|log|remotes|remote(?:\/remove)?)\/?$/.test(
-      path,
-    ) ||
-    // Remotes are scoped-only in the real daemon; the legacy git table
-    // intentionally omits them.
-    /^\/workspace\/git\/(branches|checkout|branch|push|pull|commit|diff|log)\/?$/.test(
-      path,
-    ) ||
-    /^\/workspaces\/.+\/github\/prs\/?$/.test(path) ||
-    /^\/workspaces\/.+\/github\/(prs\/create|default-branch)\/?$/.test(path) ||
-    /^\/workspace\/github\/(prs\/create|default-branch)\/?$/.test(path) ||
-    path === '/session' ||
-    path === '/standalone/sessions' ||
-    /^\/standalone\/sessions\/[^/]+(?:\/(?:load|resume|repair-directory|metadata|export))?\/?$/.test(
-      path,
-    ) ||
-    path === '/goals' ||
-    /^\/workspaces\/[^/]+\/goals\/?$/.test(path) ||
-    /^\/file\/?$/.test(path) ||
-    /^\/session\/[^/]+\/metadata\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/session\/[^/]+\/metadata\/?$/.test(path) ||
-    /^\/session\/[^/]+\/artifacts\/?$/.test(path) ||
-    /^\/session\/[^/]+\/transcript\/?$/.test(path) ||
-    /^\/permission\/[^/]+\/?$/.test(path) ||
-    /^\/session\/[^/]+\/pending-prompts(?:\/[^/]+)?\/?$/.test(path) ||
-    /^\/session\/[^/]+\/goal\/?$/.test(path) ||
-    /^\/session\/[^/]+\/status\/?$/.test(path) ||
-    /^\/session\/[^/]+\/stats\/?$/.test(path) ||
-    /^\/session\/[^/]+\/tasks\/?$/.test(path) ||
-    /^\/session\/[^/]+\/saved-workflows\/[^/]+\/?$/.test(path) ||
-    /^\/session\/[^/]+\/mid-turn-message\/?$/.test(path) ||
-    /^\/session\/[^/]+\/mid-turn-messages(?:\/[^/]+)?\/?$/.test(path) ||
-    /^\/session\/[^/]+\/btw\/stream(?:\/[^/]+)?\/?$/.test(path) ||
-    /^\/session\/[^/]+\/(load|resume|branch|prompt|permission\/[^/]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)\/?$/.test(
-      path,
-    )
+const DAEMON_PATH_SEGMENTS: readonly string[] = [
+  '/(?:health|daemon/status|capabilities|workspace-order|brand|auth/subscription|workspace-path-suggestions|remote-workspace-path-suggestions|remote-workspaces|workspaces|session|goals)',
+  '/file/?',
+  '/permission/[^/?#]+/?',
+  '/standalone/sessions(?:/[^/?#]+(?:/(?:load|resume|repair-directory|metadata|export))?/?)?',
+  '/workspace/(?:models|settings|hooks|providers|skills|tools|extensions(?:/(?:operations|check-updates))?|mcp(?:/[^/?#]+/(?:tools|resources)/?)?|voice)',
+  // Remotes are scoped-only in the real daemon; the legacy git table
+  // intentionally omits them.
+  '/workspace/git/(?:branches|checkout|branch|push|pull|commit|diff|log)/?',
+  '/workspace/github/(?:prs/create|default-branch)/?',
+  '/workspace/[^/?#]+/sessions/?',
+  '/workspace/[^?#]+/(?:sessions/search|session-groups)/?',
+  '/workspaces/[^/?#]+/(?:voice|providers|settings|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata)/?',
+  '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|diff|log|remotes|remote(?:/remove)?))?/?',
+  '/workspaces/[^?#]+/github/(?:prs(?:/(?:resolve|create))?|default-branch)/?',
+  '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
+];
+
+const DAEMON_PATH_BODY = DAEMON_PATH_SEGMENTS.join('|');
+const DAEMON_PATH_REGEX = new RegExp(`^(?:${DAEMON_PATH_BODY})$`);
+const WORKSPACE_SESSIONS_ROUTE_PATTERN =
+  /^\/workspaces?\/[^/]+\/sessions(?:\/live-state)?\/?$/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function daemonUrlPattern(baseOrigin: string): RegExp {
+  return new RegExp(
+    `^${escapeRegExp(baseOrigin)}(?:${DAEMON_PATH_BODY})(?:[?#].*)?$`,
   );
+}
+
+export function isDaemonPath(path: string): boolean {
+  if (!DAEMON_PATH_REGEX.test(path)) {
+    return false;
+  }
+  if (WORKSPACE_SESSIONS_ROUTE_PATTERN.test(path)) {
+    return Boolean(matchWorkspaceSessionsRoute(path));
+  }
+  return true;
 }
 
 function isDaemonRoute(method: string, path: string): boolean {
@@ -1238,6 +1212,12 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   }
   if (method === 'GET' && /^\/workspaces\/.+\/github\/prs\/?$/.test(path)) {
+    return true;
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/.+\/github\/prs\/resolve\/?$/.test(path)
+  ) {
     return true;
   }
   if (
@@ -2014,6 +1994,37 @@ async function handleDaemonRoute(
         pullRequests: [],
       },
     );
+    return;
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/.+\/github\/prs\/resolve\/?$/.test(path)
+  ) {
+    const ref = searchParams.get('ref') ?? '';
+    const match = (scenario.gitHubPrs?.pullRequests ?? []).find(
+      (pr) => String(pr.number) === ref || pr.url === ref,
+    );
+    if (match) {
+      const state =
+        match.state === 'merged' || match.state === 'closed'
+          ? match.state
+          : 'open';
+      await json(route, {
+        v: 1,
+        workspaceCwd: scenario.workspaceCwd,
+        status: 'pr',
+        number: match.number,
+        url: match.url,
+        state,
+      });
+    } else {
+      await json(route, {
+        v: 1,
+        workspaceCwd: scenario.workspaceCwd,
+        status: 'error',
+        reason: 'failed',
+      });
+    }
     return;
   }
   if (

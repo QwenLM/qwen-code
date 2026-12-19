@@ -9,15 +9,15 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  FileReadCache,
-  SendMessageType,
-  ToolNames,
-  ToolRegistry,
-  type Config,
-  type LlmClient,
-  type ToolCallRequestInfo,
+import type {
+  Config,
+  LlmClient,
+  ToolCallRequestInfo,
 } from '@qwen-code/qwen-code-core';
+import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
+import { FileReadCache } from '@qwen-code/qwen-code-core/services/fileReadCache.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { getToolCallFingerprint } from '@qwen-code/qwen-code-core/core/toolCallIdUtils.js';
 import {
   createSchedulerExecutor,
