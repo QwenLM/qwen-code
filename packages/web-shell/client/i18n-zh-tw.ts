@@ -27,6 +27,7 @@ import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
 import { ENVIRONMENT_TASK_MESSAGES_ZH_TW } from './components/panels/environment-task-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
@@ -2322,6 +2323,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'autofixPrWatches.phase.abandonedFix': '後臺修復被中斷，下一輪會重做',
   'autofixPrWatches.phase.watching': '監視中',
   'autofixPrWatches.phase.idle': '最近沒有檢查',
+  'autofixPrWatches.health.initializing': '首輪檢查中',
+  'autofixPrWatches.health.watching': '正常監視',
+  'autofixPrWatches.health.fixing': '修復中',
+  'autofixPrWatches.health.stalled': '監視中斷',
+  'autofixPrWatches.health.degraded': '監視降級',
+  'autofixPrWatches.health.needs_human': '需要人工處理',
+  'autofixPrWatches.health.paused': '已暫停',
+  'autofixPrWatches.health.completed': '已完成',
+  'autofixPrWatches.manualRecovery':
+    '無法在此恢復。請回到原工作階段，核對此 PR 和排程後再恢復。',
   'autofixPrWatches.pushes': (v) => `推送 ${v?.count ?? 0}/${v?.max ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `上次檢查 ${v?.when ?? ''}`,
   'autofixPrWatches.neverChecked': '尚未檢查',
@@ -2354,6 +2365,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     `在新會話中執行 /autofix-pr stop ${v?.pr ?? ''} 以停止此監視`,
   'autofixPrWatches.resumeFailed': '恢復監視失敗',
   'autofixPrWatches.startFailed': '啟動 /autofix-pr 失敗',
+  'autofixPrWatches.fleetPaused': '所有 PR 監視已暫停。',
   'autofixPr.action.start': '監視並修復',
   'autofixPr.action.startHint': (v) =>
     `在新會話中持續監視 PR #${v?.number ?? ''}，自動修復 CI 失敗、處理審查意見並解決合併衝突`,
@@ -7565,6 +7577,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...CHANNELS_HUB_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...ENVIRONMENT_TASK_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,

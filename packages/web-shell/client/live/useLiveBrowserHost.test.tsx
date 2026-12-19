@@ -416,7 +416,7 @@ describe('useLiveBrowserHost', () => {
     });
     expect(host!.phase).toBe('connected');
     expect(onStatus).toHaveBeenCalledWith(status('idle'));
-    // 64 ms frames, not dictation's 256 ms.
+    // 64 ms frames, not dictation's 128 ms.
     expect(
       MockAudioContext.instances[0]!.createScriptProcessor,
     ).toHaveBeenCalledWith(1024, 1, 1);

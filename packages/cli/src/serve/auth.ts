@@ -579,6 +579,29 @@ export function bearerAuth(
         return;
       }
       setRequestOAuthSession(req, browserSession);
+      const unregisterSessionConnection =
+        credentials.registerBrowserSessionConnection?.(
+          browserSession.id,
+          () => {
+            // Let a revocation request finish its own response before teardown.
+            queueMicrotask(() => {
+              if (res.writableEnded || res.destroyed) return;
+              const socket = res.socket ?? req.socket;
+              try {
+                res.end();
+              } catch {
+                // Best-effort response finalization before disconnect.
+              }
+              res.destroy();
+              socket?.destroy();
+            });
+          },
+          listener,
+        );
+      if (unregisterSessionConnection) {
+        res.once('close', unregisterSessionConnection);
+        res.once('finish', unregisterSessionConnection);
+      }
       (req as Request & { [AUTHENTICATED_REQUEST]?: true })[
         AUTHENTICATED_REQUEST
       ] = true;
