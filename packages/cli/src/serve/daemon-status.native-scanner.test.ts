@@ -558,9 +558,9 @@ describe('native-scanner diagnostics', () => {
     }
   });
 
-  it('stays silent on ripgrep-only targets but warns on a failed override there', () => {
+  it('stays silent on out-of-matrix targets but warns on a failed override there', () => {
     const warn = vi.fn();
-    // darwin-x64 / win32-x64 ship ripgrep only: absence is by design.
+    // An OS/arch outside the native platform matrix: absence is by design.
     scannerHealthOverride.value = {
       available: false,
       disabled: false,
