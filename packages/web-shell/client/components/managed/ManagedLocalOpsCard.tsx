@@ -514,16 +514,17 @@ export function ManagedLocalOpsCard({
                   </span>
                 </div>
               )}
-              {typeof status.storage.backupsBytes === 'number' && (
-                <div className={styles.row}>
-                  <span className={styles.rowLabel}>
-                    {t('managedLocalOps.storage.backupsSize')}
-                  </span>
-                  <span className={styles.rowValue}>
-                    {formatBytes(status.storage.backupsBytes)}
-                  </span>
-                </div>
-              )}
+              {status.storage.databaseEngine !== 'mysql' &&
+                typeof status.storage.backupsBytes === 'number' && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.storage.backupsSize')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {formatBytes(status.storage.backupsBytes)}
+                    </span>
+                  </div>
+                )}
               {typeof status.storage.runtimeBytes === 'number' && (
                 <div className={styles.row}>
                   <span className={styles.rowLabel}>
@@ -534,7 +535,7 @@ export function ManagedLocalOpsCard({
                   </span>
                 </div>
               )}
-              {backupMeta && (
+              {backupMeta && status.storage.databaseEngine !== 'mysql' && (
                 <div
                   className={styles.row}
                   data-managed-local-backup-meta="true"

@@ -536,6 +536,10 @@ describe('ManagedLocalOpsCard', () => {
         dataDirectoryBytesTruncated: false,
         databaseBytes: null,
         logsBytes: 512 * 1024,
+        backupsBytes: 0,
+        workspacesBytes: 0,
+        runtimeBytes: 0,
+        backupMeta: { backupCount: 0, lastSuccessfulCliVersion: '0.30.6-test' },
         diskFreeBytes: 42 * 1024 * 1024 * 1024,
         diskTotalBytes: 100 * 1024 * 1024 * 1024,
         diskUsedPercent: 58,
@@ -562,5 +566,7 @@ describe('ManagedLocalOpsCard', () => {
     );
     expect(container.textContent).not.toContain('H2 database');
     expect(container.textContent).not.toContain('H2 storage');
+    expect(container.textContent).not.toContain('H2 backups');
+    expect(container.textContent).not.toContain('Last H2 backup');
   });
 });
