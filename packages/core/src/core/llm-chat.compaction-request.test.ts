@@ -692,10 +692,11 @@ describe('the request sent after a compaction', () => {
       sendsStartupContext: true,
     },
     {
-      name: 'preserves the output budget when startup context is not restored',
+      name: 'restores the output ceiling after the initial request was clamped',
       restoreStartupContext: false,
-      compactedTokens: 28_000,
+      compactedTokens: 6_000,
       sendsStartupContext: false,
+      providerTokens: 30_000,
     },
     {
       name: 'defers startup context when it would fill the window',
@@ -773,7 +774,7 @@ describe('the request sent after a compaction', () => {
       const events: StreamEventType[] = [];
       for await (const event of await chat.sendMessageStream(
         'test-model',
-        { message },
+        { message, config: { maxOutputTokens: 4_000 } },
         'prompt-id',
       )) {
         events.push(event.type);
@@ -796,6 +797,9 @@ describe('the request sent after a compaction', () => {
       );
       expect(retry.config.maxOutputTokens).toBeGreaterThan(0);
       if (!restoreStartupContext) {
+        expect(
+          generateContentStream.mock.calls[0][0].config.maxOutputTokens,
+        ).toBeLessThan(4_000);
         expect(retry.config.maxOutputTokens).toBe(4_000);
       }
     },
