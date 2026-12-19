@@ -684,6 +684,8 @@ export interface DaemonGitHubPullRequest {
   author: string;
   headRefName: string;
   baseRefName?: string;
+  headSha?: string;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   state: 'open' | 'draft' | 'merged' | 'closed';
   reviewDecision: DaemonGitHubPullRequestReviewDecision | null;
   checks: DaemonGitHubPullRequestChecks;

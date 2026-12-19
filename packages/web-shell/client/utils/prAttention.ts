@@ -12,6 +12,26 @@ import type {
   DaemonSessionPrVerification,
 } from '@qwen-code/sdk/daemon';
 
+const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * Case-insensitive 7–64 hex prefix match between two commit SHAs.
+ */
+export function matchesHexShaPrefix(
+  a: string | null | undefined,
+  b: string | null | undefined,
+): boolean {
+  const first = typeof a === 'string' ? a.trim() : '';
+  const second = typeof b === 'string' ? b.trim() : '';
+  if (!first || !second) return false;
+  if (!HEX_SHA_RE.test(first) || !HEX_SHA_RE.test(second)) return false;
+  const firstLower = first.toLowerCase();
+  const secondLower = second.toLowerCase();
+  return (
+    firstLower.startsWith(secondLower) || secondLower.startsWith(firstLower)
+  );
+}
+
 const STORAGE_KEY = 'qwen.webShell.prAttentionAck.v1';
 const MAX_ENTRIES = 500;
 
@@ -674,15 +694,9 @@ export function derivePrAttention(
     noOtherMergeBlocker && activity.mergeStateStatus === 'blocked',
   );
   const verification = activity.verification;
-  // The wire contract permits 7-64 hex chars on either side, so a short sha is
-  // the same commit when it prefixes the other (case-insensitive).
-  const verificationHead = verification?.headSha?.toLowerCase();
-  const activityHead = activity.headSha?.toLowerCase();
-  const verificationMatchesHead = Boolean(
-    verificationHead &&
-      activityHead &&
-      (verificationHead.startsWith(activityHead) ||
-        activityHead.startsWith(verificationHead)),
+  const verificationMatchesHead = matchesHexShaPrefix(
+    verification?.headSha,
+    activity.headSha,
   );
   const hasFailingVerification = Boolean(
     verificationMatchesHead && verification?.status === 'failed',

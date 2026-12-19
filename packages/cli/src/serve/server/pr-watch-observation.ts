@@ -722,7 +722,12 @@ export function detectPrTransitions(
                         ? { headSha: observation.verification.headSha }
                         : {}),
                       ...(observation.verification.reason !== undefined
-                        ? { summary: observation.verification.reason }
+                        ? {
+                            summary: sanitizeBoundedText(
+                              observation.verification.reason,
+                              256,
+                            ),
+                          }
                         : {}),
                     },
             }

@@ -8,8 +8,11 @@ import { describe, expect, it } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   findLinkedSessionsForPr,
+  indexPrActivitiesFromLinks,
+  indexPrActivitiesFromSessions,
   indexPrLinksFromSessions,
   indexPrSessionLinks,
+  mergePrActivityMaps,
   mergePrSessionLinkMaps,
 } from './github-prs-session-links';
 
@@ -106,5 +109,49 @@ describe('github-prs-session-links', () => {
         label: 'Secondary session',
       }),
     ]);
+  });
+
+  it('indexes and merges PR activity maps by newest observedAt timestamp', () => {
+    const fromLinks = indexPrActivitiesFromLinks([
+      {
+        url: 'https://github.com/o/r/pull/50',
+        sessionId: 's1',
+        activity: {
+          observedAt: '2026-12-19T00:01:00Z',
+          headSha: 'a'.repeat(40),
+          verification: {
+            status: 'running',
+            headSha: 'a'.repeat(40),
+            updatedAt: '2026-12-19T00:01:00Z',
+          },
+        },
+      },
+    ]);
+    const fromSessions = indexPrActivitiesFromSessions([
+      {
+        sessionId: 's2',
+        workspaceCwd: '/repo',
+        prs: [
+          {
+            number: 50,
+            url: 'https://github.com/o/r/pull/50',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-19T00:05:00Z',
+              headSha: 'a'.repeat(40),
+              verification: {
+                status: 'failed',
+                headSha: 'a'.repeat(40),
+                updatedAt: '2026-12-19T00:05:00Z',
+              },
+            },
+          },
+        ],
+      },
+    ]);
+    const merged = mergePrActivityMaps(fromLinks, fromSessions);
+    expect(
+      merged.get('https://github.com/o/r/pull/50')?.verification?.status,
+    ).toBe('failed');
   });
 });

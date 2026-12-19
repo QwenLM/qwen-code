@@ -350,4 +350,40 @@ describe('watch-fleet-batch-merge', () => {
     expect(summary.results[1]?.status).toBe('pending');
     expect(client.getMergeInfo).toHaveBeenCalledTimes(1);
   });
+
+  it('treats resolved merge/autoMerge responses with merged:false or autoMergeEnabled:false as failed', async () => {
+    const client: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) =>
+        target.prNumber === 501
+          ? makeMergeInfo({ prNumber: 501, headSha: HEAD_1 })
+          : makeMergeInfo({
+              prNumber: 502,
+              headSha: HEAD_2,
+              mergeStateStatus: 'blocked',
+              autoMergeAllowed: true,
+            }),
+      ),
+      merge: vi.fn(async (_target, opts) => ({
+        merged: false,
+        method: opts.method,
+        message: 'Pull Request is not mergeable',
+      })),
+      enableAutoMerge: vi.fn(async (_target, opts) => ({
+        autoMergeEnabled: false,
+        method: opts.method,
+      })),
+    };
+
+    const summary = await runWatchFleetBatchMerge(
+      [makeTarget(501, HEAD_1), makeTarget(502, HEAD_2)],
+      client,
+      { allowAutoMergeFallback: true },
+    );
+
+    expect(summary.merged).toBe(0);
+    expect(summary.autoMerged).toBe(0);
+    expect(summary.failed).toBe(2);
+    expect(summary.results[0]?.reason).toContain('not mergeable');
+    expect(summary.results[1]?.reason).toContain('Auto-Merge was not enabled');
+  });
 });

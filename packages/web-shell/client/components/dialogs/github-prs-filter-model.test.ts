@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
 import {
   computePrQuickFilterCounts,
+  enrichGitHubPullRequestsWithActivity,
   filterAndSortPullRequests,
   formatPrBranchDisplay,
   isLocalOnlySearchQuery,
@@ -250,6 +251,7 @@ describe('github-prs-filter-model', () => {
 
     expect(isPrReadyToMerge(ready)).toBe(true);
     expect(isPrReadyToMerge(conflicting)).toBe(false);
+    expect(isPrReadyToMerge(unresolved)).toBe(false);
     expect(isPrReadyToMerge(verifyFailed)).toBe(false);
     expect(isPrReadyToMerge(draftFlag)).toBe(false);
     expect(isPrReadyToMerge(merged)).toBe(false);
@@ -268,7 +270,7 @@ describe('github-prs-filter-model', () => {
         quickFilter: 'ready_to_merge',
         sortOrder: 'updated',
       }).map((p) => p.number),
-    ).toEqual([201, 203]);
+    ).toEqual([201]);
     expect(
       filterAndSortPullRequests(all, {
         search: '',
@@ -278,6 +280,96 @@ describe('github-prs-filter-model', () => {
         .map((p) => p.number)
         .sort((a, b) => a - b),
     ).toEqual([202, 203, 204]);
+  });
+
+  it('enriches PR list items with live session activity while blocking stale-head verification carryover', () => {
+    const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const HEAD_B = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
+    const prs = [
+      makePr({
+        number: 301,
+        url: 'https://github.com/o/r/pull/301',
+        headSha: HEAD_A,
+        mergeable: 'mergeable',
+      }),
+      makePr({
+        number: 302,
+        url: 'https://github.com/o/r/pull/302',
+        headSha: HEAD_B,
+        mergeable: 'mergeable',
+      }),
+      makePr({
+        number: 303,
+        url: 'https://github.com/o/r/pull/303',
+        headSha: HEAD_A,
+        mergeable: 'unknown',
+      }),
+    ];
+    const activityByPrUrl = new Map([
+      [
+        'https://github.com/o/r/pull/301',
+        {
+          observedAt: '2026-12-19T00:01:00Z',
+          headSha: HEAD_A,
+          unresolvedReviewThreads: 1,
+          verification: {
+            status: 'failed' as const,
+            headSha: HEAD_A.slice(0, 7).toUpperCase(),
+            updatedAt: '2026-12-19T00:01:00Z',
+          },
+        },
+      ],
+      [
+        'https://github.com/o/r/pull/302',
+        {
+          observedAt: '2026-12-19T00:01:00Z',
+          headSha: HEAD_A,
+          unresolvedReviewThreads: 3,
+          verification: {
+            status: 'failed' as const,
+            headSha: HEAD_A,
+            updatedAt: '2026-12-19T00:01:00Z',
+          },
+        },
+      ],
+      [
+        'https://github.com/o/r/pull/303',
+        {
+          observedAt: '2026-12-19T00:01:00Z',
+          headSha: HEAD_A,
+          mergeable: 'conflicting' as const,
+          verification: {
+            status: 'running' as const,
+            headSha: HEAD_A,
+            updatedAt: '2026-12-19T00:01:00Z',
+          },
+        },
+      ],
+    ]);
+
+    const enriched = enrichGitHubPullRequestsWithActivity(prs, activityByPrUrl);
+    // PR #301: matching head verification failure + unresolved threads -> attention, not ready.
+    expect(isPrNeedsAttention(enriched[0]!)).toBe(true);
+    expect(isPrReadyToMerge(enriched[0]!)).toBe(false);
+
+    // PR #302: stale-head activity pointing at HEAD_A does not poison HEAD_B.
+    expect(isPrNeedsAttention(enriched[1]!)).toBe(false);
+    expect(isPrReadyToMerge(enriched[1]!)).toBe(true);
+
+    // PR #303: fallback mergeable='conflicting' from matching-head activity + running verification.
+    expect(enriched[2]?.mergeable).toBe('conflicting');
+    expect(isPrNeedsAttention(enriched[2]!)).toBe(true);
+    expect(isPrReadyToMerge(enriched[2]!)).toBe(false);
+
+    // Verification missing headSha on a PR with a known headSha is ignored fail-closed.
+    const missingVerifyHead = makePr({
+      number: 304,
+      headSha: HEAD_A,
+      mergeable: 'mergeable',
+      verification: { status: 'failed' },
+    });
+    expect(isPrNeedsAttention(missingVerifyHead)).toBe(false);
+    expect(isPrReadyToMerge(missingVerifyHead)).toBe(true);
   });
 
   it('breaks attentionFirst ties by PR number descending while updated stays pure updatedAt order', () => {

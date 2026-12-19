@@ -13,6 +13,7 @@ import {
   prKeyToPrUrl,
   type IndexedAutofixPrWatch,
 } from '../../utils/autofixPrWatches';
+import { matchesHexShaPrefix } from '../../utils/prAttention';
 import {
   getApplicableAuditEntry,
   isAuditActivePhase,
@@ -447,30 +448,13 @@ function isMergeStateReady(value: string | undefined): boolean {
   );
 }
 
-const VERIFICATION_HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
-
-function verificationMatchesHeadSha(
-  verificationHeadSha: string | undefined,
-  headSha: string | undefined,
-): boolean {
-  const a = verificationHeadSha?.trim() ?? '';
-  const b = headSha?.trim() ?? '';
-  if (!a || !b) return false;
-  if (!VERIFICATION_HEX_SHA_RE.test(a) || !VERIFICATION_HEX_SHA_RE.test(b)) {
-    return false;
-  }
-  const aLower = a.toLowerCase();
-  const bLower = b.toLowerCase();
-  return aLower.startsWith(bLower) || bLower.startsWith(aLower);
-}
-
 function getCurrentHeadVerificationStatus(
   activity: WatchFleetPrActivityInput | undefined,
   effectiveHeadSha: string | undefined,
 ): string {
   const verification = activity?.verification;
   if (!verification) return '';
-  if (!verificationMatchesHeadSha(verification.headSha, effectiveHeadSha)) {
+  if (!matchesHexShaPrefix(verification.headSha, effectiveHeadSha)) {
     return '';
   }
   return normalizeLower(verification.status);

@@ -1334,11 +1334,15 @@ export function AutofixPrWatchesDialog({
   };
   const batchMerge = useWatchFleetBatchMerge({
     visibleClassified: [...firstCard.values()].flatMap(
-      (card) => card.classified ?? [],
+      (c) => c.classified ?? [],
     ),
     watchSelectedTargets: selection.selectedTargets,
     decisionFilter,
-    disabled: !client || fleet.busyAction !== null || busyRow !== null,
+    disabled:
+      !client ||
+      fleet.busyAction !== null ||
+      busyRow !== null ||
+      selection.submitting,
     onRefreshAfterMerge: () => {
       void (watches.refresh ?? watches.reload)();
       void fleet.reloadFleet();
@@ -1356,7 +1360,7 @@ export function AutofixPrWatchesDialog({
       quickAction: first && (
         <WatchFleetRowMergeButton
           item={classified}
-          disabled={!client || fleet.busyAction !== null || busyRow !== null}
+          disabled={batchMerge.disabled}
           onMerge={batchMerge.openSingleMerge}
         />
       ),

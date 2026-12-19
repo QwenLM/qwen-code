@@ -38,10 +38,13 @@ import { useAutofixPrOptional } from '../autofixPr/AutofixPrContext';
 import {
   PR_LIST_DEFAULT_LIMIT,
   computePrQuickFilterCounts,
+  enrichGitHubPullRequestsWithActivity,
   filterAndSortPullRequests,
   formatPrBranchDisplay,
   isPrNeedsAttention,
+  isPrVerificationFailed,
   sanitizeServerSearchQuery,
+  type FilterableGitHubPullRequest,
   type GitHubPrQuickFilter,
   type GitHubPrSortOrder,
   type GitHubPrStateFilter,
@@ -186,7 +189,7 @@ function PullRequestRow({
   onOpenDetail,
   onActionTriggered,
 }: {
-  pr: DaemonGitHubPullRequest;
+  pr: FilterableGitHubPullRequest;
   now: number;
   workspaceCwd: string;
   sessionId?: string;
@@ -215,7 +218,10 @@ function PullRequestRow({
         {t('workspacePrsS2.badge.closed')}
       </span>
     ) : null;
+  const isOpenLike = pr.state === 'open' || pr.state === 'draft';
   const needsAutofixAttention = isPrNeedsAttention(pr);
+  const hasConflict = isOpenLike && pr.mergeable === 'conflicting';
+  const hasFailingVerification = isOpenLike && isPrVerificationFailed(pr);
   const hasReviewBadge =
     pr.reviewDecision === 'approved' ||
     pr.reviewDecision === 'changes_requested' ||
@@ -238,9 +244,29 @@ function PullRequestRow({
         <span className={styles.prLine}>
           <PullRequestStateIcon state={pr.state} />
           <span className={styles.prTitle}>{pr.title}</span>
-          {(stateBadge || hasReviewBadge || hasChecks) && (
+          {(stateBadge ||
+            hasConflict ||
+            hasFailingVerification ||
+            hasReviewBadge ||
+            hasChecks) && (
             <span className={styles.prStatus}>
               {stateBadge}
+              {hasConflict && (
+                <span
+                  data-testid={`github-pr-conflict-badge-${pr.number}`}
+                  className={`${styles.badge} ${styles.badgeChanges}`}
+                >
+                  {t('watchFleet.badge.conflict')}
+                </span>
+              )}
+              {hasFailingVerification && (
+                <span
+                  data-testid={`github-pr-verification-failed-badge-${pr.number}`}
+                  className={`${styles.badge} ${styles.badgeChanges}`}
+                >
+                  {t('watchFleet.badge.verificationFailed')}
+                </span>
+              )}
               <ReviewBadge decision={pr.reviewDecision} />
               {hasChecks && <ChecksIcon checks={pr.checks} />}
             </span>
@@ -343,7 +369,7 @@ export function GitHubPrsContent({
   const restoreRowNumberRef = useRef<number | null>(null);
   const autofixCtx = useAutofixPrOptional();
   const watchIndex = autofixCtx?.watchIndex;
-  const { linksByPrUrl, recordBoundSession } =
+  const { linksByPrUrl, activityByPrUrl, recordBoundSession } =
     useWorkspacePrSessionLinks(workspaceCwd);
 
   const [list, setList] = useState<DaemonGitHubPullRequestList | null>(null);
@@ -423,7 +449,10 @@ export function GitHubPrsContent({
     if (nextState === stateFilter) return;
     setStateFilter(nextState);
     setLimit(PR_LIST_DEFAULT_LIMIT);
-    if (nextState !== 'open' && quickFilter === 'draft') {
+    if (
+      nextState !== 'open' &&
+      (quickFilter === 'draft' || quickFilter === 'ready_to_merge')
+    ) {
       setQuickFilter('all');
     }
   };
@@ -558,8 +587,14 @@ export function GitHubPrsContent({
   }, [selectedPr]);
 
   const rawPullRequests = useMemo(
-    () => (list?.available ? list.pullRequests : []),
-    [list],
+    () =>
+      list?.available
+        ? enrichGitHubPullRequestsWithActivity(
+            list.pullRequests,
+            activityByPrUrl,
+          )
+        : [],
+    [activityByPrUrl, list],
   );
   const counts = useMemo(
     () => computePrQuickFilterCounts(rawPullRequests, watchIndex),

@@ -114,4 +114,41 @@ describe('detectPrTransitions verification-failed end-to-end wiring', () => {
     );
     expect(staleTick.transitions).toHaveLength(0);
   });
+
+  it('sanitizes oversized/control-character verification reasons so evalState remains parseable on disk round-trip', () => {
+    const baseline = detectPrTransitions(
+      IDENTITY,
+      undefined,
+      makeObservation({ headSha: 'abc1234deadbeef' }),
+      '2026-12-19T00:00:00.000Z',
+    );
+    const failedTick = detectPrTransitions(
+      IDENTITY,
+      baseline.state,
+      makeObservation({
+        headSha: 'abc1234deadbeef',
+        verification: {
+          status: 'failed',
+          reason: `bad\u0007\nreason ${'x'.repeat(400)}` as NonNullable<
+            PrWatchObservation['verification']
+          >['reason'],
+          headSha: 'abc1234',
+          updatedAt: '2026-12-19T00:01:00.000Z',
+        },
+      }),
+      '2026-12-19T00:01:00.000Z',
+    );
+    expect(failedTick.transitions).toHaveLength(1);
+    const evalSummary = failedTick.state.evalState?.verification?.summary ?? '';
+    expect(evalSummary.length).toBeGreaterThan(0);
+    expect(evalSummary.length).toBeLessThanOrEqual(256);
+    expect(evalSummary).not.toMatch(/\p{Cc}/u);
+
+    // Strip the synthetic invalid top-level reason to verify parseEvalState accepts the sanitized evalState.
+    const serialized = JSON.parse(JSON.stringify(failedTick.state));
+    delete serialized.verification;
+    const persisted = parsePrWatchState(serialized, IDENTITY);
+    expect(persisted?.evalState?.verification?.status).toBe('failed');
+    expect(persisted?.evalState?.verification?.summary).toBe(evalSummary);
+  });
 });

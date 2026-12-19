@@ -15,9 +15,8 @@ import {
   type DaemonSessionPrMergeMethod,
   type DaemonSessionPrMergeResult,
 } from '@qwen-code/sdk/daemon';
+import { matchesHexShaPrefix } from '../../utils/prAttention';
 import type { ClassifiedFleetPr, WatchFleetFilter } from './watch-fleet-model';
-
-const HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
 
 export interface BatchMergeTarget {
   prKey: string;
@@ -129,19 +128,6 @@ export function selectFailedBatchMergeTargets(
   return results
     .filter((item) => item.status === 'failed')
     .map((item) => item.target);
-}
-
-function headsMatch(
-  expected: string | undefined,
-  actual: string | undefined,
-): boolean {
-  const a = expected?.trim() ?? '';
-  const b = actual?.trim() ?? '';
-  if (!a || !b) return false;
-  if (!HEX_SHA_RE.test(a) || !HEX_SHA_RE.test(b)) return false;
-  const aLower = a.toLowerCase();
-  const bLower = b.toLowerCase();
-  return aLower.startsWith(bLower) || bLower.startsWith(aLower);
 }
 
 function shortSha(sha: string): string {
@@ -310,7 +296,11 @@ export async function runWatchFleetBatchMerge(
       continue;
     }
 
-    if (!info.headSha || !HEX_SHA_RE.test(info.headSha.trim())) {
+    const currentHeadSha = info.headSha?.trim();
+    if (
+      !currentHeadSha ||
+      !matchesHexShaPrefix(currentHeadSha, currentHeadSha)
+    ) {
       emit(i, {
         target,
         status: 'failed',
@@ -321,12 +311,12 @@ export async function runWatchFleetBatchMerge(
 
     if (
       target.expectedHeadSha &&
-      !headsMatch(target.expectedHeadSha, info.headSha)
+      !matchesHexShaPrefix(target.expectedHeadSha, currentHeadSha)
     ) {
       emit(i, {
         target,
         status: 'failed',
-        reason: `HEAD SHA changed (${shortSha(target.expectedHeadSha)} → ${shortSha(info.headSha)})`,
+        reason: `HEAD SHA changed (${shortSha(target.expectedHeadSha)} → ${shortSha(currentHeadSha)})`,
       });
       continue;
     }
@@ -391,14 +381,22 @@ export async function runWatchFleetBatchMerge(
       try {
         const autoRes = await client.enableAutoMerge(
           target,
-          { method, expectedHeadSha: info.headSha },
+          { method, expectedHeadSha: currentHeadSha },
           signal,
         );
-        emit(i, {
-          target,
-          status: 'auto_merged',
-          method: autoRes.method,
-        });
+        if (autoRes.autoMergeEnabled !== true) {
+          emit(i, {
+            target,
+            status: 'failed',
+            reason: 'Auto-Merge was not enabled',
+          });
+        } else {
+          emit(i, {
+            target,
+            status: 'auto_merged',
+            method: autoRes.method,
+          });
+        }
       } catch (error) {
         if (signal?.aborted || isAbortError(error)) {
           emit(i, { target, status: 'pending' });
@@ -417,15 +415,24 @@ export async function runWatchFleetBatchMerge(
     try {
       const mergedRes = await client.merge(
         target,
-        { method, expectedHeadSha: info.headSha },
+        { method, expectedHeadSha: currentHeadSha },
         signal,
       );
-      emit(i, {
-        target,
-        status: 'merged',
-        method: mergedRes.method,
-        ...(mergedRes.sha ? { sha: mergedRes.sha } : {}),
-      });
+      if (mergedRes.merged !== true) {
+        emit(i, {
+          target,
+          status: 'failed',
+          reason:
+            mergedRes.message?.trim() || 'Merge did not complete on GitHub',
+        });
+      } else {
+        emit(i, {
+          target,
+          status: 'merged',
+          method: mergedRes.method,
+          ...(mergedRes.sha ? { sha: mergedRes.sha } : {}),
+        });
+      }
     } catch (error) {
       if (signal?.aborted || isAbortError(error)) {
         emit(i, { target, status: 'pending' });
@@ -448,14 +455,22 @@ export async function runWatchFleetBatchMerge(
         try {
           const autoRes = await client.enableAutoMerge(
             target,
-            { method, expectedHeadSha: info.headSha },
+            { method, expectedHeadSha: currentHeadSha },
             signal,
           );
-          emit(i, {
-            target,
-            status: 'auto_merged',
-            method: autoRes.method,
-          });
+          if (autoRes.autoMergeEnabled !== true) {
+            emit(i, {
+              target,
+              status: 'failed',
+              reason: 'Auto-Merge was not enabled',
+            });
+          } else {
+            emit(i, {
+              target,
+              status: 'auto_merged',
+              method: autoRes.method,
+            });
+          }
           continue;
         } catch (autoError) {
           if (signal?.aborted || isAbortError(autoError)) {
@@ -626,6 +641,7 @@ export function useWatchFleetBatchMerge({
 
   return {
     dialogTargets,
+    disabled,
     barAction:
       batchTargets.length > 0
         ? {
