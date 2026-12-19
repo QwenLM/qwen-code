@@ -20,6 +20,7 @@ const { actions, workspaceClient } = vi.hoisted(() => ({
     changePrLifecycle: vi.fn(),
   },
   workspaceClient: {
+    workspaceJsonRequest: vi.fn(),
     workspaceByCwd: () => ({
       workspaceGitHubPullRequests: vi.fn().mockResolvedValue({
         v: 1,
@@ -671,5 +672,186 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     expect(
       container.querySelector('[data-testid="autofix-audit-reaudit-btn"]'),
     ).toBeNull();
+  });
+
+  it('opens confirmation dialog for Ready to Merge single-row merge and batch merge, then refreshes on close', async () => {
+    const HEAD = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const lists = new Map([
+      ['', { available: true, root: '/repo', watches: [] }],
+    ]);
+    actions.listScheduledTasks.mockResolvedValue([]);
+    actions.listPrLinks.mockResolvedValue({
+      partial: false,
+      links: [
+        {
+          url: 'https://github.com/acme/widgets/pull/801',
+          sessionId: 'sess-801',
+          kind: 'binding',
+          role: 'fix',
+          cwd: '/repo',
+          activity: {
+            observedAt: '2026-12-19T00:00:00Z',
+            headSha: HEAD,
+            isDraft: false,
+            reviewDecision: 'approved',
+            checks: 'passing',
+            unresolvedReviewThreads: 0,
+            mergeable: 'mergeable',
+          },
+        },
+        {
+          url: 'https://github.com/acme/widgets/pull/802',
+          sessionId: 'sess-802',
+          kind: 'binding',
+          role: 'fix',
+          cwd: '/repo',
+          activity: {
+            observedAt: '2026-12-19T00:00:00Z',
+            headSha: HEAD,
+            isDraft: false,
+            reviewDecision: 'approved',
+            checks: 'passing',
+            unresolvedReviewThreads: 0,
+            mergeable: 'mergeable',
+          },
+        },
+      ],
+    });
+    workspaceClient.workspaceJsonRequest.mockImplementation(
+      async (_ws: string, route: string) => {
+        if (route.endsWith('/merge-info')) {
+          const num = Number(route.match(/\/prs\/(\d+)\//)?.[1] ?? 0);
+          return {
+            prNumber: num,
+            title: `PR #${num}`,
+            state: 'open',
+            isDraft: false,
+            headSha: HEAD,
+            headRefName: `feat/${num}`,
+            baseRefName: 'main',
+            mergeable: 'mergeable',
+            mergeStateStatus: 'clean',
+            allowedMergeMethods: ['squash', 'merge', 'rebase'],
+            autoMergeAllowed: true,
+            autoMergeRequest: null,
+          };
+        }
+        return {
+          merged: true,
+          method: 'squash',
+          sha: 'merged-sha',
+          message: 'Merged',
+        };
+      },
+    );
+
+    const fleet = makeFleet();
+    const reload = vi.fn().mockResolvedValue(undefined);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(lists, new Map([['', '/repo']])),
+      lists,
+      error: null,
+      loaded: true,
+      reload,
+      canStartInWorkspace: () => true,
+      startInNewSession: vi.fn().mockResolvedValue(undefined),
+      startInSession: vi.fn().mockResolvedValue(undefined),
+      openWatch: vi.fn().mockResolvedValue(undefined),
+      fleet,
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <AutofixPrContext.Provider value={ctx}>
+            <AutofixPrWatchesDialog
+              onRunPrompt={vi.fn()}
+              onOpenSession={vi.fn()}
+              defaultWorkspaceCwd="/repo"
+              workspaces={[
+                {
+                  id: 'ws-main',
+                  cwd: '/repo',
+                  primary: true,
+                  trusted: true,
+                  kind: 'ordinary',
+                },
+              ]}
+              onError={vi.fn()}
+            />
+          </AutofixPrContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await flush();
+
+    // Row-level Merge button opens single-PR confirmation dialog.
+    const rowMergeBtns = container.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="watch-fleet-row-merge"]',
+    );
+    expect(rowMergeBtns.length).toBe(2);
+    act(() => rowMergeBtns[0]!.click());
+    await flush();
+    expect(
+      document.body.querySelector(
+        '[data-testid="watch-fleet-batch-merge-dialog"]',
+      ),
+    ).not.toBeNull();
+    act(() => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="batch-merge-cancel"]')!
+        .click();
+    });
+    await flush();
+
+    // Switching to Ready to Merge shows Batch merge (2).
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-fleet-filter-ready_to_merge"]',
+        )!
+        .click();
+    });
+    await flush();
+    const batchMergeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-batch-merge"]',
+    );
+    expect(batchMergeBtn?.textContent).toContain('Batch merge (2)');
+    act(() => batchMergeBtn!.click());
+    await flush();
+
+    // Explicit confirmation merges both PRs sequentially.
+    act(() => {
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="batch-merge-confirm"]',
+        )!
+        .click();
+    });
+    await flush();
+    expect(
+      document.body
+        .querySelector('[data-testid="batch-merge-item-801"]')
+        ?.getAttribute('data-status'),
+    ).toBe('merged');
+    expect(
+      document.body
+        .querySelector('[data-testid="batch-merge-item-802"]')
+        ?.getAttribute('data-status'),
+    ).toBe('merged');
+
+    reload.mockClear();
+    vi.mocked(fleet.reloadFleet).mockClear();
+    act(() => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="batch-merge-close"]')!
+        .click();
+    });
+    await flush();
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(fleet.reloadFleet).toHaveBeenCalledTimes(1);
   });
 });

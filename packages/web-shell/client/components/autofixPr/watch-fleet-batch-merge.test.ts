@@ -1,0 +1,353 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionPrMergeInfo } from '@qwen-code/sdk/daemon';
+import type { ClassifiedFleetPr } from './watch-fleet-model';
+import {
+  isMergeableFleetPr,
+  runWatchFleetBatchMerge,
+  selectBatchMergeTargets,
+  selectFailedBatchMergeTargets,
+  type BatchMergeClient,
+  type BatchMergeTarget,
+} from './watch-fleet-batch-merge';
+
+const HEAD_1 = '1111111111111111111111111111111111111111';
+const HEAD_2 = '2222222222222222222222222222222222222222';
+const HEAD_3 = '3333333333333333333333333333333333333333';
+
+function makeFleetPr(
+  overrides: Partial<ClassifiedFleetPr> = {},
+): ClassifiedFleetPr {
+  return {
+    prKey: 'github.com/acme/widgets#101',
+    prNumber: 101,
+    prUrl: 'https://github.com/acme/widgets/pull/101',
+    repo: 'acme/widgets',
+    title: 'Ready PR',
+    workspaceCwd: '/repo',
+    canStart: true,
+    headSha: HEAD_1,
+    bucket: 'ready_to_merge',
+    isActivelyWatched: false,
+    isQueued: false,
+    isAutonomous: false,
+    hasConflict: false,
+    hasFailingVerification: false,
+    needsHumanCount: 0,
+    pendingStart: false,
+    ...overrides,
+  };
+}
+
+function makeTarget(
+  prNumber: number,
+  expectedHeadSha = HEAD_1,
+): BatchMergeTarget {
+  return {
+    prKey: `github.com/acme/widgets#${prNumber}`,
+    prNumber,
+    prUrl: `https://github.com/acme/widgets/pull/${prNumber}`,
+    repo: 'acme/widgets',
+    title: `PR #${prNumber}`,
+    workspaceCwd: '/repo',
+    expectedHeadSha,
+  };
+}
+
+function makeMergeInfo(
+  overrides: Partial<DaemonSessionPrMergeInfo> = {},
+): DaemonSessionPrMergeInfo {
+  return {
+    prNumber: 101,
+    title: 'Ready PR',
+    state: 'open',
+    isDraft: false,
+    headSha: HEAD_1,
+    headRefName: 'feat/ready',
+    baseRefName: 'main',
+    mergeable: 'mergeable',
+    mergeStateStatus: 'clean',
+    allowedMergeMethods: ['squash', 'merge', 'rebase'],
+    autoMergeAllowed: true,
+    autoMergeRequest: null,
+    ...overrides,
+  };
+}
+
+describe('watch-fleet-batch-merge', () => {
+  it('filters merge targets strictly to ready_to_merge PRs with workspaceCwd and prNumber, deduplicating by prKey', () => {
+    const valid = makeFleetPr({ prNumber: 101 });
+    const duplicate = makeFleetPr({ prNumber: 101, title: 'Duplicate' });
+    const needsHuman = makeFleetPr({
+      prKey: 'github.com/acme/widgets#102',
+      prNumber: 102,
+      bucket: 'needs_human',
+    });
+    const missingCwd = makeFleetPr({
+      prKey: 'github.com/acme/widgets#103',
+      prNumber: 103,
+      workspaceCwd: undefined,
+    });
+    const invalidNumber = makeFleetPr({
+      prKey: 'github.com/acme/widgets#0',
+      prNumber: 0,
+    });
+
+    expect(isMergeableFleetPr(valid)).toBe(true);
+    expect(isMergeableFleetPr(needsHuman)).toBe(false);
+    expect(isMergeableFleetPr(missingCwd)).toBe(false);
+    expect(isMergeableFleetPr(invalidNumber)).toBe(false);
+
+    const targets = selectBatchMergeTargets([
+      needsHuman,
+      valid,
+      duplicate,
+      missingCwd,
+      invalidNumber,
+    ]);
+    expect(targets).toEqual([
+      {
+        prKey: 'github.com/acme/widgets#101',
+        prNumber: 101,
+        prUrl: 'https://github.com/acme/widgets/pull/101',
+        repo: 'acme/widgets',
+        title: 'Ready PR',
+        workspaceCwd: '/repo',
+        expectedHeadSha: HEAD_1,
+      },
+    ]);
+  });
+
+  it('executes merges sequentially, verifies headSha before merging, and continues past single-item failures', async () => {
+    const events: string[] = [];
+    const client: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) => {
+        events.push(`info:${target.prNumber}`);
+        if (target.prNumber === 101) {
+          return makeMergeInfo({ prNumber: 101, headSha: HEAD_1 });
+        }
+        if (target.prNumber === 102) {
+          // Stale HEAD SHA mismatch -> fail closed without calling merge.
+          return makeMergeInfo({ prNumber: 102, headSha: HEAD_3 });
+        }
+        return makeMergeInfo({ prNumber: 103, headSha: HEAD_3 });
+      }),
+      merge: vi.fn(async (target, opts) => {
+        events.push(`merge:${target.prNumber}:${opts.method}`);
+        return {
+          merged: true,
+          method: opts.method,
+          sha: `merged-${target.prNumber}`,
+          message: 'Pull Request successfully merged',
+        };
+      }),
+      enableAutoMerge: vi.fn(),
+    };
+
+    const transitions: Array<[number, string]> = [];
+    const summary = await runWatchFleetBatchMerge(
+      [
+        makeTarget(101, HEAD_1.slice(0, 7)),
+        makeTarget(102, HEAD_2),
+        makeTarget(103, HEAD_3),
+      ],
+      client,
+      {
+        method: 'squash',
+        onItemUpdate: (idx, result) => {
+          transitions.push([idx, result.status]);
+        },
+      },
+    );
+
+    expect(events).toEqual([
+      'info:101',
+      'merge:101:squash',
+      'info:102',
+      'info:103',
+      'merge:103:squash',
+    ]);
+    expect(transitions).toEqual([
+      [0, 'running'],
+      [0, 'merged'],
+      [1, 'running'],
+      [1, 'failed'],
+      [2, 'running'],
+      [2, 'merged'],
+    ]);
+    expect(summary.total).toBe(3);
+    expect(summary.merged).toBe(2);
+    expect(summary.autoMerged).toBe(0);
+    expect(summary.failed).toBe(1);
+    expect(summary.cancelled).toBe(false);
+    expect(summary.results[1]?.reason).toContain('HEAD SHA changed');
+    expect(
+      selectFailedBatchMergeTargets(summary.results).map((t) => t.prNumber),
+    ).toEqual([102]);
+  });
+
+  it('fails closed when PR is blocked, draft, conflicting, or disallows selected merge method', async () => {
+    const client: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) => {
+        switch (target.prNumber) {
+          case 201:
+            return makeMergeInfo({ prNumber: 201, isDraft: true });
+          case 202:
+            return makeMergeInfo({ prNumber: 202, mergeable: 'conflicting' });
+          case 203:
+            return makeMergeInfo({
+              prNumber: 203,
+              allowedMergeMethods: ['merge'],
+            });
+          case 204:
+            return makeMergeInfo({
+              prNumber: 204,
+              mergeStateStatus: 'blocked',
+            });
+          case 206:
+            return makeMergeInfo({
+              prNumber: 206,
+              mergeStateStatus: 'unknown',
+            });
+          default:
+            return makeMergeInfo({
+              prNumber: target.prNumber,
+              state: 'closed',
+            });
+        }
+      }),
+      merge: vi.fn(),
+      enableAutoMerge: vi.fn(),
+    };
+
+    const summary = await runWatchFleetBatchMerge(
+      [201, 202, 203, 204, 205, 206].map((n) => makeTarget(n, HEAD_1)),
+      client,
+      { method: 'squash', allowAutoMergeFallback: false },
+    );
+
+    expect(client.merge).not.toHaveBeenCalled();
+    expect(client.enableAutoMerge).not.toHaveBeenCalled();
+    expect(summary.failed).toBe(6);
+    expect(summary.results.map((r) => r.reason)).toEqual([
+      expect.stringContaining('draft'),
+      expect.stringContaining('conflict'),
+      expect.stringContaining('not allowed'),
+      expect.stringContaining('blocked'),
+      expect.stringContaining('no longer open'),
+      expect.stringContaining('calculated'),
+    ]);
+  });
+
+  it('enables Auto-Merge fallback when blocked by branch protection and allowed by user & repo', async () => {
+    const client: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) => {
+        if (target.prNumber === 301) {
+          return makeMergeInfo({
+            prNumber: 301,
+            mergeStateStatus: 'blocked',
+            autoMergeAllowed: true,
+          });
+        }
+        // Clean merge-info but GitHub rejects merge due to protected branch.
+        return makeMergeInfo({
+          prNumber: 302,
+          mergeStateStatus: 'clean',
+          autoMergeAllowed: true,
+        });
+      }),
+      merge: vi.fn(async () => {
+        throw new Error(
+          '405 Required status check has not succeeded (protected branch)',
+        );
+      }),
+      enableAutoMerge: vi.fn(async (_target, opts) => ({
+        autoMergeEnabled: true,
+        method: opts.method,
+      })),
+    };
+
+    const summary = await runWatchFleetBatchMerge(
+      [makeTarget(301, HEAD_1), makeTarget(302, HEAD_1)],
+      client,
+      { method: 'rebase', allowAutoMergeFallback: true },
+    );
+
+    expect(summary.autoMerged).toBe(2);
+    expect(summary.failed).toBe(0);
+    expect(client.enableAutoMerge).toHaveBeenCalledTimes(2);
+    expect(client.enableAutoMerge).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ prNumber: 301 }),
+      { method: 'rebase', expectedHeadSha: HEAD_1 },
+      undefined,
+    );
+  });
+
+  it('recognizes existing autoMergeRequest without calling enableAutoMerge again', async () => {
+    const client: BatchMergeClient = {
+      getMergeInfo: vi.fn(async () =>
+        makeMergeInfo({
+          prNumber: 303,
+          mergeStateStatus: 'blocked',
+          autoMergeAllowed: true,
+          autoMergeRequest: {
+            enabledAt: '2026-12-19T00:00:00Z',
+            mergeMethod: 'squash',
+          },
+        }),
+      ),
+      merge: vi.fn(),
+      enableAutoMerge: vi.fn(),
+    };
+
+    const summary = await runWatchFleetBatchMerge(
+      [makeTarget(303, HEAD_1)],
+      client,
+      { method: 'squash', allowAutoMergeFallback: true },
+    );
+
+    expect(summary.autoMerged).toBe(1);
+    expect(summary.results[0]?.method).toBe('squash');
+    expect(client.merge).not.toHaveBeenCalled();
+    expect(client.enableAutoMerge).not.toHaveBeenCalled();
+  });
+
+  it('stops processing remaining items when cancelled via AbortSignal', async () => {
+    const controller = new AbortController();
+    const client: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) => {
+        if (target.prNumber === 401) {
+          return makeMergeInfo({ prNumber: 401, headSha: HEAD_1 });
+        }
+        return makeMergeInfo({ prNumber: target.prNumber, headSha: HEAD_2 });
+      }),
+      merge: vi.fn(async (target, opts) => {
+        if (target.prNumber === 401) controller.abort();
+        return {
+          merged: true,
+          method: opts.method,
+          message: 'Merged',
+        };
+      }),
+      enableAutoMerge: vi.fn(),
+    };
+
+    const summary = await runWatchFleetBatchMerge(
+      [makeTarget(401, HEAD_1), makeTarget(402, HEAD_2)],
+      client,
+      { signal: controller.signal },
+    );
+
+    expect(summary.cancelled).toBe(true);
+    expect(summary.merged).toBe(1);
+    expect(summary.results[0]?.status).toBe('merged');
+    expect(summary.results[1]?.status).toBe('pending');
+    expect(client.getMergeInfo).toHaveBeenCalledTimes(1);
+  });
+});

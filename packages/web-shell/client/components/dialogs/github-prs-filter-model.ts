@@ -17,10 +17,18 @@ export type GitHubPrQuickFilter =
   | 'all'
   | 'mine'
   | 'attention'
+  | 'ready_to_merge'
   | 'draft'
   | 'watching';
 
 export type GitHubPrSortOrder = 'updated' | 'attentionFirst';
+
+export type FilterableGitHubPullRequest = DaemonGitHubPullRequest & {
+  isDraft?: boolean;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  unresolvedReviewThreads?: number;
+  verification?: { status?: string; headSha?: string } | null;
+};
 
 export const PR_LIST_DEFAULT_LIMIT = 30;
 export const PR_LIST_LOAD_MORE_STEPS = [30, 60, 100] as const;
@@ -36,9 +44,43 @@ export function nextPrListLimit(current: number): number | null {
 }
 
 export function isPrNeedsAttention(
-  pr: Pick<DaemonGitHubPullRequest, 'checks' | 'reviewDecision'>,
+  pr: Pick<
+    FilterableGitHubPullRequest,
+    | 'checks'
+    | 'reviewDecision'
+    | 'mergeable'
+    | 'unresolvedReviewThreads'
+    | 'verification'
+  >,
 ): boolean {
-  return pr.checks === 'failing' || pr.reviewDecision === 'changes_requested';
+  return (
+    pr.checks === 'failing' ||
+    pr.reviewDecision === 'changes_requested' ||
+    pr.mergeable === 'conflicting' ||
+    (pr.unresolvedReviewThreads ?? 0) > 0 ||
+    pr.verification?.status === 'failed'
+  );
+}
+
+export function isPrReadyToMerge(
+  pr: Pick<
+    FilterableGitHubPullRequest,
+    | 'state'
+    | 'isDraft'
+    | 'reviewDecision'
+    | 'checks'
+    | 'mergeable'
+    | 'verification'
+  >,
+): boolean {
+  return (
+    pr.state === 'open' &&
+    pr.isDraft !== true &&
+    pr.reviewDecision === 'approved' &&
+    pr.checks === 'passing' &&
+    pr.mergeable !== 'conflicting' &&
+    pr.verification?.status !== 'failed'
+  );
 }
 
 export function isPrActivelyWatched(
@@ -97,13 +139,25 @@ export function matchesPrLocalSearch(
 }
 
 function attentionRank(
-  pr: Pick<DaemonGitHubPullRequest, 'checks' | 'reviewDecision'>,
+  pr: Pick<
+    FilterableGitHubPullRequest,
+    | 'checks'
+    | 'reviewDecision'
+    | 'mergeable'
+    | 'unresolvedReviewThreads'
+    | 'verification'
+  >,
 ): number {
-  if (pr.checks === 'failing' && pr.reviewDecision === 'changes_requested') {
-    return 3;
-  }
-  if (pr.checks === 'failing') return 2;
-  if (pr.reviewDecision === 'changes_requested') return 1;
+  const severe =
+    pr.checks === 'failing' ||
+    pr.mergeable === 'conflicting' ||
+    pr.verification?.status === 'failed';
+  const review =
+    pr.reviewDecision === 'changes_requested' ||
+    (pr.unresolvedReviewThreads ?? 0) > 0;
+  if (severe && review) return 3;
+  if (severe) return 2;
+  if (review) return 1;
   return 0;
 }
 
@@ -114,16 +168,17 @@ export interface FilterAndSortPullRequestsOptions {
   watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>;
 }
 
-export function filterAndSortPullRequests(
-  prs: readonly DaemonGitHubPullRequest[],
-  options: FilterAndSortPullRequestsOptions,
-): DaemonGitHubPullRequest[] {
+export function filterAndSortPullRequests<
+  T extends FilterableGitHubPullRequest,
+>(prs: readonly T[], options: FilterAndSortPullRequestsOptions): T[] {
   const { search, quickFilter, sortOrder, watchIndex } = options;
   const filtered = prs.filter((pr) => {
     if (!matchesPrLocalSearch(pr, search)) return false;
     switch (quickFilter) {
       case 'attention':
         return isPrNeedsAttention(pr);
+      case 'ready_to_merge':
+        return isPrReadyToMerge(pr);
       case 'draft':
         return pr.state === 'draft';
       case 'watching':
@@ -150,23 +205,26 @@ export function filterAndSortPullRequests(
 export interface PrQuickFilterCounts {
   all: number;
   attention: number;
+  readyToMerge: number;
   draft: number;
   watching: number;
 }
 
 export function computePrQuickFilterCounts(
-  prs: readonly DaemonGitHubPullRequest[],
+  prs: readonly FilterableGitHubPullRequest[],
   watchIndex?: ReadonlyMap<string, IndexedAutofixPrWatch>,
 ): PrQuickFilterCounts {
   let attention = 0;
+  let readyToMerge = 0;
   let draft = 0;
   let watching = 0;
   for (const pr of prs) {
     if (isPrNeedsAttention(pr)) attention += 1;
+    if (isPrReadyToMerge(pr)) readyToMerge += 1;
     if (pr.state === 'draft') draft += 1;
     if (isPrActivelyWatched(pr, watchIndex)) watching += 1;
   }
-  return { all: prs.length, attention, draft, watching };
+  return { all: prs.length, attention, readyToMerge, draft, watching };
 }
 
 export interface FormattedPrBranchDisplay {

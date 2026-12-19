@@ -9,6 +9,7 @@ import type { PrAttentionState } from './prAttention';
 export type PrSuggestionKind =
   | 'conflict'
   | 'ci'
+  | 'verification'
   | 'review'
   | 'changes'
   | 'comment'
@@ -25,6 +26,7 @@ export function prSuggestions(
   const fixes: PrSuggestionKind[] = [];
   if (attention.hasConflict) fixes.push('conflict');
   if (attention.hasFailingCi) fixes.push('ci');
+  if (attention.hasFailingVerification) fixes.push('verification');
   if (attention.reviewDecision === 'changes_requested') {
     fixes.push('changes');
   } else if (

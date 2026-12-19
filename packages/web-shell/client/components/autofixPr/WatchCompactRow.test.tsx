@@ -457,4 +457,30 @@ describe('WatchCompactRow', () => {
     );
     expect(row()?.textContent).toContain('Interrupted');
   });
+
+  it('renders optional quickAction slot on the collapsed row without expanding', async () => {
+    const onQuick = vi.fn();
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={makeCatalogItem({ bucket: 'ready_to_merge' })}
+        quickAction={
+          <button
+            type="button"
+            data-testid="custom-quick-merge"
+            onClick={onQuick}
+          >
+            Merge
+          </button>
+        }
+      />,
+    );
+    expect(details()).toBeNull();
+    const btn = container?.querySelector<HTMLButtonElement>(
+      '[data-testid="custom-quick-merge"]',
+    );
+    await click(btn ?? null);
+    expect(onQuick).toHaveBeenCalledTimes(1);
+    expect(details()).toBeNull();
+  });
 });

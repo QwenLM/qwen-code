@@ -65,6 +65,7 @@ interface WatchCompactRowCommonProps {
   onExpandedChange?: (expanded: boolean) => void;
   badges?: ReactNode;
   auditBadge?: ReactNode;
+  quickAction?: ReactNode;
   className?: string;
   testId?: string;
 }
@@ -562,6 +563,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
           </div>
           {meta && <div className={styles.lineTwo}>{meta}</div>}
         </div>
+        {props.quickAction}
         <button
           type="button"
           className={styles.toggle}

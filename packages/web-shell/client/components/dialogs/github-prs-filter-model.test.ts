@@ -5,7 +5,6 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { DaemonGitHubPullRequest } from '@qwen-code/sdk/daemon';
 import { indexAutofixPrWatches } from '../../utils/autofixPrWatches';
 import {
   computePrQuickFilterCounts,
@@ -14,14 +13,16 @@ import {
   isLocalOnlySearchQuery,
   isPrActivelyWatched,
   isPrNeedsAttention,
+  isPrReadyToMerge,
   matchesPrLocalSearch,
   nextPrListLimit,
   sanitizeServerSearchQuery,
+  type FilterableGitHubPullRequest,
 } from './github-prs-filter-model';
 
 function makePr(
-  overrides: Partial<DaemonGitHubPullRequest> = {},
-): DaemonGitHubPullRequest {
+  overrides: Partial<FilterableGitHubPullRequest> = {},
+): FilterableGitHubPullRequest {
   return {
     number: 100,
     title: 'Improve PR menu filtering',
@@ -192,9 +193,91 @@ describe('github-prs-filter-model', () => {
     expect(computePrQuickFilterCounts(input, watchIndex)).toEqual({
       all: 3,
       attention: 2,
+      readyToMerge: 1,
       draft: 0,
       watching: 1,
     });
+  });
+
+  it('recognizes conflicts, unresolved review threads, and failing verification in isPrNeedsAttention and supports ready_to_merge quick filter', () => {
+    const ready = makePr({
+      number: 201,
+      state: 'open',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      mergeable: 'mergeable',
+      verification: { status: 'passed' },
+    });
+    const conflicting = makePr({
+      number: 202,
+      state: 'open',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      mergeable: 'conflicting',
+    });
+    const unresolved = makePr({
+      number: 203,
+      state: 'open',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      unresolvedReviewThreads: 2,
+    });
+    const verifyFailed = makePr({
+      number: 204,
+      state: 'open',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      verification: { status: 'failed' },
+    });
+    const draftFlag = makePr({
+      number: 205,
+      state: 'open',
+      isDraft: true,
+      reviewDecision: 'approved',
+      checks: 'passing',
+    });
+    const merged = makePr({
+      number: 206,
+      state: 'merged',
+      reviewDecision: 'approved',
+      checks: 'passing',
+    });
+
+    expect(isPrNeedsAttention(ready)).toBe(false);
+    expect(isPrNeedsAttention(conflicting)).toBe(true);
+    expect(isPrNeedsAttention(unresolved)).toBe(true);
+    expect(isPrNeedsAttention(verifyFailed)).toBe(true);
+
+    expect(isPrReadyToMerge(ready)).toBe(true);
+    expect(isPrReadyToMerge(conflicting)).toBe(false);
+    expect(isPrReadyToMerge(verifyFailed)).toBe(false);
+    expect(isPrReadyToMerge(draftFlag)).toBe(false);
+    expect(isPrReadyToMerge(merged)).toBe(false);
+
+    const all = [
+      ready,
+      conflicting,
+      unresolved,
+      verifyFailed,
+      draftFlag,
+      merged,
+    ];
+    expect(
+      filterAndSortPullRequests(all, {
+        search: '',
+        quickFilter: 'ready_to_merge',
+        sortOrder: 'updated',
+      }).map((p) => p.number),
+    ).toEqual([201, 203]);
+    expect(
+      filterAndSortPullRequests(all, {
+        search: '',
+        quickFilter: 'attention',
+        sortOrder: 'attentionFirst',
+      })
+        .map((p) => p.number)
+        .sort((a, b) => a - b),
+    ).toEqual([202, 203, 204]);
   });
 
   it('breaks attentionFirst ties by PR number descending while updated stays pure updatedAt order', () => {
@@ -285,7 +368,13 @@ describe('github-prs-filter-model', () => {
     expect(draftOnly.map((p) => p.number)).toEqual([12]);
 
     const counts = computePrQuickFilterCounts(input);
-    expect(counts).toEqual({ all: 3, attention: 2, draft: 1, watching: 0 });
+    expect(counts).toEqual({
+      all: 3,
+      attention: 2,
+      readyToMerge: 0,
+      draft: 1,
+      watching: 0,
+    });
   });
 
   it('formats stacked PR target branches when baseRefName is non-default', () => {

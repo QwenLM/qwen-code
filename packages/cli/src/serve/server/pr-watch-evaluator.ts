@@ -40,6 +40,13 @@ export interface PrWatchMergeQueueRemoval {
   reason?: string | null;
 }
 
+export interface PrWatchEvalVerification {
+  status?: string;
+  headSha?: string;
+  verdict?: string;
+  summary?: string;
+}
+
 export interface PrWatchEvalState {
   startedAt: string;
   headSha?: string;
@@ -54,6 +61,7 @@ export interface PrWatchEvalState {
   checksAwaitedSince?: string | null;
   conflicting: boolean;
   mergeQueueRemovalId?: string | null;
+  verification?: PrWatchEvalVerification | null;
 }
 
 export interface PrWatchEvalDetail {
@@ -71,6 +79,7 @@ export interface PrWatchEvalDetail {
    * {@link PR_WATCH_NO_CHECKS_MS} is actionable).
    */
   checksAlwaysReport?: boolean;
+  verification?: PrWatchEvalVerification | null;
 }
 
 export type PrWatchEvalChange =
@@ -80,6 +89,7 @@ export type PrWatchEvalChange =
   | { kind: 'no-checks' }
   | { kind: 'conflict' }
   | { kind: 'merge-queue-removed'; reason: string | null }
+  | { kind: 'verification-failed'; headSha: string; summary?: string }
   | { kind: 'merged' }
   | { kind: 'closed' };
 
@@ -97,6 +107,28 @@ export interface CreatePrWatchEvalStateOptions {
 
 const ACTIONS_RUN_URL_PATTERN =
   /^(https?:\/\/[^/]+\/[^/]+\/[^/]+\/actions\/runs\/\d+)(?:[/?#]|$)/i;
+
+const VERIFICATION_HEX_SHA_RE = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * Case-insensitive 7–64 hex prefix match between a verification report's
+ * headSha and the PR's current headSha.
+ */
+export function verificationHeadMatches(
+  verificationHeadSha: string | null | undefined,
+  prHeadSha: string | null | undefined,
+): boolean {
+  const a =
+    typeof verificationHeadSha === 'string' ? verificationHeadSha.trim() : '';
+  const b = typeof prHeadSha === 'string' ? prHeadSha.trim() : '';
+  if (!a || !b) return false;
+  if (!VERIFICATION_HEX_SHA_RE.test(a) || !VERIFICATION_HEX_SHA_RE.test(b)) {
+    return false;
+  }
+  const aLower = a.toLowerCase();
+  const bLower = b.toLowerCase();
+  return aLower.startsWith(bLower) || bLower.startsWith(aLower);
+}
 
 /**
  * Extracts a canonical workflow-run key from a check URL when it points to a
@@ -190,6 +222,13 @@ export function createPrWatchEvalState(
       conflicting: endedWatch.conflicting,
       ...(endedWatch.mergeQueueRemovalId !== undefined
         ? { mergeQueueRemovalId: endedWatch.mergeQueueRemovalId }
+        : {}),
+      ...(endedWatch.verification !== undefined
+        ? {
+            verification: endedWatch.verification
+              ? { ...endedWatch.verification }
+              : null,
+          }
         : {}),
     };
     return inherited;
@@ -501,7 +540,54 @@ export function evaluatePrWatch(
     }
   }
 
-  // 7. Baseline exit & `checksPending` calculation.
+  // 7. Sandboxed verification failure (matched to current headSha, deduped per head).
+  const prevReportedVerificationFailure =
+    watch.verification?.status === 'failed' &&
+    verificationHeadMatches(watch.verification.headSha, nextHeadSha);
+  const detailVerification = detail.verification;
+  const detailVerificationFailedForHead =
+    detailVerification?.status === 'failed' &&
+    verificationHeadMatches(detailVerification.headSha, nextHeadSha);
+
+  let nextVerification: PrWatchEvalVerification | null | undefined =
+    watch.verification &&
+    verificationHeadMatches(watch.verification.headSha, nextHeadSha)
+      ? watch.verification
+      : undefined;
+  if (detailVerification !== undefined) {
+    if (detailVerification === null) {
+      nextVerification = null;
+    } else if (
+      verificationHeadMatches(detailVerification.headSha, nextHeadSha)
+    ) {
+      nextVerification = { ...detailVerification };
+    }
+  }
+
+  if (
+    detailVerificationFailedForHead &&
+    !prevReportedVerificationFailure &&
+    nextHeadSha !== undefined &&
+    (!baselineAll || watch.checksPending === true)
+  ) {
+    const summary =
+      typeof detailVerification?.summary === 'string' &&
+      detailVerification.summary.trim().length > 0
+        ? detailVerification.summary.trim()
+        : undefined;
+    changes.push({
+      kind: 'verification-failed',
+      headSha: nextHeadSha,
+      ...(summary !== undefined ? { summary } : {}),
+    });
+    nextVerification = {
+      ...detailVerification,
+      status: 'failed',
+      headSha: detailVerification.headSha ?? nextHeadSha,
+    };
+  }
+
+  // 8. Baseline exit & `checksPending` calculation.
   // Only a read that cannot be trusted to show checks leaves the baseline open.
   let nextAwaitingBaseline = watch.awaitingBaseline;
   if (nextAwaitingBaseline !== undefined) {
@@ -540,6 +626,9 @@ export function evaluatePrWatch(
     conflicting: nextConflicting,
     ...(nextMergeQueueRemovalId !== undefined
       ? { mergeQueueRemovalId: nextMergeQueueRemovalId }
+      : {}),
+    ...(nextVerification !== undefined
+      ? { verification: nextVerification }
       : {}),
   };
 

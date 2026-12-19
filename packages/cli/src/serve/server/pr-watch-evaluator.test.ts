@@ -10,6 +10,7 @@ import {
   createPrWatchEvalState,
   evaluatePrWatch,
   extractApprovalKey,
+  verificationHeadMatches,
   type PrWatchCheckEntry,
   type PrWatchEvalDetail,
   type PrWatchEvalState,
@@ -665,6 +666,210 @@ describe('pr-watch-evaluator', () => {
       expect(extractApprovalKey(check('Plain Check', 'action-required'))).toBe(
         'Plain Check',
       );
+    });
+  });
+
+  describe('sandboxed verification failures', () => {
+    const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const HEAD_B = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
+
+    it('matches 7-64 hex SHAs case-insensitively and rejects invalid or mismatched SHAs', () => {
+      expect(verificationHeadMatches('A1B2C3D', HEAD_A)).toBe(true);
+      expect(verificationHeadMatches(HEAD_A, 'a1b2c3d')).toBe(true);
+      expect(verificationHeadMatches('a1b2c3', HEAD_A)).toBe(false);
+      expect(verificationHeadMatches('zzzzzzz', HEAD_A)).toBe(false);
+      expect(verificationHeadMatches('a'.repeat(65), HEAD_A)).toBe(false);
+      expect(verificationHeadMatches(HEAD_B, HEAD_A)).toBe(false);
+      expect(verificationHeadMatches(undefined, HEAD_A)).toBe(false);
+    });
+
+    it('emits verification-failed once per head (with prefix/case match), dedups repeats, and re-alerts on a new head', () => {
+      const base = evaluatePrWatch(
+        makeState(),
+        makeDetail({
+          headSha: HEAD_A,
+          verification: { status: 'running', headSha: HEAD_A },
+        }),
+        START_MS,
+      ).next;
+
+      const failed = evaluatePrWatch(
+        base,
+        makeDetail({
+          headSha: HEAD_A,
+          verification: {
+            status: 'failed',
+            headSha: 'A1B2C3D',
+            verdict: 'findings',
+            summary: '  2 assertions failed in sandbox  ',
+          },
+        }),
+        START_MS + 10_000,
+      );
+      expect(failed.changes).toEqual([
+        {
+          kind: 'verification-failed',
+          headSha: HEAD_A,
+          summary: '2 assertions failed in sandbox',
+        },
+      ]);
+      expect(failed.next.verification?.status).toBe('failed');
+
+      // Same head repeated (full SHA, different casing) stays silent.
+      const repeat = evaluatePrWatch(
+        failed.next,
+        makeDetail({
+          headSha: HEAD_A,
+          verification: {
+            status: 'failed',
+            headSha: HEAD_A.toUpperCase(),
+            summary: '2 assertions failed in sandbox',
+          },
+        }),
+        START_MS + 20_000,
+      );
+      expect(repeat.changes).toEqual([]);
+
+      // Same head with different casing and omitted verification preserves dedup.
+      const uppercaseNoVerify = evaluatePrWatch(
+        repeat.next,
+        makeDetail({ headSha: HEAD_A.toUpperCase() }),
+        START_MS + 24_000,
+      );
+      expect(uppercaseNoVerify.changes).toEqual([]);
+
+      // Unrelated stale-head or missing-head verification does not wipe dedup.
+      const withMissingHead = evaluatePrWatch(
+        uppercaseNoVerify.next,
+        makeDetail({
+          headSha: HEAD_A,
+          verification: { status: 'failed' },
+        }),
+        START_MS + 25_000,
+      );
+      expect(withMissingHead.changes).toEqual([]);
+      const repeatAfterMissing = evaluatePrWatch(
+        withMissingHead.next,
+        makeDetail({
+          headSha: HEAD_A,
+          verification: { status: 'failed', headSha: HEAD_A },
+        }),
+        START_MS + 26_000,
+      );
+      expect(repeatAfterMissing.changes).toEqual([]);
+
+      // New head with matching failed verification re-alerts; blank summary is omitted.
+      const newHeadFailed = evaluatePrWatch(
+        repeatAfterMissing.next,
+        makeDetail({
+          headSha: HEAD_B,
+          verification: {
+            status: 'failed',
+            headSha: HEAD_B.slice(0, 10),
+            summary: '   ',
+          },
+        }),
+        START_MS + 30_000,
+      );
+      expect(newHeadFailed.changes).toEqual([
+        { kind: 'verification-failed', headSha: HEAD_B },
+      ]);
+    });
+
+    it('ignores stale-head verification failures and baselines pre-existing failures silently', () => {
+      const first = evaluatePrWatch(
+        makeState(),
+        makeDetail({
+          headSha: HEAD_A,
+          verification: {
+            status: 'failed',
+            headSha: HEAD_A,
+            summary: 'old failure',
+          },
+        }),
+        START_MS,
+      );
+      expect(first.changes).toEqual([]);
+      expect(first.next.verification?.status).toBe('failed');
+
+      // Re-reading the baselined failure on the same head stays silent.
+      const second = evaluatePrWatch(
+        first.next,
+        makeDetail({
+          headSha: HEAD_A,
+          verification: {
+            status: 'failed',
+            headSha: HEAD_A,
+            summary: 'old failure',
+          },
+        }),
+        START_MS + 5_000,
+      );
+      expect(second.changes).toEqual([]);
+
+      // Stale verification pointing at HEAD_A after moving to HEAD_B is ignored.
+      const stale = evaluatePrWatch(
+        second.next,
+        makeDetail({
+          headSha: HEAD_B,
+          verification: {
+            status: 'failed',
+            headSha: HEAD_A,
+            summary: 'stale failure',
+          },
+        }),
+        START_MS + 10_000,
+      );
+      expect(stale.changes).toEqual([]);
+      expect(stale.next.verification).toBeUndefined();
+    });
+
+    it('preserves verification baseline across endedWatch inheritance and emits on checksPendingAtStart', () => {
+      const first = evaluatePrWatch(
+        createPrWatchEvalState({
+          startedAt: START_ISO,
+          checksPendingAtStart: true,
+        }),
+        makeDetail({
+          headSha: HEAD_A,
+          verification: {
+            status: 'failed',
+            headSha: HEAD_A,
+            summary: 'first-read sandbox fail',
+          },
+        }),
+        START_MS + 5_000,
+      );
+      expect(first.changes).toEqual([
+        {
+          kind: 'verification-failed',
+          headSha: HEAD_A,
+          summary: 'first-read sandbox fail',
+        },
+      ]);
+
+      const closed = evaluatePrWatch(
+        first.next,
+        makeDetail({ state: 'closed', headSha: HEAD_A }),
+        START_MS + 10_000,
+      );
+      const reopened = createPrWatchEvalState({
+        startedAt: new Date(START_MS + 20_000).toISOString(),
+        endedWatch: closed.next,
+      });
+      const afterReopen = evaluatePrWatch(
+        reopened,
+        makeDetail({
+          headSha: HEAD_A,
+          verification: {
+            status: 'failed',
+            headSha: HEAD_A,
+            summary: 'first-read sandbox fail',
+          },
+        }),
+        START_MS + 25_000,
+      );
+      expect(afterReopen.changes).toEqual([]);
     });
   });
 });

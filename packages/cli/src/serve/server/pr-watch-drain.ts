@@ -27,6 +27,7 @@ import {
   prWatchIdentityFromUrl,
   targetEndpointHost,
 } from './pr-watch-observation.js';
+import { verificationHeadMatches } from './pr-watch-evaluator.js';
 import { DaemonDrainingError } from './session-archive.js';
 import {
   claimPrWatchOwnership,
@@ -515,6 +516,29 @@ function displayUrl(
   }
 }
 
+function formatFailingVerificationLine(
+  state: PrWatchState,
+): string | undefined {
+  const verification = state.verification;
+  if (
+    verification?.status !== 'failed' ||
+    !verificationHeadMatches(verification.headSha, state.headSha)
+  ) {
+    return undefined;
+  }
+  const parts: string[] = ['failed'];
+  if (verification.reason) parts.push(`reason=${verification.reason}`);
+  if (
+    typeof verification.assertionsFailed === 'number' &&
+    typeof verification.assertionsTotal === 'number'
+  ) {
+    parts.push(
+      `assertions=${verification.assertionsFailed}/${verification.assertionsTotal} failed`,
+    );
+  }
+  return `Verification: ${parts.join(', ')}`;
+}
+
 export function buildDrainPrompt(
   state: PrWatchState,
   entry: PrWatchPendingEntry,
@@ -539,6 +563,7 @@ export function buildDrainPrompt(
     actions !== undefined
       ? resolveBoundActionTemplate(actions, recipient.role, entry.type)
       : undefined;
+  const verificationLine = formatFailingVerificationLine(state);
   const dataLines = [
     `Repo: ${repo}`,
     `PR: #${identity.number}`,
@@ -546,6 +571,7 @@ export function buildDrainPrompt(
     `URL: ${url}`,
     `Event: ${entry.type}`,
     `Summary: ${entry.summary}`,
+    ...(verificationLine ? [verificationLine] : []),
   ];
   return buildBoundEventPrompt({
     platform: 'GitHub',
