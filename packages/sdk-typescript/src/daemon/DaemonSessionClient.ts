@@ -93,7 +93,6 @@ import type {
   RateSessionTurnResult,
   SetModelResult,
   SessionMetadataResult,
-  DaemonSessionPrInfo,
 } from './types.js';
 import type {
   CreateStandaloneSessionOptions,
@@ -1751,12 +1750,9 @@ export class DaemonSessionClient {
     return await this.client.detachSession(this.sessionId, this.clientId, opts);
   }
 
-  async updateMetadata(metadata: {
-    displayName?: string;
-    /** Best-effort initial title for a session without a custom title. */
-    initialDisplayName?: string;
-    pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
-  }): Promise<SessionMetadataResult> {
+  async updateMetadata(
+    metadata: import('./session-pr.js').SessionMetadataInput,
+  ): Promise<SessionMetadataResult> {
     const result = await this.client.updateSessionMetadata(
       this.sessionId,
       metadata,

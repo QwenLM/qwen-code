@@ -97,6 +97,8 @@ interface EnvironmentPanelProps {
   onOpenGitWorktrees?: () => void;
   onOpenGitLog?: () => void;
   onOpenGitPrs?: () => void;
+  onCreateWorktreeBranch?: (name: string) => Promise<void>;
+  onHandoff?: (to: 'local' | 'worktree') => Promise<void>;
   onOpenAgent?: (task: DaemonSessionAgentTaskStatus) => void;
   onOpenAgentWorkflow?: () => void;
   onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
@@ -240,6 +242,8 @@ export function EnvironmentPanel({
   onOpenGitWorktrees,
   onOpenGitLog,
   onOpenGitPrs,
+  onCreateWorktreeBranch,
+  onHandoff,
   onOpenAgent,
   onOpenAgentWorkflow,
   onOpenSubSession,
@@ -558,6 +562,8 @@ export function EnvironmentPanel({
                   onOpenWorktrees={onOpenGitWorktrees}
                   onOpenLog={onOpenGitLog}
                   onOpenPrs={onOpenGitPrs}
+                  onCreateWorktreeBranch={onCreateWorktreeBranch}
+                  onHandoff={onHandoff}
                 >
                   <button
                     type="button"

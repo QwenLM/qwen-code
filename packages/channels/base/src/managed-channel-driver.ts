@@ -43,15 +43,8 @@ export const MANAGED_INSTANCE_SCOPED_REFUSALS: ReadonlySet<string> = new Set([
 
 const CHANNEL_NOT_FOUND = 'channel_not_found';
 
-export interface ManagedPendingRecord {
+export interface ManagedHeldRecord {
   eventId: string;
-  /**
-   * The full admission, persisted because the provider acks a frame on receipt
-   * and never redelivers it: after a restart the claim re-drives this exact
-   * event, never a rebuilt one.
-   */
-  event: ManagedInboundEvent;
-  inputId?: string;
   /**
    * Set while the instance-scoped stall holds this claim: the stall flag is
    * in-memory, so the marker is what re-arms it after a restart, and the claim
@@ -60,10 +53,20 @@ export interface ManagedPendingRecord {
   held?: boolean;
 }
 
+export interface ManagedPendingRecord extends ManagedHeldRecord {
+  /**
+   * The full admission, persisted because the provider acks a frame on receipt
+   * and never redelivers it: after a restart the claim re-drives this exact
+   * event, never a rebuilt one.
+   */
+  event: ManagedInboundEvent;
+  inputId?: string;
+}
+
 export interface ManagedOutboundRecord {
   deliveryId: string;
   ordinal: number;
-  messageId: string;
+  messageId?: string;
   /**
    * Set once the provider answered. A crash before the control plane's own
    * answer replays this receipt idempotently — never a uniform unknown — so a
@@ -73,7 +76,7 @@ export interface ManagedOutboundRecord {
 }
 
 export interface ManagedLedgerState<
-  TPending extends ManagedPendingRecord = ManagedPendingRecord,
+  TPending extends ManagedHeldRecord = ManagedPendingRecord,
   TOutbound extends ManagedOutboundRecord = ManagedOutboundRecord,
 > {
   version: 1;
@@ -87,7 +90,7 @@ export interface ManagedLedgerState<
   instanceRefusals?: number;
   pending: TPending[];
   outbound: TOutbound[];
-  recent: string[];
+  recent?: string[];
 }
 
 // Mirror the email credential rule: a copy-paste trailing newline or an
@@ -208,6 +211,8 @@ export function managedSettledDeliveryState(
   return undefined;
 }
 
+export type ManagedSettledReason = 'admitted' | 'refused' | 'policy_drop';
+
 export interface ManagedChannelDriverOptions {
   readonly label: string;
   readonly controlPlane: ManagedChannelControlPlane;
@@ -217,46 +222,79 @@ export interface ManagedChannelDriverOptions {
   readonly persist: () => void;
   readonly recentLimit?: number;
   /**
-   * When true, format local ledger persistence errors via `(error.cause ?? error)`
-   * rather than `String(error)` so ENOSPC/EACCES stay distinguishable
-   * (#17432 R1-3). DingTalk opts in; WeCom keeps `String(error)`.
+   * Noun used in refusal diagnostics (`every <noun> is refused`, `the <noun> is
+   * skipped`). Defaults to `'message'`; GitHub passes `'comment'`.
+   */
+  readonly itemNoun?: string;
+  /**
+   * Policy re-check evaluated before re-driving each persisted pending claim.
+   * Defaults to `isManagedSenderAllowed(policy, event.senderId)`; GitHub also
+   * enforces its repository allowlist.
+   */
+  readonly isPendingAllowed?: (event: ManagedInboundEvent) => boolean;
+  /**
+   * Reason phrase inserted into the policy-drop log line. Defaults to
+   * `'the current sender policy'`; GitHub names the repo allowlist too.
+   */
+  readonly policyDropReason?: string;
+  /**
+   * Optional custom settled-event recorder returning a rollback closure for
+   * settle-persist failures. Defaults to appending `eventId` to `state.recent`
+   * on `'admitted'` and `'refused'`; GitHub records into
+   * `state.cursor.dispatchedComments` across all three reasons.
+   */
+  readonly recordSettledEvent?: (
+    eventId: string,
+    reason: ManagedSettledReason,
+  ) => () => void;
+  /**
+   * Optional callback invoked before `ensureRegistered` rethrows a registration
+   * failure (email uses this to emit its 4xx-vs-unanswered line).
+   */
+  readonly onRegisterError?: (generation: number, error: unknown) => void;
+  /**
+   * When true (default, shared by DingTalk and GitHub), format local ledger
+   * persistence errors via `(error.cause ?? error)` so ENOSPC/EACCES stay
+   * distinguishable (#17432 R1-3). WeCom and email opt out to keep `String(error)`.
    */
   readonly formatPersistErrorWithCause?: boolean;
   /**
-   * When true, a failed persist after an accepted admission rolls back the
-   * in-memory settle and logs a latched line instead of throwing (#17173 R10,
-   * #17432 R1-1/R1-2 — DingTalk). WeCom leaves this off and rethrows.
+   * When true (default, shared by DingTalk and GitHub), a failed persist after
+   * an accepted admission rolls back the in-memory settle and logs a latched
+   * line instead of throwing (#17173 R10, #17432 R1-1/R1-2). WeCom opts out and
+   * rethrows.
    */
   readonly rollbackOnSettlePersistFailure?: boolean;
   /**
-   * When true, persist failures on deterministic refusal / policy drops and
-   * held-claim writes are logged and contained instead of throwing: memory is
-   * already applied and disk keeps the claim, so a restart re-drives it into the
-   * same refusal (DingTalk). WeCom leaves this off and lets the write throw.
+   * When true (default, shared by DingTalk and GitHub), persist failures on
+   * deterministic refusal / policy drops and held-claim writes are logged and
+   * contained instead of throwing: memory is already applied and disk keeps the
+   * claim, so a restart re-drives it into the same refusal. WeCom opts out and
+   * lets the write throw.
    */
   readonly containRefusalPersistFailure?: boolean;
   /**
-   * When true, lifting a stall via a held claim's fresh admission emits an
-   * explicit resume log line explaining the streak reset (WeCom). DingTalk
-   * clears the flag silently, matching its pre-extraction behavior.
+   * When true (WeCom), lifting a stall via a held claim's fresh admission emits
+   * an explicit resume log line explaining the streak reset. Defaults to false
+   * (DingTalk and GitHub clear the flag silently).
    */
   readonly logFreshStallReset?: boolean;
   /**
-   * When true, mark failed registration errors so runPollLoop can latch one
-   * outage line instead of logging every poll interval (WeCom). DingTalk logs
-   * each tick failure plainly.
+   * When true (WeCom), mark failed registration errors so runPollLoop can latch
+   * one outage line instead of logging every poll interval. Defaults to false
+   * (DingTalk and GitHub log each tick failure plainly).
    */
   readonly latchRegistrationErrors?: boolean;
   /**
-   * When true, transient errors during orphan receipt replay log and continue
-   * to the next entry rather than throwing and blocking pullOutbox (WeCom,
-   * round-4 fix). DingTalk rethrows, matching its pre-extraction behavior.
+   * When true (WeCom, round-4 fix), transient errors during orphan receipt
+   * replay log and continue to the next entry rather than throwing and blocking
+   * pullOutbox. Defaults to false (DingTalk, GitHub, and email rethrow).
    */
   readonly containTransientOrphanRefusal?: boolean;
 }
 
 export interface ManagedPreparedSegment {
-  readonly messageId: string;
+  readonly messageId?: string;
   readonly rollback?: () => void;
 }
 
@@ -272,6 +310,19 @@ export interface ManagedOutboxCallbacks<
    * socket heals.
    */
   readonly canClaim?: () => boolean;
+  /**
+   * Optional per-segment readiness check evaluated alongside `isRunning()`
+   * before sending each segment (email guards on an open SMTP transporter).
+   */
+  readonly canSendSegment?: () => boolean;
+  /**
+   * Optional hook invoked when `claimDeliveries` meets a registration refusal
+   * (email logs its `outbox claim` refusal verdict before returning).
+   */
+  readonly onClaimRegistrationRefusal?: (
+    status: unknown,
+    code: unknown,
+  ) => void;
   readonly resolveTarget: (
     delivery: ManagedClaimedDelivery,
   ) => { ok: true; target: TTarget } | { ok: false };
@@ -307,7 +358,7 @@ export interface ManagedOutboxCallbacks<
  * pacing. Providers keep only their transport/codec specifics.
  */
 export class ManagedChannelDriver<
-  TPending extends ManagedPendingRecord = ManagedPendingRecord,
+  TPending extends ManagedHeldRecord = ManagedPendingRecord,
   TOutbound extends ManagedOutboundRecord = ManagedOutboundRecord,
 > {
   registeredGeneration?: number;
@@ -322,6 +373,17 @@ export class ManagedChannelDriver<
   private readonly isRunning: () => boolean;
   private readonly persist: () => void;
   private readonly recentLimit: number;
+  private readonly itemNoun: string;
+  private readonly isPendingAllowed: (event: ManagedInboundEvent) => boolean;
+  private readonly policyDropReason: string;
+  private readonly recordSettledEvent?: (
+    eventId: string,
+    reason: ManagedSettledReason,
+  ) => () => void;
+  private readonly onRegisterError?: (
+    generation: number,
+    error: unknown,
+  ) => void;
   private readonly formatPersistError: (error: unknown) => string;
   private readonly rollbackOnSettlePersistFailure: boolean;
   private readonly containRefusalPersistFailure: boolean;
@@ -337,17 +399,26 @@ export class ManagedChannelDriver<
     this.isRunning = options.isRunning;
     this.persist = options.persist;
     this.recentLimit = options.recentLimit ?? MANAGED_RECENT_LIMIT;
-    this.formatPersistError = options.formatPersistErrorWithCause
-      ? managedPersistErrorText
-      : (error) => String(error);
+    this.itemNoun = options.itemNoun ?? 'message';
+    this.isPendingAllowed =
+      options.isPendingAllowed ??
+      ((event) => isManagedSenderAllowed(this.policy, event.senderId));
+    this.policyDropReason =
+      options.policyDropReason ?? 'the current sender policy';
+    this.recordSettledEvent = options.recordSettledEvent;
+    this.onRegisterError = options.onRegisterError;
+    this.formatPersistError =
+      (options.formatPersistErrorWithCause ?? true)
+        ? managedPersistErrorText
+        : (error) => String(error);
     this.rollbackOnSettlePersistFailure =
-      options.rollbackOnSettlePersistFailure ?? false;
+      options.rollbackOnSettlePersistFailure ?? true;
     this.containRefusalPersistFailure =
-      options.containRefusalPersistFailure ?? false;
-    this.logFreshStallReset = options.logFreshStallReset ?? true;
-    this.latchRegistrationErrors = options.latchRegistrationErrors ?? true;
+      options.containRefusalPersistFailure ?? true;
+    this.logFreshStallReset = options.logFreshStallReset ?? false;
+    this.latchRegistrationErrors = options.latchRegistrationErrors ?? false;
     this.containTransientOrphanRefusal =
-      options.containTransientOrphanRefusal ?? true;
+      options.containTransientOrphanRefusal ?? false;
   }
 
   resetSessionState(): void {
@@ -388,6 +459,7 @@ export class ManagedChannelDriver<
       this.loggedRegistrationFailure = false;
     } catch (error) {
       this.registeredGeneration = 0;
+      this.onRegisterError?.(generation, error);
       // Mark the failure so runPollLoop latches its diagnostic instead of
       // logging one raw line per poll interval for as long as registration is
       // broken.
@@ -399,7 +471,9 @@ export class ManagedChannelDriver<
   }
 
   async resubmitPending(
-    state: ManagedLedgerState<TPending, TOutbound> | undefined,
+    state:
+      | ManagedLedgerState<TPending & ManagedPendingRecord, TOutbound>
+      | undefined,
   ): Promise<void> {
     if (!state) return;
     // Probe held claims first: the stall lifts only on a held claim's fresh
@@ -411,15 +485,16 @@ export class ManagedChannelDriver<
     );
     for (const entry of ordered) {
       if (!this.isRunning()) return;
-      if (!isManagedSenderAllowed(this.policy, entry.event.senderId)) {
+      if (!this.isPendingAllowed(entry.event)) {
         // The policy moved on since the claim: the persisted event drops
         // visibly rather than drive a Session the current policy forbids.
         this.log(
-          `Managed ${this.label} event ${entry.eventId} is refused by the current sender policy; its claim drops.`,
+          `Managed ${this.label} event ${entry.eventId} is refused by ${this.policyDropReason}; its claim drops.`,
         );
         state.pending = state.pending.filter(
           (p) => p.eventId !== entry.eventId,
         );
+        this.recordSettledEvent?.(entry.eventId, 'policy_drop');
         this.liftStallWhenNothingHeld(state, true);
         if (this.containRefusalPersistFailure) {
           try {
@@ -442,7 +517,7 @@ export class ManagedChannelDriver<
   }
 
   async submitPending(
-    state: ManagedLedgerState<TPending, TOutbound>,
+    state: ManagedLedgerState<TPending & ManagedPendingRecord, TOutbound>,
     eventId: string,
     event: ManagedInboundEvent,
   ): Promise<void> {
@@ -488,17 +563,23 @@ export class ManagedChannelDriver<
             if (!this.instanceStalled) {
               this.instanceStalled = true;
               this.log(
-                `Managed ${this.label} stopped admitting: every message is refused with ${String(status)} ${String(code)}; check the instance's --workspace and --actor flags.`,
+                `Managed ${this.label} stopped admitting: every ${this.itemNoun} is refused with ${String(status)} ${String(code)}; check the instance's --workspace and --actor flags.`,
               );
             }
             return;
           }
         }
         this.log(
-          `Managed ${this.label} admission of ${eventId} was refused (${String(status)}); the message is skipped.`,
+          `Managed ${this.label} admission of ${eventId} was refused (${String(status)}); the ${this.itemNoun} is skipped.`,
         );
         state.pending = state.pending.filter((p) => p.eventId !== eventId);
-        state.recent = [...state.recent, eventId].slice(-this.recentLimit);
+        if (this.recordSettledEvent) {
+          this.recordSettledEvent(eventId, 'refused');
+        } else {
+          state.recent = [...(state.recent ?? []), eventId].slice(
+            -this.recentLimit,
+          );
+        }
         this.liftStallWhenNothingHeld(state, true);
         if (this.containRefusalPersistFailure) {
           try {
@@ -538,7 +619,16 @@ export class ManagedChannelDriver<
     // streak, so the first transient refusal after a restart would immediately
     // re-hold instead of paying the first-occurrence drop (#17432 R1-2).
     state.pending = state.pending.filter((entry) => entry.eventId !== eventId);
-    state.recent = [...state.recent, eventId].slice(-this.recentLimit);
+    const rollbackSettled = this.recordSettledEvent
+      ? this.recordSettledEvent(eventId, 'admitted')
+      : (() => {
+          state.recent = [...(state.recent ?? []), eventId].slice(
+            -this.recentLimit,
+          );
+          return () => {
+            state.recent = previousRecent;
+          };
+        })();
     // The stall logic reads the POST-settle pending: the lift arm must not see
     // the held claim this settle is removing.
     const streakReset = !admitted.replayed && wasHeld;
@@ -564,7 +654,7 @@ export class ManagedChannelDriver<
         // memory state would drop the claim from this process's re-drive while
         // disk still holds it (#17173 R10).
         state.pending = previousPending;
-        state.recent = previousRecent;
+        rollbackSettled();
         state.instanceRefusals = previousRefusals;
         this.instanceStalled = previousStalled;
         // Latched like the other outage lines: the rollback keeps the claim
@@ -632,6 +722,10 @@ export class ManagedChannelDriver<
     } catch (error) {
       if (isManagedRegistrationRefusal(error)) {
         this.registeredGeneration = 0;
+        callbacks.onClaimRegistrationRefusal?.(
+          (error as { status?: unknown }).status,
+          (error as { code?: unknown }).code,
+        );
         return;
       }
       throw error;
@@ -676,7 +770,11 @@ export class ManagedChannelDriver<
     }
     const target = resolved.target;
     for (const segment of delivery.segments) {
-      if (!this.isRunning()) return;
+      if (
+        !this.isRunning() ||
+        (callbacks.canSendSegment && !callbacks.canSendSegment())
+      )
+        return;
       const prepared = callbacks.prepareSegment(delivery, segment, target);
       const previousOutbound = state.outbound;
       state.outbound = [
@@ -684,7 +782,9 @@ export class ManagedChannelDriver<
         {
           deliveryId: delivery.deliveryId,
           ordinal: segment.ordinal,
-          messageId: prepared.messageId,
+          ...(prepared.messageId !== undefined
+            ? { messageId: prepared.messageId }
+            : {}),
         } as TOutbound,
       ].slice(-MANAGED_OUTBOUND_LIMIT);
       try {
