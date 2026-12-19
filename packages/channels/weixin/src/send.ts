@@ -113,13 +113,13 @@ export function detectImageMime(data: Buffer): string {
 }
 
 /**
- * `/tmp` and its real path (`/private/tmp` on macOS), or nothing when there is
- * no such folder. On Windows `/tmp` means `\tmp` on the current drive, which
- * usually doesn't exist.
+ * The real path of an allowed directory, or nothing when it doesn't exist:
+ * nothing can be inside it, and it must not block the other directories. On
+ * Windows `/tmp` means `\tmp` on the current drive and is usually missing.
  */
-function posixTmpDirs(): string[] {
+function realDir(dir: string): string[] {
   try {
-    return ['/tmp/', realpathSync('/tmp/') + '/'];
+    return [realpathSync(dir) + '/'];
   } catch {
     return [];
   }
@@ -165,14 +165,15 @@ export function validateImagePath(
     );
   }
 
-  // Build the allowlist: /tmp/ (and macOS real /private/tmp/) where it exists,
-  // os.tmpdir(), plus workspace directories passed by the caller. Use
-  // realpathSync to resolve symlinks (e.g. /tmp → /private/tmp on macOS).
+  // Build the allowlist: /tmp/ (and macOS real /private/tmp/), os.tmpdir(),
+  // plus workspace directories passed by the caller. Use realpathSync to
+  // resolve symlinks (e.g. /tmp → /private/tmp on macOS).
   const ALLOWED_DIRS = [
-    ...posixTmpDirs(),
+    '/tmp/',
+    ...realDir('/tmp/'),
     tmpdir() + '/',
-    realpathSync(tmpdir()) + '/',
-    ...workspaceDirs.map((d) => realpathSync(resolve(d)) + '/'),
+    ...realDir(tmpdir()),
+    ...workspaceDirs.flatMap((d) => realDir(resolve(d))),
   ];
 
   if (!ALLOWED_DIRS.some((dir) => isInsideAllowedDir(real, dir))) {
