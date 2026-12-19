@@ -585,6 +585,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
 // Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
 // Re-track with the same 713 / 1,713 margins.
+// Merging main 00b38be88083 (after 02a0eb29a159) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN i18n catalogs inlined into
+// the transcript entry measures 2,171,556 injected JS bytes on Node 22.23.4
+// x64 (component CSS 2,014,921), +604 over the 2,170,952 row above (measured
+// on Node 24.22.1). This PR's interactive shell-queue and quick-history
+// components remain outside the document entry; third-party inputs are
+// unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
 // Merging main 02a0eb29a159 (81 commits through #21191 compaction-settings
 // shortcut removal, #21147 ACP SDK 0.22.1, #21118 mobile Session Overview,
 // #21057 Inbox Agent, #21025 turn bookmarks, #20396 MCP env expansion, #20989
@@ -605,6 +613,31 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // state, and three transcript-inlined catalog keys across EN, ZH-CN and AR)
 // measures 2,172,843 injected JS bytes on Node 26.12.1 (component CSS
 // 2,016,376, separate). Re-track with the same 713 / 1,713 margins.
+// Merging main 06e53fd61cc4 (with #21192's compact background-task completion
+// row) plus this PR's six queue.shell*/shellHistory.* keys in the EN/ZH-CN
+// catalogs inlined into the transcript entry measures 2,173,415 injected JS
+// bytes on Node 22.23.4 x64 (component CSS 2,018,036), +572 over the 2,172,843
+// row above (measured on Node 26.12.1). This PR's interactive shell-queue and
+// quick-history components remain outside the document entry; third-party
+// inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the
+// same 713 / 1,713 margins.
+// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
+// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
+// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
+// Merging main c245228e00a7 plus this PR's six queue.shell*/shellHistory.*
+// keys in the EN/ZH-CN catalogs inlined into the transcript entry measures
+// 2,173,820 injected JS bytes on Node 22.23.4 x64 (component CSS 2,017,923),
+// +499 over the 2,173,321 row above (measured on Node 26.12.1). This PR's
+// interactive shell-queue and quick-history components remain outside the
+// document entry; third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
+// Merging main cf0ba58259e9 (through #21207 and #21238) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN catalogs inlined into the
+// transcript entry measures 2,175,178 injected JS bytes on Node 22.23.4 x64
+// (component CSS 2,018,295), +1,358 over the 2,173,820 row above. This PR's
+// interactive components remain outside the document entry; third-party inputs
+// are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
 // Merging main 268a15438750 (18 commits: #21183 mobile turn headers, #21192
 // compact background-task row, #21175 Event Inbox Copilot, #21198 model row
 // reveal, #21205 inline follow-ups, #21251 CodeQL split, managed-agent
@@ -632,9 +665,6 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // outside the transcript entry and this PR's transcript stubs keep the bundle
 // below main's own pin. The FORBIDDEN_DOCUMENT_INPUTS guard passes; pin
 // unchanged, re-tracked with the same 713 / 1,713 margins.
-// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
-// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
-// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
 // Merging main a13497a89386 (2 commits since 8aa5ee62ecc8: #21229 core
 // repetitive-call compaction recovery, #20280 PR comment excerpts) with this
 // PR's compression feedback/cancel work measures 2,173,252 injected JS bytes
@@ -658,6 +688,20 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR-watch health labels and unified autofix-pr round flow measures 2,174,220
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
 // Re-track with the same 713 / 1,713 margins.
+// Merging main bc54c81867f8 (through #21359) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN catalogs inlined into the
+// transcript entry measures 2,176,338 injected JS bytes on Node 22.23.4 x64
+// (component CSS 2,018,295), +2,118 over the 2,174,220 row above (measured on
+// Node 26.12.1). This PR's interactive shell-queue and quick-history
+// components remain outside the document entry; third-party inputs are
+// unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main 5e03aefe1085 (through #21333) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN catalogs inlined into the
+// transcript entry measures 2,176,398 injected JS bytes on Node 22.23.4 x64
+// (component CSS 2,018,295), +60 over the 2,176,338 row above. Third-party
+// inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the
+// same 713 / 1,713 margins.
 // Merging main 5e03aefe1085 (through #20553 composer compression strip and
 // #21320) with this PR's compression feedback/cancel work — unifying the S1
 // feedback layer with the S2 cancelCompress engine and keeping both the
@@ -668,7 +712,16 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // Keep the higher main 5e4f5f11656 measurement of 2,175,911 JS bytes on
 // Node 22.24.0. The nightly version added 26 bytes, taking #21393 four
 // bytes over the former 2,175,933 ceiling.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_911;
+// Merging main f783b14e4822 (62 commits through #20789 PR unbinding, #21185
+// Session Supervisor, #21380 sidebar status polish, #21420 tool replay detail
+// toggles, and #21310 mock-route E2E timing) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN catalogs inlined into the
+// transcript entry measures 2,176,739 injected JS bytes on Node 22.23.4 x64
+// (component CSS 2,019,339), +341 over the 2,176,398 row above. This PR's
+// interactive shell-queue and quick-history components remain outside the
+// document entry; third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_176_739;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
