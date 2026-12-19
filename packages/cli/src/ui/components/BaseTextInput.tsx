@@ -93,6 +93,8 @@ export interface BaseTextInputProps {
   renderLine?: (opts: RenderLineOptions) => ReactNode;
   /** Enable click-to-position-cursor (alternate-screen / ui.useTerminalBuffer mode). */
   mouseEnabled?: boolean;
+  /** Active vim mode, so external-editor edits respect NORMAL cursor placement. */
+  vimMode?: 'NORMAL' | 'INSERT';
 }
 
 // ─── Default line renderer ──────────────────────────────────
@@ -217,6 +219,7 @@ export const BaseTextInput = ({
   isActive = true,
   renderLine = defaultRenderLine,
   mouseEnabled: requestedMouseEnabled,
+  vimMode,
 }: BaseTextInputProps): ReactNode => {
   const isVpMode = useVirtualViewport();
   const mouseTrackingEnabled = useMouseTrackingEnabled();
@@ -301,7 +304,7 @@ export const BaseTextInput = ({
 
       // Ctrl+X Ctrl+E → open in external editor
       if (keyMatchers[Command.OPEN_EXTERNAL_EDITOR](key)) {
-        buffer.openInExternalEditor();
+        buffer.openInExternalEditor({ vimMode });
         return;
       }
 
@@ -324,7 +327,7 @@ export const BaseTextInput = ({
       // Fallthrough — delegate to buffer's built-in input handler
       buffer.handleInput(key);
     },
-    [buffer, onSubmit, onKeypress],
+    [buffer, onSubmit, onKeypress, vimMode],
   );
 
   useKeypress(handleKey, { isActive });

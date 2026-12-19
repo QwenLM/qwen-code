@@ -15,6 +15,7 @@ import {
 import { execFile, execFileSync } from 'child_process';
 import { cpLen, cpSlice } from '../utils/textUtils.js';
 import { writeOsc52 } from '../utils/clipboardUtils.js';
+import { Command, keyMatchers } from '../keyMatchers.js';
 
 export type VimMode = 'NORMAL' | 'INSERT';
 
@@ -1175,6 +1176,14 @@ export function useVim(
         normalizedKey = normalizeKey(key);
       } catch (error) {
         debugLogger.warn('Malformed key input in vim mode:', key, error);
+        return false;
+      }
+
+      // Ctrl+X is the external-editor binding in InputPrompt; never consume it.
+      // Clear count/operator first so a half-typed command does not fire after
+      // the editor closes.
+      if (keyMatchers[Command.OPEN_EXTERNAL_EDITOR](normalizedKey)) {
+        dispatch({ type: 'CLEAR_PENDING_STATES' });
         return false;
       }
 
