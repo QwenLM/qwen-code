@@ -63,6 +63,7 @@ import {
 import { isSessionArchivedHttpError } from '../daemon/session/httpErrors';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
+import { readSessionSort, type SessionSort } from './sidebar/SessionSortMenu';
 import {
   hasMultipleWorkspaces,
   mergeSessionsById,
@@ -74,6 +75,37 @@ import type { WebShellAssistantTurnSettledEvent } from '../customization';
 import styles from './SplitView.module.css';
 
 const MAX_PANES = MAX_SPLIT_PANES;
+
+// Stable newest-first order for the picker. A row without a usable timestamp
+// sorts after dated rows (matching the daemon's "unknown times sort last");
+// when every row lacks the field, the stable sort keeps the daemon's order.
+function compareAvailableSessions(
+  a: DaemonSessionSummary,
+  b: DaemonSessionSummary,
+  sort: SessionSort,
+  organizationEnabled: boolean,
+): number {
+  if (organizationEnabled) {
+    const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
+    if (byPinned !== 0) return byPinned;
+  }
+  const aMs = Date.parse(
+    (sort === 'lastUserPromptAt'
+      ? a.lastUserPromptAt
+      : (a.updatedAt ?? a.createdAt)) ?? '',
+  );
+  const bMs = Date.parse(
+    (sort === 'lastUserPromptAt'
+      ? b.lastUserPromptAt
+      : (b.updatedAt ?? b.createdAt)) ?? '',
+  );
+  const aValid = Number.isFinite(aMs);
+  const bValid = Number.isFinite(bMs);
+  if (!aValid && !bValid) return 0;
+  if (!aValid) return 1;
+  if (!bValid) return -1;
+  return bMs - aMs;
+}
 
 // A deterministic 409 that is not the not-found answer: the daemon knows the
 // id but refuses to serve it as a standalone session (a session-id case
@@ -276,6 +308,20 @@ export function SplitView({
     connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE) ??
     false;
   const workspace = useWorkspace();
+  const questionSortSupported =
+    connection.capabilities?.features?.includes(
+      'session_last_user_prompt_sort',
+    ) === true;
+  const sortHost = (workspace.baseUrl || window.location.origin).replace(
+    /\/+$/,
+    '',
+  );
+  const [sessionSort, setSessionSort] = useState<SessionSort>(() =>
+    readSessionSort(sortHost),
+  );
+  const effectiveSessionSort = questionSortSupported
+    ? sessionSort
+    : 'updatedAt';
   // The picker reads two source-scoped pages, never one unfiltered page: the
   // daemon clamps every list to 100 rows, so an unfiltered request lets newer
   // `channel` rows fill the only page the picker reads and hide the ordinary
@@ -284,6 +330,7 @@ export function SplitView({
     autoLoad: true,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active' as const,
+    ...(questionSortSupported ? { sortBy: effectiveSessionSort } : {}),
     ...(organizationEnabled
       ? { view: 'organized' as const, group: 'all' }
       : {}),
@@ -336,7 +383,13 @@ export function SplitView({
     // must not be pruned on catalog absence.
     notReadyCwds: otherNotReadyCwds,
     reload: reloadOther,
-  } = useOtherWorkspaceSessions(includeOtherWorkspaces && !workspaceCwd);
+  } = useOtherWorkspaceSessions(
+    includeOtherWorkspaces && !workspaceCwd,
+    undefined,
+    undefined,
+    undefined,
+    questionSortSupported ? effectiveSessionSort : undefined,
+  );
   // Same two-page split for the fan-out, so another workspace's bound task
   // sessions reach the picker without widening its default page.
   const {
@@ -349,6 +402,7 @@ export function SplitView({
     undefined,
     undefined,
     SCHEDULED_TASK_SESSION_SOURCE_TYPE,
+    questionSortSupported ? effectiveSessionSort : undefined,
   );
   const allSessions = useMemo(
     () =>
@@ -458,6 +512,14 @@ export function SplitView({
   // the derived state and the async prune continuation on the same set.
   const paneIds = sessionIdsControlled ? normalizedSessionIds : statePaneIds;
   const [pickerOpen, setPickerOpen] = useState(false);
+  const handlePickerOpenChange = (open: boolean) => {
+    if (open) {
+      // The mode can change while the picker is closed; resolve it before
+      // opening so the request and rows match the sidebar.
+      setSessionSort(readSessionSort(sortHost));
+    }
+    setPickerOpen(open);
+  };
   const [activePaneId, setActivePaneId] = useState(paneIds[0]);
   const [pendingPaneIds, setPendingPaneIds] = useState<Set<string>>(new Set());
   const [paneFocusId, setPaneFocusId] = useState<string | null>(null);
@@ -1001,14 +1063,23 @@ export function SplitView({
 
   const available = useMemo(
     () =>
-      allSessions.filter(
-        (session) =>
-          !paneIds.includes(session.sessionId) &&
-          !session.scheduledTaskPending &&
-          (isSplitViewSessionSource(session.sourceType) ||
-            session.sourceType === 'qwen-live'),
-      ),
-    [allSessions, paneIds],
+      allSessions
+        .filter(
+          (session) =>
+            !paneIds.includes(session.sessionId) &&
+            !session.scheduledTaskPending &&
+            (isSplitViewSessionSource(session.sourceType) ||
+              session.sourceType === 'qwen-live'),
+        )
+        .sort((a, b) =>
+          compareAvailableSessions(
+            a,
+            b,
+            effectiveSessionSort,
+            organizationEnabled,
+          ),
+        ),
+    [allSessions, paneIds, effectiveSessionSort, organizationEnabled],
   );
   const pickerTitleFor = useCallback(
     (session: DaemonSessionSummary) =>
@@ -1113,7 +1184,7 @@ export function SplitView({
         )}
         <SplitViewSessionPicker
           open={pickerOpen}
-          onOpenChange={setPickerOpen}
+          onOpenChange={handlePickerOpenChange}
           disabled={!canAdd}
           sessions={available}
           showWorkspaceTag={multiWorkspace}

@@ -23,6 +23,8 @@ interface ScopedSessionsOptions {
   sourceType?: string | null;
   /** List live bridge sessions only, so closed history cannot hide them. */
   liveOnly?: boolean;
+  /** Server-side ordering; omitted keeps the daemon default (`updatedAt`). */
+  sortBy?: 'updatedAt' | 'lastUserPromptAt';
 }
 
 export function useScopedSessions(
@@ -40,6 +42,7 @@ export function useScopedSessions(
     group,
     pollIntervalMs,
     liveOnly,
+    sortBy,
     sourceType: sourceTypeOption,
   } = options;
   const sourceType =
@@ -56,6 +59,7 @@ export function useScopedSessions(
     group,
     ...(sourceType !== undefined ? { sourceType } : {}),
     ...(liveOnly === true ? { liveOnly: true } : {}),
+    ...(sortBy !== undefined ? { sortBy } : {}),
     ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}),
   });
   const primaryDeleteSession = primary.deleteSession;
@@ -76,10 +80,20 @@ export function useScopedSessions(
               ...(group !== undefined ? { group } : {}),
               ...(sourceType !== undefined ? { sourceType } : {}),
               ...(liveOnly === true ? { liveOnly: true } : {}),
+              ...(sortBy !== undefined ? { sortBy } : {}),
             },
           }
         : undefined,
-    [archiveState, group, liveOnly, pageSize, sourceType, view, workspaceCwd],
+    [
+      archiveState,
+      group,
+      liveOnly,
+      pageSize,
+      sortBy,
+      sourceType,
+      view,
+      workspaceCwd,
+    ],
   );
   const scoped = useSessionCatalogQuery(workspace.client, query, {
     autoLoad,

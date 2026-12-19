@@ -69,6 +69,7 @@ export function useOtherWorkspaceSessions(
   pollIntervalMs?: number,
   shouldPollWorkspace?: (workspaceCwd: string) => boolean,
   sourceType: string = WEB_SHELL_SESSION_SOURCE_TYPE,
+  sortBy?: 'updatedAt' | 'lastUserPromptAt',
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
@@ -88,9 +89,10 @@ export function useOtherWorkspaceSessions(
           pageSize: SESSION_LIST_PAGE_SIZE,
           archiveState: 'active',
           sourceType,
+          ...(sortBy !== undefined ? { sortBy } : {}),
         },
       })),
-    [sourceType, targetsKey],
+    [sortBy, sourceType, targetsKey],
   );
   const snapshots = useSessionCatalogQueries(client, queries, {
     autoLoad: true,
