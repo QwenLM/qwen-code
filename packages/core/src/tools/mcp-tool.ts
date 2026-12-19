@@ -1128,13 +1128,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
         !isError &&
         structuredText !== undefined && {
           codeModeData: truncated.parts.some(
-            (part) =>
-              part.text !== undefined &&
-              isStructuredContentMatch(
-                part.text,
-                structuredContent,
-                structuredText,
-              ),
+            (part) => part.text === structuredText,
           )
             ? { structuredContent }
             : { structuredContent: undefined, truncated: true as const },
@@ -1776,6 +1770,11 @@ function transformResourceLinkBlock(block: McpResourceLinkBlock): Part {
   };
 }
 
+// Compatibility JSON can expand to ~6x under escaping; cap parsing far above
+// the 500k producer budget so a multi-megabyte block cannot block the event
+// loop before truncation runs.
+const MAX_STRUCTURED_MATCH_TEXT_LENGTH = 4_000_000;
+
 function isStructuredContentMatch(
   text: string,
   structuredContent: unknown,
@@ -1783,7 +1782,11 @@ function isStructuredContentMatch(
 ): boolean {
   if (structuredText === undefined) return false;
   if (text === structuredText) return true;
-  if (structuredContent === null || typeof structuredContent !== 'object') {
+  if (
+    text.length > MAX_STRUCTURED_MATCH_TEXT_LENGTH ||
+    structuredContent === null ||
+    typeof structuredContent !== 'object'
+  ) {
     return false;
   }
   try {
@@ -1843,22 +1846,12 @@ function transformMcpContentToParts(
   // Servers may already provide the compatibility JSON block recommended by
   // MCP. Keep the canonical compact JSON as the survivor so truncation and
   // code-mode projection measure and match the same text.
-  const hasSemanticDuplicate = contentParts.some(
+  const dedupedContentParts = contentParts.filter(
     (part) =>
-      part.text !== undefined &&
-      isStructuredContentMatch(part.text, structuredContent, structuredText),
+      part.text === undefined ||
+      !isStructuredContentMatch(part.text, structuredContent, structuredText),
   );
-  if (!hasSemanticDuplicate) {
-    return [...structuredParts, ...contentParts];
-  }
-  return [
-    ...structuredParts,
-    ...contentParts.filter(
-      (part) =>
-        part.text === undefined ||
-        !isStructuredContentMatch(part.text, structuredContent, structuredText),
-    ),
-  ];
+  return [...structuredParts, ...dedupedContentParts];
 }
 
 /**

@@ -77,7 +77,7 @@ describe('MCP structured content deduplication', () => {
       exec(makeTool(client)),
     );
     expect(nested.llmContent).toEqual([{ text: canonicalText }]);
-    expect(nested.codeModeData).toEqual({ structuredContent });
+    expect(nested.codeModeData).toStrictEqual({ structuredContent });
     const nestedText = (nested.llmContent as Part[])
       .map((part) => part.text ?? '')
       .join('\n');
@@ -113,6 +113,34 @@ describe('MCP structured content deduplication', () => {
       { text: '42' },
       { text: ' 42 ' },
     ]);
+  });
+
+  it('removes a semantic duplicate anywhere in a multi-part response while preserving non-text parts', async () => {
+    const structuredContent = { count: 2 };
+    const client: McpDirectClient = {
+      callTool: vi.fn(async () => ({
+        content: [
+          { type: 'text', text: 'Report ready' },
+          { type: 'image', data: 'AAAA', mimeType: 'image/png' },
+          { type: 'text', text: '{ "count": 2 }' },
+        ],
+        structuredContent,
+      })),
+    };
+
+    const result = await exec(makeTool(client));
+    const parts = result.llmContent as Part[];
+    expect(parts).toHaveLength(4);
+    expect(parts[0]).toEqual({ text: '{"count":2}' });
+    expect(parts[1]).toEqual({ text: 'Report ready' });
+    expect(
+      parts.filter(
+        (part) => part.text !== undefined && part.text.includes('count'),
+      ),
+    ).toHaveLength(1);
+    expect(parts).toContainEqual({
+      inlineData: { mimeType: 'image/png', data: 'AAAA' },
+    });
   });
 
   it('keeps code mode data for a surviving semantic duplicate and marks truncation when the text is cut', async () => {
@@ -165,7 +193,7 @@ describe('MCP structured content deduplication', () => {
       const small = await runWithToolCallSource({ kind: 'code_mode' }, () =>
         exec(makeTool(textClient('{ "count": 2 }', smallStructured), config)),
       );
-      expect(small.codeModeData).toEqual({
+      expect(small.codeModeData).toStrictEqual({
         structuredContent: smallStructured,
       });
     } finally {
