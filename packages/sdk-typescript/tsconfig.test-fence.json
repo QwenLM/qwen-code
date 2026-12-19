@@ -3,7 +3,8 @@
   "include": [
     "test/unit/daemon-public-surface.test.ts",
     "test/unit/mcp-tool-schema.test.ts",
-    "test/unit/peer-surface.test.ts"
+    "test/unit/peer-surface.test.ts",
+    "test/unit/transcript-timing.test.ts"
   ],
   "exclude": ["node_modules", "dist"]
 }

@@ -506,6 +506,9 @@ export interface DaemonModelInfo {
   };
   baseUrl?: string;
   envKey?: string;
+  preferenceKey?: string;
+  registryRouteKey?: string;
+  endpointHost?: string;
   isRuntime?: boolean;
   reasoningPreview?: DaemonReasoningControls;
 }
@@ -803,6 +806,8 @@ export interface DaemonSessionActions {
     approvalMode?: DaemonApprovalMode;
     planMode?: boolean;
     sourceType?: string;
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
     worktree?: { slug?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;

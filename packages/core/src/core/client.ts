@@ -33,7 +33,10 @@ import type {
 } from '@google/genai';
 import { ImageGenerationReminder } from './image-generation-reminder.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
-import { isDeferredToolBridgeAvailable } from '../tools/tool-search.js';
+import {
+  hasDeferredToolBridge,
+  isDeferredToolBridgeAvailable,
+} from '../tools/tool-search.js';
 import { createUserContent } from './genai-compat.js';
 import type { Span } from '@opentelemetry/api';
 import process from 'node:process';
@@ -213,6 +216,7 @@ import {
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
 import type { DeferredToolSummary } from '../tools/tool-registry.js';
+import { BuiltinAgentRegistry } from '../subagents/builtin-agents.js';
 import { replayUiTelemetryFromConversation } from '../services/sessionService.js';
 import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 import { markApiHistoryDirectoryContext } from '../utils/api-history-metadata.js';
@@ -322,6 +326,9 @@ function hostContinuationOptions(
     }),
     ...(options?.skipMemoryExtraction && { skipMemoryExtraction: true }),
     ...(options?.stopPolicies && { stopPolicies: options.stopPolicies }),
+    ...(options?.beforeStopHooks && {
+      beforeStopHooks: options.beforeStopHooks,
+    }),
     // A side query's client-initiated continuation (Stop-hook / stop-policy)
     // must keep the flag: it is a Hook send, so without it the async-drain gate
     // would not recognise it as a side query and it would drain the owning
@@ -510,6 +517,13 @@ export interface SendMessageOptions {
    * the Stop hook let the response stop.
    */
   stopPolicies?: readonly StopPolicy[];
+  /**
+   * Optional host barrier awaited once a model round finishes with no pending
+   * tool calls and before Stop hooks or stop policies execute (for example, to
+   * settle an in-flight pre-prompt file-history snapshot before a Stop hook can
+   * edit workspace files).
+   */
+  beforeStopHooks?: () => Promise<void>;
   /**
    * The host owns this span: it starts and ends it, and owns its attributes.
    * Passing it here does NOT hand the lifecycle to core — this client never
@@ -856,8 +870,7 @@ export class LlmClient {
   private announcedSkillReminderKeys = new Set<string>();
   private skillRemindersInitialized = false;
   private announcedTurnSkillView?: string;
-  private announcedAgentReminderNames = new Set<string>();
-  private agentRemindersInitialized = false;
+  private announcedAgents = new Map<string, string>();
 
   private static skillEntryKey(e: AvailableSkillEntry): string {
     return e.level !== undefined ? `skill:${e.name}` : `cmd:${e.name}`;
@@ -879,21 +892,52 @@ export class LlmClient {
     this.skillRemindersInitialized = true;
   }
 
-  private async seedAgentReminderDedupFromCurrent(): Promise<void> {
-    if (this.config.getExecutionEnvironment?.()) {
-      return;
-    }
+  private agentReachable(declared: ReadonlySet<string | undefined>): boolean {
+    // Agent is direct-only in Code Mode; registration alone does not imply visibility.
+    return (
+      declared.has(ToolNames.AGENT) ||
+      (this.config.getToolMode?.() !== ToolMode.CodeModeOnly &&
+        hasDeferredToolBridge(declared) &&
+        this.config
+          .getToolRegistry()
+          .getDeferredToolSummary()
+          .some((tool) => tool.name === ToolNames.AGENT))
+    );
+  }
+
+  private async visibleAgents(
+    reachable?: boolean,
+  ): Promise<AgentAvailabilityEntry[] | undefined> {
+    const registry = this.config.getToolRegistry();
+    if (
+      this.config.getExecutionEnvironment?.() ||
+      !registry?.getTool(ToolNames.AGENT)
+    )
+      return undefined;
+    if (
+      !(
+        reachable ??
+        this.agentReachable(
+          new Set(registry.getFunctionDeclarations().map((tool) => tool.name)),
+        )
+      )
+    )
+      return undefined;
     try {
       const agents = await this.config.getSubagentManager().listSubagents();
-      this.announcedAgentReminderNames = new Set(
-        agents.map((agent) => agent.name),
-      );
-      this.agentRemindersInitialized = true;
+      return agents.map(({ name, description }) => ({ name, description }));
     } catch (error) {
-      debugLogger.warn('seedAgentReminderDedupFromCurrent failed', error);
-      this.announcedAgentReminderNames.clear();
-      this.agentRemindersInitialized = false;
+      debugLogger.warn('visibleAgents: listSubagents failed', error);
+      return BuiltinAgentRegistry.getBuiltinAgents().map(
+        ({ name, description }) => ({ name, description }),
+      );
     }
+  }
+
+  private rememberAgents(agents: AgentAvailabilityEntry[] = []): void {
+    this.announcedAgents = new Map(
+      agents.map(({ name, description }) => [name, description]),
+    );
   }
 
   /**
@@ -2480,10 +2524,12 @@ export class LlmClient {
     // the orphaned model-ack entry behind when re-prepending the prelude.
     const remaining = currentHistory.slice(startupLength);
     // The turns kept ran under the date the old startup context recorded.
+    const agents = await this.visibleAgents();
     const [[startupContext], snapshotEntries] = await getInitialChatHistory(
       this.config,
       undefined,
       {
+        agents,
         gitStatus: this.getCachedGitStatus(),
         announcedDate:
           remaining.length > 0
@@ -2493,7 +2539,7 @@ export class LlmClient {
       },
     );
     this.seedSkillReminderDedupFromSnapshot(snapshotEntries);
-    await this.seedAgentReminderDedupFromCurrent();
+    this.rememberAgents(agents);
     this.getChat().setHistory(
       startupContext ? [startupContext, ...remaining] : remaining,
       this.getChat().getCompletedToolCallIds(),
@@ -2528,13 +2574,14 @@ export class LlmClient {
     }
 
     // The summary and the turns kept may come from another date.
+    const agents = await this.visibleAgents();
     const [[startupContext], snapshotEntries] = await getInitialChatHistory(
       this.config,
       undefined,
-      { gitStatus: this.getCachedGitStatus(), announcedDate: null },
+      { agents, gitStatus: this.getCachedGitStatus(), announcedDate: null },
     );
     this.seedSkillReminderDedupFromSnapshot(snapshotEntries);
-    await this.seedAgentReminderDedupFromCurrent();
+    this.rememberAgents(agents);
     if (startupContext) {
       this.getChat().setHistory(
         [startupContext, ...currentHistory],
@@ -3034,43 +3081,17 @@ export class LlmClient {
   }
 
   private async drainAgentReminders(): Promise<void> {
-    const toolRegistry = this.config.getToolRegistry();
-    if (!toolRegistry?.getTool(ToolNames.AGENT)) {
-      return;
-    }
-
-    if (!this.agentRemindersInitialized) {
-      await this.seedAgentReminderDedupFromCurrent();
-      return;
-    }
-
-    let agents: AgentAvailabilityEntry[];
-    try {
-      agents = await this.config.getSubagentManager().listSubagents();
-    } catch (error) {
-      debugLogger.warn('drainAgentReminders: listSubagents failed', error);
-      return;
-    }
-
-    const currentByName = new Map(agents.map((agent) => [agent.name, agent]));
-    const addedAgents: AgentAvailabilityEntry[] = [];
-    const removedAgentNames: string[] = [];
-
-    for (const name of this.announcedAgentReminderNames) {
-      if (!currentByName.has(name)) {
-        removedAgentNames.push(name);
-      }
-    }
-
-    for (const agent of currentByName.values()) {
-      if (this.announcedAgentReminderNames.has(agent.name)) {
-        continue;
-      }
-      addedAgents.push({
-        name: agent.name,
-        description: agent.description,
-      });
-    }
+    const agents = await this.visibleAgents(
+      this.config.getPromptAgentReachable?.(),
+    );
+    if (!agents) return;
+    const currentNames = new Set(agents.map(({ name }) => name));
+    const removedAgentNames = [...this.announcedAgents.keys()].filter(
+      (name) => !currentNames.has(name),
+    );
+    const addedAgents = agents.filter(
+      ({ name, description }) => this.announcedAgents.get(name) !== description,
+    );
 
     const reminder = buildChangedAgentsReminder(addedAgents, removedAgentNames);
     if (!reminder) {
@@ -3081,12 +3102,7 @@ export class LlmClient {
       parts: [{ text: reminder }],
     });
 
-    for (const name of removedAgentNames) {
-      this.announcedAgentReminderNames.delete(name);
-    }
-    for (const agent of addedAgents) {
-      this.announcedAgentReminderNames.add(agent.name);
-    }
+    this.rememberAgents(agents);
   }
 
   private async fireSessionStartHook(
@@ -3222,19 +3238,16 @@ export class LlmClient {
           .filter((name): name is string => Boolean(name)),
       );
       this.config.setPromptToolSnapshot?.(declaredTools);
-      // The bridge test mirrors resolveDeferredToolsForReminder's
-      // registration-based check: a permission-deferred Agent withheld from
-      // the eager reveal in an incomplete-bridge session is neither declared
-      // nor bridge-reachable, so it correctly reads unreachable here.
-      this.config.setPromptAgentReachable?.(
-        declaredTools.has(ToolNames.AGENT) ||
-          (isDeferredToolBridgeAvailable(toolRegistry) &&
-            deferredSummary.some(({ name }) => name === ToolNames.AGENT)),
+      const agentReachable = this.agentReachable(declaredTools);
+      this.config.setPromptAgentReachable?.(agentReachable);
+      const agents = await profiler.time('agent_reminder_seed', () =>
+        this.visibleAgents(agentReachable),
       );
       [history, snapshotEntries] = await profiler.time(
         'initial_chat_history',
         async () =>
           getInitialChatHistory(this.config, extraHistory, {
+            agents,
             gitStatus: await this.gitStatusState.getAsync(this.config),
           }),
       );
@@ -3246,9 +3259,7 @@ export class LlmClient {
       profiler.timeSync('skill_reminder_seed', () => {
         this.seedSkillReminderDedupFromSnapshot(snapshotEntries);
       });
-      await profiler.time('agent_reminder_seed', () =>
-        this.seedAgentReminderDedupFromCurrent(),
-      );
+      this.rememberAgents(agents);
       this.coreSystemPromptSource = undefined;
       const systemInstruction = profiler.timeSync('system_instruction', () =>
         this.getMainSessionSystemInstruction(),
@@ -4149,6 +4160,20 @@ export class LlmClient {
       messageType === SendMessageType.Teammate
     ) {
       await this.config.assertCanStartTurn();
+    }
+    if (
+      (messageType === SendMessageType.UserQuery ||
+        messageType === SendMessageType.Cron ||
+        messageType === SendMessageType.Notification ||
+        messageType === SendMessageType.Retry) &&
+      !options?.isConcurrentSideQuery
+    ) {
+      const requestText = partToString(request);
+      const autofixPrompt =
+        options?.submittedPrompt !== undefined
+          ? `${options.submittedPrompt}\n${requestText}`
+          : requestText;
+      await this.config.enableAutofixPrToolForPrompt?.(autofixPrompt);
     }
     if (
       messageType === SendMessageType.UserQuery &&
@@ -6063,6 +6088,19 @@ export class LlmClient {
           normalCompletion = true;
           return steeredTurn;
         }
+      }
+
+      // Settle any host-owned pre-Stop barrier (e.g., an in-flight pre-prompt
+      // file-history snapshot) before Stop hooks or stop policies can inspect
+      // or modify workspace files.
+      if (
+        options?.beforeStopHooks &&
+        !turn.pendingToolCalls.length &&
+        (!signal || !signal.aborted) &&
+        ((hooksEnabled && messageBus && this.config.hasHooksForEvent('Stop')) ||
+          Boolean(options.stopPolicies?.length))
+      ) {
+        await options.beforeStopHooks();
       }
 
       // Fire Stop hook through MessageBus (only if hooks are enabled and registered)

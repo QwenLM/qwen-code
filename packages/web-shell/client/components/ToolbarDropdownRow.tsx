@@ -21,6 +21,11 @@ import { channelAliasFor, validChannelKey } from '../utils/model-channel';
 import { resolveModelVendor } from '../utils/modelVendor';
 import { ChannelAlias, ModelChannel } from './ModelChannel';
 import { ModelPickerContent } from './ModelPickerContent';
+import {
+  formatModelHealthMetric,
+  type WebShellModelRouteHealth,
+} from './model-health';
+import { buildModelRowTitle, ModelHealthMetaRow } from './ModelHealthBadge';
 import type { ModelShortcutItem } from './model-shortcuts';
 import { ModelVendorIcon } from './ModelVendorIcon';
 import { UnavailableModelTooltip } from './UnavailableModelTooltip';
@@ -122,6 +127,9 @@ export function ToolbarDropdownRow({
   overlayRoot,
   hoverCardManaged,
   reasoningLabel,
+  health,
+  mobileSheet,
+  language = '',
   onHoverRow,
   onFocusRow,
   onClearHover,
@@ -139,6 +147,9 @@ export function ToolbarDropdownRow({
   overlayRoot: HTMLElement | null;
   hoverCardManaged?: boolean;
   reasoningLabel?: string;
+  health?: WebShellModelRouteHealth;
+  mobileSheet?: boolean;
+  language?: string;
   onHoverRow?: (id: string, rowElement: HTMLElement) => void;
   onFocusRow?: (id: string, rowElement: HTMLElement) => void;
   onClearHover?: () => void;
@@ -146,7 +157,12 @@ export function ToolbarDropdownRow({
 }) {
   const [rowElement, setRowElement] = useState<HTMLButtonElement | null>(null);
   const [customActive, setCustomActive] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const selected = item.id === activeId && !item.disabled;
+  const activeHealth = !item.disabled ? health : undefined;
+  const activeHealthSummary = activeHealth
+    ? formatModelHealthMetric(activeHealth, language)
+    : '';
   const vendor = pickerContext ? resolveModelVendor(item) : undefined;
   const entries = modelPicker?.displayContentByModelId;
   const mount =
@@ -236,6 +252,9 @@ export function ToolbarDropdownRow({
           <span className={styles.dropdownItemDesc}>{item.description}</span>
         )}
       </span>
+      {activeHealth && !mobileSheet && activeHealthSummary && (
+        <ModelHealthMetaRow health={activeHealth} language={language} />
+      )}
     </>
   ) : (
     item.label
@@ -245,7 +264,11 @@ export function ToolbarDropdownRow({
       ref={setRowElement}
       type="button"
       className={`${styles.dropdownItem} ${selected ? styles.dropdownItemActive : ''} ${item.danger ? styles.dropdownItemDanger : ''} ${customActive ? styles.modelPickerRow : ''}`}
-      title={item.disabled || customActive ? undefined : item.label}
+      title={
+        item.disabled || customActive
+          ? undefined
+          : buildModelRowTitle(item.label, activeHealth, language)
+      }
       aria-label={ariaLabel}
       aria-pressed={pickerContext ? selected : undefined}
       aria-disabled={item.disabled || undefined}
@@ -304,6 +327,36 @@ export function ToolbarDropdownRow({
       )}
     </button>
   );
+  if (mobileSheet && activeHealth && activeHealthSummary && !mount) {
+    const healthRow = (
+      <div className={styles.mobileHealthRow}>
+        {button}
+        <button
+          type="button"
+          aria-expanded={expanded}
+          aria-label={`${activeHealthSummary} — ${buildModelRowTitle(item.label, activeHealth, language)}`}
+          onClick={() => setExpanded(!expanded)}
+        >
+          <ModelHealthMetaRow health={activeHealth} language={language} />
+        </button>
+        {expanded && (
+          <div
+            className={styles.mobileHealthDetail}
+            data-web-shell-model-health-detail=""
+          >
+            {buildModelRowTitle(item.label, activeHealth, language)}
+          </div>
+        )}
+      </div>
+    );
+    return channelKey ? (
+      <ChannelAlias key={channelKey} channelKey={channelKey}>
+        {healthRow}
+      </ChannelAlias>
+    ) : (
+      healthRow
+    );
+  }
   if (channelKey && !item.disabled)
     return (
       <ChannelAlias key={channelKey} channelKey={channelKey}>

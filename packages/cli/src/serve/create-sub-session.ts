@@ -159,6 +159,10 @@ import {
 } from './workspace-route-runtime.js';
 import * as wtInit from './routes/worktree-initial-cwd.js';
 import {
+  buildDiskSpaceIssue,
+  type DiskSpaceSnapshot,
+} from './disk-space-monitor.js';
+import {
   createFileSubSessionTaskRegistry,
   type OutgoingSubSessionStatus,
   type OutgoingSubSessionTask,
@@ -409,7 +413,8 @@ export class SubSessionLaunchRefusal extends Error {
       | 'parent_not_persisted'
       | 'unauthorized'
       | 'approval_mode_incompatible'
-      | 'model_policy_rejected',
+      | 'model_policy_rejected'
+      | 'disk_space_critical',
     message: string,
   ) {
     super(message);
@@ -553,6 +558,8 @@ export interface CreateSubSessionLauncherOptions {
   isTrusted?: (bridge: AcpSessionBridge) => boolean;
   /** Optional lazy resolver for the workspace's `worktree.root` setting (or fail-closed sentinel). */
   getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
+  /** Disk pressure snapshot; blocks new worktree isolation at critical level. */
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Durable sub-session task registry; defaults from `runtimeBaseDir`. */
   taskRegistry?: SubSessionTaskRegistry;
   /**
@@ -1904,6 +1911,7 @@ export function createSubSessionLauncher(
     readDaemonLinks = readDaemonLinkFile,
     isTrusted,
     getWorktreeRoot,
+    getDiskSpaceSnapshot,
     restoreColdWorktreeSession,
   } = opts;
   const firstTurnTimeoutMs = opts.firstTurnTimeoutMs ?? FIRST_TURN_TIMEOUT_MS;
@@ -2367,6 +2375,17 @@ export function createSubSessionLauncher(
         isScheduledTaskRunSource(info))
     ) {
       throw new Error('Worktree isolation requires a new local Git session.');
+    }
+    if (info.isolation === 'worktree') {
+      const disk = getDiskSpaceSnapshot?.();
+      if (disk?.enabled && disk.level === 'critical') {
+        const detail =
+          buildDiskSpaceIssue(disk)?.message ?? 'Disk space is critically low.';
+        throw new SubSessionLaunchRefusal(
+          'disk_space_critical',
+          `Cannot create a worktree sub-session: ${detail} Free disk space or omit worktree isolation.`,
+        );
+      }
     }
     if ((byPerson || reusing) && bridge.permissionPolicy === 'consensus') {
       // The target starts before the side panel is attached, too late to

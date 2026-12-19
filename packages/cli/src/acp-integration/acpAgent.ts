@@ -578,7 +578,9 @@ import {
   type ServeExtensionCapabilities,
   type ServeWorkspaceExtensionsStatus,
   IDLE_HOOK_EVENTS,
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
 } from '@qwen-code/acp-bridge/status';
+import { subscribeModelRouteHealth } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -649,6 +651,7 @@ import {
   type BridgeConversationDirectoryExpectation,
   type BridgeLoadReplayEnvelope,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { isModelRouteHealthRequested } from './model-route-health-capability.js';
 import {
   buildLoadReplayMetaWithStaging,
   buildSessionTasksStatusForAgent,
@@ -4194,6 +4197,7 @@ class QwenAgent implements Agent {
   private clientCapabilities: ClientCapabilities | undefined;
   /** Set once the daemon negotiates active-work reporting; one per channel. */
   private activeWorkReporter: ActiveWorkReporter | undefined;
+  private unsubscribeModelRouteHealth: (() => void) | undefined;
   private privateParentState:
     | 'uninitialized'
     | 'trusted'
@@ -5671,6 +5675,8 @@ class QwenAgent implements Agent {
     this.idleHibernationManager.dispose();
     this.activeWorkReporter?.dispose();
     this.activeWorkReporter = undefined;
+    this.unsubscribeModelRouteHealth?.();
+    this.unsubscribeModelRouteHealth = undefined;
     for (const generation of this.generationControllers.values()) {
       generation.controller.abort();
     }
@@ -5955,6 +5961,7 @@ class QwenAgent implements Agent {
     const authMethods = pickAuthMethodsForAuthRequired(
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.(),
       this.settings.merged.security?.auth?.enforcedType,
+      this.clientCapabilities?.auth?.terminal,
     );
     const version = process.env['CLI_VERSION'] || process.version;
 
@@ -6047,6 +6054,18 @@ class QwenAgent implements Agent {
         activeWorkCategories ?? [],
       );
     }
+    const routeHealthRequested = isModelRouteHealthRequested(args._meta);
+    this.unsubscribeModelRouteHealth?.();
+    this.unsubscribeModelRouteHealth = routeHealthRequested
+      ? subscribeModelRouteHealth((event) => {
+          void this.connection
+            .extNotification(
+              MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+              event as unknown as Record<string, unknown>,
+            )
+            .catch(() => undefined);
+        })
+      : undefined;
 
     const responseMeta: Record<string, unknown> = {
       ...(args._meta?.[SESSION_RETIREMENT_RECEIPT_META_KEY] === 1
@@ -18339,6 +18358,7 @@ class QwenAgent implements Agent {
         authenticate,
         subscriptionFallbackModel,
         settings.merged.security?.auth?.enforcedType,
+        this.clientCapabilities?.auth?.terminal,
       );
     } catch (error) {
       const auth = settings.merged.security?.auth;
@@ -18413,7 +18433,11 @@ class QwenAgent implements Agent {
     if (!selectedType) {
       throw RequestError.authRequired(
         {
-          authMethods: pickAuthMethodsForAuthRequired(undefined, enforcedType),
+          authMethods: pickAuthMethodsForAuthRequired(
+            undefined,
+            enforcedType,
+            this.clientCapabilities?.auth?.terminal,
+          ),
         },
         'Use /auth to sign in or configure a model first.',
       );
@@ -18437,6 +18461,7 @@ class QwenAgent implements Agent {
           authMethods: pickAuthMethodsForAuthRequired(
             selectedType,
             enforcedType,
+            this.clientCapabilities?.auth?.terminal,
           ),
         },
         'Authentication failed: ' + (e as Error).message,

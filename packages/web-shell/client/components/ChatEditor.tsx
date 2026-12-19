@@ -65,6 +65,13 @@ import {
   ModelPickerContent,
   useModelPickerOverlays,
 } from './ModelPickerContent';
+import type { WebShellModelRouteHealth } from './model-health';
+import {
+  buildModelTriggerTooltip,
+  ModelPickerHeaderBar,
+  ModelTriggerButton,
+  useModelHealthPickerState,
+} from './ModelHealthBadge';
 import {
   useWebShellCustomization,
   type WebShellComposerInput,
@@ -164,7 +171,6 @@ import {
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  SearchIcon,
   GitBranchIcon,
   PanelBottomCloseIcon,
   Settings2Icon,
@@ -192,7 +198,6 @@ import {
   PopoverTrigger,
 } from './ui/popover';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
-import { Input } from './ui/input';
 import { Button } from './ui/button';
 import { Switch } from './ui/switch';
 import {
@@ -406,6 +411,8 @@ interface ChatEditorProps {
   onOpenContextUsage?: () => void;
   contextUsageControls?: ContextCompressionControls;
   modelRefresh?: ModelRefreshState;
+  modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
+  onRefreshModelHealth?: () => void | Promise<void>;
   modelShortcutsKey?: string;
   modelRoutes?: ReadonlyMap<string, string>;
   modelPickerScope?: Pick<
@@ -874,6 +881,7 @@ function ToolbarPopover({
   trigger,
   tooltip,
   modelRefresh,
+  modelHealthById,
   onConnectModel,
   recentChoices,
   reasoningControls,
@@ -897,6 +905,7 @@ function ToolbarPopover({
   trigger: ReactNode;
   tooltip?: ReactNode;
   modelRefresh?: ModelRefreshState;
+  modelHealthById?: ReadonlyMap<string, WebShellModelRouteHealth>;
   onConnectModel?: () => void;
   recentChoices?: ReactNode;
   reasoningControls?: ReactNode;
@@ -913,7 +922,7 @@ function ToolbarPopover({
   modelPicker?: WebShellModelPickerOptions;
   pickerContext?: ModelPickerContext;
 }) {
-  const { t, isRtl } = useI18n();
+  const { t, language, isRtl } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   useChannelAliasRevision();
   usePreserveImeEscape(open);
@@ -953,13 +962,21 @@ function ToolbarPopover({
   const hasRichItems =
     !pickerContext && items.some((item) => item.description || item.icon);
   const searchableItems = searchable ? withAliasSearchItems(items) : items;
-  const visibleItems = searchable
+  const filteredItems = searchable
     ? filterToolbarDropdownItems(searchableItems, searchQuery)
     : items;
+  const { sortMode, hasModelHealth, visibleItems, hoverItems, toggleSortMode } =
+    useModelHealthPickerState(
+      items,
+      filteredItems,
+      open ? modelHealthById : undefined,
+      language,
+      hoverEnabled,
+    );
   const touchSizing = mobileSheet && isCoarsePointerDevice();
   const hoverCard = useModelHoverCard({
     hoverEnabled,
-    visibleItems,
+    visibleItems: hoverItems,
     activeId,
     currentReasoning,
     effortBusy,
@@ -1042,6 +1059,9 @@ function ToolbarPopover({
             !mobileSheet && modelPicker?.mountItemDetails,
           )}
           reasoningLabel={reasoningLabel}
+          mobileSheet={mobileSheet}
+          health={modelHealthById?.get(item.id)}
+          language={language}
           {...hoverCard.rowHoverProps}
         />
       </ModelShortcutRow>
@@ -1087,7 +1107,9 @@ function ToolbarPopover({
       {pickerHeader}
       <ModelShortcutRows
         items={visibleItems}
-        recentChoices={searchQuery ? undefined : recentChoices}
+        recentChoices={
+          searchQuery || sortMode === 'health' ? undefined : recentChoices
+        }
         pickerContext={Boolean(pickerContext)}
         renderItem={renderDropdownItem}
       />
@@ -1122,29 +1144,19 @@ function ToolbarPopover({
   const touchSearchField = touchSizing;
   const list = (
     <>
-      {searchable && (
-        <div className={styles.dropdownSearch}>
-          <SearchIcon aria-hidden="true" size={15} />
-          <Input
-            ref={searchInputRef}
-            type="search"
-            value={searchQuery}
-            aria-label={t('model.search')}
-            placeholder={t('model.search')}
-            autoComplete="off"
-            className={
-              touchSearchField
-                ? 'ps-8 h-11 min-h-11 text-base md:text-base'
-                : 'ps-8 focus-visible:ring-1'
-            }
-            autoCapitalize={touchSearchField ? 'off' : undefined}
-            autoCorrect={touchSearchField ? 'off' : undefined}
-            spellCheck={touchSearchField ? false : undefined}
-            enterKeyHint={touchSearchField ? 'search' : undefined}
-            onChange={(event) => setSearchQuery(event.target.value)}
-          />
-        </div>
-      )}
+      <ModelPickerHeaderBar
+        searchable={searchable}
+        searchInputRef={searchInputRef}
+        searchQuery={searchQuery}
+        searchPlaceholder={t('model.search')}
+        touchSearchField={touchSearchField}
+        onSearchChange={setSearchQuery}
+        hasModelHealth={hasModelHealth}
+        sortMode={sortMode}
+        touchSizing={touchSizing}
+        language={language}
+        onToggleSort={toggleSortMode}
+      />
       {dropdownItems}
     </>
   );
@@ -1985,6 +1997,8 @@ export const ChatEditor = memo(
       onOpenContextUsage,
       contextUsageControls,
       modelRefresh,
+      modelHealthById,
+      onRefreshModelHealth,
       modelPickerScope,
       modelShortcutsKey,
       modelRoutes,
@@ -2734,6 +2748,11 @@ export const ChatEditor = memo(
           !!core.atMenu,
         pickerContext,
       );
+    const onRefreshModelHealthRef = useRef(onRefreshModelHealth);
+    onRefreshModelHealthRef.current = onRefreshModelHealth;
+    useEffect(() => {
+      if (modelDropdownOpen) void onRefreshModelHealthRef.current?.();
+    }, [modelDropdownOpen]);
     const choices = useComposerEffort({
       scope: pickerContext,
       currentModel,
@@ -4271,6 +4290,7 @@ export const ChatEditor = memo(
               open={modelDropdownOpen}
               items={modelItems}
               modelRefresh={modelRefresh}
+              modelHealthById={modelHealthById}
               onConnectModel={onConnectModel}
               activeId={currentModel}
               onOpenChange={(open) => {
@@ -4284,7 +4304,11 @@ export const ChatEditor = memo(
               itemTooltipMount={mountUnavailableModelTooltip}
               modelPicker={modelPicker}
               pickerContext={pickerContext}
-              tooltip={modelLabel}
+              tooltip={buildModelTriggerTooltip(
+                modelLabel,
+                modelHealthById?.get(currentModel),
+                language,
+              )}
               recentChoices={recent.length > 0 ? recent : null}
               reasoningControls={reasoningControls}
               currentReasoning={reasoning}
@@ -4295,37 +4319,29 @@ export const ChatEditor = memo(
                   : undefined
               }
               trigger={
-                <button
+                <ModelTriggerButton
                   className={`${styles.toolBtn} ${styles.modelToolBtn} ${
                     mobileControls.showModelLabel ? '' : styles.toolBtnCompact
                   }`}
-                  data-web-shell-model-button
                   {...hover.model.trigger}
                   {...touchDownGuard}
                   disabled={modelControlsDisabled}
-                  data-web-shell-toolbar-popover-trigger
                   onClick={(e) => {
                     e.stopPropagation();
-                    if (hover.model.pinOnClick(e))
+                    if (hover.model.pinOnClick(e)) {
                       void modelRefresh?.refresh?.();
+                    }
                     core.closeSlashMenu();
                     core.closeAtMenu();
                   }}
-                  aria-label={`${t('model.select')}: ${normalizedModelChipLabel}`}
-                  title={normalizedModelChipLabel}
-                >
-                  <span className={styles.toolBtnModelIcon}>
-                    <ModelIcon />
-                  </span>
-                  {mobileControls.showModelLabel && (
-                    <span className={styles.toolBtnText}>
-                      {normalizedModelChipLabel}
-                    </span>
-                  )}
-                  <span className={styles.toolBtnArrow}>
-                    <ChevronDownIcon />
-                  </span>
-                </button>
+                  ariaLabel={`${t('model.select')}: ${normalizedModelChipLabel}`}
+                  chipLabel={normalizedModelChipLabel}
+                  displayText={normalizedModelChipLabel}
+                  showModelLabel={mobileControls.showModelLabel}
+                  icon={<ModelIcon />}
+                  health={modelHealthById?.get(currentModel)}
+                  language={language}
+                />
               }
             />
           </div>
