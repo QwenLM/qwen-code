@@ -59,6 +59,10 @@ import { userShellStatusLabel } from '../../trajectory/userShellStatus';
 import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryDetail } from './TrajectoryDetail';
 import { formatTurnPhaseNote } from './turn-phase-detail';
+import {
+  formatToolOverheadNote,
+  type TraceUrlBuilder,
+} from './tool-phase-detail';
 import { TrajectoryTrends } from './TrajectoryTrends';
 import {
   trajectoryTarget,
@@ -161,6 +165,8 @@ export interface TrajectoryPanelProps {
    * per-request samples omit input tokens or were truncated to the recent 20).
    */
   summarySupplement?: TrajectorySummarySupplement;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }
 
 /**
@@ -395,6 +401,7 @@ export function TrajectoryPanel({
   refreshRevision,
   requestRecordsAvailable,
   summarySupplement,
+  buildTraceUrl,
 }: TrajectoryPanelProps) {
   const navigation = chat?.loader === loadPage ? chat : undefined;
   const { t, language, isRtl } = useI18n();
@@ -1774,6 +1781,7 @@ export function TrajectoryPanel({
       onClose={closeInspector}
       onStep={(direction) => moveSelection(selectedIndex + direction)}
       onFocusedUnmount={focusGrid}
+      buildTraceUrl={buildTraceUrl}
     />
   ) : undefined;
 
@@ -2307,6 +2315,14 @@ function RecordRow({
   const { t } = useI18n();
   const label = labelOf(row, t);
   const metrics = metricsOf(row, t);
+  const overheadNote =
+    row.kind === 'tool'
+      ? formatToolOverheadNote(row.phaseBreakdown, t)
+      : undefined;
+  const metricsTitle = [
+    ...metrics,
+    ...(overheadNote ? [overheadNote] : []),
+  ].join(' · ');
   // Keep in step with metricsOf: the usage metric is omitted when neither
   // side was reported, so only subtract it when it is actually rendered.
   const hasUsageMetric =
@@ -2395,10 +2411,19 @@ function RecordRow({
       <span
         className={styles.rowMetrics}
         data-testid="trajectory-row-metrics"
-        title={metrics.length > 0 ? metrics.join(' · ') : undefined}
+        title={metricsTitle || undefined}
       >
         {timingCount > 0 && <strong>{metrics[0]}</strong>}
         {timingCount > 1 && ` · ${metrics.slice(1, timingCount).join(' · ')}`}
+        {overheadNote && (
+          <em
+            className={styles.toolOverheadNote}
+            data-testid="trajectory-tool-overhead-note"
+          >
+            {timingCount > 0 ? ' · ' : ''}
+            {overheadNote}
+          </em>
+        )}
         {metrics.length > timingCount && <span>{metrics[timingCount]}</span>}
       </span>
     </div>

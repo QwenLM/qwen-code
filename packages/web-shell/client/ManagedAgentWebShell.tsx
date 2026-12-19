@@ -147,6 +147,8 @@ export interface ManagedAgentWebShellProps
   style?: CSSProperties;
   /** Change after external CSS updates to refresh both navigation slots. */
   tokenSyncKey?: string | number;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL in Trajectory details. */
+  buildTraceUrl?: (traceId: string) => string | undefined;
 }
 
 class MissingManagedProviderError extends Error {}
@@ -581,6 +583,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                             navigationActive={navigationActive}
                             navigationSearch={navigationSearch}
                             onRightPanelOpen={onRightPanelOpen}
+                            buildTraceUrl={props.buildTraceUrl}
                           />
                         )}
                         {/* The managed-only shell has no App toast state; host

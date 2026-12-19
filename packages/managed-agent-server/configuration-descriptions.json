@@ -32,6 +32,10 @@
       "en": "Session-scoped deliverable artifacts independent from stdout/stderr tool-output captures: maximum binary upload size, object-storage key prefix, and streaming content download limits.",
       "zh": "独立于 stdout/stderr 工具输出捕获的会话级交付产物配置：二进制上传单文件上限、对象存储键前缀以及流式内容下载限制。"
     },
+    "qwen.managed-agent.diagnostics": {
+      "en": "Read-only Session diagnostics controls, including whether persisted W3C trace IDs are exposed in Turn and Tool diagnostic responses.",
+      "zh": "只读 Session 诊断接口控制项，包括是否在 Turn 与 Tool 诊断响应中暴露持久化的 W3C trace ID。"
+    },
     "qwen.managed-agent.dispatch": {
       "en": "Leases, retry backoff and retry budgets for the work the control plane hands to the Hosted Harness, such as Turns, Session lifecycle operations and Action responses.",
       "zh": "控制面交给 Hosted Harness 执行的工作（如 Turn、Session 生命周期操作和 Action 应答）所用的租约、重试退避与重试预算。"
@@ -347,6 +351,10 @@
     "qwen.managed-agent.deliverables.read-timeout": {
       "en": "Maximum total duration for one deliverable content download; a download exceeding it returns `503 deliverable_content_unavailable` before headers commit or stops mid-stream. A bare number is seconds.",
       "zh": "单次交付产物内容下载允许的总时长；响应头提交前超出返回 `503 deliverable_content_unavailable`，流式传输中超出则中止。不带单位的数字按秒解析。"
+    },
+    "qwen.managed-agent.diagnostics.expose-trace-id": {
+      "en": "Whether read-only Turn and Tool phase timing diagnostics responses expose the validated 32-character lowercase hexadecimal W3C `traceId` extracted from persisted `traceparent` metadata. When false, `traceId` is always returned as `null`. `tracestate` and `spanId` are never exposed.",
+      "zh": "只读 Turn 与 Tool 阶段耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`。设为 false 时 `traceId` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。"
     },
     "qwen.managed-agent.dispatch.lease-duration": {
       "en": "How long a node's lease on dispatched work (a Turn, Session lifecycle operation, Action response, task cancel, rename or context compression) lasts before another node may take it over; Turn, lifecycle operation, Action response and task cancel holders renew it while working, but a rename or context compression does not. Startup refuses a value below twice `qwen.managed-agent.dispatch.lease-renew-interval`. A plain number is seconds.",

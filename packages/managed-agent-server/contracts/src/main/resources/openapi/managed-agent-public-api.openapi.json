@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.149.0",
+    "version": "1.150.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -9476,6 +9476,134 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/WebShellActivityQueryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/turn-timings": {
+      "get": {
+        "description": "Persisted sanitized Turn phase timings and optional W3C traceId. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Bounded Turn phase timing diagnostics.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedDiagnosticTurnTimingsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionDiagnosticTurnTimings",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/SessionId"
+          },
+          {
+            "name": "turn_id",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 1024
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          }
+        ]
+      }
+    },
+    "/api/agent/web-shell/v1/session-turn-timings/query": {
+      "post": {
+        "description": "Persisted sanitized Turn phase timings and optional W3C traceId. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Bounded Turn phase timing diagnostics.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedDiagnosticTurnTimingsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "querySessionDiagnosticTurnTimings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellTurnTimingsQueryRequest"
               }
             }
           }
@@ -23544,6 +23672,176 @@
           }
         }
       },
+      "WebShellTurnTimingsQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "turnIds": {
+            "anyOf": [
+              {
+                "type": "array",
+                "maxItems": 100,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1024
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "default": 20
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ManagedTurnPhaseTimings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "claimWaitMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "harnessQueueWaitMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "harnessExecutionMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "environmentProvisionMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dispatchAttempts": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ManagedToolPhaseTimings": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "approvalWaitMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "runtimeWaitMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "brokerDispatchMs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deliveryMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ManagedDiagnosticTurnTimingItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["turnId", "promptId", "phaseTimings", "traceId"],
+        "properties": {
+          "turnId": {
+            "type": "string"
+          },
+          "promptId": {
+            "type": ["string", "null"]
+          },
+          "phaseTimings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManagedTurnPhaseTimings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "traceId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "ManagedDiagnosticTurnTimingsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "items",
+          "hasMore",
+          "nextCursor"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "const": 1
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded", "unsupported"]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticTurnTimingItem"
+            }
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": ["string", "null"]
+          }
+        }
+      },
       "ManagedDiagnosticDecimalCounter": {
         "type": "string",
         "pattern": "^(0|[1-9][0-9]*)$"
@@ -23891,6 +24189,27 @@
           },
           "measurements": {
             "$ref": "#/components/schemas/ManagedActivityMeasurement"
+          },
+          "phaseTimings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ManagedToolPhaseTimings"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "traceId": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9a-f]{32}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
