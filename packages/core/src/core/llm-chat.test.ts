@@ -4890,10 +4890,12 @@ describe('LlmChat', async () => {
       await sendDrain('go', 'prompt-id-seed', subagentChat);
 
       expect(compressSpy).toHaveBeenCalledTimes(1);
-      // The effective count, not the bare seed: 123,456 + char/4 of 'go' (1),
-      // lastOutputTokenCount 0. The exact value catches over- and
+      // The gate reads the effective count, not the bare seed: 123,456 +
+      // char/4 of 'go' (1), lastOutputTokenCount 0. The baseline the service
+      // sizes `newTokenCount` from leaves the pending message out (#15486),
+      // so it is the seed itself. The exact values catch over- and
       // under-counting on the send path.
-      expect(compressSpy.mock.calls[0][1].originalTokenCount).toBe(123_457);
+      expect(compressSpy.mock.calls[0][1].originalTokenCount).toBe(123_456);
       expect(compressSpy.mock.calls[0][1].precomputedEffectiveTokens).toBe(
         123_457,
       );
@@ -6312,10 +6314,16 @@ describe('LlmChat', async () => {
       ).toBe(true);
       expect(recordChatCompression).toHaveBeenCalledTimes(1);
       const recordPayload = recordChatCompression.mock.calls[0][0];
+      // The record's counts describe its snapshot, which carries the pending
+      // turn (below), so they include that turn (#15486).
       expect(recordPayload.info).toEqual(
         expect.objectContaining({
           compressionStatus: CompressionStatus.COMPRESSED,
-          newTokenCount: 40_000,
+          newTokenCount:
+            40_000 +
+            estimateContentTokens([
+              { role: 'user', parts: [{ text: userMessage }] },
+            ]),
         }),
       );
       expect(recordPayload.info.newTokenCountIsEstimated).toBe(true);
@@ -6477,7 +6485,11 @@ describe('LlmChat', async () => {
       expect(compressSpy.mock.calls[0][1].force).toBe(true);
       expectStreamCalls(1);
       expect(recordChatCompression).toHaveBeenCalledTimes(1);
-      expect(target.getLastPromptTokenCount()).toBe(176_000);
+      // The compacted count plus the message, which the reply (no usage)
+      // leaves uncounted; no image estimate.
+      expect(target.getLastPromptTokenCount()).toBe(
+        176_000 + estimateContentTokens([userText('x'.repeat(3_000))]),
+      );
     });
 
     // From a 50K seed, a first send primes the counters with `usage`, then a
@@ -17337,8 +17349,9 @@ describe('LlmChat', async () => {
       [string, string, Parameters<LlmChat['tryCompress']>[3], number, boolean]
     >([
       // Auto-compaction publishes the precomputed effective count (API base +
-      // estimated pending message / previous output): a projection, so it
-      // keeps the `~` marker (review probe on #9568).
+      // estimated pending message / previous output) minus the pending
+      // message, which the service adds itself (#15486): still a projection,
+      // so it keeps the `~` marker (review probe on #9568).
       [
         'marks the precomputed effective count as estimated even when the stored API count is authoritative',
         'p-precomputed-effective-estimated',
@@ -17347,7 +17360,7 @@ describe('LlmChat', async () => {
           pendingUserMessage: userText('next'),
           trigger: 'auto',
         },
-        6200,
+        6199, // 6200 − char/4 of 'next' (1)
         true,
       ],
       // No provider count: the limit/config/default fallback is a projection.
@@ -18945,10 +18958,13 @@ describe('LlmChat', async () => {
         'prompt-compression-stamps-request-route',
       );
 
+      // The reply reports no usage, so the request route's count adds the
+      // message the send carried (#15486).
       expect(stampChat.getLastPromptTokenCount('override-model@route')).toBe(
-        60_000,
+        60_000 + estimateContentTokens([userText('continue')]),
       );
-      // The compressed history is shared by every route.
+      // The compressed history is shared by every route; the active route
+      // keeps the count it retained, as when the reply reports usage.
       expect(stampChat.getLastPromptTokenCount('active@route')).toBe(60_000);
     });
 
