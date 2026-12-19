@@ -91,6 +91,36 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.logs.truncated': 'Truncated to bounded tail',
   'managedLocalOps.logs.redacted': (v) => `${v?.['count'] ?? 0} lines redacted`,
   'managedLocalOps.none': 'None',
+  'managedLocalOps.issue.inspect': 'Inspect Managed runtime',
+  'managedLocalOps.runtime.title': 'Runtime & config',
+  'managedLocalOps.runtime.totalRss': 'Managed stack RSS',
+  'managedLocalOps.runtime.approvalMode': 'Approval mode',
+  'managedLocalOps.runtime.models': 'Models',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `${v?.['count'] ?? 0} configured`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · default ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java runtime',
+  'managedLocalOps.runtime.javaSource.bundled': 'bundled',
+  'managedLocalOps.runtime.javaSource.system': 'system',
+  'managedLocalOps.runtime.serverBuild': 'Server JAR',
+  'managedLocalOps.runtime.bridges': 'Local bridges',
+  'managedLocalOps.runtime.bridgeOn': 'on',
+  'managedLocalOps.runtime.bridgeOff': 'off',
+  'managedLocalOps.harness.suspension': 'Suspension / cold open',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `${v?.['clean'] ?? 0} suspended · ${v?.['coldOpens'] ?? 0} cold opens`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `${v?.['clean'] ?? 0} suspended · ${v?.['coldOpens'] ?? 0} cold opens (avg ${v?.['avgMs'] ?? 0} ms)`,
+  'managedLocalOps.harness.suspensionAlerts': 'Suspension alerts',
+  'managedLocalOps.storage.workspacesSize': 'Workspaces',
+  'managedLocalOps.storage.backupsSize': 'H2 backups',
+  'managedLocalOps.storage.runtimeSize': 'Runtime state',
+  'managedLocalOps.storage.lastBackup': 'Last H2 backup',
+  'managedLocalOps.storage.backupSummary': (v) => `${v?.['count'] ?? 0} saved`,
+  'managedLocalOps.workers.rss': 'Workers RSS',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (${v?.['sampled'] ?? 0} sampled)`,
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -168,6 +198,36 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.logs.truncated': '已按有界尾部截断',
   'managedLocalOps.logs.redacted': (v) => `已脱敏 ${v?.['count'] ?? 0} 行`,
   'managedLocalOps.none': '无',
+  'managedLocalOps.issue.inspect': '查看 Managed 运行态',
+  'managedLocalOps.runtime.title': '运行配置与资源',
+  'managedLocalOps.runtime.totalRss': 'Managed 栈总内存 (RSS)',
+  'managedLocalOps.runtime.approvalMode': '审批模式',
+  'managedLocalOps.runtime.models': '模型目录',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `已配置 ${v?.['count'] ?? 0} 个`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} 个 · 默认 ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java 运行时',
+  'managedLocalOps.runtime.javaSource.bundled': '内置',
+  'managedLocalOps.runtime.javaSource.system': '系统',
+  'managedLocalOps.runtime.serverBuild': 'Server JAR 构建',
+  'managedLocalOps.runtime.bridges': '本地桥接',
+  'managedLocalOps.runtime.bridgeOn': '已启用',
+  'managedLocalOps.runtime.bridgeOff': '未启用',
+  'managedLocalOps.harness.suspension': '挂起与冷启动',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `挂起 ${v?.['clean'] ?? 0} 次 · 冷开 ${v?.['coldOpens'] ?? 0} 次`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `挂起 ${v?.['clean'] ?? 0} 次 · 冷开 ${v?.['coldOpens'] ?? 0} 次（均 ${v?.['avgMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.harness.suspensionAlerts': '挂起异常计数',
+  'managedLocalOps.storage.workspacesSize': '工作区数据',
+  'managedLocalOps.storage.backupsSize': 'H2 备份',
+  'managedLocalOps.storage.runtimeSize': 'Runtime 状态',
+  'managedLocalOps.storage.lastBackup': '最近 H2 备份',
+  'managedLocalOps.storage.backupSummary': (v) => `共 ${v?.['count'] ?? 0} 份`,
+  'managedLocalOps.workers.rss': 'Worker 总内存',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''}（已采样 ${v?.['sampled'] ?? 0} 个）`,
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -246,6 +306,36 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.logs.truncated': '已依有界尾部截斷',
   'managedLocalOps.logs.redacted': (v) => `已遮蔽 ${v?.['count'] ?? 0} 行`,
   'managedLocalOps.none': '無',
+  'managedLocalOps.issue.inspect': '檢視 Managed 執行態',
+  'managedLocalOps.runtime.title': '執行配置與資源',
+  'managedLocalOps.runtime.totalRss': 'Managed 堆疊總記憶體 (RSS)',
+  'managedLocalOps.runtime.approvalMode': '審批模式',
+  'managedLocalOps.runtime.models': '模型目錄',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `已配置 ${v?.['count'] ?? 0} 個`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} 個 · 預設 ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java 執行環境',
+  'managedLocalOps.runtime.javaSource.bundled': '內建',
+  'managedLocalOps.runtime.javaSource.system': '系統',
+  'managedLocalOps.runtime.serverBuild': 'Server JAR 建置',
+  'managedLocalOps.runtime.bridges': '本機橋接',
+  'managedLocalOps.runtime.bridgeOn': '已啟用',
+  'managedLocalOps.runtime.bridgeOff': '未啟用',
+  'managedLocalOps.harness.suspension': '掛起與冷啟動',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `掛起 ${v?.['clean'] ?? 0} 次 · 冷開 ${v?.['coldOpens'] ?? 0} 次`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `掛起 ${v?.['clean'] ?? 0} 次 · 冷開 ${v?.['coldOpens'] ?? 0} 次（均 ${v?.['avgMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.harness.suspensionAlerts': '掛起異常計數',
+  'managedLocalOps.storage.workspacesSize': '工作區資料',
+  'managedLocalOps.storage.backupsSize': 'H2 備份',
+  'managedLocalOps.storage.runtimeSize': 'Runtime 狀態',
+  'managedLocalOps.storage.lastBackup': '最近 H2 備份',
+  'managedLocalOps.storage.backupSummary': (v) => `共 ${v?.['count'] ?? 0} 份`,
+  'managedLocalOps.workers.rss': 'Worker 總記憶體',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''}（已取樣 ${v?.['sampled'] ?? 0} 個）`,
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -327,6 +417,37 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.logs.redacted': (v) =>
     `Скрыто секретов в ${v?.['count'] ?? 0} строках`,
   'managedLocalOps.none': 'Нет',
+  'managedLocalOps.issue.inspect': 'Проверить Managed',
+  'managedLocalOps.runtime.title': 'Конфигурация и ресурсы',
+  'managedLocalOps.runtime.totalRss': 'Память стека Managed (RSS)',
+  'managedLocalOps.runtime.approvalMode': 'Режим подтверждения',
+  'managedLocalOps.runtime.models': 'Модели',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `Настроено: ${v?.['count'] ?? 0}`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · по умолчанию ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Среда Java',
+  'managedLocalOps.runtime.javaSource.bundled': 'встроенная',
+  'managedLocalOps.runtime.javaSource.system': 'системная',
+  'managedLocalOps.runtime.serverBuild': 'Сборка Server JAR',
+  'managedLocalOps.runtime.bridges': 'Локальные мосты',
+  'managedLocalOps.runtime.bridgeOn': 'вкл',
+  'managedLocalOps.runtime.bridgeOff': 'выкл',
+  'managedLocalOps.harness.suspension': 'Приостановка и запуск',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `Приостановлено: ${v?.['clean'] ?? 0} · холодных запусков: ${v?.['coldOpens'] ?? 0}`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `Приостановлено: ${v?.['clean'] ?? 0} · холодных запусков: ${v?.['coldOpens'] ?? 0} (ср. ${v?.['avgMs'] ?? 0} мс)`,
+  'managedLocalOps.harness.suspensionAlerts': 'Сбои приостановки',
+  'managedLocalOps.storage.workspacesSize': 'Рабочие области',
+  'managedLocalOps.storage.backupsSize': 'Резервные копии H2',
+  'managedLocalOps.storage.runtimeSize': 'Состояние runtime',
+  'managedLocalOps.storage.lastBackup': 'Последняя копия H2',
+  'managedLocalOps.storage.backupSummary': (v) =>
+    `Сохранено: ${v?.['count'] ?? 0}`,
+  'managedLocalOps.workers.rss': 'Память воркеров',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (измерено: ${v?.['sampled'] ?? 0})`,
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -406,4 +527,34 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.logs.redacted': (v) =>
     `تم تنقيح الأسرار في ${v?.['count'] ?? 0} سطر`,
   'managedLocalOps.none': 'لا يوجد',
+  'managedLocalOps.issue.inspect': 'فحص تشغيل Managed',
+  'managedLocalOps.runtime.title': 'التكوين والموارد',
+  'managedLocalOps.runtime.totalRss': 'إجمالي ذاكرة Managed (RSS)',
+  'managedLocalOps.runtime.approvalMode': 'وضع الموافقة',
+  'managedLocalOps.runtime.models': 'النماذج',
+  'managedLocalOps.runtime.modelsValue': (v) => `تم تكوين ${v?.['count'] ?? 0}`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · الافتراضي ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'بيئة Java',
+  'managedLocalOps.runtime.javaSource.bundled': 'مضمنة',
+  'managedLocalOps.runtime.javaSource.system': 'النظام',
+  'managedLocalOps.runtime.serverBuild': 'حزمة Server JAR',
+  'managedLocalOps.runtime.bridges': 'الجسور المحلية',
+  'managedLocalOps.runtime.bridgeOn': 'مفعّل',
+  'managedLocalOps.runtime.bridgeOff': 'معطّل',
+  'managedLocalOps.harness.suspension': 'التعليق وإعادة الفتح',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `تعليق ${v?.['clean'] ?? 0} · إعادة فتح باردة ${v?.['coldOpens'] ?? 0}`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `تعليق ${v?.['clean'] ?? 0} · إعادة فتح باردة ${v?.['coldOpens'] ?? 0} (متوسط ${v?.['avgMs'] ?? 0} مللي ثانية)`,
+  'managedLocalOps.harness.suspensionAlerts': 'تنبيهات التعليق',
+  'managedLocalOps.storage.workspacesSize': 'مساحات العمل',
+  'managedLocalOps.storage.backupsSize': 'نسخ H2 الاحتياطية',
+  'managedLocalOps.storage.runtimeSize': 'حالة التشغيل',
+  'managedLocalOps.storage.lastBackup': 'آخر نسخة H2 احتياطية',
+  'managedLocalOps.storage.backupSummary': (v) =>
+    `محفوظة: ${v?.['count'] ?? 0}`,
+  'managedLocalOps.workers.rss': 'ذاكرة العمّال',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (تم قياس ${v?.['sampled'] ?? 0})`,
 };
