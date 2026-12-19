@@ -50,7 +50,7 @@ describe('readGitHubPullRequestTemplate', () => {
   const tmpDirs: string[] = [];
 
   function mkTmp(prefix = 'github-pr-template-'): string {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
     tmpDirs.push(dir);
     return dir;
   }
@@ -319,8 +319,10 @@ describe('readGitHubPullRequestTemplate', () => {
     fs.writeFileSync(target, '## Not A File');
     fs.writeFileSync(path.join(dir, 'pull_request_template.md'), '## Fallback');
 
-    fsControl.afterOpen = (openedPath, fh) => {
-      if (openedPath === target) {
+    const targetStat = fs.statSync(target);
+    fsControl.afterOpen = async (_, fh) => {
+      const opened = await fh.stat();
+      if (opened.dev === targetStat.dev && opened.ino === targetStat.ino) {
         fh.stat = (async () => ({
           isFile: () => false,
         })) as unknown as typeof fh.stat;

@@ -403,7 +403,12 @@ function cappedTestLines(tests) {
   return lines;
 }
 
-export function renderFailureComment({ analysis, occurrence, jobs = [] }) {
+export function renderFailureComment({
+  analysis,
+  occurrence,
+  jobs = [],
+  jobsComplete = false,
+}) {
   const code = (text) => `\`${String(text).replace(/[`\r\n]/g, ' ')}\``;
   // A job that hit its execution cap concludes `cancelled`, not `failure`;
   // keep it so a timed-out leg is named in the report (#16272, #16214). The
@@ -415,12 +420,22 @@ export function renderFailureComment({ analysis, occurrence, jobs = [] }) {
   const coverage = namedJobs.length
     ? `${logCount} of ${namedJobs.length} failed-job logs${logCount === namedJobs.length ? '' : ' (incomplete coverage)'}.`
     : `${logCount}; failed-job entries empty or unavailable.`;
-  return [
+  const header = [
     `<!-- qwen-managed-agent-ci-failure:${occurrence.runId} -->`,
     `### ${code(analysis.workflow)} failed`,
     '',
     `[Run ${occurrence.runId}](${occurrence.runUrl}) · commit ${code(occurrence.sha.slice(0, 12))}`,
     '',
+  ];
+  if (jobsComplete && jobs.length === 0) {
+    return [
+      ...header,
+      'GitHub returned zero jobs for this attempt. Check the run annotations for approval or workflow errors.',
+      '',
+    ].join('\n');
+  }
+  return [
+    ...header,
     `- Job logs analyzed: ${coverage}`,
     '',
     ...namedJobs.map((job) => {
@@ -596,9 +611,10 @@ function readFailedJobs(path) {
  */
 function readJobs(path) {
   try {
-    return JSON.parse(readFileSync(path, 'utf8')).jobs ?? [];
+    const { jobs } = JSON.parse(readFileSync(path, 'utf8'));
+    return Array.isArray(jobs) ? jobs : undefined;
   } catch {
-    return [];
+    return undefined;
   }
 }
 
@@ -607,6 +623,7 @@ export function runCli(argv) {
   const { options, positional } = parseArgs(rest);
 
   if (command === 'comment') {
+    const jobs = readJobs(options['jobs-json']);
     process.stdout.write(
       renderFailureComment({
         analysis: JSON.parse(readFileSync(options.analysis, 'utf8')),
@@ -615,7 +632,8 @@ export function runCli(argv) {
           runId: options['run-id'],
           runUrl: options['run-url'],
         },
-        jobs: readJobs(options['jobs-json']),
+        jobs,
+        jobsComplete: options['jobs-complete'] === 'true' && jobs !== undefined,
       }),
     );
     return;

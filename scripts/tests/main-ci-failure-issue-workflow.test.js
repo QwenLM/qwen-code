@@ -2185,7 +2185,7 @@ fi
     // all cannot certify itself either, so `$total != null` is part of the
     // pass condition rather than a skip.
     expect(download).toContain(
-      'gh api "repos/${REPO}/actions/runs/${WORKFLOW_RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --paginate | jq -s \'{jobs: [ .[].jobs[]? ]} as $doc | ([.[].total_count] | max) as $total | if $total != null and ($doc.jobs | length) == $total then $doc else error("incomplete job list: merged \\($doc.jobs | length) of \\($total)") end\' > "${jobs_tmp}"; then mv "${jobs_tmp}" "${jobs_json}"',
+      'gh api "repos/${REPO}/actions/runs/${WORKFLOW_RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --paginate | jq -s \'{jobs: [ .[].jobs[]? ]} as $doc | ([.[].total_count] | max) as $total | if $total != null and all(.[]; (.jobs | type) == "array") and ($doc.jobs | length) == $total then $doc else error("incomplete job list: merged \\($doc.jobs | length) of \\($total)") end\' > "${jobs_tmp}"; then mv "${jobs_tmp}" "${jobs_json}"',
     );
     // A run whose pages cannot be read at all degrades the way a missing log
     // does: no stale staging file, an empty list, and a warning.
@@ -2347,6 +2347,9 @@ printf '%s\\n' '{"jobs":[]}'
           jobs: JSON.parse(readFileSync(join(tmp, 'run-jobs.json'), 'utf8'))
             .jobs,
           staged: existsSync(join(tmp, 'run-jobs.json.tmp')),
+          zeroJobs: readFileSync(join(tmp, 'output'), 'utf8').includes(
+            'zero_jobs=true',
+          ),
           complete: /jobs_complete=(\w+)/.exec(
             readFileSync(join(tmp, 'output'), 'utf8'),
           )?.[1],
@@ -2363,6 +2366,11 @@ printf '%s\\n' '{"jobs":[]}'
     expect(truncated.jobs).toEqual([]);
     expect(truncated.staged).toBe(false);
     expect(truncated.complete).toBe('false');
+    expect(truncated.zeroJobs).toBe(false);
+    expect(runPages([{ body: { total_count: 0 } }]).zeroJobs).toBe(false);
+    expect(runPages([{ body: { total_count: 0, jobs: [] } }]).zeroJobs).toBe(
+      true,
+    );
     expect(truncated.stdout).toContain(
       '::warning::Could not read the whole job list of run',
     );
@@ -2919,6 +2927,22 @@ printf '%s\\n' '{"jobs":[]}'
       expect(condition).toContain("needs.rerun_infra.result != 'success'");
     });
 
+    it('keeps certified zero-job PR failures on the PR while still filing main failures', () => {
+      const fileIssue = new Function(
+        'steps',
+        `return (${jobs.analyze.outputs.file_issue.slice(3, -2)});`,
+      );
+      const route = (pr, zero) =>
+        fileIssue({
+          destination: { outputs: { file_issue: 'true', pr_number: pr } },
+          download: { outputs: { zero_jobs: zero } },
+        });
+      expect(route('14064', 'true')).toBe(false);
+      expect(route('', 'true')).toBe(true);
+      expect(route('14064', '')).toBe(true);
+      expect(route('14064', 'false')).toBe(true);
+    });
+
     it('reports an open PR infra-only run without rerunning or filing', () => {
       // infra_only is only ever true at attempt 1, so this fixture is an
       // open PR's infra death, not a merged PR rerun: an untrusted run gets
@@ -3055,6 +3079,8 @@ printf '%s\\n' '{"jobs":[]}'
         /test_markers<<QWEN_TEST_MARKERS_[0-9a-f]+\nQWEN_TEST_MARKERS_[0-9a-f]+\n$/,
       );
       expect(body).toContain('### `Managed Agent gate` failed');
+      expect(body).toContain('GitHub returned zero jobs');
+      expect(body).not.toContain('No test identifier');
       expect(body).toContain(
         'CI infrastructure failed; this result does not identify a test regression.',
       );
@@ -3078,6 +3104,9 @@ printf '%s\\n' '{"jobs":[]}'
         },
       );
       expect(degraded.status, degraded.stderr).toBe(0);
+      expect(readFileSync(degradedOut, 'utf8')).not.toContain(
+        'GitHub returned zero jobs',
+      );
       expect(readFileSync(degradedOut, 'utf8')).toContain(
         'The job list could not be read in full',
       );

@@ -74,7 +74,8 @@ jobs:
     outputs:
       infra_only: '${{ steps.infra.outputs.infra_only }}'
       pr_number: '${{ steps.destination.outputs.pr_number }}'
-      file_issue: '${{ steps.destination.outputs.file_issue }}'
+      # A merged PR with no jobs still gets its PR comment. It did not run main.
+      file_issue: "${{ steps.destination.outputs.file_issue == 'true' && (steps.destination.outputs.pr_number == '' || steps.download.outputs.zero_jobs != 'true') }}"
       comment_body: '${{ steps.summary.outputs.body }}'
       # Empty when the run named no failing test; that emptiness routes the
       # record to the workflow's aggregate issue downstream.
@@ -364,10 +365,11 @@ jobs:
           jobs_complete=false
           if gh api "repos/${REPO}/actions/runs/${WORKFLOW_RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" \
             --paginate \
-            | jq -s '{jobs: [ .[].jobs[]? ]} as $doc | ([.[].total_count] | max) as $total | if $total != null and ($doc.jobs | length) == $total then $doc else error("incomplete job list: merged \($doc.jobs | length) of \($total)") end' \
+            | jq -s '{jobs: [ .[].jobs[]? ]} as $doc | ([.[].total_count] | max) as $total | if $total != null and all(.[]; (.jobs | type) == "array") and ($doc.jobs | length) == $total then $doc else error("incomplete job list: merged \($doc.jobs | length) of \($total)") end' \
               > "${jobs_tmp}"; then
             mv "${jobs_tmp}" "${jobs_json}"
             jobs_complete=true
+            echo "zero_jobs=$(jq '.jobs | length == 0' "${jobs_json}")" >> "${GITHUB_OUTPUT}"
           else
             rm -f "${jobs_tmp}"
             printf '{"jobs":[]}\n' > "${jobs_json}"
@@ -520,7 +522,7 @@ jobs:
           node "${helper}" analyze --workflow "${WORKFLOW_NAME}" \
             --jobs "${RUNNER_TEMP}/failed-jobs.tsv" "${logs[@]}" > "${RUNNER_TEMP}/analysis.json"
           node "${helper}" comment --analysis "${RUNNER_TEMP}/analysis.json" \
-            --jobs-json "${RUNNER_TEMP}/run-jobs.json" --sha "${HEAD_SHA}" \
+            --jobs-json "${RUNNER_TEMP}/run-jobs.json" --jobs-complete "${JOBS_COMPLETE}" --sha "${HEAD_SHA}" \
             --run-id "${WORKFLOW_RUN_ID}" --run-url "${WORKFLOW_RUN_URL}" > "${RUNNER_TEMP}/pr-comment.md"
           delim="QWEN_CI_COMMENT_$(openssl rand -hex 16)"
           {

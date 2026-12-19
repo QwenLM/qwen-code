@@ -990,7 +990,9 @@ describe('platform lanes — triggers', () => {
       // The nightly's alert fires only when the run completes; a lane hung
       // on a host-specific prompt otherwise sits out GitHub's default
       // timeout before it fails and anyone is told.
-      expect(ci.jobs[lane]['timeout-minutes'], lane).toBe(60);
+      expect(ci.jobs[lane]['timeout-minutes'], lane).toBe(
+        lane === 'test_windows' ? 120 : 60,
+      );
     });
   }
 
