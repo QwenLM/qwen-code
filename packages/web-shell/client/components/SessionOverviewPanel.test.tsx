@@ -4378,16 +4378,7 @@ describe('SessionOverviewPanel polling', () => {
         await vi.advanceTimersByTimeAsync(11_000);
       });
       expect(statusReload).not.toHaveBeenCalled();
-      // Only the uncovered live workspace keeps polling on the 3s fallback;
-      // /wsB is covered by live-state so it emits zero catalog polls.
-      const polledCwds =
-        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
-          (call) => call[0],
-        );
-      expect(polledCwds.length).toBeGreaterThan(0);
-      expect(polledCwds.every((cwd) => cwd === '/conversations/live')).toBe(
-        true,
-      );
+      expect(workspaceClient.listWorkspaceSessionsPage).not.toHaveBeenCalled();
 
       // Manual refresh skips full-status when all non-live workspaces are covered.
       act(() => click(footerButton('Refresh')!));
@@ -4580,7 +4571,7 @@ describe('SessionOverviewPanel polling', () => {
     expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
   });
 
-  it('keeps catalog fallback only for a Live workspace while adopting live-state for trusted ordinary workspaces', async () => {
+  it('skips Live catalog requests while ordinary workspaces use live-state', async () => {
     connectionState.capabilities = {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
@@ -4609,15 +4600,10 @@ describe('SessionOverviewPanel polling', () => {
       // covered means no full-status poll is needed.
       expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
 
-      workspaceClient.listWorkspaceSessionsPage.mockClear();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(3100);
       });
-      expect(
-        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
-          (call) => call[0],
-        ),
-      ).toEqual(['/conversations/live']);
+      expect(workspaceClient.listWorkspaceSessionsPage).not.toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }
