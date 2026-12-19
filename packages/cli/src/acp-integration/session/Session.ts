@@ -18880,6 +18880,7 @@ export class Session implements SessionContext {
               pmForcedAsk: forcedAsk,
               forceReview,
               toolParams: params,
+              callId,
               messages,
               trustedUserAnswers,
               config: this.config,
