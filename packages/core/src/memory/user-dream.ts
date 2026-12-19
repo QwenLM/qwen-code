@@ -307,19 +307,17 @@ export async function failUserAutoMemoryDream(
   return mutateUserMetadata(now, (metadata) => {
     metadata.status = status;
     metadata.lastAttemptAt = now.toISOString();
-    if (status === 'failed') {
+    // A metadata write failure needs backoff but is not a failed Dream on a
+    // known library. Only measured failures contribute to the retry cap.
+    if (status === 'failed' && failedFingerprint !== undefined) {
       // A failure on a different library starts a fresh streak: carrying the
       // previous count over would leave the changed library a single attempt
       // before retry_limit caps it.
       metadata.consecutiveFailures =
-        failedFingerprint !== undefined &&
-        metadata.lastFailedFingerprint !== undefined &&
         metadata.lastFailedFingerprint !== failedFingerprint
           ? 1
           : (metadata.consecutiveFailures ?? 0) + 1;
-      if (failedFingerprint !== undefined) {
-        metadata.lastFailedFingerprint = failedFingerprint;
-      }
+      metadata.lastFailedFingerprint = failedFingerprint;
     }
   });
 }
@@ -335,6 +333,7 @@ export async function runManagedUserAutoMemoryDream(
     force: true,
   });
   const before = await snapshotDreamFiles(memoryRoot, 'user');
+  const originalRoot = await fs.realpath(memoryRoot).catch(() => undefined);
   const beforePlan = await measureDreamCompaction(memoryRoot, 'user');
   let agent;
   try {
@@ -352,6 +351,7 @@ export async function runManagedUserAutoMemoryDream(
     if (partial) {
       await restoreFailedDreamChanges(memoryRoot, before, partial, undefined, {
         skipPreviouslyInvalid: true,
+        originalRoot,
       });
     }
     await fs
@@ -378,11 +378,11 @@ export async function runManagedUserAutoMemoryDream(
         before,
         written,
         writtenPaths,
-        { removeNewInvalid: true },
+        { originalRoot },
       );
       await restoreFailedDreamChanges(memoryRoot, before, written, undefined, {
         skipPreviouslyInvalid: true,
-        removeNewInvalid: false,
+        originalRoot,
       });
       throw validationError;
     }

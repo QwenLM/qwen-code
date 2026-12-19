@@ -453,6 +453,9 @@ describe('managed auto-memory dream', () => {
       ),
     ).rejects.toThrow('invalid memory document');
     await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Fact');
+    await expect(
+      fs.stat(path.join(topicDir, 'replacement.md')),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('rebuilds the index after an unreported shell-style delete', async () => {
@@ -705,9 +708,18 @@ describe('managed auto-memory dream', () => {
     expect(metadata.recentSessionIdsSinceDream).toEqual([]);
   });
 
-  it('propagates planner failures', async () => {
-    vi.mocked(planManagedAutoMemoryDreamByAgent).mockRejectedValue(
-      new Error('agent failed'),
+  it('removes unreported invalid and pinned files on planner failure', async () => {
+    const root = getAutoMemoryRoot(projectRoot);
+    const invalid = path.join(root, 'project', 'partial.md');
+    const pinned = path.join(root, 'pinned', 'unexpected.md');
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        for (const file of [invalid, pinned]) {
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, 'incomplete');
+        }
+        throw new Error('agent failed');
+      },
     );
 
     await expect(
@@ -717,5 +729,7 @@ describe('managed auto-memory dream', () => {
         mockConfig,
       ),
     ).rejects.toThrow('agent failed');
+    await expect(fs.stat(invalid)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(fs.stat(pinned)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

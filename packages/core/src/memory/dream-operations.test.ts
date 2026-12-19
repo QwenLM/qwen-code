@@ -561,39 +561,42 @@ describe('Dream operations', () => {
     expect(entries).toEqual([]);
   });
 
-  it('keeps a delete-only dedupe source when its target vanishes during the pre-delete callback', async () => {
-    const relativePath = 'feedback/dupe.md';
-    const source = path.join(memoryRoot, relativePath);
-    const target = path.join(memoryRoot, 'feedback', 'canonical.md');
-    await fs.writeFile(source, memory('feedback', 'Dupe'));
-    await fs.writeFile(target, memory('feedback', 'Canonical'));
-    const before = await snapshotDeletes(memoryRoot, relativePath);
-    await fs.writeFile(
-      path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
-      JSON.stringify({
-        version: 1,
-        delete: [relativePath],
-        operations: [
-          {
-            type: 'dedupe',
-            sources: [relativePath],
-            target: 'feedback/canonical.md',
-          },
-        ],
-      }),
-    );
+  it.each(['removed', 'rewritten'])(
+    'keeps a dedupe source when its target is %s during the pre-delete callback',
+    async (change) => {
+      const relativePath = 'feedback/dupe.md';
+      const source = path.join(memoryRoot, relativePath);
+      const target = path.join(memoryRoot, 'feedback', 'canonical.md');
+      await fs.writeFile(source, memory('feedback', 'Dupe'));
+      await fs.writeFile(target, memory('feedback', 'Canonical'));
+      const before = await snapshotDeletes(memoryRoot, relativePath);
+      await fs.writeFile(
+        path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+        JSON.stringify({
+          version: 1,
+          delete: [relativePath],
+          operations: [
+            {
+              type: 'dedupe',
+              sources: [relativePath],
+              target: 'feedback/canonical.md',
+            },
+          ],
+        }),
+      );
 
-    await expect(
-      applyDreamOperations(memoryRoot, before, undefined, async () => {
-        // A concurrent run removes the surviving replacement while this
-        // attempt waits on its pre-delete callback. Nothing is archived, so
-        // unlinking the source now would lose the entry outright.
-        await fs.unlink(target);
-      }),
-    ).rejects.toThrow('ENOENT');
+      await expect(
+        applyDreamOperations(memoryRoot, before, undefined, async () => {
+          if (change === 'removed') await fs.unlink(target);
+          else await fs.writeFile(target, memory('feedback', 'Unrelated'));
+        }),
+      ).rejects.toThrow(
+        change === 'removed' ? 'ENOENT' : 'replacement target changed',
+      );
 
-    await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Dupe');
-  });
+      await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Dupe');
+    },
+  );
 
   it('keeps a split source when its target is invalidated during the pre-delete callback', async () => {
     const relativePath = 'feedback/big.md';
@@ -629,6 +632,33 @@ describe('Dream operations', () => {
 
     await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Big');
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not follow a redirected archive directory during cleanup',
+    async () => {
+      const relativePath = 'feedback/source.md';
+      const source = path.join(memoryRoot, relativePath);
+      await fs.writeFile(source, memory('feedback', 'Original'));
+      const before = await snapshotDeletes(memoryRoot, relativePath);
+      await fs.writeFile(
+        path.join(memoryRoot, DREAM_OPERATIONS_FILENAME),
+        JSON.stringify({
+          version: 1,
+          delete: [],
+          archive: [relativePath],
+          operations: [],
+        }),
+      );
+      const archiveDir = path.join(memoryRoot, 'archive', 'feedback');
+      await expect(
+        applyDreamOperations(memoryRoot, before, undefined, async () => {
+          await fs.rename(archiveDir, archiveDir + '-saved');
+          await fs.symlink(path.dirname(source), archiveDir, 'dir');
+        }),
+      ).rejects.toThrow('root check');
+      await expect(fs.readFile(source, 'utf-8')).resolves.toContain('Original');
+    },
+  );
 
   it('removes the partial archive file when the backup write fails', async () => {
     const relativePath = 'feedback/partial.md';

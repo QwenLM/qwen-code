@@ -414,38 +414,44 @@ describe('Dream compaction acceptance and recoverability', () => {
     await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(original);
   });
 
-  it('restores a pinned file the run removed together with its directory', async () => {
-    const memoryRoot = getAutoMemoryRoot(projectRoot);
-    const pinnedFile = path.join(memoryRoot, 'pinned', 'rule.md');
-    await fs.mkdir(path.dirname(pinnedFile), { recursive: true });
-    const original = structuredDoc({
-      type: 'feedback',
-      name: 'Pinned Rule',
-      description: 'Read-only rule',
-      body: 'Original pinned content.',
-    });
-    await fs.writeFile(pinnedFile, original);
+  it.each(['parent', 'root'])(
+    'restores a pinned file after removal of its %s directory',
+    async (removed) => {
+      const memoryRoot = getAutoMemoryRoot(projectRoot);
+      const pinnedFile = path.join(memoryRoot, 'pinned', 'rule.md');
+      await fs.mkdir(path.dirname(pinnedFile), { recursive: true });
+      const original = structuredDoc({
+        type: 'feedback',
+        name: 'Pinned Rule',
+        description: 'Read-only rule',
+        body: 'Original pinned content.',
+      });
+      await fs.writeFile(pinnedFile, original);
 
-    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
-      async () => {
-        await fs.rm(path.dirname(pinnedFile), { recursive: true });
-        return {
-          status: 'completed',
-          filesTouched: [],
-        };
-      },
-    );
+      vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+        async () => {
+          await fs.rm(
+            removed === 'root' ? memoryRoot : path.dirname(pinnedFile),
+            { recursive: true },
+          );
+          return {
+            status: 'completed',
+            filesTouched: [],
+          };
+        },
+      );
 
-    await expect(
-      runManagedAutoMemoryDream(
-        projectRoot,
-        new Date('2026-12-18T10:00:00.000Z'),
-        mockConfig,
-      ),
-    ).rejects.toThrow('delete protected memory');
+      await expect(
+        runManagedAutoMemoryDream(
+          projectRoot,
+          new Date('2026-12-18T10:00:00.000Z'),
+          mockConfig,
+        ),
+      ).rejects.toThrow('delete protected memory');
 
-    await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(original);
-  });
+      await expect(fs.readFile(pinnedFile, 'utf-8')).resolves.toBe(original);
+    },
+  );
 
   it('reports unavailable metrics instead of a fabricated empty library when the post-run scan fails', async () => {
     const memoryRoot = getAutoMemoryRoot(projectRoot);

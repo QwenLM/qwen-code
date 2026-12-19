@@ -81,6 +81,7 @@ import {
   DREAM_MAX_CONSECUTIVE_FAILURES,
   DREAM_PROJECT_FAILURE_BACKOFF_HOURS,
   evaluateDreamCompactionPressure,
+  measureDreamCompaction,
   type DreamCompactionPlan,
 } from './dream-compaction.js';
 import {
@@ -2433,13 +2434,16 @@ export class MemoryManager {
     ) {
       return { status: 'skipped', skippedReason: 'failure_backoff' };
     }
-    if ((metadata.consecutiveFailures ?? 0) >= DREAM_MAX_CONSECUTIVE_FAILURES) {
-      const compactionPlan = await analyzeDreamCompactionSafe(
+    if (
+      (metadata.consecutiveFailures ?? 0) >= DREAM_MAX_CONSECUTIVE_FAILURES &&
+      metadata.lastFailedFingerprint !== undefined
+    ) {
+      const compactionPlan = await measureDreamCompaction(
         getUserAutoMemoryRoot(),
         'user',
       );
       if (
-        metadata.lastFailedFingerprint === undefined ||
+        !compactionPlan ||
         compactionPlan.fingerprint === metadata.lastFailedFingerprint
       ) {
         return { status: 'skipped', skippedReason: 'retry_limit' };
@@ -3012,8 +3016,8 @@ export class MemoryManager {
       }
       const failedFingerprint = cancelled
         ? undefined
-        : (await analyzeDreamCompactionSafe(getUserAutoMemoryRoot(), 'user'))
-            .fingerprint;
+        : (await measureDreamCompaction(getUserAutoMemoryRoot(), 'user'))
+            ?.fingerprint;
       await failUserAutoMemoryDream(
         cancelled ? 'cancelled' : 'failed',
         now,

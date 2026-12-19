@@ -165,10 +165,19 @@ async function resolveExistingFile(
 async function validateTarget(
   filePath: string,
   relativePath: string,
-): Promise<void> {
+): Promise<string> {
   const content = await fs.readFile(filePath, 'utf-8');
   if (!validateStructuredAutoMemoryDocument(content).valid) {
     throw new Error(`Dream target is not a valid memory: ${relativePath}`);
+  }
+  return content;
+}
+
+async function removeArchiveBackup(backupPath: string, archiveRoot: string) {
+  // A parent may have been replaced while the pre-delete callback ran.
+  const resolved = await fs.realpath(backupPath).catch(() => undefined);
+  if (resolved === backupPath && isWithinRoot(resolved, archiveRoot)) {
+    await fs.unlink(backupPath).catch(() => {});
   }
 }
 
@@ -236,19 +245,18 @@ async function createExclusiveArchiveBackup(
       }
       // A write or sync failure after the exclusive create must not leave a
       // partial file that a later recovery reads as a valid backup.
-      if (createdCandidate) await fs.unlink(candidatePath).catch(() => {});
+      if (createdCandidate)
+        await removeArchiveBackup(candidatePath, archiveRoot);
       throw error;
     }
     const stats = await fs.lstat(candidatePath);
     if (stats.isSymbolicLink() || !stats.isFile()) {
-      await fs.unlink(candidatePath).catch(() => {});
       throw new Error(
         `Dream archive backup is not a regular file: ${relativePath}`,
       );
     }
     const resolvedBackup = await fs.realpath(candidatePath);
     if (!isWithinRoot(resolvedBackup, archiveRoot)) {
-      await fs.unlink(candidatePath).catch(() => {});
       throw new Error(
         `Dream archive backup escapes archive directory: ${relativePath}`,
       );
@@ -283,7 +291,10 @@ export async function applyDreamOperations(
     throw error;
   }
 
-  const createdBackups: Array<{ backupPath: string; sourcePath: string }> = [];
+  const createdBackups = new Map<
+    string,
+    { backupPath: string; archiveRoot: string }
+  >();
   try {
     const manifest = parseManifest(JSON.parse(raw) as unknown);
     const realRoot = await fs.realpath(memoryRoot);
@@ -361,6 +372,7 @@ export async function applyDreamOperations(
     const survivingTargets: Array<{
       relativePath: string;
       filePath: string;
+      content: string;
     }> = [];
     let splitEntries = 0;
 
@@ -371,8 +383,12 @@ export async function applyDreamOperations(
         if (removalSet.has(targetFile)) {
           throw new Error('Dream dedupe target cannot also be deleted.');
         }
-        await validateTarget(targetFile, target);
-        survivingTargets.push({ relativePath: target, filePath: targetFile });
+        const content = await validateTarget(targetFile, target);
+        survivingTargets.push({
+          relativePath: target,
+          filePath: targetFile,
+          content,
+        });
         for (const sourceValue of operation.sources) {
           const source = normalizeRelativeMarkdownPath(sourceValue);
           const sourceFile = await resolveExistingFile(memoryRoot, source);
@@ -411,12 +427,13 @@ export async function applyDreamOperations(
             'Dream split targets must be unique surviving files.',
           );
         }
-        await Promise.all(
-          resolvedTargets.map(({ relativePath, filePath }) =>
-            validateTarget(filePath, relativePath),
-          ),
+        const validated = await Promise.all(
+          resolvedTargets.map(async (target) => ({
+            ...target,
+            content: await validateTarget(target.filePath, target.relativePath),
+          })),
         );
-        survivingTargets.push(...resolvedTargets);
+        survivingTargets.push(...validated);
         splitEntries += 1;
       }
     }
@@ -435,7 +452,7 @@ export async function applyDreamOperations(
         item.relativePath,
         expectedContent,
       );
-      createdBackups.push({ backupPath, sourcePath: item.filePath });
+      createdBackups.set(item.filePath, { backupPath, archiveRoot });
       verifiedArchives.push({
         relativePath: item.relativePath,
         backupPath,
@@ -473,17 +490,19 @@ export async function applyDreamOperations(
     // A replacement that disappears or stops parsing while the callback runs
     // leaves a delete-only merge with no surviving copy of the entry.
     await Promise.all(
-      survivingTargets.map(async ({ relativePath, filePath }) => {
+      survivingTargets.map(async ({ relativePath, filePath, content }) => {
         const recheckedPath = await resolveExistingFile(
           memoryRoot,
           relativePath,
         );
-        if (recheckedPath !== filePath) {
+        if (
+          recheckedPath !== filePath ||
+          (await validateTarget(recheckedPath, relativePath)) !== content
+        ) {
           throw new Error(
             `Dream replacement target changed during the run: ${relativePath}`,
           );
         }
-        await validateTarget(recheckedPath, relativePath);
       }),
     );
     await Promise.all(
@@ -511,14 +530,11 @@ export async function applyDreamOperations(
       ),
     );
 
-    // Keep archive backups once the first source is actually gone — from there
-    // a backup may be the only remaining copy. Before that every source is
-    // still on disk, so a cancellation landing in the pre-delete callback or
-    // the re-verification above still rolls this run's backups back.
+    // Commit each backup only once its own source has been removed.
     for (const { filePath } of removals) {
       abortSignal?.throwIfAborted();
       await fs.unlink(filePath);
-      createdBackups.length = 0;
+      createdBackups.delete(filePath);
     }
 
     return {
@@ -530,15 +546,18 @@ export async function applyDreamOperations(
     };
   } catch (error) {
     await Promise.all(
-      createdBackups.map(async ({ backupPath, sourcePath }) => {
-        // Keep a backup whose source is already gone: removing it would
-        // destroy the only remaining copy of that memory.
-        const sourcePresent = await fs
-          .lstat(sourcePath)
-          .then((stats) => stats.isFile())
-          .catch(() => false);
-        if (sourcePresent) await fs.unlink(backupPath).catch(() => {});
-      }),
+      Array.from(
+        createdBackups,
+        async ([sourcePath, { backupPath, archiveRoot }]) => {
+          // Keep a backup whose source is already gone: removing it would
+          // destroy the only remaining copy of that memory.
+          const sourcePresent = await fs
+            .lstat(sourcePath)
+            .then((stats) => stats.isFile())
+            .catch(() => false);
+          if (sourcePresent) await removeArchiveBackup(backupPath, archiveRoot);
+        },
+      ),
     );
     throw error;
   } finally {

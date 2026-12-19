@@ -164,6 +164,7 @@ describe('User Memory dream', () => {
     }
 
     const failed = await failUserAutoMemoryDream('failed', now);
+    expect(failed.consecutiveFailures ?? 0).toBe(0);
 
     expect(failed).toMatchObject({
       status: 'failed',

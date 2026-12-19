@@ -103,7 +103,7 @@ export function buildConsolidationTaskPrompt(
         'Use paths relative to the memory directory and this exact JSON shape:',
         '`{"version":1,"delete":["project/old.md","feedback/long.md"],"operations":[{"type":"dedupe","sources":["project/old.md"],"target":"project/canonical.md"},{"type":"split","source":"feedback/long.md","targets":["feedback/rule-a.md","feedback/rule-b.md"]}]}`',
         '- `delete` contains every old file the runtime should remove',
-        '- Optional `archive` lists superseded files the runtime should copy safely into `archive/` before removing the active copy (can be used alone or alongside `delete`)',
+        '- Optional `archive` lists superseded files the runtime should copy safely into `archive/` before removing the active copy. For archive-only work, include `"delete":[]` and `"operations":[]`.',
         '- `dedupe` records redundant source files merged into a surviving target',
         '- `split` records one old source replaced by at least two surviving targets',
         '- Every `dedupe` source and `split` source must also appear in `delete` (or `archive`); the runtime rejects the whole manifest otherwise',

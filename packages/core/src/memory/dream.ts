@@ -336,7 +336,7 @@ export async function restoreFailedDreamChanges(
   before: Map<string, DreamSnapshotEntry>,
   after: Map<string, DreamSnapshotEntry>,
   includedPaths?: ReadonlySet<string>,
-  options: { skipPreviouslyInvalid?: boolean; removeNewInvalid?: boolean } = {},
+  options: { skipPreviouslyInvalid?: boolean; originalRoot?: string } = {},
 ): Promise<void> {
   const violations = collectInvalidOrProtectedDreamChanges(
     before,
@@ -344,6 +344,21 @@ export async function restoreFailedDreamChanges(
     includedPaths,
     options,
   );
+  // Only recreate a missing root under the same parent seen before planning.
+  // Never follow a replacement symlink into a different memory library.
+  if (violations.length && options.originalRoot) {
+    const parent = await fs
+      .realpath(path.dirname(memoryRoot))
+      .catch(() => null);
+    if (parent === path.dirname(options.originalRoot)) {
+      await fs.mkdir(memoryRoot).catch(() => undefined);
+    }
+    if (
+      (await fs.realpath(memoryRoot).catch(() => null)) !== options.originalRoot
+    ) {
+      return;
+    }
+  }
   for (const { relativePath, reason } of violations) {
     if (reason === 'protected-deleted') {
       const removed = before.get(relativePath);
@@ -378,7 +393,7 @@ export async function restoreFailedDreamChanges(
         encoding: 'utf-8',
         noFollow: true,
       }).catch(() => {});
-    } else if (options.removeNewInvalid) {
+    } else {
       await fs.unlink(targetPath).catch(() => {});
     }
   }
@@ -422,6 +437,7 @@ async function runDreamByAgent(
     force: true,
   });
   const before = await snapshotDreamFiles(memoryRoot, 'project', owner);
+  const originalRoot = await fs.realpath(memoryRoot).catch(() => undefined);
   const baseline = options.sessionIds
     ? await prepareDreamBaseline(projectRoot, owner, before, options.sessionIds)
     : undefined;
@@ -467,6 +483,7 @@ async function runDreamByAgent(
     if (partial) {
       await restoreFailedDreamChanges(memoryRoot, before, partial, undefined, {
         skipPreviouslyInvalid: true,
+        originalRoot,
       });
     }
     await fs
@@ -498,11 +515,11 @@ async function runDreamByAgent(
         before,
         written,
         writtenPaths,
-        { removeNewInvalid: true },
+        { originalRoot },
       );
       await restoreFailedDreamChanges(memoryRoot, before, written, undefined, {
         skipPreviouslyInvalid: true,
-        removeNewInvalid: false,
+        originalRoot,
       });
       throw validationError;
     }
