@@ -26,6 +26,10 @@ import {
 } from '../../constants/sessions.js';
 import { extractHttpStatus } from './httpErrors.js';
 import {
+  createConversationSearchSnippet,
+  type ConversationSearchMatch,
+} from '../../utils/conversation-search-snippet.js';
+import {
   HistoricalTranscriptPageTooLargeError,
   HistoricalTranscriptWindowFullError,
   HistoricalTranscriptPageTable,
@@ -50,11 +54,10 @@ const REPLAY_PASSIVE_EVENT_TYPES = new Set([
   'session_snapshot',
 ]);
 
-export interface ConversationSearchMatch {
-  snippet: string;
-  matchStart: number;
-  matchEnd: number;
-}
+export {
+  createConversationSearchSnippet,
+  type ConversationSearchMatch,
+} from '../../utils/conversation-search-snippet.js';
 
 export interface ConversationSearchHit extends ConversationSearchMatch {
   sessionId: string;
@@ -78,24 +81,6 @@ export interface ConversationSearchResult {
 export interface ConversationSearchOptions extends HistoryViewportRequest {
   onProgress?: (result: ConversationSearchResult) => void;
   stopAfterMessages?: number;
-}
-
-export function createConversationSearchSnippet(
-  text: string,
-  query: string,
-): ConversationSearchMatch | undefined {
-  if (!query) return undefined;
-  const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const match = new RegExp(escaped, 'iu').exec(text);
-  if (!match) return undefined;
-  const start = Math.max(0, match.index - 60);
-  const prefix = start > 0 ? '…' : '';
-  const end = Math.min(text.length, match.index + match[0].length + 140);
-  return {
-    snippet: prefix + text.slice(start, end) + (end < text.length ? '…' : ''),
-    matchStart: prefix.length + match.index - start,
-    matchEnd: prefix.length + match.index - start + match[0].length,
-  };
 }
 
 export interface DaemonTurnIndexPage {

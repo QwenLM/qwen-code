@@ -205,6 +205,7 @@ export interface CreateDaemonWorkspaceActionsArgs {
   onSettingSaved?: (client: DaemonClient, key: string) => void;
   baseUrl: string;
   token?: string;
+  restFetch?: typeof globalThis.fetch;
 }
 
 export function createDaemonWorkspaceActions({
@@ -213,12 +214,17 @@ export function createDaemonWorkspaceActions({
   onSettingSaved,
   baseUrl,
   token,
+  restFetch,
 }: CreateDaemonWorkspaceActionsArgs): DaemonWorkspaceActions {
   // Login cleanup must outlive disposal of the workspace transport.
   const subscriptionRequest = async <T>(
     run: (client: DaemonClient) => Promise<T>,
   ): Promise<T> => {
-    const client = new DaemonClient({ baseUrl, token });
+    const client = new DaemonClient({
+      baseUrl,
+      token,
+      ...(restFetch ? { fetch: restFetch } : {}),
+    });
     try {
       return await run(client);
     } finally {
