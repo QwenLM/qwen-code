@@ -18,8 +18,8 @@ import {
   toHtml,
   toJson,
   toJsonl,
-} from '../utils/export/index.js';
-import { generateExportFilename } from '../utils/export/utils.js';
+} from '@qwen-code/serve/support/ui/utils/export/index.js';
+import { generateExportFilename } from '@qwen-code/serve/support/ui/utils/export/utils.js';
 
 const mockSessionServiceMocks = vi.hoisted(() => ({
   loadSession: vi.fn(),
@@ -55,7 +55,7 @@ vi.mock('@qwen-code/qwen-code-core/services/sessionService.js', () => ({
   },
 }));
 
-vi.mock('../utils/export/index.js', () => ({
+vi.mock('@qwen-code/serve/support/ui/utils/export/index.js', () => ({
   collectSessionData: vi.fn(),
   normalizeSessionData: vi.fn(),
   toMarkdown: vi.fn(),
@@ -64,7 +64,7 @@ vi.mock('../utils/export/index.js', () => ({
   toJsonl: vi.fn(),
 }));
 
-vi.mock('../utils/export/utils.js', () => ({
+vi.mock('@qwen-code/serve/support/ui/utils/export/utils.js', () => ({
   generateExportFilename: vi.fn(),
 }));
 
