@@ -1670,7 +1670,8 @@ fi
 
     it('serializes lookup and write per workflow and reuses the failure renderer', () => {
       expect(jobs.file_issue.concurrency).toEqual({
-        group: 'main-ci-failure-issue-${{ github.event.workflow.id }}',
+        group:
+          'main-ci-failure-issue-${{ contains(fromJSON(\'["SDK Java","Managed Agent gate"]\'), github.event.workflow.name) && \'managed-java\' || github.event.workflow.id }}',
         'cancel-in-progress': false,
         queue: 'max',
       });
@@ -3054,7 +3055,9 @@ printf '%s\\n' '{"jobs":[]}'
         /test_markers<<QWEN_TEST_MARKERS_[0-9a-f]+\nQWEN_TEST_MARKERS_[0-9a-f]+\n$/,
       );
       expect(body).toContain('### `Managed Agent gate` failed');
-      expect(body).toContain('GitHub runner infrastructure failed');
+      expect(body).toContain(
+        'CI infrastructure failed; this result does not identify a test regression.',
+      );
       // A certified job list must not carry the degradation sentence.
       expect(body).not.toContain('could not be read in full');
 
@@ -3191,7 +3194,7 @@ printf '%s\\n' '{"jobs":[]}'
       try {
         const step = jobs.report_pr.steps[0];
         const comment = renderFailureComment({
-          analysis: { workflow: 'Managed Agent gate', tests: [] },
+          analysis: { workflow: 'Managed Agent gate', logCount: 0, tests: [] },
           occurrence: {
             sha: 'abc123456789',
             runId: '39045740099',

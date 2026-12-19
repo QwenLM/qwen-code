@@ -725,25 +725,26 @@ class EventTransportBrokerGate {
                 },
                 message, spans.tracer, ORACLE_GROUP));
 
-        LiteTopicEventTransport tracedTransport = new LiteTopicEventTransport(
-                producer, provider, properties.getEventTransport().getTopic(),
-                properties.getEventTransport().getWakeBootstrapLiteTopic(),
-                properties.getEventTransport().getWakeBootstrapShards());
-        tracedTransport.configureTracer(spans.tracer);
-
         TraceContext inbound = TraceContext.parse(
                 "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01", "vendor=gate");
-        spans.tracer.spanBuilder("broker-gate-commit").parent(inbound).call(span -> {
-            try {
-                tracedTransport.publishCommitted(
-                        journalRecord(List.of(journalEvent(session, 1, "input.accepted"))));
-            } catch (Exception failure) {
-                throw new IllegalStateException(failure);
-            }
-            return null;
-        });
+        try (LiteTopicEventTransport tracedTransport = new LiteTopicEventTransport(
+                producer, provider, properties.getEventTransport().getTopic(),
+                properties.getEventTransport().getWakeBootstrapLiteTopic(),
+                properties.getEventTransport().getWakeBootstrapShards())) {
+            tracedTransport.configureTracer(spans.tracer);
 
-        assertThat(delivered.get(DELIVERY.toSeconds(), TimeUnit.SECONDS)).contains(session);
+            spans.tracer.spanBuilder("broker-gate-commit").parent(inbound).call(span -> {
+                try {
+                    tracedTransport.publishCommitted(
+                            journalRecord(List.of(journalEvent(session, 1, "input.accepted"))));
+                } catch (Exception failure) {
+                    throw new IllegalStateException(failure);
+                }
+                return null;
+            });
+
+            assertThat(delivered.get(DELIVERY.toSeconds(), TimeUnit.SECONDS)).contains(session);
+        }
         await().atMost(DELIVERY).until(() ->
                 !spans.spans("managed_agent.event_transport.publish").isEmpty()
                         && !spans.spans("managed_agent.event_transport.consume").isEmpty());

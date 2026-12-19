@@ -25,6 +25,7 @@ import {
   type DaemonPerfSnapshot,
   type DaemonSlowRouteSummary,
   type DaemonStartupSnapshot,
+  type DaemonTurnTimingSummary,
   parseDaemonStatusQuery,
   summarizeNativeScannerHealth,
 } from '../daemon-status.js';
@@ -72,6 +73,7 @@ interface RegisterDaemonStatusRoutesDeps {
   getPerfSnapshot?: () => DaemonPerfSnapshot;
   getMetricsSeries?: () => DaemonMetricsBucket[];
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
+  getTurnTiming?: () => DaemonTurnTimingSummary;
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;

@@ -66,6 +66,10 @@ import {
   type PersistedUsageSummaryCacheEntry,
   type UsageFileStamp,
 } from './usage-summary-cache.js';
+import {
+  appendUsageRecordsLockedSync,
+  pruneZombieSummaryCacheEntries,
+} from './usage-record-incremental-cache.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -257,7 +261,7 @@ export function persistSessionUsage(params: {
     endTime.getTime(),
     metrics,
   );
-  jsonl.writeLineSync(getUsageHistoryPath(), record);
+  appendUsageRecordsLockedSync(getUsageHistoryPath(), [record]);
 }
 
 export function metricsToUsageRecord(
@@ -1134,7 +1138,7 @@ export function commitUsageBeforeTranscriptDeletion(
         });
       if (alreadyPersisted) return false;
     }
-    jsonl.writeLineSync(prepared.usagePath, prepared.record);
+    appendUsageRecordsLockedSync(prepared.usagePath, [prepared.record]);
     return true;
   } catch (e) {
     debugLogger.debug(`commitUsageBeforeTranscriptDeletion: ${e}`);
@@ -2162,7 +2166,7 @@ async function rebuildFromSessionJsonl(
     probeSidecarInPass(filePath).exists;
   const getSidecarMtimeInPass = (filePath: string): number | undefined =>
     probeSidecarInPass(filePath).mtimeMs;
-  let hadDiscoveryDirErrors = false;
+  const failedDiscoveryDirs = new Set<string>();
   let usedNativeDiscovery = false;
   if (
     !projectChatsDirs &&
@@ -2318,7 +2322,7 @@ async function rebuildFromSessionJsonl(
       usedNativeDiscovery = true;
       precomputedRustOutcomes = new Map();
       for (const dirErr of nativeDiscovery.dirErrors) {
-        hadDiscoveryDirErrors = true;
+        failedDiscoveryDirs.add(path.resolve(dirErr.dir));
         debugLogger.debug(
           `rebuildFromSessionJsonl: cannot read chatsDir ${dirErr.dir}: ${dirErr.error}`,
         );
@@ -2491,7 +2495,10 @@ async function rebuildFromSessionJsonl(
       const chatsDir = chatsDirs[dirIdx]!;
       const disc = discovered[dirIdx]!;
       if ('readError' in disc) {
-        hadDiscoveryDirErrors = true;
+        const errCode = (disc.readError as NodeJS.ErrnoException)?.code;
+        if (errCode !== 'ENOENT' && errCode !== 'ENOTDIR') {
+          failedDiscoveryDirs.add(path.resolve(chatsDir));
+        }
         debugLogger.debug(
           `rebuildFromSessionJsonl: cannot read chatsDir ${chatsDir}: ${disc.readError}`,
         );
@@ -3305,13 +3312,13 @@ async function rebuildFromSessionJsonl(
     const prevDisk = lastPersistedSnapshotByRoot.get(replayCacheRoot);
     const mergedDisk = new Map<string, ReplayCacheEntry>(prevDisk ?? []);
     let diskDirty = false;
-    if (isUnscopedDiscovery && !hadDiscoveryDirErrors) {
-      for (const existingPath of [...mergedDisk.keys()]) {
-        if (!discoveredExistingPaths.has(existingPath)) {
-          mergedDisk.delete(existingPath);
-          diskDirty = true;
-        }
-      }
+    if (isUnscopedDiscovery) {
+      diskDirty =
+        (await pruneZombieSummaryCacheEntries(
+          mergedDisk,
+          discoveredExistingPaths,
+          failedDiscoveryDirs,
+        )) || diskDirty;
     }
     const nowMs = Date.now();
     for (const [filePath, entry] of nextCache) {
@@ -3363,6 +3370,7 @@ async function rebuildFromSessionJsonl(
   if (persist && results.length > 0) {
     const usagePath = getUsageHistoryPath();
     const persistedCoverage = [...knownRecords];
+    const recordsToPersist: UsageSummaryRecord[] = [];
     for (const record of results) {
       // Skip the in-progress current session: persistSessionUsage() will write
       // its authoritative record on /clear or exit. Writing here would create
@@ -3387,9 +3395,10 @@ async function rebuildFromSessionJsonl(
         )
       )
         continue;
-      jsonl.writeLineSync(usagePath, record);
+      recordsToPersist.push(record);
       persistedCoverage.push(record);
     }
+    appendUsageRecordsLockedSync(usagePath, recordsToPersist);
   }
 
   return withTranscriptScope(results, scope);
