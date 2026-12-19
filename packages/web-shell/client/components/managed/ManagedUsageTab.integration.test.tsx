@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { act } from 'react';
+import { act, type ReactElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -146,6 +146,29 @@ function turnTimelineFixture(sessionId = 's1'): ManagedTurnTimelineSnapshot {
   };
 }
 
+function createMount() {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  return {
+    container,
+    render: async (node: ReactElement) => {
+      await act(async () =>
+        root.render(<I18nProvider language="en">{node}</I18nProvider>),
+      );
+      await act(async () => {});
+    },
+  };
+}
+
+async function advancePoll(ms = 5_000) {
+  await act(async () => {
+    vi.advanceTimersByTime(ms);
+  });
+  await act(async () => {});
+}
+
 describe('ManagedUsageTab S1-S4 integration', () => {
   it('omits component timings and skips its query by default (production delivery mode)', async () => {
     const getComponentTimings = vi
@@ -156,23 +179,14 @@ describe('ManagedUsageTab S1-S4 integration', () => {
       getComponentTimings,
     } as unknown as ManagedDiagnosticsProvider;
 
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    mounted.push({ root, container });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s1"
-            clientId="client-a"
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {});
+    const { container, render } = createMount();
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s1"
+        clientId="client-a"
+      />,
+    );
 
     expect(
       container.querySelector('[data-testid="token-usage-component-timings"]'),
@@ -182,19 +196,14 @@ describe('ManagedUsageTab S1-S4 integration', () => {
     const diagnosticsWithoutReader = {
       getStatistics: vi.fn().mockResolvedValue(diagnosticStats),
     } as unknown as ManagedDiagnosticsProvider;
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnosticsWithoutReader}
-            sessionId="s1"
-            clientId="client-a"
-            componentTimingsEnabled
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {});
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnosticsWithoutReader}
+        sessionId="s1"
+        clientId="client-a"
+        componentTimingsEnabled
+      />,
+    );
     expect(
       container.querySelector('[data-testid="token-usage-component-timings"]'),
     ).toBeNull();
@@ -209,24 +218,15 @@ describe('ManagedUsageTab S1-S4 integration', () => {
       getComponentTimings,
     } as unknown as ManagedDiagnosticsProvider;
 
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    mounted.push({ root, container });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s1"
-            clientId="client-a"
-            componentTimingsEnabled
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {});
+    const { container, render } = createMount();
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s1"
+        clientId="client-a"
+        componentTimingsEnabled
+      />,
+    );
 
     const details = container.querySelector<HTMLDetailsElement>(
       '[data-testid="token-usage-component-timings"]',
@@ -468,76 +468,47 @@ describe('ManagedUsageTab S1-S4 integration', () => {
       getTurnTimeline,
     } as unknown as ManagedDiagnosticsProvider;
 
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    mounted.push({ root, container });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s1"
-            clientId="client-a"
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {});
+    const { render } = createMount();
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s1"
+        clientId="client-a"
+      />,
+    );
     expect(getStatistics).toHaveBeenCalledTimes(1);
     expect(getTurnTimeline).toHaveBeenCalledTimes(1);
 
     // Two idle polls with unchanged stats/activity reuse the cached timeline.
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
+    await advancePoll();
+    await advancePoll();
     expect(getStatistics).toHaveBeenCalledTimes(3);
     expect(getTurnTimeline).toHaveBeenCalledTimes(1);
 
-    // When session revision advances (e.g. new turn starts before model/activity stats change), timeline is refetched immediately.
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s1"
-            clientId="client-a"
-            running={false}
-            revision="0:1:0:idle:turn-new"
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
+    // Advancing session revision triggers a timeline refetch even before stats change.
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s1"
+        clientId="client-a"
+        running={false}
+        revision="0:1:0:idle:turn-new"
+      />,
+    );
+    await advancePoll();
     expect(getTurnTimeline).toHaveBeenCalledTimes(2);
 
     // While running=true, polls keep refreshing timeline even if stats/revision stay unchanged.
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s1"
-            clientId="client-a"
-            running
-            revision="0:1:0:idle:turn-new"
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s1"
+        clientId="client-a"
+        running
+        revision="0:1:0:idle:turn-new"
+      />,
+    );
+    await advancePoll();
     expect(getTurnTimeline).toHaveBeenCalledTimes(3);
 
     // When readRevision advances with an in-progress turn, timeline continues refreshing even after running=false.
@@ -557,46 +528,30 @@ describe('ManagedUsageTab S1-S4 integration', () => {
         },
       ],
     };
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s1"
-            clientId="client-a"
-            running={false}
-            revision="0:1:0:idle:turn-new"
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s1"
+        clientId="client-a"
+        running={false}
+        revision="0:1:0:idle:turn-new"
+      />,
+    );
+    await advancePoll();
     expect(getTurnTimeline).toHaveBeenCalledTimes(4);
-
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
+    await advancePoll();
     expect(getTurnTimeline).toHaveBeenCalledTimes(5);
 
     // Switching sessions queries the new session immediately.
     currentStats = { ...diagnosticStats, sessionId: 's2', readRevision: '1' };
     currentTimeline = turnTimelineFixture('s2');
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s2"
-            clientId="client-a"
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {});
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s2"
+        clientId="client-a"
+      />,
+    );
     expect(getTurnTimeline).toHaveBeenCalledTimes(6);
     expect(getTurnTimeline).toHaveBeenLastCalledWith('s2', {
       clientId: 'client-a',
@@ -628,52 +583,35 @@ describe('ManagedUsageTab S1-S4 integration', () => {
       getTurnTimeline,
     } as unknown as ManagedDiagnosticsProvider;
 
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    mounted.push({ root, container });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s1"
-            clientId="client-a"
-            running={false}
-            revision="rev-1"
-          />
-        </I18nProvider>,
-      );
-    });
+    const { render } = createMount();
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s1"
+        clientId="client-a"
+        running={false}
+        revision="rev-1"
+      />,
+    );
     expect(getTurnTimeline).toHaveBeenCalledTimes(1);
 
     // Advance revision while BOTH stats and the prefetched timeline are still in flight.
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s1"
-            clientId="client-a"
-            running={false}
-            revision="rev-2"
-          />
-        </I18nProvider>,
-      );
-    });
-
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s1"
+        clientId="client-a"
+        running={false}
+        revision="rev-2"
+      />,
+    );
     await act(async () => {
       resolveFirstStats(diagnosticStats);
       resolveFirstTimeline(turnTimelineFixture('s1'));
     });
     await act(async () => {});
 
-    // Next poll must observe cached revision (rev-1) !== current revision (rev-2) and refetch.
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
+    await advancePoll();
     expect(getTurnTimeline).toHaveBeenCalledTimes(2);
   });
 
@@ -689,71 +627,40 @@ describe('ManagedUsageTab S1-S4 integration', () => {
     );
     const provider = {
       storageKey: 'managed:test',
-      diagnostics: {
-        getStatistics,
-        getTurnTimeline,
-      },
+      diagnostics: { getStatistics, getTurnTimeline },
     } as unknown as ManagedAgentProvider;
 
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    mounted.push({ root, container });
-
-    const renderPanel = (props: {
-      running: boolean;
-      contextRevision: string;
-    }) => (
-      <I18nProvider language="en">
-        <ManagedRightPanel
-          provider={provider}
-          capabilities={{
-            canSend: true,
-            canCancel: false,
-            diagnostics: true,
-            componentTimings: false,
-          }}
-          running={props.running}
-          contextRevision={props.contextRevision}
-          sessionId="session-panel"
-          clientId="client-a"
-          initialKind="usage"
-          onClose={vi.fn()}
-        />
-      </I18nProvider>
+    const { render } = createMount();
+    const panel = (running: boolean, contextRevision: string) => (
+      <ManagedRightPanel
+        provider={provider}
+        capabilities={{
+          canSend: true,
+          canCancel: false,
+          diagnostics: true,
+          componentTimings: false,
+        }}
+        running={running}
+        contextRevision={contextRevision}
+        sessionId="session-panel"
+        clientId="client-a"
+        initialKind="usage"
+        onClose={vi.fn()}
+      />
     );
 
-    await act(async () => {
-      root.render(renderPanel({ running: false, contextRevision: 'rev-1' }));
-    });
-    await act(async () => {});
+    await render(panel(false, 'rev-1'));
     expect(getTurnTimeline).toHaveBeenCalledTimes(1);
 
-    // Idle poll with unchanged contextRevision reuses cached timeline.
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
+    await advancePoll();
     expect(getTurnTimeline).toHaveBeenCalledTimes(1);
 
-    // Advancing contextRevision through ManagedRightPanel triggers timeline refetch on next poll.
-    await act(async () => {
-      root.render(renderPanel({ running: false, contextRevision: 'rev-2' }));
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
+    await render(panel(false, 'rev-2'));
+    await advancePoll();
     expect(getTurnTimeline).toHaveBeenCalledTimes(2);
 
-    // Switching running=true through ManagedRightPanel keeps refreshing timeline even with unchanged contextRevision.
-    await act(async () => {
-      root.render(renderPanel({ running: true, contextRevision: 'rev-2' }));
-    });
-    await act(async () => {
-      vi.advanceTimersByTime(5_000);
-    });
-    await act(async () => {});
+    await render(panel(true, 'rev-2'));
+    await advancePoll();
     expect(getTurnTimeline).toHaveBeenCalledTimes(3);
   });
 
@@ -766,23 +673,14 @@ describe('ManagedUsageTab S1-S4 integration', () => {
       getTurnTimeline: syncThrowTimeline,
     } as unknown as ManagedDiagnosticsProvider;
 
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    mounted.push({ root, container });
-
-    await act(async () => {
-      root.render(
-        <I18nProvider language="en">
-          <ManagedUsageTab
-            diagnostics={diagnostics}
-            sessionId="s1"
-            clientId="client-a"
-          />
-        </I18nProvider>,
-      );
-    });
-    await act(async () => {});
+    const { container, render } = createMount();
+    await render(
+      <ManagedUsageTab
+        diagnostics={diagnostics}
+        sessionId="s1"
+        clientId="client-a"
+      />,
+    );
 
     expect(syncThrowTimeline).toHaveBeenCalledWith('s1', {
       clientId: 'client-a',

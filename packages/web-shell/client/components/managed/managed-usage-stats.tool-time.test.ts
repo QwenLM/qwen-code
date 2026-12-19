@@ -117,6 +117,54 @@ function makeActivity(
   };
 }
 
+type ActivityRollup = NonNullable<ManagedDiagnosticActivityStats['rollup']>;
+type RollupTool = ActivityRollup['tools'][number];
+
+function makeRollupTool(
+  key: string,
+  name: string,
+  durationMs: string,
+  overrides: Partial<RollupTool> = {},
+): RollupTool {
+  return {
+    key,
+    name,
+    count: '1',
+    success: '1',
+    fail: '0',
+    durationMs,
+    measuredCount: '1',
+    attributedMs: durationMs,
+    overlapMs: '0',
+    timingComplete: true,
+    ...overrides,
+  };
+}
+
+function makeActivityRollup(
+  tools: RollupTool[],
+  overrides: Partial<ActivityRollup> = {},
+): ActivityRollup {
+  const sum = (pick: (tool: RollupTool) => string) =>
+    String(tools.reduce((total, tool) => total + Number(pick(tool)), 0));
+  return {
+    scope: 'subtree',
+    availability: 'available',
+    childSessionsIncluded: 1,
+    childSessionsOmitted: 0,
+    truncated: false,
+    coverageReasons: [],
+    totalCalls: sum((t) => t.count),
+    totalSuccess: sum((t) => t.success),
+    totalFail: sum((t) => t.fail),
+    totalDurationMs: sum((t) => t.durationMs),
+    totalAttributedMs: sum((t) => t.attributedMs),
+    totalOverlapMs: sum((t) => t.overlapMs),
+    tools,
+    ...overrides,
+  };
+}
+
 const labels = {
   aggregate: 'All models',
   overflow: 'Other models',
@@ -481,46 +529,13 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
       },
     };
     const activityWithRollup = makeActivity({
-      rollup: {
-        scope: 'subtree',
-        availability: 'available',
-        childSessionsIncluded: 1,
-        childSessionsOmitted: 0,
-        truncated: false,
-        coverageReasons: [],
-        totalCalls: '2',
-        totalSuccess: '2',
-        totalFail: '0',
-        totalDurationMs: '2000',
-        totalAttributedMs: '800',
-        totalOverlapMs: '1200',
-        tools: [
-          {
-            key: 'hosted:agent',
-            name: 'agent',
-            count: '1',
-            success: '1',
-            fail: '0',
-            durationMs: '1500',
-            measuredCount: '1',
-            attributedMs: '300',
-            overlapMs: '1200',
-            timingComplete: true,
-          },
-          {
-            key: 'builtin:read_file',
-            name: 'read_file',
-            count: '1',
-            success: '1',
-            fail: '0',
-            durationMs: '500',
-            measuredCount: '1',
-            attributedMs: '500',
-            overlapMs: '0',
-            timingComplete: true,
-          },
-        ],
-      },
+      rollup: makeActivityRollup([
+        makeRollupTool('hosted:agent', 'agent', '1500', {
+          attributedMs: '300',
+          overlapMs: '1200',
+        }),
+        makeRollupTool('builtin:read_file', 'read_file', '500'),
+      ]),
     });
 
     const selfOnly = managedDiagnosticStatsToPanelSnapshot(
@@ -562,42 +577,13 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
   });
 
   it('marks rollup tool timing partial when timingComplete is false, truncated, or child sessions omitted', () => {
-    const baseRollup = {
-      scope: 'subtree' as const,
-      availability: 'available' as const,
-      childSessionsIncluded: 1,
-      childSessionsOmitted: 0,
-      truncated: false,
-      coverageReasons: [] as string[],
-      totalCalls: '1',
-      totalSuccess: '1',
-      totalFail: '0',
-      totalDurationMs: '500',
-      totalAttributedMs: '500',
-      totalOverlapMs: '0',
-      tools: [
-        {
-          key: 'builtin:read_file',
-          name: 'read_file',
-          count: '1',
-          success: '1',
-          fail: '0',
-          durationMs: '500',
-          measuredCount: '1',
-          attributedMs: '500',
-          overlapMs: '0',
-          timingComplete: true,
-        },
-      ],
-    };
+    const baseTool = makeRollupTool('builtin:read_file', 'read_file', '500');
+    const baseRollup = makeActivityRollup([baseTool]);
     for (const partialRollup of [
       { ...baseRollup, truncated: true },
       { ...baseRollup, childSessionsOmitted: 1 },
       { ...baseRollup, coverageReasons: ['tool_timing_incomplete'] },
-      {
-        ...baseRollup,
-        tools: [{ ...baseRollup.tools[0]!, timingComplete: false }],
-      },
+      { ...baseRollup, tools: [{ ...baseTool, timingComplete: false }] },
     ]) {
       const snapshot = managedDiagnosticStatsToPanelSnapshot(
         diagnosticStats,
@@ -662,6 +648,11 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
     const hostedAgentShaKey =
       '97cb5adb62b75f31553cba3e064ea13b130bc333d53a60f5d9eefd05cb62ae73';
     const mcpAgentShaKey = 'f'.repeat(64);
+    const hostedRow = makeRollupTool(hostedAgentShaKey, 'agent', '800', {
+      attributedMs: '200',
+      overlapMs: '600',
+    });
+    const mcpRow = makeRollupTool(mcpAgentShaKey, 'agent', '400');
 
     // Genuine hosted agent bucket alone keeps canonical `agent` key.
     const hostedOnly = managedDiagnosticStatsToPanelSnapshot(
@@ -669,34 +660,7 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
       labels,
       {
         activityStats: makeActivity({
-          rollup: {
-            scope: 'subtree',
-            availability: 'available',
-            childSessionsIncluded: 1,
-            childSessionsOmitted: 0,
-            truncated: false,
-            coverageReasons: [],
-            totalCalls: '1',
-            totalSuccess: '1',
-            totalFail: '0',
-            totalDurationMs: '800',
-            totalAttributedMs: '200',
-            totalOverlapMs: '600',
-            tools: [
-              {
-                key: hostedAgentShaKey,
-                name: 'agent',
-                count: '1',
-                success: '1',
-                fail: '0',
-                durationMs: '800',
-                measuredCount: '1',
-                attributedMs: '200',
-                overlapMs: '600',
-                timingComplete: true,
-              },
-            ],
-          },
+          rollup: makeActivityRollup([hostedRow]),
         }),
         includeChildren: true,
       },
@@ -715,34 +679,7 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
       labels,
       {
         activityStats: makeActivity({
-          rollup: {
-            scope: 'subtree',
-            availability: 'available',
-            childSessionsIncluded: 0,
-            childSessionsOmitted: 0,
-            truncated: false,
-            coverageReasons: [],
-            totalCalls: '1',
-            totalSuccess: '1',
-            totalFail: '0',
-            totalDurationMs: '400',
-            totalAttributedMs: '400',
-            totalOverlapMs: '0',
-            tools: [
-              {
-                key: mcpAgentShaKey,
-                name: 'agent',
-                count: '1',
-                success: '1',
-                fail: '0',
-                durationMs: '400',
-                measuredCount: '1',
-                attributedMs: '400',
-                overlapMs: '0',
-                timingComplete: true,
-              },
-            ],
-          },
+          rollup: makeActivityRollup([mcpRow], { childSessionsIncluded: 0 }),
         }),
         includeChildren: true,
       },
@@ -764,46 +701,7 @@ describe('managedDiagnosticStatsToPanelSnapshot — activity tool timing', () =>
       labels,
       {
         activityStats: makeActivity({
-          rollup: {
-            scope: 'subtree',
-            availability: 'available',
-            childSessionsIncluded: 1,
-            childSessionsOmitted: 0,
-            truncated: false,
-            coverageReasons: [],
-            totalCalls: '2',
-            totalSuccess: '2',
-            totalFail: '0',
-            totalDurationMs: '1200',
-            totalAttributedMs: '600',
-            totalOverlapMs: '600',
-            tools: [
-              {
-                key: hostedAgentShaKey,
-                name: 'agent',
-                count: '1',
-                success: '1',
-                fail: '0',
-                durationMs: '800',
-                measuredCount: '1',
-                attributedMs: '200',
-                overlapMs: '600',
-                timingComplete: true,
-              },
-              {
-                key: mcpAgentShaKey,
-                name: 'agent',
-                count: '1',
-                success: '1',
-                fail: '0',
-                durationMs: '400',
-                measuredCount: '1',
-                attributedMs: '400',
-                overlapMs: '0',
-                timingComplete: true,
-              },
-            ],
-          },
+          rollup: makeActivityRollup([hostedRow, mcpRow]),
         }),
         includeChildren: true,
       },
