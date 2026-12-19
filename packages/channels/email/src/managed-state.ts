@@ -139,6 +139,19 @@ export class ManagedEmailStateStore extends ManagedLedgerStore<ManagedEmailState
     });
   }
 
+  /**
+   * The stranded pre-registration-identity ledger for this mailbox.
+   *
+   * The fresh ledger's cursor starts at the current mailbox tip, so the claims' older
+   * UIDs are never re-fetched — the drop is reported, never silent, and the legacy
+   * ledger is never adopted (that would replay one registration's pending into
+   * another).
+   *
+   * `lastUid` is read for the notice's offline-window gate, never adopted as pending
+   * state: the offline window after the legacy cursor is skipped. The monotonic
+   * generation seed comes from `highestSiblingGeneration()` (the durable high-water
+   * across the mailbox directory), NOT from this record.
+   */
   strandedLegacyLedger():
     | {
         path: string;
@@ -174,6 +187,18 @@ export class ManagedEmailStateStore extends ManagedLedgerStore<ManagedEmailState
     };
   }
 
+  /**
+   * The highest monotonic account generation durable anywhere in this mailbox
+   * directory: the live legacy, every registration's identity-keyed ledger, and the
+   * `.stranded-*` archives.
+   *
+   * The control plane fences `account_generation` on a `(tenant_id, channel_id)` row
+   * that EVERY registration identity of the mailbox shares, so a second registration
+   * must meet the high-water even after the first archived the literal legacy.
+   * Reading the archives and siblings — not just the live legacy — is what makes the
+   * seed survive the first start's rename. Only the counter is carried, never
+   * pending/cursor state. `generation` is 0 when no ledger carries one.
+   */
   highestSiblingGeneration(): { generation: number; skipped: string[] } {
     let highest = 0;
     const { skipped } = this.scanSiblingLedgers((parsed) => {

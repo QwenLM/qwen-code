@@ -299,6 +299,24 @@ export class ManagedGithubStateStore extends ManagedLedgerStore<ManagedGithubSta
     });
   }
 
+  /**
+   * The stranded pre-registration-identity ledger for this entry.
+   *
+   * The fresh ledger's null cursor starts the poll window at connect time, so the old
+   * notification is not re-listed — the drop is reported, never silent, and the legacy
+   * ledger is never adopted (that would replay one registration's pending into
+   * another).
+   *
+   * `watermark` is the legacy notification watermark: unread notifications updated
+   * after it while the bot was down are never listed. Surfacing it lets the notice
+   * name that skipped window even when the legacy staged no pending/outbound (R1-4).
+   *
+   * `watchPending` counts the PR entries whose queue is non-empty: the fresh ledger
+   * re-baselines `watch.prs` empty and does NOT adopt those detected-but-undelivered
+   * transitions, so they are stranded work (R3-1). `watchPendingKeys` lets the caller
+   * tell whether the loaded ledger holds a baseline to re-detect them against (R5).
+   * The durable episode counters are carried separately by `entryWatchEpisodes()`.
+   */
   strandedLegacyLedger():
     | {
         path: string;
@@ -358,6 +376,24 @@ export class ManagedGithubStateStore extends ManagedLedgerStore<ManagedGithubSta
     };
   }
 
+  /**
+   * The entry-scoped durable PR-watch episode counters, merged across every ledger
+   * this entry directory holds (R3-1).
+   *
+   * The admission ledger is permanent and keyed without a registration discriminant,
+   * so the counters must outlive the legacy archive: registration A adopts them and
+   * archives the legacy, then registration B must still resume them rather than
+   * restart at 0 and re-derive an already-admitted input id (a silently deduped
+   * recurrence). `Math.max` per key only errs toward a new id (the input id already
+   * binds tenant/channel), and values are sanitized to safe integers >= 1. A counter
+   * whose only home is a `watch.prs` baseline (its watermark was evicted) is carried
+   * too, or a rebind would restart it and re-derive an admitted id.
+   *
+   * This is the carry SOURCE, not the persisted state: it is returned uncapped, and
+   * the adapter merges it into the loaded ledger non-destructively under the
+   * validator's bound (R7-1) — capping here would discard recoverable counters before
+   * the adapter can place them.
+   */
   entryWatchEpisodes(): {
     episodes: Record<string, number> | undefined;
     skipped: string[];

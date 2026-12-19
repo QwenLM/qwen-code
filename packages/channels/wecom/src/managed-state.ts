@@ -19,13 +19,30 @@ import type {
 
 export type { ManagedReceipt };
 
+// The managed WeCom adapter's own locked state, mirroring the DingTalk reference
+// ledger: pending holds the full inbound events because the SDK pushes each frame
+// once and never redelivers it; outbound is the sent-but-unreceipted segment ledger.
+// Every claim persists before its side effect, so a restart replays the same event or
+// reports the same segment unknown, never a second input and never a second send.
+// There is no webhook cache — a reply is addressed by chatid over the live socket.
+
 export const MANAGED_WECOM_PENDING_LIMIT = MANAGED_PENDING_LIMIT;
 export const RECENT_LIMIT = MANAGED_RECENT_LIMIT;
 
 export interface ManagedWecomPendingEvent {
   eventId: string;
+  /**
+   * The full admission, persisted because the provider pushes the frame once and
+   * never redelivers it: after a restart the claim re-drives this exact event, never
+   * a rebuilt one.
+   */
   event: ManagedInboundEvent;
   inputId?: string;
+  /**
+   * Set while the instance-scoped stall holds this claim: the stall flag is
+   * in-memory, so the marker is what re-arms it after a restart, and the claim itself
+   * never drops while it is set.
+   */
   held?: boolean;
 }
 
@@ -33,12 +50,22 @@ export interface ManagedWecomOutboundSegment {
   deliveryId: string;
   ordinal: number;
   messageId: string;
+  /**
+   * Set once the send resolved. A crash before the control plane's own answer
+   * replays this receipt idempotently — never a uniform unknown — so a delivery the
+   * server already settled still converges.
+   */
   receipt?: ManagedReceipt;
 }
 
 export interface ManagedWecomState {
   version: 1;
   generation: number;
+  /**
+   * Consecutive instance-scoped refusal verdicts. Persisted so a restart resumes the
+   * episode instead of paying the first-occurrence sacrifice again: only the held
+   * claim's own fresh admission proves the binding answers again and resets it.
+   */
   instanceRefusals?: number;
   pending: ManagedWecomPendingEvent[];
   outbound: ManagedWecomOutboundSegment[];

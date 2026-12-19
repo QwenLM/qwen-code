@@ -13,13 +13,15 @@ import { managedEmailSpec } from './managed-email.js';
 import { managedGithubSpec } from './managed-github.js';
 import { managedWecomSpec } from './managed-wecom.js';
 
-export const MANAGED_CHANNEL_SPECS: readonly ManagedChannelCommandSpec[] = [
+// Adding a platform to the managed path is one entry here: the dispatcher resolves
+// the configured channel type against these specs, so no new per-platform command
+// file is needed.
+const specs: readonly ManagedChannelCommandSpec[] = [
   managedEmailSpec,
   managedDingtalkSpec,
   managedGithubSpec,
   managedWecomSpec,
 ];
 
-export const managedChannelCommand = createManagedChannelDispatcherCommand(
-  MANAGED_CHANNEL_SPECS,
-);
+export const managedChannelCommand =
+  createManagedChannelDispatcherCommand(specs);

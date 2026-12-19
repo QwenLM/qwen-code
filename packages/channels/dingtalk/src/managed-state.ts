@@ -19,15 +19,36 @@ import type {
 
 export type { ManagedReceipt };
 
+// H5d of #12827: the managed DingTalk adapter's own locked state. pending holds the
+// full inbound events because an acked robot message is never redelivered; outbound
+// is the sent-but-unreceipted segment ledger; webhooks caches the newest session
+// webhook per conversation because a reply may arrive long after the message that
+// carried it. Every claim persists before its side effect, so a restart replays the
+// same event or reports the same segment unknown, never a second input and never a
+// second send.
+
 export const MANAGED_DINGTALK_PENDING_LIMIT = MANAGED_PENDING_LIMIT;
 export const RECENT_LIMIT = MANAGED_RECENT_LIMIT;
 export const WEBHOOK_LIMIT = 256;
+// H5e: bounded so a burst of deliveries cannot grow every ledger write without
+// limit; the least-recently-touched entry is evicted, and an evicted delivery falls
+// back to the text path rather than creating a second card.
 export const MANAGED_CARD_PROGRESS_LIMIT = 64;
 
 export interface ManagedDingtalkPendingEvent {
   eventId: string;
+  /**
+   * The full admission, persisted because the provider acks the frame on receipt and
+   * never redelivers a SUCCESS-acked one: after a restart the claim re-drives this
+   * exact event, never a rebuilt one.
+   */
   event: ManagedInboundEvent;
   inputId?: string;
+  /**
+   * Set while the instance-scoped stall holds this claim: the stall flag is
+   * in-memory, so the marker is what re-arms it after a restart, and the claim itself
+   * never drops while it is set.
+   */
   held?: boolean;
 }
 
@@ -35,9 +56,21 @@ export interface ManagedDingtalkOutboundSegment {
   deliveryId: string;
   ordinal: number;
   messageId: string;
+  /**
+   * Set once the send resolved. A crash before the control plane's own answer
+   * replays this receipt idempotently — never a uniform unknown — so a delivery the
+   * server already settled still converges.
+   */
   receipt?: ManagedReceipt;
 }
 
+/**
+ * H5e: the durable per-delivery card progress. `body` is the accumulated snapshot
+ * the next segment edits onto, so a restart continues the same card instead of
+ * creating a second one. `mode: 'text'` records an overflow fallback so later
+ * segments stay on the text path; its body is dropped because nothing can render it
+ * again (R3-1).
+ */
 export interface ManagedDingtalkCardProgress {
   outTrackId: string;
   body: string;
@@ -51,7 +84,9 @@ export interface ManagedDingtalkState {
   pending: ManagedDingtalkPendingEvent[];
   outbound: ManagedDingtalkOutboundSegment[];
   recent: string[];
+  /** Newest session webhook per conversation, in least-recently-seen order. */
   webhooks: Record<string, string>;
+  /** Absent on a text-only deployment, so its ledger keeps the pre-cards shape. */
   cards?: Record<string, ManagedDingtalkCardProgress>;
 }
 

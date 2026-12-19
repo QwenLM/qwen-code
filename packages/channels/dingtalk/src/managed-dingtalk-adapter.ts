@@ -43,6 +43,17 @@ import {
 
 export type { ManagedReceipt } from './managed-state.js';
 
+// H5d of #12827: the DingTalk reference adapter on the managed path. It never
+// drives a model: an inbound robot message becomes one platform event the control
+// plane admits (route binding + input + wake in the Session journal), and a reply
+// comes back through the receipted outbox the adapter pulls. Every claim persists
+// before its side effect, so a restart replays the same event or reports the same
+// segment as unknown — never a second input, never a second send. The shared
+// control-plane state machine lives in ManagedChannelDriver; this file keeps only
+// the DingTalk transport, the sessionWebhook cache, and the H5e card surface. See
+// docs/design/2026-11-13-managed-channel-dingtalk-adapter.md.
+
+/** What a reply needs, committed with the input and echoed by the outbox. */
 export interface DingtalkReplyContext {
   conversationId: string;
   sessionWebhook: string;
@@ -54,14 +65,21 @@ export interface DingtalkSettings {
   clientId: string;
   clientSecret: string;
   pollInterval: number;
+  /**
+   * True when a configured pollInterval was rejected and the default used.
+   * Reported by dingtalkSettings itself so the constructor's diagnostic never
+   * re-derives the clamp decision (#17396 R1-3).
+   */
   pollIntervalRewritten?: boolean;
 }
 
+/** A connected stream the adapter reads robot messages from. */
 export interface ManagedDingtalkStreamClient {
   connect(): Promise<void>;
   disconnect(): void;
 }
 
+/** The outcome of one webhook send, classified by the deps. */
 export interface DingtalkWebhookFailure extends Error {
   definitive?: boolean;
 }
@@ -72,6 +90,13 @@ export interface ManagedDingtalkAdapterDeps {
     onMessage: (messageId: string, data: string) => boolean,
   ) => ManagedDingtalkStreamClient;
   readonly sendWebhook: (webhook: string, text: string) => Promise<void>;
+  /**
+   * Render one segment into the delivery's provider-native card (H5e). `create`
+   * selects createAndDeliver versus a full-snapshot updateInstance edit. Failures
+   * carry `.definitive` exactly like sendWebhook, so the adapter's rejected/unknown
+   * arm is surface-agnostic. Optional: an adapter without card deps keeps the text
+   * path.
+   */
   readonly sendCardSegment?: (input: {
     outTrackId: string;
     templateId: string;
@@ -93,11 +118,23 @@ export interface ManagedDingtalkAdapterOptions {
   readonly config: Readonly<Record<string, unknown>>;
   readonly controlPlane: ManagedChannelControlPlane;
   readonly deps: ManagedDingtalkAdapterDeps;
+  /** Off, the caller drives `tick()` itself (tests); on by default. */
   readonly pollLoop?: boolean;
 }
 
+// H5e of #12827: the card body bound, in UTF-16 units, mirroring the Legacy status
+// card's CONTENT_LIMIT. A ledger segment can be 48 KiB of UTF-8 and a reply up to 64
+// of them, so a card cannot carry every reply; the overflow falls back to the text
+// path rather than truncating content the receipts would then claim as delivered.
 export const MANAGED_CARD_CONTENT_LIMIT = 20_000;
 
+/**
+ * The deterministic provider-side handle of one delivery's card. A pure function of
+ * the delivery identity, so a restart re-derives the same handle and never creates a
+ * second card, while a resend (a new deliveryId) gets its own. 45 characters, inside
+ * the provider's 64-character outTrackId bound; the prefix mirrors the Legacy
+ * qwen-status-/qwen-result- convention.
+ */
 export function managedCardOutTrackId(deliveryId: string): string {
   return `qwen-managed-${createHash('sha256')
     .update(deliveryId)
@@ -105,6 +142,12 @@ export function managedCardOutTrackId(deliveryId: string): string {
     .slice(0, 32)}`;
 }
 
+/**
+ * The operator-authored card template id from the channel config, or undefined when
+ * absent or unusable. Reuses the credential rule rather than restating its CR/LF/NUL
+ * predicate, so the next hardening of that rule lands in one copy (R1-10); a
+ * copy-paste artifact cannot reach the card API.
+ */
 export function dingtalkCardTemplateId(
   config: Readonly<Record<string, unknown>>,
 ): string | undefined {
@@ -118,6 +161,11 @@ interface InboxItem {
   data: string;
 }
 
+/**
+ * The surface one segment renders into. A text decision carries the prior card
+ * progress when the text is an overflow fallback, so the loop persists the
+ * `mode: 'text'` switch; a plain text decision (no card engaged) carries none.
+ */
 type CardDecision =
   | { render: 'text'; fallback?: ManagedDingtalkCardProgress }
   | { render: 'card'; outTrackId: string; body: string; create: boolean };
@@ -151,6 +199,7 @@ export function dingtalkSettings(
 export class ManagedDingtalkAdapter {
   readonly settings: DingtalkSettings;
   readonly policy: ManagedChannelPolicy;
+  /** H5e: DingTalk renders one delivery as one card, edited per segment. */
   readonly capabilities: ManagedChannelCapabilities = { cards: true };
   private readonly cardTemplateId?: string;
   private readonly store: ManagedDingtalkStateStore;
@@ -191,11 +240,19 @@ export class ManagedDingtalkAdapter {
     this.deps = options.deps;
     this.log =
       options.deps.log ?? ((line) => process.stderr.write(`${line}\n`));
+    // The clamp in dingtalkSettings is silent; say so when it reports a rewrite, or
+    // an operator tuning the poll rate sees no effect and no explanation (#17173
+    // R12). The decision and the bounds come from the settings clamp itself, never
+    // re-derived here (#17396 R1-3).
     if (this.settings.pollIntervalRewritten) {
       this.log(
         `Managed DingTalk pollInterval ${String(options.config['pollInterval'])} is not an integer in [${MANAGED_MIN_POLL_INTERVAL}, ${MANAGED_MAX_POLL_INTERVAL}]; using ${this.settings.pollInterval} ms.`,
       );
     }
+    // A configured-but-unusable template id silently disables cards forever;
+    // announce the refusal once (the fact, not the value) so "cards never appear" has
+    // a diagnosable cause, like the pollInterval rewrite above. Non-fatal: without a
+    // usable template the adapter stays on the text path (R1-10).
     if (
       options.config['cardTemplateId'] !== undefined &&
       this.cardTemplateId === undefined
@@ -251,6 +308,9 @@ export class ManagedDingtalkAdapter {
       throw new Error('Managed DingTalk adapter is already connected.');
     try {
       this.releaseLock = await this.deps.lock(this.store.directory, () => {
+        // A reaped stale lock means a second owner won the state directory. Stop, and
+        // stop persisting: an in-flight tick or the shutdown drain must not rewrite
+        // the file the new owner now holds.
         this.ownershipLost = true;
         this.log(
           'Managed DingTalk state ownership was lost to another process; adapter stopped.',
@@ -264,10 +324,21 @@ export class ManagedDingtalkAdapter {
     }
     try {
       const loaded = this.store.load();
+      // The upgrade to per-registration ledgers strands the legacy
+      // managed-state.json: make the drop explicit, never silent. Detect it even when
+      // a keyed ledger already exists — a rollback to the pre-upgrade build can stage
+      // fresh legacy claims after the upgrade (R2-6). The legacy ledger is not
+      // adopted — that would replay one registration's pending into another. It is
+      // archived only once the start succeeds (below), so a failed first start leaves
+      // the file for a rollback to recover (R3-2).
       const legacy = this.store.strandedLegacyLedger();
       if (legacy) {
         const pendingLabel = legacy.readable ? legacy.pending : 'unknown';
         const outboundLabel = legacy.readable ? legacy.outbound : 'unknown';
+        // An unreadable legacy is not an empty one: its counts are unknown and any
+        // claims it held are stranded (R3-1). Name the inbound and outbound
+        // consequences separately so an outbound-only strand does not report lost
+        // inbound messages, and a quiescent 0/0 legacy reports no loss (R2-1).
         let consequence = '';
         if (!legacy.readable) {
           consequence =
@@ -313,11 +384,23 @@ export class ManagedDingtalkAdapter {
         this.state.generation,
       );
       await this.reportOrphanedOutbound();
+      // A lock compromise can land during the awaits above (the update timer fires
+      // while register() is in flight). Re-check so connect() rejects rather than
+      // resolving a healthy-looking start for a stopped, deaf adapter the CLI would
+      // then park on.
       if (!this.running || this.ownershipLost)
         throw new Error('Managed DingTalk adapter stopped during connection.');
+      // The start succeeded, so archive the reported legacy: a static legacy is not
+      // re-announced on every later start, and a second registration of the entry is
+      // not told the first registration's claims were its own (R2-6). A failed start
+      // above leaves it untouched for a rollback to recover (R3-2); the notice then
+      // simply repeats on the retry.
       if (legacy) {
         const archived = this.store.archiveStrandedLegacy();
         if (archived) {
+          // The notice above names the legacy path, which this rename moves; name the
+          // archived path too so an operator following the notice can still find the
+          // preserved claims instead of hitting ENOENT (R4-1).
           this.log(
             `Managed DingTalk archived the legacy ledger to ${archived}; the claims it held are preserved there for inspection.`,
           );
@@ -333,6 +416,9 @@ export class ManagedDingtalkAdapter {
       }
     } catch (error) {
       this.stop();
+      // Frames acked between stream.connect() and a failed registration were already
+      // persisted as claims by onMessage, so a restart re-drives them; there is no
+      // in-memory inbox to drain.
       await this.release();
       throw error;
     }
@@ -341,10 +427,13 @@ export class ManagedDingtalkAdapter {
   async disconnect(): Promise<void> {
     this.stop();
     await this.loop;
+    // Accepted frames are already durable claims (onMessage persists before acking),
+    // so shutdown has no inbox to drain.
     await this.controlPlane.disconnect().catch(() => undefined);
     await this.release();
   }
 
+  /** One admission re-drive and one outbound pull, for callers that drive it. */
   async tick(): Promise<void> {
     await this.driver.ensureRegistered(
       'dingtalk',
@@ -356,6 +445,13 @@ export class ManagedDingtalkAdapter {
     await this.pullOutbox();
   }
 
+  // Returns whether the frame was durably accepted. Acceptance is the commit point:
+  // the caller acks SUCCESS only on true, and true is returned only after
+  // stageInbound has persisted the claim, so a hard kill in the window before the
+  // next tick cannot lose an acked frame — the provider never redelivers on this
+  // ack-once stream. A full claim table, a stall, or an unregistered instance leaves
+  // the frame unacked (LATER) for provider redelivery; a store.save() failure also
+  // returns false rather than letting the throw escape into the SDK callback.
   private onMessage(messageId: string, data: string): boolean {
     if (!this.running || this.ownershipLost) return false;
     if (
@@ -363,6 +459,9 @@ export class ManagedDingtalkAdapter {
       this.registeredGeneration === 0 ||
       (this.state?.pending.length ?? 0) >= MANAGED_DINGTALK_PENDING_LIMIT
     ) {
+      // Log only on the transition into the outage: during a stall every redelivery
+      // meets this gate, and a line per frame would drown the log (#17173 R12). The
+      // next accepted frame re-arms the line.
       if (!this.loggedNoClaimSlot) {
         this.loggedNoClaimSlot = true;
         this.log(
@@ -372,6 +471,8 @@ export class ManagedDingtalkAdapter {
       return false;
     }
     try {
+      // Only a staged claim is an acceptance: a skipped frame also returns normally
+      // (it is acked), and must not re-arm the outage latches.
       if (this.stageInbound({ messageId, data })) {
         this.loggedNoClaimSlot = false;
         this.loggedAcceptFailure = false;
@@ -379,6 +480,10 @@ export class ManagedDingtalkAdapter {
       }
       return true;
     } catch (error) {
+      // A failed save leaves the frame unacked (LATER); say why, or a disk outage
+      // reads as silent message loss (#17173 R10). Latched like the no-slot line: a
+      // persistent store failure redelivers every frame, and a line per redelivery
+      // would drown the log (#17396 R1-2).
       if (!this.loggedAcceptFailure) {
         this.loggedAcceptFailure = true;
         this.log(
@@ -389,6 +494,13 @@ export class ManagedDingtalkAdapter {
     }
   }
 
+  // Synchronously stage the frame as a durable claim. Acceptance is the commit
+  // point: onMessage calls this before acking SUCCESS, so the claim is on disk before
+  // the provider is told the frame was received and a hard kill in the window before
+  // the next tick cannot lose it. The async submit() is left to the tick
+  // (resubmitPending). A store.save() failure throws and onMessage returns false
+  // (LATER) so the provider redelivers. Returns whether a claim was staged: a skipped
+  // frame is acked too, but is not an acceptance.
   private stageInbound(item: InboxItem): boolean {
     const state = this.state!;
     let parsed: Record<string, unknown>;
@@ -415,6 +527,12 @@ export class ManagedDingtalkAdapter {
       state.recent = [...state.recent, eventId].slice(-RECENT_LIMIT);
       this.persist();
     };
+    // The managed path serves private chats under the private-chat policy. A group
+    // frame would be answered into the group webhook for every member to read, so
+    // drop it until an explicit group policy exists (Legacy's GroupGate defaults to
+    // disabled for the same reason). Drop it before the webhook cache write so group
+    // traffic never spends the cache budget the admission gate depends on (#17173
+    // R3-2).
     if (conversationType === '2') {
       this.log(
         `Managed DingTalk group message ${item.messageId} is skipped; the managed path serves private chats only.`,
@@ -423,6 +541,11 @@ export class ManagedDingtalkAdapter {
       return false;
     }
     if (!conversationId || !senderId || !text) {
+      // A non-text or unroutable frame is acked and dropped; leave a line so the drop
+      // is visible instead of silent (#17173 R12). Name the actual cause: a non-text
+      // frame carrying both ids is the common trigger and must not read as a
+      // malformed frame (#17396 R1-4). Only the messageId and the field/msgtype are
+      // logged — never the text or the webhook.
       const msgtype = extractDingtalkString(parsed['msgtype']);
       const missing = [
         !conversationId ? 'conversationId' : undefined,
@@ -442,6 +565,8 @@ export class ManagedDingtalkAdapter {
       skip();
       return false;
     }
+    // Evaluate the allowlist before touching the cache: a sender the policy refuses
+    // must not spend the webhook-cache budget admission depends on (#17173 R4-2).
     if (!isManagedSenderAllowed(this.policy, senderId)) {
       this.log(
         `Managed DingTalk sender ${senderId} is not allowed; message skipped.`,
@@ -449,10 +574,22 @@ export class ManagedDingtalkAdapter {
       skip();
       return false;
     }
+    // Remember the newest webhook for the conversation: the reply may arrive after
+    // this webhook's own message is long gone. Only private frames from allowed
+    // senders reach this point, so neither group traffic nor refused senders evict a
+    // private conversation (#17173 R3-2, R4-2).
     if (sessionWebhook) {
       this.touchWebhook(conversationId, sessionWebhook);
     }
     const cached = this.cachedWebhook(conversationId);
+    // A frame with no usable reply target — neither a committed sessionWebhook nor
+    // one cached for the conversation — can never be answered; drop it at admission
+    // instead of spending a claim slot and control-plane work on a reply the send
+    // path would only reject (#17173 R1-32). Eviction of a definitively refused
+    // webhook makes this a routine path; leave a line so the acked drop is
+    // diagnosable (#17396 R1-1). Latched: a dead cache entry lands a whole burst here,
+    // and the gate runs before the recent-window dedupe. Only ids are logged — the
+    // webhook is a bearer capability.
     if (cached === undefined) {
       if (!this.loggedNoReplyTarget) {
         this.loggedNoReplyTarget = true;
@@ -463,9 +600,15 @@ export class ManagedDingtalkAdapter {
       skip();
       return false;
     }
+    // A webhook-less frame admitted on the cached entry still counts as seen:
+    // refresh its recency so the busiest conversation is not the one evicted
+    // (#17173 R3-4).
     if (!sessionWebhook) {
       this.touchWebhook(conversationId, cached);
     }
+    // Dedupe against both the settled window and the in-flight claims: a frame
+    // redelivered while its claim is still pending (its admission answer was lost)
+    // must not be staged a second time before recent is updated.
     if (
       state.recent.includes(eventId) ||
       state.pending.some((entry) => entry.eventId === eventId)
@@ -490,6 +633,10 @@ export class ManagedDingtalkAdapter {
       attachments: [],
       replyContext: {
         conversationId,
+        // Snapshot the reply target at admission: a frame admitted on the cached
+        // webhook must not lose its reply if the cache entry is evicted before the
+        // answer is claimed. send() still prefers the live cache, so a fresher
+        // webhook keeps winning (#17173 R3-3).
         sessionWebhook: sessionWebhook ?? cached,
         senderId,
         robotCode: this.settings.clientId,
@@ -502,6 +649,10 @@ export class ManagedDingtalkAdapter {
     try {
       this.persist();
     } catch (error) {
+      // A failed save must not leave the claim in memory: the dedupe arm would then
+      // ack a redelivery for a claim the store never accepted, and this ack-once
+      // stream never redelivers a SUCCESS-acked frame. Roll back so the redelivery
+      // re-stages; onMessage turns the throw into LATER.
       state.pending = previousPending;
       throw error;
     }
@@ -540,6 +691,8 @@ export class ManagedDingtalkAdapter {
         };
       },
       onDeliveryRejected: (delivery) => {
+        // The delivery ends without a send: the progress is dead weight, not an
+        // orphan, so drop it (R1-4).
         this.pruneCardProgress(delivery.deliveryId);
         try {
           this.persist();
@@ -553,6 +706,9 @@ export class ManagedDingtalkAdapter {
         const card = this.cardDecision(delivery.deliveryId, segment);
         const messageId =
           card.render === 'card' ? card.outTrackId : randomUUID();
+        // Copy the map, not just the reference: touchCardProgress mutates keys in
+        // place (delete + defineProperty), so a reference snapshot would not restore
+        // the prior value on rollback (round 5).
         const previousCards = state.cards && { ...state.cards };
         if (card.render === 'card') {
           this.touchCardProgress(delivery.deliveryId, {
@@ -561,6 +717,10 @@ export class ManagedDingtalkAdapter {
             mode: 'card',
           });
         } else if (card.fallback) {
+          // The overflow switch persists BEFORE the send so a restart stays on
+          // text, but the accumulated card body is dropped: nothing can render or
+          // recover it again, and keeping up to the content limit per dead delivery
+          // would bloat every ledger write until the cap evicts (R3-1).
           this.touchCardProgress(delivery.deliveryId, {
             ...card.fallback,
             body: '',
@@ -597,6 +757,11 @@ export class ManagedDingtalkAdapter {
           };
         } catch (error) {
           const definitive = (error as DingtalkWebhookFailure).definitive;
+          // Evict a webhook the provider definitively refused so a later frame does
+          // not admit onto a dead entry (#17173 R1-32). Only when the cache still
+          // holds exactly the webhook that was sent: a newer frame may have refreshed
+          // the entry during the send, and deleting it would lose the fresh target
+          // (round 5).
           if (
             card.render === 'text' &&
             definitive &&
@@ -607,6 +772,8 @@ export class ManagedDingtalkAdapter {
               `Managed DingTalk evicted the cached webhook for conversation ${target.conversationId} after a definitive send refusal; the next frame must commit a fresh webhook.`,
             );
           }
+          // A card refusal says nothing about the session webhook, which was not
+          // used: never evict it on the card path.
           if (card.render === 'card' && definitive) {
             this.log(
               `Managed DingTalk card send for ${delivery.deliveryId} was definitively refused; the delivery is rejected.`,
@@ -616,11 +783,17 @@ export class ManagedDingtalkAdapter {
         }
       },
       onSegmentOutcome: (delivery, _segment, outcome) => {
+        // A rejected/unknown outcome ends the delivery's sends; the progress cannot
+        // be resumed, so it leaves the ledger rather than waiting for eviction
+        // (R1-4).
         if (outcome.outcome !== 'accepted') {
           this.pruneCardProgress(delivery.deliveryId);
         }
       },
       onSegmentReported: (delivery, _segment, outcome, settled) => {
+        // A receipt that settles the delivery delivered prunes the progress right
+        // away: keeping it would let the live cap evict a still-active delivery
+        // (R1-4). A non-terminal settle keeps it for the next segment.
         if (
           outcome.outcome === 'accepted' &&
           managedSettledDeliveryState(settled) === 'delivered'
@@ -635,6 +808,8 @@ export class ManagedDingtalkAdapter {
     await this.driver.reportOrphanedOutbound(
       this.state,
       (entry, replay, settled, dropped) => {
+        // The orphan settled (or was dropped): its progress can no longer drive an
+        // edit, so prune it here too — the outbox arm alone would leak it (R1-4).
         if (
           dropped ||
           replay.outcome !== 'accepted' ||
@@ -646,6 +821,13 @@ export class ManagedDingtalkAdapter {
     );
   }
 
+  /**
+   * The single own-key read of the webhook cache, shared by the admission gate and
+   * the send path so the two cannot drift (#17173 round 5). Own-key membership, not
+   * truthiness: a conversationId naming an Object.prototype member ('constructor',
+   * 'toString', ...) must not resolve the inherited value on an empty cache (#17173
+   * R2-2).
+   */
   private cachedWebhook(conversationId: string): string | undefined {
     const webhooks = this.state!.webhooks;
     return Object.hasOwn(webhooks, conversationId)
@@ -653,6 +835,10 @@ export class ManagedDingtalkAdapter {
       : undefined;
   }
 
+  // Re-insert at the tail so the cap evicts the least-recently-SEEN conversation,
+  // not the first-inserted one (#17173 R1-20). defineProperty, not assignment: a
+  // conversationId of '__proto__' would otherwise hit the prototype setter and never
+  // become an own enumerable key (#17173 R3-5).
   private touchWebhook(conversationId: string, value: string): void {
     const state = this.state!;
     delete state.webhooks[conversationId];
@@ -679,6 +865,8 @@ export class ManagedDingtalkAdapter {
       return { render: 'text' };
     }
     const progress = this.cardProgress(deliveryId);
+    // Once a delivery switched to text it stays on text: editing a card whose later
+    // segments went out as plain messages would duplicate the reply.
     if (progress?.mode === 'text') return { render: 'text' };
     if (segment.ordinal === 0) {
       if (segment.text.length > MANAGED_CARD_CONTENT_LIMIT) {
@@ -706,6 +894,8 @@ export class ManagedDingtalkAdapter {
     return { render: 'text' };
   }
 
+  // Own-key membership, like the webhook cache: a deliveryId naming an
+  // Object.prototype member must not resolve an inherited value.
   private cardProgress(
     deliveryId: string,
   ): ManagedDingtalkCardProgress | undefined {
@@ -715,6 +905,9 @@ export class ManagedDingtalkAdapter {
       : undefined;
   }
 
+  // Same tail re-insert + defineProperty discipline as the webhook cache, so the cap
+  // evicts the least-recently-touched delivery and a '__proto__' key stays an own
+  // enumerable entry.
   private touchCardProgress(
     deliveryId: string,
     progress: ManagedDingtalkCardProgress,
@@ -733,6 +926,8 @@ export class ManagedDingtalkAdapter {
     state.cards = cards;
   }
 
+  // Drop the map entirely once empty so a text-only deployment's ledger keeps its
+  // pre-cards shape (and its validator accepts an absent `cards`).
   private pruneCardProgress(deliveryId: string): void {
     const cards = this.state!.cards;
     if (cards && Object.hasOwn(cards, deliveryId)) {
@@ -742,6 +937,8 @@ export class ManagedDingtalkAdapter {
   }
 
   private persist(): void {
+    // Once the lock is compromised the state file belongs to another process; never
+    // rewrite it, even from an in-flight tick's post-await persist.
     if (this.ownershipLost) return;
     if (this.state) this.store.save(this.state);
   }

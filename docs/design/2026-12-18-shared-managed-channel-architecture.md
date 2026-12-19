@@ -56,7 +56,8 @@ Each channel package places protocol constants, URL/config validation, markdown 
   - Adopted by all four existing managed state stores: `wecom`, `dingtalk`, `email`, and `github`.
 - **`ManagedChannelDriver`** (`packages/channels/base/src/managed-channel-driver.ts`):
   - Centralizes shared constants (`MANAGED_CLAIM_BATCH`, `MANAGED_PENDING_LIMIT`, `MANAGED_RECENT_LIMIT`, poll interval bounds, `MANAGED_INSTANCE_SCOPED_REFUSALS`), validation/classification helpers (`isValidManagedCredential`, `resolveManagedPollInterval`, `resolveManagedPrivatePolicy`, `isManagedSenderAllowed`, `isManagedRegistrationRefusal`, `isManagedDeterministicInboundRefusal`, `isManagedDeterministicReceiptRefusal`), and the full control-plane state machine (`ensureRegistered`, `resubmitPending`, `submitPending`, `pullOutbox`, `reportOrphanedOutbound`, `runPollLoop`).
-  - Exposes narrow hooks (`canClaim`, `resolveTarget`, `onDeliveryRejected`, `prepareSegment` with rollback, `sendSegment`, `onSegmentOutcome`, `onSegmentReported`, `onOrphanSettled`) so provider-specific mechanics such as DingTalk card progress and webhook eviction plug in without copying the state machine.
+  - Exposes narrow outbox hooks (`canClaim`, `resolveTarget`, `onDeliveryRejected`, `prepareSegment` with rollback, `sendSegment`, `onSegmentOutcome`, `onSegmentReported`) plus an `onOrphanSettled` callback on `reportOrphanedOutbound`, so provider-specific mechanics such as DingTalk card progress and webhook eviction plug in without copying the state machine.
+  - Only the symbols the provider packages consume are re-exported from the package barrel; the internal classifiers, batch/drop bounds and structural record types stay module-local.
   - Adopted in Phase 1 by `ManagedWecomAdapter` and `ManagedDingtalkAdapter`.
 
 ### Layer 3: Unified CLI Dispatch

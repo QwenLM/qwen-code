@@ -56,7 +56,8 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
   - 已由全部 4 个既有 Managed 状态存储（`wecom`、`dingtalk`、`email`、`github`）共同采用。
 - **`ManagedChannelDriver`**（`packages/channels/base/src/managed-channel-driver.ts`）：
   - 集中管理共享常量（`MANAGED_CLAIM_BATCH`、`MANAGED_PENDING_LIMIT`、`MANAGED_RECENT_LIMIT`、轮询间隔上下界、`MANAGED_INSTANCE_SCOPED_REFUSALS`）、校验/分类原语（`isValidManagedCredential`、`resolveManagedPollInterval`、`resolveManagedPrivatePolicy`、`isManagedSenderAllowed`、`isManagedRegistrationRefusal`、`isManagedDeterministicInboundRefusal`、`isManagedDeterministicReceiptRefusal`）以及完整控制面状态机（`ensureRegistered`、`resubmitPending`、`submitPending`、`pullOutbox`、`reportOrphanedOutbound`、`runPollLoop`）。
-  - 通过窄钩子（`canClaim`、`resolveTarget`、`onDeliveryRejected`、带回滚闭包的 `prepareSegment`、`sendSegment`、`onSegmentOutcome`、`onSegmentReported`、`onOrphanSettled`）承接钉钉卡片进度、webhook 逐出等平台差异，无需再复制状态机。
+  - 通过窄出站钩子（`canClaim`、`resolveTarget`、`onDeliveryRejected`、带回滚闭包的 `prepareSegment`、`sendSegment`、`onSegmentOutcome`、`onSegmentReported`）以及 `reportOrphanedOutbound` 上的 `onOrphanSettled` 回调，承接钉钉卡片进度、webhook 逐出等平台差异，无需再复制状态机。
+  - 包 barrel 只 re-export 各平台包真实消费的符号；内部分类器、批量/丢弃上限与结构化记录类型保持模块内可见。
   - 第一阶段已完成 `ManagedWecomAdapter` 与 `ManagedDingtalkAdapter` 迁移。
 
 ### Layer 3：统一 CLI 分发入口
