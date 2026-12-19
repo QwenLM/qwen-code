@@ -381,7 +381,10 @@ describe('autofix-pr watch routes', () => {
     });
     const ok = await request(app).get('/workspaces/primary/autofix-pr/watches');
     expect(ok.status).toBe(200);
-    expect(ok.body).toMatchObject({ available: true, watches: [{ pr: 7 }] });
+    expect(ok.body).toMatchObject({
+      available: true,
+      watches: [{ pr: 7, health: 'needs_human' }],
+    });
     const refused = await request(app).get(
       '/workspaces/second/autofix-pr/watches',
     );
@@ -794,6 +797,7 @@ describe('autofix-pr watch routes', () => {
       expect(cloneKeys).toHaveLength(2);
       const realRoot = realpathSync(root);
       const realSecond = realpathSync(secondRepo);
+      expect(res.body.clones[realRoot].watches[0].health).toBe('needs_human');
       expect(
         res.body.clones[realRoot]?.watches.map((w: { pr: number }) => w.pr),
       ).toEqual([7]);
