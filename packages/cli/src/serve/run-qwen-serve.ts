@@ -4869,6 +4869,7 @@ async function runQwenServeImpl(
     if (!app) return;
     const locals = app.locals as {
       stopMcpAppSandbox?: () => void;
+      stopPreviewBridge?: () => void;
       stopScheduledTaskKeepalive?: () => void;
       stopWorkspaceGitState?: () => void;
       stopLiveCoordinator?: () => void;
@@ -4894,6 +4895,7 @@ async function runQwenServeImpl(
       }
     };
     stopSafely('MCP App sandbox', locals.stopMcpAppSandbox);
+    stopSafely('preview bridge', locals.stopPreviewBridge);
     stopSafely('scheduled-task keepalive', locals.stopScheduledTaskKeepalive);
     stopSafely('workspace git state', locals.stopWorkspaceGitState);
     stopSafely('Live Host coordinator', locals.stopLiveCoordinator);

@@ -2699,6 +2699,22 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Live page. Opening a link from an earlier message shows its current content, not a saved version.',
   'webPreview.invalidUrl':
     'Use a separate HTTP/HTTPS development address with a hostname or IPv4 address, without login credentials. Web Shell and daemon addresses cannot be previewed.',
+  'webPreview.inspect': 'Inspect',
+  'webPreview.inspectHint':
+    'Click any element in the preview to send its selector and HTML to chat',
+  'webPreview.inspectLoopbackOnly':
+    'Inspect is available for local loopback development servers (localhost / 127.0.0.1)',
+  'webPreview.inspectActive':
+    'Inspect mode active — click an element to send it to chat (Shift+click to pick multiple, Esc to cancel).',
+  'webPreview.diagnostics': 'Console',
+  'webPreview.diagnosticsHint':
+    'Capture console errors and runtime exceptions from this preview',
+  'webPreview.diagnosticsEmpty':
+    'No console warnings or runtime errors captured yet.',
+  'webPreview.sendDiagnostics': 'Send to chat',
+  'webPreview.clearDiagnostics': 'Clear captured diagnostics',
+  'webPreview.bridgeFailed':
+    'Could not start the local preview inspector bridge.',
   'terminal.title': 'Terminal',
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>

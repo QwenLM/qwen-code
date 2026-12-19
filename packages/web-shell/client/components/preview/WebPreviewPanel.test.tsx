@@ -3,10 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
+import { PREVIEW_BRIDGE_CHANNEL } from './preview-bridge';
 import { WebPreviewPanel } from './WebPreviewPanel';
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  useWorkspace: () => ({ baseUrl: 'http://127.0.0.1:49152' }),
+  useWorkspace: () => ({
+    baseUrl: 'http://127.0.0.1:49152',
+    token: 'daemon-token',
+  }),
 }));
 
 (
@@ -27,12 +31,13 @@ type TauriWindow = Window & {
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 
-function renderPanel(url: string) {
+function renderPanel(url: string, onInsertContext?: (text: string) => void) {
   return (
     <I18nProvider language="en">
       <WebPreviewPanel
         state={{ url, viewport: 'desktop' }}
         onChange={() => {}}
+        onInsertContext={onInsertContext}
       />
     </I18nProvider>
   );
@@ -192,5 +197,160 @@ describe('WebPreviewPanel', () => {
     const iframe = container.querySelector('iframe');
     expect(iframe).not.toBeNull();
     expect(iframe!.getAttribute('srcdoc')).toContain('http://localhost:4000/');
+  });
+
+  it('starts a preview bridge when Inspect is clicked, forwards picked elements and diagnostics to composer, and deletes the bridge on unmount', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (
+          url.endsWith('/api/preview-bridge/sessions') &&
+          init?.method === 'POST'
+        ) {
+          return Promise.resolve({
+            ok: true,
+            status: 201,
+            json: async () => ({
+              bridgeId: 'bridge-1',
+              proxyUrl: 'http://localhost:55123/',
+              proxyOrigin: 'http://localhost:55123',
+              nonce: 'nonce-abc',
+              expiresAt: Date.now() + 60_000,
+            }),
+          });
+        }
+        return Promise.resolve({ ok: true, status: 204 });
+      });
+    vi.stubGlobal('fetch', fetchMock);
+    const onInsertContext = vi.fn();
+
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(renderPanel('http://localhost:4000', onInsertContext));
+    });
+
+    const inspectButton = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('Inspect'),
+    )!;
+    expect(inspectButton.disabled).toBe(false);
+
+    await act(async () => {
+      inspectButton.click();
+    });
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:49152/api/preview-bridge/sessions',
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({
+          authorization: 'Bearer daemon-token',
+        }),
+      }),
+    );
+
+    const iframe = container.querySelector('iframe')!;
+    expect(iframe.getAttribute('src')).toBe('http://localhost:55123/');
+
+    const fakeContentWindow = { postMessage: vi.fn() };
+    Object.defineProperty(iframe, 'contentWindow', {
+      value: fakeContentWindow,
+      configurable: true,
+    });
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'http://localhost:55123',
+          source: fakeContentWindow as unknown as MessageEventSource,
+          data: {
+            channel: PREVIEW_BRIDGE_CHANNEL,
+            nonce: 'nonce-abc',
+            type: 'element-picked',
+            payload: {
+              url: 'http://localhost:55123/home',
+              selector: '#cta-btn',
+              tagName: 'button',
+              textPreview: 'Submit',
+              outerHtmlSnippet: '<button id="cta-btn">Submit</button>',
+              bounds: { x: 1, y: 2, width: 80, height: 32 },
+              viewport: { width: 1280, height: 800 },
+            },
+          },
+        }),
+      );
+    });
+
+    expect(onInsertContext).toHaveBeenCalledTimes(1);
+    expect(onInsertContext.mock.calls[0]![0]).toContain(
+      'http://localhost:4000/home',
+    );
+    expect(onInsertContext.mock.calls[0]![0]).toContain('`#cta-btn`');
+
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          origin: 'http://localhost:55123',
+          source: fakeContentWindow as unknown as MessageEventSource,
+          data: {
+            channel: PREVIEW_BRIDGE_CHANNEL,
+            nonce: 'nonce-abc',
+            type: 'diagnostic-event',
+            payload: {
+              id: 'd-1',
+              kind: 'runtime-error',
+              timestamp: 123,
+              message: 'ReferenceError: foo is not defined',
+            },
+          },
+        }),
+      );
+    });
+
+    const consoleButton = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('Console'),
+    )!;
+    expect(consoleButton.textContent).toContain('1');
+    await act(async () => {
+      consoleButton.click();
+    });
+    const sendButton = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('Send to chat'),
+    )!;
+    await act(async () => {
+      sendButton.click();
+    });
+    expect(onInsertContext).toHaveBeenCalledTimes(2);
+    expect(onInsertContext.mock.calls[1]![0]).toContain(
+      'ReferenceError: foo is not defined',
+    );
+
+    await act(async () => {
+      root!.unmount();
+    });
+    root = undefined;
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:49152/api/preview-bridge/sessions/bridge-1',
+      expect.objectContaining({ method: 'DELETE' }),
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it('disables Inspect for non-loopback preview URLs', async () => {
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(renderPanel('https://example.com/docs', vi.fn()));
+    });
+
+    const inspectButton = Array.from(container.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.includes('Inspect'),
+    )!;
+    expect(inspectButton.disabled).toBe(true);
   });
 });

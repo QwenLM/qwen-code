@@ -2896,6 +2896,18 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
+  if (webShellDir && !hostedHarness) {
+    const previewBridgeHandle = mountLazyRoutes(app, {
+      match: (req) =>
+        /^\/api\/preview-bridge\/sessions(?:\/[^/]+)?\/?$/i.test(req.path),
+      register: async (r) =>
+        (await import('./preview-bridge.js')).mountPreviewBridge(r, {
+          getDaemonPort: getPort,
+        }),
+    });
+    (app.locals as { stopPreviewBridge?: () => void }).stopPreviewBridge =
+      previewBridgeHandle.stopSync;
+  }
   // Ahead of the Hosted routes: they answer before anything mounted below, and
   // a Hosted turn takes its trace parent from this request span.
   app.use(
@@ -5142,6 +5154,7 @@ export function createServeApp(
       };
       const locals = app.locals as {
         stopMcpAppSandbox?: () => void;
+        stopPreviewBridge?: () => void;
         stopScheduledTaskKeepalive?: () => void;
         stopWorkspaceGitState?: () => void;
         stopExtensionGenerationReconciler?: () => void;
@@ -5149,6 +5162,7 @@ export function createServeApp(
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
+      stopAppResource(locals.stopPreviewBridge);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);

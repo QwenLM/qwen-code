@@ -1,0 +1,255 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it } from 'vitest';
+import express from 'express';
+import { createServer, type Server } from 'node:http';
+import { connect as netConnect } from 'node:net';
+import {
+  injectPreviewBridgeScript,
+  mountPreviewBridge,
+  rewriteCspForPreviewBridge,
+  validatePreviewBridgeTarget,
+} from './preview-bridge.js';
+
+const servers: Server[] = [];
+const disposers: Array<() => void> = [];
+
+function listenServer(server: Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      servers.push(server);
+      resolve((server.address() as { port: number }).port);
+    });
+  });
+}
+
+afterEach(async () => {
+  while (disposers.length > 0) {
+    disposers.pop()!();
+  }
+  while (servers.length > 0) {
+    const server = servers.pop()!;
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  }
+});
+
+describe('validatePreviewBridgeTarget', () => {
+  it('accepts loopback dev servers on ports other than the daemon port', () => {
+    for (const url of [
+      'http://localhost:3000/dashboard?q=1',
+      'http://127.0.0.1:5173/',
+      'http://[::1]:8080/app',
+      'https://localhost:3443/',
+    ]) {
+      const result = validatePreviewBridgeTarget(url, 49152);
+      expect('error' in result, `rejected ${url}`).toBe(false);
+    }
+  });
+
+  it('rejects non-loopback targets, credentials, unsafe schemes, and the daemon port', () => {
+    for (const url of [
+      '',
+      'not-a-url',
+      'file:///etc/passwd',
+      'javascript:alert(1)',
+      'http://example.com:3000/',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://192.168.1.10:3000/',
+      'http://user:pass@localhost:3000/',
+      'http://localhost.:3000/',
+      'http://127.0.0.1:49152/',
+      'http://localhost:49152/',
+      'https://localhost:49152/',
+      'http://[::1]:49152/',
+    ]) {
+      const result = validatePreviewBridgeTarget(url, 49152);
+      expect('error' in result, `unexpectedly accepted ${url}`).toBe(true);
+    }
+  });
+});
+
+describe('injectPreviewBridgeScript and rewriteCspForPreviewBridge', () => {
+  it('injects the bridge script before </head> and allows its hash in strict CSP while stripping frame-ancestors', () => {
+    const { html, scriptHash } = injectPreviewBridgeScript(
+      '<!doctype html><html><head><title>App</title></head><body><h1>Hi</h1></body></html>',
+      'http://127.0.0.1:49152',
+      'nonce-123',
+    );
+    expect(html).toContain('<script data-qwen-preview-bridge>');
+    expect(html.indexOf('data-qwen-preview-bridge')).toBeLessThan(
+      html.indexOf('</head>'),
+    );
+    expect(scriptHash).toMatch(/^sha256-/);
+
+    const rewritten = rewriteCspForPreviewBridge(
+      "default-src 'self'; script-src 'self'; frame-ancestors 'none'",
+      scriptHash,
+    );
+    expect(rewritten).not.toContain('frame-ancestors');
+    expect(rewritten).toContain(`script-src 'self' '${scriptHash}'`);
+  });
+});
+
+describe('mountPreviewBridge', () => {
+  it('proxies HTML with injected bridge script, leaves JS untouched, forwards WebSocket upgrades, and tears down on DELETE', async () => {
+    let seenAuthHeader: string | undefined;
+    let seenUpstreamOrigin: string | undefined;
+    const upstream = createServer((req, res) => {
+      seenAuthHeader = req.headers.authorization;
+      seenUpstreamOrigin = req.headers.origin;
+      if (req.url === '/app.js') {
+        res.writeHead(200, { 'content-type': 'application/javascript' });
+        res.end('console.log("unchanged");');
+        return;
+      }
+      if (req.url === '/redirect') {
+        res.writeHead(302, {
+          location: `http://localhost:${upstreamPort}/next`,
+        });
+        res.end();
+        return;
+      }
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'x-frame-options': 'DENY',
+        'content-security-policy':
+          "default-src 'self'; script-src 'self'; frame-ancestors 'self'",
+      });
+      res.end(
+        '<!doctype html><html><head></head><body><button id="go">Go</button></body></html>',
+      );
+    });
+    upstream.on('upgrade', (_req, socket) => {
+      socket.write(
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+      );
+      socket.on('data', (chunk) => socket.write(chunk));
+      socket.on('end', () => socket.end());
+    });
+    const upstreamPort = await listenServer(upstream);
+
+    const app = express();
+    app.use(express.json());
+    const daemonServer = createServer(app);
+    const daemonPort = await listenServer(daemonServer);
+    disposers.push(
+      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
+    );
+
+    const createRes = await fetch(
+      `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          targetUrl: `http://localhost:${upstreamPort}/dashboard`,
+          hostOrigin: `http://127.0.0.1:${daemonPort}`,
+        }),
+      },
+    );
+    expect(createRes.status).toBe(201);
+    const session = (await createRes.json()) as {
+      bridgeId: string;
+      proxyUrl: string;
+      proxyOrigin: string;
+      nonce: string;
+    };
+    expect(session.proxyOrigin).toMatch(/^http:\/\/localhost:\d+$/);
+    expect(session.proxyUrl).toBe(`${session.proxyOrigin}/dashboard`);
+
+    const htmlRes = await fetch(session.proxyUrl, {
+      headers: {
+        authorization: 'Bearer daemon-secret',
+        origin: session.proxyOrigin,
+      },
+    });
+    expect(htmlRes.status).toBe(200);
+    expect(htmlRes.headers.get('x-frame-options')).toBeNull();
+    expect(htmlRes.headers.get('origin-agent-cluster')).toBe('?1');
+    expect(htmlRes.headers.get('content-security-policy')).not.toContain(
+      'frame-ancestors',
+    );
+    expect(htmlRes.headers.get('content-security-policy')).toContain('sha256-');
+    expect(seenAuthHeader).toBeUndefined();
+    expect(seenUpstreamOrigin).toBe(`http://localhost:${upstreamPort}`);
+    const htmlBody = await htmlRes.text();
+    expect(htmlBody).toContain('data-qwen-preview-bridge');
+    expect(htmlBody).toContain(session.nonce);
+    expect(htmlBody).toContain('<button id="go">Go</button>');
+
+    const jsRes = await fetch(`${session.proxyOrigin}/app.js`);
+    expect(await jsRes.text()).toBe('console.log("unchanged");');
+
+    const redirectRes = await fetch(`${session.proxyOrigin}/redirect`, {
+      redirect: 'manual',
+    });
+    expect(redirectRes.status).toBe(302);
+    expect(redirectRes.headers.get('location')).toBe(
+      `${session.proxyOrigin}/next`,
+    );
+
+    const proxyPort = Number(new URL(session.proxyOrigin).port);
+    const wsEcho = await new Promise<string>((resolve, reject) => {
+      const socket = netConnect(proxyPort, '127.0.0.1', () => {
+        socket.write(
+          `GET /hmr HTTP/1.1\r\nHost: localhost:${proxyPort}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n`,
+        );
+      });
+      let received = '';
+      socket.on('data', (chunk) => {
+        received += chunk.toString('utf8');
+        if (
+          received.includes('101 Switching Protocols') &&
+          !received.includes('ping-hmr')
+        ) {
+          socket.write('ping-hmr');
+        } else if (received.includes('ping-hmr')) {
+          socket.destroy();
+          resolve(received);
+        }
+      });
+      socket.on('error', reject);
+    });
+    expect(wsEcho).toContain('101 Switching Protocols');
+    expect(wsEcho).toContain('ping-hmr');
+
+    const deleteRes = await fetch(
+      `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions/${session.bridgeId}`,
+      { method: 'DELETE' },
+    );
+    expect(deleteRes.status).toBe(204);
+    await expect(fetch(session.proxyUrl)).rejects.toThrow();
+  });
+
+  it('rejects requests targeting the daemon port itself', async () => {
+    const app = express();
+    app.use(express.json());
+    const daemonServer = createServer(app);
+    const daemonPort = await listenServer(daemonServer);
+    disposers.push(
+      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
+    );
+
+    const res = await fetch(
+      `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          targetUrl: `http://localhost:${daemonPort}/`,
+          hostOrigin: `http://127.0.0.1:${daemonPort}`,
+        }),
+      },
+    );
+    expect(res.status).toBe(400);
+  });
+});
