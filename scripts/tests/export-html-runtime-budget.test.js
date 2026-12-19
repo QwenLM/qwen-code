@@ -158,9 +158,8 @@ describe('export-html runtime budget helpers', () => {
 });
 
 // Drive the real export-html/build.mjs against an isolated minimal web-shell
-// transcript stub so this suite never races with sibling tests that probe
-// packages/web-shell/dist/transcript.js in place, and runs even on lanes that
-// do not prebuild web-shell.
+// transcript stub so this suite runs even on lanes that do not prebuild
+// web-shell and never mutates or depends on shared worktree build outputs.
 describe('export-html runtime budget (end-to-end)', () => {
   let isolatedRoot;
   let isolatedTemplatesDir;
@@ -169,6 +168,16 @@ describe('export-html runtime budget (end-to-end)', () => {
   let originalBuildSource;
   let originalRootPackageJson;
   let stableBytes;
+
+  function createBuilderEnvironment() {
+    const env = { ...process.env };
+    delete env.QWEN_EXPORT_RENDERER_IDENTITY;
+    delete env.QWEN_EXPORT_RENDERER_INTEGRITY;
+    delete env.QWEN_EXPORT_RENDERER_CSS_INTEGRITY;
+    delete env.QWEN_EXPORT_RENDERER_SCHEMA_MAX_VERSION;
+    delete env.EXPORT_HTML_METAFILE;
+    return env;
+  }
 
   function writeIsolatedVersion(version) {
     const pkg = JSON.parse(originalRootPackageJson);
@@ -191,6 +200,7 @@ describe('export-html runtime budget (end-to-end)', () => {
   function runIsolatedBuild() {
     return spawnSync(process.execPath, ['src/export-html/build.mjs'], {
       cwd: isolatedTemplatesDir,
+      env: createBuilderEnvironment(),
       encoding: 'utf8',
       timeout: 60_000,
     });
