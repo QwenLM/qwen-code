@@ -609,15 +609,13 @@ export async function main() {
   );
   if (
     executionSandboxSettings &&
-    (argv.acp ||
-      argv.experimentalAcp ||
-      argv.worktree !== undefined ||
+    (argv.worktree !== undefined ||
       argv.experimentalLsp ||
       argv.mcpConfig ||
       argv.extensions?.length)
   ) {
     throw new Error(
-      'tools.executionSandbox does not yet support ACP, worktree management, LSP, MCP or extensions.',
+      'tools.executionSandbox does not yet support worktree management, LSP, MCP or extensions.',
     );
   }
   // A user-level .env or settings reload may have reintroduced the marker;

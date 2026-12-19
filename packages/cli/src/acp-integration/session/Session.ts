@@ -2434,7 +2434,6 @@ export class Session implements SessionContext {
   private liveTaskTools: readonly LiveTaskTool[] = [];
   private liveSpeakToUserTool?: SpeakToUserTool;
   private liveConversationActive: boolean | undefined;
-  private liveEndInstructionPending = false;
   private readonly requiresManagedConversationBinding: boolean;
   private readonly requiresManagedConversationActivation: boolean;
   private readonly slashCommandPolicy?: NonInteractiveSlashCommandPolicy;
@@ -4117,7 +4116,10 @@ export class Session implements SessionContext {
    * in-flight requests and prompts serialize per-session, not per-child.
    */
   #registerSubSessionSpawner(): void {
-    if (process.env[QWEN_CODE_SERVE_ENV] !== '1') {
+    if (
+      process.env[QWEN_CODE_SERVE_ENV] !== '1' ||
+      this.config.getShellExecutionSandbox?.()
+    ) {
       return;
     }
     const request = async (
@@ -4359,6 +4361,7 @@ export class Session implements SessionContext {
     }
     if (!this.liveSpeakToUserTool) {
       const tool = new SpeakToUserTool(async (message) => {
+        if (!this.liveConversationActive) return false;
         const result = await this.client.extMethod(
           SERVE_CONTROL_EXT_METHODS.liveSpeakToUser,
           {
@@ -4389,20 +4392,12 @@ export class Session implements SessionContext {
 
   async setLiveConversationActive(active: boolean): Promise<void> {
     if (this.liveConversationActive === active) return;
-    if (active) {
-      this.liveConversationActive = true;
-      this.liveEndInstructionPending = false;
-      this.config.setLiveAppendSystemPrompt(LIVE_BACKEND_START_INSTRUCTIONS);
-    } else {
-      if (this.liveConversationActive !== true) {
-        this.liveConversationActive = false;
-        return;
-      }
-      this.liveConversationActive = false;
-      this.liveEndInstructionPending = true;
-      this.config.setLiveAppendSystemPrompt(LIVE_BACKEND_END_INSTRUCTIONS);
-    }
-    await this.config.getLlmClient()?.refreshSystemInstruction();
+    const wasActive = this.liveConversationActive;
+    this.liveConversationActive = active;
+    if (!active && !wasActive) return;
+    this.config.setLiveAppendSystemPrompt(
+      active ? LIVE_BACKEND_START_INSTRUCTIONS : LIVE_BACKEND_END_INSTRUCTIONS,
+    );
   }
 
   async appendLiveConversationTranscript(
@@ -4446,13 +4441,6 @@ export class Session implements SessionContext {
         );
       }
     }
-  }
-
-  async #consumeLiveEndInstruction(): Promise<void> {
-    if (this.liveConversationActive || !this.liveEndInstructionPending) return;
-    this.liveEndInstructionPending = false;
-    this.config.setLiveAppendSystemPrompt(undefined);
-    await this.config.getLlmClient()?.refreshSystemInstruction();
   }
 
   getId(): string {
@@ -5450,13 +5438,15 @@ export class Session implements SessionContext {
         recorder?.recordBackgroundNotificationDelivery(taskId);
       }
     }
-    this.mods ??= AcpModSession.create(
-      this.config,
-      this.settings,
-      this.sessionId,
-      this.client,
-      this.modRowSites,
-    );
+    if (!this.config.getShellExecutionSandbox?.()) {
+      this.mods ??= AcpModSession.create(
+        this.config,
+        this.settings,
+        this.sessionId,
+        this.client,
+        this.modRowSites,
+      );
+    }
     this.modsInstalled = true;
   }
 
@@ -6645,23 +6635,11 @@ export class Session implements SessionContext {
           this.activeGoalProposalTurn = undefined;
         }
       }
-      const removeQuestions =
-        responseCapture.asyncUserQuestions &&
+      if (responseCapture.asyncUserQuestions) {
         this.config.setAsyncUserQuestionWaiter(undefined);
-      const removeProposal =
-        this.config.getGoalProposalHostSupported() &&
-        this.config.setGoalProposalTurnKey(undefined);
-      if (removeProposal) {
-        this.config
-          .getToolRegistry()
-          .unrevealDeferredTool(ToolNames.PROPOSE_GOAL);
       }
-      if (removeProposal || removeQuestions) {
-        try {
-          await this.config.getLlmClient().setTools();
-        } catch (error) {
-          debugLogger.warn('Failed to refresh turn tool availability', error);
-        }
+      if (this.config.getGoalProposalHostSupported()) {
+        this.config.setGoalProposalTurnKey(undefined);
       }
       const stillOwnsPendingPrompt = this.pendingPrompt === pendingSend;
       releasePendingSend();
@@ -6704,7 +6682,6 @@ export class Session implements SessionContext {
       this.pendingPromptCompletion = null;
       this.hibernation.touchActivity();
       void this.#drainGoalQueue();
-      await this.#consumeLiveEndInstruction();
     }
   }
 
@@ -7241,21 +7218,10 @@ export class Session implements SessionContext {
             );
           });
         }
-        const revealProposal =
-          this.config.getGoalProposalHostSupported() &&
+        if (this.config.getGoalProposalHostSupported()) {
           this.config.setGoalProposalTurnKey(
             responseCapture.goalProposalTurn?.turnKey,
           );
-        if (revealProposal) {
-          // propose_goal is natively deferred: the key arms only inside a
-          // prompt, so without the reveal it would be filtered out of every
-          // announcement and never be discoverable in ACP/daemon sessions.
-          this.config
-            .getToolRegistry()
-            .revealDeferredTool(ToolNames.PROPOSE_GOAL);
-        }
-        if (revealProposal || responseCapture.asyncUserQuestions) {
-          await this.config.getLlmClient().setTools();
         }
         const promptMetadata = (params as { _meta?: Record<string, unknown> })
           ._meta;
@@ -7904,7 +7870,7 @@ export class Session implements SessionContext {
               modelPrompt === undefined &&
               promptText.includes(`@${SESSION_MENTION_PREFIX}`)
             ) {
-              const reference = await raceWithAbort(pendingSend.signal, () =>
+              const references = await raceWithAbort(pendingSend.signal, () =>
                 this.#prepareSessionReferencePart(
                   promptText,
                   pendingSend.signal,
@@ -7918,7 +7884,7 @@ export class Session implements SessionContext {
                 }
                 throw error;
               });
-              if (reference) parts = [reference, ...parts];
+              if (references.length > 0) parts = [...references, ...parts];
             }
 
             // On the shared round `LlmClient` starts the recall itself.
@@ -12900,13 +12866,13 @@ export class Session implements SessionContext {
           !this.servesChannel &&
           userText.includes(`@${SESSION_MENTION_PREFIX}`)
         ) {
-          const reference = await withTimeoutSignal(
+          const references = await withTimeoutSignal(
             abortSignal,
             MID_TURN_QUEUE_RESOLVE_TIMEOUT_MS,
             (signal) =>
               this.#prepareSessionReferencePart(userText, abortSignal, signal),
-          ).catch(() => undefined);
-          if (reference) built.push(reference);
+          ).catch((): Part[] => []);
+          if (references.length > 0) built.push(...references);
         }
       }
       recordMidTurnMessage(
@@ -12925,7 +12891,7 @@ export class Session implements SessionContext {
     text: string,
     turnSignal: AbortSignal,
     signal = turnSignal,
-  ): Promise<Part | undefined> {
+  ): Promise<Part[]> {
     const promptId = promptIdContext.getStore();
     const ownsTurn = () =>
       this.pendingPrompt?.signal === turnSignal && !turnSignal.aborted;
@@ -12934,14 +12900,14 @@ export class Session implements SessionContext {
       !ownsTurn() ||
       this.requiresManagedConversationBinding
     )
-      return;
+      return [];
 
     const references = await resolveSessionReferences(
       extractAtPathCommands(text),
       this.config,
       signal,
     );
-    if (references.length === 0 || !ownsTurn() || signal.aborted) return;
+    if (references.length === 0 || !ownsTurn() || signal.aborted) return [];
 
     const owner = (this.sessionReferenceScope ??= {
       signal: turnSignal,
@@ -12952,15 +12918,18 @@ export class Session implements SessionContext {
         deriveLedgerTurnKey,
       ),
     });
-    if (owner.signal !== turnSignal) return;
+    if (owner.signal !== turnSignal) return [];
     const prepared = await owner.scope.prepare([
       createSessionReferencePart(this.config, references),
     ]);
-    if (!prepared || !ownsTurn() || signal.aborted) return;
+    if (!prepared || !ownsTurn() || signal.aborted) return [];
     prepared.accept();
-    return Array.isArray(prepared.parts)
-      ? (prepared.parts[0] as Part | undefined)
-      : undefined;
+    const preparedParts = Array.isArray(prepared.parts)
+      ? prepared.parts
+      : [prepared.parts];
+    return preparedParts.map((part) =>
+      typeof part === 'string' ? { text: part } : (part as Part),
+    );
   }
 
   async #clearSessionReferenceTool(signal: AbortSignal): Promise<void> {
@@ -21463,8 +21432,10 @@ export class Session implements SessionContext {
       switch (part.type) {
         case 'text':
           if (sshWorkspace) return { text: part.text };
-          collectExtensionMentionRefs(part.text, extensionMentions);
-          collectMcpServerMentionRefs(part.text, mcpServerMentions);
+          if (!this.config.getShellExecutionSandbox?.()) {
+            collectExtensionMentionRefs(part.text, extensionMentions);
+            collectMcpServerMentionRefs(part.text, mcpServerMentions);
+          }
           for (const pathSpec of extractAtPathCommands(part.text)) {
             if (!path.isAbsolute(pathSpec)) continue;
             const resolved = path.resolve(
