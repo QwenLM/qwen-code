@@ -859,6 +859,10 @@ export class LlmClient {
   private eagerlyRevealedMcpToolNames = new Set<string>();
   private pendingAddedMcpTools = new Map<string, DeferredToolSummary>();
   private pendingRemovedMcpToolNames = new Set<string>();
+  // The registry's MCP tool version the chat's tools and reminders reflect.
+  // Callers that add or remove MCP tools after startup do not all refresh the
+  // chat (#17832), so foreground user, cron and retry turns check it here.
+  private syncedMcpToolsVersion: number | undefined;
   private readonly imageReminder = new ImageGenerationReminder();
   private announcedMcpServerInstructions = new Map<string, string>();
   private pendingMcpServerInstructions = new Map<string, string>();
@@ -1707,6 +1711,9 @@ export class LlmClient {
 
     const toolRegistry = this.config.getToolRegistry();
     await toolRegistry.warmAll();
+    // Everything from here to the end is synchronous, so the tools declared
+    // below are exactly the registry at this version.
+    const mcpToolsVersion = toolRegistry.getMcpToolsVersion?.();
     const codeModeOnly = this.config.getToolMode?.() === ToolMode.CodeModeOnly;
     const deferredSummary = toolRegistry.getDeferredToolSummary();
     // Progressive MCP discovery registers tools after a resumed chat has
@@ -1727,6 +1734,7 @@ export class LlmClient {
     this.getChat().setTools(tools);
     this.config.refreshWorkflowMode();
     this.queueAddedMcpToolsReminder(deferredTools ?? []);
+    this.syncedMcpToolsVersion = mcpToolsVersion;
     this.queueMcpServerInstructionsReminder(
       toolRegistry.getMcpServerInstructions(),
     );
@@ -5313,11 +5321,32 @@ export class LlmClient {
           );
       }
 
+      const isUserOrCron =
+        messageType === SendMessageType.UserQuery ||
+        messageType === SendMessageType.Cron;
+      // Refresh declarations before draining reminders. Even a retry or a
+      // turn with a pending tool call can update the schema: setTools queues
+      // reminders without inserting anything between a call and its response.
       if (
-        !hasPendingToolCall &&
-        (messageType === SendMessageType.UserQuery ||
-          messageType === SendMessageType.Cron)
+        !options?.isConcurrentSideQuery &&
+        (isUserOrCron || messageType === SendMessageType.Retry)
       ) {
+        const mcpToolsVersion = this.config
+          .getToolRegistry?.()
+          ?.getMcpToolsVersion?.();
+        if (
+          mcpToolsVersion !== undefined &&
+          mcpToolsVersion !== this.syncedMcpToolsVersion
+        ) {
+          try {
+            await this.setTools();
+          } catch (error) {
+            debugLogger.warn('setTools before the turn failed', error);
+          }
+        }
+      }
+
+      if (isUserOrCron && !hasPendingToolCall) {
         try {
           this.drainPendingMcpServerInstructionsReminder();
         } catch (error) {
