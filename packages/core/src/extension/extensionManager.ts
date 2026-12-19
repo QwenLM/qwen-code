@@ -136,6 +136,7 @@ import {
   type ExtensionActivation,
   type ExtensionActivationResult,
   type ExtensionIdentity,
+  type ExtensionPolicy,
   type ExtensionStoreSnapshot,
   type InitialExtensionActivation,
   type PruneUnusedVersionsOptions,
@@ -1632,6 +1633,32 @@ export class ExtensionManager {
     // disappeared), fail closed instead of deleting a copy this workspace does
     // not run.
     return matches.find((installed) => installed.id === selectedId);
+  }
+
+  private async resolveStaleUninstallPolicy(
+    extensionIdentifier: string,
+    workspaceDir: string,
+  ): Promise<{ id: string; policy: ExtensionPolicy } | undefined> {
+    const snapshot = await this.extensionStore.readSnapshot();
+    const identifier = extensionIdentifier.toLowerCase();
+    const matches = Object.entries(snapshot.extensions).filter(
+      ([, policy]) =>
+        (!policy.declarationOnly || policy.artifactGeneration !== undefined) &&
+        policy.name.toLowerCase() === identifier,
+    );
+    if (matches.length === 0) return undefined;
+    const selectedId = this.extensionStore.getWorkspaceExtensionId(
+      snapshot,
+      matches[0]![1].name,
+      workspaceDir,
+    );
+    if (selectedId !== undefined) {
+      const selected = matches.find(([id]) => id === selectedId);
+      return selected ? { id: selected[0], policy: selected[1] } : undefined;
+    }
+    return matches.length === 1
+      ? { id: matches[0]![0], policy: matches[0]![1] }
+      : undefined;
   }
 
   private findExtensionForMutation(
@@ -4434,13 +4461,33 @@ export class ExtensionManager {
                 extensionIdentifier.toLowerCase(),
           )
         : this.resolveUninstallIdentifier(extensionIdentifier, currentDir);
+      const stalePolicy =
+        !isUpdate && !extension
+          ? await this.resolveStaleUninstallPolicy(
+              extensionIdentifier,
+              currentDir,
+            )
+          : undefined;
       if (!isUpdate) {
         const result = await this.tryUninstallWorkspaceManifest(
-          extension?.name ?? extensionIdentifier,
+          extension?.name ?? stalePolicy?.policy.name ?? extensionIdentifier,
           currentDir,
           onCommitted,
         );
         if (result) return result;
+      }
+      if (!extension && stalePolicy) {
+        const destinationDirectory =
+          this.extensionStore.resolveArtifactDirectory(stalePolicy.policy);
+        const installMetadata = this.loadInstallMetadata(destinationDirectory);
+        return await this.uninstallExtensionPolicy(
+          { id: stalePolicy.id, name: stalePolicy.policy.name },
+          destinationDirectory,
+          false,
+          currentDir,
+          onCommitted,
+          installMetadata?.credentialPersistence === 'stored',
+        );
       }
       const policy = extension
         ? (await this.extensionStore.readSnapshot()).extensions[extension.id]
@@ -4522,7 +4569,12 @@ export class ExtensionManager {
     try {
       const snapshot = await this.extensionStore.readSnapshot();
       const policy = snapshot.extensions[extensionId];
-      if (!policy || policy.declarationOnly) return snapshot;
+      if (
+        !policy ||
+        (policy.declarationOnly && policy.artifactGeneration === undefined)
+      ) {
+        return snapshot;
+      }
       const currentDir = cwd ?? this.workspaceDir;
       const declaredName =
         !isUpdate && this.isWorkspaceTrusted
@@ -4587,7 +4639,9 @@ export class ExtensionManager {
       }
     }
     const pruned =
-      policy?.versionSlot && !isUpdate
+      policy?.versionSlot &&
+      !isUpdate &&
+      !(policy.declarationOnly && policy.artifactGeneration !== undefined)
         ? await this.pruneUnusedVersions({
             uninstall: { identity, workspacePath: workspaceDir },
           })
