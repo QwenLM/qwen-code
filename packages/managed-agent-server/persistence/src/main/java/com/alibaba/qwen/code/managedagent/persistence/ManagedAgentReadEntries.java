@@ -94,6 +94,10 @@ class ManagedAgentReadEntries {
         return sessionQueries.hasExternalPackageChildAdmission(tenantId, sessionId);
     }
 
+    public Set<String> externalPackageChildAdmissions(String tenantId, List<String> sessionIds) {
+        return sessionQueries.externalPackageChildAdmissions(tenantId, sessionIds);
+    }
+
     public Optional<SessionRecord> findSession(String tenantId, String sessionId) {
         return sessionQueries.findSession(tenantId, sessionId);
     }
@@ -116,6 +120,10 @@ class ManagedAgentReadEntries {
 
     public SessionLineage findChildLineage(String tenantId, String sessionId) {
         return sessionQueries.findChildLineage(tenantId, sessionId);
+    }
+
+    public Map<String, SessionLineage> findChildLineages(String tenantId, List<String> sessionIds) {
+        return sessionQueries.findChildLineages(tenantId, sessionIds);
     }
 
     public boolean hasCompletedWorkspaceClose(String tenantId, String sessionId) {
@@ -306,6 +314,9 @@ class ManagedAgentReadEntries {
     }
 
     public boolean supportsPlanMode(SessionRecord session) { return sessionPolicies.supportsPlanMode(session); }
+    public Set<String> planModeSupportedSessions(List<SessionRecord> sessions) {
+        return sessionPolicies.planModeSupportedSessions(sessions);
+    }
     public boolean hasMcpServers(SessionRecord session) { return sessionPolicies.hasMcpServers(session); }
     public boolean canApplyExtensions(SessionRecord session) { return sessionPolicies.canApplyExtensions(session); }
     public boolean workspaceFilesEnabled() { return sessionPolicies.workspaceFilesEnabled(); }

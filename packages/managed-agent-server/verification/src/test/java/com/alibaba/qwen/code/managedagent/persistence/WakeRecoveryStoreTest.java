@@ -327,17 +327,17 @@ public class WakeRecoveryStoreTest {
         store = new JdbcWakeRecoveryStore(reads);
         for (int pass = 0; pass < 2; pass++) {
             assertThat(store.hasPendingInput(pending)).isEmpty();
-            assertThat(reads.revisions).hasSize(32 * (pass + 1));
+            assertThat(reads.contentRevisions).hasSize(pass + 1);
+            assertThat(reads.revisions).hasSize(2 * (pass + 1));
             assertThat(jdbc.queryForObject("SELECT wake_head_revision FROM ma_session_head", Long.class)).isNull();
             assertThat(store.findPending("workspace", 8)).containsExactly(pending);
         }
         assertThat(store.hasPendingInput(pending)).contains(true);
-        assertThat(reads.revisions).hasSize(65);
-        for (int index = 0; index < reads.revisions.size(); index++) {
-            assertThat(reads.revisions.get(index)).isEqualTo((long) index);
-        }
+        assertThat(reads.contentRevisions).containsExactly(0L, 32L, 64L);
+        assertThat(reads.revisions).hasSize(5);
         assertThat(store.hasPendingInput(pending)).contains(true);
-        assertThat(reads.revisions).hasSize(65);
+        assertThat(reads.contentRevisions).containsExactly(0L, 32L, 64L);
+        assertThat(reads.revisions).hasSize(5);
     }
 
     @Test
@@ -524,6 +524,8 @@ public class WakeRecoveryStoreTest {
 
     private static final class CountingJdbcTemplate extends ManagedSchemaJdbcTemplate {
         private final List<Long> revisions = new ArrayList<>();
+        private final List<Long> contentRevisions = new ArrayList<>();
+        private final List<Integer> contentLimits = new ArrayList<>();
 
         private CountingJdbcTemplate(DataSource source) {
             super(source);
@@ -533,6 +535,10 @@ public class WakeRecoveryStoreTest {
         public <T> List<T> query(String sql, RowMapper<T> mapper, Object... arguments) {
             if (sql.contains("FROM ma_session_journal_tx")) {
                 revisions.add((Long) arguments[2]);
+                if (sql.contains("record_bytes")) {
+                    contentRevisions.add((Long) arguments[2]);
+                    contentLimits.add((Integer) arguments[4]);
+                }
             }
             return super.query(sql, mapper, arguments);
         }
@@ -651,16 +657,17 @@ public class WakeRecoveryStoreTest {
         var reads = new CountingJdbcTemplate(jdbc.getDataSource());
         store = new JdbcWakeRecoveryStore(reads);
         store.setNowMillis(() -> 1_000_000L);
-        // The first scan pages past the deferred input and certifies nothing.
+        // The first scan pages past the deferred input in one batch and certifies nothing.
         assertThat(store.hasPendingInput(candidate())).isEmpty();
-        assertThat(reads.revisions).hasSize(32);
+        assertThat(reads.contentRevisions).containsExactly(0L);
+        assertThat(reads.revisions).hasSize(2);
         // The next scan resumes at the page boundary instead of restarting:
         // a deferred proof refuses the answer, not the progress. Throwing the
         // partial proof away would restart every scan at revision 0 and stop
         // in the same window forever.
         assertThat(store.hasPendingInput(candidate())).isEmpty();
-        assertThat(reads.revisions).hasSize(64);
-        assertThat(reads.revisions.get(32)).isEqualTo(32L);
+        assertThat(reads.contentRevisions).containsExactly(0L, 32L);
+        assertThat(reads.revisions).hasSize(4);
         // Drain to the head; the deferred-only journal keeps the hint (empty).
         var answer = store.hasPendingInput(candidate());
         for (int i = 0; i < 5 && answer.isEmpty(); i++) {
@@ -668,7 +675,8 @@ public class WakeRecoveryStoreTest {
         }
         assertThat(answer).isEmpty();
         int readsAtHead = reads.revisions.size();
-        assertThat(readsAtHead).isEqualTo(201);
+        assertThat(reads.contentRevisions).containsExactly(0L, 32L, 64L, 96L, 128L, 160L, 192L);
+        assertThat(readsAtHead).isEqualTo(14);
         // The head-reached deferred proof is cached: the next scan re-reads
         // nothing and still keeps the hint.
         assertThat(store.hasPendingInput(candidate())).isEmpty();
@@ -743,6 +751,25 @@ public class WakeRecoveryStoreTest {
         // cache and re-prove from revision zero on every scan.
         assertThat(store.hasPendingInput(pending)).contains(true);
         assertThat(reads.revisions).hasSize(readsAfterFirst);
+    }
+
+    @Test
+    void batchedProofSplitsLargeTransactionsWithinByteBudget() {
+        String largePadding = "x".repeat(5 * 1024 * 1024);
+        ObjectNode first = event("input.accepted", "large-turn", "monitor");
+        ((ObjectNode) first.get("payload")).put("padding", largePadding);
+        appendBatch(first);
+        ObjectNode second = event("model.attempt", "large-turn", null);
+        ((ObjectNode) second.get("payload")).put("padding", largePadding);
+        appendBatch(second);
+        append("model.attempt", "large-turn", null);
+        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
+        store = new JdbcWakeRecoveryStore(reads);
+        assertThat(store.hasPendingInput(candidate())).contains(true);
+        // Rev 1 (5 MiB) + rev 2 (5 MiB) exceed MAX_TRANSACTION_BYTES (8 MiB), so rev 1 is fetched alone,
+        // then rev 2 (5 MiB) + rev 3 (small) fit together in one 2-row batch.
+        assertThat(reads.contentRevisions).containsExactly(0L, 1L);
+        assertThat(reads.contentLimits).containsExactly(1, 2);
     }
 
     private void append(String kind, String turn, String source) {

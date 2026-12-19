@@ -157,13 +157,11 @@ final class AgentSessionPolicies {
     }
 
     boolean supportsPlanMode(SessionRecord session) {
-        return (WorkspaceToolProfiles.FILES.equals(session.toolProfile())
-                || WorkspaceToolProfiles.isPublicShell(session.toolProfile()))
-                && WorkspaceToolProfiles.supportsApprovalSelection(session)
-                && sessionQueries.findChildLineage(session.tenantId(), session.sessionId()) == null
-                && !hasMcpServers(session)
-                && (session.agentDefinitionDigest() == null
-                || !definitions.pinnedContent(session).containsKey("hook_catalog"));
+        return SessionPlanMode.supportsPlanMode(sessionQueries, definitions, jdbc, session);
+    }
+
+    Set<String> planModeSupportedSessions(List<SessionRecord> sessions) {
+        return SessionPlanMode.planModeSupportedSessions(sessionQueries, definitions, jdbc, sessions);
     }
 
     // Called only for a new admission; a retry has already replayed and
