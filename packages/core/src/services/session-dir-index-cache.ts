@@ -29,6 +29,7 @@ const CHATS_DIR_TIMESTAMP_TICK_MS = 1_000;
 
 interface ChatsDirIndexEntry {
   sig: string;
+  latestChangeMs: number;
   filledAtMs: number;
   bytes: number;
   filesByLower: Map<string, string[]>;
@@ -125,7 +126,7 @@ export async function readChatsDirIndex(
     return { kind: 'uncacheable' };
   }
 
-  const sig = `${st.mtimeMs}:${st.ctimeMs}:${st.ino}`;
+  const sig = `${st.dev ?? 0}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}`;
   const cached = chatsDirIndexCache.get(dirPath);
   // Git's racily-clean rule compares against the index's own write time: on
   // coarse-tick volumes a mutation after the fill can report the same
@@ -160,7 +161,10 @@ export async function readChatsDirIndex(
     try {
       fileNames = await fs.promises.readdir(dirPath);
     } catch (error) {
-      if (cacheResetGeneration === generation) {
+      if (
+        cacheResetGeneration === generation &&
+        chatsDirIndexCache.get(dirPath)?.sig === sig
+      ) {
         chatsDirIndexCache.delete(dirPath);
       }
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -183,17 +187,25 @@ export async function readChatsDirIndex(
     }
 
     if (cacheResetGeneration === generation) {
-      const bytes = estimateChatsDirIndexBytes(filesByLower);
-      if (bytes <= CHATS_DIR_INDEX_CACHE_OVERSIZED_MAX_BYTES) {
-        touchLruEntry(dirPath, {
-          sig,
-          filledAtMs: nowBeforeRead,
-          bytes,
-          filesByLower,
-        });
-      } else {
-        // A single directory above the oversized budget is served uncached.
-        chatsDirIndexCache.delete(dirPath);
+      const current = chatsDirIndexCache.get(dirPath);
+      const supersededByNewer =
+        current !== undefined &&
+        (current.latestChangeMs > latestChangeMs ||
+          current.filledAtMs > nowBeforeRead);
+      if (!supersededByNewer) {
+        const bytes = estimateChatsDirIndexBytes(filesByLower);
+        if (bytes <= CHATS_DIR_INDEX_CACHE_OVERSIZED_MAX_BYTES) {
+          touchLruEntry(dirPath, {
+            sig,
+            latestChangeMs,
+            filledAtMs: nowBeforeRead,
+            bytes,
+            filesByLower,
+          });
+        } else {
+          // A single directory above the oversized budget is served uncached.
+          chatsDirIndexCache.delete(dirPath);
+        }
       }
     }
     return { kind: 'indexed', filesByLower };

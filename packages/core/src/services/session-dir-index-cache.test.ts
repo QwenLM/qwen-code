@@ -225,17 +225,42 @@ describe('session-dir-index-cache', () => {
     ).resolves.toBeUndefined();
     expect(readdirSpy).toHaveBeenCalledTimes(2);
 
-    // Adding a new file updates directory mtime/ctime; lookup immediately discovers it.
-    nowSpy.mockRestore();
+    // Adding a new file while the clock is settled past the new mtime/ctime
+    // exercises post-settle signature invalidation (not the 50ms racily-clean
+    // fallback): activeDir re-reads once, discovers SESSION_B, and caches the
+    // new signature so the follow-up lookup needs zero extra readdirs.
     fs.writeFileSync(
       path.join(activeDir, `${SESSION_B}.jsonl`),
       makeValidRecord(SESSION_B, workspaceRoot),
     );
+    const updatedActiveStat = fs.statSync(activeDir);
+    const bumpedMtime = new Date(
+      Math.max(updatedActiveStat.mtimeMs, updatedActiveStat.ctimeMs) + 2_000,
+    );
+    fs.utimesSync(activeDir, bumpedMtime, bumpedMtime);
+    const postWriteStat = fs.statSync(activeDir);
+    nowSpy.mockReturnValue(
+      Math.max(postWriteStat.mtimeMs, postWriteStat.ctimeMs) + 10_000,
+    );
+
+    const callsBeforeSettledInvalidation = readdirSpy.mock.calls.length;
     await expect(service.findSessionIdIgnoringCase(SESSION_B)).resolves.toBe(
       SESSION_B,
     );
+    // Only activeDir's signature changed; archivedDir remained warm.
+    expect(readdirSpy).toHaveBeenCalledTimes(
+      callsBeforeSettledInvalidation + 1,
+    );
+    await expect(
+      service.findSessionIdIgnoringCase(SESSION_B.toUpperCase()),
+    ).resolves.toBe(SESSION_B);
+    expect(readdirSpy).toHaveBeenCalledTimes(
+      callsBeforeSettledInvalidation + 1,
+    );
 
-    // Conflict (same id in both active and archive) still throws SessionIdCaseConflictError.
+    // Writing inside the live (<50ms) racily-clean window also discovers
+    // conflicts immediately via fallback.
+    nowSpy.mockRestore();
     fs.writeFileSync(
       path.join(archivedDir, `${SESSION_A}.jsonl`),
       makeValidRecord(SESSION_A, workspaceRoot),
@@ -246,5 +271,67 @@ describe('session-dir-index-cache', () => {
       name: 'SessionIdCaseConflictError',
       sessionId: SESSION_A,
     });
+  });
+
+  it('prevents a slower earlier readdir from overwriting a newer cached directory signature', async () => {
+    const { activeDir } = makeSettledChatsLayout();
+    fs.writeFileSync(path.join(activeDir, `${SESSION_A}.jsonl`), '{}\n');
+    const st1 = fs.statSync(activeDir);
+    let fakeNow = Math.max(st1.mtimeMs, st1.ctimeMs) + 10_000;
+    const nowMs = () => fakeNow;
+
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    let readIndex = 0;
+    const readdirSpy = vi
+      .spyOn(fs.promises, 'readdir')
+      .mockImplementation((async (target: fs.PathLike, options?: unknown) => {
+        if (String(target) === activeDir) {
+          readIndex += 1;
+          if (readIndex === 1) {
+            await slowGate;
+            return [`${SESSION_A}.jsonl`];
+          }
+        }
+        return realReaddir(target, options as never);
+      }) as typeof fs.promises.readdir);
+
+    // Start slow read against sig1.
+    const slowRead = readChatsDirIndex(activeDir, nowMs);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Mutate directory to sig2 (strictly newer latestChangeMs) and run a fast settled read.
+    fs.writeFileSync(path.join(activeDir, `${SESSION_B}.jsonl`), '{}\n');
+    const st2Raw = fs.statSync(activeDir);
+    const bumped = new Date(Math.max(st2Raw.mtimeMs, st2Raw.ctimeMs) + 2_000);
+    fs.utimesSync(activeDir, bumped, bumped);
+    const st2 = fs.statSync(activeDir);
+    fakeNow = Math.max(st2.mtimeMs, st2.ctimeMs) + 10_000;
+
+    const fastResult = await readChatsDirIndex(activeDir, nowMs);
+    expect(fastResult.kind).toBe('indexed');
+    if (fastResult.kind === 'indexed') {
+      expect(fastResult.filesByLower.get(`${SESSION_B}.jsonl`)).toEqual([
+        SESSION_B,
+      ]);
+    }
+    expect(readdirSpy).toHaveBeenCalledTimes(2);
+
+    // Now let the slow sig1 read finish — it must not clobber the cached sig2 entry.
+    releaseSlow();
+    await slowRead;
+
+    // Subsequent lookup at sig2 must remain a cache hit (0 extra readdirs) and see SESSION_B.
+    const afterSlow = await readChatsDirIndex(activeDir, nowMs);
+    expect(readdirSpy).toHaveBeenCalledTimes(2);
+    expect(afterSlow.kind).toBe('indexed');
+    if (afterSlow.kind === 'indexed') {
+      expect(afterSlow.filesByLower.get(`${SESSION_B}.jsonl`)).toEqual([
+        SESSION_B,
+      ]);
+    }
   });
 });
