@@ -5435,9 +5435,10 @@ export function App({
   const artifactPanelTabsRef = useRef(artifactPanelTabs);
   artifactPanelTabsRef.current = artifactPanelTabs;
   useEffect(() => {
+    const tabs = artifactPanelTabsRef.current;
     setArtifactPanelExtraArtifacts((previous) =>
       retireStaleWorkspaceArtifacts(previous, {
-        tabs: artifactPanelTabsRef.current,
+        tabs,
         artifacts,
         hydrated: artifactsHydrated,
         hasProvider: Boolean(artifactsProvider),
