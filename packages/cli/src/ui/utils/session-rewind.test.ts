@@ -42,6 +42,7 @@ function setup() {
     { promptId: 'p3' },
   ];
   const getSnapshots = vi.fn(() => snapshots);
+  const restoreFromSnapshots = vi.fn();
   const getRewindTurnIndex = vi.fn((promptId: string) =>
     snapshots.findIndex((snapshot) => snapshot.promptId === promptId),
   );
@@ -51,7 +52,11 @@ function setup() {
   const config = {
     getShellExecutionSandbox: () => undefined,
     getLlmClient: vi.fn(() => client),
-    getFileHistoryService: () => ({ rewind, getSnapshots }),
+    getFileHistoryService: () => ({
+      rewind,
+      getSnapshots,
+      restoreFromSnapshots,
+    }),
     getChatRecordingService: vi.fn(() => ({
       rewindRecording,
       getRewindTurnIndex,
@@ -69,6 +74,7 @@ function setup() {
     truncateHistory,
     rewindRecording,
     getSnapshots,
+    restoreFromSnapshots,
     getRewindTurnIndex,
     getRejectedPromptSuccessor,
     snapshots,
@@ -131,6 +137,7 @@ describe('shared rewind transaction', () => {
       { truncatedCount: 1 },
       h.snapshots.slice(0, 2),
     );
+    expect(h.restoreFromSnapshots).not.toHaveBeenCalled();
     expect(h.order).toEqual(['files', 'core', 'ui', 'record']);
     expect(result).toEqual({
       stale: false,
@@ -255,7 +262,7 @@ describe('shared rewind transaction', () => {
     expect(h.rewindRecording).not.toHaveBeenCalled();
   });
 
-  it('records actual removed live rows supplied by the snapshot consumer', async () => {
+  it('keeps the same checkpoints in memory and on resume after conversation-only rewind', async () => {
     const h = setup();
     await rewindSession(
       h.config,
@@ -270,6 +277,10 @@ describe('shared rewind transaction', () => {
       { truncatedCount: 7 },
       h.snapshots.slice(0, 2),
     );
+    expect(h.restoreFromSnapshots).toHaveBeenCalledExactlyOnceWith(
+      h.snapshots.slice(0, 2),
+    );
+    expect(h.rewind).not.toHaveBeenCalled();
   });
 
   it('retains hidden checkpoints through the identity-based recorded boundary', async () => {

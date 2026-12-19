@@ -21,8 +21,14 @@ import {
   structuredPatch,
   type StructuredPatchHunk as Hunk,
 } from 'diff';
+import {
+  describeEdit,
+  planFileRewind,
+  type RecordFileEdit,
+  type TurnEdits,
+} from './file-rewind.js';
 import { Storage } from '../config/storage.js';
-import { renameWithRetry } from '../utils/atomicFileWrite.js';
+import { atomicWriteFile, renameWithRetry } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { MAX_DIFF_SIZE_BYTES } from '../utils/gitDiff.js';
 import {
@@ -84,8 +90,10 @@ async function readRetainedText(
 
 export interface FileHistorySnapshot {
   promptId: string;
+  /** Missing on legacy checkpoints. An empty map means no successful writes. */
+  edits?: TurnEdits;
   trackedFileBackups: Record<string, FileHistoryBackup>;
-  /** Original turn endpoint when the following turn has been deleted. */
+  /** Recorded local output or retained endpoint of a deleted successor. */
   diffAfterBackups?: Record<string, FileHistoryBackup>;
   timestamp: Date;
 }
@@ -98,6 +106,8 @@ export interface FileHistoryState {
 type FileHistorySnapshotRecorder = (snapshot: FileHistorySnapshot) => void;
 
 export interface DiffStats {
+  lineCountsUnavailable?: boolean;
+  conflicts?: string[];
   filesChanged: string[];
   insertions: number;
   deletions: number;
@@ -154,6 +164,8 @@ export const FILE_HISTORY_DIR = 'file-history';
 
 export interface SerializedFileHistorySnapshot {
   promptId: string;
+  /** Missing on legacy checkpoints. An empty map means no successful writes. */
+  edits?: TurnEdits;
   trackedFileBackups: Record<string, SerializedFileHistoryBackup>;
   diffAfterBackups?: Record<string, SerializedFileHistoryBackup>;
   timestamp: string;
@@ -185,6 +197,7 @@ export function serializeSnapshot(
 ): SerializedFileHistorySnapshot {
   return {
     promptId: s.promptId,
+    ...(s.edits && { edits: { ...s.edits } }),
     timestamp: s.timestamp.toISOString(),
     trackedFileBackups: serializeBackups(s.trackedFileBackups),
     ...(s.diffAfterBackups
@@ -219,6 +232,7 @@ export function deserializeSnapshots(
 ): FileHistorySnapshot[] {
   return arr.map((s) => ({
     promptId: s.promptId,
+    ...(s.edits && { edits: { ...s.edits } }),
     timestamp: safeParseDate(s.timestamp),
     trackedFileBackups: deserializeBackups(s.trackedFileBackups),
     ...(s.diffAfterBackups
@@ -759,15 +773,9 @@ function countLines(text: string): number {
 }
 
 /**
- * Tracks file edits made through the assistant's `edit` and `write_file`
- * tools so `/rewind` can roll the workspace back to the state at a chosen
- * turn boundary.
- *
- * Scope (intentional, mirrors upstream claude-code): only files touched
- * via `edit` and `write_file` are tracked. Changes made via
- * `run_shell_command` (`sed -i`, `cp`, `mv`, `rm`, `npm` scripts, `git`
- * apply, etc.) and any out-of-tool manual edits are NOT captured, and
- * `/rewind` cannot restore them.
+ * Tool backups provide checkpoint contents. Local rewind also records the
+ * outputs actually written by edit, write_file, notebook_edit and supported
+ * sed edits. Other writers' changes are excluded.
  */
 export class FileHistoryService {
   private state: FileHistoryState = {
@@ -787,6 +795,8 @@ export class FileHistoryService {
     cwd: string,
     onSnapshotUpdated?: FileHistorySnapshotRecorder,
     private readonly retainedStorage?: RetainedFileHistoryStorage,
+    // Managed hosts own a separate fingerprint and conflict protocol.
+    private readonly restoreMode: 'checkpoint' | 'edits' = 'checkpoint',
   ) {
     this.sessionId = sessionId;
     this.enabled = enabled;
@@ -826,6 +836,9 @@ export class FileHistoryService {
       }
       migrated.push({
         ...snapshot,
+        ...(snapshot.edits && {
+          edits: Object.assign(Object.create(null), snapshot.edits),
+        }),
         trackedFileBackups,
         ...(snapshot.diffAfterBackups
           ? {
@@ -926,7 +939,25 @@ export class FileHistoryService {
     );
   }
 
-  async trackEdit(filePath: string): Promise<void> {
+  private async saveOutput(
+    filePath: string,
+    key: string,
+    bytes: Buffer | null,
+  ): Promise<FileHistoryBackup> {
+    const version = this.getMaxVersion(key) + 1;
+    const backupFileName = bytes && getBackupFileName(filePath, version);
+    if (backupFileName && bytes) {
+      const path = resolveBackupPath(backupFileName, this.sessionId);
+      await mkdir(dirname(path), { recursive: true });
+      await atomicWriteFile(path, bytes, {
+        mode: (await stat(filePath)).mode & 0o777,
+        noFollow: true,
+      });
+    }
+    return { backupFileName, version, backupTime: new Date() };
+  }
+
+  async trackEdit(filePath: string): Promise<RecordFileEdit | undefined> {
     if (!this.enabled) return;
 
     const trackingPath = this.maybeShortenFilePath(filePath);
@@ -940,23 +971,75 @@ export class FileHistoryService {
       return;
     }
 
+    // Capture the turn before doing any I/O. A rejected or cancelled write
+    // never calls this completion hook, even when its backup succeeded.
+    let backupFailed = false;
+    const edits = this.restoreMode === 'edits' ? mostRecent.edits : undefined;
+    const record: RecordFileEdit | undefined = edits
+      ? async (before, after, meta) => {
+          if (
+            edits !== mostRecent.edits ||
+            !this.state.snapshots.includes(mostRecent)
+          )
+            return;
+          const backup = mostRecent.trackedFileBackups[trackingPath];
+          const previous = edits[trackingPath];
+          try {
+            if (backupFailed || !backup || backup.failed)
+              throw new Error('Missing file backup');
+            const { edit, output } = await describeEdit(
+              filePath,
+              before,
+              after,
+              meta,
+              previous,
+              backup.backupFileName === null
+                ? null
+                : resolveBackupPath(backup.backupFileName, this.sessionId),
+            );
+            const endpoint =
+              edit.before === edit.after
+                ? backup
+                : await this.saveOutput(filePath, trackingPath, output);
+            if (edits[trackingPath] !== previous)
+              throw new Error('Overlapping file edits');
+            const replaced = mostRecent.diffAfterBackups?.[trackingPath];
+            mostRecent.diffAfterBackups ??= {
+              ...mostRecent.trackedFileBackups,
+            };
+            mostRecent.diffAfterBackups[trackingPath] = endpoint;
+            edits[trackingPath] = edit;
+            if (replaced && replaced !== backup)
+              await this.cleanupOrphanedBackups([], [replaced]);
+          } catch (error) {
+            edits[trackingPath] = null;
+            debugLogger.error(`FileHistory: cannot record edit: ${error}`);
+          }
+          this.recordSnapshotUpdate(mostRecent);
+        }
+      : undefined;
     const existing = mostRecent.trackedFileBackups[trackingPath];
-    // Skip only when we already have a confirmed (non-failed) backup. If
-    // the existing entry is marked `failed` (because makeSnapshot's
-    // per-file backup attempt threw earlier), let trackEdit retry: this
-    // is the next chance to capture the file's pre-edit state under
-    // hopefully-recovered I/O conditions. Without this allowance the
-    // failed marker would stay sticky until the file content changes
-    // again, permanently poisoning rewind for that file.
     if (this.retainedStorage && existing?.failed)
       throw new Error('Retained backup is unavailable.');
+    // A turn checkpoint can predate an external save or an approved /restore
+    // replay. Only refresh before the first successful write in this turn.
     if (existing && !existing.failed) {
       if (this.retainedStorage && existing.backupFileName !== null)
         await this.retainedStorage.withBackupFile(
           existing.backupFileName,
           async () => {},
         );
-      return;
+      if (!record || mostRecent.edits?.[trackingPath] !== undefined)
+        return record;
+      const changed =
+        existing.backupFileName === null
+          ? await pathExists(filePath)
+          : await checkOriginFileChanged(
+              filePath,
+              existing.backupFileName,
+              this.sessionId,
+            );
+      if (!changed) return record;
     }
 
     const maxVersion = this.getMaxVersion(trackingPath);
@@ -968,8 +1051,9 @@ export class FileHistoryService {
         : await createBackup(filePath, maxVersion + 1, this.sessionId);
     } catch (error) {
       if (this.retainedStorage) throw error;
+      backupFailed = true;
       debugLogger.error(`FileHistory: trackEdit failed: ${error}`);
-      return;
+      return record;
     }
 
     // Re-check after async backup — concurrent calls write the same
@@ -978,19 +1062,18 @@ export class FileHistoryService {
       return;
     }
 
-    // Allow overwriting a `failed` entry so the heal path actually
-    // records the fresh backup (otherwise we'd leave the failed marker
-    // in place even though we successfully captured the file).
-    const current = mostRecent.trackedFileBackups[trackingPath];
-    if (!current || current.failed) {
+    if (mostRecent.trackedFileBackups[trackingPath] === existing) {
+      if (record && mostRecent.diffAfterBackups)
+        mostRecent.diffAfterBackups[trackingPath] = backup;
       mostRecent.trackedFileBackups[trackingPath] = backup;
       this.state.trackedFiles.add(trackingPath);
       this.verifiedStatCache.invalidatePath(trackingPath);
-      this.recordSnapshotUpdate(mostRecent);
+      if (!record) this.recordSnapshotUpdate(mostRecent);
       debugLogger.debug(
         `FileHistory: Tracked file modification for ${filePath}`,
       );
     }
+    return record;
   }
 
   /**
@@ -1013,7 +1096,10 @@ export class FileHistoryService {
         async (trackingPath) => {
           try {
             const filePath = this.maybeExpandFilePath(trackingPath);
-            const latestBackup = mostRecent.trackedFileBackups[trackingPath];
+            const latestBackup =
+              (this.restoreMode === 'edits'
+                ? mostRecent.diffAfterBackups?.[trackingPath]
+                : undefined) ?? mostRecent.trackedFileBackups[trackingPath];
             const nextVersion = this.getMaxVersion(trackingPath) + 1;
             if (this.retainedStorage) {
               if (latestBackup?.failed)
@@ -1124,6 +1210,7 @@ export class FileHistoryService {
     }
 
     const newSnapshot: FileHistorySnapshot = {
+      ...(this.restoreMode === 'edits' && { edits: Object.create(null) }),
       promptId,
       trackedFileBackups,
       timestamp: new Date(),
@@ -1167,7 +1254,10 @@ export class FileHistoryService {
     }
 
     debugLogger.debug(`FileHistory: Rewinding to snapshot for ${promptId}`);
-    const result = await this.applySnapshot(targetSnapshot);
+    const result =
+      this.restoreMode === 'edits'
+        ? await this.restoreEdits(targetSnapshot, truncateHistory)
+        : await this.applySnapshot(targetSnapshot);
 
     if (truncateHistory && result.filesFailed.length === 0) {
       const targetIdx = this.state.snapshots.indexOf(targetSnapshot);
@@ -1188,11 +1278,141 @@ export class FileHistoryService {
     return result;
   }
 
+  private async planEdits(target: FileHistorySnapshot) {
+    const turns = this.state.snapshots
+      .slice(this.state.snapshots.indexOf(target))
+      .reverse();
+    const latest = turns[0];
+    const byFile = new Map<string, FileHistorySnapshot[]>();
+    const conflicts = new Set<string>();
+    for (const turn of turns) {
+      if (!turn.edits) {
+        for (const key of Object.keys(turn.trackedFileBackups))
+          conflicts.add(this.maybeExpandFilePath(key));
+        continue;
+      }
+      for (const key of Object.keys(turn.edits)) {
+        const history = byFile.get(key);
+        if (history) history.push(turn);
+        // A retained turn needs the latest baseline even if it was read-only.
+        else byFile.set(key, turn === latest ? [latest] : [latest, turn]);
+      }
+    }
+    const plans = [];
+    for (const [key, history] of byFile) {
+      const path = this.maybeExpandFilePath(key);
+      try {
+        const steps = history.map((turn) => {
+          const edit = turn.edits?.[key];
+          const backup = turn.trackedFileBackups[key];
+          const output = turn.diffAfterBackups?.[key];
+          if (!backup || backup.failed || edit === null)
+            throw new Error('Missing edit or backup');
+          return {
+            edit,
+            afterPath:
+              output?.backupFileName && !output.failed
+                ? resolveBackupPath(output.backupFileName, this.sessionId)
+                : null,
+            backupPath:
+              backup.backupFileName === null
+                ? null
+                : resolveBackupPath(backup.backupFileName, this.sessionId),
+          };
+        });
+        const plan = await planFileRewind(path, steps);
+        if (plan)
+          plans.push({
+            key,
+            ...plan,
+            endpoint: history.find(
+              (t) => t.edits?.[key]?.before === plan.change?.after,
+            )?.trackedFileBackups[key],
+          });
+      } catch (error) {
+        debugLogger.error(`FileHistory: rewind refused for ${path}: ${error}`);
+        conflicts.add(path);
+      }
+    }
+    return { latest, plans, conflicts: [...conflicts] };
+  }
+
+  private async restoreEdits(
+    target: FileHistorySnapshot,
+    truncateHistory: boolean,
+  ): Promise<RewindResult> {
+    const { latest, plans, conflicts } = await this.planEdits(target);
+    const filesChanged: string[] = [];
+    if (conflicts.length) return { filesChanged, filesFailed: conflicts };
+    this.verifiedStatCache.clear();
+    const replaced = Object.values(latest.diffAfterBackups ?? {});
+    if (truncateHistory && latest !== target)
+      replaced.push(...Object.values(target.diffAfterBackups ?? {}));
+    for (const plan of plans) {
+      try {
+        const endpoint = !plan.change
+          ? latest.trackedFileBackups[plan.key]
+          : (plan.endpoint ??
+            (await this.saveOutput(plan.filePath, plan.key, plan.projected)));
+        await plan.apply();
+        filesChanged.push(plan.filePath);
+        if (latest.edits) {
+          latest.diffAfterBackups ??= { ...latest.trackedFileBackups };
+          latest.diffAfterBackups[plan.key] = endpoint;
+          if (plan.change) latest.edits[plan.key] = plan.change;
+          else delete latest.edits[plan.key];
+        }
+      } catch (error) {
+        debugLogger.error(`FileHistory: restore failed: ${error}`);
+        if (filesChanged.length) this.recordSnapshotUpdate(latest);
+        return { filesChanged, filesFailed: [plan.filePath] };
+      }
+    }
+    if (truncateHistory && target.edits) {
+      // /restore can now replay the tool in the selected turn.
+      target.edits = Object.create(null);
+      delete target.diffAfterBackups;
+      this.recordSnapshotUpdate(target);
+    } else if (filesChanged.length) {
+      this.recordSnapshotUpdate(latest);
+    }
+    if (replaced.length) await this.cleanupOrphanedBackups([], replaced);
+    return { filesChanged, filesFailed: [] };
+  }
+
   async getDiffStats(promptId: string): Promise<DiffStats | undefined> {
     if (!this.enabled) return undefined;
 
     const targetSnapshot = this.findSnapshot(promptId);
     if (!targetSnapshot) return undefined;
+    if (this.restoreMode === 'edits') {
+      const { plans, conflicts } = await this.planEdits(targetSnapshot);
+      if (conflicts.length)
+        return {
+          filesChanged: [],
+          insertions: 0,
+          deletions: 0,
+          conflicts: conflicts.map((path) => this.maybeShortenFilePath(path)),
+        };
+      const filesChanged = plans.map((plan) => plan.filePath);
+      let insertions = 0;
+      let deletions = 0;
+      for (const plan of plans) {
+        const changes = plan.diff();
+        if (!changes)
+          return {
+            filesChanged,
+            insertions: 0,
+            deletions: 0,
+            lineCountsUnavailable: true,
+          };
+        for (const change of changes) {
+          if (change.added) insertions += change.count;
+          if (change.removed) deletions += change.count;
+        }
+      }
+      return { filesChanged, insertions, deletions };
+    }
 
     const results = await this.joinOperations(
       Array.from(this.state.trackedFiles, async (trackingPath) => {
@@ -1706,6 +1926,7 @@ export class FileHistoryService {
   // skip any name still in the live set.
   private async cleanupOrphanedBackups(
     removedSnapshots: FileHistorySnapshot[],
+    replaced: FileHistoryBackup[] = [],
   ): Promise<void> {
     if (this.retainedStorage)
       throw new Error('Retained history cannot delete backups.');
@@ -1721,14 +1942,14 @@ export class FileHistoryService {
 
     const toDelete = new Set<string>();
     for (const s of removedSnapshots) {
-      for (const b of [
+      replaced.push(
         ...Object.values(s.trackedFileBackups),
         ...Object.values(s.diffAfterBackups ?? {}),
-      ]) {
-        if (b.backupFileName !== null && !liveBackups.has(b.backupFileName)) {
-          toDelete.add(b.backupFileName);
-        }
-      }
+      );
+    }
+    for (const b of replaced) {
+      if (b.backupFileName !== null && !liveBackups.has(b.backupFileName))
+        toDelete.add(b.backupFileName);
     }
 
     this.verifiedStatCache.invalidateBackupNames(toDelete);

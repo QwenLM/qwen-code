@@ -12022,6 +12022,12 @@ export class Config {
           if (this.fileHistoryService !== service) return;
           this.getChatRecordingService()?.recordFileHistorySnapshot(snapshot);
         },
+        undefined,
+        // ACP trims its snapshot timeline before dispatching file restore.
+        // Only the local TUI has the entire range available at that point.
+        this.interactive && !this.sdkMode && !this.experimentalZedIntegration
+          ? 'edits'
+          : 'checkpoint',
       );
       this.fileHistoryService = service;
       const snapshots = this.sessionData?.fileHistorySnapshots;

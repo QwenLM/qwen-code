@@ -240,6 +240,8 @@ export default {
     'Não é possível retroceder para um turno que foi compactado. Tente um turno mais recente.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Não é possível retroceder a conversa para este turno: ele não corresponde mais ao histórico do modelo (por exemplo, após uma nova tentativa). Tente um turno mais recente.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Não é possível restaurar {{files}} com segurança. Os arquivos foram alterados ou o histórico está incompleto.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'A restauração de arquivos não está disponível para este turno (sem alterações capturadas, ou o turno é anterior à sessão atual).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':

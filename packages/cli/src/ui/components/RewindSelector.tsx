@@ -122,7 +122,14 @@ function getRestoreOptions(
     options.push({
       key: 'both',
       label: t('Restore code and conversation'),
-      detail,
+      detail: diffStats?.lineCountsUnavailable
+        ? t(
+            fileCount === 1
+              ? '{{count}} file changed'
+              : '{{count}} files changed',
+            { count: String(fileCount) },
+          )
+        : detail,
     });
   }
 
@@ -143,7 +150,7 @@ function getRestoreOptions(
     label: t('Never mind'),
   });
 
-  return options;
+  return diffStats?.conflicts?.length ? options.reverse() : options;
 }
 
 /**
@@ -457,9 +464,14 @@ export function RewindSelector({
                   // wondering why the option is missing.
                   <Box marginTop={1}>
                     <Text color={theme.text.secondary} dimColor>
-                      {t(
-                        'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
-                      )}
+                      {diffStats?.conflicts?.length
+                        ? t(
+                            'Cannot safely restore {{files}}. The files changed or their history is incomplete.',
+                            { files: diffStats.conflicts.join(', ') },
+                          )
+                        : t(
+                            'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
+                          )}
                     </Text>
                   </Box>
                 )}

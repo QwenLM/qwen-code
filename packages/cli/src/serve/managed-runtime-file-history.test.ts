@@ -371,7 +371,7 @@ it('requires successful backups and refuses missing persisted backups', async ()
   await writeFile(path.join(workspace, 'a'), 'before');
   const track = vi
     .spyOn(history.history.service, 'trackEdit')
-    .mockResolvedValue();
+    .mockResolvedValue(undefined);
   await expect(history.prepare('prompt', ['a'])).rejects.toThrow(
     'backup failed',
   );

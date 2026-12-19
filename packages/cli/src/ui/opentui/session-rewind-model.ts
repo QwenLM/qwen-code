@@ -108,6 +108,8 @@ export function rewindScrollWindow(
 
 /** Structural parity of core DiffStats (the fields RewindSelector reads). */
 export interface RewindDiffStats {
+  lineCountsUnavailable?: boolean;
+  conflicts?: string[];
   filesChanged: string[];
   insertions: number;
   deletions: number;
@@ -141,7 +143,14 @@ export function buildRestoreOptions(
     options.push({
       key: 'both',
       label: t('Restore code and conversation'),
-      detail,
+      detail: diffStats?.lineCountsUnavailable
+        ? t(
+            fileCount === 1
+              ? '{{count}} file changed'
+              : '{{count}} files changed',
+            { count: String(fileCount) },
+          )
+        : detail,
     });
   }
 
@@ -162,7 +171,7 @@ export function buildRestoreOptions(
     label: t('Never mind'),
   });
 
-  return options;
+  return diffStats?.conflicts?.length ? options.reverse() : options;
 }
 
 export type RewindPhase = 'pick' | 'restore-options' | 'confirm' | 'restoring';

@@ -110,6 +110,17 @@ describe('session-rewind scroll window (RewindSelector parity)', () => {
 });
 
 describe('session-rewind restore options (getRestoreOptions parity)', () => {
+  it('defaults to cancel if the selected files cannot be safely restored', () => {
+    expect(
+      buildRestoreOptions({
+        filesChanged: [],
+        insertions: 0,
+        deletions: 0,
+        conflicts: ['a.ts'],
+      }).map((o) => o.key),
+    ).toEqual(['cancel', 'conversation']);
+  });
+
   it('offers only conversation + cancel without captured changes', () => {
     expect(buildRestoreOptions(undefined).map((o) => o.key)).toEqual([
       'conversation',
@@ -122,6 +133,16 @@ describe('session-rewind restore options (getRestoreOptions parity)', () => {
         deletions: 1,
       }).map((o) => o.key),
     ).toEqual(['conversation', 'cancel']);
+  });
+
+  it('shows only the file count when preview line counting timed out', () => {
+    const options = buildRestoreOptions({
+      filesChanged: ['big.txt'],
+      insertions: 0,
+      deletions: 0,
+      lineCountsUnavailable: true,
+    });
+    expect(options[0]?.detail).toBe('1 file changed');
   });
 
   it('offers both/conversation/code with the diff detail line', () => {

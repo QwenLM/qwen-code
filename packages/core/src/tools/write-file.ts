@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import fs, { type Stats } from 'node:fs';
 import path from 'node:path';
@@ -575,8 +576,11 @@ class WriteFileToolInvocation extends BaseToolInvocation<
     // `{hash}@v{version}` filename) and per-snapshot. If the freshness
     // check below then rejects the write, we keep an unused-but-correct
     // backup of the pre-overwrite state — not corrupt state.
+    let recordFileEdit: RecordFileEdit | undefined;
     try {
-      await this.config.getFileHistoryService().trackEdit(file_path);
+      recordFileEdit = await this.config
+        .getFileHistoryService()
+        .trackEdit(file_path);
     } catch {
       // File history is best-effort; never block core tool operations.
     }
@@ -673,6 +677,12 @@ class WriteFileToolInvocation extends BaseToolInvocation<
           abortSignal,
         );
       }
+
+      await recordFileEdit?.(
+        fileExists ? originalContent : null,
+        content,
+        writeParams._meta,
+      );
 
       // Track AI contribution for commit attribution.
       // Pass null only when the file truly did not exist before this write;

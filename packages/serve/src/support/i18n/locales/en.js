@@ -522,6 +522,8 @@ export default {
     'Cannot rewind to a turn that was compressed. Try a more recent turn.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Cannot safely restore {{files}}. The files changed or their history is incomplete.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -828,8 +829,9 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       // check below then rejects the edit, we keep an unused-but-correct
       // backup of the pre-edit state — not corrupt state. The next
       // makeSnapshot will reuse it if the file is unchanged.
+      let recordFileEdit: RecordFileEdit | undefined;
       try {
-        await this.config
+        recordFileEdit = await this.config
           .getFileHistoryService()
           .trackEdit(this.params.file_path);
       } catch {
@@ -933,6 +935,11 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
             signal,
           );
         }
+        await recordFileEdit?.(
+          editData.currentContent,
+          params.content,
+          params._meta,
+        );
       };
       if (editData.isNewFile) {
         const userEncoding = this.config.getDefaultFileEncoding();

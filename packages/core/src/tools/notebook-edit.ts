@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -629,8 +630,9 @@ class NotebookEditInvocation extends BaseToolInvocation<
     }
 
     try {
+      let recordFileEdit: RecordFileEdit | undefined;
       try {
-        await this.config
+        recordFileEdit = await this.config
           .getFileHistoryService()
           .trackEdit(this.params.notebook_path);
       } catch {
@@ -653,16 +655,22 @@ class NotebookEditInvocation extends BaseToolInvocation<
         };
       }
 
+      const meta = {
+        bom: prepared.bom,
+        encoding: prepared.encoding,
+        lineEnding: prepared.lineEnding,
+      };
       await this.config.getFileSystemService().writeTextFile({
         path: this.params.notebook_path,
         content: prepared.updatedContent,
         toolWriteOrigin: 'notebook_edit',
-        _meta: {
-          bom: prepared.bom,
-          encoding: prepared.encoding,
-          lineEnding: prepared.lineEnding,
-        },
+        _meta: meta,
       });
+      await recordFileEdit?.(
+        prepared.originalContent,
+        prepared.updatedContent,
+        meta,
+      );
 
       if (!this.modifyMetadata?.modifiedByUser) {
         this.config

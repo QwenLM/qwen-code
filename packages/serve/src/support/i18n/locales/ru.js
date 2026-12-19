@@ -259,6 +259,8 @@ export default {
     'Не удаётся откатиться к сжатому ходу. Попробуйте более недавний ход.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Не удаётся откатить диалог к этому ходу: он больше не соответствует истории модели (например, после повторной попытки). Попробуйте более недавний ход.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Безопасное восстановление {{files}} невозможно. Файлы изменились или их история неполна.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'Восстановление файлов недоступно для этого хода (нет записанных изменений или ход был до текущей сессии).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
