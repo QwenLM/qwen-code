@@ -167,6 +167,7 @@ import {
   autofixPrWatchGateSession,
   forgetAutofixPrSession,
 } from '../tools/autofix-pr-grants.js';
+import { shouldAutoEnableAutofixCiTool } from './autofix-ci-tool-activation.js';
 import {
   ToolMode,
   type ToolMode as ToolModeValue,
@@ -2657,13 +2658,6 @@ const AUTOFIX_PR_PROMPT_TRIGGER =
 
 export function shouldAutoEnableAutofixPrTool(prompt: string): boolean {
   return AUTOFIX_PR_PROMPT_TRIGGER.test(prompt);
-}
-
-const AUTOFIX_CI_PROMPT_TRIGGER =
-  /(?:^|[\s"'`([])\/autofix-ci(?=$|[\s"'`)\],.:;!?])/;
-
-export function shouldAutoEnableAutofixCiTool(prompt: string): boolean {
-  return AUTOFIX_CI_PROMPT_TRIGGER.test(prompt);
 }
 
 export class Config {
@@ -11633,7 +11627,8 @@ export class Config {
     return this.autofixCiSessionActive;
   }
 
-  async enableAutofixCiTool(): Promise<void> {
+  async enableAutofixCiTool(prompt?: string): Promise<void> {
+    if (prompt !== undefined && !shouldAutoEnableAutofixCiTool(prompt)) return;
     if (!this.canEnableAutofixHelperTool()) return;
     this.autofixCiSessionActive = true;
     const registry = this.getToolRegistry();
@@ -11647,19 +11642,6 @@ export class Config {
     if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
       await this.getLlmClient()?.setTools();
     }
-  }
-
-  /** Activates autofix_ci for prompt-sent `/autofix-ci` invocations (incl. cron ticks). */
-  async enableAutofixCiToolForPrompt(prompt: string): Promise<void> {
-    if (!shouldAutoEnableAutofixCiTool(prompt)) return;
-    if (!this.canEnableAutofixHelperTool()) return;
-    this.autofixCiSessionActive = true;
-    if (
-      this.getToolRegistry()?.getAllToolNames().includes(ToolNames.AUTOFIX_CI)
-    ) {
-      return;
-    }
-    await this.enableAutofixCiTool();
   }
 
   /**

@@ -8,7 +8,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Config, shouldAutoEnableAutofixCiTool } from './config.js';
+import { Config } from './config.js';
+import { shouldAutoEnableAutofixCiTool } from './autofix-ci-tool-activation.js';
 import type { LlmChat } from '../core/llm-chat.js';
 import type { SkillConfig } from '../skills/types.js';
 import { applySkillSideEffects } from '../tools/skill-utils.js';
@@ -74,7 +75,7 @@ describe('autofix_ci on-demand tool activation', () => {
     expect(registry.getAllToolNames()).not.toContain(ToolNames.AUTOFIX_CI);
     expect(config.isAutofixCiSessionActive()).toBe(false);
 
-    await config.enableAutofixCiToolForPrompt('/autofix-ci --once');
+    await config.enableAutofixCiTool('/autofix-ci --once');
 
     expect(config.isAutofixCiSessionActive()).toBe(true);
     expect(registry.getAllToolNames()).toContain(ToolNames.AUTOFIX_CI);
