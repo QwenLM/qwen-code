@@ -3357,6 +3357,13 @@ describe('GitHub PR comment activity', () => {
         createdAt: '2026-12-01T08:00:00Z',
         author: 'octocat',
       },
+      recentComments: [
+        {
+          id: 'conversation',
+          createdAt: '2026-12-01T08:00:00Z',
+          author: 'octocat',
+        },
+      ],
     });
     const args = mockExecFile.mock.calls[0]?.[1] as string[];
     const spawnOpts = mockExecFile.mock.calls[0]?.[2] as
@@ -3437,6 +3444,7 @@ describe('GitHub PR comment activity', () => {
       ),
     ).toEqual({
       latestComment: { id: 'good', createdAt: '2026-12-01T09:00:00Z' },
+      recentComments: [{ id: 'good', createdAt: '2026-12-01T09:00:00Z' }],
     });
   });
 
