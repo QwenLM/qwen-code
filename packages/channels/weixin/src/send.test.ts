@@ -7,6 +7,7 @@ const {
   mockReadFileSync,
   mockStatSync,
   mockRealpathSync,
+  mockTmpdir,
   mockGetUploadUrl,
   mockUploadToCdn,
   mockSendMessage,
@@ -15,6 +16,7 @@ const {
   mockReadFileSync: vi.fn(),
   mockStatSync: vi.fn(),
   mockRealpathSync: vi.fn((p: string) => p),
+  mockTmpdir: vi.fn(() => '/tmp'),
   mockGetUploadUrl: vi.fn(),
   mockUploadToCdn: vi.fn(),
   mockSendMessage: vi.fn(),
@@ -27,7 +29,7 @@ const PNG_HEADER = Buffer.from([
 ]);
 
 vi.mock('node:os', () => ({
-  tmpdir: () => '/tmp',
+  tmpdir: mockTmpdir,
 }));
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -242,8 +244,9 @@ describe('validateImagePath', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     // Restore default mock behaviour: identity pass-through for realpath,
-    // regular file, small size, PNG magic in readSync.
+    // /tmp as tmpdir, regular file, small size, PNG magic in readSync.
     mockRealpathSync.mockImplementation((p: string) => p);
+    mockTmpdir.mockReturnValue('/tmp');
     mockStatSync.mockReturnValue({
       isFile: () => true,
       size: 100,
@@ -346,6 +349,19 @@ describe('validateImagePath', () => {
     const realImagePath = '/private/tmp/photo.png';
     mockRealpathSync.mockImplementation((p: string) => {
       if (p === '/tmp/') return '/private/tmp';
+      if (p === imagePath) return realImagePath;
+      return p;
+    });
+
+    expect(validateImagePath(imagePath, [])).toBe(realImagePath);
+  });
+
+  it('allows images under the real path of tmpdir(), as on macOS', () => {
+    const imagePath = path.resolve('/var/folders/xy/photo.png');
+    const realImagePath = '/private/var/folders/xy/photo.png';
+    mockTmpdir.mockReturnValue('/var/folders/xy');
+    mockRealpathSync.mockImplementation((p: string) => {
+      if (p === '/var/folders/xy') return '/private/var/folders/xy';
       if (p === imagePath) return realImagePath;
       return p;
     });
