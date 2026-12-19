@@ -148,6 +148,8 @@ export function adaptManagedStatusSummary(raw: unknown): ManagedStatusSummary {
         queuedMessages: asNumber(w['queuedMessages']),
         lastHealthAt: asNullableNumber(w['lastActiveAt']),
         canRecheckRecovery: role === 'OWNER' || role === 'OPERATOR',
+        recoverySessionId: asOptionalString(w['recoverySessionId']),
+        recoveryTurnId: asOptionalString(w['recoveryTurnId']),
       };
     })
     .filter((item): item is ManagedStatusWorkspace => item !== null);
@@ -542,6 +544,7 @@ export function adaptManagedStatusSessions(
         activeTurnId: asOptionalString(s['activeTurnId']) ?? null,
         startedAt: asNumber(s['lastActiveAt'], asNumber(s['updatedAt'])),
         queuedCount: asNumber(s['queuedMessages']),
+        queuePaused: asBoolean(s['queuePaused']),
         pendingApprovalCount: pendingApprovals,
         recoveryBlocked,
         retryCount: 0,

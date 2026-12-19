@@ -140,6 +140,9 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                 + " (SELECT COUNT(*) FROM ma_user_message m"
                 + "   WHERE m.tenant_id = s.tenant_id AND m.session_id = s.session_id"
                 + "   AND m.state = 'queued') AS queued_messages,"
+                + " COALESCE((SELECT q.is_paused FROM ma_user_message_queue q"
+                + "   WHERE q.tenant_id = s.tenant_id AND q.session_id = s.session_id"
+                + "   LIMIT 1), 0) AS queue_paused,"
                 + " (SELECT COUNT(*) FROM ma_user_message m"
                 + "   WHERE m.tenant_id = s.tenant_id AND m.session_id = s.session_id"
                 + "   AND m.state = 'recovery_blocked') AS blocked_messages,"
@@ -166,6 +169,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                         rs.getString("active_turn_id"),
                         rs.getString("active_turn_status"),
                         rs.getInt("queued_messages"),
+                        rs.getInt("queue_paused") == 1,
                         rs.getInt("pending_approvals"),
                         rs.getInt("blocked_messages") > 0,
                         rs.getLong("gmt_modified")),
@@ -451,6 +455,29 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                 channelId,
                 deliveryId);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
+    }
+
+    @Override
+    public List<String> listRetryableDeliveryIds(
+            String tenantId,
+            String actorId,
+            String channelId,
+            int limit) {
+        return jdbc.query(
+                "SELECT d.delivery_id FROM ma_delivery d"
+                        + " LEFT JOIN ma_session s"
+                        + " ON s.tenant_id = d.tenant_id AND s.session_id = d.source_session_id"
+                        + " WHERE d.delivery_kind = 'CHANNEL' AND d.tenant_id = ?"
+                        + " AND d.source_scope_id = ?"
+                        + " AND d.transport_state IN ('rejected', 'partial', 'unknown', 'failed')"
+                        + " AND (s.session_id IS NULL OR s.owner_only = 0 OR s.owner_actor_key = ?)"
+                        + " ORDER BY d.gmt_modified DESC, d.delivery_id ASC"
+                        + " LIMIT ?",
+                (rs, rowNum) -> rs.getString("delivery_id"),
+                tenantId,
+                channelId,
+                actorId,
+                Math.max(1, limit));
     }
 
     @Override

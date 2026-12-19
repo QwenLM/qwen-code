@@ -38,6 +38,7 @@ public interface StatusQueryStore {
             String activeTurnId,
             String activeTurnStatus,
             int queuedMessages,
+            boolean queuePaused,
             int pendingApprovals,
             boolean hasRecoveryBlockedMessage,
             long updatedAt) {
@@ -172,6 +173,12 @@ public interface StatusQueryStore {
             String tenantId,
             String channelId,
             String deliveryId);
+
+    List<String> listRetryableDeliveryIds(
+            String tenantId,
+            String actorId,
+            String channelId,
+            int limit);
 
     boolean isSessionHiddenByOwnerOnly(String tenantId, String sessionId, String actorId);
 

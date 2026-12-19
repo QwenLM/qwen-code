@@ -102,6 +102,7 @@ import {
   ManagedSheetContext,
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
+import { ManagedStatusEmbeddedEntry } from './status/ManagedStatusLauncher';
 import {
   useManagedSidebarBridge,
   type ManagedSidebarHostFilters,
@@ -323,6 +324,7 @@ export function ManagedSessionsPage({
   onSessionWorkspaceChange,
   managedAgentProvider,
   enableDeploymentUpgrade,
+  enableServiceStatus = false,
   hostSessionOnly = false,
   navigationTarget,
   archivedNavigationTarget,
@@ -355,6 +357,7 @@ export function ManagedSessionsPage({
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   managedAgentProvider?: ManagedAgentProvider;
   enableDeploymentUpgrade?: boolean;
+  enableServiceStatus?: boolean;
   hostSessionOnly?: boolean;
   /** Null keeps home layout while its sidebar slot is temporarily unmounted. */
   navigationTarget?: HTMLElement | null;
@@ -393,6 +396,7 @@ export function ManagedSessionsPage({
         onSessionWorkspaceChange={onSessionWorkspaceChange}
         provider={managedAgentProvider}
         showUpgrade={enableDeploymentUpgrade === true && !hostSessionOnly}
+        enableServiceStatus={enableServiceStatus === true}
         hostSessionOnly={hostSessionOnly}
         cancellationEnabled={managedAgentProvider.canCancel}
         navigationTarget={navigationTarget}
@@ -506,6 +510,7 @@ function ManagedSessionsContent({
   onSessionWorkspaceChange,
   provider,
   showUpgrade,
+  enableServiceStatus,
   hostSessionOnly,
   cancellationEnabled,
   navigationTarget,
@@ -539,6 +544,7 @@ function ManagedSessionsContent({
   onSessionWorkspaceChange?: (workspaceId: string | null) => void;
   provider: ManagedAgentProvider;
   showUpgrade: boolean;
+  enableServiceStatus: boolean;
   hostSessionOnly: boolean;
   cancellationEnabled: boolean;
   navigationTarget?: HTMLElement | null;
@@ -3051,7 +3057,16 @@ function ManagedSessionsContent({
     <ManagedSheetContext.Provider
       value={sidebarHostFilters?.useActionSheet === true}
     >
-      {navigation}
+      <div className="flex min-h-0 flex-col gap-2">
+        {navigation}
+        {enableServiceStatus && !gateway && !home && !hostSessionOnly && (
+          <ManagedStatusEmbeddedEntry
+            provider={provider}
+            clientId={clientId}
+            onSelectSession={openSession}
+          />
+        )}
+      </div>
     </ManagedSheetContext.Provider>
   );
   // The host composer footer must not disagree with the composer it sits under,

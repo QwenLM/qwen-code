@@ -122,17 +122,26 @@ public class ManagedStatusController {
             HttpServletResponse response) {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         if (request != null
-                && (request.deliveryId() == null || request.deliveryId().isBlank())
-                && request.deliveryIds() != null
-                && !request.deliveryIds().isEmpty()) {
+                && (request.deliveryId() == null || request.deliveryId().isBlank())) {
+            List<String> targetIds = request.deliveryIds() != null && !request.deliveryIds().isEmpty()
+                    ? request.deliveryIds()
+                    : statusService.listRetryableDeliveryIds(tenant, request.channelId());
+            if (targetIds.isEmpty()) {
+                Map<String, Object> empty = new LinkedHashMap<>();
+                empty.put("channelId", request.channelId());
+                empty.put("acceptedCount", 0);
+                empty.put("skippedCount", 0);
+                empty.put("replayed", false);
+                return okNoStore(empty);
+            }
             int accepted = 0;
             boolean allReplayed = true;
             ChannelDeliveryRetryResult last = null;
             int idx = 0;
-            for (String deliveryId : request.deliveryIds()) {
+            for (String deliveryId : targetIds) {
                 String perItemKey = request.idempotencyKey() == null
                         ? null
-                        : request.deliveryIds().size() == 1
+                        : targetIds.size() == 1
                                 ? request.idempotencyKey()
                                 : request.idempotencyKey() + ":" + idx;
                 idx++;
@@ -171,6 +180,8 @@ public class ManagedStatusController {
 
     private static Map<String, Object> projectSummary(StatusSummary summary) {
         Map<String, Object> map = new LinkedHashMap<>();
+        map.put("tenantId", summary.tenantId());
+        map.put("actorId", summary.actorId());
         map.put("generatedAt", summary.generatedAt());
         map.put("controlPlane", projectControlPlane(summary.controlPlane()));
         map.put("quota", projectQuota(summary.quota()));
@@ -251,6 +262,12 @@ public class ManagedStatusController {
         if (entry.lastActiveAt() != null) {
             map.put("lastActiveAt", entry.lastActiveAt());
         }
+        if (entry.recoverySessionId() != null) {
+            map.put("recoverySessionId", entry.recoverySessionId());
+        }
+        if (entry.recoveryTurnId() != null) {
+            map.put("recoveryTurnId", entry.recoveryTurnId());
+        }
         return map;
     }
 
@@ -317,6 +334,7 @@ public class ManagedStatusController {
             map.put("activeTurnStatus", row.activeTurnStatus());
         }
         map.put("queuedMessages", row.queuedMessages());
+        map.put("queuePaused", row.queuePaused());
         map.put("pendingApprovals", row.pendingApprovals());
         map.put("recoveryBlocked", row.recoveryBlocked());
         map.put("ownerOnly", row.ownerOnly());

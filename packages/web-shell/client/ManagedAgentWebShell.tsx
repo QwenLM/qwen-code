@@ -115,6 +115,8 @@ export interface ManagedAgentWebShellProps
     ManagedSessionsNavigationProps {
   managedAgentProvider?: ManagedAgentProvider;
   enableDeploymentUpgrade?: boolean;
+  /** Mount the tenant-scoped Service Status sidebar entry and dialog in embedded mode. */
+  enableServiceStatus?: boolean;
   /**
    * Backend base URL for the built-in Java provider. Required unless
    * `managedAgentProvider` is supplied; a missing value fails loudly instead
@@ -571,6 +573,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                             enableDeploymentUpgrade={
                               props.enableDeploymentUpgrade
                             }
+                            enableServiceStatus={props.enableServiceStatus}
                             navigationTarget={navigationTarget}
                             archivedNavigationTarget={archivedNavigationTarget}
                             onArchivedSessionsStatusChange={

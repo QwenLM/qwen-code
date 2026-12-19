@@ -67,7 +67,9 @@ public final class ManagedStatusModels {
             int pendingApprovals,
             int failedDeliveries,
             int failedSchedules,
-            Long lastActiveAt) {
+            Long lastActiveAt,
+            String recoverySessionId,
+            String recoveryTurnId) {
     }
 
     public record ChannelStatusEntry(
@@ -99,6 +101,8 @@ public final class ManagedStatusModels {
     }
 
     public record StatusSummary(
+            String tenantId,
+            String actorId,
             long generatedAt,
             ControlPlaneOverview controlPlane,
             QuotaSnapshot quota,
@@ -119,6 +123,7 @@ public final class ManagedStatusModels {
             String activeTurnId,
             String activeTurnStatus,
             int queuedMessages,
+            boolean queuePaused,
             int pendingApprovals,
             boolean recoveryBlocked,
             boolean ownerOnly,

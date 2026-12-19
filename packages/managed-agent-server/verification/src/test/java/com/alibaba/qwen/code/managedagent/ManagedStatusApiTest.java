@@ -419,6 +419,51 @@ class ManagedStatusApiTest {
                 .isNotEqualTo(p1.path("items").get(0).path("sessionId").asText());
     }
 
+    @Test
+    void crossSurfaceWireFieldsAndChannelWideRetryWorkEndToEnd() throws Exception {
+        // Summary includes caller tenantId/actorId and session rows expose workspace role & queuePaused.
+        MvcResult summaryRes = mvc.perform(post(BASE + "/summary")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode summary = objectMapper.readTree(
+                summaryRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(summary.path("tenantId").asText()).isEqualTo(tenantA);
+        assertThat(summary.path("actorId").asText()).isEqualTo(actorOperator);
+
+        // Sessions query accepts Web Shell `filter` alias and projects workspace role & queuePaused.
+        MvcResult sessionsRes = mvc.perform(post(BASE + "/sessions/query")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"filter\":\"all\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode sessions = objectMapper.readTree(
+                sessionsRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(sessions.path("items").isArray()).isTrue();
+        assertThat(sessions.path("items").size()).isGreaterThan(0);
+        assertThat(sessions.path("items").get(0).path("role").asText()).isEqualTo("OPERATOR");
+        assertThat(sessions.path("items").get(0).has("queuePaused")).isTrue();
+
+        // Channel-wide retry (omitting deliveryId) discovers retryable deliveries for the channel.
+        MvcResult retryRes = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"idempotencyKey\":\"idem-channel-wide-1\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode retryJson = objectMapper.readTree(
+                retryRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(retryJson.path("acceptedCount").asInt()).isEqualTo(1);
+        assertThat(retryJson.path("replayed").asBoolean()).isFalse();
+    }
+
     private static String retryBody(String channelId, String deliveryId, String idempotencyKey) {
         return "{\"channelId\":\"" + channelId
                 + "\",\"deliveryId\":\"" + deliveryId

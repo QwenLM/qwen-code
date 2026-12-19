@@ -9,7 +9,6 @@ import { useI18n } from '../../../i18n';
 import { Button } from '../../ui/button';
 import { managedRequestId } from '../managed-session-storage';
 import type { ManagedAgentProvider } from '../managed-agent-provider';
-import type { ManagedUserMessageCommand } from '../use-managed-user-messages';
 import { canOperateWorkspace, formatStatusTime } from './managed-status-format';
 import {
   interpolateStatusMessage,
@@ -41,10 +40,6 @@ const FILTERS: readonly ManagedStatusSessionFilter[] = [
   'retry',
   'queued',
 ];
-
-const PAUSE_QUEUE_COMMAND = {
-  action: 'pause',
-} as unknown as ManagedUserMessageCommand;
 
 function canMutateSession(session: ManagedStatusSessionItem): boolean {
   if (!session.canMutate) return false;
@@ -193,17 +188,14 @@ export function ManagedStatusDiagnosticsTab({
     }
   };
 
-  const runQueueCommand = async (
-    session: ManagedStatusSessionItem,
-    resume: boolean,
-  ) => {
+  const runResumeQueue = async (session: ManagedStatusSessionItem) => {
     if (!provider.userMessages || !canMutateSession(session)) return;
     setBusyIds((prev) => new Set(prev).add(session.sessionId));
     setActionError(null);
     try {
       await provider.userMessages.command(
         session.sessionId,
-        resume ? { action: 'resume' } : PAUSE_QUEUE_COMMAND,
+        { action: 'resume' },
         { idempotencyKey: managedRequestId() },
       );
       await reload();
@@ -331,10 +323,10 @@ export function ManagedStatusDiagnosticsTab({
               const mutable = canMutateSession(session);
               const cancellable =
                 mutable && provider.canCancel && Boolean(session.activeTurnId);
-              const canQueueControl =
+              const canResumeQueue =
                 mutable &&
                 Boolean(provider.userMessages) &&
-                (session.queuePaused === true || session.queuedCount > 0);
+                session.queuePaused === true;
               const isBusy = busyIds.has(session.sessionId);
               const isConfirming = confirmSessionId === session.sessionId;
               return (
@@ -376,22 +368,15 @@ export function ManagedStatusDiagnosticsTab({
                         </Button>
                       )}
 
-                      {canQueueControl && (
+                      {canResumeQueue && (
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           disabled={isBusy}
-                          onClick={() =>
-                            void runQueueCommand(
-                              session,
-                              session.queuePaused === true,
-                            )
-                          }
+                          onClick={() => void runResumeQueue(session)}
                         >
-                          {session.queuePaused
-                            ? msg.diagResumeQueue
-                            : msg.diagPauseQueue}
+                          {msg.diagResumeQueue}
                         </Button>
                       )}
 

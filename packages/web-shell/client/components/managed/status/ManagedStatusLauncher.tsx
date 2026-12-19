@@ -160,3 +160,27 @@ export function useManagedStatusLauncher({
 
   return { footer, collapsed, mobileAlert, dialog };
 }
+
+export function ManagedStatusEmbeddedEntry({
+  provider,
+  clientId,
+  onSelectSession,
+}: {
+  provider: ManagedAgentProvider;
+  clientId: string;
+  onSelectSession?: (sessionId: string) => void;
+}) {
+  const slot = useManagedStatusLauncher({
+    enabled: Boolean(provider.status),
+    provider,
+    clientId,
+    onSelectSession,
+  });
+  if (!slot) return null;
+  return (
+    <>
+      {slot.footer}
+      {slot.dialog}
+    </>
+  );
+}

@@ -17,6 +17,8 @@ import {
 describe('managed-status-wire-adapter', () => {
   it('adapts Java ManagedStatusController summary wire JSON without physical leakage', () => {
     const adapted = adaptManagedStatusSummary({
+      tenantId: 'acme-data',
+      actorId: 'alice',
       generatedAt: 1_766_100_000_000,
       controlPlane: {
         status: 'degraded',
@@ -56,6 +58,8 @@ describe('managed-status-wire-adapter', () => {
           failedDeliveries: 3,
           failedSchedules: 1,
           lastActiveAt: 1_766_099_990_000,
+          recoverySessionId: 'sess-rec-1',
+          recoveryTurnId: 'turn-rec-1',
         },
         {
           workspaceId: 'ws-docs',
@@ -104,6 +108,8 @@ describe('managed-status-wire-adapter', () => {
     });
 
     expect(adapted.overallLevel).toBe('error');
+    expect(adapted.tenantId).toBe('acme-data');
+    expect(adapted.actorId).toBe('alice');
     expect(adapted.serverVersion).toBe('0.31.0-managed');
     expect(adapted.contractGeneration).toBe(14);
     expect(adapted.connectivity.status).toBe('degraded');
@@ -112,6 +118,8 @@ describe('managed-status-wire-adapter', () => {
     expect(adapted.attentionCounts.quotaPressured).toBe(1);
     expect(adapted.workspaces[0]?.runtimeState).toBe('RECOVERY_BLOCKED');
     expect(adapted.workspaces[0]?.canRecheckRecovery).toBe(true);
+    expect(adapted.workspaces[0]?.recoverySessionId).toBe('sess-rec-1');
+    expect(adapted.workspaces[0]?.recoveryTurnId).toBe('turn-rec-1');
     expect(adapted.workspaces[1]?.canRecheckRecovery).toBe(false);
     expect(adapted.channels[0]?.canRetryDeliveries).toBe(true);
     expect(adapted.schedulesSummary.enabledCount).toBe(1);

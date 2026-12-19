@@ -174,6 +174,10 @@ public class ManagedStatusService {
             totalQueuedMessages += s.queuedMessages();
             if (isBlocked) {
                 totalRecoveryBlocked++;
+                if (acc != null && acc.recoverySessionId == null && s.activeTurnId() != null) {
+                    acc.recoverySessionId = s.sessionId();
+                    acc.recoveryTurnId = s.activeTurnId();
+                }
             }
             if (acc != null) {
                 acc.pendingApprovals += s.pendingApprovals();
@@ -250,7 +254,9 @@ public class ManagedStatusService {
                     acc.pendingApprovals,
                     acc.failedDeliveries,
                     acc.failedSchedules,
-                    lastActiveAt));
+                    lastActiveAt,
+                    acc.recoverySessionId,
+                    acc.recoveryTurnId));
         }
 
         String controlPlaneStatus = (anyDegradedWorkspace
@@ -264,6 +270,8 @@ public class ManagedStatusService {
                 queryStore.latestHarnessContractGeneration());
 
         return new StatusSummary(
+                tenant.tenantId(),
+                actorId,
                 now,
                 controlPlane,
                 quotaSnapshot,
@@ -344,6 +352,7 @@ public class ManagedStatusService {
                     s.activeTurnId(),
                     s.activeTurnStatus(),
                     s.queuedMessages(),
+                    s.queuePaused(),
                     s.pendingApprovals(),
                     isBlocked,
                     s.ownerOnly(),
@@ -530,6 +539,28 @@ public class ManagedStatusService {
                         pageItems.getLast().incidentId())
                 : null;
         return new IncidentPage(pageItems, nextCursor, hasMore);
+    }
+
+    public List<String> listRetryableDeliveryIds(TenantContext tenant, String channelId) {
+        String actorId = requireActor(tenant);
+        String cleanChannelId = requireNonBlank(channelId, "channelId");
+        ChannelTargetRow channel = queryStore.findChannelTarget(tenant.tenantId(), cleanChannelId)
+                .orElseThrow(() -> new ManagedAgentException(
+                        404, "channel_not_found", "The requested channel was not found."));
+        List<ReadableWorkspaceRow> access = queryStore.listReadableWorkspaces(
+                tenant.tenantId(), actorId, channel.workspaceId());
+        if (access.isEmpty()) {
+            throw new ManagedAgentException(
+                    404, "channel_not_found", "The requested channel was not found.");
+        }
+        if (!access.getFirst().role().atLeast(WorkspaceAccess.OPERATOR)) {
+            throw new ManagedAgentException(
+                    403,
+                    "workspace_operation_forbidden",
+                    "Workspace OPERATOR or OWNER access is required to retry channel deliveries.");
+        }
+        return queryStore.listRetryableDeliveryIds(
+                tenant.tenantId(), actorId, cleanChannelId, DEFAULT_PAGE_LIMIT);
     }
 
     public ChannelDeliveryRetryResult retryChannelDelivery(
@@ -875,5 +906,7 @@ public class ManagedStatusService {
         int failedDeliveries;
         int failedSchedules;
         Long lastActiveAt;
+        String recoverySessionId;
+        String recoveryTurnId;
     }
 }
