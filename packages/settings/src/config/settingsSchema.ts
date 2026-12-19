@@ -1193,6 +1193,16 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      showModelHealth: {
+        type: 'boolean',
+        label: 'Show Model Health',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
+      },
       autoModeAcknowledged: {
         type: 'boolean',
         label: 'Auto Mode Acknowledged',
@@ -3814,7 +3824,7 @@ const SETTINGS_SCHEMA = {
         minimum: 10000,
         maximum: 3600000,
         description:
-          'Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable.',
+          'Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable. Also controls idle reclaim of the bundled generated-ui MCP child (how long it stays resident after its last call); 0 disables both per-call abort and idle reclaim.',
         showInDialog: false,
       },
     },

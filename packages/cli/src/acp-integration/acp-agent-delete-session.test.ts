@@ -8,12 +8,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Agent, AgentSideConnection } from '@agentclientprotocol/sdk';
-import {
-  ApprovalMode,
-  AuthType,
-  SessionService,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CliArgs } from '../config/config.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';

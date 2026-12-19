@@ -39,6 +39,7 @@ import {
   ToolCallDetail,
   toolCallContent,
 } from './tool-call-content';
+import { phaseRowContent, turnPhaseFacts } from './turn-phase-detail';
 import styles from './TrajectoryDetail.module.css';
 
 const EXPANDED_LENGTH = 40_000;
@@ -55,6 +56,7 @@ interface Fact {
   /** Copyable plain text of the value, when it differs from its node. */
   text?: string;
   mono?: boolean;
+  wide?: boolean;
 }
 
 interface Section {
@@ -433,6 +435,9 @@ function rowContent(
       ],
     };
   }
+  if (row.kind === 'phase') {
+    return phaseRowContent(row, t, language, clock);
+  }
   const block = row.block;
   const body = (text: string | undefined): Section[] =>
     text ? [{ key: 'text', label: t('trajectory.detail.text'), text }] : [];
@@ -526,6 +531,13 @@ function turnFacts(
             ? formatDuration(turn.requestMs)
             : undefined,
     },
+    ...turnPhaseFacts(turn, t, requestRecordsAvailable, {
+      phaseBar: styles.phaseBar,
+      phaseSegment: styles.phaseSegment,
+      phaseLegend: styles.phaseLegend,
+      phaseLegendItem: styles.phaseLegendItem,
+      phaseDot: styles.phaseDot,
+    }),
   ];
 }
 
@@ -907,7 +919,7 @@ export function TrajectoryDetail({
             row.kind === 'message' ||
             row.kind === 'user' ||
             missing === row) && (
-            <div className={styles.callout}>
+            <div className={styles.chatLink}>
               {onLocateChat &&
               (row.kind === 'tool' ||
                 row.kind === 'message' ||
@@ -991,9 +1003,12 @@ export function TrajectoryDetail({
         ) : (
           <>
             {content.facts.length > 0 && (
-              <dl className={styles.facts}>
+              <dl className={styles.facts} data-kind={row?.kind}>
                 {content.facts.map((fact) => (
-                  <div key={fact.label} className={styles.fact}>
+                  <div
+                    key={fact.label}
+                    className={`${styles.fact} ${fact.wide ? styles.factWide : ''}`}
+                  >
                     <dt>{fact.label}</dt>
                     <dd
                       className={fact.mono ? styles.mono : undefined}

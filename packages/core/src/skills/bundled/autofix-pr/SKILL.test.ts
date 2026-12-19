@@ -314,25 +314,46 @@ describe('bundled autofix-pr skill', () => {
       'when it has to run through the shell, with no `autofix_pr` tool, set the shell tool',
     );
     // The start reports a watch only when its task exists.
-    expect(body).toContain('When step 8 created the task, tell the user');
+    expect(body).toContain(
+      "When the watch is registered (step 6's `nativeRegistration` receipt in a daemon session, or step 8's created task in a terminal) and still active",
+    );
     // Whether another session still runs a watch is the helper's to say.
     expect(body).toContain('`checkedRecently` true and no task of the PR');
     // The scheduled task — its gate the probe, run outside the model — is
     // made from what schedule printed before the round, which nothing the
     // round's fix agent did can change.
     expect(body).toContain(
-      "They were printed before the round, so nothing the round's fix agent did can change them.",
+      'For a standing watch, proceed only after step 6 recorded the task — in a daemon session only after its `nativeRegistration` receipt verified; a terminal watch gets its cron task in step 8.',
     );
+    // A daemon start/resume schedules once through the tool (which registers
+    // natively); verification never invokes schedule a second time, or the
+    // second task would supersede the one the round's --task names.
+    const startStep6 = body.slice(
+      body.indexOf('\n6. **Unless `--once`'),
+      body.indexOf('\n7. **Run one round now**'),
+    );
+    const startStep8 = body.slice(
+      body.indexOf('\n8. **Unless `--once`'),
+      body.indexOf('\n9. When the watch is registered'),
+    );
+    expect(startStep6).toContain('run the `autofix_pr` tool for `schedule`');
+    expect(startStep6).toContain(
+      '`nativeRegistration` receipt matching `prUrl`, `sessionId` and `task`; skip `cron_create`',
+    );
+    expect(startStep8).toContain('do not call `schedule` again');
+    const resume = body.slice(body.indexOf('## Resume'));
+    expect(resume).toContain(
+      'run this through the `autofix_pr` tool (`command: "schedule"`, `pr`, `again: true`) instead',
+    );
+    expect(resume).toContain('without calling `schedule` again');
     expect(body).toContain(
       "create the task with `cron_create` from step 6's `cron`, `recurring`, `gate` and `prompt`",
     );
-    // A daemon session reclaims an idle one, which would stop a session-only
-    // watch with no report: the task it prints is durable and bound there.
     expect(body).toContain(
-      'prints `durable: true` with `sessionMode: "current"`',
+      '`nativeRegistration` receipt matching `prUrl`, `sessionId` and `task`; skip `cron_create`',
     );
-    // A daemon conversation binds one task, so a second watch says so.
-    expect(body).toContain('`session_already_bound`');
+    expect(body).toContain('stop without a round or cron fallback');
+    expect(body).toContain('disables the matching native registration');
     // A durable task of another session is project-visible: a bare stop must
     // leave it, and resume must warn about it, before anything is deleted.
     expect(body).toContain('A task whose watch another session still runs');
