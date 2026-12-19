@@ -86,8 +86,8 @@ export default defineConfig({
         find: /^@qwen-code\/qwen-code-core\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../core/src')}/$1`,
       },
-      // SDK subpaths that the session export and the history replay
-      // conformance test import.
+      // SDK subpaths from source, as tsconfig.json maps them. An entry also
+      // matches the paths under it, so a longer path comes before its prefix.
       {
         find: '@qwen-code/sdk/daemon/ui/transcript',
         replacement: path.resolve(
@@ -96,10 +96,24 @@ export default defineConfig({
         ),
       },
       {
+        find: '@qwen-code/sdk/daemon/ui',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/ui/index.ts',
+        ),
+      },
+      {
         find: '@qwen-code/sdk/daemon/transcript',
         replacement: path.resolve(
           __dirname,
           '../sdk-typescript/src/daemon/transcript.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/sdk/daemon/types',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/types.ts',
         ),
       },
       {

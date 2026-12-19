@@ -143,6 +143,7 @@ export function abortSessionEventStream(opts: {
 export interface SessionEndpoint {
   baseUrl: string | undefined;
   token: string | undefined;
+  fetch?: typeof globalThis.fetch;
 }
 
 export interface SessionPageHideState {
@@ -155,11 +156,13 @@ export interface SessionPageHideState {
   pageHidden: boolean;
   baseUrl: string | undefined;
   token: string | undefined;
+  fetch: typeof globalThis.fetch | undefined;
 }
 
 export function createSessionPageHideState(
   baseUrl: string | undefined,
   token: string | undefined,
+  fetch?: typeof globalThis.fetch,
 ): SessionPageHideState {
   return {
     effectAbort: undefined,
@@ -168,6 +171,7 @@ export function createSessionPageHideState(
     pageHidden: false,
     baseUrl,
     token,
+    fetch,
   };
 }
 
@@ -190,6 +194,7 @@ function resolveSessionEndpoint(
     state.sessionEndpoints.get(session) ?? {
       baseUrl: state.baseUrl,
       token: state.token,
+      fetch: state.fetch,
     }
   );
 }
@@ -249,7 +254,11 @@ export function createSessionEventStreamControls(opts: {
     // by that POST belongs to the endpoint that issued it.
     beginSessionCreate: () => {
       const state = opts.teardownRef.current;
-      const endpoint = { baseUrl: state.baseUrl, token: state.token };
+      const endpoint = {
+        baseUrl: state.baseUrl,
+        token: state.token,
+        fetch: state.fetch,
+      };
       return (session: DetachableDaemonSession) => {
         rememberSessionEndpoint(state, session, endpoint);
       };
@@ -274,6 +283,7 @@ export function detachDaemonSessionBestEffort(opts: {
   adapterOwnedSessions: WeakSet<DaemonSessionClient>;
   baseUrl: string | undefined;
   token: string | undefined;
+  fetch?: typeof globalThis.fetch;
   warnOnFailure?: boolean;
   keepalive?: boolean;
 }): void {
@@ -282,6 +292,7 @@ export function detachDaemonSessionBestEffort(opts: {
     adapterOwnedSessions,
     baseUrl,
     token,
+    fetch,
     warnOnFailure,
     keepalive,
   } = opts;
@@ -307,6 +318,7 @@ export function detachDaemonSessionBestEffort(opts: {
     sessionId: session.sessionId,
     clientId: session.clientId,
     keepalive,
+    fetch,
   }).catch((err) => {
     if (!warnOnFailure) return;
     const state = findDaemonAvailability(baseUrl, token)?.getSnapshot();
@@ -342,6 +354,7 @@ export function createInFlightSessionGuard(
   endpoint: SessionEndpoint = {
     baseUrl: teardown.baseUrl,
     token: teardown.token,
+    fetch: teardown.fetch,
   },
 ) {
   let owned: DaemonSessionClient | undefined;
@@ -366,6 +379,7 @@ export function createInFlightSessionGuard(
         adapterOwnedSessions,
         baseUrl: (recordedEndpoint ?? endpoint).baseUrl,
         token: (recordedEndpoint ?? endpoint).token,
+        fetch: (recordedEndpoint ?? endpoint).fetch,
         warnOnFailure: true,
         keepalive: teardown.pageHidden,
       });
@@ -438,6 +452,7 @@ export function registerSessionPageHideRelease(opts: {
         adapterOwnedSessions: opts.adapterOwnedSessions,
         baseUrl: endpoint.baseUrl,
         token: endpoint.token,
+        fetch: endpoint.fetch,
         keepalive: true,
       });
     }
@@ -470,7 +485,13 @@ export function useSessionPageHideRelease(opts: {
   useEffect(() => {
     opts.teardownRef.current.baseUrl = opts.endpoint.baseUrl;
     opts.teardownRef.current.token = opts.endpoint.token;
-  }, [opts.teardownRef, opts.endpoint.baseUrl, opts.endpoint.token]);
+    opts.teardownRef.current.fetch = opts.endpoint.fetch;
+  }, [
+    opts.teardownRef,
+    opts.endpoint.baseUrl,
+    opts.endpoint.token,
+    opts.endpoint.fetch,
+  ]);
   useEffect(() => registerSessionPageHideRelease(optsRef.current), []);
 }
 
@@ -546,7 +567,11 @@ export function useSessionPageHideTeardown(
   opts: Omit<Parameters<typeof useSessionPageHideRelease>[0], 'teardownRef'>,
 ): { current: SessionPageHideState } {
   const teardownRef = useRef<SessionPageHideState>(
-    createSessionPageHideState(opts.endpoint.baseUrl, opts.endpoint.token),
+    createSessionPageHideState(
+      opts.endpoint.baseUrl,
+      opts.endpoint.token,
+      opts.endpoint.fetch,
+    ),
   );
   useSessionPageHideRelease({ ...opts, teardownRef });
   return teardownRef;

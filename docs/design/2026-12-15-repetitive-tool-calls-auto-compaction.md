@@ -68,7 +68,7 @@ Extend `CompressOptions` (`chatCompressionService.ts`) and `TryCompressOptions` 
 
 ### 4. Atomic application, safe one-shot retry, and anti-recursion latch
 
-Size the complete retry history, including the preserved user turn and recovery reminder, before publishing the prepared summary, invoking `PostCompact` or invalidating a pending memory extraction. Reject a retry that leaves no output space. When sizing the output, keep the larger of the final history estimate and the first prompt adjusted by the compaction delta. A lower provider count for the previous request cannot reduce this floor. Account for any restored startup context before clamping the output once.
+Size the complete retry history, including the preserved user turn and recovery reminder, before publishing the prepared summary, invoking `PostCompact` or invalidating a pending memory extraction. Add the portion of the provider's prompt count outside the original visible history (such as system instructions and tool definitions) to the complete retry history estimate. Reject a retry that leaves no output space. When sizing the output, keep the larger of the final history estimate and the first prompt adjusted by the compaction delta. A lower provider count for the previous request cannot reduce this floor. Account for any restored startup context before clamping the output once.
 
 In `LlmChat.sendMessageStream` (`packages/core/src/core/llm-chat.ts`):
 
