@@ -12,6 +12,7 @@ import { TURN_BOOKMARKS_MESSAGES_ZH } from './components/turn-bookmarks-messages
 import { TRAJECTORY_EXECUTION_MESSAGES_ZH } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_ZH } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_ZH } from './components/artifacts/token-usage-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH } from './components/composer/context-compression-modes-messages.js';
 import { CHANNEL_EVENTS_MESSAGES_ZH } from './components/channels/channel-events-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
@@ -5693,6 +5694,7 @@ export const ZH: Messages = {
   'welcome.titlePrefix': '欢迎使用',
   'welcome.tipLabel': '提示：',
   ...BROWSER_NOTIFICATION_MESSAGES_ZH,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH,
   ...READ_ALOUD_MESSAGES_ZH,
   ...MCP_APP_MESSAGES_ZH,
   ...VOICE_MESSAGES_ZH,
