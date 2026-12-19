@@ -209,11 +209,10 @@ export class ManagedExtensionProcessOwners {
       input.configRevision < 1
     )
       throw new Error('Invalid extension process owner.');
-    // A missing AOT interpreter must fail before we journal an owner with no pid.
+    // A missing AOT interpreter must fail before we journal an owner with no
+    // pid; cgroup launch() resolves it only after the owner and unit exist.
     const useCgroup = this.mode === 'linux-cgroup';
-    const developerCommand = useCgroup
-      ? undefined
-      : getJsInterpreterCommand(import.meta.url).command;
+    const developerCommand = getJsInterpreterCommand(import.meta.url).command;
     const ownerId = `extension-${randomUUID()}`;
     const startedAt = Date.now();
     const uptimeMs = os.uptime() * 1000;
@@ -229,7 +228,7 @@ export class ManagedExtensionProcessOwners {
       : undefined;
     const launch = unit?.launch(input.executable, [...input.args], input.env);
     const child = spawn(
-      launch?.executable ?? developerCommand!,
+      launch?.executable ?? developerCommand,
       launch?.args ?? ['--input-type=commonjs', '--eval', DEVELOPER_LAUNCHER],
       {
         cwd: input.cwd,
