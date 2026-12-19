@@ -54,9 +54,12 @@ class ManagedSessionDiagnosticsServiceTest {
                 .thenReturn(new RecentAttempts(List.of(), false));
         when(attempts.listSessionTurns(eq("tenant"), eq("session"), anyInt())).thenReturn(List.of());
         when(attempts.listCompactionTimestamps(eq("tenant"), eq("session"), eq(12L), anyInt())).thenReturn(List.of());
+        when(attempts.publicTurnIds(eq("tenant"), eq("session"), anyCollection()))
+                .thenReturn(Map.of("turn-1", "turn_pub_1"));
 
         JsonNode context = service.context("tenant", "actor", "session");
         assertThat(context.path("context").has("providerPin")).isFalse();
+        assertThat(context.path("context").path("turnId").asText()).isEqualTo("turn_pub_1");
         assertThat(context.path("stale").asBoolean()).isTrue();
         assertThat(context.path("sourceSequence").asText()).isEqualTo("10");
         assertThat(context.path("staleReasons").get(0).asText()).isEqualTo("context_changed");

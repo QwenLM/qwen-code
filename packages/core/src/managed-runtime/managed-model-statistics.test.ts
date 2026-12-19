@@ -330,7 +330,7 @@ describe('bounded Managed model statistics', () => {
     ).not.toThrow();
   });
 
-  it('carries the v1 output-speed history over when its sums span one request population', () => {
+  it('carries the v1 output-speed history over into the v2 accumulators', () => {
     const statistics = createManagedModelStatistics();
     const aligned = statistics.totals.timing;
     Object.assign(aligned, {
@@ -340,15 +340,18 @@ describe('bounded Managed model statistics', () => {
       totalGenerationMs: 1600,
       throughputOutputTokens: 400,
     });
-    const mixed = statistics.sources.hook.timing;
-    Object.assign(mixed, {
+    // A short reply has a time to first token but no 100 ms generation window.
+    const shortReply = statistics.sources.hook.timing;
+    Object.assign(shortReply, {
       ttftCount: 3,
-      totalTtftMs: 600,
-      generationCount: 1,
-      totalGenerationMs: 800,
-      throughputOutputTokens: 200,
+      totalTtftMs: 900,
+      generationCount: 2,
+      totalGenerationMs: 1400,
+      throughputOutputTokens: 400,
     });
-    for (const timing of [aligned, mixed]) {
+    const untimed = statistics.sources.compression.timing;
+    Object.assign(untimed, { ttftCount: 2, totalTtftMs: 600 });
+    for (const timing of [aligned, shortReply, untimed]) {
       delete timing.totalTimedGenerationMs;
       delete timing.totalOutputSpeedTokens;
       delete timing.totalOutputSpeedDurationMs;
@@ -363,6 +366,11 @@ describe('bounded Managed model statistics', () => {
       totalOutputSpeedDurationMs: 2000,
     });
     expect(statistics.sources.hook.timing).toMatchObject({
+      totalTimedGenerationMs: 1400,
+      totalOutputSpeedTokens: 400,
+      totalOutputSpeedDurationMs: 2000,
+    });
+    expect(statistics.sources.compression.timing).toMatchObject({
       totalTimedGenerationMs: 0,
       totalOutputSpeedTokens: 0,
       totalOutputSpeedDurationMs: 0,

@@ -71,9 +71,17 @@ public class ManagedSessionDiagnosticsService {
         if (read.stale()) {
             staleReasons.add("context_changed");
         }
-        result.set("context", context == null ? JsonNodeFactory.instance.nullNode() : select(context,
+        ObjectNode selected = context == null ? null : select(context,
                 "version", "attemptId", "turnId", "model", "observedAt", "inputTokens", "cachedTokens",
-                "contextWindowSize", "breakdown", "thresholds", "details", "attributionComplete", "detailsTruncated"));
+                "contextWindowSize", "breakdown", "thresholds", "details", "attributionComplete", "detailsTruncated");
+        if (selected != null && attempts != null && selected.path("turnId").isTextual()) {
+            String publicId = attempts.publicTurnIds(tenantId, sessionId, List.of(selected.path("turnId").textValue()))
+                    .get(selected.path("turnId").textValue());
+            if (publicId != null) {
+                selected.put("turnId", publicId);
+            }
+        }
+        result.set("context", selected == null ? JsonNodeFactory.instance.nullNode() : selected);
         return result;
     }
 

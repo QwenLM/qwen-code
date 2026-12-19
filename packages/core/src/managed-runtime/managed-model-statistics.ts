@@ -635,19 +635,23 @@ export function createManagedModelStatistics(): ManagedModelStatistics {
 
 function upgradeBucketToV2(bucket: ManagedModelMetricBucket): void {
   const { timing } = bucket;
-  // Only when every timed request also had a generation window do the v1 sums
-  // span one request population and carry over exactly into the v2 sums.
+  // v1 kept only the sums of the requests with a generation window of at least
+  // 100 ms. They carry over as the v2 output-speed sums; each such request is
+  // credited the bucket's average time to first token, which is exact when
+  // every timed request had a generation window and an estimate otherwise.
   const carryOver =
-    timing.ttftCount > 0 &&
-    timing.ttftCount === timing.generationCount &&
+    timing.generationCount > 0 &&
     timing.throughputOutputTokens > 0 &&
     timing.totalGenerationMs > 0;
+  const averageTtftMs =
+    timing.ttftCount > 0 ? timing.totalTtftMs / timing.ttftCount : 0;
   timing.totalTimedGenerationMs ??= carryOver ? timing.totalGenerationMs : 0;
   timing.totalOutputSpeedTokens ??= carryOver
     ? timing.throughputOutputTokens
     : 0;
   timing.totalOutputSpeedDurationMs ??= carryOver
-    ? timing.totalTtftMs + timing.totalGenerationMs
+    ? timing.totalGenerationMs +
+      Math.round(timing.generationCount * averageTtftMs)
     : 0;
 }
 
