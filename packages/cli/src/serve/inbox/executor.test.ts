@@ -262,6 +262,15 @@ describe('createInboxActionExecutor', () => {
         }),
       ),
     ).toThrow(InboxExecutionError);
+    for (const badMerged of [
+      'evt-1' as unknown as InboxActionCandidate['mergedEvents'],
+      [{ eventId: 'evt-1', eventVersion: ' ' }],
+      [null as unknown as { eventId: string; eventVersion: string }],
+    ]) {
+      expect(() =>
+        reg(ex, pb('bad-merged-shape', 's1', { mergedEvents: badMerged })),
+      ).toThrow(InboxExecutionError);
+    }
     const mergedRefs = [{ eventId: 'evt-sib', eventVersion: 'ver-1' }];
     reg(
       ex,
@@ -434,6 +443,52 @@ describe('createInboxActionExecutor', () => {
       hash(['ws-1', 'sess-1', 'evt-1', 'ver-1', 'pb-ci', 'Fix CI #1, #2']),
     );
     expect(keys.at(-1)).not.toBe(keys[0]);
+
+    // Merged sibling event version or ID changes produce distinct idempotency keys even with identical promptText
+    const sibV1 = [{ eventId: 'evt-2', eventVersion: 'v1' }];
+    const sibV2 = [{ eventId: 'evt-2', eventVersion: 'v2' }];
+    const sibOther = [{ eventId: 'evt-3', eventVersion: 'v1' }];
+    reg(
+      ex,
+      pb('pb-sib-1', 'sess-1', {
+        playbookId: 'pb-ci',
+        promptText: 'Fix CI #1, #2',
+        mergedEvents: sibV1,
+      }),
+    );
+    eq((await run(ex, ['pb-sib-1']))[0].status, 'succeeded');
+    const kSib1 = keys.at(-1);
+    reg(
+      ex,
+      pb('pb-sib-1-dup', 'sess-1', {
+        playbookId: 'pb-ci',
+        promptText: 'Fix CI #1, #2',
+        mergedEvents: sibV1,
+      }),
+    );
+    eq((await run(ex, ['pb-sib-1-dup']))[0].status, 'succeeded');
+    expect(keys.at(-1)).toBe(kSib1);
+    reg(
+      ex,
+      pb('pb-sib-2', 'sess-1', {
+        playbookId: 'pb-ci',
+        promptText: 'Fix CI #1, #2',
+        mergedEvents: sibV2,
+      }),
+    );
+    eq((await run(ex, ['pb-sib-2']))[0].status, 'succeeded');
+    const kSib2 = keys.at(-1);
+    reg(
+      ex,
+      pb('pb-sib-other', 'sess-1', {
+        playbookId: 'pb-ci',
+        promptText: 'Fix CI #1, #2',
+        mergedEvents: sibOther,
+      }),
+    );
+    eq((await run(ex, ['pb-sib-other']))[0].status, 'succeeded');
+    const kSibOther = keys.at(-1);
+    expect(new Set([kSib1, kSib2, kSibOther]).size).toBe(3);
     const d2 = res[2].detail!;
     eq(
       [

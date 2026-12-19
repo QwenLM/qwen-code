@@ -323,8 +323,12 @@ export function InboxAgent({
       const nextDeferredCount = nextActions.filter(
         (a) => !isExecutableAction(a) && a.kind !== 'escalate_human',
       ).length;
+      const knownEventIds = new Set(reply.events.map((event) => event.id));
       const nextGroupEventCount = reply.groups.reduce(
-        (sum, group) => sum + group.eventIds.length,
+        (sum, group) =>
+          sum +
+          [...new Set(group.eventIds)].filter((id) => knownEventIds.has(id))
+            .length,
         0,
       );
       setQuestion('');
@@ -879,6 +883,7 @@ export function InboxAgent({
                           <div
                             key={action.actionId}
                             className="rounded-md bg-muted p-2.5"
+                            data-testid={`inbox-deferred-item-${action.actionId}`}
                           >
                             <div className="flex flex-wrap items-center gap-1.5">
                               <strong className="font-medium">

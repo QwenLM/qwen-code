@@ -311,6 +311,9 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
 }
 
 function computeIdempotencyKey(candidate: StoredCandidate): string {
+  const mergedRefs = (candidate.mergedEvents ?? [])
+    .map((ref) => `${ref.eventId}@${ref.eventVersion}`)
+    .sort();
   const digest = createHash('sha256')
     .update(
       JSON.stringify([
@@ -320,6 +323,7 @@ function computeIdempotencyKey(candidate: StoredCandidate): string {
         candidate.eventVersion,
         candidate.playbookId ?? '',
         candidate.kind === 'dispatch_playbook' ? candidate.promptText : '',
+        ...(mergedRefs.length > 0 ? [mergedRefs] : []),
       ]),
     )
     .digest('hex');

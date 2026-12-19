@@ -601,6 +601,24 @@ function consolidateSameSessionActions(
           'Session has a queued playbook action',
         );
       }
+      for (let j = 0; j < i; j++) {
+        const prev = actions[j]!;
+        if (
+          prev.kind === 'defer' &&
+          prev.workspaceId === action.workspaceId &&
+          prev.sessionId === action.sessionId &&
+          prev.reason === 'Session already has a queued archive action'
+        ) {
+          const prevContext = contextByEventId.get(prev.eventId);
+          if (prevContext) {
+            actions[j] = buildDeferAction(
+              prevContext.event,
+              'Defer archive',
+              'Session has a queued playbook action',
+            );
+          }
+        }
+      }
       archived.delete(target);
     }
     const prNumber = validPrNumber(context.pr?.number);
@@ -1177,8 +1195,6 @@ export async function planInboxActions({
       ? {
           ...clustered.stats,
           autoCleanCandidates: survivingAutoCleanEvents.length,
-          suppressedActiveCount:
-            clustered.stats.suppressedActiveCount + deferredAutoCleanCount,
         }
       : clustered.stats;
 
@@ -1220,10 +1236,15 @@ export async function planInboxActions({
   }
 
   const joinedAnswer = batchAnswers.join('\n\n');
-  const answer =
-    joinedAnswer.length <= 4000
-      ? joinedAnswer
-      : `${joinedAnswer.slice(0, 3999)}…`;
+  let answer = joinedAnswer;
+  if (joinedAnswer.length > 4000) {
+    let prefix = joinedAnswer.slice(0, 3999);
+    const lastCode = prefix.charCodeAt(prefix.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      prefix = prefix.slice(0, -1);
+    }
+    answer = `${prefix}…`;
+  }
 
   return {
     answer,

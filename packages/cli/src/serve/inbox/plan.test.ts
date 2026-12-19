@@ -310,8 +310,9 @@ describe('planInboxActions', () => {
     expect([
       all.length,
       new Set(all).size,
+      r5.actions.length,
       new Set(r5.actions.map((a) => a.eventId)).size,
-    ]).toEqual([500, 500, 500]);
+    ]).toEqual([500, 500, 500, 500]);
     expect([
       r4.incomplete,
       run4.mock.calls.length,
@@ -986,13 +987,33 @@ describe('planInboxActions', () => {
       run: runMany,
     });
     expect([
+      merged.incomplete,
+      samePb.incomplete,
+      archVsPb.incomplete,
       paged.incomplete,
+      merged.actions.length,
+      samePb.actions.length,
+      archVsPb.actions.length,
+      paged.actions.length,
       runMany.mock.calls.length,
       paged.actions.filter(
         (a) => a.kind === 'dispatch_playbook' && a.executable,
       ).length,
       paged.actions.filter((a) => a.reason === 'Outside model batch').length,
       paged.groups.find((g) => g.title === 'CI')?.eventIds.length,
-    ]).toEqual([undefined, 10, 240, 5, 240]);
+    ]).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      5,
+      9,
+      6,
+      245,
+      10,
+      240,
+      5,
+      240,
+    ]);
   });
 });

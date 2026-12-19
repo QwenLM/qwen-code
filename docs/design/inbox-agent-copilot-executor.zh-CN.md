@@ -51,7 +51,7 @@
   2. **逐事件乐观锁**：主 `(eventId, eventVersion)` 及 `mergedEvents` 中每条兄弟事件均须满足 `isEventVersionCurrent(ref.eventId, ref.eventVersion) === true`。任一事件在规划后发生变更即记录 `status: 'skipped_stale'`、`detail: 'Event changed since planning'`，不影响同批次其他动作。
   3. **实时空闲检查**：`await isSessionIdle(runtime, sessionId)` 必须返回 `true`；非空闲记录 `status: 'skipped_busy'`、`detail: 'Session is no longer idle'`；探测抛错时 fail-closed 记录 `status: 'failed'`。
   4. **PR watch 冲突检查（仅限 `dispatch_playbook`）**：`await hasActivePrWatch(runtime, sessionId, candidate.watchKey)` 必须严格返回 `false`（PR 关注类 playbook 按目标 PR 键精确匹配，其余动作按整会话检查任意活跃 watch）。返回 `true`（`'Active PR watch owns this session'`）或 `undefined` / 抛错（`'PR watch status unavailable'`）均 fail-closed 返回 `status: 'skipped_watching'`。
-  5. **动作派发与确定性幂等键**：`dispatch_playbook` 计算 `idempotencyKey = 'inbox:' + sha256(JSON.stringify([workspaceId, sessionId, eventId, eventVersion, playbookId ?? '', promptText]))` 并调用 `dispatchPrompt`；`archive_session` 调用 `archiveSession`。
+  5. **动作派发与确定性幂等键**：`dispatch_playbook` 计算 `idempotencyKey = 'inbox:' + sha256(JSON.stringify([workspaceId, sessionId, eventId, eventVersion, playbookId ?? '', promptText, ...(sortedMergedRefs.length > 0 ? [sortedMergedRefs] : [])]))`（其中 `sortedMergedRefs` 为 `mergedEvents` 每项按 `${eventId}@${eventVersion}` 排序的数组）并调用 `dispatchPrompt`；`archive_session` 调用 `archiveSession`。
   6. **脱敏审计记录**：`detail` 剥离堆栈帧与控制字符并截断在 200 字符以内；依赖抛出的异常绝不回显原始供应商报错或堆栈。仅当 `kind === 'archive_session' && status === 'succeeded'` 时设置 `canUndo: true`。
 
 ### 4. 受保护撤销（`undo`）与不可变审计账本（`listAudit`）

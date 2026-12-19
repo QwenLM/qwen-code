@@ -96,8 +96,9 @@ describe('planInboxActions multi-batch & consolidation', () => {
       peakInFlight,
       run.mock.calls.length,
       result.incomplete,
+      result.answer,
       result.actions.filter((a) => a.executable).length,
-    ]).toEqual([3, 10, undefined, 240]);
+    ]).toEqual([3, 10, undefined, 'Batch ok', 240]);
 
     // Aborting while 3 batches are pending rejects with AbortError and never launches batch 4
     const ctrl = new AbortController();
@@ -409,11 +410,9 @@ describe('planInboxActions multi-batch & consolidation', () => {
         }),
       run: vi.fn(async () => ''),
     });
-    expect(dupArchive.answer).toBe(
-      '1 merged session(s) ready to archive; 1 active or observer event(s) deferred.',
-    );
+    expect(dupArchive.answer).toBe('1 merged session(s) ready to archive.');
     expect(dupArchive.stats.autoCleanCandidates).toBe(1);
-    expect(dupArchive.stats.suppressedActiveCount).toBe(1);
+    expect(dupArchive.stats.suppressedActiveCount).toBe(0);
     expect(
       dupArchive.groups.find(
         (g) => g.title === 'Ready to archive merged sessions',
@@ -426,6 +425,339 @@ describe('planInboxActions multi-batch & consolidation', () => {
           g.reason === 'Session already has a queued archive action',
       )?.eventIds,
     ).toEqual(['dup-2']);
+
+    // Out-of-order batch completion preserves index-ordered answers and actions (R2-8)
+    const oooEvents = Array.from({ length: 25 }, (_, i) =>
+      ev(`ooo-${i}`, 'pr_attention', `s-ooo-${i}`, { occurredAt: 5000 - i }),
+    );
+    const gate1 = deferred<string>();
+    const gate2 = deferred<string>();
+    const oooPromise = planInboxActions({
+      events: oooEvents,
+      signal: sig(),
+      trustedWorkspaceIds: new Set(['w1']),
+      inspect: async ({ sessionId }) => {
+        const idx = Number(sessionId.slice(6));
+        return prEv(sessionId, `ooo-${idx}`, {
+          number: 1300 + idx,
+          url: gh(1300 + idx),
+          role: 'create',
+          signal: 'failingCi',
+        });
+      },
+      run: async (prompt) => {
+        const payload = lastJson(prompt) as {
+          batch?: { index: number };
+          events: Array<{ id: string }>;
+        };
+        const ids = payload.events.map((e) => e.id);
+        const raw = await (payload.batch?.index === 1
+          ? gate1.promise
+          : gate2.promise);
+        return reply(
+          raw,
+          [
+            {
+              title: 'CI',
+              reason: 'Failing',
+              disposition: 'watch',
+              eventIds: ids,
+            },
+          ],
+          ids.map((id) => pbProp(id, 'investigate_pr_ci')),
+        );
+      },
+    });
+    // Resolve batch 2 BEFORE batch 1
+    gate2.resolve('Second batch answer');
+    await new Promise((r) => setTimeout(r, 0));
+    gate1.resolve('First batch answer');
+    const oooRes = await oooPromise;
+    expect(oooRes.answer).toBe('First batch answer\n\nSecond batch answer');
+    expect(oooRes.actions.map((a) => a.eventId)).toEqual(
+      oooEvents.map((e) => e.id),
+    );
+
+    // 4000-char truncation drops trailing unpaired UTF-16 high surrogate before ellipsis (R2-12)
+    const emojiRes = await planInboxActions({
+      events: oooEvents,
+      signal: sig(),
+      trustedWorkspaceIds: new Set(['w1']),
+      inspect: async ({ sessionId }) => {
+        const idx = Number(sessionId.slice(6));
+        return prEv(sessionId, `ooo-${idx}`, {
+          number: 1300 + idx,
+          url: gh(1300 + idx),
+          role: 'create',
+          signal: 'failingCi',
+        });
+      },
+      run: async (prompt) => {
+        const payload = lastJson(prompt) as {
+          batch?: { index: number };
+          events: Array<{ id: string }>;
+        };
+        const ids = payload.events.map((e) => e.id);
+        // batch1 (3996) + "\n\n" (2) + "🎉" (2 code units at indices 3998..3999) + "Z"
+        const text = payload.batch?.index === 1 ? 'A'.repeat(3996) : '🎉ZZZZZ';
+        return reply(
+          text,
+          [
+            {
+              title: 'CI',
+              reason: 'Failing',
+              disposition: 'watch',
+              eventIds: ids,
+            },
+          ],
+          ids.map((id) => pbProp(id, 'investigate_pr_ci')),
+        );
+      },
+    });
+    expect(emojiRes.answer).toBe(`${'A'.repeat(3996)}\n\n…`);
+    expect(emojiRes.answer.length).toBe(3999);
+    expect(Buffer.from(emojiRes.answer, 'utf8').toString('utf8')).toBe(
+      emojiRes.answer,
+    );
+
+    // Rejecting model batch is contained across concurrent workers (R2-17, both directions)
+    for (const failIndex of [2, 1]) {
+      const rejRes = await planInboxActions({
+        events: [
+          ev('rej-clean', 'pr_merged_cleanup', 's-rej-clean', {
+            occurredAt: 6000,
+          }),
+          ...oooEvents,
+        ],
+        signal: sig(),
+        trustedWorkspaceIds: new Set(['w1']),
+        inspect: async ({ sessionId }) => {
+          if (sessionId === 's-rej-clean') {
+            return mkEv({
+              sessionId,
+              hasWorktree: false,
+              prs: [
+                mkPr('rej-clean', {
+                  number: 1399,
+                  url: gh(1399),
+                  status: 'clear',
+                  signal: 'merged',
+                }),
+              ],
+            });
+          }
+          const idx = Number(sessionId.slice(6));
+          return prEv(sessionId, `ooo-${idx}`, {
+            number: 1300 + idx,
+            url: gh(1300 + idx),
+            role: 'create',
+            signal: 'failingCi',
+          });
+        },
+        run: async (prompt) => {
+          const payload = lastJson(prompt) as {
+            batch?: { index: number };
+            events: Array<{ id: string }>;
+          };
+          if (payload.batch?.index === failIndex) {
+            throw new Error('model unavailable');
+          }
+          const ids = payload.events.map((e) => e.id);
+          return reply(
+            'Healthy batch',
+            [
+              {
+                title: 'CI',
+                reason: 'Failing',
+                disposition: 'watch',
+                eventIds: ids,
+              },
+            ],
+            ids.map((id) => pbProp(id, 'investigate_pr_ci')),
+          );
+        },
+      });
+      const byRej = new Map(rejRes.actions.map((a) => [a.eventId, a]));
+      expect(rejRes.incomplete).toBe(true);
+      expect(byRej.get('rej-clean')).toMatchObject({
+        kind: 'archive_session',
+        executable: true,
+      });
+      const healthyId = failIndex === 2 ? 'ooo-0' : 'ooo-24';
+      const failedId = failIndex === 2 ? 'ooo-24' : 'ooo-0';
+      expect(byRej.get(healthyId)).toMatchObject({
+        kind: 'dispatch_playbook',
+        executable: true,
+      });
+      expect(byRej.get(failedId)).toMatchObject({
+        kind: 'escalate_human',
+        executable: false,
+        reason: 'Model analysis unavailable',
+      });
+    }
+
+    // Cross-workspace same sessionId never consolidates together (R2-9)
+    const crossWs = await planInboxActions({
+      events: [
+        ev('ws1-ev', 'pr_attention', 'shared-s', {
+          workspaceId: 'w1',
+          occurredAt: 200,
+        }),
+        ev('ws2-ev', 'pr_attention', 'shared-s', {
+          workspaceId: 'w2',
+          occurredAt: 100,
+        }),
+      ],
+      signal: sig(),
+      trustedWorkspaceIds: new Set(['w1', 'w2']),
+      inspect: async ({ workspaceId, sessionId }) =>
+        mkEv({
+          workspaceId,
+          sessionId,
+          prs: [
+            mkPr(workspaceId === 'w1' ? 'ws1-ev' : 'ws2-ev', {
+              number: workspaceId === 'w1' ? 1401 : 1402,
+              url: gh(workspaceId === 'w1' ? 1401 : 1402),
+              role: 'create',
+              signal: 'failingCi',
+            }),
+          ],
+        }),
+      run: async () =>
+        reply(
+          'Cross ws.',
+          [
+            {
+              title: 'CI',
+              reason: 'Failing',
+              disposition: 'watch',
+              eventIds: ['ws1-ev', 'ws2-ev'],
+            },
+          ],
+          [
+            pbProp('ws1-ev', 'investigate_pr_ci'),
+            pbProp('ws2-ev', 'investigate_pr_ci'),
+          ],
+        ),
+    });
+    expect(crossWs.actions).toHaveLength(2);
+    expect(crossWs.actions.every((a) => a.executable)).toBe(true);
+    expect(crossWs.actions.every((a) => a.prNumbers === undefined)).toBe(true);
+    expect(crossWs.actions.every((a) => a.mergedEvents === undefined)).toBe(
+      true,
+    );
+
+    // Two archives followed by a same-session playbook rewrites both archive defers to queued-playbook reason (R2-11)
+    const twoArchPb = await planInboxActions({
+      events: [
+        ev('ta-1', 'pr_merged_cleanup', 's-ta', { occurredAt: 300 }),
+        ev('ta-2', 'pr_merged_cleanup', 's-ta', { occurredAt: 200 }),
+        ev('ta-pb', 'sub_session_completed', 's-ta', { occurredAt: 100 }),
+      ],
+      signal: sig(),
+      trustedWorkspaceIds: new Set(['w1']),
+      inspect: async () =>
+        mkEv({
+          sessionId: 's-ta',
+          hasWorktree: false,
+          prs: [
+            mkPr('ta-1', {
+              number: 1501,
+              url: gh(1501),
+              status: 'clear',
+              signal: 'merged',
+            }),
+            mkPr('ta-2', {
+              number: 1502,
+              url: gh(1502),
+              status: 'clear',
+              signal: 'merged',
+            }),
+          ],
+        }),
+      run: async () =>
+        reply(
+          'Summary.',
+          [
+            {
+              title: 'Sub',
+              reason: 'Done',
+              disposition: 'info',
+              eventIds: ['ta-pb'],
+            },
+          ],
+          [pbProp('ta-pb', 'summarize_sub_session')],
+        ),
+    });
+    expect(twoArchPb.actions).toHaveLength(3);
+    const byTa = new Map(twoArchPb.actions.map((a) => [a.eventId, a]));
+    expect(byTa.get('ta-1')).toMatchObject({
+      kind: 'defer',
+      reason: 'Session has a queued playbook action',
+    });
+    expect(byTa.get('ta-2')).toMatchObject({
+      kind: 'defer',
+      reason: 'Session has a queued playbook action',
+    });
+    const taWatchGroups = twoArchPb.groups.filter(
+      (g) => g.disposition === 'watch',
+    );
+    expect(taWatchGroups).toHaveLength(1);
+    expect(taWatchGroups[0]?.eventIds).toEqual(['ta-1', 'ta-2']);
+    expect(twoArchPb.stats.autoCleanCandidates).toBe(0);
+    expect(twoArchPb.stats.suppressedActiveCount).toBe(0);
+
+    // Numbered primary PR + unnumbered sibling PR does not merge undefined (R2-15)
+    const numPrimaryNoNumSib = await planInboxActions({
+      events: [
+        ev('np-1', 'pr_attention', 's-np', { occurredAt: 200 }),
+        ev('np-2', 'pr_attention', 's-np', { occurredAt: 100 }),
+      ],
+      signal: sig(),
+      trustedWorkspaceIds: new Set(['w1']),
+      inspect: async () =>
+        mkEv({
+          sessionId: 's-np',
+          prs: [
+            mkPr('np-1', {
+              number: 1201,
+              url: gh(1201),
+              role: 'create',
+              signal: 'failingCi',
+            }),
+            mkPr('np-2', {
+              url: gh(1202),
+              role: 'create',
+              signal: 'failingCi',
+            }),
+          ],
+        }),
+      run: async () =>
+        reply(
+          'Num primary.',
+          [
+            {
+              title: 'CI',
+              reason: 'Failing',
+              disposition: 'watch',
+              eventIds: ['np-1', 'np-2'],
+            },
+          ],
+          [
+            pbProp('np-1', 'investigate_pr_ci'),
+            pbProp('np-2', 'investigate_pr_ci'),
+          ],
+        ),
+    });
+    const byNp = new Map(numPrimaryNoNumSib.actions.map((a) => [a.eventId, a]));
+    expect(byNp.get('np-1')?.prNumbers).toBeUndefined();
+    expect(byNp.get('np-1')?.mergedEvents).toBeUndefined();
+    expect(byNp.get('np-1')?.promptPreview).toContain('PR #1201');
+    expect(byNp.get('np-2')).toMatchObject({
+      kind: 'defer',
+      executable: false,
+      reason: 'Same session already has a queued playbook action',
+    });
 
     // Primary PR action lacking pr.number never merges a numbered sibling into a length-1 prNumbers array
     const noNumPrimary = await planInboxActions({

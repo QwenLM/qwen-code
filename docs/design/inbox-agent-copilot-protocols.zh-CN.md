@@ -42,7 +42,7 @@
 
 - **ACP ID 兼容性：** `buildAcpModelOptions` 将唯一路由格式化为 `${modelId}(${authType})`（例如 `demo(openai)`、`claude-haiku(anthropic)`、`gemini-flash(gemini)`），当同一 `(modelId, authType)` 存在多条路由时分配互不相同的 `qwen-route:v1:<hash>` 不透明 ID；跨 authType 同名的模型天然区分。
 - **安全门禁（三种协议完全一致）：**
-  - 跳过非文本对话模态模型（上游 `buildAcpModelOptions` 过滤的 `voiceOnly`/`imageOnly`、`model.visionOnly`，以及含独立分隔段 `realtime`、`whisper`、`transcribe`、`tts`、`asr`、`paraformer`、`sensevoice`、`cosyvoice`、`sambert`、`gummy`、`embedding`、`embeddings`、`rerank`、`moderation` 的非对话模型 ID）、缺失 `registryBaseUrl`（不使用隐式默认 `baseUrl` 回退）、缺失 `envKey`、`!Object.hasOwn(env, envKey)`、无法解析的 `baseUrl` 以及去空白后为空的 `apiKey`。
+  - 跳过非文本对话模态模型（上游 `buildAcpModelOptions` 过滤的 `voiceOnly`/`imageOnly`、`model.visionOnly`，以及与 `isGenerationModelId` 对齐的非对话生成/音频/服务类模型 ID：`dall-e`、`gpt-image`、`imagen`、`flux`、`sdxl`、`stable-diffusion`、`midjourney`、`cogview`、`cogvideo`、`seedream`、`seedance`、`kolors`、`sora`、`veo`、`kling`、`hailuo`、`pika`、`runway`、`image`、`video`、`audio`、`voice`、`realtime`、`tts`、`asr`、`ocr`、`speech`、`transcribe`、`embedding`、`embeddings`、`rerank`、`reranker`、`moderation`、`whisper`、`sambert`、`gummy`、`t2v`/`i2v`/`t2i`/`i2i` 独立分隔段，以及 `sensevoice`/`cosyvoice`/`paraformer` 前缀与 `realtime` 后缀）、缺失 `registryBaseUrl`（不使用隐式默认 `baseUrl` 回退）、缺失 `envKey`、`!Object.hasOwn(env, envKey)`、无法解析的 `baseUrl` 以及去空白后为空的 `apiKey`。
   - 仅传入 `{ [envKey]: env[envKey] }` 调用 `resolveModelConfig` 解析 `apiKey`，避免在模型未声明对应 `envKey` 时静默回退到环境中的 `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` / `GEMINI_API_KEY`。
   - 拒绝任何包含 `username`、`password`、`search` 或 `hash` 的 URL。
   - 仅允许 `url.protocol === 'https:'` 或（`url.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(url.hostname)`）；拒绝外部明文 `http://` 与 `http://localhost`。

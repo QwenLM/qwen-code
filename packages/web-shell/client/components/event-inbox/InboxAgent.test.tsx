@@ -637,24 +637,37 @@ describe('InboxAgent Copilot UI', () => {
       byId('inbox-agent-deferred-toggle').getAttribute('aria-expanded'),
     ).toBe('false');
     click(byId('inbox-agent-deferred-toggle'));
+    expect(screen.getAllByTestId(/^inbox-deferred-item-/)).toHaveLength(20);
     expect(
       within(byId('inbox-agent-deferred')).getByText('Defer #0'),
     ).toBeTruthy();
     expect(byId('inbox-agent-deferred-more').textContent).toBe('Show 20 more');
     click(byId('inbox-agent-deferred-more'));
+    expect(screen.getAllByTestId(/^inbox-deferred-item-/)).toHaveLength(40);
     expect(byId('inbox-agent-deferred-more').textContent).toBe('Show 5 more');
     click(byId('inbox-agent-deferred-more'));
+    expect(screen.getAllByTestId(/^inbox-deferred-item-/)).toHaveLength(45);
     expect(qId('inbox-agent-deferred-more')).toBeNull();
 
     expect(
       byId('inbox-agent-groups-toggle').getAttribute('aria-expanded'),
     ).toBe('false');
     click(byId('inbox-agent-groups-toggle'));
+    expect(
+      within(byId('inbox-agent-groups')).getAllByRole('button', {
+        name: /Merged #/,
+      }),
+    ).toHaveLength(10);
     expect(byId('inbox-group-more-info-0').textContent).toBe('Show 15 more');
     click(byId('inbox-group-more-info-0'));
+    expect(
+      within(byId('inbox-agent-groups')).getAllByRole('button', {
+        name: /Merged #/,
+      }),
+    ).toHaveLength(25);
     expect(qId('inbox-group-more-info-0')).toBeNull();
 
-    // Re-running Analyze resets pagination limits and auto-collapse state
+    // Re-running Analyze resets pagination limits (exec/esc/def/groups) and auto-collapse state
     click(btn('Analyze'));
     await waitFor(() => expect(client.analyzeInbox).toHaveBeenCalledTimes(2));
     expect(screen.getAllByTestId(/^inbox-action-item-/)).toHaveLength(20);
@@ -667,22 +680,79 @@ describe('InboxAgent Copilot UI', () => {
     expect(
       byId('inbox-agent-groups-toggle').getAttribute('aria-expanded'),
     ).toBe('false');
+    click(byId('inbox-agent-escalations-toggle'));
+    expect(screen.getAllByTestId(/^inbox-escalation-item-/)).toHaveLength(20);
+    expect(byId('inbox-agent-escalations-more').textContent).toBe(
+      'Show 20 more',
+    );
+    click(byId('inbox-agent-deferred-toggle'));
+    expect(screen.getAllByTestId(/^inbox-deferred-item-/)).toHaveLength(20);
+    expect(byId('inbox-agent-deferred-more').textContent).toBe('Show 20 more');
+    click(byId('inbox-agent-groups-toggle'));
+    expect(byId('inbox-group-more-info-0').textContent).toBe('Show 15 more');
   });
 
-  it('preserves per-disposition section DOM when legacy daemon omits actions', async () => {
+  it('keeps Groups expanded when duplicate or ghost eventIds exceed 10 raw entries but unique known events <= 10', async () => {
     const client = mkClient();
+    const evKnown = Array.from({ length: 4 }, (_, i) => ({
+      id: `ev-u-${i}`,
+      version: 'v1',
+      kind: 'pr_merged_cleanup',
+      workspaceId: 'ws-1',
+      sessionId: `s-u-${i}`,
+      summary: `Unique #${i}`,
+      occurredAt: T0 + i,
+    }));
+    client.analyzeInbox.mockResolvedValueOnce(
+      mkAnalysis({
+        events: evKnown,
+        actions: [mkAct({ actionId: 'a-u', eventId: 'ev-u-0' })],
+        groups: [
+          {
+            title: 'Repeated IDs',
+            reason: 'Info',
+            disposition: 'info',
+            eventIds: [
+              'ev-u-0',
+              'ev-u-0',
+              'ev-u-0',
+              'ev-u-1',
+              'ev-u-2',
+              'ev-u-3',
+              'ghost-a',
+              'ghost-b',
+              'ghost-c',
+              'ghost-d',
+              'ghost-e',
+              'ghost-f',
+            ],
+          },
+        ],
+      }),
+    );
+    render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
+    click(btn('Analyze'));
+    await screen.findByTestId('inbox-agent-groups-toggle');
+    expect(
+      byId('inbox-agent-groups-toggle').getAttribute('aria-expanded'),
+    ).toBe('true');
+  });
+
+  it('preserves per-disposition section DOM and 10-event group pagination when legacy daemon omits actions', async () => {
+    const client = mkClient();
+    const human12 = Array.from({ length: 12 }, (_, i) => ({
+      id: `e-h-${i}`,
+      version: 'v1',
+      kind: 'permission_requested',
+      workspaceId: 'ws-1',
+      sessionId: `s-h-${i}`,
+      summary: `Need approval #${i}`,
+      occurredAt: T0 + i,
+    }));
     client.analyzeInbox.mockResolvedValueOnce(
       mkAnalysis({
         events: [
-          {
-            id: 'e-h',
-            version: 'v1',
-            kind: 'permission_requested',
-            workspaceId: 'ws-1',
-            sessionId: 's-1',
-            summary: 'Need approval',
-            occurredAt: T0,
-          },
+          ...human12,
           {
             id: 'e-i',
             version: 'v1',
@@ -690,7 +760,7 @@ describe('InboxAgent Copilot UI', () => {
             workspaceId: 'ws-1',
             sessionId: 's-2',
             summary: 'Done',
-            occurredAt: T0 + 1,
+            occurredAt: T0 + 100,
           },
         ],
         actions: [],
@@ -699,7 +769,7 @@ describe('InboxAgent Copilot UI', () => {
             title: 'Blocked',
             reason: 'Human',
             disposition: 'human',
-            eventIds: ['e-h'],
+            eventIds: human12.map((e) => e.id),
           },
           {
             title: 'Done',
@@ -718,6 +788,15 @@ describe('InboxAgent Copilot UI', () => {
     expect(qId('inbox-agent-groups')).toBeNull();
     const sections = container.querySelectorAll('section.border-t');
     expect(sections).toHaveLength(2);
+    expect(
+      screen.getAllByRole('button', { name: /Need approval #/ }),
+    ).toHaveLength(10);
+    expect(byId('inbox-group-more-human-0').textContent).toBe('Show 2 more');
+    click(byId('inbox-group-more-human-0'));
+    expect(
+      screen.getAllByRole('button', { name: /Need approval #/ }),
+    ).toHaveLength(12);
+    expect(qId('inbox-group-more-human-0')).toBeNull();
   });
 
   it('chunks Approve & run requests into <=100 actionIds and preserves remaining selection on chunk failure', async () => {
