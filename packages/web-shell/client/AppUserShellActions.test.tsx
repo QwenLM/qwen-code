@@ -77,10 +77,8 @@ describe('App user shell card actions', () => {
 
   it('reruns a multiline shell command through sendShellCommand', async () => {
     renderApp();
-    const actions = latestShellActions();
     await act(async () => {
-      actions?.onRerunCommand?.('git\nstatus');
-      await Promise.resolve();
+      latestShellActions()?.onRerunCommand?.('git\nstatus');
     });
     await flush();
     expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
@@ -88,7 +86,6 @@ describe('App user shell card actions', () => {
     );
     expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
   });
-
   it('saves the current draft to history before filling a command for editing', async () => {
     renderApp();
     const actions = latestShellActions();

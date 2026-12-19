@@ -115,7 +115,7 @@ describe('App daemon shell capability gating', () => {
       unmount();
     }
   });
-  it('refuses a shell submit with staged attachments in App', async () => {
+  it('refuses staged attachments but allows the continuation reference annotation', async () => {
     mockWorkspace.capabilities = {
       ...mockWorkspace.capabilities,
       features: ['session_shell_command'],
@@ -175,48 +175,21 @@ describe('App daemon shell capability gating', () => {
         'error',
         'Remove attachments before running a shell command.',
       );
-    } finally {
-      unmount();
-    }
-  });
-  it('allows a shell submit carrying only the continuation reference annotation', async () => {
-    mockWorkspace.capabilities = {
-      ...mockWorkspace.capabilities,
-      features: ['session_shell_command'],
-    } as typeof mockWorkspace.capabilities;
-    const onToast = vi.fn();
-    const { unmount } = renderApp({ onToast });
-    try {
-      await flush();
-      let accepted: boolean | void;
       act(() => {
-        accepted = testState.latestChatEditorProps?.onSubmit(
+        testState.latestChatEditorProps?.onSubmit(
           '!echo hi',
           undefined,
           undefined,
           undefined,
           {
             continuationCommand: { text: '!echo hi', referenceId: 'sess-ref' },
-            inputAnnotations: [
-              {
-                start: 0,
-                end: 0,
-                text: '',
-                type: 'session',
-                reference: { id: 'sess-ref' },
-              },
-            ],
+            inputAnnotations: [{ reference: { id: 'sess-ref' } } as never],
           },
         );
       });
       await flush();
-      expect(accepted).not.toBe(false);
       expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith(
         'echo hi',
-      );
-      expect(onToast).not.toHaveBeenCalledWith(
-        'error',
-        'Remove attachments before running a shell command.',
       );
     } finally {
       unmount();

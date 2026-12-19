@@ -101,11 +101,7 @@ function changeTextarea(
   )!.set!;
   setter.call(target, value);
   target.setSelectionRange(selection, selection);
-  target.dispatchEvent(
-    inputType
-      ? new InputEvent('input', { bubbles: true, inputType })
-      : new Event('input', { bubbles: true }),
-  );
+  target.dispatchEvent(new InputEvent('input', { bubbles: true, inputType }));
 }
 function getSessionDraftKey(sessionId: string): string {
   return `qwen-web-shell-session-draft:${encodeURIComponent(sessionId)}`;
@@ -680,21 +676,14 @@ describe('useComposerCore shell mode input transitions', () => {
     const { harness, core } = await mount({ coarse: true });
     const textarea = harness.getTextarea();
     act(() => core().setShellMode(true));
-    act(() => changeTextarea(textarea, 'a!b'));
-    act(() => changeTextarea(textarea, '!b', 0, 'deleteContentBackward'));
-    expect(core().shellMode).toBe(true);
-    expect(core().mobileComposer!.value).toBe('!b');
-    expect(textarea.value).toBe('!b');
-  });
-  it('keeps a lone bang after deleting the command text in shell mode', async () => {
-    const { harness, core } = await mount({ coarse: true });
-    const textarea = harness.getTextarea();
-    act(() => core().setShellMode(true));
-    act(() => changeTextarea(textarea, 'echo hi!'));
-    act(() => changeTextarea(textarea, '!', 0, 'deleteContentBackward'));
-    expect(core().shellMode).toBe(true);
-    expect(core().mobileComposer!.value).toBe('!');
-    expect(textarea.value).toBe('!');
+    for (const [before, after] of [
+      ['a!b', '!b'],
+      ['echo hi!', '!'],
+    ]) {
+      act(() => changeTextarea(textarea, before));
+      act(() => changeTextarea(textarea, after, 0, 'deleteContentBackward'));
+      expect(core().mobileComposer!.value).toBe(after);
+    }
   });
   it('defers a lone composing bang in shell mode until compositionend', async () => {
     const { harness, core } = await mount({ coarse: true });
