@@ -38,7 +38,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -80,7 +80,7 @@ class ProcessTransportTest {
     @Test
     @DisabledOnOs(OS.WINDOWS)
     @org.junit.jupiter.api.Timeout(value = 10, unit = TimeUnit.SECONDS)
-    void currentlySwallowsControlResponseWriteFailureWithoutConsumingResult() throws Exception {
+    void propagatesControlResponseWriteFailureWithoutConsumingResult() throws Exception {
         Path executable = tempDir.resolve("control-request.sh");
         String script = "#!/bin/sh\n"
                 + "IFS= read -r initialize\n"
@@ -101,8 +101,7 @@ class ProcessTransportTest {
         AtomicBoolean resultConsumed = new AtomicBoolean();
         try {
             Session session = new Session(transport);
-            // Characterize the existing Runnable-wait limitation using the real process read loop.
-            assertDoesNotThrow(() -> session.sendPrompt("test", new SessionEventSimpleConsumers() {
+            assertThrows(com.alibaba.qwen.code.cli.session.exception.SessionSendPromptException.class, () -> session.sendPrompt("test", new SessionEventSimpleConsumers() {
                 @Override
                 public CLIControlResponse<? extends ControlResponsePayload> onControlRequest(
                         Session currentSession, CLIControlRequest<?> request) {
@@ -126,6 +125,68 @@ class ProcessTransportTest {
         } finally {
             transport.close();
         }
+    }
+
+    @Test
+    void writesWholeFramesUnderContention() throws Exception {
+        java.io.StringWriter sink = new java.io.StringWriter();
+        ProcessTransport transport = new ProcessTransport() {
+            @Override
+            public void start() {
+                processInput = new java.io.BufferedWriter(sink) {
+                    @Override
+                    public void newLine() throws IOException {
+                        Thread.yield();
+                        super.newLine();
+                    }
+                };
+            }
+        };
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        try {
+            for (int i = 0; i < 100; i++) {
+                String value = "frame-" + i + "-" + "x".repeat(9000);
+                pool.submit(() -> {
+                    transport.inputNoWaitResponse(value);
+                    return null;
+                });
+            }
+            pool.shutdown();
+            assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
+            assertEquals(100, sink.toString().lines().distinct().filter(line -> line.matches("frame-[0-9]+-x{9000}")).count());
+        } finally {
+            pool.shutdownNow();
+            transport.close();
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void terminatesUnresponsiveProcessAndChild() throws Exception {
+        Path script = tempDir.resolve("ignore-eof.sh");
+        Files.writeString(script, "#!/bin/sh\ntrap '' TERM\nsleep 30 &\necho $!\nwait\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        ProcessHandle child = ProcessHandle.of(Long.parseLong(transport.processOutput.readLine())).orElseThrow();
+        try {
+            transport.close();
+            assertTrue(transport.process.waitFor(5, TimeUnit.SECONDS));
+            child.onExit().get(5, TimeUnit.SECONDS);
+        } finally {
+            child.destroyForcibly();
+            transport.process.destroyForcibly();
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void drainsFullPipeOnClose() throws Exception {
+        Path script = tempDir.resolve("full-pipe.sh");
+        Files.writeString(script, "#!/bin/sh\ndd if=/dev/zero bs=65536 count=32 2>/dev/null\nexit 7\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        transport.close();
+        assertEquals(7, transport.process.exitValue());
     }
 
     @Test

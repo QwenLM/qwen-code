@@ -5,7 +5,8 @@ import com.alibaba.qwen.code.cli.transport.TransportOptions;
 import com.alibaba.qwen.code.cli.utils.MyConcurrentUtils;
 import com.alibaba.qwen.code.cli.utils.Timeout;
 
-import org.apache.commons.lang3.exception.ContextedRuntimeException;
+import java.io.EOFException;
+import java.util.concurrent.FutureTask;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -16,7 +17,11 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.lang.ProcessBuilder.Redirect;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -111,27 +116,64 @@ public class ProcessTransport implements Transport {
             processEnv.putAll(env);
         }
 
+        pendingLine = null;
         process = processBuilder.start();
-        processInput = new BufferedWriter(new OutputStreamWriter(process.getOutputStream()));
-        processOutput = new BufferedReader(new InputStreamReader(process.getInputStream()));
-        processError = new BufferedReader(new InputStreamReader(process.getErrorStream()));
+        processInput = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
+        processOutput = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
+        processError = new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8));
         startErrorReading();
     }
 
     /** {@inheritDoc} */
     @Override
     public void close() throws IOException {
-        if (processInput != null) {
-            processInput.close();
+        // Signal EOF before terminating a launcher (e.g. qwen.cmd) that owns CLI children.
+        try (BufferedReader output = processOutput; BufferedReader error = processError) {
+            try {
+                if (processInput != null) {
+                    processInput.close();
+                }
+            } finally {
+                if (process != null && process.isAlive()) {
+                    // Drain a full stdout pipe without waiting for the reader lock on this thread.
+                    MyConcurrentUtils.asyncRun(() -> {
+                        try {
+                            output.transferTo(java.io.Writer.nullWriter());
+                        } catch (IOException ignored) {
+                            log.debug("CLI stdout closed during shutdown");
+                        }
+                    }, (ignored, failure) -> {});
+                    stopProcess();
+                }
+            }
         }
-        if (processOutput != null) {
-            processOutput.close();
-        }
-        if (processError != null) {
-            processError.close();
-        }
-        if (process != null) {
+    }
+
+    private void stopProcess() {
+        List<ProcessHandle> children = process.descendants().collect(Collectors.toList());
+        try {
+            if (process.waitFor(3, TimeUnit.SECONDS) && children.stream().noneMatch(ProcessHandle::isAlive)) {
+                return;
+            }
+            children.addAll(process.descendants().collect(Collectors.toList()));
+            children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroy);
             process.destroy();
+            process.waitFor(500, TimeUnit.MILLISECONDS);
+            for (ProcessHandle child : children) {
+                if (child.isAlive()) {
+                    child.destroyForcibly();
+                }
+            }
+            if (process.isAlive()) {
+                process.waitFor(500, TimeUnit.MILLISECONDS);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            children.stream().filter(ProcessHandle::isAlive).forEach(ProcessHandle::destroyForcibly);
+            if (process.isAlive()) {
+                process.destroyForcibly();
+            }
         }
     }
 
@@ -141,27 +183,77 @@ public class ProcessTransport implements Transport {
         return process != null && process.isAlive();
     }
 
-    /** {@inheritDoc} */
-    @Override
-    public String inputWaitForOneLine(String message) throws IOException, ExecutionException, InterruptedException, TimeoutException {
-        return inputWaitForOneLine(message, turnTimeout);
+    private FutureTask<String> pendingLine;
+
+    // A blocked pipe read cannot be interrupted reliably. Reuse it after a timeout
+    // so an abandoned reader never consumes the next request's response.
+    private String readLine(long nanos) throws IOException, InterruptedException, ExecutionException, TimeoutException {
+        if (pendingLine == null) {
+            pendingLine = new FutureTask<>(processOutput::readLine);
+            MyConcurrentUtils.asyncRun(pendingLine, (ignored, failure) -> {});
+        }
+        try {
+            String line = pendingLine.get(nanos, TimeUnit.NANOSECONDS);
+            pendingLine = null;
+            if (line == null) {
+                throw new EOFException("CLI stdout closed before response");
+            }
+            return line;
+        } catch (ExecutionException e) {
+            pendingLine = null;
+            throw e;
+        }
     }
 
-    private String inputWaitForOneLine(String message, Timeout timeOut)
-            throws IOException, TimeoutException, InterruptedException, ExecutionException {
-        inputNoWaitResponse(message);
+    private void beginRead() throws IOException {
+        if (!reading.compareAndSet(false, true)) {
+            throw new IOException("CLI stdout already has a reader");
+        }
+    }
+
+    @Override
+    public String inputWaitForOneLine(String message) throws IOException, ExecutionException, InterruptedException, TimeoutException {
+        beginRead();
         try {
-            reading.set(true);
-            String line = MyConcurrentUtils.runAndWait(() -> {
-                try {
-                    return processOutput.readLine();
-                } catch (IOException e) {
-                    throw new ContextedRuntimeException("read line error", e)
-                            .addContextValue("message", message);
+            inputNoWaitResponse(message);
+            return readLine(turnTimeout.getUnit().toNanos(turnTimeout.getValue()));
+        } finally {
+            reading.set(false);
+        }
+    }
+
+    @Override
+    public void inputWaitForMultiLine(String message, Function<String, Boolean> callback) throws IOException {
+        readUntil(message, callback, messageTimeout.getUnit().toNanos(messageTimeout.getValue()), Long.MAX_VALUE);
+    }
+
+    @Override
+    public void exchangeControl(String message, Function<String, Boolean> callback, boolean initialize) throws IOException {
+        readUntil(message, callback, Long.MAX_VALUE, initialize ? TimeUnit.SECONDS.toNanos(25) : Long.MAX_VALUE);
+    }
+
+    private void readUntil(String message, Function<String, Boolean> callback, long perMessage, long limit) throws IOException {
+        beginRead();
+        try {
+            long budget = Math.min(limit, turnTimeout.getUnit().toNanos(turnTimeout.getValue()));
+            long start = System.nanoTime();
+            inputNoWaitResponse(message);
+            for (;;) {
+                long remaining = budget - (System.nanoTime() - start);
+                if (remaining <= 0) {
+                    throw new TimeoutException("CLI turn deadline exceeded");
                 }
-            }, timeOut);
-            log.info("inputWaitForOneLine result: {}", line);
-            return line;
+                if (callback.apply(readLine(Math.min(remaining, perMessage)))) {
+                    return;
+                }
+            }
+        } catch (TimeoutException e) {
+            throw new IOException("Timed out waiting for CLI response", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Interrupted waiting for CLI response", e);
+        } catch (ExecutionException e) {
+            throw new IOException("Failed to read CLI response", e.getCause());
         } finally {
             reading.set(false);
         }
@@ -169,19 +261,7 @@ public class ProcessTransport implements Transport {
 
     /** {@inheritDoc} */
     @Override
-    public void inputWaitForMultiLine(String message, Function<String, Boolean> callBackFunction) throws IOException {
-        inputWaitForMultiLine(message, callBackFunction, turnTimeout);
-    }
-
-    private void inputWaitForMultiLine(String message, Function<String, Boolean> callBackFunction, Timeout timeOut) throws IOException {
-        log.debug("input message for multiLine: {}", message);
-        inputNoWaitResponse(message);
-        MyConcurrentUtils.runAndWait(() -> iterateOutput(callBackFunction), timeOut);
-    }
-
-    /** {@inheritDoc} */
-    @Override
-    public void inputNoWaitResponse(String message) throws IOException {
+    public synchronized void inputNoWaitResponse(String message) throws IOException {
         log.debug("input message to process: {}", message);
         processInput.write(message);
         processInput.newLine();
@@ -208,25 +288,5 @@ public class ProcessTransport implements Transport {
                 log.warn("Failed read error {}, caused by {}", e.getMessage(), e.getCause(), e);
             }
         }, (e, t) -> log.warn("read error {}", t.getMessage(), t));
-    }
-
-    private void iterateOutput(Function<String, Boolean> callBackFunction) {
-        try {
-            reading.set(true);
-            MyConcurrentUtils.runAndWait(() -> {
-                try {
-                    for (String line = processOutput.readLine(); line != null; line = processOutput.readLine()) {
-                        log.debug("read a message from process {}", line);
-                        if (callBackFunction.apply(line)) {
-                            break;
-                        }
-                    }
-                } catch (IOException e) {
-                    throw new RuntimeException("read process output error", e);
-                }
-            }, messageTimeout);
-        } finally {
-            reading.set(false);
-        }
     }
 }
