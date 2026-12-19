@@ -74,11 +74,32 @@ interface FakeChild extends ChildProcess {
   kill: ReturnType<typeof vi.fn>;
 }
 
-async function setupRunningManagedLocal() {
+async function setupRunningManagedLocal(opts?: {
+  preSeedStaleHealth?: boolean;
+  healthPresentAtHarnessSpawn?: boolean[];
+}) {
   const directory = await mkdtemp(
     path.join(os.tmpdir(), 'managed-harness-restart-'),
   );
   await mkdir(path.join(directory, 'logs'), { recursive: true });
+  if (opts?.preSeedStaleHealth) {
+    const harnessDir = path.join(directory, 'harness');
+    await mkdir(harnessDir, { recursive: true });
+    writeFileSync(
+      path.join(harnessDir, HOSTED_HARNESS_HEALTH_FILENAME),
+      JSON.stringify({
+        format: HOSTED_HARNESS_HEALTH_FORMAT,
+        pid: 999_999,
+        instanceId: 'managed-local',
+        bootId: 'boot-stale',
+        state: 'ACCEPTING',
+        pollStatus: 'ok',
+        startedAt: 1,
+        lastPollAt: 1,
+        updatedAt: 1,
+      }),
+    );
+  }
   const release = vi.fn(async () => {});
   const frontDoorClose = vi.fn(async () => {});
   const state: ManagedLocalState = {
@@ -129,6 +150,11 @@ async function setupRunningManagedLocal() {
       harnessChildren.push(child);
       const runtimeDir = (options as { env?: NodeJS.ProcessEnv } | undefined)
         ?.env?.['QWEN_RUNTIME_DIR'];
+      if (runtimeDir && opts?.healthPresentAtHarnessSpawn) {
+        opts.healthPresentAtHarnessSpawn.push(
+          existsSync(path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME)),
+        );
+      }
       if (runtimeDir) {
         mkdirSync(runtimeDir, { recursive: true });
         writeFileSync(
@@ -539,6 +565,25 @@ describe('Managed local harness supervision and lifecycle logging', () => {
       }
     } finally {
       await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('clears a stale harness health file before spawning the harness', async () => {
+    const healthPresentAtSpawn: boolean[] = [];
+    const ctx = await setupRunningManagedLocal({
+      preSeedStaleHealth: true,
+      healthPresentAtHarnessSpawn: healthPresentAtSpawn,
+    });
+    try {
+      // startHarness must delete the stale file before the child spawns; the
+      // spawn probe observes the directory while the stale file would still be
+      // there if the cleanup were missing.
+      expect(healthPresentAtSpawn).toEqual([false]);
+      expect(readFileSync(ctx.harnessHealthFile, 'utf8')).toContain(
+        `"pid":${ctx.harnessChildren[0]!.pid}`,
+      );
+    } finally {
+      await rm(ctx.directory, { recursive: true, force: true });
     }
   });
 });

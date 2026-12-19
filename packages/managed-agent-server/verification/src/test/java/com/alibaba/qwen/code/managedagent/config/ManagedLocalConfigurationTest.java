@@ -222,7 +222,12 @@ class ManagedLocalConfigurationTest {
         try (var stream = ManagedLocalConfigurationTest.class
                 .getResourceAsStream("/managed-local/mysql-disallowed-query-params.txt")) {
             assertThat(stream).isNotNull();
-            shared = new String(stream.readAllBytes(), StandardCharsets.UTF_8).lines()
+            byte[] fixtureBytes = stream.readAllBytes();
+            // Pin the fixture bytes so deleting a key from the fixture and both
+            // validator copies together cannot silently shrink the denylist.
+            assertThat(DigestUtils.sha256Hex(fixtureBytes))
+                    .isEqualTo("321df68b787b1659cbe2c3d703d41fd2d1b56f9942e92dc7a76e38bc84934ea5");
+            shared = new String(fixtureBytes, StandardCharsets.UTF_8).lines()
                     .map(String::trim).filter(line -> !line.isEmpty())
                     .collect(Collectors.toSet());
         }
