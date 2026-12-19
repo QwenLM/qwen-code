@@ -109,7 +109,7 @@ Web Shell 在 Legacy Daemon 会话与 Managed Agent 会话间复用了同一套�
 
 ## 5. 约束与风险
 
-- **起始于 v1 的会话：** 恢复的 v1 快照升级时，若某个桶的全部请求仍作为样本保留（合计最多 20 条），其 3 个输出速度累加器由这些样本精确重建，与逐条记录时的结果一致。样本窗口已装不下的桶，则结转 v1 的生成窗口累计（生成窗口不少于 100 ms 的请求），并给每个这类请求记上该桶的平均首 token 时间：每个有 TTFT 的请求都有生成窗口时精确，否则为估算，因为 v1 从未累计短回复或缺少输出用量的成功请求。样本与累计都没有的桶从 `0` 起算。其余计数器保留完整历史。
+- **起始于 v1 的会话：** 恢复的 v1 快照升级时，若某个桶的全部请求仍作为样本保留（合计最多 20 条），其 3 个输出速度累加器由这些样本精确重建，与逐条记录时的结果一致。样本窗口已装不下的桶，则结转 v1 的生成窗口累计（生成窗口不少于 100 ms 的请求）：生成时间始终结转，输出速度累计仅在这些请求有输出时结转，并给每个这类请求记上该桶的平均首 token 时间（每个有 TTFT 的请求都有生成窗口时精确，否则为估算，因为 v1 从未累计短回复或缺少输出用量的成功请求）。样本与累计都没有的桶从 `0` 起算。其余计数器保留完整历史。
 - **`JdbcManagedExtensionRecordStore` 行数棘轮：** 当前在 `class-size-ratchet.properties` 中钉死为 `2142 / 2142` 行。所有新增持久层代码必须落在独立小类（`ManagedModelAttemptProjection`、`JdbcManagedModelAttemptStore`）中，不得增加 `JdbcManagedExtensionRecordStore` 行数。
 - **快照体积上限：** `statistics` 仍受 40 KiB、`envelope` 仍受 64 KiB 上限约束。20 条 v2 样本约增加 7 KiB；若触及上限，`boundManagedModelStatistics` 仍优先裁剪最早的 `recent` 样本，而已提交的观测已永久留存在 `hosted_model_attempts` 中。
 - **历史未投影会话：** P0-1 之前产生的会话在下次提交统计前在 `hosted_model_attempts` 中尚无记录。`session-model-attempts/query` 返回 `availability: "not_recorded"`（未绑定工作区会话为 `"unsupported"`）与空 `items[]`，`session-stats/query` 优雅降级且不伪造缺失 token。

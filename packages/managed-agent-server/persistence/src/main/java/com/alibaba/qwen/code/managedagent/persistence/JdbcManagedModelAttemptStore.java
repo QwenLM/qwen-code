@@ -26,6 +26,8 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
     private static final int MAX_PAGE_BYTES = 1024 * 1024 - 16 * 1024;
     private static final int MAX_PROJECTION_BYTES = 65_536;
     private static final int LOOKUP_CHUNK = 200;
+    private static final int MAX_COMPACTION_BATCH = 64;
+    private static final int MAX_COMPACTION_SCAN = 512;
     private final JdbcTemplate jdbc;
     private final JdbcManagedExtensionRecordStore recordStore;
 
@@ -154,23 +156,53 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
 
     @Override
     public List<Long> listCompactionTimestamps(String tenantId, String sessionId, long upperSequence, int limit) {
-        List<CompactionRow> rows = jdbc.query(
-                "SELECT record_resource_id, settled_at FROM ma_session_record"
-                        + " WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?"
-                        + " AND domain = 'history_maintenance' AND delivery_state IS NULL"
-                        + " AND first_sequence <= ? AND settled_at IS NOT NULL"
-                        + " ORDER BY gmt_create DESC, record_id DESC LIMIT ?",
-                (row, index) -> new CompactionRow(row.getString(1), row.getLong(2)),
-                tenantId, sessionId, upperSequence, Math.max(1, limit));
+        int capped = Math.max(1, limit);
         List<Long> timestamps = new ArrayList<>();
-        for (CompactionRow row : rows) {
-            StoredResource resource = recordStore.readResource(tenantId, sessionId, row.resourceId());
-            if (resource.byteLength() > MAX_PROJECTION_BYTES) {
-                continue;
+        Long beforeTime = null;
+        String beforeRecordId = null;
+        int scanned = 0;
+        while (timestamps.size() < capped && scanned < MAX_COMPACTION_SCAN) {
+            int batch = Math.min(MAX_COMPACTION_BATCH, MAX_COMPACTION_SCAN - scanned);
+            List<Object> args = new ArrayList<>();
+            args.add(tenantId);
+            args.add(sessionId);
+            args.add(upperSequence);
+            StringBuilder sql = new StringBuilder(
+                    "SELECT record_resource_id, settled_at, gmt_create, record_id FROM ma_session_record"
+                            + " WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ?"
+                            + " AND domain = 'history_maintenance' AND delivery_state IS NULL"
+                            + " AND first_sequence <= ? AND settled_at IS NOT NULL");
+            if (beforeTime != null) {
+                sql.append(" AND (gmt_create < ? OR (gmt_create = ? AND record_id < ?))");
+                args.add(beforeTime);
+                args.add(beforeTime);
+                args.add(beforeRecordId);
             }
-            JsonNode body = readBody(resource);
-            if ("compressed".equals(body.path("outcome").textValue())) {
-                timestamps.add(row.settledAt());
+            sql.append(" ORDER BY gmt_create DESC, record_id DESC LIMIT ?");
+            args.add(batch);
+            List<CompactionRow> rows = jdbc.query(sql.toString(),
+                    (row, index) -> new CompactionRow(row.getString(1), row.getLong(2),
+                            row.getLong(3), row.getString(4)),
+                    args.toArray());
+            if (rows.isEmpty()) {
+                break;
+            }
+            for (CompactionRow row : rows) {
+                scanned++;
+                StoredResource resource = recordStore.readResource(tenantId, sessionId, row.resourceId());
+                if (resource.byteLength() <= MAX_PROJECTION_BYTES
+                        && "compressed".equals(readBody(resource).path("outcome").textValue())) {
+                    timestamps.add(row.settledAt());
+                    if (timestamps.size() == capped) {
+                        break;
+                    }
+                }
+            }
+            CompactionRow last = rows.get(rows.size() - 1);
+            beforeTime = last.createdAt();
+            beforeRecordId = last.recordId();
+            if (rows.size() < batch) {
+                break;
             }
         }
         return List.copyOf(timestamps);
@@ -205,5 +237,5 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
 
     private record AttemptRow(String resourceId, long createdAt, String recordId, long firstSequence) { }
 
-    private record CompactionRow(String resourceId, long settledAt) { }
+    private record CompactionRow(String resourceId, long settledAt, long createdAt, String recordId) { }
 }

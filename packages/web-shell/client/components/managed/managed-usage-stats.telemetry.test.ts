@@ -341,4 +341,79 @@ describe('managed-usage-stats P0-2 telemetry parity', () => {
       { at: 100, kind: '429' },
     ]);
   });
+
+  it('keeps the authoritative prompt count on both surfaces without known token usage', () => {
+    const base = diagnosticStats.statistics!;
+    const zeroKnown = {
+      ...base.totals,
+      usageKnown: {
+        prompt: 0,
+        candidates: 0,
+        total: 0,
+        cached: 0,
+        thoughts: 0,
+      },
+    };
+    const failureHeavy: ManagedDiagnosticStats = {
+      ...diagnosticStats,
+      promptCount: 3,
+      statistics: {
+        ...base,
+        version: 2,
+        totals: {
+          ...zeroKnown,
+          requests: {
+            total: 3,
+            success: 0,
+            error: 3,
+            cancelled: 0,
+            interrupted: 0,
+          },
+        },
+        models: [],
+        recent: [],
+      },
+    };
+    expect(
+      managedDiagnosticStatsToUsageSnapshot(failureHeavy).promptCount,
+    ).toBe(3);
+    expect(
+      managedDiagnosticStatsToPanelSnapshot(failureHeavy).promptCount,
+    ).toBe(3);
+
+    const zeroRequests: ManagedDiagnosticStats = {
+      ...failureHeavy,
+      statistics: {
+        ...failureHeavy.statistics!,
+        totals: {
+          ...zeroKnown,
+          requests: {
+            total: 0,
+            success: 0,
+            error: 0,
+            cancelled: 0,
+            interrupted: 0,
+          },
+        },
+      },
+    };
+    expect(
+      managedDiagnosticStatsToUsageSnapshot(zeroRequests).promptCount,
+    ).toBe(3);
+    expect(
+      managedDiagnosticStatsToPanelSnapshot(zeroRequests).promptCount,
+    ).toBe(3);
+
+    const unsupported: ManagedDiagnosticStats = {
+      ...failureHeavy,
+      availability: 'unsupported',
+      statistics: null,
+    };
+    expect(managedDiagnosticStatsToUsageSnapshot(unsupported).promptCount).toBe(
+      0,
+    );
+    expect(managedDiagnosticStatsToPanelSnapshot(unsupported).promptCount).toBe(
+      0,
+    );
+  });
 });

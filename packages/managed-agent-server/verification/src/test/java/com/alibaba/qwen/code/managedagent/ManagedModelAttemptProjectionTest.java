@@ -169,6 +169,47 @@ class ManagedModelAttemptProjectionTest {
                 .containsExactly("turn-2", "turn-1");
     }
 
+    @Test
+    void listsCompactionTimestampsPastNewerNoopAndFailedRecords() throws Exception {
+        String sessionId = "compactions-" + UUID.randomUUID().toString().substring(0, 8);
+        var journal = open(TENANT, sessionId);
+        long head = 10_000;
+        // An old successful compression sits below more than one scan batch of
+        // newer settled noop and failed maintenance records.
+        insertHistoryMaintenance(sessionId, "compaction-old", 1_000, 1_000, "compressed");
+        for (int i = 0; i < 70; i++) {
+            insertHistoryMaintenance(sessionId, "settled-" + i, 2_000 + i, 2_000 + i,
+                    i % 2 == 0 ? "noop" : "failed");
+        }
+        insertHistoryMaintenance(sessionId, "compaction-new", 3_000, 3_000, "compressed");
+
+        assertThat(attempts.listCompactionTimestamps(TENANT, sessionId, head, 60))
+                .containsExactly(3_000L, 1_000L);
+        assertThat(attempts.listCompactionTimestamps(TENANT, sessionId, head, 1))
+                .containsExactly(3_000L);
+        assertThat(attempts.listCompactionTimestamps(TENANT, sessionId, 1_500L, 60))
+                .containsExactly(1_000L);
+    }
+
+    private void insertHistoryMaintenance(String sessionId, String recordId, long createdAt,
+            long settledAt, String outcome) throws Exception {
+        byte[] bytes = ExtensionRecordJournal.bytes(json.createObjectNode()
+                .put("schemaVersion", 1).put("recordId", recordId).put("outcome", outcome));
+        String resourceId = ExtensionRecordJournal.resourceId(bytes);
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes,"
+                + " publish_command_id, state, gmt_create) VALUES (?, ?, ?, ?, 'managed-message',"
+                + " 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'REFERENCED', ?)",
+                TENANT, WORKSPACE, sessionId, resourceId, bytes.length,
+                ExtensionRecordJournal.sha256(bytes), bytes, "publish-" + recordId, createdAt);
+        jdbc.update("INSERT INTO ma_session_record (record_kind, tenant_id, workspace_id, session_id,"
+                + " domain, record_id, operation_id, revision, record_resource_id, gmt_create,"
+                + " started_at, settled_at, first_sequence) VALUES ('DOMAIN', ?, ?, ?,"
+                + " 'history_maintenance', ?, ?, 1, ?, ?, ?, ?, ?)",
+                TENANT, WORKSPACE, sessionId, recordId, "op-" + recordId, resourceId,
+                createdAt, createdAt, settledAt, createdAt);
+    }
+
     private ObjectNode v2Sample(int index, String turnId, String source) {
         ObjectNode sample = json.createObjectNode();
         String execId = String.format("00000000-0000-4000-8000-%012d", index);

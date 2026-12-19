@@ -655,18 +655,21 @@ function upgradeBucketToV2(
         outputSpeedDurationMs += sample.ttftMs + sample.generationMs;
       }
     }
-  } else if (timing.throughputOutputTokens > 0) {
+  } else if (timing.generationCount > 0) {
     // Otherwise v1 kept only the sums of the requests with a generation window
-    // of at least 100 ms. They carry over, each such request credited the
+    // of at least 100 ms. The generation time carries over as is; the output
+    // speed sums only when those requests produced output, each credited the
     // bucket's average time to first token: exact when every timed request had
     // a generation window, an estimate when it did not.
-    const averageTtftMs =
-      timing.ttftCount > 0 ? timing.totalTtftMs / timing.ttftCount : 0;
     timedGenerationMs = timing.totalGenerationMs;
-    outputSpeedTokens = timing.throughputOutputTokens;
-    outputSpeedDurationMs =
-      timing.totalGenerationMs +
-      Math.round(timing.generationCount * averageTtftMs);
+    if (timing.throughputOutputTokens > 0) {
+      const averageTtftMs =
+        timing.ttftCount > 0 ? timing.totalTtftMs / timing.ttftCount : 0;
+      outputSpeedTokens = timing.throughputOutputTokens;
+      outputSpeedDurationMs =
+        timing.totalGenerationMs +
+        Math.round(timing.generationCount * averageTtftMs);
+    }
   }
   timing.totalTimedGenerationMs ??= timedGenerationMs;
   timing.totalOutputSpeedTokens ??= outputSpeedTokens;

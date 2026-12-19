@@ -632,6 +632,141 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
     });
   });
 
+  it('falls back to the single-request aggregate for a normalized v1 attempt with null token keys', async () => {
+    const base = makeStats();
+    const main = base.statistics!.sources.main;
+    const singleMain = {
+      ...main,
+      requests: {
+        total: 1,
+        success: 1,
+        error: 0,
+        cancelled: 0,
+        interrupted: 0,
+      },
+      tokens: {
+        prompt: 100,
+        candidates: 10,
+        total: 110,
+        cached: 20,
+        thoughts: 0,
+      },
+      usageKnown: {
+        prompt: 1,
+        candidates: 1,
+        total: 1,
+        cached: 1,
+        thoughts: 0,
+      },
+      latencyMs: 1_500,
+      timing: {
+        ttftCount: 1,
+        totalTtftMs: 300,
+        generationCount: 1,
+        totalGenerationMs: 1_200,
+        throughputOutputTokens: 10,
+      },
+    };
+    const stats: ManagedDiagnosticStats = {
+      ...base,
+      statistics: {
+        ...base.statistics!,
+        totals: singleMain,
+        sources: { ...base.statistics!.sources, main: singleMain },
+        recent: [
+          {
+            executionId: '00000000-0000-4000-8000-000000000001',
+            source: 'main',
+            modelKey: MODEL_KEY,
+            at: 2_500,
+            outcome: 'success',
+            durationMs: 1_500,
+            ttftMs: 300,
+            generationMs: 1_200,
+            outputTokens: 10,
+            failureKind: null,
+            statusCode: null,
+            backoffRetryOrdinal: 0,
+          },
+        ],
+      },
+    };
+    const provider = {
+      storageKey: 'test-managed',
+      getTranscript: vi.fn().mockResolvedValue({
+        events: [
+          {
+            id: 1,
+            sessionId: SESSION_ID,
+            type: 'accepted',
+            at: 1_000,
+            data: { itemId: 'u-1', prompt: [{ type: 'text', text: 'Ask' }] },
+          },
+          {
+            id: 2,
+            sessionId: SESSION_ID,
+            type: 'assistant_delta',
+            at: 2_600,
+            data: { itemId: 'a-1', text: 'Answer' },
+          },
+        ],
+        lastEventId: 2,
+        olderCursor: null,
+      }),
+      diagnostics: {
+        getStatistics: vi.fn().mockResolvedValue(stats),
+        listModelAttempts: vi.fn().mockResolvedValue({
+          schemaVersion: 1,
+          sessionId: SESSION_ID,
+          scope: 'self',
+          readRevision: '10',
+          coveredThroughSequence: '10',
+          availability: 'available',
+          coverageReasons: [],
+          items: [
+            {
+              executionId: '00000000-0000-4000-8000-000000000001',
+              source: 'main',
+              modelKey: MODEL_KEY,
+              startedAt: 1_000,
+              at: 2_500,
+              outcome: 'success',
+              durationMs: 1_500,
+              ttftMs: 300,
+              generationMs: 1_200,
+              firstVisibleOffsetMs: null,
+              model: 'qwen-test',
+              turnId: null,
+              attemptId: null,
+              inputTokens: null,
+              outputTokens: 10,
+              cachedTokens: null,
+              thoughtsTokens: null,
+              totalTokens: null,
+              failureKind: null,
+              statusCode: null,
+              backoffRetryOrdinal: 0,
+            },
+          ],
+          hasMore: false,
+          nextCursor: null,
+        }),
+      },
+    } as unknown as ManagedAgentProvider;
+    const client = createManagedTrajectoryTranscriptClient(provider, REQUEST);
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const requests = trajectory.rows.filter((row) => row.kind === 'request');
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.kind === 'request' && requests[0].usage).toEqual({
+      inputTokens: 100,
+      outputTokens: 10,
+      cachedTokens: 20,
+    });
+  });
+
   it('partitions requests across pages by start time using cached newer-page bounds without gaps or duplicates', async () => {
     const base = makeStats();
     const main = base.statistics!.sources.main;

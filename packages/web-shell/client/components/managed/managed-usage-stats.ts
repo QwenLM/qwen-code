@@ -242,7 +242,7 @@ export function managedDiagnosticStatsToUsageSnapshot(
     totals.usageKnown.prompt > 0 ||
     totals.usageKnown.candidates > 0;
   if (totals.requests.total <= 0 || !hasKnownTokens) {
-    return empty;
+    return { ...empty, promptCount };
   }
   const cacheHitUnknown = hasIncompleteCacheCoverage(statistics);
   const sampleWindow = resolveRecentSampleWindow(stats, statistics);

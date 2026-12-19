@@ -253,12 +253,12 @@ function perRequestUsageFrame(
     typeof sample.cachedTokens === 'number' &&
     Number.isSafeInteger(sample.cachedTokens) &&
     sample.cachedTokens >= 0;
-  // Require at least one v2-enriched input/cached field (or explicit inputTokens
-  // key) so v1 samples that only recorded outputTokens keep the legacy fallback.
+  // Require at least one observed v2 token count: upgraded and normalized v1
+  // samples carry the v2 keys as null, and they keep the legacy fallback.
   const hasV2UsageShape =
-    'inputTokens' in sample ||
-    'cachedTokens' in sample ||
-    'totalTokens' in sample;
+    typeof sample.inputTokens === 'number' ||
+    typeof sample.cachedTokens === 'number' ||
+    typeof sample.totalTokens === 'number';
   if (!hasV2UsageShape) return undefined;
   if (!hasInput && !hasOutput) return undefined;
   const usageMissing: Array<'input' | 'output'> = [];

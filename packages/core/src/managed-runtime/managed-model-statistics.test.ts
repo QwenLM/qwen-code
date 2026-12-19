@@ -510,13 +510,21 @@ describe('bounded Managed model statistics', () => {
       );
     });
 
-    it('starts at zero when the bucket has neither samples nor sums', () => {
-      const { statistics } = legacy(
-        [call(700, 0), call(700, 0), call(700, 0)],
-        2,
+    it('carries generation time without output speed for zero-output buckets', () => {
+      const zeroOutput = legacy([call(700, 0), call(700, 0), call(700, 0)], 2);
+      upgradeManagedModelStatisticsToV2(zeroOutput.statistics);
+      expect(zeroOutput.statistics.totals.timing).toMatchObject({
+        totalTimedGenerationMs: 2100,
+        totalOutputSpeedTokens: 0,
+        totalOutputSpeedDurationMs: 0,
+      });
+      expect(speedSums(zeroOutput.statistics.totals.timing)).toEqual(
+        speedSums(zeroOutput.recorded.totals.timing),
       );
-      upgradeManagedModelStatisticsToV2(statistics);
-      expect(speedSums(statistics.totals.timing)).toEqual({
+
+      const untimed = legacy([{ ttftMs: 300 }, { ttftMs: 300 }], 1);
+      upgradeManagedModelStatisticsToV2(untimed.statistics);
+      expect(speedSums(untimed.statistics.totals.timing)).toEqual({
         totalTimedGenerationMs: 0,
         totalOutputSpeedTokens: 0,
         totalOutputSpeedDurationMs: 0,
