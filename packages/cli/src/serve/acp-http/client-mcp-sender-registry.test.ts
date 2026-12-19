@@ -195,6 +195,106 @@ describe('session-scoped client MCP lifetime', () => {
     expect(bus.subscriberCount).toBe(0);
   });
 
+  it.each(['skipped', 'invalid_config', 'mcp_budget_would_exceed'])(
+    'keeps the old sender and hold on a refused replacement (%s)',
+    async (reason) => {
+      const { bus, registry, bridge, frames, connect, register } = setup();
+      const old = connect('old');
+      const next = connect('next');
+      await register(old);
+      if (reason === 'skipped') {
+        bridge.addSessionRuntimeMcpServer.mockResolvedValueOnce({
+          skipped: true,
+          reason: 'budget_warning_only',
+        });
+      } else {
+        bridge.addSessionRuntimeMcpServer.mockRejectedValueOnce(
+          Object.assign(new Error(reason), { data: { errorKind: reason } }),
+        );
+      }
+      expect(await register(next)).toMatchObject({ code: 'register_failed' });
+      await next.dispose();
+      const reply = registry.lookup('desktop-node-repl')!(msg(7), {
+        sessionId: 'session-1',
+      });
+      expect(old.pendingCount()).toBe(1);
+      const { id } = frames.at(-1) as { id: string };
+      const payload = { jsonrpc: '2.0', id: 7, result: {} };
+      await old.handleFrame({ type: 'mcp_message', id, payload });
+      await expect(reply).resolves.toEqual(payload);
+      expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+      expect(bus.subscriberCount).toBe(1);
+      await old.dispose();
+      expect(bus.subscriberCount).toBe(0);
+      expect(bridge.removeSessionRuntimeMcpServer).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('keeps a newer registration when a pending replacement is refused late', async () => {
+    const { bus, registry, bridge, connect, register } = setup();
+    await register(connect('old'));
+    const latest = connect('latest');
+    bridge.addSessionRuntimeMcpServer.mockImplementationOnce(async () => {
+      await register(latest);
+      return { skipped: true, reason: 'budget_warning_only' };
+    });
+    expect(await register(connect('next'))).toMatchObject({
+      code: 'register_failed',
+    });
+    expect(
+      registry.ownsSession('desktop-node-repl', 'session-1', 'latest'),
+    ).toBe(true);
+    expect(bridge.removeSessionRuntimeMcpServer).not.toHaveBeenCalled();
+    expect(bus.subscriberCount).toBe(1);
+    await latest.dispose();
+  });
+
+  it('does not roll back through a superseded add that may have torn down the old transport', async () => {
+    const { bus, registry, bridge, connect, register } = setup();
+    await register(connect('old'));
+    bridge.addSessionRuntimeMcpServer.mockImplementationOnce(async () => {
+      bridge.addSessionRuntimeMcpServer.mockResolvedValueOnce({
+        skipped: true,
+        reason: 'budget_warning_only',
+      });
+      await register(connect('latest'));
+      throw new Error('discovery failed');
+    });
+    await register(connect('next'));
+    expect(registry.lookup('desktop-node-repl')).toBeUndefined();
+    expect(bus.subscriberCount).toBe(0);
+  });
+
+  it('does not restore a sender that disconnected during replacement', async () => {
+    const { bus, registry, bridge, connect, register } = setup();
+    const old = connect('old');
+    await register(old);
+    bridge.addSessionRuntimeMcpServer.mockImplementationOnce(async () => {
+      await old.dispose();
+      return { skipped: true, reason: 'budget_warning_only' };
+    });
+    expect(await register(connect('next'))).toMatchObject({
+      code: 'register_failed',
+    });
+    expect(registry.lookup('desktop-node-repl')).toBeUndefined();
+    expect(bus.subscriberCount).toBe(0);
+  });
+
+  it('does not restore a sender after the child has torn down the old transport', async () => {
+    const { bus, registry, bridge, connect, register } = setup();
+    await register(connect('old'));
+    bridge.addSessionRuntimeMcpServer.mockRejectedValueOnce(
+      Object.assign(new Error('spawn failed'), {
+        data: { errorKind: 'mcp_server_spawn_failed' },
+      }),
+    );
+    expect(await register(connect('next'))).toMatchObject({
+      code: 'register_failed',
+    });
+    expect(registry.lookup('desktop-node-repl')).toBeUndefined();
+    expect(bus.subscriberCount).toBe(0);
+  });
+
   it('does not advertise tools when subscribing fails, and releases a hold if discovery fails', async () => {
     const { bus, registry, bridge, connect, register } = setup();
     const connection = connect('desktop');
