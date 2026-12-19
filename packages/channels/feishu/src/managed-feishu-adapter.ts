@@ -182,6 +182,8 @@ export class ManagedFeishuAdapter {
       isRunning: () => this.running,
       persist: () => this.persist(),
       recentLimit: RECENT_LIMIT,
+      latchRegistrationErrors: true,
+      containTransientOrphanRefusal: true,
     });
   }
 

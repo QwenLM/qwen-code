@@ -15,22 +15,7 @@ export type {
   ManagedFeishuStreamClient,
   ManagedReceipt,
 } from './managed-feishu-adapter.js';
-export {
-  createManagedFeishuDeps,
-  createManagedFeishuSender,
-} from './managed-feishu-deps.js';
-export type { ManagedFeishuSenderOptions } from './managed-feishu-deps.js';
-export {
-  MANAGED_FEISHU_PENDING_LIMIT,
-  ManagedFeishuStateStore,
-  RECENT_LIMIT,
-  validManagedFeishuState,
-} from './managed-state.js';
-export type {
-  ManagedFeishuOutboundSegment,
-  ManagedFeishuPendingEvent,
-  ManagedFeishuState,
-} from './managed-state.js';
+export { createManagedFeishuDeps } from './managed-feishu-deps.js';
 
 import { FeishuChannel } from './FeishuAdapter.js';
 import type { ChannelPlugin } from '@qwen-code/channel-base';

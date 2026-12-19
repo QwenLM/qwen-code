@@ -377,4 +377,56 @@ describe('ManagedFeishuAdapter', () => {
     expect(plane.disconnected).toBe(0);
     expect(readFileSync(adapter.stateFile, 'utf8')).toBe(beforeCompromise);
   });
+
+  it('contains a transient orphan-receipt refusal so connect and later deliveries are never starved', async () => {
+    const first = setup();
+    await first.adapter.connect();
+    first.plane.refuseReceipt = { status: 503 };
+    first.plane.outbox.push({
+      deliveryId: 'd-stuck',
+      replyContext: {
+        chatId: 'oc_chat1',
+        senderId: 'ou_alice',
+        appId: 'cli_app1',
+      },
+      segments: [{ ordinal: 0, segmentId: 's0', text: 'stuck' }],
+    });
+    await first.adapter.tick();
+    await first.adapter.disconnect();
+
+    // Restart with the stuck orphan still returning 503: connect() must still
+    // succeed and tick() must still deliver a newer reply without stalling.
+    const second = setup();
+    let refuseId = 'd-stuck';
+    const origReceipt = second.plane.receipt.bind(second.plane);
+    second.plane.receipt = async (id, r) => {
+      if (id === refuseId) {
+        throw Object.assign(new Error('HTTP 503'), { status: 503 });
+      }
+      return origReceipt(id, r);
+    };
+    await second.adapter.connect();
+    second.plane.outbox.push({
+      deliveryId: 'd-next',
+      replyContext: {
+        chatId: 'oc_chat1',
+        senderId: 'ou_alice',
+        appId: 'cli_app1',
+      },
+      segments: [{ ordinal: 0, segmentId: 's0', text: 'next' }],
+    });
+    await second.adapter.tick();
+    expect(second.sent.map((s) => s.text)).toEqual(['next']);
+    expect(second.plane.receipts.map((r) => r.deliveryId)).toEqual(['d-next']);
+
+    // Once the fault clears, the orphan settles without re-sending.
+    refuseId = '';
+    await second.adapter.tick();
+    expect(second.sent.map((s) => s.text)).toEqual(['next']);
+    expect(second.plane.receipts.map((r) => r.deliveryId)).toEqual([
+      'd-next',
+      'd-stuck',
+    ]);
+    await second.adapter.disconnect();
+  });
 });

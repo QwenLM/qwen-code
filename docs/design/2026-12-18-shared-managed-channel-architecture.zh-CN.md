@@ -61,7 +61,7 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
   - 通过窄出站钩子（`canClaim`、`canSendSegment`、`onClaimRegistrationRefusal`、`resolveTarget`、`onDeliveryRejected`、带回滚闭包的 `prepareSegment`、`sendSegment`、`onSegmentOutcome`、`onSegmentReported`）、入站扩展钩子（`itemNoun`、`isPendingAllowed`、`policyDropReason`、带回滚闭包的 `recordSettledEvent`、`onRegisterError`）以及 `reportOrphanedOutbound` 上的 `onOrphanSettled` 回调，承接钉钉卡片进度与 webhook 逐出、GitHub 仓库白名单与 `dispatchedComments` 游标、Email SMTP 就绪检查与路由 `Message-ID` 回滚等平台差异，无需再复制状态机。
   - 行为开关默认值已收敛到 DingTalk 与 GitHub 共用的磁盘韧性策略（`formatPersistErrorWithCause`、`rollbackOnSettlePersistFailure`、`containRefusalPersistFailure` 默认 `true`；`logFreshStallReset`、`latchRegistrationErrors`、`containTransientOrphanRefusal` 默认 `false`），使 DingTalk 与 GitHub 无需再传行为开关，仅 WeCom 保留显式覆写。
   - 包 barrel 只 re-export 各平台包真实消费的符号；内部批量上限、回执分类器与结构化记录类型保持模块内可见。
-  - 已覆盖全部 5 个已启用 Managed 适配器：`ManagedWecomAdapter`、`ManagedDingtalkAdapter`、`ManagedGithubAdapter`、`ManagedFeishuAdapter`（直接基于收敛后的默认参数接入，零行为覆写开关且无需新建分平台 CLI 命令文件）以及 `ManagedEmailAdapter`（注册、停摆重臂、出站拉取/发送、孤儿回执重放与共享拒绝/策略分类器；Email 保留基于 IMAP 重建事件的 `submit`/`resubmitPending` 与 `uidValidity` epoch 循环）。
+  - 已覆盖全部 5 个已启用 Managed 适配器：`ManagedWecomAdapter`、`ManagedDingtalkAdapter`、`ManagedGithubAdapter`、`ManagedFeishuAdapter`（沿用收敛后的磁盘韧性默认策略并叠加 WeCom 的 `containTransientOrphanRefusal: true` 与 `latchRegistrationErrors: true`，无需新建分平台 CLI 命令文件）以及 `ManagedEmailAdapter`（注册、停摆重臂、出站拉取/发送、孤儿回执重放与共享拒绝/策略分类器；Email 保留基于 IMAP 重建事件的 `submit`/`resubmitPending` 与 `uidValidity` epoch 循环）。
 
 ### Layer 3：统一 CLI 分发入口
 

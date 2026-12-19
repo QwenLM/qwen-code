@@ -9,11 +9,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   loadChannelsConfig: vi.fn(() => ({})),
   parseConfiguredChannels: vi.fn(),
-  loadSettings: vi.fn(() => ({ merged: {} })),
+  loadSettings: vi.fn(() => ({
+    merged: { proxy: 'http://proxy.internal:8080' },
+  })),
+  resolveProxyUrl: vi.fn(() => 'http://proxy.internal:8080'),
   wecomConnect: vi.fn(async () => undefined),
   wecomDisconnect: vi.fn(async () => undefined),
   feishuConnect: vi.fn(async () => undefined),
   feishuDisconnect: vi.fn(async () => undefined),
+  createManagedFeishuDeps: vi.fn(() => ({})),
 }));
 
 vi.mock('./runtime.js', () => ({
@@ -22,6 +26,9 @@ vi.mock('./runtime.js', () => ({
 }));
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.loadSettings,
+}));
+vi.mock('./proxy.js', () => ({
+  resolveProxyUrl: mocks.resolveProxyUrl,
 }));
 vi.mock('./managed-channel-client.js', () => ({
   HttpManagedChannelControlPlane: vi.fn(),
@@ -40,7 +47,7 @@ vi.mock('@qwen-code/channel-feishu', () => ({
     disconnect: mocks.feishuDisconnect,
     generation: 1,
   })),
-  createManagedFeishuDeps: vi.fn(() => ({})),
+  createManagedFeishuDeps: mocks.createManagedFeishuDeps,
   feishuSettings: vi.fn(() => ({
     clientId: 'cli_a',
     clientSecret: 'sec_a',
@@ -84,7 +91,7 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.wecomDisconnect).toHaveBeenCalledTimes(1);
   });
 
-  it('dispatches feishu channels through the unified entry without a per-platform command', async () => {
+  it('dispatches feishu channels with resolved proxy and credentials through the unified entry', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
       {
         name: 'lark',
@@ -100,6 +107,15 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     await new Promise((resolve) => setImmediate(resolve));
     process.emit('SIGINT');
     await running;
+    expect(mocks.loadSettings).toHaveBeenCalledWith('/workspace');
+    expect(mocks.resolveProxyUrl).toHaveBeenCalledWith(
+      undefined,
+      'http://proxy.internal:8080',
+    );
+    expect(mocks.createManagedFeishuDeps).toHaveBeenCalledWith(
+      'http://proxy.internal:8080',
+      { clientId: 'cli_a', clientSecret: 'sec_a' },
+    );
     expect(mocks.feishuConnect).toHaveBeenCalledTimes(1);
     expect(mocks.feishuDisconnect).toHaveBeenCalledTimes(1);
   });

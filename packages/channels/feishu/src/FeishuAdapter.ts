@@ -15,6 +15,7 @@ import {
 } from '@qwen-code/channel-base';
 import {
   FEISHU_API_BASE_URL,
+  FEISHU_API_TIMEOUT_MS,
   FEISHU_ID_RE,
   extractFeishuSenderId,
   isDefinitiveFeishuHttpStatus,
@@ -478,7 +479,7 @@ export class FeishuChannel extends ChannelBase {
 
       const resp = await fetch(`${BASE_URL}/bot/v3/info`, {
         headers: { Authorization: `Bearer ${token}` },
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
       });
 
       if (resp.ok) {
@@ -516,7 +517,7 @@ export class FeishuChannel extends ChannelBase {
         `${BASE_URL}/im/v1/messages/${messageId}?user_id_type=open_id&card_msg_content_type=user_card_content`,
         {
           headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
         },
       );
 
@@ -733,7 +734,7 @@ export class FeishuChannel extends ChannelBase {
             app_id: this.config.clientId,
             app_secret: this.config.clientSecret,
           }),
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
         },
       );
 
@@ -838,7 +839,7 @@ export class FeishuChannel extends ChannelBase {
               'Content-Type': 'application/json',
             },
             body: JSON.stringify({ user_ids: [userId] }),
-            signal: AbortSignal.timeout(15_000),
+            signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
           },
         ),
       extractName: (body) => {
@@ -859,7 +860,7 @@ export class FeishuChannel extends ChannelBase {
       request: (token) =>
         fetch(`${BASE_URL}/im/v1/chats/${encodeURIComponent(chatId)}`, {
           headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
         }),
       extractName: (body) => {
         const data = body as { code?: number; data?: { name?: string } };
@@ -1089,7 +1090,7 @@ export class FeishuChannel extends ChannelBase {
               'Content-Type': 'application/json',
             },
             body: JSON.stringify(body),
-            signal: AbortSignal.timeout(15_000),
+            signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
           },
         );
 
@@ -1172,7 +1173,7 @@ export class FeishuChannel extends ChannelBase {
           msg_type: 'interactive',
           content: JSON.stringify(card),
         }),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
       },
     );
 
@@ -1214,7 +1215,7 @@ export class FeishuChannel extends ChannelBase {
           msg_type: 'interactive',
           content: JSON.stringify(card),
         }),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
       });
 
       if (!resp.ok) {
@@ -2191,7 +2192,7 @@ export class FeishuChannel extends ChannelBase {
           body: JSON.stringify({
             reaction_type: { emoji_type: emojiType },
           }),
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
         },
       );
       if (resp.status === 401) this.tokenCache = undefined;
@@ -2215,7 +2216,7 @@ export class FeishuChannel extends ChannelBase {
         `${BASE_URL}/im/v1/messages/${messageId}/reactions?reaction_type=${emojiType}&user_id_type=open_id`,
         {
           headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(15_000),
+          signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
         },
       );
       if (!resp.ok) {
@@ -2244,7 +2245,7 @@ export class FeishuChannel extends ChannelBase {
             {
               method: 'DELETE',
               headers: { Authorization: `Bearer ${token}` },
-              signal: AbortSignal.timeout(15_000),
+              signal: AbortSignal.timeout(FEISHU_API_TIMEOUT_MS),
             },
           );
           break;

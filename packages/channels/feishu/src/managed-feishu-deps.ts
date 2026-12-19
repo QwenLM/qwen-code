@@ -109,13 +109,15 @@ export function createManagedFeishuSender(
     );
     if (!resp.ok) {
       if (resp.status === 401) tokenCache = undefined;
-      const errData = (await resp.json().catch(() => ({}))) as {
-        code?: number;
-      };
+      const errData = (await resp.json().catch(() => undefined)) as
+        | { code?: unknown }
+        | undefined;
+      const code = typeof errData?.code === 'number' ? errData.code : undefined;
+      // Never infer permanent credential refusal from a code-less / truncated
+      // 4xx body (e.g. HTTP 401 with an empty/HTML proxy body): require a
+      // parsed Feishu permanent auth business code before settling rejected.
       const definitive =
-        typeof errData.code === 'number'
-          ? FEISHU_PERMANENT_AUTH_CODES.has(errData.code)
-          : isDefinitiveFeishuHttpStatus(resp.status);
+        code !== undefined && FEISHU_PERMANENT_AUTH_CODES.has(code);
       throw sendFailure(
         `Feishu tenant_access_token failed: HTTP ${resp.status}`,
         definitive,
@@ -195,9 +197,11 @@ export function createManagedFeishuSender(
           init,
         );
         if (!resp.ok) {
-          const errData = (await resp.json().catch(() => ({}))) as {
-            code?: number;
-          };
+          const errData = (await resp.json().catch(() => undefined)) as
+            | { code?: unknown }
+            | undefined;
+          const code =
+            typeof errData?.code === 'number' ? errData.code : undefined;
           // Feishu returns HTTP 400 (as well as 401) for expired/invalid
           // tenant_access_token codes (99991663/99991664/99991668), and HTTP
           // 400 for frequency-limit codes (99991400/99991403). Evict the cache
@@ -205,37 +209,49 @@ export function createManagedFeishuSender(
           // user's delivery permanently rejected.
           if (
             resp.status === 401 ||
-            (typeof errData.code === 'number' &&
-              FEISHU_INVALID_TOKEN_CODES.has(errData.code))
+            (code !== undefined && FEISHU_INVALID_TOKEN_CODES.has(code))
           ) {
             tokenCache = undefined;
             throw sendFailure(
-              `Feishu sendMessage token invalid: HTTP ${resp.status} code ${String(errData.code ?? '')}`,
+              `Feishu sendMessage token invalid: HTTP ${resp.status} code ${String(code ?? '')}`,
               false,
             );
           }
-          if (
-            typeof errData.code === 'number' &&
-            FEISHU_RATE_LIMIT_CODES.has(errData.code)
-          ) {
+          if (code !== undefined && FEISHU_RATE_LIMIT_CODES.has(code)) {
             throw sendFailure(
-              `Feishu sendMessage rate limited: HTTP ${resp.status} code ${errData.code}`,
+              `Feishu sendMessage rate limited: HTTP ${resp.status} code ${code}`,
               false,
             );
           }
+          // Require a parsed numeric Feishu business code before classifying
+          // permanent: an empty/HTML/truncated 4xx body (such as a cut-off
+          // rate-limit payload on HTTP 400 or a proxy 407) stays unknown.
           throw sendFailure(
             `Feishu sendMessage failed: HTTP ${resp.status}`,
-            i === 0 && isDefinitiveFeishuHttpStatus(resp.status),
+            i === 0 &&
+              code !== undefined &&
+              resp.status !== 407 &&
+              isDefinitiveFeishuHttpStatus(resp.status),
           );
         }
-        const data = (await resp.json().catch(() => ({}))) as {
-          code?: number;
-        };
-        if (typeof data.code === 'number' && data.code !== 0) {
-          if (FEISHU_INVALID_TOKEN_CODES.has(data.code)) {
+        // Require an affirmative JSON `code === 0` before marking the chunk
+        // accepted: a truncated 200 body or non-JSON middlebox response must
+        // stay unknown rather than silently settling an undelivered reply.
+        let data: { code?: unknown };
+        try {
+          data = (await resp.json()) as { code?: unknown };
+        } catch {
+          throw sendFailure(
+            'Feishu sendMessage returned an unreadable response body',
+            false,
+          );
+        }
+        if (!data || typeof data !== 'object' || data.code !== 0) {
+          const code = typeof data?.code === 'number' ? data.code : undefined;
+          if (code !== undefined && FEISHU_INVALID_TOKEN_CODES.has(code)) {
             tokenCache = undefined;
             throw sendFailure(
-              `Feishu sendMessage token invalid: code ${data.code}`,
+              `Feishu sendMessage token invalid: code ${code}`,
               false,
             );
           }
@@ -243,7 +259,7 @@ export function createManagedFeishuSender(
           // transient throttling and permanent target errors; keep ambiguous
           // business errors unknown unless provably an invalid-chat refusal.
           throw sendFailure(
-            `Feishu sendMessage refused: code ${data.code}`,
+            `Feishu sendMessage refused: code ${String(code ?? 'missing')}`,
             false,
           );
         }
