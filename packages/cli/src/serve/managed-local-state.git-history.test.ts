@@ -131,6 +131,29 @@ describe.skipIf(process.platform === 'win32')(
       return { commit, tree };
     }
 
+    async function installGitShim(
+      name: string,
+      options: { failForEachRef?: boolean } = {},
+    ): Promise<{ logPath: string }> {
+      const binDir = path.join(temporary, name);
+      await mkdir(binDir, { recursive: true });
+      const logPath = path.join(temporary, `${name}-calls.log`);
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const failure = options.failForEachRef
+        ? `for arg in "$@"; do if [ "$arg" = "for-each-ref" ]; then printf 'fatal: simulated failure\\n' >&2; exit 128; fi; done\n`
+        : '';
+      const shimPath = path.join(binDir, 'git');
+      await writeFile(
+        shimPath,
+        `#!/bin/sh\nprintf '%s\\n' "$*" >> '${logPath}'\n${failure}exec '${realGit}' "$@"\n`,
+      );
+      await chmod(shimPath, 0o755);
+      vi.stubEnv('PATH', `${binDir}${path.delimiter}${process.env['PATH']}`);
+      return { logPath };
+    }
+
     it('rejects data tracked only in a merge side branch after reflogs expire', async () => {
       const mergeHome = await openAmbientHome('home-merge-ours');
       await runGit(mergeHome, ['checkout', '-q', '-b', 'side']);
@@ -392,6 +415,111 @@ describe.skipIf(process.platform === 'win32')(
       await opened.release();
     });
 
+    it('rejects a tracked tree referenced by the last annotated tag beyond the 64 KiB ref boundary', async () => {
+      const fakeHome = await openAmbientHome('home-oversized-tracked-ref');
+      const baseCommit = (await runGit(fakeHome, ['rev-parse', 'HEAD'])).trim();
+      const { tree } = await commitTrackedOnSideBranch(fakeHome);
+      await runGit(fakeHome, ['reflog', 'expire', '--expire=now', '--all']);
+      await runGit(fakeHome, [
+        'tag',
+        '-a',
+        'zzzz-tracked-tree',
+        tree,
+        '-m',
+        'tracked tree',
+      ]);
+      const packedRefs = ['# pack-refs with: peeled fully-peeled sorted'];
+      for (let index = 0; index < 1500; index += 1) {
+        packedRefs.push(
+          `${baseCommit} refs/tags/overflow-${String(index).padStart(4, '0')}`,
+        );
+      }
+      await writeFile(
+        path.join(fakeHome, '.git', 'packed-refs'),
+        `${packedRefs.join('\n')}\n`,
+      );
+      const listing = await runGit(fakeHome, ['for-each-ref']);
+      expect(listing.length).toBeGreaterThan(64 * 1024);
+      expect(listing.trim().split('\n').at(-1)).toContain(
+        'refs/tags/zzzz-tracked-tree',
+      );
+      const error = await openManagedLocalStateError();
+      expect(error?.message ?? '').toContain('in refs/tags/zzzz-tracked-tree');
+    });
+
+    it('fails closed when for-each-ref exits non-zero', async () => {
+      await openAmbientHome('home-ref-listing-failure');
+      await installGitShim('fail-ref-listing', { failForEachRef: true });
+      const error = await openManagedLocalStateError();
+      const message = error?.message ?? '';
+      expect(message).toContain('could not be verified as untracked');
+      expect(message).toContain('simulated failure');
+    });
+
+    it('deduplicates non-history tree ref probes for refs resolving to the same tree', async () => {
+      const fakeHome = await openAmbientHome('home-duplicate-tree-refs');
+      const cleanTree = (
+        await runGit(fakeHome, ['rev-parse', 'HEAD^{tree}'])
+      ).trim();
+      await runGit(fakeHome, ['update-ref', 'refs/tags/clean-a', cleanTree]);
+      await runGit(fakeHome, ['update-ref', 'refs/tags/clean-b', cleanTree]);
+      const { logPath } = await installGitShim('dedup-tree-refs');
+      const opened = await openManagedLocalState(undefined, {
+        cliVersion: '0.30.5',
+      });
+      await opened.release();
+      const calls = (await readFile(logPath, 'utf8')).trim().split('\n');
+      expect(calls.filter((line) => line.includes('ls-tree'))).toHaveLength(1);
+    });
+
+    it('rejects an ORIG_HEAD annotated tag peeling to a tracked tree', async () => {
+      const fakeHome = await openAmbientHome('home-orig-tag-tree');
+      const { tree } = await commitTrackedOnSideBranch(fakeHome);
+      await runGit(fakeHome, ['reflog', 'expire', '--expire=now', '--all']);
+      await runGit(fakeHome, [
+        'tag',
+        '-a',
+        'orig-tree-tag',
+        tree,
+        '-m',
+        'orig tree',
+      ]);
+      const tagObject = (
+        await runGit(fakeHome, ['rev-parse', 'refs/tags/orig-tree-tag'])
+      ).trim();
+      await runGit(fakeHome, ['update-ref', '-d', 'refs/tags/orig-tree-tag']);
+      await writeFile(
+        path.join(fakeHome, '.git', 'ORIG_HEAD'),
+        `${tagObject}\n`,
+      );
+      const error = await openManagedLocalStateError();
+      expect(error?.message ?? '').toContain('in ORIG_HEAD');
+    });
+
+    it('rejects an ORIG_HEAD annotated tag peeling to a directly tracking commit', async () => {
+      const fakeHome = await openAmbientHome('home-orig-tag-commit');
+      const { commit } = await commitTrackedOnSideBranch(fakeHome);
+      await runGit(fakeHome, ['reflog', 'expire', '--expire=now', '--all']);
+      await runGit(fakeHome, [
+        'tag',
+        '-a',
+        'orig-commit-tag',
+        commit,
+        '-m',
+        'orig commit',
+      ]);
+      const tagObject = (
+        await runGit(fakeHome, ['rev-parse', 'refs/tags/orig-commit-tag'])
+      ).trim();
+      await runGit(fakeHome, ['update-ref', '-d', 'refs/tags/orig-commit-tag']);
+      await writeFile(
+        path.join(fakeHome, '.git', 'ORIG_HEAD'),
+        `${tagObject}\n`,
+      );
+      const error = await openManagedLocalStateError();
+      expect(error?.message ?? '').toContain('in ORIG_HEAD');
+    });
+
     it.each([
       ['REBASE_HEAD', 'commit'],
       ['BISECT_HEAD', 'commit'],
@@ -458,21 +586,15 @@ describe.skipIf(process.platform === 'win32')(
           '-m',
           `tip-${index}`,
         ]);
-        await runGit(fakeHome, ['tag', `tip-${index}`]);
+        await runGit(fakeHome, [
+          'tag',
+          '-a',
+          `tip-${index}`,
+          '-m',
+          `tip-${index}`,
+        ]);
       }
-      const binDir = path.join(temporary, 'git-shim');
-      await mkdir(binDir, { recursive: true });
-      const logPath = path.join(temporary, 'git-calls.log');
-      const realGit = execFileSync('which', ['git'], {
-        encoding: 'utf8',
-      }).trim();
-      const shimPath = path.join(binDir, 'git');
-      await writeFile(
-        shimPath,
-        `#!/bin/sh\nprintf '%s\\n' "$*" >> '${logPath}'\nexec '${realGit}' "$@"\n`,
-      );
-      await chmod(shimPath, 0o755);
-      vi.stubEnv('PATH', `${binDir}${path.delimiter}${process.env['PATH']}`);
+      const { logPath } = await installGitShim('probe-census');
       const opened = await openManagedLocalState(undefined, {
         cliVersion: '0.30.5',
       });

@@ -176,6 +176,12 @@ describe('resolveGitRepositoryLayout', () => {
       await expect(findGitRootAsync(workspace)).resolves.toBeNull();
       expect(findGitRoot(workspace)).toBeNull();
       expect(isGitRepository(workspace)).toBe(false);
+
+      process.env['GIT_CEILING_DIRECTORIES'] = `${path.delimiter}${data}`;
+      await expect(resolveGitRepositoryLayout(workspace)).resolves.toBeNull();
+      await expect(findGitRootAsync(workspace)).resolves.toBeNull();
+      expect(findGitRoot(workspace)).toBeNull();
+      expect(isGitRepository(workspace)).toBe(false);
     } finally {
       if (previousCeiling === undefined) {
         delete process.env['GIT_CEILING_DIRECTORIES'];
@@ -225,6 +231,16 @@ describe('resolveGitRepositoryLayout', () => {
       await expect(findGitRootAsync(aliasNested)).resolves.toBe(project);
       expect(findGitRoot(aliasNested)).toBe(project);
       expect(isGitRepository(aliasNested)).toBe(true);
+
+      process.env['GIT_CEILING_DIRECTORIES'] = project;
+      const missingAlias = path.join(aliasNested, 'deleted');
+      const missingPhysical = path.join(nested, 'deleted');
+      for (const missing of [missingAlias, missingPhysical]) {
+        await expect(resolveGitRepositoryLayout(missing)).resolves.toBeNull();
+        await expect(findGitRootAsync(missing)).resolves.toBeNull();
+        expect(findGitRoot(missing)).toBeNull();
+        expect(isGitRepository(missing)).toBe(false);
+      }
     } finally {
       if (previousCeiling === undefined) {
         delete process.env['GIT_CEILING_DIRECTORIES'];

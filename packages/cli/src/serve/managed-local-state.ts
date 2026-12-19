@@ -714,6 +714,7 @@ async function assertUntrackedInGitAncestor(
       }),
     );
   };
+  const checkedObjects = new Set<string>();
   if (historyStdout.length > 0) {
     if (await probeHeadTracked()) {
       const indexMissing = await lstat(path.join(gitDirPath, 'index')).then(
@@ -727,7 +728,6 @@ async function assertUntrackedInGitAncestor(
         }),
       );
     }
-    const checkedObjects = new Set<string>();
     for (const ref of refs) {
       const targetObject = ref.targetName || ref.objectName;
       if (checkedObjects.has(targetObject)) continue;
@@ -752,11 +752,15 @@ async function assertUntrackedInGitAncestor(
     const effectiveType = ref.targetType || ref.objectType;
     if (effectiveType === 'commit' || effectiveType === 'blob') continue;
     const targetObject = ref.targetName || ref.objectName;
+    if (checkedObjects.has(targetObject)) continue;
+    checkedObjects.add(targetObject);
     if (await lsTreeTracksPath(targetObject)) {
       throwRefTracked(ref.refName);
     }
   }
   for (const target of treePseudoRefTargets) {
+    if (checkedObjects.has(target.objectName)) continue;
+    checkedObjects.add(target.objectName);
     if (await lsTreeTracksPath(target.objectName)) {
       throwRefTracked(target.label);
     }

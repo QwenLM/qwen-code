@@ -201,21 +201,45 @@ async function canonicalizePath(
   value: string,
   throwOnError = false,
 ): Promise<string> {
-  try {
-    return await realpath(value);
-  } catch (error) {
-    if (throwOnError && !(isNodeError(error) && error.code === 'ENOENT')) {
-      throw error;
+  const resolved = path.resolve(value);
+  let candidate = resolved;
+  const suffix: string[] = [];
+  while (true) {
+    try {
+      const canonical = await realpath(candidate);
+      return suffix.length > 0 ? path.join(canonical, ...suffix) : canonical;
+    } catch (error) {
+      if (throwOnError && !(isNodeError(error) && error.code === 'ENOENT')) {
+        throw error;
+      }
+      if (!(isNodeError(error) && error.code === 'ENOENT')) {
+        return resolved;
+      }
+      const parent = path.dirname(candidate);
+      if (parent === candidate) return resolved;
+      suffix.unshift(path.basename(candidate));
+      candidate = parent;
     }
-    return path.resolve(value);
   }
 }
 
 function canonicalizePathSync(value: string): string {
-  try {
-    return fs.realpathSync(value);
-  } catch {
-    return path.resolve(value);
+  const resolved = path.resolve(value);
+  let candidate = resolved;
+  const suffix: string[] = [];
+  while (true) {
+    try {
+      const canonical = fs.realpathSync(candidate);
+      return suffix.length > 0 ? path.join(canonical, ...suffix) : canonical;
+    } catch (error) {
+      if (!(isNodeError(error) && error.code === 'ENOENT')) {
+        return resolved;
+      }
+      const parent = path.dirname(candidate);
+      if (parent === candidate) return resolved;
+      suffix.unshift(path.basename(candidate));
+      candidate = parent;
+    }
   }
 }
 
