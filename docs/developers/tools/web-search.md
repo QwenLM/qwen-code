@@ -629,6 +629,54 @@ Replace `${SEARCHAPI_MCP_TOKEN}` with your integration's MCP token, or set it as
 
 ---
 
+### Sofya
+
+A hosted MCP server from Sofya with web search, page reading, question answering over a page and multi-step research. Search results come from Sofya's own index. Search queries, the URLs you ask it to read and research questions are sent to Sofya.
+
+- **Documentation:** https://sofya.co/docs
+- **Cost:** Paid (prepaid credits, charged per call)
+- **Get API Key:** https://sofya.co/dashboard
+- **Best for:** Web search with domain and date filters, and reading pages or documents (PDF, Word, spreadsheets) as Markdown
+
+#### Available Tools
+
+- `search`: Web or news search, optionally returning each result's page text
+- `fetch`: Read pages or documents as Markdown
+- `extract`: Get one specific answer from a page
+- `research`: Multi-step research returning a report with citations
+
+The server also exposes `get_balance` and `buy_credits` for the account's credits.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add sofya \
+  -t http \
+  "https://mcp.sofya.co/mcp" \
+  -H "Authorization: Bearer ${SOFYA_API_KEY}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "sofya": {
+      "httpUrl": "https://mcp.sofya.co/mcp",
+      "headers": {
+        "Authorization": "Bearer ${SOFYA_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${SOFYA_API_KEY}` with your actual API key, or set it as an environment variable.
+
+---
+
 ### TinyFish
 
 TinyFish's hosted MCP server, with web search, page reading as Markdown, HTML or JSON, and a web agent that carries out a task on a website in a real browser. Search queries, the URLs you ask it to read and the tasks you give the web agent are sent to TinyFish.
@@ -676,50 +724,70 @@ Replace `${TINYFISH_API_KEY}` with your TinyFish API key, or set it as an enviro
 
 ---
 
-### Sofya
+### Parallel
 
-A hosted MCP server from Sofya with web search, page reading, question answering over a page and multi-step research. Search results come from Sofya's own index. Search queries, the URLs you ask it to read and research questions are sent to Sofya.
+A hosted MCP server from Parallel with web search, page reading, research, evidence-backed decisions, image search and vertical search. Search objectives and queries, the URLs you ask it to read, and research, decision, image or vertical-search inputs are sent to Parallel. See Parallel's [Privacy Policy](https://parallel.ai/privacy-policy) and [Terms of Service](https://parallel.ai/terms-of-service) for data handling details.
 
-- **Documentation:** https://sofya.co/docs
-- **Cost:** Paid (prepaid credits, charged per call)
-- **Get API Key:** https://sofya.co/dashboard
-- **Best for:** Web search with domain and date filters, and reading pages or documents (PDF, Word, spreadsheets) as Markdown
+- **Documentation:** https://docs.parallel.ai/integrations/mcp
+- **Cost:** Free without an API key at lower rate limits; an API key adds `web_research` and higher limits (see [Parallel pricing](https://parallel.ai/pricing))
+- **Get API Key:** https://platform.parallel.ai
+- **Best for:** Web search and page reading without an API key, with optional research and higher limits for authenticated users
 
 #### Available Tools
 
-- `search`: Web or news search, optionally returning each result's page text
-- `fetch`: Read pages or documents as Markdown
-- `extract`: Get one specific answer from a page
-- `research`: Multi-step research returning a report with citations
+- `web_search` — Search the web and return relevant excerpts
+- `web_fetch` — Read specific URLs as relevant excerpts or full Markdown
+- `web_decisions` — Answer typed questions from current web evidence
+- `image_search` — Find images and their source pages (`fast` mode without a key)
+- `find_verticals`, `search_vertical` — Discover and search supported verticals
 
-The server also exposes `get_balance` and `buy_credits` for the account's credits.
+With an API key, the server also offers `web_research` (research one question and return an answer with citations) and `advanced` mode for `image_search`. The server also exposes `send_feedback` for reporting tool issues.
 
 #### Setup
 
-**Method 1: CLI command (Remote MCP)**
+**Method 1: CLI command (Remote MCP, no key)**
 
 ```bash
-qwen mcp add sofya \
-  -t http \
-  "https://mcp.sofya.co/mcp" \
-  -H "Authorization: Bearer ${SOFYA_API_KEY}"
+qwen mcp add parallel -t http "https://mcp.parallel.ai/mcp"
 ```
 
-**Method 2: `settings.json` (Remote MCP)**
+**Method 2: `settings.json` (Remote MCP, no key)**
 
 ```json
 {
   "mcpServers": {
-    "sofya": {
-      "httpUrl": "https://mcp.sofya.co/mcp",
+    "parallel": {
+      "httpUrl": "https://mcp.parallel.ai/mcp"
+    }
+  }
+}
+```
+
+**Method 3: CLI command (Remote MCP, with key)**
+
+```bash
+qwen mcp add parallel \
+  -t http \
+  "https://mcp.parallel.ai/mcp" \
+  -H "Authorization: Bearer ${PARALLEL_API_KEY}"
+```
+
+**Method 4: `settings.json` (Remote MCP, with key)**
+
+```json
+{
+  "mcpServers": {
+    "parallel": {
+      "httpUrl": "https://mcp.parallel.ai/mcp",
       "headers": {
-        "Authorization": "Bearer ${SOFYA_API_KEY}"
+        "Authorization": "Bearer ${PARALLEL_API_KEY}"
       }
     }
   }
 }
 ```
 
-Replace `${SOFYA_API_KEY}` with your actual API key, or set it as an environment variable.
+Replace `${PARALLEL_API_KEY}` with your actual API key, or set it as an environment variable.
+Without an API key, use Method 1 or Method 2 and omit the `Authorization` header; sending an unset `${PARALLEL_API_KEY}` header returns HTTP 401.
 
 ---

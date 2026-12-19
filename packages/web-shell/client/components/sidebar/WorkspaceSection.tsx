@@ -56,6 +56,7 @@ import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
 import { shouldShowWorkspaceSessionsSkeleton } from './sidebar-workspace-priority';
 import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
 import { orderSessionFamilies } from './session-family-time';
+import { useSidebarOrderFreeze } from './use-sidebar-order-freeze';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import {
@@ -961,7 +962,7 @@ export function WorkspaceSection({
         .map((session) => mapSession?.(session) ?? session),
     [mapSession, sessions],
   );
-  const searchedSessions = useMemo(() => {
+  const rawSearchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     if (!query) return orderSessionFamilies(scopedSessions, sortBy);
     const localMatches = scopedSessions.filter((session) => {
@@ -993,6 +994,11 @@ export function WorkspaceSection({
     sourceType,
     sortBy,
   ]);
+  const { orderedSessions: searchedSessions, anchorRef: sessionListRef } =
+    useSidebarOrderFreeze(rawSearchedSessions, {
+      resetKey: `${workspace.cwd}\0${sourceType ?? ''}\0${sortBy ?? ''}\0${reloadToken}`,
+      disabled: searchActive || sortBy === 'createdAt' || !renderSessions,
+    });
   const stackPageSessions = useMemo(() => {
     const ids = new Set(scopedSessions.map((session) => session.sessionId));
     const extras = searchedSessions.filter(
@@ -1615,6 +1621,7 @@ export function WorkspaceSection({
       wrapHeader={wrapHeader}
       renderBody={renderSessions}
       bodyHidden={temporarilyCollapsed}
+      listRef={sessionListRef}
       listScope={
         searchActive || temporarilyCollapsed ? null : `${sourceType}:${sortBy}`
       }
