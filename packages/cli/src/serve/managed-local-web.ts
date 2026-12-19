@@ -29,6 +29,7 @@ export interface ManagedLocalOpsRuntimeContext {
   startedAt: string;
   javaPid?: number;
   harnessPid?: number;
+  harnessToken?: string;
   redactedSecrets?: readonly string[];
   runtimeInfo?: ManagedLocalOpsRuntimeInfo;
 }
