@@ -673,12 +673,16 @@ export async function handleRootCommand(
   registerExitConfig(config);
   initializeAbnormalExitTracking(config);
 
-  // SessionEnd has its own shutdown phase so unrelated cleanup cannot consume
-  // the hook's timeout budget before an upload starts.
-  registerSessionEndCleanup(async (reason) => {
-    await flushPendingAsyncRewakeHooks();
-    await activeInteractiveConfig.getHookSystem()?.fireSessionEndEvent(reason);
-  });
+  if (!host) {
+    // daemon/acp hosts own per-session Configs; the bootstrap host Config never
+    // hosts a user session and must not emit an extra SessionEnd hook.
+    // SessionEnd has its own shutdown phase so unrelated cleanup cannot consume
+    // the hook's timeout budget before an upload starts.
+    registerSessionEndCleanup(async (reason) => {
+      await flushPendingAsyncRewakeHooks();
+      await activeInteractiveConfig.getHookSystem()?.fireSessionEndEvent(reason);
+    });
+  }
 
   // daemon / acp 自带会话生命周期与身份来源，先于入口的 resume/终端启动流程分派。
   if (startupMode.kind === 'daemon') {

@@ -15,8 +15,10 @@ import type { CliArgs } from './config/config.js';
 import {} from './config/settings.js';
 import { createMockConfig } from './test-utils/mockConfig.js';
 import {
+  resetI18nService,
   SessionEndReason,
   startupProfiler,
+  stopConfigService,
   type Config,
   type HookSystem,
 } from '@qwen-code/core';
@@ -149,6 +151,7 @@ vi.mock('./utils/cleanup.js', async (importOriginal) => {
     registerSessionEndCleanup: vi.fn(),
     registerSyncCleanup: vi.fn(),
     registerTelemetryConfig: vi.fn(),
+    gracefulExit: vi.fn(async () => {}),
     runExitCleanupWithTimeout: vi.fn().mockResolvedValue(true),
   };
 });
@@ -187,8 +190,10 @@ describe('qwen.tsx main function cleanup', () => {
     } as unknown as ReturnType<typeof loadSettings>);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
+    resetI18nService();
+    await stopConfigService();
   });
 
   /**
@@ -235,6 +240,7 @@ describe('qwen.tsx main function cleanup', () => {
     const { startDeferredStartupCleanup } = await import(
       './utils/deferredStartupTasks.js'
     );
+    const { registerSessionEndCleanup } = await import('./utils/cleanup.js');
     acpMocks.runAcpServer.mockResolvedValue(undefined);
 
     setCliArgs({
@@ -255,6 +261,36 @@ describe('qwen.tsx main function cleanup', () => {
       undefined,
       { delayMs: 5000, ref: false },
     );
+    expect(registerSessionEndCleanup).not.toHaveBeenCalled();
+  });
+
+  it('does not register the root SessionEnd hook for the daemon host', async () => {
+    const { loadCliConfig } = await import('./config/config.js');
+    const { gracefulExit, registerSessionEndCleanup, runExitCleanupWithTimeout } =
+      await import('./utils/cleanup.js');
+    const { FrameworkFixture } = await import('./test-utils/frameworkFixture.js');
+    const run = vi.fn(async () => {});
+    const createSdkServer = vi
+      .spyOn(FrameworkFixture.prototype, 'createSdkServer')
+      .mockReturnValue({ run } as never);
+    vi.mocked(runExitCleanupWithTimeout).mockResolvedValue(true);
+    vi.mocked(gracefulExit).mockResolvedValue(undefined as never);
+
+    setCliArgs({
+      sdk: true,
+      promptInteractive: undefined,
+    });
+    vi.mocked(loadCliConfig).mockResolvedValue(buildMockConfig());
+
+    try {
+      await runCliStartup();
+
+      expect(createSdkServer).toHaveBeenCalledOnce();
+      expect(run).toHaveBeenCalledOnce();
+      expect(registerSessionEndCleanup).not.toHaveBeenCalled();
+    } finally {
+      createSdkServer.mockRestore();
+    }
   });
 
   // skip: 现存失败
