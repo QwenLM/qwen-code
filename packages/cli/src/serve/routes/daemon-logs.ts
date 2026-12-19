@@ -86,15 +86,19 @@ const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
   `(${SENSITIVE_KEY_ALT}\\s*[:=]\\s*)(?!\\[REDACTED\\])([^\\s,;"'&}\\]]+)`,
   'gi',
 );
-// JSON-escaped pairs (`{\"password\":\"v\"}`) hide the colon behind a backslash,
-// so the plain patterns never reach them. A closing escaped quote only ends the
-// value when a delimiter follows, which keeps an inner escaped quote inside the
-// redacted span; otherwise the value runs to end-of-line. The replacement keeps
-// the escaped quoting so the log line stays parseable.
-const ESCAPED_JSON_KV_RE = new RegExp(
-  String.raw`(\\["'][A-Za-z0-9_.-]*(?:${SENSITIVE_KEY_ALT}|(?:proxy-)?authorization)\\["']\s*[:=]\s*)(?!\\["']\[REDACTED\])(?:\\["'](?:(?:[^"\\\r\n]|\\.)*\\["'](?=[,}\s]|$)|(?:[^"\\\r\n]|\\.)*\\?$)|[^\s,;"'&}\]]+)`,
-  'gi',
+// JSON-escaped pairs (`{\"password\":\"v\"}`, deeper `\\\"…\\\"`, `\u0022…`)
+// hide the colon behind escapes, so the plain patterns never reach them. A quote
+// token carries its escape depth in its backslash run, so a value closes at the
+// next token spelled the same way: deeper inner quotes stay inside the redacted
+// span, while sibling fields at the same depth survive.
+const ESCAPED_QUOTE_TOKEN_RE = /\\+["']|\\u002[27]/gi;
+// Escaped keys are free-form text (`auth/api_key`, `api key`, `用户password`), so
+// separators inside the sensitive suffix may be any whitespace or punctuation.
+const ESCAPED_KEY_SUFFIX_RE = new RegExp(
+  `(?:${SENSITIVE_KEY_ALT.replace(/\[_-\]\?/g, '[\\s_-]*')}|(?:proxy-)?authorization)$`,
+  'i',
 );
+const ESCAPED_COLON_RE = /\s*(?:[:=]|\\u003a)\s*/iy;
 const SK_TOKEN_RE = /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{20,}\b/g;
 const GITHUB_PAT_RE = /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g;
@@ -121,9 +125,76 @@ function findFrom(
   return match;
 }
 
+// Scans escaped quote tokens once and redacts sensitive values between matching
+// tokens, so escape depth, inner escaped quotes and sibling fields are handled
+// without a greedy regex that could swallow the rest of the line.
+function redactEscapedJsonPairs(line: string): string {
+  const tokens: Array<{ start: number; end: number; text: string }> = [];
+  ESCAPED_QUOTE_TOKEN_RE.lastIndex = 0;
+  for (
+    let match = ESCAPED_QUOTE_TOKEN_RE.exec(line);
+    match;
+    match = ESCAPED_QUOTE_TOKEN_RE.exec(line)
+  ) {
+    tokens.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      text: match[0],
+    });
+  }
+
+  let out = '';
+  let cursor = 0;
+  let index = 0;
+  while (index < tokens.length - 2) {
+    const keyOpen = tokens[index]!;
+    const keyClose = tokens[index + 1]!;
+    const key = line.slice(keyOpen.end, keyClose.start);
+    if (!key || key.includes(':') || !ESCAPED_KEY_SUFFIX_RE.test(key)) {
+      index += 1;
+      continue;
+    }
+    ESCAPED_COLON_RE.lastIndex = keyClose.end;
+    const colon = ESCAPED_COLON_RE.exec(line);
+    if (!colon) {
+      index += 1;
+      continue;
+    }
+    let valueStart = ESCAPED_COLON_RE.lastIndex;
+    const valueOpen = tokens[index + 2]!;
+    let valueEnd: number;
+    let next: number;
+    if (valueOpen.start === valueStart) {
+      valueStart = valueOpen.end;
+      let closing = index + 3;
+      while (
+        closing < tokens.length &&
+        tokens[closing]!.text !== valueOpen.text
+      ) {
+        closing += 1;
+      }
+      valueEnd = closing < tokens.length ? tokens[closing]!.start : line.length;
+      next = closing + 1;
+    } else {
+      valueEnd = valueStart;
+      while (valueEnd < line.length && !/[,}\s]/.test(line[valueEnd]!)) {
+        valueEnd += 1;
+      }
+      next = index + 2;
+    }
+    if (valueEnd <= valueStart) {
+      index += 1;
+      continue;
+    }
+    out += `${line.slice(cursor, valueStart)}[REDACTED]`;
+    cursor = valueEnd;
+    index = next;
+  }
+  return out ? out + line.slice(cursor) : line;
+}
+
 function redactSingleLogLine(line: string): string {
-  return line
-    .replace(ESCAPED_JSON_KV_RE, '$1\\"[REDACTED]\\"')
+  return redactEscapedJsonPairs(line)
     .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
     .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
     .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')

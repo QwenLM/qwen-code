@@ -788,6 +788,73 @@ describe('registerDaemonLogsRoutes', () => {
     expect(combined).toContain(String.raw`\"tokens\":1500`);
   });
 
+  it('redacts escaped pairs at any depth and prefix while keeping sibling and trailing fields', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'escaped-siblings.log');
+    const header = '2026-12-19T00:00:5';
+    const doubleEscaped = JSON.stringify(
+      JSON.stringify(
+        JSON.stringify({ password: 'doubleEscSecret', user: 'alice' }),
+      ),
+    );
+    const lines = [
+      String.raw`${header}0.000Z [WARN] [DAEMON] payload={\"password\":\"sibSecretOne\",\"user\":\"BENIGN_AFTER_ESCAPED_ALICE\"}`,
+      String.raw`${header}1.000Z [WARN] [DAEMON] \"password\":\"sibSecretTwo\"status=200`,
+      String.raw`${header}2.000Z [WARN] [DAEMON] payload={\"password\":\"abc \\\"def ghij\"}`,
+      `${header}3.000Z [WARN] [DAEMON] payload=${doubleEscaped}`,
+      String.raw`${header}4.000Z [WARN] [DAEMON] {\"auth/api_key\":\"sibSlash\",\"api key\":\"sibSpace\",\"user@password\":\"sibAt\",\"用户password\":\"sibUnicode\",\"$password\":\"sibDollar\"}`,
+      String.raw`${header}5.000Z [WARN] [DAEMON] {\u0022password\u0022:\u0022sibUnicodeQuote\u0022}`,
+      String.raw`${header}6.000Z [WARN] [DAEMON] {\"password\"\u003a\"sibUnicodeColon\"}`,
+      String.raw`${header}7.000Z [INFO] [DAEMON] benign={\"token_type\":\"opaque\",\"tokens\":1500,\"password_policy\":\"strict\"}`,
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    for (const secret of [
+      'sibSecretOne',
+      'sibSecretTwo',
+      'doubleEscSecret',
+      'sibSlash',
+      'sibSpace',
+      'sibAt',
+      'sibUnicode',
+      'sibDollar',
+      'sibUnicodeQuote',
+      'sibUnicodeColon',
+      'def ghij',
+    ]) {
+      expect(combined).not.toContain(secret);
+      const probeRes = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(
+        ((await probeRes.json()) as DaemonLogsResponse).returnedCount,
+      ).toBe(0);
+    }
+
+    // Sibling and trailing fields survive redaction and stay searchable.
+    for (const benign of [
+      'BENIGN_AFTER_ESCAPED_ALICE',
+      'status=200',
+      String.raw`\"token_type\":\"opaque\"`,
+      String.raw`\"tokens\":1500`,
+      String.raw`\"password_policy\":\"strict\"`,
+    ]) {
+      expect(combined).toContain(benign);
+    }
+    const benignProbe = await fetch(
+      `${url}/daemon/logs?search=BENIGN_AFTER_ESCAPED_ALICE`,
+    );
+    expect(
+      ((await benignProbe.json()) as DaemonLogsResponse).returnedCount,
+    ).toBe(1);
+  });
+
   it('runs redaction in linear time on adversarial inputs without ReDoS', () => {
     const adversarial = [
       `Authorization:${' '.repeat(50_000)}x`,
