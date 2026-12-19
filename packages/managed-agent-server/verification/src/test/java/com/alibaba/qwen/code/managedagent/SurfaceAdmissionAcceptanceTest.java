@@ -358,7 +358,8 @@ public class SurfaceAdmissionAcceptanceTest {
                 .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_POLL
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_REPLY
-                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_ABANDON);
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_ABANDON
+                        && entry != SurfaceRegistry.INTERNAL_MANAGED_OPS_STATUS);
     }
 
     public static Stream<SurfaceRegistry> refusalProbedRoutes() {
@@ -426,6 +427,7 @@ public class SurfaceAdmissionAcceptanceTest {
             }
             case INTERNAL_CLIENT_FILES -> expect(entry, null, 403, "client_files_credential_invalid");
             case INTERNAL_HARNESS_WORK -> expect(entry, null, 403, "harness_work_poller_refused");
+            case INTERNAL_MANAGED_OPS -> expect(entry, null, 403, "managed_ops_refused");
             case PERSONAL_MEMORY -> {
                 expect(entry, null, 401, "actor_required");
                 expect(entry, STRANGER, 503, "memory_disabled");

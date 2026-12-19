@@ -70,6 +70,8 @@ public enum SurfaceRegistry {
             Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_REPLY)),
     INTERNAL_HARNESS_WORK_ABANDON(Method.POST, "/internal/managed-harness-work/v1/claims:abandon",
             Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_ABANDON)),
+    INTERNAL_MANAGED_OPS_STATUS(Method.GET, "/internal/managed-ops/v1/status",
+            Surface.INTERNAL, RuleClass.INTERNAL_MANAGED_OPS, EnumSet.of(Capability.MANAGED_OPS_STATUS)),
     INTERNAL_SIDE_QUERY_INPUT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/input",
             Surface.INTERNAL, RuleClass.INTERNAL_SIDE_QUERY, EnumSet.of(Capability.STORE_SIDE_QUERY)),
@@ -1028,6 +1030,7 @@ public enum SurfaceRegistry {
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
         INTERNAL_CLIENT_FILES_MCP,
         HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON,
+        MANAGED_OPS_STATUS,
         MEMORY_STORE_CREATE, MEMORY_STORE_LIST, STORE_MEMORY_QUERY,
         SESSION_CONTEXT_USAGE, SESSION_MODEL_STATISTICS, SESSION_MODEL_ATTEMPTS,
         SESSION_RESOURCES, SESSION_AGENT_TRACE,
@@ -1223,6 +1226,12 @@ public enum SurfaceRegistry {
          * is the only admission ({@code 403 harness_work_poller_refused} without it).
          */
         INTERNAL_HARNESS_WORK,
+        /**
+         * The internal control-plane operational status probe: no actor or tenant;
+         * the Harness bearer token is its admission ({@code 403 managed_ops_refused}
+         * without it).
+         */
+        INTERNAL_MANAGED_OPS,
         /** Authenticated tenant actor, restricted to that actor's personal Store. */
         PERSONAL_MEMORY,
         /** Authenticated tenant actor, restricted to that actor's own user instructions. */
