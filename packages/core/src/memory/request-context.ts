@@ -12,7 +12,12 @@ import {
   wrapSystemReminder,
 } from '../core/environmentContext.js';
 import { estimateTextTokens } from '../utils/request-tokenizer/textTokenizer.js';
-import { INDEX_ALSO_OPEN, INDEX_HOOK_SEPARATOR } from './index-budget.js';
+import {
+  INDEX_ALSO_OPEN,
+  INDEX_HOOK_SEPARATOR,
+  INDEX_SCAN_CAP_NOTICE_START,
+  INDEX_TRUNCATION_NOTICE_START,
+} from './index-budget.js';
 
 export { AUTO_MEMORY_SNAPSHOT_METADATA } from '../core/environmentContext.js';
 
@@ -161,6 +166,17 @@ const UPDATE_V1 = UPDATE_PREFIX + 'v1 after ';
 const UPDATE_NOTE =
   'Catalog data only. Replace entries by index and path. Remove means no longer listed, never delete files.';
 const MAX_UPDATES = 8;
+const REPLACE_WARNING = 'Replace index warning: ';
+
+function isIndexWarning(line: string): boolean {
+  return (
+    line.startsWith(INDEX_TRUNCATION_NOTICE_START.trimStart()) ||
+    line.startsWith(INDEX_SCAN_CAP_NOTICE_START.trimStart()) ||
+    /^> WARNING: MEMORY\.md is \d+ (?:lines|UTF-16 code units)\b.*\. Only part of it was loaded\./.test(
+      line,
+    )
+  );
+}
 
 export function isMemoryCatalogUpdate(part: Part): boolean {
   return (
@@ -170,34 +186,51 @@ export function isMemoryCatalogUpdate(part: Part): boolean {
   );
 }
 
+interface CatalogSection {
+  entries: Map<string, string>;
+  warning?: string;
+}
+
 interface Catalog {
   layout: string;
-  sections: Map<string, Map<string, string>>;
+  sections: Map<string, CatalogSection>;
 }
 
 function parseCatalog(text: string): Catalog | undefined {
   if (!text.startsWith(AUTO_MEMORY_SNAPSHOT_PREFIX)) return undefined;
   const sections: Catalog['sections'] = new Map();
   const layout: string[] = [];
-  let entries: Map<string, string> | undefined;
+  let section: CatalogSection | undefined;
   let inRun = false;
   for (const line of text.split('\n')) {
     const key = entryPath(line);
     if (key) {
       // One contiguous run per generated index. Never move an entry across
       // a warning, placeholder or other non-entry line.
-      if (!entries || entries.has(key) || (!inRun && entries.size))
+      if (
+        !section ||
+        section.entries.has(key) ||
+        (!inRun && section.entries.size)
+      )
         return undefined;
       if (!inRun) layout.push('\0');
-      entries.set(key, line);
+      section.entries.set(key, line);
       inRun = true;
       continue;
     }
     if (line.includes('\0')) return undefined;
     if (line.startsWith('## ') && line.endsWith('/MEMORY.md')) {
       if (sections.has(line)) return undefined;
-      entries = new Map();
-      sections.set(line, entries);
+      section = { entries: new Map() };
+      sections.set(line, section);
+    } else if (section && isIndexWarning(line)) {
+      // Keep the warning's position structural. A second notice or an
+      // unexpected location cannot be addressed by a single replacement.
+      if (section.warning || layout.at(-1) !== '' || layout.at(-2) !== '\0')
+        return undefined;
+      section.warning = line;
+      layout.push('\0warning');
+      continue;
     }
     inRun = false;
     layout.push(line);
@@ -213,15 +246,17 @@ function updateHeader(parent: string): string {
 
 function diffCatalog(previous: Catalog, current: Catalog): string[] {
   const lines: string[] = [];
-  for (const [heading, entries] of current.sections) {
+  for (const [heading, { entries, warning }] of current.sections) {
     const old = previous.sections.get(heading)!;
     const changes: string[] = [];
     for (const [key, line] of entries) {
-      if (old.get(key) !== line) changes.push(line);
+      if (old.entries.get(key) !== line) changes.push(line);
     }
-    for (const key of old.keys()) {
+    for (const key of old.entries.keys()) {
       if (!entries.has(key)) changes.push('Remove ' + key);
     }
+    if (warning && warning !== old.warning)
+      changes.push(REPLACE_WARNING + warning);
     if (changes.length) lines.push(heading, ...changes);
   }
   return lines;
@@ -236,17 +271,27 @@ function applyUpdate(catalog: Catalog, parent: string, text: string): boolean {
     lines.at(-1) !== '</system-reminder>'
   )
     return false;
-  let entries: Map<string, string> | undefined;
+  let section: CatalogSection | undefined;
   let changed = false;
   for (const line of lines.slice(3, -1)) {
     if (catalog.sections.has(line)) {
-      entries = catalog.sections.get(line);
+      section = catalog.sections.get(line);
       continue;
     }
-    if (!entries) return false;
+    if (!section) return false;
+    if (line.startsWith(REPLACE_WARNING)) {
+      const warning = line.slice(REPLACE_WARNING.length);
+      if (!section.warning || !isIndexWarning(warning)) return false;
+      section.warning = warning;
+      changed = true;
+      continue;
+    }
     const key = entryPath(line);
-    if (key) entries.set(key, line);
-    else if (!line.startsWith('Remove ') || !entries.delete(line.slice(7)))
+    if (key) section.entries.set(key, line);
+    else if (
+      !line.startsWith('Remove ') ||
+      !section.entries.delete(line.slice(7))
+    )
       return false;
     changed = true;
   }

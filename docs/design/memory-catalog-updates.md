@@ -8,7 +8,9 @@ After [stable snapshots](stable-memory-catalog-snapshots.md), changing one visib
 
 ## Design
 
-Keep the first full snapshot. Compare visible entries by index heading and encoded relative path. The ordered headings identify the roots in the rendered scopes. Reject ambiguous roots or keys. Compare all other text exactly, including warnings. Entry order alone adds nothing.
+Keep the first full snapshot. Compare visible entries by index heading and encoded relative path. The ordered headings identify the roots in the rendered scopes. Reject ambiguous roots or keys. Entry order alone adds nothing.
+
+A generated truncation or scan warning can change when a description shrinks or an unseen file leaves the scan. Replace the entire warning under its index heading, even when no visible entry changed. Replay applies the replacement before the next comparison. A warning appearing, disappearing, moving or becoming ambiguous still requires a full snapshot. Compare all other text exactly.
 
 Append a marked, versioned update linked to the preceding block by its text digest. Each heading groups replacement entries and removals from the visible index. Removal never deletes a file. Keep index data inside the reminder envelope. The model applies updates in order after the latest full snapshot.
 

@@ -18,7 +18,10 @@ import {
   withoutAutoMemorySnapshots,
 } from './request-context.js';
 import { buildAutoMemoryIndexContext } from './prompt.js';
-import { rebuildManagedAutoMemoryIndex } from './indexer.js';
+import {
+  buildManagedAutoMemoryIndex,
+  rebuildManagedAutoMemoryIndex,
+} from './indexer.js';
 import { getAutoMemoryIndexPath, getAutoMemoryRoot } from './paths.js';
 import { REATTACH_BOUNDARY_METADATA } from '../services/image-payload-references.js';
 
@@ -245,6 +248,56 @@ describe('incremental legacy catalogs', () => {
       memoryDir: '/user',
       indexContent: entries[0],
     });
+
+  it('updates the generated truncation warning with two edits, then with a scan-count change alone', () => {
+    const docs = Array.from({ length: 205 }, (_, i) => ({
+      scope: 'project' as const,
+      type: 'project' as const,
+      relativePath: `notes/${i}.md`,
+      filePath: `/project/notes/${i}.md`,
+      filename: `${i}.md`,
+      title: `Topic ${i}`,
+      description: 'detail '.repeat(16).trim(),
+      category: 'uncategorized' as const,
+      keywords: [],
+      usageScenarios: [],
+      body: '',
+      mtimeMs: 0,
+    }));
+    const history: Content[] = [];
+    const send = () => {
+      const index = buildManagedAutoMemoryIndex(
+        docs.slice(0, 200),
+        undefined,
+        docs.slice(200),
+        true,
+      );
+      const catalog = buildAutoMemoryIndexContext('/project', index, {
+        memoryDir: '/user',
+        indexContent: entries[0],
+      });
+      const snapshot = getAutoMemorySnapshot(history, catalog)!;
+      appendAutoMemorySnapshot(history, snapshot);
+      const restored = restoreMemoryCatalogs(structuredClone(history));
+      expect(getAutoMemorySnapshot(restored, catalog)).toBeUndefined();
+      const warning = index.split('\n').at(-1)!;
+      expect(warning).toContain('UTF-16 code units');
+      expect(snapshot.text).toContain(warning);
+      return snapshot.text!;
+    };
+    const base = send();
+    for (const doc of docs.slice(0, 2))
+      doc.description = doc.description.slice(0, -3);
+    const edit = send();
+    expect(edit).toContain('update v1');
+    expect(edit.match(/^- \[/gm)).toHaveLength(2);
+    expect(edit).not.toContain('/user/MEMORY.md');
+    expect(edit.length).toBeLessThan(base.length / 10);
+    docs.pop();
+    const countOnly = send();
+    expect(countOnly).toContain('Dropped 4 of 204 topic files');
+    expect(countOnly).not.toMatch(/^- \[|^Remove /m);
+  });
 
   it('reconstructs each visible set across eviction, return, reorder and an empty reset', () => {
     const history: Content[] = [];
