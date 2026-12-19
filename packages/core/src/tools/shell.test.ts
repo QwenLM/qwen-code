@@ -111,6 +111,10 @@ import * as workspaceContextUtils from '../utils/workspaceContext.js';
 import { ToolErrorType } from './tool-error.js';
 import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { OUTPUT_UPDATE_INTERVAL_MS, parseNumstat } from './shell.js';
+import {
+  SHELL_OUTPUT_UNTRUSTED_FRAMING,
+  SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX,
+} from './shell-output-framing.js';
 import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
@@ -3683,8 +3687,11 @@ describe('ShellTool', () => {
         exitCode: 7,
       });
 
+      // The result opens with the untrusted-content framing (#17318); the
+      // labels follow it.
       expect(result.llmContent).toBe(
         [
+          ...SHELL_OUTPUT_UNTRUSTED_FRAMING,
           'Directory: (root)',
           'Output (stdout and stderr combined): EXPECTED_FAILURE',
           'Execution Error: (none)',
@@ -4561,6 +4568,10 @@ describe('ShellTool', () => {
       const TRUNCATED = 'Tool output was too large and has been truncated';
       const ADVISORY = 'this foreground command ran for 60s';
       const recordReminderReserve = 2 + SHELL_RECORD_ARTIFACT_REMINDER.length;
+      // The untrusted-content framing at the head of a result (#17318): its
+      // char cost takes part in the band math.
+      const untrustedFramingChars =
+        SHELL_OUTPUT_UNTRUSTED_FRAMING_PREFIX.length;
 
       /** Runs `mid-output-cmd` to `output`/`exitCode` after 60s of faked Date/performance (so the advisory appends). */
       const runPastAdvisory = (output: string, exitCode = 0) => {
@@ -4809,7 +4820,9 @@ describe('ShellTool', () => {
         it('still delivers a band-fitting body whole with the advisory', async () => {
           // Guards against over-shrinking: a body comfortably under
           // budget-minus-advisory is delivered whole, advisory included.
-          const output = 'x'.repeat(29_000 - recordReminderReserve);
+          const output = 'x'.repeat(
+            29_000 - recordReminderReserve - untrustedFramingChars,
+          );
           const result = await runPastAdvisory(output);
 
           expect(result.outputBudgetApplied).toBe(true);
