@@ -5,8 +5,15 @@
  */
 
 /** Shared DingTalk protocol constants and frame codecs (no ChannelBase dependency). */
+
+// Shared so the managed card path's token provider and the Legacy proactive send
+// use one copy of the endpoint and the load-bearing errcode set (H5e of #12827).
+// The Legacy getProactiveToken behavior is unchanged; DingtalkAdapter re-exports
+// these for its existing consumers.
 export const TOKEN_API = 'https://oapi.dingtalk.com/gettoken';
 
+// Shared with the managed adapter's webhook send so both paths validate the
+// sessionWebhook host against the same allowlist.
 export const ROBOT_MESSAGE_HOSTS: ReadonlySet<string> = new Set([
   'api.dingtalk.com',
   'oapi.dingtalk.com',

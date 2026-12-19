@@ -9,6 +9,9 @@ import { splitMarkdown } from '@qwen-code/channel-base/markdown-chunks';
 
 /** Shared WeCom intelligent-bot protocol constants, codecs, and outbound helpers. */
 export const WECOM_AUTHENTICATION_TIMEOUT_MS = 30_000;
+// The Legacy channel's per-message markdown budgets. A managed ledger segment can
+// exceed them, so the managed deps split it with the same structure-aware splitter
+// and one receipt still covers the whole segment.
 export const WECOM_MARKDOWN_CHUNK_BYTES = 3800;
 export const WECOM_MARKDOWN_MAX_CHUNK_BYTES = 20_000;
 
@@ -45,6 +48,9 @@ export function createWeComSdkLogger(prefix: string): WeComSdkLogger {
   };
 }
 
+// A send failure after some chunks were delivered stays unknown (partially
+// delivered, not never sent); the managed adapter's all-unknown classification
+// already guarantees that, so this helper only orders the chunks.
 export function splitWeComMarkdown(text: string, prefix = ''): string[] {
   if (!text) return [];
   const overhead = Buffer.byteLength(prefix, 'utf8');
@@ -100,7 +106,13 @@ export interface WeComInboundIdentity {
 /**
  * Extract normalized sender/chat routing fields from a WeCom bot frame body.
  * Single-chat frames may omit `chatid`, in which case WeCom addresses the
- * conversation by `from.userid`.
+ * conversation by `from.userid` — the SDK's send contract and the Legacy channel
+ * both do this.
+ *
+ * `trim` selects the caller's pre-existing string semantics rather than
+ * normalizing them: the managed path trimmed these fields, while the Legacy
+ * `getString` returned them verbatim, so each call site keeps the behavior its
+ * own tests pin.
  */
 export function extractWeComInboundIdentity(
   body: Record<string, unknown>,
