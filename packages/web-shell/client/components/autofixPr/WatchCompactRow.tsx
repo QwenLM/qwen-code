@@ -146,7 +146,30 @@ function activityLabel(
   return key ? t(key) : value;
 }
 
+function watchDisplayPhase(
+  watch: DaemonAutofixPrWatch,
+): AutofixPrWatchPhase | NonNullable<DaemonAutofixPrWatch['health']> {
+  const terminal = watch.stopped ?? (watch.ended ? 'ended' : undefined);
+  return terminal ?? watch.health ?? watchPhase(watch);
+}
+
 function phaseText(watch: DaemonAutofixPrWatch, t: Translate): string {
+  const terminal = watch.stopped ?? (watch.ended ? 'ended' : undefined);
+  if (terminal) {
+    switch (terminal) {
+      case 'merged':
+        return t('autofixPrWatches.phase.merged');
+      case 'closed':
+        return t('autofixPrWatches.phase.closed');
+      case 'ended':
+        return t('autofixPrWatches.phase.ended', {
+          reason: watch.ended?.reason ?? '',
+        });
+    }
+  }
+  if (watch.health) {
+    return t(`autofixPrWatches.health.${watch.health}`);
+  }
   const phase = watchPhase(watch);
   switch (phase) {
     case 'merged':
@@ -181,19 +204,27 @@ function phaseText(watch: DaemonAutofixPrWatch, t: Translate): string {
   }
 }
 
-function phaseTone(phase: AutofixPrWatchPhase): string {
+function phaseTone(
+  phase: AutofixPrWatchPhase | NonNullable<DaemonAutofixPrWatch['health']>,
+): string {
   switch (phase) {
     case 'fixing':
       return styles.toneRunning ?? '';
     case 'watching':
+    case 'initializing':
       return styles.toneReady ?? '';
     case 'abandonedFix':
     case 'idle':
+    case 'stalled':
+    case 'degraded':
+    case 'needs_human':
+    case 'paused':
       return styles.toneAttention ?? '';
     case 'merged':
     case 'closed':
     case 'ended':
     case 'unscheduled':
+    case 'completed':
       return styles.toneMuted ?? '';
   }
 }
@@ -214,6 +245,17 @@ function catalogStatus(
   item: ClassifiedFleetPr,
   t: Translate,
 ): { label: string; tone: string } {
+  const health = item.watchEntry?.watch.health;
+  const healthLabel = health
+    ? t(`autofixPrWatches.health.${health}`)
+    : undefined;
+  const attentionHealthLabel =
+    health === 'stalled' ||
+    health === 'degraded' ||
+    health === 'paused' ||
+    health === 'needs_human'
+      ? healthLabel
+      : undefined;
   switch (item.bucket) {
     case 'ready_to_merge':
       return {
@@ -227,7 +269,7 @@ function catalogStatus(
             ? t('watchFleet.badge.needsHumanCount', {
                 count: item.needsHumanCount,
               })
-            : t('watchFleet.badge.needsHuman'),
+            : (attentionHealthLabel ?? t('watchFleet.badge.needsHuman')),
         tone: styles.toneAttention,
       };
     case 'auditing':
@@ -250,7 +292,10 @@ function catalogStatus(
         tone: styles.toneQueued,
       };
     case 'watching':
-      return { label: t('watchFleet.badge.watching'), tone: styles.toneReady };
+      return {
+        label: healthLabel ?? t('watchFleet.badge.watching'),
+        tone: styles.toneReady,
+      };
     case 'unwatched':
       return { label: t('watchFleet.badge.unwatched'), tone: styles.toneMuted };
   }
@@ -280,10 +325,10 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
     case 'watch': {
       const { row } = props;
       const { watch } = row;
-      const phase = watchPhase(watch);
+      const displayPhase = watchDisplayPhase(watch);
       prKey = watchPrUrlKey(watch) ?? row.key;
       prHref = watch.url || undefined;
-      chip = { label: phaseText(watch, t), tone: phaseTone(phase) };
+      chip = { label: phaseText(watch, t), tone: phaseTone(displayPhase) };
 
       const facts = [
         t('autofixPrWatches.pushes', {
@@ -516,7 +561,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
                 className={`${styles.chip}${chip.tone ? ` ${chip.tone}` : ''}`}
                 data-phase={
                   props.kind === 'watch'
-                    ? watchPhase(props.row.watch)
+                    ? watchDisplayPhase(props.row.watch)
                     : undefined
                 }
               >
