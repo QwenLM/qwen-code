@@ -356,6 +356,7 @@ function persistWorkspaceCiGuardPatch(
   atomicWriteFileSync(
     settingsPath,
     `${JSON.stringify(existingObj, null, 2)}\n`,
+    { noFollow: true },
   );
 }
 

@@ -98,20 +98,35 @@ export function useCiGuardInboxAlerts(input: {
                 buildStatusUrl(baseUrl ?? '', target.id),
                 { headers },
               );
-              if (!res.ok) return null;
+              if (!res.ok) return { target, ok: false as const };
               const status = (await res.json()) as DaemonAutofixCiStatus;
-              return mapCiGuardStatusToAlert(target.cwd, status);
+              return {
+                target,
+                ok: true as const,
+                alert: mapCiGuardStatusToAlert(target.cwd, status),
+              };
             } catch {
-              return null;
+              return { target, ok: false as const };
             }
           }),
         );
         if (cancelled) return;
-        setState({
-          alerts: results.filter(
-            (entry): entry is EventInboxCiGuardAlert => entry !== null,
-          ),
-          loaded: true,
+        setState((prev) => {
+          const alerts: EventInboxCiGuardAlert[] = [];
+          for (const result of results) {
+            if (result.ok) {
+              if (result.alert) alerts.push(result.alert);
+              continue;
+            }
+            // Keep the last known alert for this workspace on a transient
+            // failed poll instead of silently resolving it away.
+            for (const stale of prev.alerts) {
+              if (stale.workspaceCwd === result.target.cwd) {
+                alerts.push(stale);
+              }
+            }
+          }
+          return { alerts, loaded: true };
         });
       } finally {
         inFlight = false;

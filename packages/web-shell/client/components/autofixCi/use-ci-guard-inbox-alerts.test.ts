@@ -249,6 +249,14 @@ describe('useCiGuardInboxAlerts', () => {
     });
     expect(mockFetch.mock.calls.length).toBeGreaterThan(initialCalls);
 
+    // A transient failed poll keeps the last known alert for that workspace.
+    mockFetch.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.alerts).toHaveLength(1);
+
     rerender({ enabled: false });
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);

@@ -230,7 +230,9 @@ class AutofixCiInvocation extends BaseToolInvocation<
       command,
       rootCommand: 'qwen',
       hideAlwaysAllow:
-        this.shellAsks || !READ_ONLY_COMMANDS.has(this.params.command),
+        this.shellAsks ||
+        !READ_ONLY_COMMANDS.has(this.params.command) ||
+        this.params.apply_rerun === true,
       onConfirm: async (_outcome: ToolConfirmationOutcome) => {
         // One-shot confirmation.
       },

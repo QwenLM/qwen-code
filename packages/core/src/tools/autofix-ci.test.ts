@@ -122,6 +122,15 @@ describe('AutofixCiTool', () => {
       await publishInv.getConfirmationDetails(new AbortController().signal),
     ).toMatchObject({ hideAlwaysAllow: true });
 
+    const probeRerunInv = tool.build({
+      command: 'probe',
+      branch: 'main',
+      apply_rerun: true,
+    });
+    expect(
+      await probeRerunInv.getConfirmationDetails(new AbortController().signal),
+    ).toMatchObject({ hideAlwaysAllow: true });
+
     const statusInv = tool.build({ command: 'status', branch: 'main' });
     expect(await statusInv.getDefaultPermission()).toBe('ask');
     expect(statusInv.requiresUserInteraction?.()).toBe(true);

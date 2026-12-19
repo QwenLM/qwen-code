@@ -227,10 +227,10 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
       try {
         raw = await ghAsync(['api', '--allow-escape-sequences', path]);
       } catch (err) {
-        const stderr = String(
+        const detail = `${String(
           (err as { stderr?: unknown } | null)?.stderr ?? '',
-        );
-        if (!stderr.includes('unknown flag')) throw err;
+        )} ${err instanceof Error ? err.message : ''}`;
+        if (!detail.includes('unknown flag')) throw err;
         raw = await ghAsync(['api', path]);
       }
       return tailJob(

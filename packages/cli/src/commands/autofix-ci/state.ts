@@ -15,7 +15,6 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -243,21 +242,12 @@ export function resolveCloneRoot(cwd?: string): string {
 }
 
 export function readRegularJsonFile(filePath: string): unknown | null {
-  let fd: number;
+  const raw = readRegularTextFile(filePath);
+  if (raw === null) return null;
   try {
-    fd = openSync(filePath, constants.O_RDONLY | NO_FOLLOW);
-  } catch {
-    return null;
-  }
-  try {
-    const st = fstatSync(fd);
-    if (!st.isFile() || st.size > MAX_STATE_BYTES) return null;
-    const raw = readFileSync(fd, 'utf8');
     return JSON.parse(raw) as unknown;
   } catch {
     return null;
-  } finally {
-    closeSync(fd);
   }
 }
 
@@ -609,9 +599,17 @@ export async function withCiGuardLock<T>(
       let held = '';
       let mtimeMs = Date.now();
       try {
-        const st = statSync(paths.lockPath);
+        const st = lstatSync(paths.lockPath);
+        if (st.isSymbolicLink()) {
+          try {
+            unlinkSync(paths.lockPath);
+          } catch {
+            // Raced.
+          }
+          continue;
+        }
         mtimeMs = st.mtimeMs;
-        held = readFileSync(paths.lockPath, 'utf8');
+        held = readRegularTextFile(paths.lockPath) ?? '';
       } catch {
         continue; // Released meanwhile.
       }
@@ -619,7 +617,7 @@ export async function withCiGuardLock<T>(
         // Only break the exact stale token we judged; a fresh lock that
         // replaced it meanwhile must stay untouched.
         try {
-          const current = readFileSync(paths.lockPath, 'utf8');
+          const current = readRegularTextFile(paths.lockPath);
           if (current === held) unlinkSync(paths.lockPath);
         } catch {
           // Another process raced to remove or replace it.
@@ -642,7 +640,7 @@ export async function withCiGuardLock<T>(
     return await fn();
   } finally {
     try {
-      if (readFileSync(paths.lockPath, 'utf8') === token) {
+      if (readRegularTextFile(paths.lockPath) === token) {
         unlinkSync(paths.lockPath);
       }
     } catch {

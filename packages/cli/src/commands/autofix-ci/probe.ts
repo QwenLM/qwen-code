@@ -293,7 +293,7 @@ export async function runProbe(
     };
 
     if (!config.enabled) {
-      return persistAndReturn({
+      return {
         action: 'waiting',
         actionable: false,
         host: repoInfo.host,
@@ -305,7 +305,7 @@ export async function runProbe(
         checkedAt,
         reason:
           'Branch CI guard is disabled (ciGuard.enabled=false); skipping probe.',
-      });
+      };
     }
 
     const priorProbe = existingState.lastProbe;
