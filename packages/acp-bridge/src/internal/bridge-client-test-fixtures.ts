@@ -77,6 +77,7 @@ export function makeClient(
     undefined,
     undefined,
     undefined,
+    undefined,
     currentSessionTask?.updateWatch,
   );
 }

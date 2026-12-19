@@ -166,6 +166,11 @@ export const SERVE_STATUS_EXT_METHODS = {
   workspaceResource: 'qwen/status/workspace/resource',
 } as const;
 
+export {
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+  parseModelRouteHealthNotification,
+} from './model-route-health-notification.js';
+
 /**
  * The client capability (`clientCapabilities._meta`) naming the Mod row
  * sites a client draws. The child then runs each session's Mods on the

@@ -13553,12 +13553,10 @@ Other open files:
           turnEnded = true;
         })();
 
-        // Wait for the dispatch rather than counting microtasks: the depth
-        // grows whenever sendMessageStream gains an await.
-        await vi.waitFor(() => {
-          expect(mockMessageBus.request).toHaveBeenCalledTimes(1);
-        });
-        // Then give the generator ample time to run to its end if it (wrongly)
+        await vi.waitFor(() =>
+          expect(mockMessageBus.request).toHaveBeenCalledTimes(1),
+        );
+        // Give the generator ample time to run to its end if it (wrongly)
         // didn't wait for the hook delivery.
         for (let i = 0; i < 100; i++) {
           await Promise.resolve();
