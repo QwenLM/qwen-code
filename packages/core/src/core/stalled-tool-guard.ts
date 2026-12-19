@@ -28,6 +28,32 @@ type Decision =
 
 const WARNING_ROUNDS = 6;
 const RECOVERY_ROUNDS = 2;
+const POLL_INTERVAL_MS = 10_000;
+
+type SleepLaunch = { id: string; path: string; command: string };
+type WaitStatus = { name: string; args: object; output: string } | string;
+
+function runningSleepStatus(
+  sleep: SleepLaunch,
+  output: string,
+): string | undefined {
+  try {
+    const status = JSON.parse(output) as Record<string, unknown> | null;
+    if (
+      status?.['id'] !== sleep.id ||
+      status['command'] !== sleep.command ||
+      status['status'] !== 'running'
+    )
+      return;
+    // A fresh sleep changes these fields even when no work has advanced.
+    // Keep everything else so a progress update breaks the sequence.
+    for (const key of ['id', 'pid', 'toolUseId', 'startTime', 'updatedAt'])
+      delete status[key];
+    return JSON.stringify(status);
+  } catch {
+    return;
+  }
+}
 
 // Scope evidence to one live conversation turn. A batch earns at most one
 // strike, and only when every result supports the same conclusion.
@@ -40,8 +66,9 @@ export class StalledToolGuard {
   private storedChars = 0;
   private search?: { query: object; limit: number; output: string };
   private waitStarted?: number;
+  private sleep?: SleepLaunch;
   private lastStatusAt?: number;
-  private status?: { name: string; args: object; output: string };
+  private status?: WaitStatus;
   private pattern?: Pattern;
   private rounds = 0;
 
@@ -52,6 +79,7 @@ export class StalledToolGuard {
     this.search = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
+    this.sleep = undefined;
     this.lastStatusAt = undefined;
     this.pattern = undefined;
     this.rounds = 0;
@@ -104,7 +132,8 @@ export class StalledToolGuard {
       ) {
         if (
           started !== undefined ||
-          (this.lastStatusAt !== undefined && now - this.lastStatusAt >= 10_000)
+          (this.lastStatusAt !== undefined &&
+            now - this.lastStatusAt >= POLL_INTERVAL_MS)
         )
           this.reset();
         // The launch belongs to the wait sequence, so it only ends a streak
@@ -114,18 +143,42 @@ export class StalledToolGuard {
           this.rounds = 0;
         }
         this.waitStarted = now;
+        const id = /^id: ([^\r\n]+)/m.exec(output)?.[1];
+        const path = /^status file: ([^\r\n]+)/m.exec(output)?.[1];
+        this.sleep =
+          name === ToolNames.SHELL && id && path
+            ? { id, path, command: String(args['command']).trim() }
+            : undefined;
         return;
       }
       // A shell command prints the same thing while its side effects advance,
       // so only a tool that reports status gives evidence here.
+      const quick = started !== undefined && now - started < POLL_INTERVAL_MS;
+      const sleep =
+        name === ToolNames.READ_FILE && args['file_path'] === this.sleep?.path
+          ? this.sleep
+          : undefined;
       if (
-        started !== undefined &&
-        now - started < 10_000 &&
-        /(?:^|__)(?:get_status|check_status|check_progress)$/.test(name)
+        sleep ||
+        (quick &&
+          /(?:^|__)(?:get_status|check_status|check_progress)$/.test(name))
       ) {
-        const next = { name, args, output };
-        this.lastStatusAt = now;
-        results.push(isDeepStrictEqual(this.status, next) ? 'wait' : undefined);
+        let next: WaitStatus | undefined;
+        if (!sleep) {
+          next = { name, args, output };
+        } else if (
+          quick &&
+          parts.length === 1 &&
+          !getToolOutputProvenance(part)?.truncated &&
+          (this.lastStatusAt === undefined ||
+            now - this.lastStatusAt < POLL_INTERVAL_MS)
+        ) {
+          next = runningSleepStatus(sleep, output);
+        }
+        this.lastStatusAt = next ? now : undefined;
+        results.push(
+          next && isDeepStrictEqual(this.status, next) ? 'wait' : undefined,
+        );
         this.status = next;
       } else if (
         name === ToolNames.READ_FILE &&

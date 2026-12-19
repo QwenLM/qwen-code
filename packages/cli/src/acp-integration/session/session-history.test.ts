@@ -1200,7 +1200,6 @@ describe('Session', () => {
     });
 
     it('on the shared loop, asks with its own executor and sends the answer as a Retry', async () => {
-      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       const execute = vi.fn().mockResolvedValue({
         llmContent: 'User answers:\nQuestion: Polling',
@@ -1258,7 +1257,6 @@ describe('Session', () => {
       let send: ReturnType<typeof vi.fn>;
 
       beforeEach(() => {
-        mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
         mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(
@@ -1448,253 +1446,247 @@ describe('Session', () => {
       );
     });
 
-    describe.each([false, true])('event bus: %s', (eventBus) => {
-      it.each([
-        ['live interrupt', false, 'qwen:prompt-interrupted', true, false],
-        ['restored interrupt', true, 'qwen:prompt-interrupted', true, false],
-        ['live shutdown', false, 'qwen:session-dispose', true, false],
-        ['live user stop', false, 'qwen:user-cancel', true, true],
-        ['restored user stop', true, 'qwen:user-cancel', true, true],
-        ['disabled restore', false, 'qwen:prompt-interrupted', false, true],
-        [
-          'live session closed before abort',
-          false,
-          undefined,
-          true,
-          false,
-          false,
-          undefined,
-          'session_closed',
-        ],
-        [
-          'restored session closed before abort',
-          true,
-          undefined,
-          true,
-          false,
-          false,
-          undefined,
-          'session_closed',
-        ],
-        [
-          'disabled restore session close',
-          false,
-          undefined,
-          false,
-          true,
-          false,
-          undefined,
-          'session_closed',
-        ],
-        [
-          'explicit close before abort',
-          false,
-          undefined,
-          true,
-          true,
-          false,
-          undefined,
-          'agent_cancelled',
-        ],
-        [
-          'restored explicit close before abort',
-          true,
-          undefined,
-          true,
-          true,
-          false,
-          undefined,
-          'agent_cancelled',
-        ],
-        [
-          'closed mixed batch',
-          false,
-          undefined,
-          true,
-          true,
-          false,
-          ['ask_user_question', 'read_file'],
-          'session_closed',
-        ],
-        [
-          'closed sibling questions',
-          false,
-          undefined,
-          true,
-          false,
-          false,
-          ['ask_user_question', 'ask_user_question'],
-          'session_closed',
-        ],
-        [
-          'interrupt then user stop',
-          false,
-          'qwen:prompt-interrupted',
-          true,
-          true,
-          true,
-        ],
-        [
-          'non-question tool',
-          false,
-          'qwen:prompt-interrupted',
-          true,
-          true,
-          false,
-          ['read_file'],
-        ],
-        [
-          'mixed tool batch',
-          false,
-          'qwen:prompt-interrupted',
-          true,
-          true,
-          false,
-          ['ask_user_question', 'read_file'],
-        ],
-        [
-          'question sibling batch',
-          false,
-          'qwen:prompt-interrupted',
-          true,
-          false,
-          false,
-          ['ask_user_question', 'ask_user_question'],
-        ],
-      ])(
-        '%s preserves the expected tool results',
-        async (
-          _name,
-          restored,
-          reason,
-          enabled,
-          recordsDecline,
-          escalate = false,
-          toolNames = ['ask_user_question'],
-          permissionCancelReason?: string,
-        ) => {
-          const admission = new AbortController();
-          const functionCalls = toolNames.map((name, index) => ({
-            id: index === 0 ? 'call-auq' : `call-auq-${index}`,
-            name,
-            args: auqArgs,
-          }));
-          mockConfig.isEventBusAgentLoopEnabled = vi
-            .fn()
-            .mockReturnValue(eventBus);
-          const send = vi.fn().mockImplementationOnce(async function* () {
-            for (const functionCall of functionCalls) {
-              yield {
-                type: core.LlmEventType.ToolCallRequest,
-                value: {
-                  callId: functionCall.id,
-                  name: functionCall.name,
-                  args: functionCall.args,
-                  isClientInitiated: false,
-                  prompt_id: 'test-session-id########1',
-                },
-                functionCall,
-              };
-            }
+    it.each([
+      ['live interrupt', false, 'qwen:prompt-interrupted', true, false],
+      ['restored interrupt', true, 'qwen:prompt-interrupted', true, false],
+      ['live shutdown', false, 'qwen:session-dispose', true, false],
+      ['live user stop', false, 'qwen:user-cancel', true, true],
+      ['restored user stop', true, 'qwen:user-cancel', true, true],
+      ['disabled restore', false, 'qwen:prompt-interrupted', false, true],
+      [
+        'live session closed before abort',
+        false,
+        undefined,
+        true,
+        false,
+        false,
+        undefined,
+        'session_closed',
+      ],
+      [
+        'restored session closed before abort',
+        true,
+        undefined,
+        true,
+        false,
+        false,
+        undefined,
+        'session_closed',
+      ],
+      [
+        'disabled restore session close',
+        false,
+        undefined,
+        false,
+        true,
+        false,
+        undefined,
+        'session_closed',
+      ],
+      [
+        'explicit close before abort',
+        false,
+        undefined,
+        true,
+        true,
+        false,
+        undefined,
+        'agent_cancelled',
+      ],
+      [
+        'restored explicit close before abort',
+        true,
+        undefined,
+        true,
+        true,
+        false,
+        undefined,
+        'agent_cancelled',
+      ],
+      [
+        'closed mixed batch',
+        false,
+        undefined,
+        true,
+        true,
+        false,
+        ['ask_user_question', 'read_file'],
+        'session_closed',
+      ],
+      [
+        'closed sibling questions',
+        false,
+        undefined,
+        true,
+        false,
+        false,
+        ['ask_user_question', 'ask_user_question'],
+        'session_closed',
+      ],
+      [
+        'interrupt then user stop',
+        false,
+        'qwen:prompt-interrupted',
+        true,
+        true,
+        true,
+      ],
+      [
+        'non-question tool',
+        false,
+        'qwen:prompt-interrupted',
+        true,
+        true,
+        false,
+        ['read_file'],
+      ],
+      [
+        'mixed tool batch',
+        false,
+        'qwen:prompt-interrupted',
+        true,
+        true,
+        false,
+        ['ask_user_question', 'read_file'],
+      ],
+      [
+        'question sibling batch',
+        false,
+        'qwen:prompt-interrupted',
+        true,
+        false,
+        false,
+        ['ask_user_question', 'ask_user_question'],
+      ],
+    ])(
+      '%s preserves the expected tool results',
+      async (
+        _name,
+        restored,
+        reason,
+        enabled,
+        recordsDecline,
+        escalate = false,
+        toolNames = ['ask_user_question'],
+        permissionCancelReason?: string,
+      ) => {
+        const admission = new AbortController();
+        const functionCalls = toolNames.map((name, index) => ({
+          id: index === 0 ? 'call-auq' : `call-auq-${index}`,
+          name,
+          args: auqArgs,
+        }));
+        const send = vi.fn().mockImplementationOnce(async function* () {
+          for (const functionCall of functionCalls) {
             yield {
-              type: core.LlmEventType.Finished,
-              value: { reason: FinishReason.STOP },
-            };
-          });
-          send.mockImplementation(() => createEmptyStream());
-          mockConfig.getMessageBus = vi.fn().mockReturnValue(undefined);
-          mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
-          mockConfig.isInteractive = vi.fn().mockReturnValue(false);
-          mockConfig.getExperimentalZedIntegration = vi
-            .fn()
-            .mockReturnValue(true);
-          mockConfig.getTruncateToolOutputThreshold = vi
-            .fn()
-            .mockReturnValue(Number.POSITIVE_INFINITY);
-          mockConfig.getConditionalRulesRegistry = vi
-            .fn()
-            .mockReturnValue(undefined);
-          mockConfig.getSkillManager = vi.fn().mockReturnValue(null);
-          Object.assign(mockLlmClient, {
-            sendMessageStream: send,
-            admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
-          });
-          const actual = await vi.importActual<
-            typeof import('./acp-tool-batch.js')
-          >('./acp-tool-batch.js');
-          runAcpToolBatchSpy.mockImplementation(actual.runAcpToolBatch);
-          vi.mocked(mockConfig.getRestoreAskUserQuestion).mockReturnValue(
-            enabled,
-          );
-          mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
-          const execute = vi.fn().mockResolvedValue({
-            llmContent: 'Polling',
-            returnDisplay: 'answered',
-          });
-          mockToolRegistry.getTool.mockImplementation((name: string) =>
-            mockConfirmingTool(name, execute),
-          );
-          vi.mocked(mockClient.requestPermission).mockImplementationOnce(
-            async () => {
-              if (escalate && reason !== undefined) {
-                session.cancelPromptAdmission(admission, reason);
-                session.cancelPromptAdmission(admission, 'qwen:user-cancel');
-              } else if (reason !== undefined) {
-                await session.cancelPendingPrompt(reason);
-              }
-              return {
-                outcome: { outcome: 'cancelled' },
-                ...(permissionCancelReason
-                  ? {
-                      _meta: {
-                        'qwen.daemon.permissionCancelReason':
-                          permissionCancelReason,
-                      },
-                    }
-                  : {}),
-              };
-            },
-          );
-          mockChat.sendMessageStream = vi.fn().mockResolvedValueOnce(
-            createStreamWithChunks([
-              {
-                type: core.StreamEventType.CHUNK,
-                value: {
-                  functionCalls,
-                },
+              type: core.LlmEventType.ToolCallRequest,
+              value: {
+                callId: functionCall.id,
+                name: functionCall.name,
+                args: functionCall.args,
+                isClientInitiated: false,
+                prompt_id: 'test-session-id########1',
               },
-            ]),
-          );
-
-          await session.prompt(
-            {
-              sessionId: 'test-session-id',
-              prompt: restored ? [] : [{ type: 'text', text: 'pick one' }],
-              ...(restored
-                ? { _meta: { 'qwen.daemon.restoreAskUserQuestion': true } }
+              functionCall,
+            };
+          }
+          yield {
+            type: core.LlmEventType.Finished,
+            value: { reason: FinishReason.STOP },
+          };
+        });
+        send.mockImplementation(() => createEmptyStream());
+        mockConfig.getMessageBus = vi.fn().mockReturnValue(undefined);
+        mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+        mockConfig.isInteractive = vi.fn().mockReturnValue(false);
+        mockConfig.getExperimentalZedIntegration = vi
+          .fn()
+          .mockReturnValue(true);
+        mockConfig.getTruncateToolOutputThreshold = vi
+          .fn()
+          .mockReturnValue(Number.POSITIVE_INFINITY);
+        mockConfig.getConditionalRulesRegistry = vi
+          .fn()
+          .mockReturnValue(undefined);
+        mockConfig.getSkillManager = vi.fn().mockReturnValue(null);
+        Object.assign(mockLlmClient, {
+          sendMessageStream: send,
+          admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
+        });
+        const actual = await vi.importActual<
+          typeof import('./acp-tool-batch.js')
+        >('./acp-tool-batch.js');
+        runAcpToolBatchSpy.mockImplementation(actual.runAcpToolBatch);
+        vi.mocked(mockConfig.getRestoreAskUserQuestion).mockReturnValue(
+          enabled,
+        );
+        mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
+        const execute = vi.fn().mockResolvedValue({
+          llmContent: 'Polling',
+          returnDisplay: 'answered',
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          mockConfirmingTool(name, execute),
+        );
+        vi.mocked(mockClient.requestPermission).mockImplementationOnce(
+          async () => {
+            if (escalate && reason !== undefined) {
+              session.cancelPromptAdmission(admission, reason);
+              session.cancelPromptAdmission(admission, 'qwen:user-cancel');
+            } else if (reason !== undefined) {
+              await session.cancelPendingPrompt(reason);
+            }
+            return {
+              outcome: { outcome: 'cancelled' },
+              ...(permissionCancelReason
+                ? {
+                    _meta: {
+                      'qwen.daemon.permissionCancelReason':
+                        permissionCancelReason,
+                    },
+                  }
                 : {}),
+            };
+          },
+        );
+        mockChat.sendMessageStream = vi.fn().mockResolvedValueOnce(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls,
+              },
             },
-            undefined,
-            admission.signal,
-          );
+          ]),
+        );
 
-          expect(execute).not.toHaveBeenCalled();
-          expect(mockClient.requestPermission).toHaveBeenCalledOnce();
-          const recordedIds =
-            mockChatRecordingService.recordToolResult.mock.calls.flatMap(
-              (call) =>
-                (call[0] as Part[]).flatMap(
-                  (part) => part.functionResponse?.id ?? [],
-                ),
-            );
-          expect(recordedIds).toEqual(
-            recordsDecline ? functionCalls.map((call) => call.id) : [],
+        await session.prompt(
+          {
+            sessionId: 'test-session-id',
+            prompt: restored ? [] : [{ type: 'text', text: 'pick one' }],
+            ...(restored
+              ? { _meta: { 'qwen.daemon.restoreAskUserQuestion': true } }
+              : {}),
+          },
+          undefined,
+          admission.signal,
+        );
+
+        expect(execute).not.toHaveBeenCalled();
+        expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+        const recordedIds =
+          mockChatRecordingService.recordToolResult.mock.calls.flatMap((call) =>
+            (call[0] as Part[]).flatMap(
+              (part) => part.functionResponse?.id ?? [],
+            ),
           );
-          expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
-          expect(send).toHaveBeenCalledTimes(restored ? 0 : 1);
-        },
-      );
-    });
+        expect(recordedIds).toEqual(
+          recordsDecline ? functionCalls.map((call) => call.id) : [],
+        );
+        expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledTimes(restored ? 0 : 1);
+      },
+    );
 
     describe.each([false, true])('restored question: %s', (restored) => {
       it.each([

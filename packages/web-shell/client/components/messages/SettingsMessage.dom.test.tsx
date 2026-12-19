@@ -527,7 +527,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
 
       await act(async () => {
         if (otherPending === 'another setting') {
-          getSwitch('Unified Agent Loop').click();
+          getSwitch('Test Unset Flag').click();
         }
         getSwitch('Generated UI').click();
       });
@@ -535,7 +535,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
       if (otherPending === 'another setting') {
         expect(save).toHaveBeenCalledWith(
           'workspace',
-          'experimental.unifiedAgentLoop',
+          'experimental.testUnsetFlag',
           true,
         );
       }
@@ -726,8 +726,8 @@ describe('SettingsMessage user-scope editing', () => {
   });
 
   it.each([
-    ['experimental.unifiedAgentLoop', true, true],
-    ['experimental.unifiedAgentLoop', false, false],
+    ['experimental.testUnsetFlag', true, true],
+    ['experimental.testUnsetFlag', false, false],
     ['tools.webSearch.enabled', undefined, true],
     ['tools.shell.enableInteractiveShell', undefined, true],
   ] as const)(
