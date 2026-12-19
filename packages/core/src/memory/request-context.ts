@@ -314,16 +314,85 @@ export function restoreMemoryCatalogs(contents: Content[]): Content[] {
     }
   }
   finish();
-  if (!brokenThrough) return contents;
-  return contents.flatMap((content) => {
-    const parts = content.parts?.filter(
-      (part) =>
-        part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true ||
-        --brokenThrough < 0,
-    );
-    if (parts?.length === content.parts?.length) return content;
-    return parts?.length ? { ...content, parts } : [];
-  });
+  return brokenThrough
+    ? filterAutoMemorySnapshots(contents, () => --brokenThrough < 0)
+    : contents;
+}
+
+const INDEX_HEADING = /^## .*\/MEMORY\.md$/gm;
+
+export function isMemoryCatalogAuthorized(
+  text: string,
+  roots: readonly string[] | undefined,
+): boolean {
+  if (!roots) return true;
+  const headings = roots.map((root) => `## ${root}/MEMORY.md`);
+  return Array.from(text.matchAll(INDEX_HEADING)).every(([heading]) =>
+    headings.includes(heading),
+  );
+}
+
+export interface CatalogConfig {
+  getAutoMemoryContext?(): string;
+  getLegacyMemoryCatalogRoots?(): string[];
+}
+
+export function authorizedMemoryCatalog(config: CatalogConfig): string {
+  const catalog = config.getAutoMemoryContext?.() ?? '';
+  return catalog &&
+    isMemoryCatalogAuthorized(catalog, config.getLegacyMemoryCatalogRoots?.())
+    ? catalog
+    : '';
+}
+
+export function projectMemoryCatalogHistory(
+  config: CatalogConfig,
+  contents: Content[],
+  catalog: string,
+  skip = 0,
+): Content[] {
+  const history = skip ? contents.slice(skip) : contents;
+  const visible = catalog
+    ? projectAuthorizedCatalogs(history, config.getLegacyMemoryCatalogRoots?.())
+    : withoutAutoMemorySnapshots(history);
+  return skip ? restoreMemoryCatalogs(visible) : visible;
+}
+
+function projectAuthorizedCatalogs(
+  contents: Content[],
+  roots: readonly string[] | undefined,
+): Content[] {
+  if (!roots) return contents;
+  // A full snapshot can mix authorized and revoked roots. Drop its entire
+  // prefix and any detached updates, without modifying the stored messages.
+  let remaining = 0;
+  let revokedThrough = 0;
+  for (const entry of contents) {
+    for (const part of entry.parts ?? []) {
+      if (part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true) continue;
+      remaining++;
+      if (!isMemoryCatalogAuthorized(part.text ?? '', roots)) {
+        revokedThrough = remaining;
+      }
+    }
+  }
+  if (!revokedThrough) return contents;
+  return restoreMemoryCatalogs(
+    filterAutoMemorySnapshots(contents, () => --revokedThrough < 0),
+  );
+}
+
+export function getProjectedMemoryCatalogSnapshot(
+  config: CatalogConfig,
+  contents: Content[],
+  catalog: string,
+  skip?: number,
+): Part | undefined {
+  if (!catalog) return undefined;
+  return getAutoMemorySnapshot(
+    projectMemoryCatalogHistory(config, contents, catalog, skip),
+    catalog,
+  );
 }
 
 export function getAutoMemorySnapshot(
@@ -375,9 +444,18 @@ export function appendAutoMemorySnapshot(
 }
 
 export function withoutAutoMemorySnapshots(contents: Content[]): Content[] {
+  return filterAutoMemorySnapshots(contents, () => false);
+}
+
+function filterAutoMemorySnapshots(
+  contents: Content[],
+  keep: (part: Part) => boolean,
+): Content[] {
   return contents.flatMap((content) => {
     const parts = content.parts?.filter(
-      (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true,
+      (part) =>
+        part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] !== true ||
+        keep(part),
     );
     if (parts?.length === content.parts?.length) return [content];
     return parts?.length ? [{ ...content, parts }] : [];

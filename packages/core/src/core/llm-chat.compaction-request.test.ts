@@ -18,6 +18,11 @@ import { isLiveContext } from './live-conversation-context.js';
 import { ChatCompressionService } from '../services/chatCompressionService.js';
 import { estimateContentTokens } from '../services/tokenEstimation.js';
 import { modelChunk } from '../test-utils/model-fixtures.js';
+import { buildAutoMemoryIndexContext } from '../memory/prompt.js';
+import {
+  findLatestAutoMemorySnapshot,
+  getAutoMemorySnapshot,
+} from '../memory/request-context.js';
 
 vi.mock('../services/sleepInhibitor.js', () => ({
   acquireSleepInhibitor: () => ({ release: () => {} }),
@@ -282,6 +287,58 @@ describe('Live conversation transitions', () => {
   });
 });
 
+describe('memory catalog request budgeting', () => {
+  async function send(chat: LlmChat, message: string | Part[]) {
+    for await (const _ of await chat.sendMessageStream(
+      'test-model',
+      { message },
+      'catalog-test',
+    )) {
+      // Drain the response so that the next request uses the committed history.
+    }
+  }
+
+  it('reseeds without historical catalog parts from a revoked root', async () => {
+    const rows = Array.from(
+      { length: 30 },
+      (_, i) => `- [Entry ${i}](${i}.md)`,
+    ).join('\n');
+    const team = {
+      memoryDir: '/team',
+      indexContent: '- [Private](private.md) — team-only marker',
+    };
+    let catalog = buildAutoMemoryIndexContext(
+      '/project',
+      rows,
+      undefined,
+      team,
+    );
+    const generate = vi.fn((_request: { contents: Content[] }) => answer());
+    const config = makeConfig(generate);
+    let roots = ['/project', '/team'];
+    config.getLegacyMemoryCatalogRoots = () => roots;
+    config.getAutoMemoryContext = () => catalog;
+    const chat = new LlmChat(config, {});
+    vi.spyOn(ChatCompressionService.prototype, 'compress').mockResolvedValue(
+      compression(null),
+    );
+    await send(chat, 'first');
+    roots = ['/project'];
+    catalog = buildAutoMemoryIndexContext('/project', rows);
+    await send(chat, 'second');
+    const request = generate.mock.calls[1][0].contents;
+    expect(JSON.stringify(request)).not.toContain('team-only marker');
+    expect(findLatestAutoMemorySnapshot(request)).toEqual(
+      getAutoMemorySnapshot([], catalog),
+    );
+    expect(JSON.stringify(chat.getHistory())).toContain('team-only marker');
+    await send(chat, 'third');
+    expect(generate.mock.calls[2][0].contents.slice(0, request.length)).toEqual(
+      request,
+    );
+  });
+});
+
 describe('the request sent after a compaction', () => {
   it('carries the startup context the caller restores on the compaction event', async () => {
     vi.spyOn(
@@ -532,6 +589,73 @@ describe('the request sent after a compaction', () => {
       );
       // The output cap is sized to the prompt sent, not to a larger one.
       if (fillsWindow) expect(sentTokens).toBe(contextWindowSize);
+    },
+  );
+
+  it.each([false, true])(
+    'reseeds a catalog when the restored startup context is deferred (changed: %s)',
+    async (changed) => {
+      const window = 32_768;
+      const previous = buildAutoMemoryIndexContext(
+        '/project',
+        Array.from({ length: 40 }, (_, i) => `- [Entry ${i}](${i}.md)`).join(
+          '\n',
+        ),
+      );
+      const current = changed
+        ? previous.replace('Entry 0', 'New entry')
+        : previous;
+      const startup: Content = {
+        role: 'user',
+        parts: [
+          { text: wrapSystemReminder('skills '.repeat(1_143)) },
+          getAutoMemorySnapshot([], previous)!,
+        ],
+      };
+      expect(getStartupContextLength([startup])).toBe(1);
+      const compacted = [
+        user('x'.repeat(30_000 * 4)),
+        model('ack'),
+        user('go'),
+      ];
+      vi.spyOn(ChatCompressionService.prototype, 'compress')
+        .mockResolvedValueOnce(compression(null))
+        .mockImplementationOnce(async (_chat, options) => ({
+          newHistory: compacted,
+          info: {
+            compressionStatus: CompressionStatus.COMPRESSED,
+            originalTokenCount: options.originalTokenCount,
+            newTokenCount: estimateContentTokens(compacted),
+          },
+        }));
+      const generate = vi
+        .fn()
+        .mockRejectedValueOnce(
+          new Error('prompt is too long: 35000 tokens > 32768 maximum'),
+        )
+        .mockImplementationOnce(answer);
+      const config = makeConfig(generate, window);
+      config.getAutoMemoryContext = () => current;
+      const chat = new LlmChat(config, {});
+      chat.setLastPromptTokenCount(26_000);
+      for await (const event of await chat.sendMessageStream(
+        'test-model',
+        { message: 'go', config: { maxOutputTokens: 4_000 } },
+        'catalog-deferred',
+      )) {
+        if (event.type === StreamEventType.COMPRESSED) {
+          chat.setHistory([startup, ...chat.getHistoryShallow()]);
+        }
+      }
+      expect(generate).toHaveBeenCalledTimes(2);
+      const retry = generate.mock.calls[1][0];
+      expect(JSON.stringify(retry.contents)).not.toContain('skills ');
+      expect(findLatestAutoMemorySnapshot(retry.contents)).toEqual(
+        getAutoMemorySnapshot([], current),
+      );
+      expect(
+        estimateContentTokens(retry.contents) + retry.config.maxOutputTokens,
+      ).toBeLessThanOrEqual(window);
     },
   );
 

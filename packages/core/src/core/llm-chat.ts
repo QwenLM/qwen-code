@@ -89,7 +89,7 @@ import {
 import * as rr from './llm-chat-repetitive-recovery.js';
 import {
   ESTIMATE_CLAMP_OVERHEAD_PAD,
-  fitRestoredStartupContext,
+  fitCatalogAfterCompaction,
   getHardRescueFailureMessage,
   reactiveRetryBudget,
   shouldStopAfterHardRescue,
@@ -139,9 +139,11 @@ import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
   appendAutoMemoryContext,
   appendAutoMemorySnapshot,
+  authorizedMemoryCatalog,
   findLatestAutoMemorySnapshot,
-  getAutoMemorySnapshot,
+  getProjectedMemoryCatalogSnapshot,
   isMemoryCatalogUpdate,
+  projectMemoryCatalogHistory,
   restoreMemoryCatalogs,
   withoutAutoMemorySnapshots,
 } from '../memory/request-context.js';
@@ -2906,11 +2908,7 @@ export class LlmChat {
   ): Content[] {
     // Keep the stored history intact so rewinding uses the current setting.
     history = projectBundledGeneratedUiSkill(history, this.config);
-    const curatedHistory = extractCuratedHistory(
-      this.config.getAutoMemoryContext?.()
-        ? history
-        : withoutAutoMemorySnapshots(history),
-    );
+    const curatedHistory = extractCuratedHistory(history);
     const { maxRecentImages, imagePayloadThreshold } = resolveCompactionTuning(
       this.config.getChatCompression(),
     );
@@ -2956,8 +2954,13 @@ export class LlmChat {
     livePrompt?: string,
   ): Content[] {
     const liveSnapshot = getLiveContextSnapshot(this.history, livePrompt);
-    const catalog = this.config.getAutoMemoryContext?.() ?? '';
-    const snapshot = getAutoMemorySnapshot(this.history, catalog);
+    const catalog = authorizedMemoryCatalog(this.config);
+    const snapshot = getProjectedMemoryCatalogSnapshot(
+      this.config,
+      this.history,
+      catalog,
+      startupContextLengthToSkip,
+    );
     const permissionSnapshot = this.permissionContextEnabled
       ? getPermissionContextSnapshot(
           this.history,
@@ -2979,9 +2982,12 @@ export class LlmChat {
     if (snapshot && retainMemorySnapshot) {
       appendAutoMemorySnapshot(history, snapshot);
     }
-    const requestHistory = startupContextLengthToSkip
-      ? history.slice(startupContextLengthToSkip)
-      : history;
+    const requestHistory = projectMemoryCatalogHistory(
+      this.config,
+      history,
+      catalog,
+      startupContextLengthToSkip,
+    );
     const request = slimCompactionInput(
       this.getRequestHistory(currentUserContent, requestHistory),
       supportedModalities,
@@ -3717,17 +3723,9 @@ export class LlmChat {
       currentUserContent = this.history.at(-1);
       // Reactive compression can retain a prompt but drop its catalog base.
       // Include the replacement before fitting the retry's output budget.
-      const reseed = getAutoMemorySnapshot(
-        this.history,
-        this.config.getAutoMemoryContext?.() ?? '',
-      );
-      if (reseed) {
-        budget.promptEstimate += estimateContentTokens([
-          { role: 'user', parts: [reseed] },
-        ]);
-      }
       const { startupContextLengthToSkip, maxOutputTokens } =
-        fitRestoredStartupContext(
+        fitCatalogAfterCompaction(
+          this.config,
           this.history,
           startupContextWasMissing,
           params.config?.maxOutputTokens ?? outputCeiling,
@@ -3828,9 +3826,13 @@ export class LlmChat {
           pending: Content,
           conservative = false,
         ): number => {
-          const catalog = this.config.getAutoMemoryContext?.() ?? '';
+          const catalog = authorizedMemoryCatalog(this.config);
           const pendingHistory = [...this.history, pending];
-          const snapshot = getAutoMemorySnapshot(pendingHistory, catalog);
+          const snapshot = getProjectedMemoryCatalogSnapshot(
+            this.config,
+            pendingHistory,
+            catalog,
+          );
           const liveSnapshot = getLiveContextSnapshot(
             pendingHistory,
             livePrompt,
@@ -6725,9 +6727,11 @@ export class LlmChat {
    * to prevent.
    */
   private curatedBaseHistory(): Content[] {
-    return this.config.getAutoMemoryContext?.()
-      ? this.history
-      : withoutAutoMemorySnapshots(this.history);
+    return projectMemoryCatalogHistory(
+      this.config,
+      this.history,
+      authorizedMemoryCatalog(this.config),
+    );
   }
 
   /**

@@ -12,7 +12,7 @@ Keep the first full snapshot. Compare visible entries by index heading and encod
 
 Append a marked, versioned update linked to the preceding block by its text digest. Each heading groups replacement entries and removals from the visible index. Removal never deletes a file. Keep index data inside the reminder envelope. The model applies updates in order after the latest full snapshot.
 
-Use the same reconstruction for live requests and resumed transcripts. Retain the existing record subtype and suppression marker. Ignore broken chains on projection and reseed from the current authorized catalog. Re-anchor on changed structure, an empty reset, an update as expensive as a snapshot, or the next change after eight updates. Never rewrite a valid prefix. Temporary recovery still uses request-only full data when needed.
+Use the same reconstruction for live requests and resumed transcripts. Retain the existing record subtype and suppression marker. Ignore broken chains on projection and reseed from the current authorized catalog. Re-anchor on changed structure, an empty reset, an update as expensive as a snapshot, or the next change after eight updates. Never rewrite a valid prefix. Temporary recovery still uses request-only full data when needed. On root revocation, omit historical catalog blocks through the last unauthorized block, dropping dependent updates as well. If compaction defers startup context, choose and budget the catalog from the history that will actually be sent.
 
 ## Acceptance
 
