@@ -5,7 +5,15 @@
  */
 
 import type { EditorState } from '@codemirror/state';
+import type { EditorView } from '@codemirror/view';
 import { useCallback, useMemo, useRef, useState } from 'react';
+
+export function visibleFollowupGhost(view: Pick<EditorView, 'contentDOM'>) {
+  const hint = view.contentDOM.querySelector('.cm-followup-ghost');
+  return hint?.checkVisibility?.({ checkVisibilityCSS: true }) === false
+    ? null
+    : hint?.textContent;
+}
 
 export function followupCursorAtEnd({ doc, selection }: EditorState): boolean {
   return (

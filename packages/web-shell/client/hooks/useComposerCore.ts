@@ -71,6 +71,7 @@ import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
 import {
   followupCursorAtEnd,
   getFollowupCompletion,
+  visibleFollowupGhost,
 } from './useFollowupListPresentation';
 import {
   getImplicitTabCompletion,
@@ -817,13 +818,6 @@ function getFollowupRemainder(
   if (!completion || text.length === 0) return null;
   const remainder = completion.slice(text.length);
   return remainder.length > 0 ? remainder : null;
-}
-
-function visibleGhost(view: EditorView) {
-  const hint = view.contentDOM.querySelector('.cm-followup-ghost');
-  return hint?.checkVisibility?.({ checkVisibilityCSS: true }) === false
-    ? null
-    : hint?.textContent;
 }
 
 /**
@@ -2097,7 +2091,7 @@ export function useComposerCore(
       if (!followupState?.isVisible || !followupState.suggestion) return false;
       const view = viewRef.current;
       const input = mobileTextareaRef.current;
-      if (view && !visibleGhost(view)) return false;
+      if (view && !visibleFollowupGhost(view)) return false;
       if (!view && input?.value !== '') return false;
       if (input?.checkVisibility?.({ checkVisibilityCSS: true }) === false)
         return false;
@@ -4494,8 +4488,8 @@ export function useComposerCore(
         doc.toString(),
         followup.suggestion,
       );
-      if (!completion || visibleGhost(view) !== completion.slice(doc.length))
-        return false;
+      const ghost = visibleFollowupGhost(view);
+      if (!completion || ghost !== completion.slice(doc.length)) return false;
       view.dispatch({
         changes: { from: doc.length, insert: completion.slice(doc.length) },
         selection: { anchor: completion.length },
@@ -5775,12 +5769,10 @@ export function useComposerCore(
       // parked wrappers are then siblings, so the attribute alone would let
       // one shell capture the keystrokes aimed at the other.
       const activeRegion = getShadowAwareActiveElement(editor);
-      const editorRoot = editor?.getRootNode();
+      const root = editor?.getRootNode();
       const focusScope =
         activeRegion ??
-        (editorRoot instanceof Document || editorRoot instanceof ShadowRoot
-          ? editorRoot
-          : null);
+        (root instanceof Document || root instanceof ShadowRoot ? root : null);
       const isBodyFocused =
         document.activeElement === document.body ||
         (activeRegion?.hasAttribute('data-web-shell-focus-region') === true &&
