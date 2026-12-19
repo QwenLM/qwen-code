@@ -285,6 +285,9 @@ export function registerInboxAgentRoutes(
               sessionId: action.sessionId,
               eventId: action.eventId,
               eventVersion: action.eventVersion,
+              ...(action.mergedEvents?.length
+                ? { mergedEvents: action.mergedEvents }
+                : {}),
               playbookId: action.playbookId,
               promptText: renderPlaybookPrompt(
                 action.playbookId,
@@ -330,7 +333,8 @@ export function registerInboxAgentRoutes(
           history = undefined;
         }
         const responseActions = result.actions.map(
-          ({ prNumbers: _prNumbers, ...rest }) => rest,
+          ({ prNumbers: _prNumbers, mergedEvents: _mergedEvents, ...rest }) =>
+            rest,
         );
         res.json({
           answer: result.answer,

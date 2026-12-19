@@ -713,7 +713,10 @@ export function InboxAgent({
                       }
                     >
                       {t('eventInbox.agent.showMore', {
-                        count: executableActions.length - executableLimit,
+                        count: Math.min(
+                          executableActions.length - executableLimit,
+                          LOAD_MORE_STEP,
+                        ),
                       })}
                     </Button>
                   )}
@@ -829,7 +832,10 @@ export function InboxAgent({
                           }
                         >
                           {t('eventInbox.agent.showMore', {
-                            count: escalationActions.length - escalationLimit,
+                            count: Math.min(
+                              escalationActions.length - escalationLimit,
+                              LOAD_MORE_STEP,
+                            ),
                           })}
                         </Button>
                       )}
@@ -910,7 +916,10 @@ export function InboxAgent({
                           }
                         >
                           {t('eventInbox.agent.showMore', {
-                            count: deferredActions.length - deferredLimit,
+                            count: Math.min(
+                              deferredActions.length - deferredLimit,
+                              LOAD_MORE_STEP,
+                            ),
                           })}
                         </Button>
                       )}
@@ -1008,47 +1017,24 @@ export function InboxAgent({
               )}
             </section>
           )}
-          {(result?.groups.length ?? 0) > 0 && (
-            <section
-              className="mt-4 border-t pt-2"
-              data-testid="inbox-agent-groups"
-            >
-              {hasActionPlan && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-auto px-1 py-1 font-semibold"
-                  aria-expanded={groupsExpanded}
-                  data-testid="inbox-agent-groups-toggle"
-                  onClick={() => setGroupsExpanded((prev) => !prev)}
-                >
-                  {groupsExpanded ? (
-                    <ChevronDownIcon size={14} aria-hidden="true" />
-                  ) : (
-                    <ChevronRightIcon size={14} aria-hidden="true" />
-                  )}
-                  <span>
-                    {t('eventInbox.agent.groupsTitle', {
-                      count: result?.groups.length ?? 0,
-                    })}
-                  </span>
-                </Button>
-              )}
-              {(!hasActionPlan || groupsExpanded) &&
+          {(result?.groups.length ?? 0) > 0 &&
+            (() => {
+              const renderGroups = (asSections: boolean) =>
                 (['human', 'watch', 'info'] as const).map((disposition) => {
                   const groups = result?.groups.filter(
                     (g) => g.disposition === disposition,
                   );
                   if (!groups?.length) return null;
-                  return (
-                    <div key={disposition} className="mt-3">
+                  const content = (
+                    <>
                       <h3 className="font-semibold">
                         {t(`eventInbox.agent.${disposition}`)}
                       </h3>
                       {groups.map((group, i) => {
                         const groupKey = `${disposition}:${i}`;
-                        const uniqueIds = [...new Set(group.eventIds)];
+                        const uniqueIds = [...new Set(group.eventIds)].filter(
+                          (id) => events.has(id),
+                        );
                         const expanded = expandedGroupKeys.has(groupKey);
                         const visibleIds = expanded
                           ? uniqueIds
@@ -1106,11 +1092,49 @@ export function InboxAgent({
                           </div>
                         );
                       })}
+                    </>
+                  );
+                  return asSections ? (
+                    <section key={disposition} className="mt-4 border-t pt-2">
+                      {content}
+                    </section>
+                  ) : (
+                    <div key={disposition} className="mt-3">
+                      {content}
                     </div>
                   );
-                })}
-            </section>
-          )}
+                });
+              return hasActionPlan ? (
+                <section
+                  className="mt-4 border-t pt-2"
+                  data-testid="inbox-agent-groups"
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-auto px-1 py-1 font-semibold"
+                    aria-expanded={groupsExpanded}
+                    data-testid="inbox-agent-groups-toggle"
+                    onClick={() => setGroupsExpanded((prev) => !prev)}
+                  >
+                    {groupsExpanded ? (
+                      <ChevronDownIcon size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {t('eventInbox.agent.groupsTitle', {
+                        count: result?.groups.length ?? 0,
+                      })}
+                    </span>
+                  </Button>
+                  {groupsExpanded && renderGroups(false)}
+                </section>
+              ) : (
+                renderGroups(true)
+              );
+            })()}
         </div>
         <p className="text-xs text-muted-foreground">
           {hasActionPlan
@@ -1136,13 +1160,6 @@ export function InboxAgent({
             setSelectedActionIds(new Set());
             setActionOutcomes({});
             setExecuteError(false);
-            setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
-            setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
-            setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
-            setEscalationsExpanded(true);
-            setDeferredExpanded(true);
-            setGroupsExpanded(true);
-            setExpandedGroupKeys(new Set());
             setModel(event.target.value);
           }}
         >

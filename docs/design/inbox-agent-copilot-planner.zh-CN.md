@@ -56,7 +56,7 @@
   - `'retry_transient_error'`
   - `'summarize_sub_session'`
 - `renderPlaybookPrompt(playbookId, ctx?)`：服务端持有的规范模板查表。仅允许传入经校验的正安全整数（`prNumber` 或最多 `MAX_PROMPT_PRS = 8` 个去重 `prNumbers`）；任何不可信文本（`summary`、`title`、`tailExcerpt`、`failingChecks`、模型文案）均不参与插值。
-- `computeActionId(input)`：对规范 JSON 元组 `[kind, workspaceId ?? null, sessionId ?? null, eventId, eventVersion, playbookId ?? null]` 计算确定性 `sha256` 十六进制摘要。
+- `computeActionId(input)`：对规范 JSON 元组 `[kind, workspaceId ?? null, sessionId ?? null, eventId, eventVersion, playbookId ?? null]` 计算确定性 `sha256` 十六进制摘要（当同会话合并产出 `> 1` 个 PR 的多 PR 动作时，追加排序后的 `prNumbers` 数组，避免陈旧的单 PR 批准命中扩展后的多 PR 候选）。
 
 #### 规划流水线（`planInboxActions`）
 
@@ -75,7 +75,7 @@
      - `summarize_sub_session`：仅限 `sub_session_completed`。
    - `promptPreview` 始终由服务端 `renderPlaybookPrompt(...)` 生成；模型回复若私自携带 `promptPreview` 字段会被 `z.strictObject` 拒绝。
    - 模型返回的 `archive_session` 仅在会话 `idle`、`watching === false`、无未清理活跃 worktree，且事件类型为 `pr_merged_cleanup`、`turn_completed` 或 `sub_session_completed` 时才接受为 `risk: 'low', executable: true`。
-   - **同会话动作合并**：对同一 `(workspaceId, sessionId)` 的可执行动作做确定性合并，避免批量批准撞上执行器按目标互斥锁：同一会话同时存在 `dispatch_playbook` 与 `archive_session` 时由 `dispatch_playbook` 胜出并延后归档；同一会话重复 `archive_session` 仅保留首条，其余延后；同一会话多条 PR 命中相同 `playbookId` 时将校验后的正整数 PR 号（最多 8 个）合并进单次 `renderPlaybookPrompt(playbookId, { prNumbers })` 派发并延后兄弟项（对合并后的多 PR 动作即 `prNumbers.length > 1`，HTTP 路由省略 PR 级 `watchKey` 使执行器按整会话 fail-closed 检查 PR watch，单 PR 动作仍保留 PR 级 `watchKey`，且 REST 响应始终剥离内部 `prNumbers` 字段）；同一会话命中不同 `playbookId` 时保留高优先级动作，其余延后。
+   - **同会话动作合并**：对同一 `(workspaceId, sessionId)` 的可执行动作做确定性合并，避免批量批准撞上执行器按目标互斥锁：同一会话同时存在 `dispatch_playbook` 与 `archive_session` 时由 `dispatch_playbook` 胜出并延后归档（被延后的 L0 归档同步从 `"Ready to archive merged sessions"` 分组与 `autoCleanCandidates` 计数移入 `'watch'` 延后分组与 `suppressedActiveCount`）；同一会话重复 `archive_session` 仅保留首条，其余延后；同一会话多条 PR 命中相同 `playbookId` 时将校验后的正整数 PR 号（最多 8 个）合并进单次 `renderPlaybookPrompt(playbookId, { prNumbers })` 派发，按排序后的 `prNumbers` 重算 `actionId`，并附带内部 `mergedEvents` 使执行器在 `/execute` 时逐一复核所有被合并兄弟事件版本（任一变化即返回 `skipped_stale`），同时在执行幂等键中纳入 `promptText` 防止扩展提示词被静默去重，并延后兄弟项（对合并后的多 PR 动作即 `prNumbers.length > 1`，HTTP 路由省略 PR 级 `watchKey` 使执行器按整会话 fail-closed 检查 PR watch，单 PR 动作仍保留 PR 级 `watchKey`，且 REST 响应始终剥离内部 `prNumbers` 与 `mergedEvents` 字段）；同一会话命中不同 `playbookId` 时保留高优先级动作，其余延后。跨批去重后的回答按 4,000 字符 schema 上限拼接（仅在多批拼接超过 4,000 字符时加显式 `…` 截断标记）。
    - 被策略拒绝、缺失、畸形或超出 240 条上限的候选项一律确定性回退为 `escalate_human`（`risk: 'high', executable: false`）。当任一批次报错或存在被拒/缺失输出时，返回 `incomplete: true` 与安全回退摘要，同时保留全部 L0 动作且绝不泄露原始异常信息。
    - 聚类折叠的重复事件在满足最低处置等级时附着到其代表事件所在分组，否则落入独立回退分组，并生成 `defer`（非阻塞项）或 `escalate_human`（阻塞项），保证全部唯一事件 ID 精确覆盖一次。
 

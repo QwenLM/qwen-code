@@ -638,6 +638,24 @@ describe('planInboxActions', () => {
     const miss26 = Array.from({ length: 26 }, (_, i) =>
       ev(`m-${i}`, 'pr_attention', `m-${i}`, { occurredAt: 5000 + i }),
     );
+    let openBReplies = 0;
+    const runOpenB = vi.fn(async (p: string) => {
+      const payload = lastJson(p) as {
+        batch?: { index: number };
+        events: Array<{ id: string }>;
+      };
+      const ids = payload.events.map((e) => e.id);
+      if (payload.batch?.index === 1) {
+        expect(ids.slice(0, 2)).toEqual(['pr-u', 'arch-o']);
+      }
+      const ps = ids.map((id) =>
+        id === 'pr-u'
+          ? pbProp(id, 'investigate_pr_ci')
+          : prop(id, id === 'arch-o' ? 'archive_session' : 'escalate_human'),
+      );
+      openBReplies += 1;
+      return reply('ok', [grp('g', 'human', ids)], ps);
+    });
     const openB = await runPlan({
       events: [
         ev('arch-o', 'turn_completed', 's-o'),
@@ -651,19 +669,9 @@ describe('planInboxActions', () => {
           : s === 's-w'
             ? prEv(s, 'pr-u', ciPr, { watching: true })
             : undefined,
-      run: async (p) => {
-        const ids = (lastJson(p).events as Array<{ id: string }>).map(
-          (e) => e.id,
-        );
-        expect(ids.slice(0, 2)).toEqual(['pr-u', 'arch-o']);
-        const ps = ids.map((id) =>
-          id === 'pr-u'
-            ? pbProp(id, 'investigate_pr_ci')
-            : prop(id, id === 'arch-o' ? 'archive_session' : 'escalate_human'),
-        );
-        return reply('ok', [grp('g', 'human', ids)], ps);
-      },
+      run: runOpenB,
     });
+    expect([openBReplies, runOpenB.mock.calls.length]).toEqual([2, 2]);
     expect([
       by(openB, 'pr-u'),
       by(openB, 'arch-o'),
@@ -771,7 +779,7 @@ describe('planInboxActions', () => {
       reason: 'Same session already has a queued playbook action',
     });
     expect(byId.get('e-ci-2')).toMatchObject(DEF);
-    // Duplicate archive on s-clean leaves only one executable archive_session
+    // Duplicate archive on s-clean leaves only one executable archive_session & updates group/stats
     expect(
       merged.actions.filter((a) => a.sessionId === 's-clean' && a.executable),
     ).toHaveLength(1);
@@ -779,6 +787,11 @@ describe('planInboxActions', () => {
       ...DEF,
       reason: 'Session already has a queued archive action',
     });
+    expect(
+      merged.groups.find((g) => g.title === 'Ready to archive merged sessions')
+        ?.eventIds,
+    ).toEqual(['m-1']);
+    expect(merged.stats.autoCleanCandidates).toBe(1);
 
     // Same playbook across multiple PRs on one session merges up to 8 PR numbers and defers the rest
     const capPrompt = renderPlaybookPrompt('investigate_pr_ci', {
@@ -819,11 +832,34 @@ describe('planInboxActions', () => {
     expect(bySamePb.get('e-ci-1')).toMatchObject({
       kind: 'dispatch_playbook',
       executable: true,
+      actionId: computeActionId({
+        kind: 'dispatch_playbook',
+        workspaceId: 'w1',
+        sessionId: 's-multi',
+        eventId: 'e-ci-1',
+        eventVersion: 'v1',
+        playbookId: 'investigate_pr_ci',
+        prNumbers: firstEight,
+      }),
       prNumbers: firstEight,
+      mergedEvents: firstEight.slice(1).map((_, i) => ({
+        eventId: `e-ci-${i + 2}`,
+        eventVersion: 'v1',
+      })),
       promptPreview: renderPlaybookPrompt('investigate_pr_ci', {
         prNumbers: firstEight,
       }),
     });
+    expect(bySamePb.get('e-ci-1')?.actionId).not.toBe(
+      computeActionId({
+        kind: 'dispatch_playbook',
+        workspaceId: 'w1',
+        sessionId: 's-multi',
+        eventId: 'e-ci-1',
+        eventVersion: 'v1',
+        playbookId: 'investigate_pr_ci',
+      }),
+    );
     expect(bySamePb.get('e-ci-1')?.promptPreview).toContain('PR #108');
     expect(bySamePb.get('e-ci-1')?.promptPreview).not.toContain('PR #109');
     expect(bySamePb.get('e-ci-2')).toMatchObject({
@@ -912,6 +948,12 @@ describe('planInboxActions', () => {
       ...DEF,
       reason: 'Session has a queued playbook action',
     });
+    expect(
+      archVsPb.groups.find(
+        (g) => g.title === 'Ready to archive merged sessions',
+      ),
+    ).toBeUndefined();
+    expect(archVsPb.stats.autoCleanCandidates).toBe(0);
 
     // Multi-batch cap: 245 candidates => 10 batches (240 planned) + 5 overflow escalated
     const manyEvents = Array.from({ length: 245 }, (_, i) =>

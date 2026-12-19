@@ -657,6 +657,7 @@ describe('Inbox Agent HTTP', () => {
     );
     expect(execAction).toBeDefined();
     expect('prNumbers' in execAction).toBe(false);
+    expect('mergedEvents' in execAction).toBe(false);
     const expectedPrompt = renderPlaybookPrompt('resolve_pr_conflict', {
       prNumbers: [301, 302],
     });
@@ -677,5 +678,217 @@ describe('Inbox Agent HTTP', () => {
       expectedPrompt,
       expect.stringMatching(/^inbox:[a-f0-9]{64}$/),
     );
+  });
+
+  it('recomputes actionId & idempotencyKey for expanded multi-PR actions, rejects stale merged siblings, and runs concurrent batches per-route', async () => {
+    const [u1, u2] = [gh(311), gh(312)];
+    const [id1, id2] = [
+      computePrEventId('ws-1', 's-grow', u1),
+      computePrEventId('ws-1', 's-grow', u2),
+    ];
+    const rt = mkRt({
+      workspaceId: 'ws-1',
+      workspaceCwd: '/ws/1',
+      primary: true,
+      sessions: [
+        mkSum({
+          sessionId: 's-grow',
+          workspaceCwd: '/ws/1',
+          prs: [conflictPr(311, u1), conflictPr(312, u2)],
+        }),
+      ],
+    });
+    const dispatchPrompt = vi.fn(async () => ({ ok: true as const }));
+    const ev1 = {
+      id: id1,
+      version: 'v1',
+      kind: 'pr_attention' as const,
+      workspaceId: 'ws-1',
+      sessionId: 's-grow',
+      summary: 'Conflict #311',
+      occurredAt: 20,
+    };
+    const ev2 = {
+      id: id2,
+      version: 'v1',
+      kind: 'pr_attention' as const,
+      workspaceId: 'ws-1',
+      sessionId: 's-grow',
+      summary: 'Conflict #312',
+      occurredAt: 10,
+    };
+    let currentEvents: InboxEvent[] = [ev1];
+    const { request, analyze, events } = await start({
+      initialEvents: currentEvents,
+      runtimes: [rt],
+      executorDeps: mkExec(rt, {
+        dispatchPrompt,
+        isEventVersionCurrent: (id, version) =>
+          currentEvents.some((e) => e.id === id && e.version === version),
+      }),
+    });
+    // Plan 1: single PR #311 -> execute
+    analyze.mockResolvedValueOnce(
+      JSON.stringify({
+        answer: 'Fix #311.',
+        groups: [
+          {
+            title: 'Conflicts',
+            reason: 'One',
+            disposition: 'watch',
+            eventIds: [id1],
+          },
+        ],
+        proposals: [
+          {
+            eventId: id1,
+            kind: 'dispatch_playbook',
+            playbookId: 'resolve_pr_conflict',
+            title: 'Fix #311',
+            reason: 'Conflict',
+          },
+        ],
+      }),
+    );
+    const plan1 = await (await request(input)).json();
+    const act1 = plan1.actions.find(
+      (a: { executable: boolean }) => a.executable,
+    );
+    await request(
+      { actionIds: [act1.actionId], confirmed: true },
+      'test',
+      undefined,
+      '/execute',
+    );
+    const key1 = (dispatchPrompt.mock.calls[0] as unknown[])?.[3];
+
+    // Plan 2: sibling PR #312 arrives -> merged action gets a distinct actionId & idempotencyKey
+    currentEvents = [ev1, ev2];
+    events.mockImplementation(() => currentEvents);
+    const twoReply = JSON.stringify({
+      answer: 'Fix both.',
+      groups: [
+        {
+          title: 'Conflicts',
+          reason: 'Both',
+          disposition: 'watch',
+          eventIds: [id1, id2],
+        },
+      ],
+      proposals: [
+        {
+          eventId: id1,
+          kind: 'dispatch_playbook',
+          playbookId: 'resolve_pr_conflict',
+          title: 'Fix #311',
+          reason: 'Conflict',
+        },
+        {
+          eventId: id2,
+          kind: 'dispatch_playbook',
+          playbookId: 'resolve_pr_conflict',
+          title: 'Fix #312',
+          reason: 'Conflict',
+        },
+      ],
+    });
+    analyze.mockResolvedValueOnce(twoReply);
+    const plan2 = await (await request(input)).json();
+    const act2 = plan2.actions.find(
+      (a: { executable: boolean }) => a.executable,
+    );
+    expect(act2.actionId).not.toBe(act1.actionId);
+    const exec2 = await (
+      await request(
+        { actionIds: [act2.actionId], confirmed: true },
+        'test',
+        undefined,
+        '/execute',
+      )
+    ).json();
+    expect(exec2.results[0].status).toBe('succeeded');
+    expect(dispatchPrompt).toHaveBeenCalledTimes(2);
+    const key2 = (dispatchPrompt.mock.calls[1] as unknown[])?.[3];
+    expect(key2).not.toBe(key1);
+
+    // Plan 3: bump sibling id2 version before execute -> skipped_stale, no dispatch
+    analyze.mockResolvedValueOnce(twoReply);
+    const plan3 = await (await request(input)).json();
+    const act3 = plan3.actions.find(
+      (a: { executable: boolean }) => a.executable,
+    );
+    currentEvents = [ev1, { ...ev2, version: 'v2' }];
+    const exec3 = await (
+      await request(
+        { actionIds: [act3.actionId], confirmed: true },
+        'test',
+        undefined,
+        '/execute',
+      )
+    ).json();
+    expect(exec3.results[0].status).toBe('skipped_stale');
+    expect(dispatchPrompt).toHaveBeenCalledTimes(2);
+
+    // Route-level multi-batch concurrency: 25 events run 2 concurrent conversations without busy collision
+    const sessions25 = Array.from({ length: 25 }, (_, i) => {
+      const url = gh(400 + i);
+      return mkSum({
+        sessionId: `s-batch-${i}`,
+        workspaceCwd: '/ws/1',
+        prs: [conflictPr(400 + i, url)],
+      });
+    });
+    const rt25 = mkRt({
+      workspaceId: 'ws-1',
+      workspaceCwd: '/ws/1',
+      primary: true,
+      sessions: sessions25,
+    });
+    const events25 = sessions25.map((s, i) => ({
+      id: computePrEventId('ws-1', s.sessionId, gh(400 + i)),
+      version: 'v1',
+      kind: 'pr_attention' as const,
+      workspaceId: 'ws-1',
+      sessionId: s.sessionId,
+      summary: `Conflict #${400 + i}`,
+      occurredAt: 1000 - i,
+    }));
+    const { request: req25, analyze: analyze25 } = await start({
+      initialEvents: events25,
+      runtimes: [rt25],
+      executorDeps: mkExec(rt25),
+    });
+    analyze25.mockImplementation(async (_route, msgs) => {
+      await new Promise((r) => setTimeout(r, 15));
+      const last = msgs.at(-1)?.content ?? '';
+      const payload = JSON.parse(last.split('\n').at(-1)!) as {
+        events: Array<{ id: string }>;
+      };
+      const ids = payload.events.map((e) => e.id);
+      return JSON.stringify({
+        answer: `Handled ${ids.length}`,
+        groups: [
+          {
+            title: 'Conflicts',
+            reason: 'Batch',
+            disposition: 'watch',
+            eventIds: ids,
+          },
+        ],
+        proposals: ids.map((id) => ({
+          eventId: id,
+          kind: 'dispatch_playbook',
+          playbookId: 'resolve_pr_conflict',
+          title: 'Fix',
+          reason: 'Conflict',
+        })),
+      });
+    });
+    const res25 = await (await req25(input)).json();
+    expect(analyze25).toHaveBeenCalledTimes(2);
+    expect(res25.answer).not.toContain('Incomplete plan');
+    expect(
+      res25.actions.filter((a: { executable: boolean }) => a.executable),
+    ).toHaveLength(25);
   });
 });

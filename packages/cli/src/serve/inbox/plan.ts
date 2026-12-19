@@ -47,6 +47,7 @@ export interface InboxProposedAction {
   playbookId?: InboxPlaybookId;
   promptPreview?: string;
   prNumbers?: number[];
+  mergedEvents?: Array<{ eventId: string; eventVersion: string }>;
   executable: boolean;
 }
 
@@ -228,17 +229,34 @@ export function computeActionId(input: {
   eventId: string;
   eventVersion: string;
   playbookId?: InboxPlaybookId;
+  prNumbers?: readonly number[];
 }): string {
+  const mergedPrs =
+    input.prNumbers && input.prNumbers.length > 1
+      ? [...input.prNumbers].sort((a, b) => a - b)
+      : undefined;
   return createHash('sha256')
     .update(
-      JSON.stringify([
-        input.kind,
-        input.workspaceId ?? null,
-        input.sessionId ?? null,
-        input.eventId,
-        input.eventVersion,
-        input.playbookId ?? null,
-      ]),
+      JSON.stringify(
+        mergedPrs
+          ? [
+              input.kind,
+              input.workspaceId ?? null,
+              input.sessionId ?? null,
+              input.eventId,
+              input.eventVersion,
+              input.playbookId ?? null,
+              mergedPrs,
+            ]
+          : [
+              input.kind,
+              input.workspaceId ?? null,
+              input.sessionId ?? null,
+              input.eventId,
+              input.eventVersion,
+              input.playbookId ?? null,
+            ],
+      ),
     )
     .digest('hex');
 }
@@ -419,7 +437,6 @@ function buildAction(params: {
   executable: boolean;
   playbookId?: InboxPlaybookId;
   promptPreview?: string;
-  prNumbers?: readonly number[];
 }): InboxProposedAction {
   const {
     event,
@@ -430,17 +447,7 @@ function buildAction(params: {
     executable,
     playbookId,
     promptPreview,
-    prNumbers,
   } = params;
-  const cleanPrNumbers = prNumbers
-    ? [
-        ...new Set(
-          prNumbers
-            .map(validPrNumber)
-            .filter((value): value is number => value !== undefined),
-        ),
-      ].slice(0, MAX_PROMPT_PRS)
-    : [];
   return {
     actionId: computeActionId({
       kind,
@@ -460,7 +467,6 @@ function buildAction(params: {
     eventVersion: event.version,
     ...(playbookId ? { playbookId } : {}),
     ...(promptPreview ? { promptPreview } : {}),
-    ...(cleanPrNumbers.length > 1 ? { prNumbers: cleanPrNumbers } : {}),
     executable,
   };
 }
@@ -549,7 +555,12 @@ function consolidateSameSessionActions(
   const archived = new Map<string, number>();
   const playbooks = new Map<
     string,
-    { playbookId: InboxPlaybookId; prNumbers: number[]; primaryIndex: number }
+    {
+      playbookId: InboxPlaybookId;
+      prNumbers: number[];
+      mergedEvents: Array<{ eventId: string; eventVersion: string }>;
+      primaryIndex: number;
+    }
   >();
   for (let i = 0; i < actions.length; i++) {
     const action = actions[i]!;
@@ -598,21 +609,37 @@ function consolidateSameSessionActions(
       playbooks.set(target, {
         playbookId: action.playbookId,
         prNumbers: prNumber !== undefined ? [prNumber] : [],
+        mergedEvents: [],
         primaryIndex: i,
       });
       continue;
     }
     if (
       existing.playbookId === action.playbookId &&
+      existing.prNumbers.length > 0 &&
       prNumber !== undefined &&
       !existing.prNumbers.includes(prNumber) &&
       existing.prNumbers.length < MAX_PROMPT_PRS
     ) {
       existing.prNumbers.push(prNumber);
+      existing.mergedEvents.push({
+        eventId: context.event.id,
+        eventVersion: context.event.version,
+      });
       const primary = actions[existing.primaryIndex]!;
       actions[existing.primaryIndex] = {
         ...primary,
+        actionId: computeActionId({
+          kind: primary.kind,
+          workspaceId: primary.workspaceId,
+          sessionId: primary.sessionId,
+          eventId: primary.eventId,
+          eventVersion: primary.eventVersion,
+          playbookId: existing.playbookId,
+          prNumbers: existing.prNumbers,
+        }),
         prNumbers: [...existing.prNumbers],
+        mergedEvents: [...existing.mergedEvents],
         promptPreview: renderPlaybookPrompt(existing.playbookId, {
           prNumbers: existing.prNumbers,
         }),
@@ -1112,14 +1139,48 @@ export async function planInboxActions({
   }
   groups.push(...fallbackDuplicateGroups.values());
 
-  if (clustered.autoCleanEvents.length > 0) {
+  const actionByEventId = new Map(
+    actions.map((action) => [action.eventId, action]),
+  );
+  const survivingAutoCleanEvents: TriageEvent[] = [];
+  const deferredAutoCleanGroups = new Map<string, InboxPlanGroup>();
+  for (const event of clustered.autoCleanEvents) {
+    const action = actionByEventId.get(event.id);
+    if (action?.kind === 'archive_session' && action.executable) {
+      survivingAutoCleanEvents.push(event);
+    } else {
+      const reason = action?.reason ?? 'Deferred archive';
+      const existing = deferredAutoCleanGroups.get(reason) ?? {
+        title: 'Monitor',
+        reason,
+        disposition: 'watch',
+        eventIds: [],
+      };
+      existing.eventIds.push(event.id);
+      deferredAutoCleanGroups.set(reason, existing);
+    }
+  }
+  if (survivingAutoCleanEvents.length > 0) {
     groups.push({
       title: 'Ready to archive merged sessions',
       reason: 'Merged pull requests with idle sessions and no active worktrees',
       disposition: 'info',
-      eventIds: clustered.autoCleanEvents.map((event) => event.id),
+      eventIds: survivingAutoCleanEvents.map((event) => event.id),
     });
   }
+  groups.push(...deferredAutoCleanGroups.values());
+
+  const deferredAutoCleanCount =
+    clustered.autoCleanEvents.length - survivingAutoCleanEvents.length;
+  const finalStats: InboxPlanStats =
+    deferredAutoCleanCount > 0
+      ? {
+          ...clustered.stats,
+          autoCleanCandidates: survivingAutoCleanEvents.length,
+          suppressedActiveCount:
+            clustered.stats.suppressedActiveCount + deferredAutoCleanCount,
+        }
+      : clustered.stats;
 
   if (clustered.suppressedEvents.length > 0) {
     const suppressedGroups = new Map<string, InboxPlanGroup>();
@@ -1141,10 +1202,10 @@ export async function planInboxActions({
 
   if (!calledModel) {
     return {
-      answer: deterministicSummary(clustered.stats),
+      answer: deterministicSummary(finalStats),
       groups,
       actions,
-      stats: clustered.stats,
+      stats: finalStats,
     };
   }
 
@@ -1153,15 +1214,21 @@ export async function planInboxActions({
       answer: 'Incomplete plan. Check the groups and escalated actions below.',
       groups,
       actions,
-      stats: clustered.stats,
+      stats: finalStats,
       incomplete: true,
     };
   }
 
+  const joinedAnswer = batchAnswers.join('\n\n');
+  const answer =
+    joinedAnswer.length <= 4000
+      ? joinedAnswer
+      : `${joinedAnswer.slice(0, 3999)}…`;
+
   return {
-    answer: batchAnswers.join('\n\n').slice(0, 2000),
+    answer,
     groups,
     actions,
-    stats: clustered.stats,
+    stats: finalStats,
   };
 }

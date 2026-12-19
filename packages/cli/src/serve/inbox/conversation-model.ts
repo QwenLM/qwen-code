@@ -140,7 +140,7 @@ function buildEndpoint(
 }
 
 const NON_CHAT_MODEL_ID_PATTERN =
-  /(?:^|[-_/.:])(?:realtime|whisper|transcribe|tts|asr|paraformer|sensevoice|cosyvoice|sambert|gummy)(?:$|[-_/.:])/i;
+  /(?:^|[-_/.:])(?:realtime|whisper|transcribe|tts|asr|paraformer|sensevoice|cosyvoice|sambert|gummy|embedding|embeddings|rerank|moderation)(?:$|[-_/.:])/i;
 
 export function inboxRoutes({
   modelProviders,
