@@ -34,9 +34,9 @@
   提供顶部分段进度条与聚合计数（`完成 / 运行中 / 待干预 / 报错`）、按状态快速过滤、
   从既有缓存目录零额外请求读取分支与 PR 关键信号、原地跳转以及对本地运行中子会话的
   原地中止能力。
-- 当当前父会话拥有 ≥ 2 个子会话且含运行中、待干预或报错项时，在聊天区顶部提供轻量的
-  可折叠提示条/徽章入口（`SubSessionFleetBanner`），方便桌面与移动端无需打开右栏
-  即可掌控集群进度。
+- 当当前父会话拥有 ≥ 2 个子会话且含运行中、待干预或报错项时，将子任务集群进度与
+  快捷操作统一收敛至输入框上方的 `ComposerTaskChips` 任务胶囊与弹层，不再在聊天区
+  顶部额外挂载独立横幅，避免与底部会话胶囊重复占位及挤压移动端首屏转录空间。
 - 严格限定为纯 Web Shell 前端改动（`packages/web-shell`），与在途 PR 及其他并行切片
   完全正交。
 
@@ -128,10 +128,10 @@
 - 通过只读读取已缓存的 `session-catalog-store`（按 `workspaceCwd + sessionId` 匹配，
   **零新增网络请求**）为子会话补充 `gitBranch` 与 `prSignal`。
 - 计算汇总计数（`total`、`completed`、`running`、`waiting`、`failed`、`cancelled`）
-  与横幅可见性条件 `shouldShowBanner = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`。
+  与集群胶囊可见性条件 `shouldShowFleetChip = total >= 2 && (running > 0 || waiting > 0 || failed > 0)`。
 - 同一状态优先级桶内保持传入顺序，完全兼容既有 `EnvironmentPanel` 单测契约。
 
-#### 面板与顶栏提示条（`SubSessionFleetPanel.tsx`、`SubSessionFleetBanner.tsx`）
+#### 面板与底部任务胶囊集群入口（`SubSessionFleetPanel.tsx`、`ComposerTaskChips.tsx`）
 
 - `EnvironmentPanel.tsx` 将 `subSessions` 区块内容薄委托给 `SubSessionFleetPanel`。
 - 子会话数量 ≥ 2 时，面板顶部渲染分段进度条、聚合计数与状态筛选胶囊（`全部`、
@@ -140,9 +140,14 @@
   `[data-testid="environment-sub-session-location"]` 契约，在下方按需显示分支与 PR
   快速信号，并在主按钮外侧以兄弟按钮形式为本地运行/待干预子会话提供原地「停止」操作
   （杜绝按钮嵌套，且远端 `daemonLink` 子会话不显示停止按钮）。
-- `SubSessionFleetBanner` 在满足 `shouldShowBanner` 的活跃父会话聊天区上方展示，支持
-  一键折叠为紧凑徽章或展开快捷跳转/中止列表，并提供一键打开右侧集群面板按钮，兼顾
-  桌面与移动端窄屏体验。
+- 不再在聊天区顶部额外渲染横幅，改为由底部的 `ComposerTaskChips` 在满足
+  `shouldShowFleetChip` 时将 `session` 胶囊升级为紧凑子任务集群胶囊（展示待处理/运行中/
+  失败数与 `(已完成/总数)` 进度）；点击后在输入框上方共享弹层内展示分段进度条、按
+  状态优先级排序的列表（含位置标签、PR 快速信号、本地运行/待干预行的原地停止按钮）
+  以及一键打开右侧集群面板按钮，兼顾桌面与移动端单手操作体验。
+- 胶囊与弹层进度计数只统计子会话；处于待批准状态的托管主机运行会以独立的
+  `N 个远程任务待处理` 注意后缀追加到胶囊文案、悬停提示、弹层标题计数与进度条
+  `aria-label` 中，且不再掩盖子会话的失败计数或失败样式。
 
 ### 3. 独立 i18n 模块与只读 Transcript 产物体积保护
 
@@ -178,7 +183,7 @@
 - **测试文件体积门禁（> 1000 行告警 / > 2500 行阻断）**：按主题拆分测试文件
   （`live-monitor-model.test.ts`、`LiveMonitorGrid.test.tsx`、
   `sub-session-fleet-model.test.ts`、`SubSessionFleetPanel.test.tsx`、
-  `SubSessionFleetBanner.test.tsx`、`monitor-messages.test.ts`），单文件均远低于
+  `ComposerTaskChips.fleet.test.tsx`、`monitor-messages.test.ts`），单文件均远低于
   1000 行。
 
 ## 验证计划与验收标准
@@ -189,9 +194,9 @@
    - `LiveMonitorGrid`：覆盖 16–20 路并发卡片渲染且 `subscribeEvents` 调用次数严格为
      `0`、异常置顶、四视角切换、原地停止回合、查看父子关系、分屏多选（≤ 6）及非英语
      （`zh-CN`）渲染。
-   - `SubSessionFleetPanel` 与 `SubSessionFleetBanner`：覆盖进度条计数、状态筛选、
-     分支与 PR 信号展示、原地跳转与中止、远端 `daemonLink` 不显示中止、顶栏折叠/展开
-     交互，以及原有 `EnvironmentPanel` 全量回归。
+   - `SubSessionFleetPanel` 与 `ComposerTaskChips` 集群模式：覆盖进度条计数、状态
+     筛选、分支与 PR 信号展示、原地跳转与中止、远端 `daemonLink` 不显示中止、底部
+     胶囊进度/状态展示与弹层展开交互，以及原有 `EnvironmentPanel` 全量回归。
    - `monitor-messages`：覆盖全部 5 语言键集合逐一对齐、非英语翻译断言、英文单数
      计数、`zh-TW` 字形门禁、transcript stub 导出对齐以及 `TRANSCRIPT_STUBS` 注册锁定。
    - 接线伴随套件覆盖侧栏 `liveMonitor` 入口门、`useAppWorkspaceLiveState` 的
