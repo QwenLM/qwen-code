@@ -279,7 +279,7 @@ vi.mock(
   }),
 );
 
-vi.mock('./config/sandboxConfig.js', () => ({
+vi.mock('@qwen-code/serve/support/config/sandboxConfig.js', () => ({
   loadSandboxConfig: vi.fn(),
 }));
 
