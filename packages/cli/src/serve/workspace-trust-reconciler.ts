@@ -89,7 +89,7 @@ export function createWorkspaceTrustReconciler(
   let pendingSnapshot: DaemonTrustPolicySnapshot | undefined;
   let running: Promise<void> | undefined;
   let initializedConsumers: Promise<boolean> | undefined;
-  const reportedHistoryIncomplete = new Set<WorkspaceEntry>();
+  const reportedHistoryIncomplete = new Set<string>();
 
   const materializationKey = (
     entry: WorkspaceEntry,
@@ -391,10 +391,11 @@ export function createWorkspaceTrustReconciler(
                 'Snapshot consumer history is unavailable',
               ),
             );
-          } else if (!reportedHistoryIncomplete.has(entry)) {
+          } else if (!reportedHistoryIncomplete.has(entry.workspaceCwd)) {
             // Persisted incomplete history is the designed fail-closed state
-            // (a legacy store never reinitializes); report it once per entry.
-            reportedHistoryIncomplete.add(entry);
+            // (a legacy store never reinitializes); report it once per
+            // workspace instead of retaining each WorkspaceEntry.
+            reportedHistoryIncomplete.add(entry.workspaceCwd);
             options.onHistoryIncomplete?.(entry);
           }
           return false;
