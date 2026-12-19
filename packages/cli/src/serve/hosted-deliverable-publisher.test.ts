@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ManagedSessionStoreHttpError,
+  type ManagedDeliverableContentProvenance,
   type ManagedDeliverableRecord,
   type ManagedDeliverableRecordItem,
   type ManagedDeliverableStoreClient,
@@ -143,6 +144,7 @@ describe('hosted-deliverable-publisher', () => {
       bytes: Buffer;
       expectedRevision?: number;
       mimeType?: string;
+      provenance?: ManagedDeliverableContentProvenance;
     }> = [];
     const store: ManagedDeliverableStoreClient = {
       async recordDeliverables(req) {
@@ -167,6 +169,7 @@ describe('hosted-deliverable-publisher', () => {
           bytes,
           expectedRevision: req.expectedRevision,
           mimeType: req.mimeType,
+          provenance: req.provenance,
         });
         return {
           id: req.deliverableId,
@@ -254,6 +257,13 @@ describe('hosted-deliverable-publisher', () => {
     expect(uploadedPayloads).toHaveLength(1);
     expect(uploadedPayloads[0]!.bytes.equals(full)).toBe(true);
     expect(uploadedPayloads[0]!.mimeType).toBe('image/png');
+    expect(uploadedPayloads[0]!.provenance).toEqual({
+      turnId: 'turn-1',
+      source: 'hook',
+      toolName: 'run_shell_command',
+      toolCallId: 'call-1',
+      hookEventName: 'PostToolUse',
+    });
   });
 
   it('records contentStatus=oversized when worker preflight or server 413 reports oversize without throwing', async () => {
@@ -673,6 +683,48 @@ describe('hosted-deliverable-publisher', () => {
     expect(uploaded[0]!.byteLength).toBe(0);
   });
 
+  it('uploads workspace bytes without provenance when the tool call ID is blank', async () => {
+    const bytes = Buffer.from('edited');
+    const row = {
+      id: 'deliv_notes',
+      revision: 1,
+      storage: 'workspace',
+      content_status: 'available',
+    };
+    const uploadDeliverableContent = vi.fn().mockResolvedValue(row);
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables() {
+        return { turnId: 'turn-1', deliverables: [row] };
+      },
+      uploadDeliverableContent,
+    };
+    const publisher = new HostedDeliverablePublisher(
+      store,
+      async ({ path }) => ({
+        status: 'ok',
+        workspacePath: path,
+        sizeBytes: bytes.byteLength,
+        offset: 0,
+        bytesBase64: bytes.toString('base64'),
+        eof: true,
+        fingerprint: 'fp-edited',
+      }),
+    );
+    await publisher.publish(
+      {
+        promptId: 'prompt-1',
+        toolCallId: ' \t ',
+        toolName: 'edit',
+        source: 'tool',
+      },
+      [{ title: 'notes.txt', workspacePath: 'notes.txt', updateOnly: true }],
+    );
+
+    expect(uploadDeliverableContent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ body: bytes, provenance: undefined }),
+    );
+  });
+
   it('keeps updateOnly probe non-mutating on size/mime/revision when chunk read is outside_workspace or upload fails, and advances revision once on success', async () => {
     const oldBytes = Buffer.from('0123456789abcdefghi'); // 19 bytes
     const newBytes = Buffer.from('0123456789abcdefghijklmno'); // 25 bytes
@@ -733,6 +785,12 @@ describe('hosted-deliverable-publisher', () => {
         if (failUpload) {
           throw new Error('transient upload error');
         }
+        expect(req.provenance).toMatchObject({
+          turnId: 'turn-2',
+          source: 'tool',
+          toolName: 'edit',
+          toolCallId: 'call-ok',
+        });
         const bytes = await collectBody(req.body);
         const digest = createHash('sha256').update(bytes).digest('hex');
         if (digest !== row.sha256) {

@@ -298,6 +298,14 @@ export interface ManagedDeliverableRecord {
   readonly mime_type?: string;
 }
 
+export interface ManagedDeliverableContentProvenance {
+  readonly turnId: string;
+  readonly source: 'tool' | 'hook';
+  readonly toolName: string;
+  readonly toolCallId: string;
+  readonly hookEventName?: string;
+}
+
 export interface ManagedDeliverableStoreClient {
   recordDeliverables(request: {
     readonly promptId?: string;
@@ -314,6 +322,7 @@ export interface ManagedDeliverableStoreClient {
     readonly expectedRevision?: number;
     readonly sha256?: string;
     readonly mimeType?: string;
+    readonly provenance?: ManagedDeliverableContentProvenance;
     readonly signal?: AbortSignal;
   }): Promise<ManagedDeliverableRecord>;
 }
@@ -3623,6 +3632,7 @@ class ManagedSessionStoreHttpClient {
     readonly expectedRevision?: number;
     readonly sha256?: string;
     readonly mimeType?: string;
+    readonly provenance?: ManagedDeliverableContentProvenance;
     readonly signal?: AbortSignal;
   }): Promise<ManagedDeliverableRecord> {
     request.signal?.throwIfAborted();
@@ -3650,6 +3660,16 @@ class ManagedSessionStoreHttpClient {
     }
     if (request.mimeType) {
       query.set('mimeType', request.mimeType);
+    }
+    if (request.provenance) {
+      const { turnId, source, toolName, toolCallId, hookEventName } =
+        request.provenance;
+      query.set('turnId', turnId);
+      query.set('source', source);
+      query.set('toolName', toolName);
+      query.set('toolCallId', toolCallId);
+      if (hookEventName !== undefined)
+        query.set('hookEventName', hookEventName);
     }
     const routePath = `/deliverables/${encodeURIComponent(request.deliverableId)}/content:upload`;
     const isStream = !(request.body instanceof Uint8Array);

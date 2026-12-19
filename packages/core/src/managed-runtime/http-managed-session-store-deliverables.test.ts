@@ -193,6 +193,13 @@ describe('HttpManagedSessionStore deliverables client', () => {
         body: stream,
         expectedRevision: 1,
         mimeType: 'application/pdf',
+        provenance: {
+          turnId: 'turn-1',
+          source: 'hook',
+          toolName: 'write_file',
+          toolCallId: 'call:report/1',
+          hookEventName: 'PostToolUse',
+        },
       });
       expect(uploaded.content_status).toBe('available');
       expect(uploaded.size_bytes).toBe(expected.byteLength);
@@ -218,6 +225,14 @@ describe('HttpManagedSessionStore deliverables client', () => {
       );
       expect(requests[1]!.url).toContain('expectedRevision=1');
       expect(requests[1]!.url).toContain('mimeType=application%2Fpdf');
+      const query = new URL(requests[1]!.url!, baseUrl).searchParams;
+      expect(Object.fromEntries(query)).toMatchObject({
+        turnId: 'turn-1',
+        source: 'hook',
+        toolName: 'write_file',
+        toolCallId: 'call:report/1',
+        hookEventName: 'PostToolUse',
+      });
       expect(requests[1]!.body.equals(expected)).toBe(true);
     } finally {
       await stores.stopLocal();
