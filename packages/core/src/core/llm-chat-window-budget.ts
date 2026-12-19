@@ -6,7 +6,6 @@
 
 import type { Content } from '@google/genai';
 import { getStartupContextLength } from './environmentContext.js';
-import { recompressedRetryOutputTokens } from './llm-chat-repetitive-recovery.js';
 import { clampOutputTokensToWindow } from './tokenLimits.js';
 import { CompressionStatus, type ChatCompressionInfo } from './turn.js';
 import {
@@ -123,25 +122,18 @@ export function reactiveRetryBudget(
   repetitiveToolCalls: boolean,
   outputCeiling: number,
 ): WindowBudget {
-  const compactedPromptEstimate =
-    promptTokens - info.originalTokenCount + info.newTokenCount;
+  // A local history estimate can exceed the previous provider count.
+  // Only a positive remainder represents system and tool overhead.
+  const promptEstimate =
+    info.newTokenCount + Math.max(0, promptTokens - info.originalTokenCount);
   const window =
     overflow.limitKind === 'total'
       ? Math.min(contextWindow, overflow.limitTokens ?? contextWindow)
       : contextWindow;
-  return repetitiveToolCalls
-    ? {
-        promptEstimate: compactedPromptEstimate,
-        window,
-        maxOutputTokens: recompressedRetryOutputTokens(
-          outputCeiling,
-          contextWindow,
-          promptTokens,
-          info,
-        ),
-      }
-    : {
-        promptEstimate: Math.max(compactedPromptEstimate, info.newTokenCount),
-        window,
-      };
+  // fitRestoredStartupContext clamps once, after it knows what will be sent.
+  return {
+    promptEstimate,
+    window,
+    ...(repetitiveToolCalls && { maxOutputTokens: outputCeiling }),
+  };
 }

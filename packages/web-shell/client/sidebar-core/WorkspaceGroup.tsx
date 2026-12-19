@@ -4,6 +4,7 @@ import {
   type HTMLAttributes,
   type ReactElement,
   type ReactNode,
+  type Ref,
 } from 'react';
 import { FolderClosedIcon, FolderOpenIcon } from 'lucide-react';
 import {
@@ -53,6 +54,7 @@ export interface WorkspaceGroupProps {
   renderBody?: boolean;
   /** Keep the body mounted but hidden (display: none). */
   bodyHidden?: boolean;
+  listRef?: Ref<HTMLDivElement>;
   listScope?: string | null;
   isEmpty?: boolean;
   emptyLabel?: string;
@@ -89,6 +91,7 @@ export function WorkspaceGroup({
   wrapHeader,
   renderBody = true,
   bodyHidden = false,
+  listRef,
   listScope = null,
   isEmpty = false,
   emptyLabel,
@@ -163,6 +166,7 @@ export function WorkspaceGroup({
       {hideHeader ? null : wrapHeader ? wrapHeader(headerRow) : headerRow}
       {renderBody && open && !disabled && (
         <SessionList
+          ref={listRef}
           scope={listScope}
           className={styles.sessions}
           style={bodyHidden ? { display: 'none' } : undefined}
