@@ -1,0 +1,274 @@
+// @vitest-environment jsdom
+import { act, type ReactNode } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../i18n';
+import { DaemonModelHistory, ManagedModelHistory } from './SessionModelHistory';
+import { projectJavaAgentEvent } from './managed/java-managed-agent-event-projector';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+const container = document.createElement('div');
+const root = createRoot(container);
+function render(node: ReactNode) {
+  act(() => root.render(<I18nProvider language="zh-CN">{node}</I18nProvider>));
+}
+afterEach(() => render(null));
+const back = () => container.querySelectorAll('button')[1]!;
+const toggle = () => container.querySelector('button')!;
+const a = { id: 'qwen-route:a', label: 'same' };
+const b = { id: 'qwen-route:b', label: 'same' };
+const onBack = vi.fn();
+function daemon(
+  models: { id: string; label?: string }[],
+  sessionId = 's',
+  currentModel: string | undefined = b.id,
+  disabled = false,
+  history: unknown[] = [
+    { name: 'https://secret.test' },
+    { id: a.id, name: 'same' },
+    { id: b.id, name: 'same' },
+  ],
+) {
+  render(
+    <DaemonModelHistory
+      connection={{
+        status: 'connected',
+        sessionId,
+        currentModel,
+        context: {
+          v: 1,
+          sessionId: 's',
+          workspaceCwd: '/demo',
+          state: {
+            models: {
+              _meta: { modelHistory: history },
+            },
+          },
+        },
+      }}
+      models={models}
+      onBack={onBack}
+      disabled={disabled}
+    />,
+  );
+}
+
+it('returns only to the exact previous selector and never displays a URL', () => {
+  daemon([a, b]);
+  expect(toggle().className).toContain('pointer-coarse:min-h-11');
+  expect(back().className).toContain('pointer-coarse:min-h-11');
+  expect(toggle().textContent).toContain('same #1 → same #2');
+  act(() => toggle().click());
+  expect(container.innerHTML).not.toContain('secret');
+  expect(back().textContent).toBe('切回');
+  act(() => back().click());
+  expect(onBack).toHaveBeenCalledWith(a.id);
+  daemon([b]);
+  expect(back().disabled).toBe(true);
+  expect(back().textContent).toBe('不可用');
+  daemon([a, a, b]);
+  expect(back().disabled).toBe(true);
+  daemon([a, b], 's', b.id, true);
+  expect(back().disabled).toBe(true);
+  daemon([a, b], 'other');
+  expect(toggle()).toBeNull();
+  daemon([a, b], 's', a.id);
+  expect(toggle()).toBeNull();
+});
+
+it('shows only unique catalog labels and never renders address-like names', () => {
+  const route = { id: 'route', label: 'openai/gpt-4o' };
+  const tagged = { id: 'tag', label: 'qwen2.5:7b' };
+  const hostileModels = [
+    { id: 'secret-route', label: 'api.secret.example.com/v1' },
+    { id: 'metadata-route', label: 'metadata.google.internal' },
+    { id: 'localhost-route', label: 'webdav:localhost' },
+    { id: 'plain', label: 'my.registry.example/v1' },
+    { id: 'tail', label: 'webdav:secret.example_host' },
+    { id: 'sibling', label: 'webdav:secret.example' },
+    { id: 'webdav-secret', label: 'webdav:secret' },
+    { id: 'custom-secret', label: 'custom+thing:secret' },
+    { id: 'unknown-local', label: 'unknownscheme:localhost' },
+    { id: 'numeric', label: '127.1' },
+    { id: 'ipv6', label: '2001:db8::abcd' },
+    { id: 'scheme-path', label: 'http:/secret.example/v1' },
+    { id: 'unix', label: 'http+unix:/tmp/socket' },
+    { id: 'nested', label: 'jar:file:/secret' },
+    { id: 'punct', label: 'git-ssh:secret' },
+    { id: 'host-docker', label: 'host.docker.internal/v1' },
+    { id: 'bracketed-v6', label: '[2001:db8::abcd]' },
+    { id: 'bracketed-v6-port', label: '[2001:db8::abcd]:8080' },
+    { id: 'bracketed-loopback', label: '[::1]' },
+    { id: 'zone-id', label: 'fe80::1%eth0' },
+    { id: 'unc', label: '\\\\server\\share' },
+    { id: 'registry-port', label: 'registry:8080' },
+    { id: 'at-host', label: 'user@host' },
+    { id: 'angle-name', label: 'bad<name>' },
+    { id: 'control-name', label: 'bad\u0000name' },
+    { id: 'too-long', label: 'a'.repeat(129) },
+    { id: 'fullwidth-http', label: 'ｈｔｔｐ：／／registry／v1' },
+    { id: 'ideographic-host', label: 'secret。example。com' },
+    { id: 'sftp-latest', label: 'sftp:latest' },
+  ];
+  const missingRows = [
+    { id: 'missing-route', name: 'https://stored.example/v1' },
+    { name: 'http://secret.example/v1' },
+  ];
+  for (let offset = 0; offset < hostileModels.length; offset += 16) {
+    const batch = hostileModels.slice(offset, offset + 16);
+    const history = [
+      ...missingRows,
+      ...batch.map(({ id }) => ({ id, name: 'safe row name' })),
+      { id: route.id, name: 'openai/gpt-4o' },
+      { id: tagged.id, name: 'qwen2.5:7b' },
+    ];
+    render(null);
+    daemon([route, tagged, ...batch], 's', tagged.id, false, history);
+    expect(toggle().textContent).toContain('openai/gpt-4o → qwen2.5:7b');
+    act(() => toggle().click());
+    expect(container.querySelectorAll('li')).toHaveLength(history.length);
+    const html = container.innerHTML;
+    expect(html).not.toContain('secret.example');
+    expect(html).not.toContain('metadata');
+    expect(html).not.toContain('localhost');
+    expect(html).not.toContain('stored.example');
+    expect(html).not.toContain('my.registry');
+    expect(html).not.toContain('127.1');
+    expect(html).not.toContain('db8');
+    expect(html).not.toContain('unix');
+    expect(html).not.toContain('jar');
+    expect(html).not.toContain('git-ssh');
+    expect(html).not.toContain('host.docker');
+    const text = container.textContent ?? '';
+    for (const label of [
+      ...hostileModels.map(({ label }) => label),
+      '[2001:db8::abcd]:8080',
+      'registry:8080',
+      'user@host',
+      'bad<name>',
+    ]) {
+      expect(text).not.toContain(label);
+    }
+  }
+});
+
+it('caps the timeline at the latest 20 rows', () => {
+  const route = { id: 'route', label: 'openai/gpt-4o' };
+  const tagged = { id: 'tag', label: 'qwen2.5:7b' };
+  const history = [
+    ...Array.from({ length: 23 }, (_, index) => ({
+      id: `missing-${index}`,
+    })),
+    { id: route.id },
+    { id: tagged.id },
+  ];
+  daemon([route, tagged], 's', tagged.id, false, history);
+  expect(toggle().textContent).toContain('openai/gpt-4o → qwen2.5:7b');
+  act(() => toggle().click());
+  expect(container.querySelectorAll('li')).toHaveLength(20);
+});
+
+it('keeps preset-generated labels and common tags visible', () => {
+  const models = [
+    { id: 'deepseek', label: '[DeepSeek] deepseek-chat' },
+    { id: 'latest', label: 'qwen2.5:latest' },
+    { id: 'tag', label: 'ollama/llama3:8b' },
+  ];
+  daemon(models, 's', 'tag', false, [
+    { id: 'deepseek' },
+    { id: 'latest' },
+    { id: 'tag' },
+  ]);
+  expect(toggle().textContent).toContain('qwen2.5:latest → ollama/llama3:8b');
+  act(() => toggle().click());
+  expect(container.querySelectorAll('li')).toHaveLength(3);
+  expect(container.textContent).toContain('[DeepSeek] deepseek-chat');
+});
+
+it('uses only contiguous Managed revisions from this session and deduplicates replay', () => {
+  const event = (revision: number, modelId: string, sessionId = 's') =>
+    projectJavaAgentEvent({
+      sequence: revision,
+      eventId: `e${revision}`,
+      sessionId,
+      createdAt: 12345,
+      type: 'session.model.changed',
+      data: { modelId, revision },
+      terminal: false,
+    })!;
+  const props = {
+    sessionId: 's',
+    models: [
+      { modelId: 'alpha', label: 'Alpha' },
+      { modelId: 'beta', label: 'Beta' },
+    ],
+    selection: { modelId: 'beta', revision: 3 },
+    onBack: vi.fn(),
+  };
+  render(
+    <ManagedModelHistory
+      {...props}
+      events={[event(1, 'alpha'), event(2, 'alpha', 'other'), event(3, 'beta')]}
+    />,
+  );
+  expect(toggle()).toBeNull();
+  render(
+    <ManagedModelHistory
+      {...props}
+      events={[
+        event(1, 'alpha'),
+        event(2, 'alpha'),
+        event(2, 'alpha'),
+        event(3, 'beta'),
+      ]}
+    />,
+  );
+  act(() => toggle().click());
+  expect(container.querySelectorAll('li')).toHaveLength(2);
+  act(() => back().click());
+  expect(props.onBack).toHaveBeenCalledWith('alpha');
+});
+
+it('accumulates observed Managed selections without bridging revision gaps', () => {
+  const props = {
+    sessionId: 's',
+    models: [
+      { modelId: 'alpha', label: 'Alpha' },
+      { modelId: 'beta', label: 'Beta' },
+      { modelId: 'gamma', label: 'Gamma' },
+    ],
+    events: [],
+    onBack: vi.fn(),
+  };
+  render(
+    <ManagedModelHistory
+      {...props}
+      selection={{ modelId: 'alpha', revision: 2 }}
+    />,
+  );
+  expect(toggle()).toBeNull();
+  render(
+    <ManagedModelHistory
+      {...props}
+      selection={{ modelId: 'beta', revision: 3 }}
+    />,
+  );
+  expect(toggle().textContent).toContain('Alpha → Beta');
+  act(() => back().click());
+  expect(props.onBack).toHaveBeenCalledWith('alpha');
+
+  render(null);
+  render(
+    <ManagedModelHistory
+      {...props}
+      selection={{ modelId: 'alpha', revision: 2 }}
+    />,
+  );
+  render(
+    <ManagedModelHistory
+      {...props}
+      selection={{ modelId: 'gamma', revision: 4 }}
+    />,
+  );
+  expect(toggle()).toBeNull();
+});

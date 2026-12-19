@@ -347,6 +347,25 @@ export function applyConfigOptions(
   };
 }
 
+let modelStateReadOrder = 0;
+const modelStateOrders = new WeakMap<object, number>();
+
+export function beginModelStateRead(): number {
+  return ++modelStateReadOrder;
+}
+
+export function recordModelStateOrder(models: unknown, order: number): void {
+  if (models && typeof models === 'object') {
+    modelStateOrders.set(models, order);
+  }
+}
+
+export function getModelStateOrder(models: unknown): number {
+  return models && typeof models === 'object'
+    ? (modelStateOrders.get(models) ?? 0)
+    : 0;
+}
+
 export function mergeModelMetadata(
   models: DaemonModelInfo[],
   fallbackModels: readonly DaemonModelInfo[] | undefined,
@@ -434,11 +453,32 @@ export function applySessionConfigContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus,
   modelsAtReadStart: DaemonConnectionState['models'],
+  readOrder?: number,
 ): DaemonConnectionState {
-  const models =
-    current.models === modelsAtReadStart
-      ? mapSessionContextModels(context)
-      : undefined;
+  const sameSession = current.context?.sessionId === context.sessionId;
+  const currentModelsState = sameSession
+    ? getRecord(current.context?.state.models)
+    : undefined;
+  const currentOrder = getModelStateOrder(currentModelsState);
+  const preserveCurrentModels =
+    sameSession &&
+    (readOrder !== undefined
+      ? currentOrder > 0 && readOrder <= currentOrder
+      : current.models !== modelsAtReadStart);
+  if (preserveCurrentModels && current.context) {
+    return {
+      ...current,
+      context: {
+        ...current.context,
+        recovery: current.context.recovery ?? context.recovery,
+      },
+    };
+  }
+  const models = mapSessionContextModels(context);
+  const incomingModelsState = getRecord(context.state.models);
+  if (readOrder !== undefined && incomingModelsState) {
+    recordModelStateOrder(incomingModelsState, readOrder);
+  }
   const fallbackModels =
     models && models.models.length > 0
       ? [

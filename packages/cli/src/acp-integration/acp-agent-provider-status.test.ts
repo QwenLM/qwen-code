@@ -116,6 +116,24 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     expect(builders.buildAvailableModels(mockConfig).availableModels).toEqual([
       expect.objectContaining({ modelId: 'api-chat(openai)' }),
     ]);
+    setMockConfig({
+      ...mockConfig,
+      getChatRecordingService: vi.fn().mockReturnValue({
+        getModelHistory: () => [
+          { modelId: 'api-chat', authType: AuthType.USE_OPENAI },
+          { modelId: 'missing', authType: AuthType.USE_OPENAI },
+        ],
+      }),
+    } as unknown as Config);
+    const withHistory = builders.buildAvailableModels(
+      mockConfig,
+    ) as unknown as {
+      _meta?: { modelHistory?: unknown };
+    };
+    expect(withHistory._meta?.modelHistory).toEqual([
+      { at: undefined, name: 'API Chat', id: 'api-chat(openai)' },
+      { at: undefined, name: undefined, id: undefined },
+    ]);
     mockConnectionState.resolve();
     await agentPromise;
   });

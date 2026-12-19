@@ -62,6 +62,10 @@ import {
   type SessionWorkflowModeRecordPayload,
   type UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
+import {
+  appendModelHistory,
+  type ModelHistoryEntry,
+} from './session-model-history.js';
 import type { AttributionSnapshot } from './commitAttribution.js';
 import { SessionApiHistoryAccumulator } from './session-api-history.js';
 import { SessionArtifactSnapshotAccumulator } from './session-artifact-persistence.js';
@@ -1501,6 +1505,7 @@ export async function tryReadRestoreProjectionWithRustSelect(
   let sourceType: string | undefined;
   let sourceId: string | undefined;
   let sessionModel: SessionModelRecordPayload | undefined;
+  const modelHistory: ModelHistoryEntry[] = [];
   let sessionApprovalMode: SessionApprovalModeRecordPayload | undefined;
   let sessionWorkflowMode: SessionWorkflowModeRecordPayload | undefined;
   let lastAssistantModel: string | undefined;
@@ -1540,6 +1545,7 @@ export async function tryReadRestoreProjectionWithRustSelect(
     } else if ((mask & ROLE_SESSION_MODEL) !== 0) {
       if (isValidSessionModelPayload(record.systemPayload)) {
         sessionModel = record.systemPayload;
+        appendModelHistory(modelHistory, record);
       }
     } else if ((mask & ROLE_SESSION_WORKFLOW_MODE) !== 0) {
       if (isValidSessionWorkflowModePayload(record.systemPayload)) {
@@ -1834,7 +1840,7 @@ export async function tryReadRestoreProjectionWithRustSelect(
       ...(parentSessionId !== undefined ? { parentSessionId } : {}),
       ...(sourceType !== undefined ? { sourceType } : {}),
       ...(sourceId !== undefined ? { sourceId } : {}),
-      ...(sessionModel !== undefined ? { sessionModel } : {}),
+      ...(sessionModel !== undefined ? { sessionModel, modelHistory } : {}),
       ...(sessionApprovalMode !== undefined ? { sessionApprovalMode } : {}),
       ...(sessionWorkflowMode !== undefined ? { sessionWorkflowMode } : {}),
       ...(lastAssistantModel !== undefined ? { lastAssistantModel } : {}),

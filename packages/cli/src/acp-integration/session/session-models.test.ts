@@ -323,7 +323,9 @@ describe('Session', () => {
         'security.auth.selectedType',
         AuthType.USE_OPENAI,
       );
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+      ).toEqual({
         modelId: 'qwen3-coder-plus',
         authType: AuthType.USE_OPENAI,
       });
@@ -438,8 +440,8 @@ describe('Session', () => {
             : { baseUrl },
         );
         expect(
-          mockChatRecordingService.recordSessionModel,
-        ).toHaveBeenCalledWith(expect.objectContaining({ authType }));
+          mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+        ).toMatchObject({ authType });
       },
     );
 
@@ -518,13 +520,29 @@ describe('Session', () => {
 
     it('persists a runtime-snapshot switch with the isRuntime payload flag', async () => {
       const snapshotId = `$runtime|${AuthType.USE_OPENAI}|custom-runtime`;
+      mockConfig.getActiveRuntimeModelSnapshot = vi.fn().mockReturnValue({
+        id: '$runtime|openai|previous-runtime',
+        authType: AuthType.USE_OPENAI,
+      });
+      mockConfig.getCurrentModelRegistryBaseUrl = vi
+        .fn()
+        .mockReturnValue('https://prev.example/v1');
       await session.setModel({
         sessionId: 'test-session-id',
         modelId: `${snapshotId}(${AuthType.USE_OPENAI})`,
       });
 
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+      ).toEqual({
         modelId: snapshotId,
+        authType: AuthType.USE_OPENAI,
+        isRuntime: true,
+      });
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[1],
+      ).toEqual({
+        modelId: '$runtime|openai|previous-runtime',
         authType: AuthType.USE_OPENAI,
         isRuntime: true,
       });
@@ -564,6 +582,7 @@ describe('Session', () => {
         },
       ];
       let activeBaseUrl = 'https://one.example/v1';
+      mockConfig.getCurrentModelRegistryBaseUrl = vi.fn(() => activeBaseUrl);
       vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue(models);
       vi.mocked(mockConfig.getContentGeneratorConfig).mockImplementation(
         () =>
@@ -618,10 +637,19 @@ describe('Session', () => {
           },
         },
       });
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+      ).toEqual({
         modelId: 'shared-model',
         authType: AuthType.USE_OPENAI,
         baseUrl: 'https://two.example/v1',
+      });
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[1],
+      ).toEqual({
+        modelId: 'qwen3-code-plus',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://one.example/v1',
       });
     });
 
@@ -806,10 +834,10 @@ describe('Session', () => {
         undefined,
       );
       expect(mockSettings.setValue).not.toHaveBeenCalled();
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
-        modelId: 'qwen3-coder-flash',
-        authType: AuthType.USE_OPENAI,
-      });
+      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith(
+        { modelId: 'qwen3-coder-flash', authType: AuthType.USE_OPENAI },
+        { modelId: 'qwen3-code-plus', authType: AuthType.USE_OPENAI },
+      );
     });
 
     it('clears only the live override for a non-persisting ACP model switch', async () => {
@@ -1339,7 +1367,9 @@ describe('Session', () => {
       ).resolves.toBeDefined();
 
       expect(state.live.reasoning).toBeUndefined();
-      expect(mockChatRecordingService.recordSessionModel).toHaveBeenCalledWith({
+      expect(
+        mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+      ).toEqual({
         modelId: 'qwen3.7-plus',
         authType: AuthType.USE_OPENAI,
       });
@@ -1454,11 +1484,8 @@ describe('Session', () => {
           expect(refreshSubscriptionModels).not.toHaveBeenCalled();
         }
         expect(
-          mockChatRecordingService.recordSessionModel,
-        ).toHaveBeenCalledWith({
-          modelId,
-          authType,
-        });
+          mockChatRecordingService.recordSessionModel.mock.calls[0]?.[0],
+        ).toEqual({ modelId, authType });
       },
     );
 

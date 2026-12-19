@@ -510,6 +510,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/typography/font-scale-messages.transcript-stub.ts',
     ],
     [
+      './client/components/model-history-messages.ts',
+      './client/components/model-history-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/dialogs/workspace-hooks-messages.ts',
       './client/components/dialogs/workspace-hooks-messages.transcript-stub.ts',
     ],

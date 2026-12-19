@@ -141,7 +141,10 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
           timestamp: ts(4),
           type: 'system',
           subtype: 'session_model',
-          systemPayload: { authType: 'qwen-oauth', model: 'qwen3-coder-plus' },
+          systemPayload: {
+            modelId: 'qwen3-coder-plus',
+            authType: 'qwen-oauth',
+          },
         }),
         line({
           uuid: 'am1',
@@ -391,10 +394,22 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
           deletedTelemetryAgentLaunchIds: ['launch-1'],
         }),
         line({
-          uuid: 'src1',
+          uuid: 'sm2',
           parentUuid: 'del1',
           sessionId: sid,
           timestamp: ts(24),
+          type: 'system',
+          subtype: 'session_model',
+          systemPayload: {
+            modelId: 'qwen3-coder-plus-next',
+            authType: 'qwen-oauth',
+          },
+        }),
+        line({
+          uuid: 'src1',
+          parentUuid: 'sm2',
+          sessionId: sid,
+          timestamp: ts(25),
           type: 'system',
           subtype: 'session_sources_snapshot',
           systemPayload: { version: 1, sources: [] },
@@ -427,6 +442,12 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
           'deliv-done',
           'comp1',
         ]);
+        expect(
+          rust?.runtime.recording.modelHistory?.map((row) => row.modelId),
+        ).toEqual(['qwen3-coder-plus', 'qwen3-coder-plus-next']);
+        expect(rust?.runtime.recording.modelHistory).toEqual(
+          legacy?.runtime.recording.modelHistory,
+        );
         if (replay.kind !== 'none') {
           expect(rust?.replay?.branchPointsByAssistantUuid).toEqual({
             'a2-final': 'cp2',

@@ -149,4 +149,60 @@ describe('composer selection receipts', () => {
     }
     expect(mockSessionActions.setReasoningEffort).not.toHaveBeenCalled();
   });
+
+  it('switches back session-only and rejects when the session disappears', async () => {
+    mockConnection.sessionId = 'session-1';
+    mockConnection.currentModel = 'qwen';
+    mockConnection.catchingUp = true;
+    mockConnection.models = [
+      { id: 'qwen-route:prev', label: 'Previous' },
+      { id: 'qwen', label: 'Current' },
+    ];
+    mockConnection.context = {
+      v: 1,
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      state: {
+        models: {
+          currentModelId: 'qwen',
+          availableModels: [
+            { modelId: 'qwen-route:prev', name: 'Previous' },
+            { modelId: 'qwen', name: 'Current' },
+          ],
+          _meta: {
+            modelHistory: [
+              { id: 'qwen-route:prev', name: 'Previous' },
+              { id: 'qwen', name: 'Current' },
+            ],
+          },
+        },
+      },
+    };
+    const { container } = renderApp();
+    await flush();
+    const history = container.querySelector(
+      '[data-testid="session-model-history"]',
+    );
+    expect(history).not.toBeNull();
+    const switchBack = history!.querySelectorAll('button')[1]!;
+    expect(switchBack.disabled).toBe(false);
+    const beforeModel = testState.latestChatEditorProps?.currentModel;
+    mockConnection.sessionId = undefined;
+    await act(async () => {
+      switchBack.click();
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.setModel).not.toHaveBeenCalled();
+    expect(testState.latestChatEditorProps?.currentModel).toBe(beforeModel);
+    mockConnection.sessionId = 'session-1';
+    await act(async () => {
+      switchBack.click();
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith(
+      'qwen-route:prev',
+      { persistDefault: false },
+    );
+    mockConnection.catchingUp = false;
+  });
 });

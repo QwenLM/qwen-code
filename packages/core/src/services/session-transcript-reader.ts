@@ -141,6 +141,10 @@ import {
   type UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import {
+  appendModelHistory,
+  type ModelHistoryEntry,
+} from './session-model-history.js';
+import {
   getBackgroundNotificationReplayTaskId,
   isApiHistoryCompressionCandidate,
   selectApiHistoryRecordUuids,
@@ -452,6 +456,7 @@ export interface SessionRuntimeResumeState extends SessionSourcesRestoreState {
     sourceType?: string;
     sourceId?: string;
     sessionModel?: SessionModelRecordPayload;
+    modelHistory?: ModelHistoryEntry[];
     sessionApprovalMode?: SessionApprovalModeRecordPayload;
     sessionWorkflowMode?: SessionWorkflowModeRecordPayload;
     sessionAutomaticMemory?: SessionAutomaticMemoryRecordPayload;
@@ -6120,6 +6125,7 @@ export class SessionTranscriptReader {
     let sourceType: string | undefined;
     let sourceId: string | undefined;
     let sessionModel: SessionModelRecordPayload | undefined;
+    const modelHistory: ModelHistoryEntry[] = [];
     let sessionApprovalMode: SessionApprovalModeRecordPayload | undefined;
     let sessionWorkflowMode: SessionWorkflowModeRecordPayload | undefined;
     let sessionAutomaticMemory: SessionAutomaticMemoryRecordPayload | undefined;
@@ -6159,6 +6165,7 @@ export class SessionTranscriptReader {
       } else if (sessionModelSet.has(record.uuid)) {
         if (isValidSessionModelPayload(record.systemPayload)) {
           sessionModel = record.systemPayload;
+          appendModelHistory(modelHistory, record);
         }
       } else if (sessionWorkflowModeSet.has(record.uuid)) {
         if (isValidSessionWorkflowModePayload(record.systemPayload)) {
@@ -6404,7 +6411,7 @@ export class SessionTranscriptReader {
         ...(parentSessionId !== undefined ? { parentSessionId } : {}),
         ...(sourceType !== undefined ? { sourceType } : {}),
         ...(sourceId !== undefined ? { sourceId } : {}),
-        ...(sessionModel !== undefined ? { sessionModel } : {}),
+        ...(sessionModel !== undefined ? { sessionModel, modelHistory } : {}),
         ...(sessionApprovalMode !== undefined ? { sessionApprovalMode } : {}),
         ...(sessionWorkflowMode !== undefined ? { sessionWorkflowMode } : {}),
         ...(sessionAutomaticMemory !== undefined

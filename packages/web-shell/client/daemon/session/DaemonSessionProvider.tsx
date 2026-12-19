@@ -171,6 +171,7 @@ import { loadReadyWorkspaceSkills } from '../workspace/load-ready-skills.js';
 import {
   applyConfigOptions,
   applySessionConfigContext,
+  beginModelStateRead,
   getConfigOptionsUpdate,
   mapWorkflowMode,
   getCurrentMode,
@@ -186,6 +187,11 @@ import {
   mergeModelMetadata,
   updateConnectionFromDaemonEvent,
 } from './mappers.js';
+import {
+  adoptMetadataModelContext,
+  maybeRefreshConfigOnModelSwitch,
+  startMetadataModelRead,
+} from './session-model-sync.js';
 import {
   selectDaemonActiveTodoList,
   selectDaemonPendingPermissions,
@@ -3940,6 +3946,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeSession,
               )
             : undefined;
+          const metadataReadOrder = startMetadataModelRead(readRecovery);
           const metadataPromise = openScheduler.scheduleInitialMetadata(
             sessionOpenScheduler,
             activeSession,
@@ -4040,16 +4047,35 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               if (current.sessionId !== activeSession.sessionId) {
                 return current;
               }
+              const recoverySnapshotCurrent =
+                context?.sessionId === activeSession.sessionId &&
+                recoveryGeneration !== undefined &&
+                sessionRecoveryGenerationRef.current.get(activeSession) ===
+                  recoveryGeneration;
+              const {
+                staleMetadataModelState,
+                acceptedMetadataContext,
+                recovery: metadataRecovery,
+              } = adoptMetadataModelContext(
+                current,
+                context,
+                configSnapshotCurrent,
+                metadataReadOrder,
+                recoverySnapshotCurrent,
+                activeSession.sessionId,
+              );
               const catalogCurrent =
                 current.models === atLoad.models &&
                 current.providers === atLoad.providers;
               const modelCurrent =
                 catalogCurrent &&
                 configSnapshotCurrent &&
+                !staleMetadataModelState &&
                 !liveUpdates.has('model_switched') &&
                 current.currentModel === atLoad.currentModel;
               const modeCurrent =
                 configSnapshotCurrent &&
+                !staleMetadataModelState &&
                 !liveUpdates.has('session_snapshot') &&
                 !liveUpdates.has('approval_mode_changed') &&
                 current.currentMode === atLoad.currentMode &&
@@ -4057,23 +4083,17 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const commandsCurrent =
                 current.commands === atLoad.commands &&
                 current.skills === atLoad.skills;
-              const recoverySnapshotCurrent =
-                context?.sessionId === activeSession.sessionId &&
-                recoveryGeneration !== undefined &&
-                sessionRecoveryGenerationRef.current.get(activeSession) ===
-                  recoveryGeneration;
               const nextContext =
-                configSnapshotCurrent && context
-                  ? context
-                  : (current.context ??
-                    (context?.recovery
-                      ? {
-                          v: context.v,
-                          sessionId: context.sessionId,
-                          workspaceCwd: context.workspaceCwd,
-                          state: {},
-                        }
-                      : undefined));
+                acceptedMetadataContext ??
+                current.context ??
+                (context?.recovery
+                  ? {
+                      v: context.v,
+                      sessionId: context.sessionId,
+                      workspaceCwd: context.workspaceCwd,
+                      state: {},
+                    }
+                  : undefined);
               return {
                 ...current,
                 // Empty snapshots are authoritative too, unless a newer
@@ -4088,6 +4108,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     : current.skills,
                 models:
                   catalogCurrent &&
+                  !staleMetadataModelState &&
                   (sessionModels.length > 0 || hasContextModelCatalog)
                     ? sessionModels
                     : current.models,
@@ -4103,17 +4124,21 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   modeCurrent && currentMode !== undefined
                     ? getPlanExecutionMode(context)
                     : current.planExecutionMode,
-                ...(configSnapshotCurrent && context !== undefined
+                ...(acceptedMetadataContext
                   ? isFreshEmptySession
-                    ? mapWorkflowMode(context.state.configOptions ?? [])
+                    ? mapWorkflowMode(
+                        acceptedMetadataContext.state.configOptions ?? [],
+                      )
                     : {
-                        ...mapWorkflowMode(context.state.configOptions ?? []),
+                        ...mapWorkflowMode(
+                          acceptedMetadataContext.state.configOptions ?? [],
+                        ),
                         workflowModeStatus: 'syncing' as const,
                       }
                   : {}),
                 reasoning:
-                  modelCurrent && context !== undefined
-                    ? mapSessionContextReasoning(context)
+                  modelCurrent && acceptedMetadataContext !== undefined
+                    ? mapSessionContextReasoning(acceptedMetadataContext)
                     : current.reasoning,
                 contextSummaryCount:
                   context?.sessionId === activeSession.sessionId &&
@@ -4136,18 +4161,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                     ? (supportedCommands ?? current.supportedCommands)
                     : current.supportedCommands,
                 context: nextContext
-                  ? {
-                      ...nextContext,
-                      recovery: recoverySnapshotCurrent
-                        ? context?.recovery
-                        : ((current.context?.sessionId ===
-                          activeSession.sessionId
-                            ? current.context.recovery
-                            : undefined) ??
-                          (context?.recovery
-                            ? { ...context.recovery, canContinue: false }
-                            : undefined)),
-                    }
+                  ? { ...nextContext, recovery: metadataRecovery }
                   : undefined,
                 gitBranch:
                   activeWorkspaceScoped &&
@@ -4282,6 +4296,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   activeSession,
                 );
                 const { models } = connectionRef.current;
+                const modelReadOrder = beginModelStateRead();
                 void withActionTimeout(
                   activeSession.context(),
                   'Refresh session configuration timed out',
@@ -4292,7 +4307,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       readCurrent() &&
                       current.sessionId === activeSession.sessionId
                         ? updated.sessionId === activeSession.sessionId
-                          ? applySessionConfigContext(current, updated, models)
+                          ? applySessionConfigContext(
+                              current,
+                              updated,
+                              models,
+                              modelReadOrder,
+                            )
                           : { ...current, workflowModeStatus: 'unknown' }
                         : current,
                     );
@@ -4345,6 +4365,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               freshSession.clear(activeSession);
             }
             if (event.type === 'replay_complete') replayingEvents = false;
+            maybeRefreshConfigOnModelSwitch(
+              event,
+              replayingEvents,
+              activeWorkspaceScoped,
+              refreshConfig,
+            );
             requestInitialConfigRead();
             const configUpdate = getConfigOptionsUpdate(event);
             if (configUpdate && !replayingEvents && isConfigOwner()) {

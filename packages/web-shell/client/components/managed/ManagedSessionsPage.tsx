@@ -88,6 +88,7 @@ import {
 } from './managed-question-response';
 import { useManagedContextCompression } from './use-managed-context-compression';
 import { useManagedModelChange } from './use-managed-model-change';
+import { ManagedModelHistory } from '../SessionModelHistory';
 import { useManagedApprovalChange } from './use-managed-approval-change';
 import { ManagedPermissionRulesDialog } from './ManagedPermissionRulesDialog';
 import { useManagedSkills } from './use-managed-skills';
@@ -2609,6 +2610,22 @@ function ManagedSessionsContent({
     ) : null;
   const modelContext = currentSummary?.modelContext;
   const selectedModel = modelChange.selection?.modelId;
+  const modelControlsDisabled =
+    !interactive ||
+    !modelChange.supported ||
+    !modelChange.options?.supported ||
+    modelChange.busy ||
+    approvalChange.busy ||
+    modelChange.blocked ||
+    approvalChange.blocked ||
+    compression.blocked;
+  const selectModel = (modelId: string) => {
+    if (!interactive || approvalChange.isBlocked() || compression.isBlocked())
+      return;
+    void modelChange.submit(modelId).then((success) => {
+      if (success) recordModelSwitch(modelShortcutsKey, modelId);
+    });
+  };
   const displayedModel =
     hostSessionOnly && !modelChange.supported
       ? ''
@@ -4045,28 +4062,9 @@ function ManagedSessionsContent({
                     : displayedModel
                       ? [{ id: displayedModel, label: displayedModel }]
                       : [],
-                  modelControlsDisabled:
-                    !interactive ||
-                    !modelChange.supported ||
-                    !modelChange.options?.supported ||
-                    modelChange.busy ||
-                    approvalChange.busy ||
-                    modelChange.blocked ||
-                    approvalChange.blocked ||
-                    compression.blocked,
+                  modelControlsDisabled,
                   onSelectModel: modelChange.supported
-                    ? (modelId) => {
-                        if (
-                          !interactive ||
-                          approvalChange.isBlocked() ||
-                          compression.isBlocked()
-                        )
-                          return;
-                        void modelChange.submit(modelId).then((success) => {
-                          if (success)
-                            recordModelSwitch(modelShortcutsKey, modelId);
-                        });
-                      }
+                    ? selectModel
                     : undefined,
                   tokenCount: contextUsageKnown ? modelContext!.inputTokens : 0,
                   contextWindow: contextUsageKnown
@@ -4256,6 +4254,21 @@ function ManagedSessionsContent({
                             : ''}
                         </p>
                       )}
+                    {sessionId && modelChange.supported && (
+                      <ManagedModelHistory
+                        key={`${provider.storageKey}:${sessionId}`}
+                        sessionId={sessionId}
+                        events={detail.events}
+                        selection={modelChange.selection}
+                        models={modelChange.options?.models}
+                        disabled={
+                          modelControlsDisabled ||
+                          modelChange.optionsLoading ||
+                          modelChange.optionsError
+                        }
+                        onBack={selectModel}
+                      />
+                    )}
                     {interactive &&
                       (modelChange.busy ||
                         modelChange.optionsLoading ||

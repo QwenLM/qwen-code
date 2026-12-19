@@ -17,7 +17,40 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { selectSubscriptionModel } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { RequestError } from '@agentclientprotocol/sdk';
+import { isSafeModelHistoryName } from '@qwen-code/acp-bridge/modelHistoryDisplayName';
 import { pickAuthMethodsForAuthRequired } from './authMethods.js';
+
+export { isSafeModelHistoryName };
+
+export function projectModelHistory(
+  history: ReadonlyArray<SessionModelRecordPayload & { at?: string }>,
+  options: ReadonlyArray<{
+    modelId: string;
+    model: {
+      id: string;
+      label?: string;
+      authType: string;
+      isRuntimeModel?: boolean;
+      registryBaseUrl?: string | null;
+    };
+  }>,
+) {
+  return history.map(({ modelId, authType, isRuntime, baseUrl, at }) => {
+    const matches = options.filter(
+      ({ model }) =>
+        model.id === modelId &&
+        model.authType === authType &&
+        Boolean(model.isRuntimeModel) === Boolean(isRuntime) &&
+        (isRuntime || (model.registryBaseUrl ?? '') === (baseUrl ?? '')),
+    );
+    const label = matches.length === 1 ? matches[0].model.label?.trim() : '';
+    return {
+      at,
+      name: label && isSafeModelHistoryName(label) ? label : undefined,
+      id: matches.length === 1 ? matches[0].modelId : undefined,
+    };
+  });
+}
 
 const debugLogger = createDebugLogger('SESSION_MODEL');
 const AUTH_TYPES = new Set<string>(Object.values(AuthType));
@@ -43,36 +76,47 @@ function registryHonoredBaseUrl(
 export async function recordDaemonSessionModel(
   config: Config,
   payload: SessionModelRecordPayload,
+  previous?: SessionModelRecordPayload,
 ): Promise<void> {
   const recording = config.getChatRecordingService?.();
   if (!recording?.recordSessionModel) return;
   try {
-    await recording.recordSessionModel(payload);
+    if (previous) await recording.recordSessionModel(payload, previous);
+    else await recording.recordSessionModel(payload);
   } catch (error) {
     debugLogger.debug('recordSessionModel failed', error);
   }
 }
 
-export async function recordDaemonSessionModelFromConfig(
+export function captureDaemonSessionModelBinding(
   config: Config,
-): Promise<void> {
+): SessionModelRecordPayload | undefined {
   const modelId = config.getModel()?.trim();
   const authType = config.getAuthType();
-  if (!modelId || !authType) return;
+  if (!modelId || !authType) return undefined;
   const snapshot = config.getActiveRuntimeModelSnapshot?.();
   // `null` is the implicit-registry sentinel; do not coerce it to the resolved
   // default endpoint or restore can pick an explicit same-id route.
   const registryBaseUrl = snapshot
     ? undefined
     : config.getCurrentModelRegistryBaseUrl?.();
-  await recordDaemonSessionModel(config, {
+  return {
     modelId,
     authType,
     ...(typeof registryBaseUrl === 'string'
       ? { baseUrl: registryBaseUrl }
       : {}),
     ...(snapshot ? { isRuntime: true } : {}),
-  });
+  };
+}
+
+export async function recordDaemonSessionModelFromConfig(
+  config: Config,
+  previous?: SessionModelRecordPayload,
+): Promise<void> {
+  const payload = captureDaemonSessionModelBinding(config);
+  if (!payload) return;
+  await recordDaemonSessionModel(config, payload, previous);
 }
 
 function hasMatchingRuntimeSnapshot(

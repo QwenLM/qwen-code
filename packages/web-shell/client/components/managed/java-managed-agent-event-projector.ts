@@ -20,6 +20,7 @@ export function projectJavaAgentEvent(
     turnId: event.turnId ?? '',
     data: normalizeData(type, {
       ...event.data,
+      ...(event.type === 'session.model.changed' ? { modelChanged: true } : {}),
       ...(event.itemId ? { itemId: event.itemId } : {}),
       ...(event.contentPartId ? { contentPartId: event.contentPartId } : {}),
     }),
@@ -156,6 +157,7 @@ function eventType(
     case 'artifact.updated':
     case 'artifact.removed':
       return 'artifact_changed';
+    case 'session.model.changed':
     case 'session.context.changed':
     case 'session.approval.changed':
     case 'session.updated':

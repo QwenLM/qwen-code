@@ -251,7 +251,6 @@ export const RU_PART5: Record<
   'model.invalidVisionTimeout': (v) =>
     `Недопустимое значение --timeout "${v?.value ?? ''}". Укажите целое положительное число секунд, например 60, 60s или 90000ms.`,
   'model.switch': 'Сменить модель',
-  'model.unknown': 'неизвестно',
   'resume.current': 'текущая',
   'resume.activePrompt': 'активный запрос',
   'resume.filter': 'Фильтр',

@@ -3783,7 +3783,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.disabled': 'معطّل',
   'model.setVision': 'تعيين نموذج الرؤية',
   'model.switch': 'تبديل النموذج',
-  'model.unknown': 'غير معروف',
   'resume.current': 'الحالي',
   'resume.activePrompt': 'موجه نشط',
   'resume.filter': 'تصفية',

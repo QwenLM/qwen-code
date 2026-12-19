@@ -344,6 +344,7 @@ import {
 } from './components/ComposerTaskChips';
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
+import { DaemonModelHistory } from './components/SessionModelHistory';
 import {
   buildComposerCompressionStripProps,
   hasComposerSubmissionAttachments,
@@ -25292,8 +25293,13 @@ export function App({
     composerPlaceholders?.[composerPlaceholderState];
 
   const handleModelSelect = useCallback(
-    (modelId: string) => {
-      if (sessionWriteBlockedRef.current) return false;
+    (modelId: string, sessionOnly = false) => {
+      if (
+        sessionWriteBlockedRef.current ||
+        (sessionOnly && !connectionRef.current.sessionId)
+      ) {
+        return false;
+      }
       if (!connectionRef.current.sessionId) {
         selectWelcomeModel(modelId);
         return true;
@@ -25305,8 +25311,11 @@ export function App({
       const owner = sessionOwnerGuard.capture();
       const modelActionToken = ++modelActionTokenRef.current;
       setModelActionBusy(true);
-      return sessionActions
-        .setModel(modelId)
+      return (
+        sessionOnly
+          ? sessionActions.setModel(modelId, { persistDefault: false })
+          : sessionActions.setModel(modelId)
+      )
         .then(() => {
           if (
             !owner.isCurrent() ||
@@ -31072,6 +31081,17 @@ export function App({
                             />
                           )}
                         </div>
+                        {logicalSessionKey && connection.sessionId && (
+                          <DaemonModelHistory
+                            key={logicalSessionKey}
+                            connection={connection}
+                            models={availableModels.filter((model) => !unavailableModels?.some((row) => row.id === model.id))}
+                            disabled={sessionWriteBlocked || modelActionBusy || modelRefresh.refreshing || Boolean(modelRefresh.error) || connection.status !== 'connected'}
+                            onBack={(id) => {
+                              if (connectionRef.current === connection) handleModelSelect(id, true);
+                            }}
+                          />
+                        )}
                         {(queuedPrompts.length > 0 ||
                           liveGoalSnapshot?.goal ||
                           Boolean(compression.controls)) && (

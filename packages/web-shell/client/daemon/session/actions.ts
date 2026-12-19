@@ -81,7 +81,10 @@ import {
 import {
   applyConfigOptions,
   applySessionConfigContext,
+  beginModelStateRead,
+  getModelStateOrder,
   getPlanExecutionMode,
+  recordModelStateOrder,
   mapProviderStatus,
   mapSessionContextModels,
   mapReasoningControls,
@@ -110,6 +113,7 @@ import {
   type SessionConfigSyncMap,
   type SessionConfigSync,
 } from './session-config-sync.js';
+import { applyModelRefreshToConnection } from './session-model-sync.js';
 import {
   createCreateTracker,
   detachOutgoingSession,
@@ -653,6 +657,7 @@ export function createDaemonSessionActions({
       ? undefined
       : beginSessionConfigRead(sessionConfigGeneration, session);
     const isOwner = captureConfigOwner(session);
+    const modelReadOrder = beginModelStateRead();
     const context = await withActionTimeout(
       session.context(),
       'Load context timed out',
@@ -671,7 +676,12 @@ export function createDaemonSessionActions({
           return current;
         const next =
           configCurrent?.() && isOwner(current)
-            ? applySessionConfigContext(current, context, models)
+            ? applySessionConfigContext(
+                current,
+                context,
+                models,
+                modelReadOrder,
+              )
             : current;
         return {
           ...next,
@@ -732,6 +742,7 @@ export function createDaemonSessionActions({
     if (!isOwner()) return;
     const isCurrent = beginSessionConfigRead(sessionConfigGeneration, session);
     const { models } = getConnection();
+    const modelReadOrder = beginModelStateRead();
     try {
       const context = await withActionTimeout(
         session.context(),
@@ -740,7 +751,12 @@ export function createDaemonSessionActions({
       setConnection((current) =>
         isOwner(current) && isCurrent()
           ? context.sessionId === session.sessionId
-            ? applySessionConfigContext(current, context, models)
+            ? applySessionConfigContext(
+                current,
+                context,
+                models,
+                modelReadOrder,
+              )
             : { ...current, workflowModeStatus: 'unknown' }
           : current,
       );
@@ -2646,6 +2662,7 @@ export function createDaemonSessionActions({
         }
       }
       if (session) {
+        const modelReadOrder = beginModelStateRead();
         const status = await session.context();
         if (!isCurrent()) return;
         const providers = await workspace.workspaceProviders();
@@ -2676,50 +2693,19 @@ export function createDaemonSessionActions({
             ? refreshed?.currentModel
             : undefined;
         setConnection((current) =>
-          isCurrent(current)
-            ? {
-                ...current,
-                providers,
-                models: models.models,
-                ...(readOnly && current.context
-                  ? {
-                      context: {
-                        ...current.context,
-                        state: {
-                          ...current.context.state,
-                          _meta: {
-                            ...current.context.state._meta,
-                            authType: status.state._meta?.['authType'],
-                          },
-                          models: status.state.models,
-                        },
-                      },
-                    }
-                  : {}),
-                contextWindow:
-                  models.models.find(
-                    (model) => model.id === current.currentModel,
-                  )?.contextWindow ?? current.contextWindow,
-                ...((readOnly ||
-                  (models.models.length === 0 &&
-                    !providers.current?.authType)) &&
-                priorModelMutation === modelMutationGeneration
-                  ? {
-                      currentModel,
-                      contextWindow:
-                        models.models.find((model) => model.id === currentModel)
-                          ?.contextWindow ??
-                        (current.currentModel === currentModel
-                          ? current.contextWindow
-                          : undefined),
-                      reasoning:
-                        current.currentModel === currentModel
-                          ? current.reasoning
-                          : undefined,
-                    }
-                  : {}),
-              }
-            : current,
+          applyModelRefreshToConnection(current, {
+            isCurrent,
+            sessionId: session.sessionId,
+            readOnly,
+            status,
+            providers,
+            refreshed,
+            models,
+            currentModel,
+            priorModelMutation,
+            modelMutationGeneration,
+            modelReadOrder,
+          }),
         );
         if (!readOnly && !modelCatalogWarning)
           checkSubscriptionSelection(models.models);
@@ -2777,7 +2763,7 @@ export function createDaemonSessionActions({
       }
     },
 
-    async setModel(modelId) {
+    async setModel(modelId, options) {
       const session = requireSessionForAction(
         addNotice,
         sessionRef.current,
@@ -2788,7 +2774,9 @@ export function createDaemonSessionActions({
       try {
         const result = await trackSessionConfigMutation(
           session,
-          session.setModel(modelId),
+          options
+            ? session.setModel(modelId, options)
+            : session.setModel(modelId),
           'Set model timed out',
           undefined,
           false,
@@ -2812,6 +2800,7 @@ export function createDaemonSessionActions({
           sessionConfigGeneration,
           session,
         );
+        const modelReadOrder = beginModelStateRead();
         const context = await withActionTimeout(
           session.context(),
           'Refresh model context timed out',
@@ -2835,22 +2824,41 @@ export function createDaemonSessionActions({
             ) {
               return current;
             }
+            const staleModelState =
+              context !== undefined &&
+              current.context?.sessionId === context.sessionId &&
+              getModelStateOrder(current.context.state.models) > modelReadOrder;
+            const acceptedContext =
+              context && !staleModelState ? context : undefined;
+            if (acceptedContext) {
+              recordModelStateOrder(
+                acceptedContext.state.models,
+                modelReadOrder,
+              );
+            }
             return {
               ...current,
-              ...(context
-                ? applyConfigOptions(current, context.state.configOptions ?? [])
-                : { workflowModeStatus: 'unknown' as const }),
-              context: context
+              ...(acceptedContext
+                ? applyConfigOptions(
+                    current,
+                    acceptedContext.state.configOptions ?? [],
+                  )
+                : context
+                  ? {}
+                  : { workflowModeStatus: 'unknown' as const }),
+              context: acceptedContext
                 ? {
-                    ...context,
+                    ...acceptedContext,
                     recovery: current.context
                       ? current.context.recovery
-                      : context.recovery,
+                      : acceptedContext.recovery,
                   }
                 : current.context,
-              reasoning: context
-                ? mapSessionContextReasoning(context)
-                : undefined,
+              reasoning: acceptedContext
+                ? mapSessionContextReasoning(acceptedContext)
+                : context
+                  ? current.reasoning
+                  : undefined,
             };
           });
         }
@@ -3661,6 +3669,7 @@ export function createDaemonSessionActions({
       );
       const isOwner = captureConfigOwner(session);
       const { models } = getConnection();
+      const modelReadOrder = beginModelStateRead();
       try {
         const context = await withActionTimeout(
           dedup.fetchSessionContextDeduped(session, opts?.silent),
@@ -3672,6 +3681,19 @@ export function createDaemonSessionActions({
           }
           if (context.sessionId !== session.sessionId)
             return { ...current, workflowModeStatus: 'unknown' };
+          const staleModelState =
+            current.context?.sessionId === context.sessionId &&
+            getModelStateOrder(current.context.state.models) > modelReadOrder;
+          if (staleModelState && current.context) {
+            return {
+              ...current,
+              context: {
+                ...current.context,
+                recovery: current.context.recovery ?? context.recovery,
+              },
+            };
+          }
+          recordModelStateOrder(context.state.models, modelReadOrder);
           const currentMode = getModeFromSessionContext(context);
           return {
             ...applyConfigOptions(current, context.state.configOptions ?? []),

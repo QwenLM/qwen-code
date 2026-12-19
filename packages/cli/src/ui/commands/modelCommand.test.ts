@@ -412,10 +412,10 @@ describe('modelCommand', () => {
     expect(switchModel.mock.invocationCallOrder[0]).toBeLessThan(
       recordSessionModel.mock.invocationCallOrder[0],
     );
-    expect(recordSessionModel).toHaveBeenCalledWith({
-      modelId: 'qwen-max',
-      authType: AuthType.QWEN_OAUTH,
-    });
+    expect(recordSessionModel).toHaveBeenCalledWith(
+      { modelId: 'qwen-max', authType: AuthType.QWEN_OAUTH },
+      { modelId: 'old-model', authType: AuthType.QWEN_OAUTH },
+    );
   });
 
   it('switches the standalone session model without persisting defaults', async () => {
