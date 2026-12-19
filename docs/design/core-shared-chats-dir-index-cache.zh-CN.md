@@ -12,7 +12,7 @@
 
 1. **将单一有界 `chats/` 目录索引缓存下沉至 Core（`packages/core/src/services/session-dir-index-cache.ts`）。**
    - 完整保留既有校准的双字节预算 LRU（16 MiB 共享类 + 64 MiB 超大类、全局 32 条上限、单目录 >64 MiB 不缓存）与 Git 风格 racily-clean 防护（50 ms 写入隔离窗 + 1,000 ms 粗粒度时钟校验）。
-   - 在目录稳定超过 `1,000 ms` 粗粒度时钟窗口后启用按 `${dirPath}\0${sig}` 键控的**并发单飞合并（in-flight `readdir` coalescing）**，使同一冷目录上的并发查询共享 1 次 `fs.promises.readdir()`，同时杜绝同 tick 写入被早先在飞扫描掩盖；在 `readdir` 启动前采样 `filledAtMs`，并配合代次计数避免重置测试缓存后被旧在飞读取回写。
+   - 在目录稳定超过 `1,000 ms` 粗粒度时钟窗口后启用按 `${dirPath}\0${sig}` 键控的**并发单飞合并（in-flight `readdir` coalescing）**，使同一冷目录上的并发查询共享 1 次 `fs.promises.readdir()`，同时杜绝同 tick 写入被早先在飞扫描掩盖；在 `readdir` 启动前采样 `filledAtMs`、防止慢速旧读取覆盖更新的目录缓存，并配合代次计数避免重置测试缓存后被旧在飞读取回写。
    - `packages/cli/src/acp-integration/session-load-helpers.ts` 改为直接复用 Core 模块，删除约 140 行重复缓存代码。
 
 2. **直接加速 `SessionService.findSessionIdIgnoringCase()`，完整保留所有冲突与占位语义。**

@@ -191,7 +191,8 @@ export async function readChatsDirIndex(
       const supersededByNewer =
         current !== undefined &&
         (current.latestChangeMs > latestChangeMs ||
-          current.filledAtMs > nowBeforeRead);
+          (current.latestChangeMs === latestChangeMs &&
+            current.filledAtMs > nowBeforeRead));
       if (!supersededByNewer) {
         const bytes = estimateChatsDirIndexBytes(filesByLower);
         if (bytes <= CHATS_DIR_INDEX_CACHE_OVERSIZED_MAX_BYTES) {

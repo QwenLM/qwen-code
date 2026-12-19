@@ -18,6 +18,8 @@ import { Storage } from '../config/storage.js';
 
 const SESSION_A = '11111111-2222-4333-8444-555555555555';
 const SESSION_B = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+const SESSION_C = 'cccccccc-dddd-4eee-8fff-000000000001';
+const SESSION_D = 'dddddddd-eeee-4fff-8aaa-000000000002';
 const MISSING_ID = '99999999-9999-4999-8999-999999999999';
 
 function makeValidRecord(sessionId: string, cwd: string): string {
@@ -196,32 +198,27 @@ describe('session-dir-index-cache', () => {
     const archivedDir = service.getChatsDirForArchiveState('archived');
     fs.mkdirSync(archivedDir, { recursive: true });
     fs.writeFileSync(
-      path.join(activeDir, `${SESSION_A}.jsonl`),
-      makeValidRecord(SESSION_A, workspaceRoot),
+      path.join(activeDir, `${SESSION_C}.jsonl`),
+      makeValidRecord(SESSION_C, workspaceRoot),
     );
     const settledClock = Date.now() + 10_000;
     const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(settledClock);
 
     const readdirSpy = vi.spyOn(fs.promises, 'readdir');
 
-    // 1st lookup warms the shared cache (reads active + archived once).
+    // 1st lookup warms the shared cache (reads active + archived once) using a
+    // letters-containing UUID so uppercase query genuinely differs from filename.
     await expect(
-      service.findSessionIdIgnoringCase(SESSION_A.toUpperCase()),
-    ).resolves.toBe(SESSION_A);
+      service.findSessionIdIgnoringCase(SESSION_C.toUpperCase()),
+    ).resolves.toBe(SESSION_C);
     expect(readdirSpy).toHaveBeenCalledTimes(2);
 
     // 2nd hit and a miss both reuse the settled directory index (0 extra readdirs).
-    await expect(service.findSessionIdIgnoringCase(SESSION_A)).resolves.toBe(
-      SESSION_A,
+    await expect(service.findSessionIdIgnoringCase(SESSION_C)).resolves.toBe(
+      SESSION_C,
     );
     await expect(
       service.findSessionIdIgnoringCase(MISSING_ID),
-    ).resolves.toBeUndefined();
-    expect(readdirSpy).toHaveBeenCalledTimes(2);
-
-    // Invalid/agent-suffixed id returns undefined without touching readdir.
-    await expect(
-      service.findSessionIdIgnoringCase(`${SESSION_A}-agent-1`),
     ).resolves.toBeUndefined();
     expect(readdirSpy).toHaveBeenCalledTimes(2);
 
@@ -262,15 +259,214 @@ describe('session-dir-index-cache', () => {
     // conflicts immediately via fallback.
     nowSpy.mockRestore();
     fs.writeFileSync(
-      path.join(archivedDir, `${SESSION_A}.jsonl`),
-      makeValidRecord(SESSION_A, workspaceRoot),
+      path.join(archivedDir, `${SESSION_C}.jsonl`),
+      makeValidRecord(SESSION_C, workspaceRoot),
     );
     await expect(
-      service.findSessionIdIgnoringCase(SESSION_A),
+      service.findSessionIdIgnoringCase(SESSION_C),
     ).rejects.toMatchObject({
       name: 'SessionIdCaseConflictError',
-      sessionId: SESSION_A,
+      sessionId: SESSION_C,
     });
+  });
+
+  it('pins single-candidate readability/ownership checks and multi-match fallback on settled directories', async () => {
+    const workspaceRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-ss-cache-guard-ws-'),
+    );
+    const otherWorkspaceRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-ss-cache-other-ws-'),
+    );
+    const runtimeRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-ss-cache-guard-rt-'),
+    );
+    tempDirs.push(workspaceRoot, otherWorkspaceRoot, runtimeRoot);
+    Storage.setRuntimeBaseDir(runtimeRoot);
+
+    const service = new SessionService(workspaceRoot);
+    const activeDir = service.getChatsDirForArchiveState('active');
+    const archivedDir = service.getChatsDirForArchiveState('archived');
+    fs.mkdirSync(archivedDir, { recursive: true });
+
+    const unreadableLower = '1111aaaa-2222-4333-8444-555555555551';
+    const unreadableUpper =
+      '2222bbbb-3333-4444-8555-666666666662'.toUpperCase();
+    const foreignOwn = '3333cccc-4444-4555-8666-777777777773';
+    const foreignUpper = '4444dddd-5555-4666-8777-888888888884'.toUpperCase();
+    const conflictCaseLower = '5555eeee-6666-4777-8888-999999999995';
+    const conflictCaseUpper = conflictCaseLower.toUpperCase();
+
+    fs.writeFileSync(path.join(activeDir, `${unreadableLower}.jsonl`), '');
+    fs.writeFileSync(path.join(activeDir, `${unreadableUpper}.jsonl`), '');
+    fs.writeFileSync(
+      path.join(activeDir, `${foreignOwn}.jsonl`),
+      makeValidRecord(foreignOwn, otherWorkspaceRoot),
+    );
+    fs.writeFileSync(
+      path.join(activeDir, `${foreignUpper}.jsonl`),
+      makeValidRecord(foreignUpper, otherWorkspaceRoot),
+    );
+    fs.writeFileSync(
+      path.join(activeDir, `${conflictCaseLower}.jsonl`),
+      makeValidRecord(conflictCaseLower, workspaceRoot),
+    );
+    fs.writeFileSync(
+      path.join(archivedDir, `${conflictCaseUpper}.jsonl`),
+      makeValidRecord(conflictCaseUpper, workspaceRoot),
+    );
+
+    const activeStat = fs.statSync(activeDir);
+    const archivedStat = fs.statSync(archivedDir);
+    vi.spyOn(Date, 'now').mockReturnValue(
+      Math.max(
+        activeStat.mtimeMs,
+        activeStat.ctimeMs,
+        archivedStat.mtimeMs,
+        archivedStat.ctimeMs,
+      ) + 10_000,
+    );
+
+    // F1: single-candidate location confirmation must not accept unreadable or foreign transcripts.
+    await expect(
+      service.findSessionIdIgnoringCase(unreadableLower),
+    ).resolves.toBeUndefined();
+    await expect(
+      service.findSessionIdIgnoringCase(unreadableUpper.toLowerCase()),
+    ).rejects.toMatchObject({
+      name: 'SessionIdCaseConflictError',
+      reason: 'unreadable_transcript',
+      candidateSessionId: unreadableUpper,
+    });
+    await expect(
+      service.findSessionIdIgnoringCase(foreignOwn),
+    ).resolves.toBeUndefined();
+    await expect(
+      service.findSessionIdIgnoringCase(foreignUpper.toLowerCase()),
+    ).rejects.toMatchObject({
+      name: 'SessionIdCaseConflictError',
+      reason: 'unreadable_transcript',
+      candidateSessionId: foreignUpper,
+    });
+
+    // F2: active+archived case-variant multi-match must fall back and reject with case_conflict.
+    await expect(
+      service.findSessionIdIgnoringCase(conflictCaseLower),
+    ).rejects.toMatchObject({
+      name: 'SessionIdCaseConflictError',
+      reason: 'case_conflict',
+    });
+
+    // Direct helper check for multi-match fallback (pins totalMatches !== 1
+    // unconditionally on both case-sensitive and case-insensitive volumes).
+    const getLocation = vi.fn(async () => 'active' as const);
+    const multiMatchResult = await lookupCachedSessionIdInChatsDirs(
+      activeDir,
+      archivedDir,
+      conflictCaseLower,
+      getLocation,
+    );
+    expect(multiMatchResult).toEqual({ kind: 'fallback' });
+    expect(getLocation).not.toHaveBeenCalled();
+  });
+
+  it('returns uncacheable inside the 50ms racily-clean fence and distrusts fills inside the 1s coarse tick', async () => {
+    const { activeDir } = makeSettledChatsLayout();
+    fs.writeFileSync(path.join(activeDir, `${SESSION_D}.jsonl`), '{}\n');
+    const st = fs.statSync(activeDir);
+    const latestChangeMs = Math.max(st.mtimeMs, st.ctimeMs);
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+
+    // F3a: inside 50ms racily-clean fence -> uncacheable with 0 readdir calls.
+    const freshResult = await readChatsDirIndex(
+      activeDir,
+      () => latestChangeMs + 10,
+    );
+    expect(freshResult).toEqual({ kind: 'uncacheable' });
+    expect(readdirSpy).toHaveBeenCalledTimes(0);
+
+    // F3b: fill at latestChangeMs + 200ms (past 50ms fence, inside 1s coarse tick),
+    // then query again at latestChangeMs + 300ms with unchanged sig -> must NOT
+    // trust the cached entry (issues a 2nd readdir).
+    const fill1 = await readChatsDirIndex(
+      activeDir,
+      () => latestChangeMs + 200,
+    );
+    expect(fill1.kind).toBe('indexed');
+    expect(readdirSpy).toHaveBeenCalledTimes(1);
+
+    const fill2 = await readChatsDirIndex(
+      activeDir,
+      () => latestChangeMs + 300,
+    );
+    expect(fill2.kind).toBe('indexed');
+    expect(readdirSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('prevents an in-flight read started before clearChatsDirIndexCacheForTesting from repopulating the cache', async () => {
+    const { activeDir } = makeSettledChatsLayout();
+    fs.writeFileSync(path.join(activeDir, `${SESSION_A}.jsonl`), '{}\n');
+    const settledNow = () => Date.now() + 10_000;
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    let calls = 0;
+    const readdirSpy = vi
+      .spyOn(fs.promises, 'readdir')
+      .mockImplementation((async (target: fs.PathLike, options?: unknown) => {
+        if (String(target) === activeDir) {
+          calls += 1;
+          if (calls === 1) {
+            await firstGate;
+          }
+        }
+        return realReaddir(target, options as never);
+      }) as typeof fs.promises.readdir);
+
+    const inFlight = readChatsDirIndex(activeDir, settledNow);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(readdirSpy).toHaveBeenCalledTimes(1);
+
+    // Reset cache while the first readdir is still pending.
+    clearChatsDirIndexCacheForTesting();
+    releaseFirst();
+    await inFlight;
+
+    // F4: pre-reset flight must not have populated the cache, so the next read
+    // performs a fresh readdir.
+    const afterReset = await readChatsDirIndex(activeDir, settledNow);
+    expect(afterReset.kind).toBe('indexed');
+    expect(readdirSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('short-circuits non-pattern session ids on a cold cache with zero stat or readdir calls', async () => {
+    const { activeDir, archivedDir } = makeSettledChatsLayout();
+    const statSpy = vi.spyOn(fs.promises, 'stat');
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    const getLocation = vi.fn(async () => 'active' as const);
+
+    // F5: cold cache + invalid/agent-suffixed ids must not touch filesystem.
+    await expect(
+      lookupCachedSessionIdInChatsDirs(
+        activeDir,
+        archivedDir,
+        `${SESSION_B}-agent-1`,
+        getLocation,
+      ),
+    ).resolves.toEqual({ kind: 'resolved', sessionId: undefined });
+    await expect(
+      lookupCachedSessionIdInChatsDirs(
+        activeDir,
+        archivedDir,
+        'not-a-uuid',
+        getLocation,
+      ),
+    ).resolves.toEqual({ kind: 'resolved', sessionId: undefined });
+    expect(statSpy).not.toHaveBeenCalled();
+    expect(readdirSpy).not.toHaveBeenCalled();
+    expect(getLocation).not.toHaveBeenCalled();
   });
 
   it('prevents a slower earlier readdir from overwriting a newer cached directory signature', async () => {
