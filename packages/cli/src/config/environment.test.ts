@@ -281,10 +281,10 @@ describe('operator container requirement across environment reload', () => {
   );
 
   it.each([
-    'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-    'qwen_code_enable_event_bus_agent_loop',
+    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
+    'qwen_code_enable_streaming_tool_dispatch',
   ])(
-    'warns when settings.env tries to set a loop-rollout switch as %s',
+    'warns when settings.env tries to set the streaming tool dispatch switch as %s',
     (spelling) => {
       // The merged settings.env map cannot tell an operator entry from a
       // workspace one, so the switch is dropped at every settings scope; the

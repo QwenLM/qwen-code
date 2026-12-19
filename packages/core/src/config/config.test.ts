@@ -42,33 +42,9 @@ import {
   isValidGoalTokenBudget,
   installSessionWorkflowRevisionWriteThrough,
 } from './config.js';
-import {
-  AGENT_LOOP_SURFACES,
-  LEGACY_LOOP_REMOVED,
-  type AgentLoopSurface,
-} from './agent-loop-rollout.js';
 import { GOAL_DEFAULT_TOKEN_BUDGET } from '../goals/goal-protocol.js';
 import { getModelPreferenceKey } from '../models/model-preferences.js';
 
-/** The surfaces the kernel is on for when nothing sets it. */
-const KERNEL_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
-  'headless',
-  'acp',
-  'ink',
-  'opentui',
-  'agent-core',
-]);
-
-/** The surfaces the shared loop is on for when nothing sets it. */
-const ON_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
-  'headless',
-  'acp',
-  'ink',
-  'opentui',
-  'agent-core',
-  'speculation',
-  'hosted',
-]);
 import { Storage } from './storage.js';
 import { ideContextStore } from '../ide/ideContext.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
@@ -8046,81 +8022,6 @@ describe('Server Config (config.ts)', () => {
       expect(makeConfig().getWorkflowKeywordTriggerEnabled()).toBe(true);
     });
 
-    describe('isEventBusAgentLoopEnabled', () => {
-      beforeEach(() => {
-        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-      });
-      afterEach(() => vi.unstubAllEnvs());
-
-      it('defaults to on for headless, ACP, both TUIs and AgentCore and off for every other surface', () => {
-        for (const surface of AGENT_LOOP_SURFACES) {
-          expect(makeConfig().isEventBusAgentLoopEnabled(surface)).toBe(
-            KERNEL_BY_DEFAULT.has(surface),
-          );
-        }
-      });
-
-      it.each([...KERNEL_BY_DEFAULT])(
-        'keeps %s on the procedural path when the setting is false',
-        (surface) => {
-          expect(
-            makeConfig({
-              eventBusAgentLoopEnabled: false,
-            }).isEventBusAgentLoopEnabled(surface),
-          ).toBe(false);
-        },
-      );
-
-      it.each([...KERNEL_BY_DEFAULT])(
-        'keeps %s on the procedural path when the environment turns it off',
-        (surface) => {
-          vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', `${surface}=0`);
-          expect(makeConfig().isEventBusAgentLoopEnabled(surface)).toBe(false);
-          vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', '0');
-          expect(makeConfig().isEventBusAgentLoopEnabled(surface)).toBe(false);
-        },
-      );
-
-      it('honors the constructor parameter', () => {
-        expect(
-          makeConfig({
-            eventBusAgentLoopEnabled: true,
-          }).isEventBusAgentLoopEnabled('headless'),
-        ).toBe(true);
-        expect(
-          makeConfig({
-            eventBusAgentLoopEnabled: false,
-          }).isEventBusAgentLoopEnabled('headless'),
-        ).toBe(false);
-      });
-
-      it('is enabled by QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP=1 even when the parameter is off', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', '1');
-        expect(
-          makeConfig({
-            eventBusAgentLoopEnabled: false,
-          }).isEventBusAgentLoopEnabled('headless'),
-        ).toBe(true);
-      });
-
-      it('is forced off by QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP=0 even when the parameter is on', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', '0');
-        expect(
-          makeConfig({
-            eventBusAgentLoopEnabled: true,
-          }).isEventBusAgentLoopEnabled('headless'),
-        ).toBe(false);
-      });
-
-      it('forces only the surfaces named in an env list', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', 'headless,acp=0');
-        const config = makeConfig({ eventBusAgentLoopEnabled: true });
-        expect(config.isEventBusAgentLoopEnabled('headless')).toBe(true);
-        expect(config.isEventBusAgentLoopEnabled('acp')).toBe(false);
-        expect(config.isEventBusAgentLoopEnabled('ink')).toBe(true);
-      });
-    });
-
     describe('isStreamingToolDispatchEnabled', () => {
       it('defaults to off and honors setting and env overrides', () => {
         vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', undefined);
@@ -8188,104 +8089,6 @@ describe('Server Config (config.ts)', () => {
         // not a leak. Ledger membership is gated per send (isSessionTurn), so
         // background rounds on a derived Config do not touch the live turn.
         expect(deriveConfig(config).getModelAvailabilityService()).toBe(first);
-      });
-    });
-
-    describe('isUnifiedAgentLoopEnabled', () => {
-      beforeEach(() => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
-      });
-      afterEach(() => vi.unstubAllEnvs());
-
-      it('defaults to on for every surface', () => {
-        for (const surface of AGENT_LOOP_SURFACES) {
-          expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(
-            ON_BY_DEFAULT.has(surface),
-          );
-        }
-      });
-
-      it.each([...LEGACY_LOOP_REMOVED])(
-        'keeps %s on the shared loop whatever the setting and the environment say',
-        (surface) => {
-          const off = makeConfig({ unifiedAgentLoopEnabled: false });
-          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
-          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
-          expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(true);
-          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
-          expect(off.isUnifiedAgentLoopEnabled(surface)).toBe(true);
-          expect(off.getAgentLoopPath(surface)).not.toBe('legacy');
-        },
-      );
-    });
-
-    describe('getAgentLoopPath', () => {
-      beforeEach(() => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
-        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-      });
-      afterEach(() => vi.unstubAllEnvs());
-
-      it('defaults to the kernel for headless, ACP, both TUIs and AgentCore, and shared for speculation and the Hosted Harness', () => {
-        for (const surface of AGENT_LOOP_SURFACES) {
-          expect(makeConfig().getAgentLoopPath(surface)).toBe(
-            KERNEL_BY_DEFAULT.has(surface)
-              ? 'kernel'
-              : ON_BY_DEFAULT.has(surface)
-                ? 'shared'
-                : 'legacy',
-          );
-        }
-      });
-
-      it('is shared when unified is on and the kernel is off', () => {
-        expect(
-          makeConfig({
-            unifiedAgentLoopEnabled: true,
-            eventBusAgentLoopEnabled: false,
-          }).getAgentLoopPath('acp'),
-        ).toBe('shared');
-      });
-
-      it('is kernel when both switches are on', () => {
-        const config = makeConfig({
-          unifiedAgentLoopEnabled: true,
-          eventBusAgentLoopEnabled: true,
-        });
-        // Every surface except speculation and hosted can enter the kernel;
-        // pin the arm for ink, opentui and agent-core too, not just acp.
-        for (const surface of AGENT_LOOP_SURFACES) {
-          if (surface === 'speculation' || surface === 'hosted') continue;
-          expect(config.getAgentLoopPath(surface)).toBe('kernel');
-        }
-      });
-
-      it('follows the env override that drives the kernel switch', () => {
-        // The setting turns the kernel off, so the env override shows.
-        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', 'acp');
-        const config = makeConfig({ eventBusAgentLoopEnabled: false });
-        expect(config.getAgentLoopPath('acp')).toBe('kernel');
-        expect(config.getAgentLoopPath('opentui')).toBe('shared');
-      });
-
-      it.each([...KERNEL_BY_DEFAULT])(
-        'keeps %s on the shared loop when the kernel is turned off',
-        (surface) => {
-          vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', `${surface}=0`);
-          expect(makeConfig().getAgentLoopPath(surface)).toBe('shared');
-        },
-      );
-
-      it('caps speculation and hosted at shared even with both switches on', () => {
-        // runSpeculationModelRound and the Hosted Harness model round only call
-        // runModelRound and never read the event-bus switch, so neither can
-        // enter the kernel.
-        const config = makeConfig({
-          unifiedAgentLoopEnabled: true,
-          eventBusAgentLoopEnabled: true,
-        });
-        expect(config.getAgentLoopPath('speculation')).toBe('shared');
-        expect(config.getAgentLoopPath('hosted')).toBe('shared');
       });
     });
 

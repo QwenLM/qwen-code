@@ -265,7 +265,6 @@ describe('no-AK integration CI wiring', () => {
       './cli/_prompt-latency-policy.test.ts',
       './cli/compress-cancel.test.ts',
       './cli/agent-loop-parity.test.ts',
-      './cli/agent-loop-visibility.test.ts',
       './cli/acp-agent-loop-parity.test.ts',
       './cli/hosted-harness-process.test.ts',
       './cli/daemon-invocation-context.test.ts',
