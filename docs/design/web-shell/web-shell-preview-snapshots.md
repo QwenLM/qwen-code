@@ -111,7 +111,16 @@ starts from the delivered HTML when reopening a saved version.
 Snapshot descriptors use existing session artifact retention and its 200-record
 default limit. This increment does not implement an unlimited archive or change
 session deletion/retention policy. A new publication never overwrites an earlier
-snapshot; snapshots remain until their final retained record is removed. Older live-link records cannot be
+snapshot file in place; snapshots remain until their final retained record is
+removed. Within the same conversation turn, republishing to the same
+`publishedUrl` supersedes the earlier non-client-retained draft snapshot from
+that turn in `SessionArtifactStore` (removing the superseded descriptor and
+releasing this session's reference once durable persistence commits, or rolling
+back atomically on failure), while cross-turn publications keep separate
+historical snapshots. As defense-in-depth for pre-existing transcripts recorded
+before this rule, Web Shell's `getArtifactsByTurn` also displays only the latest
+non-client-retained tool-published snapshot per `publishedUrl` within a turn
+(ignoring untrusted or non-published artifacts with spoofed metadata). Older live-link records cannot be
 retroactively reconstructed. Missing local snapshot bytes are reported as
 unavailable, including when moving a transcript without its runtime storage.
 Local published `file://` pages that are not snapshot descriptors are live-only:

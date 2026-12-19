@@ -18,11 +18,13 @@ interface HostedTiming {
   readonly kind: 'Turn' | 'cold open';
   readonly sessionId: unknown;
   readonly promptId?: unknown;
-  readonly receivedAt: number;
-  readonly loop: ReturnType<typeof performance.eventLoopUtilization>;
-  readonly marks: Record<string, number>;
-  readonly store: Array<{ call: string; at: number; ms?: number }>;
+  receivedAt: number;
+  loop: ReturnType<typeof performance.eventLoopUtilization>;
+  marks: Record<string, number>;
+  store: Array<{ call: string; at: number; ms?: number }>;
   done: boolean;
+  /** The line times queued input joining the Turn, not the Turn's start. */
+  guidance?: boolean;
 }
 
 const current = new AsyncLocalStorage<HostedTiming>();
@@ -122,8 +124,9 @@ function finish(
   timing.done = true;
   const { sessionId, promptId, receivedAt, marks, store } = timing;
   const loop = performance.eventLoopUtilization(timing.loop);
+  const line = timing.guidance ? 'guidance' : kind;
   writeStderrLineSafe(
-    `qwen serve debug: Hosted ${kind} timing ${JSON.stringify({
+    `qwen serve debug: Hosted ${line} timing ${JSON.stringify({
       sessionId,
       promptId,
       receivedAt,
@@ -138,8 +141,39 @@ function finish(
 
 /** Records the first time the current Turn reaches `name`. */
 export const markHostedTurn = (name: string): void => mark('Turn', name);
+/** A guidance line runs on to the next reply's first text. */
 export const finishHostedTurnTiming = (name: string): void =>
-  finish('Turn', name);
+  name === 'firstEvent' && current.getStore()?.guidance
+    ? mark('Turn', name)
+    : finish('Turn', name);
+
+/**
+ * Runs the claim that ends a reply. When it returns queued messages, the
+ * Turn's line, already written, restarts as a guidance line: from this claim
+ * to the first text of the reply that answers them.
+ */
+export async function timeHostedGuidanceClaim<T>(
+  claim: () => Promise<readonly T[]>,
+): Promise<readonly T[]> {
+  const timing = current.getStore();
+  if (timing?.kind !== 'Turn' || !timing.done) return claim();
+  Object.assign(timing, {
+    guidance: true,
+    receivedAt: Date.now(),
+    loop: performance.eventLoopUtilization(),
+    marks: {},
+    store: [],
+    done: false,
+  });
+  let claimed: readonly T[] = [];
+  try {
+    claimed = await claim();
+  } finally {
+    if (claimed.length) mark('Turn', 'claimed');
+    else timing.done = true;
+  }
+  return claimed;
+}
 export const markHostedOpen = (name: string): void => mark('cold open', name);
 export const finishHostedOpenTiming = (name: string, status?: number): void =>
   finish('cold open', name, status);
@@ -170,15 +204,16 @@ export function timedHostedJournalStore(
 export const hostedTurnStoreFetch: typeof fetch = async (input, init) => {
   const timing = current.getStore();
   if (!timing || timing.done) return managedSessionStoreFetch(input, init);
-  const at = Date.now() - timing.receivedAt;
+  const started = Date.now();
   const entry: HostedTiming['store'][number] = {
     call: `${init?.method ?? 'GET'} ${new URL(String(input)).pathname.replace(/^.*\/sessions\/[^/]+/u, '')}`,
-    at,
+    at: started - timing.receivedAt,
   };
   timing.store.push(entry);
   try {
     return await managedSessionStoreFetch(input, init);
   } finally {
-    entry.ms = Date.now() - timing.receivedAt - at;
+    // A guidance line can restart the clock while this call is in flight.
+    entry.ms = Date.now() - started;
   }
 };

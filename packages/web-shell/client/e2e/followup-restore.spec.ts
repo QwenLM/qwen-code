@@ -14,9 +14,11 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-const STORAGE_KEY = 'qwen:followup:v1';
+const FOLLOWUP_STORAGE_KEY = 'qwen:followup:v1';
+const FOLLOWUP_ANSWER = 'Release ready';
+const FOLLOWUP_SUGGESTIONS = ['Compare versions', 'Read notes'];
 
-async function setupFollowupSession(page: Page, info: TestInfo) {
+async function seedVerifiedFollowups(page: Page, info: TestInfo) {
   const workspaceCwd = '/tmp/followup';
   const sessionId = 'followup-a';
   const other = 'followup-b';
@@ -43,7 +45,6 @@ async function setupFollowupSession(page: Page, info: TestInfo) {
   await page.goto(`/session/${sessionId}?lang=en`);
   await ready(sessionId);
   const user = userTextEvent('Check release', { sessionId, promptId, id: 1 });
-  const answer = 'Release ready';
   await daemon.sendEvent(user);
   await daemon.sendEvent({
     v: 1,
@@ -53,13 +54,12 @@ async function setupFollowupSession(page: Page, info: TestInfo) {
       update: {
         sessionUpdate: 'agent_message_chunk',
         sessionId,
-        content: { type: 'text', text: answer },
+        content: { type: 'text', text: FOLLOWUP_ANSWER },
         _meta: { promptId },
       },
     },
   });
   await daemon.sendEvent(turnCompleteEvent(promptId, { sessionId, id: 3 }));
-  const suggestions = ['Compare versions', 'Read notes'];
   await daemon.sendEvent({
     v: 1,
     id: 4,
@@ -69,42 +69,30 @@ async function setupFollowupSession(page: Page, info: TestInfo) {
       promptId: 'history',
       daemonPromptId: promptId,
       suggestion: '',
-      suggestions,
+      suggestions: FOLLOWUP_SUGGESTIONS,
     },
   });
   const chips = page.locator('[data-web-shell-followup-chip]');
   const ghost = page.locator('.cm-followup-ghost');
-  await expect(ghost).toHaveText(suggestions[0]);
-  await expect(chips).toHaveText([suggestions[1]]);
-  scenario.events = [user, assistantTextEvent(answer, { id: 2, sessionId })];
-  return {
-    sessionId,
-    other,
-    answer,
-    suggestions,
-    scenario,
-    options,
-    daemon,
-    ready,
-    chips,
-    ghost,
+  await expect(ghost).toHaveText(FOLLOWUP_SUGGESTIONS[0]);
+  await expect(chips).toHaveText([FOLLOWUP_SUGGESTIONS[1]]);
+  scenario.events = [
+    user,
+    assistantTextEvent(FOLLOWUP_ANSWER, { id: 2, sessionId }),
+  ];
+  scenario.branch = {
+    sessionId: other,
+    displayName: other,
+    events: [userTextEvent('Another conversation')],
   };
+  return { sessionId, other, scenario, options, daemon, ready, chips, ghost };
 }
 
-test('restores verified follow-ups on session switch and same-tab reload @smoke', async ({
+test('restores verified follow-ups on session switch and reload and clears them on the next turn @smoke', async ({
   page,
 }, info) => {
-  const {
-    sessionId,
-    other,
-    answer,
-    suggestions,
-    scenario,
-    daemon,
-    ready,
-    chips,
-    ghost,
-  } = await setupFollowupSession(page, info);
+  const { sessionId, other, daemon, ready, chips, ghost } =
+    await seedVerifiedFollowups(page, info);
   const open = async (id: string) => {
     const count = async () =>
       (await daemon.sse.connections()).filter((c) => c.sessionId === id).length;
@@ -117,11 +105,7 @@ test('restores verified follow-ups on session switch and same-tab reload @smoke'
     await expect.poll(count).toBeGreaterThan(before);
     await ready(id);
   };
-  scenario.branch = {
-    sessionId: other,
-    displayName: other,
-    events: [userTextEvent('Another conversation')],
-  };
+
   await open(other);
   await expect(
     page.getByText('Another conversation', { exact: true }).first(),
@@ -129,64 +113,87 @@ test('restores verified follow-ups on session switch and same-tab reload @smoke'
   await expect(chips).toHaveCount(0);
   await expect(ghost).toHaveCount(0);
   await open(sessionId);
-  await expect(page.getByText(answer, { exact: true }).first()).toBeVisible();
-  await expect.soft(chips).toHaveText([suggestions[1]], { timeout: 5000 });
-  await expect(ghost).toHaveText(suggestions[0], { timeout: 5000 });
+  await expect(
+    page.getByText(FOLLOWUP_ANSWER, { exact: true }).first(),
+  ).toBeVisible();
+  await expect.soft(chips).toHaveText([FOLLOWUP_SUGGESTIONS[1]], {
+    timeout: 5000,
+  });
+  await expect(ghost).toHaveText(FOLLOWUP_SUGGESTIONS[0], { timeout: 5000 });
   await page.reload();
   await ready(sessionId);
-  await expect(page.getByText(answer, { exact: true }).first()).toBeVisible();
-  await expect(chips).toHaveText([suggestions[1]]);
-  await expect(ghost).toHaveText(suggestions[0]);
+  await expect(
+    page.getByText(FOLLOWUP_ANSWER, { exact: true }).first(),
+  ).toBeVisible();
+  await expect(chips).toHaveText([FOLLOWUP_SUGGESTIONS[1]]);
+  await expect(ghost).toHaveText(FOLLOWUP_SUGGESTIONS[0]);
   await page.screenshot({ path: info.outputPath('restored.png') });
   expect(daemon.promptRequests()).toHaveLength(0);
   expect(daemon.modelRequests()).toHaveLength(0);
   const cached = await page.evaluate(
     (name) => sessionStorage.getItem(name),
-    STORAGE_KEY,
+    FOLLOWUP_STORAGE_KEY,
   );
-  expect(cached).toContain(suggestions[0]);
-  expect(cached).not.toContain(answer);
+  expect(cached).toContain(FOLLOWUP_SUGGESTIONS[0]);
+  expect(cached).not.toContain(FOLLOWUP_ANSWER);
   expect(
-    await page.evaluate((name) => localStorage.getItem(name), STORAGE_KEY),
+    await page.evaluate(
+      (name) => localStorage.getItem(name),
+      FOLLOWUP_STORAGE_KEY,
+    ),
   ).toBeNull();
   await daemon.sendEvent(
     userTextEvent('Next request', { sessionId, promptId: 'next', id: 5 }),
   );
   await expect(chips).toHaveCount(0);
+  await expect(ghost).toHaveCount(0);
   expect(
-    await page.evaluate((name) => sessionStorage.getItem(name), STORAGE_KEY),
+    await page.evaluate(
+      (name) => sessionStorage.getItem(name),
+      FOLLOWUP_STORAGE_KEY,
+    ),
   ).toBeNull();
 });
 
-test('does not restore inherited follow-ups in a fresh tab @smoke', async ({
+test('does not restore verified follow-ups in a different tab that inherits sessionStorage @smoke', async ({
   page,
 }, info) => {
-  const { sessionId, answer, suggestions, scenario, options } =
-    await setupFollowupSession(page, info);
+  const { sessionId, scenario, options } = await seedVerifiedFollowups(
+    page,
+    info,
+  );
   const cached = await page.evaluate(
     (name) => sessionStorage.getItem(name),
-    STORAGE_KEY,
+    FOLLOWUP_STORAGE_KEY,
   );
-  expect(cached).toContain(suggestions[0]);
-  expect(cached).not.toContain(answer);
+  expect(cached).toContain(FOLLOWUP_SUGGESTIONS[0]);
+  expect(cached).not.toContain(FOLLOWUP_ANSWER);
   expect(
-    await page.evaluate((name) => localStorage.getItem(name), STORAGE_KEY),
+    await page.evaluate(
+      (name) => localStorage.getItem(name),
+      FOLLOWUP_STORAGE_KEY,
+    ),
   ).toBeNull();
   const peer = await page.context().newPage();
   // A newly opened window can inherit the opener's session storage.
   await peer.addInitScript(
     ({ name, value }) => sessionStorage.setItem(name, value),
-    { name: STORAGE_KEY, value: cached! },
+    { name: FOLLOWUP_STORAGE_KEY, value: cached! },
   );
   const peerDaemon = await installMockDaemon(peer, scenario, options);
   await peer.goto(`/session/${sessionId}?lang=en`);
   await peerDaemon.sse.waitForConnection(sessionId);
   await peerDaemon.sendEvent(replayCompleteEvent({ sessionId }));
-  await expect(peer.getByText(answer, { exact: true }).first()).toBeVisible();
+  await expect(
+    peer.getByText(FOLLOWUP_ANSWER, { exact: true }).first(),
+  ).toBeVisible();
   await expect(peer.locator('[data-web-shell-followup-chip]')).toHaveCount(0);
   await expect(peer.locator('.cm-followup-ghost')).toHaveCount(0);
   expect(
-    await peer.evaluate((name) => sessionStorage.getItem(name), STORAGE_KEY),
+    await peer.evaluate(
+      (name) => sessionStorage.getItem(name),
+      FOLLOWUP_STORAGE_KEY,
+    ),
   ).toBeNull();
   await peer.close();
 });

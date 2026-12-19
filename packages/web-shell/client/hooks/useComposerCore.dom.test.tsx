@@ -896,6 +896,7 @@ describe('useComposerCore history and drafts', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -1861,6 +1862,7 @@ describe('useComposerCore paste', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -2051,6 +2053,7 @@ describe('useComposerCore paste', () => {
       ],
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -2094,6 +2097,7 @@ describe('useComposerCore paste', () => {
       ],
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -2740,6 +2744,7 @@ describe('useComposerCore paste', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -2785,6 +2790,7 @@ describe('useComposerCore paste', () => {
       ],
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -3223,6 +3229,7 @@ describe('useComposerCore tags', () => {
       expect.any(Function),
       {
         inputAnnotations,
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -3262,6 +3269,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -3298,6 +3306,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -3337,6 +3346,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -3712,6 +3722,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -3775,6 +3786,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -4178,6 +4190,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -4241,6 +4254,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [
@@ -4281,6 +4295,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -4329,6 +4344,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
       },
@@ -4368,6 +4384,7 @@ describe('useComposerCore tags', () => {
       undefined,
       expect.any(Function),
       {
+        draftText: expect.any(String),
         isCurrentDraft: expect.any(Function),
         retainDraftDuringSessionCreation: expect.any(Function),
         inputAnnotations: [

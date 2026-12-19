@@ -893,7 +893,7 @@ describe('ChatPane', () => {
     await act(async () => {
       expect(latestOnSubmit!('/compress')).toBe(true);
     });
-    expect(onCompress).toHaveBeenCalledWith('sess-1');
+    expect(onCompress).toHaveBeenCalledWith('sess-1', expect.any(AbortSignal));
     expect(sendPrompt).not.toHaveBeenCalled();
   });
 

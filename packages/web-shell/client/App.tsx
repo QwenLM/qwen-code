@@ -345,6 +345,10 @@ import {
 } from './components/ComposerTaskChips';
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
+import {
+  buildComposerCompressionStripProps,
+  hasComposerSubmissionAttachments,
+} from './components/composer/composer-compression-strip-policy';
 import { SessionRecoveryBanner } from './components/SessionRecoveryBanner';
 import { withModelRetry } from './components/TurnModelSwitch';
 import { buildRecoveryModels } from './components/recoveryModels';
@@ -375,7 +379,6 @@ import {
   DaemonConnectionsSettings,
   DaemonStatusDialog,
   ExtensionsManagerPage,
-  LiveMonitorGrid,
   ManagedMcpManagerPage,
   ManagedSessionsPage,
   McpManagerPage,
@@ -595,8 +598,9 @@ import {
   useSharedAutofixPrWatches,
 } from './hooks/useAutofixPrWatches';
 import {
+  findWatchCronOwners,
   nonEmptyCwd,
-  watchOfTask,
+  resolveConfirmedNativeWatchOwnerCwd,
   type IndexedAutofixPrWatch,
 } from './utils/autofixPrWatches';
 import { WorkflowRunsPage } from './components/workflows/WorkflowRunsPage';
@@ -21410,18 +21414,28 @@ export function App({
         return;
       }
       closeMobileDrawer();
-      for (const list of taskLists) {
-        if (!list || !Array.isArray(list.tasks)) continue;
-        const { cwd, tasks } = list;
-        const owning = tasks.find((task) => {
-          const match = watchOfTask(task.prompt, [entry.watch]);
-          return (
-            match && !match.stale && task.sessionId === entry.watch.session
-          );
+      const cronOwners = findWatchCronOwners(taskLists, entry.watch);
+      if (cronOwners.length === 1) {
+        showChat();
+        await loadSidebarSession(
+          cronOwners[0]!.sessionId,
+          cronOwners[0]!.cwd,
+        ).catch((error: unknown) => {
+          reportError(error, 'Failed to open session');
         });
-        if (owning?.sessionId) {
+        return;
+      }
+      if (cronOwners.length === 0) {
+        const nativeOwnerCwd = resolveConfirmedNativeWatchOwnerCwd(
+          entry.watch,
+          entry.listRoot,
+          sharedAutofixPrWatches.lists,
+          autofixPrOperableWorkspaces,
+          autofixPrWatchesKey,
+        );
+        if (nativeOwnerCwd && entry.watch.session) {
           showChat();
-          await loadSidebarSession(owning.sessionId, cwd).catch(
+          await loadSidebarSession(entry.watch.session, nativeOwnerCwd).catch(
             (error: unknown) => {
               reportError(error, 'Failed to open session');
             },
@@ -21475,6 +21489,14 @@ export function App({
             isWatchStateReady: isAutofixWatchStateReadyForWorkspace,
             getWatchListForWorkspace: getAutofixWatchListForWorkspace,
             canStartInWorkspace: canStartAutofixInWorkspace,
+            resolveNativeWatchOwnerCwd: (watch, listRoot) =>
+              resolveConfirmedNativeWatchOwnerCwd(
+                watch,
+                listRoot,
+                sharedAutofixPrWatches.lists,
+                autofixPrOperableWorkspaces,
+                autofixPrWatchesKey,
+              ),
             startInNewSession: startAutofixPrFromAction,
             startInSession: startAutofixPrInSession,
             openWatch: openAutofixPrWatch,
@@ -21487,6 +21509,7 @@ export function App({
       autofixLocalStarts.markLocallyStarted,
       autofixPrEnabled,
       autofixPrFleet,
+      autofixPrOperableWorkspaces,
       autofixPrWatchIndex,
       canStartAutofixInWorkspace,
       getAutofixWatchErrorForWorkspace,
@@ -22655,6 +22678,8 @@ export function App({
           overloadPaused: overloadPausedRef.current && !managedModeRef.current,
           managedMode: managedModeRef.current,
           text: promptText,
+          draftText: metadata?.draftText,
+          draftTags: metadata?.draftTags,
           images: promptImages,
           files: promptFiles,
           getText: () => submittedPromptText,
@@ -23478,12 +23503,23 @@ export function App({
               return true;
             }
           }
-          if (cmd === 'compress' && backendCompressContext) {
-            runBackendCompressSlashCommand(
-              primaryContextControlsRef.current,
-              (key) => pushToast('info', t(key)),
-            );
-            return true;
+          if (cmd === 'compress') {
+            const controls = primaryContextControlsRef.current;
+            if (backendCompressContext || controls?.canCompress) {
+              if (hasComposerSubmissionAttachments(images, files, metadata)) {
+                pushToast(
+                  'error',
+                  t('composerCompression.attachmentsUnsupported'),
+                );
+                return false;
+              }
+              runBackendCompressSlashCommand(
+                controls,
+                (key) => pushToast('info', t(key)),
+                text.slice(match[0].length).trim(),
+              );
+              return true;
+            }
           }
           if (cmd === 'memory') {
             const memoryArg = text.slice(match[0].length).trim().toLowerCase();
@@ -27312,6 +27348,16 @@ export function App({
     splitSessionIds,
   });
   primaryContextControlsRef.current = primaryContextControls;
+  const compression = buildComposerCompressionStripProps(
+    connection.sessionId
+      ? contextUsageControls[connection.sessionId]
+      : undefined,
+    observedContextUsageAvailable ? (connection.tokenCount ?? 0) : 0,
+    observedContextUsageAvailable ? (connection.contextWindow ?? 0) : 0,
+    connection.sessionId,
+    contextUsageAvailable ? openCurrentContextUsagePanel : undefined,
+    () => (isCoarsePointerDevice() ? undefined : editorRef.current?.focus()),
+  );
 
   const { trajectoryNavigation, openFromChat, trajectorySession } =
     useAppTrajectoryNavigation({
@@ -27934,14 +27980,6 @@ export function App({
             onError={reportError}
             onWarning={(message) => pushToast('warning', message)}
             initialFocusRef={focusRefs.headingRef}
-          />
-        );
-      case 'monitor':
-        return (
-          <LiveMonitorGrid
-            onOpenSession={handleOpenSessionFromOverview}
-            onOpenSplit={isLargeScreen ? openSplitView : undefined}
-            workspaceCwd={lockedWorkspaceCwd}
           />
         );
       case 'event-inbox':
@@ -28812,10 +28850,6 @@ export function App({
                       }
                     : {})}
                   onOpenSessions={openSessionsOverviewFromSidebar}
-                  onOpenLiveMonitor={() => {
-                    closeMobileDrawer();
-                    openPanel('monitor');
-                  }}
                   canOpenSettings={settingsAvailable}
                   canOpenSessionsOverview={canOpenSessionsOverview}
                   onOpenSplitView={openSplitViewFromSidebar}
@@ -28864,6 +28898,21 @@ export function App({
                   loadAdmission={activeLoadAdmission}
                   hostMemory={activeHostMemory}
                   diskSpace={activeDiskSpace}
+                  fastModelDiagnostic={
+                    projectFeaturesAvailable && !managedMode
+                      ? workspaceSettingsState.status?.fastModelDiagnostic
+                      : undefined
+                  }
+                  onOpenFastModelSettings={
+                    projectFeaturesAvailable
+                      ? () => {
+                          closeMobileDrawer();
+                          setModelSettingScope('workspace');
+                          setModelSettingWorkspaceCwd(undefined);
+                          setModelDialogMode('fast');
+                        }
+                      : undefined
+                  }
                   showResourceStrip={showSidebarResourceStrip}
                   onInspectDiskSpace={() => {
                     closeMobileDrawer();
@@ -30904,9 +30953,11 @@ export function App({
                           data-web-shell-composer-status-row=""
                         >
                           {streamingState !== 'idle' ||
-                          sessionHasActivePrompt ? (
+                          sessionHasActivePrompt ||
+                          Boolean(compression.controls?.compressing) ? (
                             suppressFailedPromptRetryStreaming ? null : (
                               <StreamingStatus
+                                compression={compression}
                                 showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
                                 startedAt={failedPromptRetry?.startedAt ?? activeTurnStartedAt}
                                 hasActivePrompt={sessionHasActivePrompt}
@@ -30989,8 +31040,10 @@ export function App({
                           )}
                         </div>
                         {(queuedPrompts.length > 0 ||
-                          liveGoalSnapshot?.goal) && (
+                          liveGoalSnapshot?.goal ||
+                          Boolean(compression.controls)) && (
                           <ComposerStatusStack
+                            compression={compression}
                             queued={{
                               prompts: queuedPrompts,
                               t,
@@ -31235,17 +31288,11 @@ export function App({
                           mobileControlsRow: isChatEmptyState,
                           welcomeComposer,
                           renderFirstTasks,
-                          tokenCount: observedContextUsageAvailable
-                            ? (connection.tokenCount ?? 0)
-                            : 0,
-                          contextWindow: observedContextUsageAvailable
-                            ? (connection.contextWindow ?? 0)
-                            : 0,
+                          tokenCount: compression.tokenCount,
+                          contextWindow: compression.contextWindow,
                           contextUsageAlwaysVisible:
                             supportsContextUsage && contextUsageAlwaysVisible,
-                          contextUsageControls: connection.sessionId
-                            ? contextUsageControls[connection.sessionId]
-                            : undefined,
+                          contextUsageControls: compression.controls,
                           onOpenContextUsage: contextUsageAvailable
                             ? openCurrentContextUsagePanel
                             : undefined,

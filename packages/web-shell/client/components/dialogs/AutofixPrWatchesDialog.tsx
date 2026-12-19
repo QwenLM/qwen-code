@@ -33,9 +33,11 @@ import {
   buildAutofixPrRestartCommand,
   buildAutofixPrStartCommand,
   indexAutofixPrWatches,
+  isRecoverableAutofixWatchHealth,
   type IndexedAutofixPrWatch,
   normalizePrUrlKey,
   parseAutofixPrInput,
+  resolveConfirmedNativeWatchOwnerCwd,
   resumeCommand,
   stopCommand,
   watchOfTask,
@@ -140,7 +142,12 @@ const watchGroups = ['attention', 'fixing', 'normal', 'ended'] as const;
 type Group = (typeof watchGroups)[number];
 
 function watchGroup(watch: DaemonAutofixPrWatch): Group {
-  if (watch.stopped || watch.ended) return 'ended';
+  if (watch.stopped || watch.ended || watch.health === 'completed')
+    return 'ended';
+  if (watch.health === 'fixing') return 'fixing';
+  if (watch.health === 'watching' || watch.health === 'initializing')
+    return 'normal';
+  if (watch.health) return 'attention';
   if (watch.needsHuman.length) return 'attention';
   const phase = watchPhase(watch);
   if (phase === 'fixing') return 'fixing';
@@ -171,6 +178,8 @@ export interface Row {
   /** The workspace of that task, which may not be the one the watch is
    * listed under. */
   ownerCwd?: string;
+  /** Native ownership authorizes recovery only, not the cron controls. */
+  nativeResumeCwd?: string;
 }
 
 /**
@@ -287,11 +296,13 @@ export function AutofixPrWatchesDialog({
     // one clone can both be registered. The session it is bound to tells,
     // and the task's workspace is where that session is restored.
     const allTasks = workspaceIds.flatMap((id, index) =>
-      (tasks.get(autofixPrWatchesKey(id)) ?? []).map((task) => ({
-        task,
-        key: autofixPrWatchesKey(id),
-        cwd: operable[index]?.cwd,
-      })),
+      (tasks.get(autofixPrWatchesKey(id)) ?? [])
+        .filter((task) => task.enabled !== false)
+        .map((task) => ({
+          task,
+          key: autofixPrWatchesKey(id),
+          cwd: operable[index]?.cwd ?? defaultWorkspaceCwd,
+        })),
     );
     const seen = new Set<string>();
     const out: Row[] = [];
@@ -305,7 +316,7 @@ export function AutofixPrWatchesDialog({
         const identity = `${list.root ?? key}\n${prKey ?? `${watch.repo}#${watch.pr}`}`;
         if (seen.has(identity)) continue;
         seen.add(identity);
-        const owning = allTasks.find(({ task, key: taskKey }) => {
+        const owners = allTasks.filter(({ task, key: taskKey }) => {
           if (
             taskKey !== key &&
             (!list.root || lists.get(taskKey)?.root !== list.root)
@@ -316,8 +327,26 @@ export function AutofixPrWatchesDialog({
             match !== null && !match.stale && task.sessionId === watch.session
           );
         });
+        const owning = owners.length === 1 ? owners[0] : undefined;
+        const nativeOwnerCwd =
+          owners.length === 0
+            ? resolveConfirmedNativeWatchOwnerCwd(
+                watch,
+                list.root,
+                lists,
+                operable,
+                autofixPrWatchesKey,
+              )
+            : undefined;
+        const nativeResumeCwd =
+          nativeOwnerCwd && isRecoverableAutofixWatchHealth(watch.health)
+            ? nativeOwnerCwd
+            : undefined;
         const listedWorkspaceCwd = operable[index]?.cwd ?? defaultWorkspaceCwd;
-        const workspaceCwd = owning?.cwd ?? listedWorkspaceCwd;
+        const owner =
+          owning?.task.sessionId ?? (nativeOwnerCwd ? watch.session : null);
+        const ownerCwd = owning?.cwd ?? nativeOwnerCwd;
+        const workspaceCwd = ownerCwd ?? listedWorkspaceCwd;
         const cached =
           client && workspaceCwd
             ? peekSessionCatalogSummary(client, watch.session, workspaceCwd)
@@ -335,8 +364,9 @@ export function AutofixPrWatchesDialog({
           workspaceCwd,
           ...(listedWorkspaceCwd ? { listedWorkspaceCwd } : {}),
           watch,
-          owner: owning?.task.sessionId ?? null,
-          ...(owning?.cwd ? { ownerCwd: owning.cwd } : {}),
+          nativeResumeCwd,
+          owner,
+          ...(ownerCwd ? { ownerCwd } : {}),
         });
       }
     });
@@ -371,6 +401,7 @@ export function AutofixPrWatchesDialog({
     };
   }, []);
 
+  const rowActionPending = useRef(false);
   const runRowAction = useCallback(
     async (
       key: string,
@@ -378,7 +409,8 @@ export function AutofixPrWatchesDialog({
       fallbackError: string,
       work: () => void | Promise<void>,
     ) => {
-      if (busyRow !== null) return;
+      if (rowActionPending.current) return;
+      rowActionPending.current = true;
       setBusyRow({ key, kind });
       try {
         await work();
@@ -396,10 +428,11 @@ export function AutofixPrWatchesDialog({
         }
         onError(err, fallbackError);
       } finally {
+        rowActionPending.current = false;
         if (mountedRef.current) setBusyRow(null);
       }
     },
-    [busyRow, onError],
+    [onError],
   );
 
   const stop = useCallback(
@@ -565,6 +598,10 @@ export function AutofixPrWatchesDialog({
               markLocallyStarted(rowPrKey);
             }
           });
+      } else if (kind === 'resume' && row.nativeResumeCwd) {
+        void runRowAction(row.key, 'primary', fallbackError, () =>
+          onRunPrompt(prompt, row.watch.session, row.nativeResumeCwd),
+        );
       } else if (row.owner) {
         void runRowAction(row.key, 'primary', fallbackError, async () => {
           await onRunPrompt(
@@ -984,6 +1021,10 @@ export function AutofixPrWatchesDialog({
     [classifiedFleet, cloneCounts, hasReadableWatchState, locallyStartedPrKeys],
   );
 
+  useEffect(() => {
+    if (fleet.snapshot?.paused) setShowStartDialog(false);
+  }, [fleet.snapshot?.paused]);
+
   const startBatch = useCallback(
     (targets: readonly ClassifiedFleetPr[]) => {
       const requests: AutofixPrDirectStartRequest[] = targets.map((item) => {
@@ -1390,30 +1431,76 @@ export function AutofixPrWatchesDialog({
     const rowLocallyStarted = Boolean(
       rowPrKey && locallyStartedPrKeys.has(canonicalKey(rowPrKey)),
     );
-    const canAct = rowStateReady && (isOwned || (!elsewhere && rowCanStart));
+    const health = row.watch.health;
+    const recoverable =
+      row.group !== 'ended' &&
+      (health
+        ? isRecoverableAutofixWatchHealth(health)
+        : phase === 'idle' || phase === 'abandonedFix');
+    const recoveryBlocked =
+      fleet.snapshot?.paused === true ||
+      classified?.isQueued === true ||
+      (classified?.needsHumanCount ?? 0) > 0 ||
+      (classified?.fleetState !== undefined &&
+        classified.fleetState !== 'idle' &&
+        classified.fleetState !== 'failed');
+    const resumeCwd =
+      row.watch.nativeWorkspaceId !== undefined
+        ? row.nativeResumeCwd
+        : row.owner?.trim() && row.ownerCwd;
+    const canResume = Boolean(
+      recoverable &&
+        resumeCwd?.trim() &&
+        canStartInCwd(resumeCwd, true) &&
+        watchStateReadyFor(resumeCwd) &&
+        classified !== undefined &&
+        (!health || row.watch.watch?.task) &&
+        rowPrKey ===
+          `${row.watch.host}/${row.watch.repo}#${row.watch.pr}`.toLowerCase() &&
+        !row.watch.fix?.fresh &&
+        !recoveryBlocked,
+    );
+    const showManualRecovery = recoverable && !canResume && !recoveryBlocked;
+    const canAct =
+      rowStateReady &&
+      (isOwned ||
+        (!health && !elsewhere && rowCanStart) ||
+        ((phase === 'ended' ||
+          phase === 'unscheduled' ||
+          phase === 'merged' ||
+          phase === 'closed' ||
+          health === 'completed') &&
+          !elsewhere &&
+          rowCanStart));
     const primaryAction =
       !canAct || rowLocallyStarted
         ? undefined
         : phase === 'idle' || phase === 'abandonedFix'
-          ? {
-              label: t('autofixPrWatches.resume'),
-              hint: t('autofixPrWatches.resumeHint', { pr: row.watch.pr }),
-              busy: isPrimaryBusy || rowFleetBusy,
-              onClick: () => resumeOrRestart(row, 'resume'),
-            }
-          : phase === 'ended' || phase === 'unscheduled'
+          ? canResume
             ? {
-                label: t('autofixPrWatches.restart'),
-                hint: t('autofixPrWatches.restartHint', { pr: row.watch.pr }),
+                label: t('autofixPrWatches.resume'),
+                hint: t('autofixPrWatches.resumeHint', { pr: row.watch.pr }),
                 busy: isPrimaryBusy || rowFleetBusy,
-                onClick: () => resumeOrRestart(row, 'restart'),
+                onClick: () => resumeOrRestart(row, 'resume'),
               }
+            : undefined
+          : phase === 'ended' || phase === 'unscheduled'
+            ? !fleet.snapshot?.paused && (!health || row.watch.ended !== null)
+              ? {
+                  label: t('autofixPrWatches.restart'),
+                  hint: t('autofixPrWatches.restartHint', { pr: row.watch.pr }),
+                  busy: isPrimaryBusy || rowFleetBusy,
+                  onClick: () => resumeOrRestart(row, 'restart'),
+                }
+              : undefined
             : undefined;
     const isCleanUpPhase =
+      row.group === 'ended' ||
       phase === 'merged' ||
       phase === 'closed' ||
       phase === 'ended' ||
-      phase === 'unscheduled';
+      phase === 'unscheduled' ||
+      health === 'completed';
     const stopHint = isCleanUpPhase
       ? t(
           isOwned
@@ -1455,9 +1542,16 @@ export function AutofixPrWatchesDialog({
         note={
           <>
             {!row.owner &&
+              !health &&
+              !recoverable &&
               !elsewhere &&
               !rowCanStart &&
               t('autofixPrWatches.noOwner', { pr: row.watch.pr })}
+            {showManualRecovery && (
+              <div className={styles.hint}>
+                {t('autofixPrWatches.manualRecovery')}
+              </div>
+            )}
             {first && (group.links.length > 0 || group.channels.size > 0) && (
               <PrLinkGroup group={group} onOpenSession={onOpenSession} />
             )}
@@ -1524,7 +1618,9 @@ export function AutofixPrWatchesDialog({
           <Button
             type="button"
             size="sm"
-            disabled={fleet.preferences.strict}
+            disabled={
+              fleet.snapshot?.paused === true || fleet.preferences.strict
+            }
             title={
               fleet.preferences.strict
                 ? t('watchFleet.option.strictUnavailable')
@@ -1581,7 +1677,9 @@ export function AutofixPrWatchesDialog({
               type="button"
               size="sm"
               variant="outline"
-              disabled={fleet.preferences.strict}
+              disabled={
+                fleet.snapshot?.paused === true || fleet.preferences.strict
+              }
               title={
                 fleet.preferences.strict
                   ? t('watchFleet.option.strictUnavailable')
@@ -1650,7 +1748,7 @@ export function AutofixPrWatchesDialog({
           </div>
         ))}
       </div>
-      {showStartDialog && onStartWatch && (
+      {showStartDialog && onStartWatch && !fleet.snapshot?.paused && (
         <StartAutofixPrDialog
           workspaces={startFormWorkspaces}
           defaultWorkspaceCwd={startFormDefaultWorkspaceCwd}
