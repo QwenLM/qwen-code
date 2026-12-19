@@ -34,6 +34,7 @@ import {
   type LivePermissionState,
   type LiveProviderReadiness,
   type LiveSessionLocator,
+  type LiveProjectSessionTarget,
   type LiveState,
   type LiveStatus,
 } from './types.js';
@@ -101,12 +102,13 @@ interface HostLease {
 
 export interface LiveCallHandlers {
   onScreenFeed?: (message: LiveScreenFeedMessage) => void;
-  beforeStart?: () => Promise<void>;
+  beforeStart?: (target?: LiveProjectSessionTarget) => Promise<void>;
   onHostReady?: () => void | Promise<void>;
   onStart?: (call: {
     epoch: number;
     callId: string;
     mode: 'resume' | 'new';
+    target?: LiveProjectSessionTarget;
   }) => void | Promise<void>;
   onStop?: (call: {
     epoch: number;
@@ -523,6 +525,9 @@ function projectStatusForHost(
     available: status.available,
     state: status.state,
     shortcut: status.shortcut,
+    ...(includeCoordinator && status.currentSessionSupported
+      ? { currentSessionSupported: true }
+      : {}),
     ...(status.blocker ? { blocker: status.blocker } : {}),
     ...(status.message ? { message: status.message } : {}),
     ...(status.callId ? { callId: status.callId } : {}),
@@ -806,6 +811,7 @@ export class LiveHostCoordinator {
     const active = this.call;
     return {
       v: 1,
+      currentSessionSupported: true,
       available,
       shortcut: this.shortcut,
       state: preserveCheckingCall
@@ -849,26 +855,38 @@ export class LiveHostCoordinator {
     };
   }
 
-  async requestStart(mode: 'resume' | 'new'): Promise<LiveStatus> {
+  async requestStart(
+    mode: 'resume' | 'new',
+    target?: LiveProjectSessionTarget,
+  ): Promise<LiveStatus> {
     const generation = ++this.actionGeneration;
     this.pendingStartMode = undefined;
     try {
-      await this.handlers.beforeStart?.();
+      await this.handlers.beforeStart?.(target);
     } catch (error) {
       if (generation !== this.actionGeneration) return this.getStatus();
       throw error;
     }
     if (generation !== this.actionGeneration) return this.getStatus();
-    return this.start(mode).status;
+    return this.start(mode, target).status;
   }
 
-  start(mode: 'resume' | 'new'): {
+  start(
+    mode: 'resume' | 'new',
+    target?: LiveProjectSessionTarget,
+  ): {
     epoch: number;
     callId: string;
     status: LiveStatus;
   } {
     const status = this.getStatus();
     if (!status.available) throw new LiveUnavailableError(status);
+    if (target && (this.host?.kind !== 'browser' || this.call)) {
+      throw new LiveUnavailableError({
+        ...status,
+        message: 'End any active call and connect a browser microphone first.',
+      });
+    }
     if (mode === 'resume' && this.call) {
       return {
         epoch: this.call.epoch,
@@ -887,10 +905,13 @@ export class LiveHostCoordinator {
         status: this.getStatus(),
       };
     }
-    return this.startCall(mode);
+    return this.startCall(mode, target);
   }
 
-  private startCall(mode: 'resume' | 'new'): {
+  private startCall(
+    mode: 'resume' | 'new',
+    target?: LiveProjectSessionTarget,
+  ): {
     epoch: number;
     callId: string;
     status: LiveStatus;
@@ -912,6 +933,7 @@ export class LiveHostCoordinator {
           epoch: call.epoch,
           callId: call.callId,
           mode,
+          ...(target ? { target } : {}),
         }),
       ).catch(() => {
         this.failCall(call.epoch, 'Live Voice failed to start.');

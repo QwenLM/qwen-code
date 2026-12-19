@@ -97,7 +97,10 @@ function liveStateLabel(
   return t(`live.state.${status?.state ?? 'unavailable'}`);
 }
 
+type ProjectSession = { workspaceId?: string; sessionId: string };
+
 export interface LiveVoiceButtonProps {
+  sessionTarget?: ProjectSession | 'draft' | 'standalone';
   hideInactiveTrigger?: boolean;
   portalContainer?: HTMLElement | null;
   portalVariant?: 'sidebar' | 'collapsed';
@@ -122,6 +125,7 @@ export const LiveVoiceButton = forwardRef<
   LiveVoiceButtonProps
 >(function LiveVoiceButton(
   {
+    sessionTarget,
     hideInactiveTrigger = false,
     portalContainer,
     portalVariant = 'sidebar',
@@ -155,10 +159,14 @@ export const LiveVoiceButton = forwardRef<
   const [starting, setStarting] = useState(false);
   const wasDialogOpen = useRef(false);
   const autoStartPending = useRef(false);
+  const pendingTarget = useRef<ProjectSession>(undefined);
   const autoConnectRequested = useRef(false);
   const reconnectOwnHost = useRef(false);
   const dialogOpen = open ?? internalOpen;
   const statusActive = isActive(status);
+  const chooseCallMode = sessionTarget !== undefined;
+  const showDraftWarning =
+    sessionTarget === 'draft' && !statusActive && !starting;
   const mode: LiveHostMode = !status?.host
     ? 'none'
     : status.host.kind !== 'browser'
@@ -256,11 +264,11 @@ export const LiveVoiceButton = forwardRef<
     ref,
     () => ({
       prepareOpenFromGesture: () => {
-        if (!supported) return;
+        if (!supported || chooseCallMode) return;
         beginOpenAndConnect(false);
       },
     }),
-    [beginOpenAndConnect, supported],
+    [beginOpenAndConnect, chooseCallMode, supported],
   );
   useEffect(() => {
     if (
@@ -273,17 +281,26 @@ export const LiveVoiceButton = forwardRef<
     }
   }, [status?.state]);
   useEffect(() => {
+    if (!chooseCallMode || !browserHost.closeReason) return;
+    pendingTarget.current = undefined;
+    autoStartPending.current = false;
+    setStarting(false);
+    cancelPending();
+  }, [browserHost.closeReason, cancelPending, chooseCallMode]);
+  useEffect(() => {
     if (dialogOpen && supported) void refresh();
   }, [dialogOpen, supported, refresh]);
   useEffect(() => {
     if (!dialogOpen) {
       wasDialogOpen.current = false;
       autoStartPending.current = false;
+      pendingTarget.current = undefined;
       autoConnectRequested.current = false;
       return;
     }
     if (!wasDialogOpen.current) {
       wasDialogOpen.current = true;
+      if (chooseCallMode) return;
       autoStartPending.current = !statusActive || reconnectOwnHost.current;
       if (open !== undefined && canBeginOnOpen) {
         setStarting(true);
@@ -302,6 +319,7 @@ export const LiveVoiceButton = forwardRef<
     connectBrowserHostIfNeeded,
     browserHost.phase,
     statusActive,
+    chooseCallMode,
   ]);
   useEffect(() => {
     if (
@@ -319,7 +337,9 @@ export const LiveVoiceButton = forwardRef<
     }
     autoStartPending.current = false;
     reconnectOwnHost.current = false;
-    void start('new');
+    const target = pendingTarget.current;
+    pendingTarget.current = undefined;
+    void (target ? start('new', target) : start('new'));
   }, [
     dialogOpen,
     status,
@@ -327,6 +347,7 @@ export const LiveVoiceButton = forwardRef<
     browserSupported,
     loading,
     mutating,
+    starting,
     start,
   ]);
   if (!supported) return null;
@@ -367,11 +388,22 @@ export const LiveVoiceButton = forwardRef<
     setInternalOpen(nextOpen);
     onOpenChange?.(nextOpen);
     autoStartPending.current =
-      nextOpen && (!active || reconnectOwnHost.current);
-    if (nextOpen) {
+      nextOpen && !chooseCallMode && (!active || reconnectOwnHost.current);
+    if (nextOpen && !chooseCallMode) {
       beginOpenAndConnect(true);
     } else {
       setStarting(false);
+    }
+  };
+  const chooseBrowserCall = (target?: ProjectSession) => {
+    reconnectOwnHost.current = false;
+    pendingTarget.current = target;
+    autoStartPending.current = true;
+    setStarting(true);
+    begin();
+    if (browserForm && mode !== 'self') {
+      autoConnectRequested.current = true;
+      browserHost.connect({ takeover: mode === 'other-tab' });
     }
   };
 
@@ -522,7 +554,9 @@ export const LiveVoiceButton = forwardRef<
           </DialogDescription>
         </DialogHeader>
 
-        {establishing ? (
+        {showDraftWarning ? (
+          <p role="alert">{t('live.browser.projectDraft')}</p>
+        ) : establishing ? (
           <div
             className={styles.establishing}
             role="status"
@@ -679,7 +713,27 @@ export const LiveVoiceButton = forwardRef<
                 {t('live.browser.otherTabDescription')}
               </p>
             ) : null}
-            {canUseBrowser ? (
+            {chooseCallMode && !active ? (
+              <div className={styles.browserActions}>
+                {typeof sessionTarget === 'object' &&
+                  browserForm &&
+                  status?.currentSessionSupported && (
+                    <Button
+                      disabled={connecting || busy || starting}
+                      onClick={() => chooseBrowserCall(sessionTarget)}
+                    >
+                      {t('live.browser.currentSession')}
+                    </Button>
+                  )}
+                <Button
+                  variant="outline"
+                  disabled={!status || connecting || busy || starting}
+                  onClick={() => chooseBrowserCall()}
+                >
+                  {t('live.browser.separateSession')}
+                </Button>
+              </div>
+            ) : canUseBrowser ? (
               <div className={styles.browserActions}>
                 {canUseBrowser ? (
                   <Button
@@ -689,7 +743,7 @@ export const LiveVoiceButton = forwardRef<
                     disabled={connecting}
                     data-live-browser-connect
                     onClick={() => {
-                      autoStartPending.current = true;
+                      autoStartPending.current = !active;
                       browserHost.connect({
                         takeover:
                           mode === 'other-tab' ||

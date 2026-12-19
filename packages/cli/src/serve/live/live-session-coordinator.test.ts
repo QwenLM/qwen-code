@@ -157,6 +157,7 @@ function makeHarness(
     // Present so a rollback mark cannot fail silently inside its swallowing
     // catch — the production bridge always implements it.
     markSessionCatalogChanged: vi.fn(),
+    getSessionCurrentCwd: vi.fn(() => '/project'),
     getSessionLastEventId: vi.fn(() => 0),
     getSessionSummary: vi.fn(() => ({
       pendingInteractions: options.pendingInteractions ?? [],
@@ -235,8 +236,18 @@ function makeHarness(
     workspaceCwd: '/conversations',
     bridge,
   } as WorkspaceRuntime;
+  const projectRuntime = {
+    workspaceId: 'project-workspace',
+    workspaceCwd: '/project',
+    trusted: true,
+    bridge,
+  } as WorkspaceRuntime;
   const workspaceRegistry = {
-    list: () => [runtime],
+    list: () => [runtime, projectRuntime],
+    resolveLiveSessionOwner: (id: string) =>
+      id === 'project-chat'
+        ? { kind: 'found', runtime: projectRuntime }
+        : { kind: 'not_found' },
   } as unknown as WorkspaceRegistry;
   const host = {
     setScreenFeedState: vi.fn(() => true),
@@ -760,6 +771,73 @@ describe('LiveSessionCoordinator', () => {
     });
 
     await harness.finishTurn(0, []);
+  });
+
+  it('dispatches to the pinned project chat without spawning or relocating it', async () => {
+    const harness = makeHarness();
+    await harness.coordinator.start({
+      epoch: 1,
+      callId: 'call-1',
+      mode: 'new',
+      target: { sessionId: 'project-chat' },
+    });
+    expect(harness.host.setCoordinator).toHaveBeenCalledWith(1, {
+      projectSession: true,
+      workspaceCwd: '/project',
+      workspaceId: 'project-workspace',
+      sessionId: 'project-chat',
+    });
+    expect(harness.bridge.spawnOrAttach).not.toHaveBeenCalled();
+    expect(harness.bridge.changeSessionCwd).not.toHaveBeenCalled();
+    expect(
+      harness.bridge.setSessionLiveConversationActive,
+    ).not.toHaveBeenCalled();
+    harness.callbacks.onInputTranscriptDone?.({
+      callEpoch: 1,
+      itemId: 'project-input',
+      text: '接着上面说的做',
+    });
+    harness.callbacks.onDelegateCall?.({
+      callEpoch: 1,
+      inputItemId: 'project-input',
+      responseId: 'response-1',
+      callId: 'handoff-1',
+      request: '继续刚才的任务',
+      activeTranscript: [],
+    });
+    await waitFor(() => expect(harness.pendingTurns).toHaveLength(1));
+    expect(harness.promptRequests[0]?.sessionId).toBe('project-chat');
+    await harness.finishTurn(0, [{ type: 'message', text: '完成。' }]);
+    await waitFor(() =>
+      expect(harness.realtime.completeHandoff).toHaveBeenCalledOnce(),
+    );
+    expect(harness.realtime.sendHandoffUpdate).toHaveBeenCalledWith({
+      callEpoch: 1,
+      callId: 'handoff-1',
+      output: '完成。',
+    });
+    expect(harness.realtime.speakToUser).toHaveBeenCalledWith('完成。');
+    await harness.coordinator.stop({ epoch: 1, callId: 'call-1' });
+    expect(harness.bridge.appendSessionLiveTranscript).not.toHaveBeenCalled();
+    expect(
+      harness.bridge.setSessionLiveConversationActive,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('rejects a mismatched target without falling back to a separate call', async () => {
+    const harness = makeHarness();
+    await harness.coordinator.start({
+      epoch: 1,
+      callId: 'call-1',
+      mode: 'new',
+      target: {
+        workspaceId: 'conversations-workspace',
+        sessionId: 'project-chat',
+      },
+    });
+    expect(harness.host.failCall).toHaveBeenCalled();
+    expect(harness.openRealtimeSession).not.toHaveBeenCalled();
+    expect(harness.bridge.spawnOrAttach).not.toHaveBeenCalled();
   });
 
   it('uses the attached Live session and sends the exact delegation envelope', async () => {
@@ -1467,85 +1545,92 @@ describe('LiveSessionCoordinator', () => {
     );
   });
 
-  it('keeps Live usable while approved and denied tool permissions resolve', async () => {
-    const harness = makeHarness();
-    await harness.coordinator.start({
-      epoch: 1,
-      callId: 'call-1',
-      mode: 'new',
-    });
+  it.each([undefined, { sessionId: 'project-chat' }])(
+    'keeps Live usable while approved and denied tool permissions resolve (target: %j)',
+    async (target) => {
+      const harness = makeHarness();
+      await harness.coordinator.start({
+        target,
+        epoch: 1,
+        callId: 'call-1',
+        mode: 'new',
+      });
 
-    harness.publish({
-      type: 'permission_request',
-      data: { requestId: 'permission-1', toolCall: { title: 'Run command' } },
-    });
-    harness.publish({
-      type: 'permission_request',
-      data: { requestId: 'permission-2', toolCall: { title: 'Write file' } },
-    });
-    await waitFor(() =>
+      harness.publish({
+        type: 'permission_request',
+        data: { requestId: 'permission-1', toolCall: { title: 'Run command' } },
+      });
+      harness.publish({
+        type: 'permission_request',
+        data: { requestId: 'permission-2', toolCall: { title: 'Write file' } },
+      });
+      await waitFor(() =>
+        expect(harness.host.setPendingPermission).toHaveBeenLastCalledWith(
+          1,
+          true,
+        ),
+      );
+
+      harness.publish({
+        type: 'permission_resolved',
+        data: {
+          requestId: 'permission-1',
+          outcome: { outcome: 'selected', optionId: 'allow' },
+        },
+      });
+      await Promise.resolve();
       expect(harness.host.setPendingPermission).toHaveBeenLastCalledWith(
         1,
         true,
-      ),
-    );
+      );
 
-    harness.publish({
-      type: 'permission_resolved',
-      data: {
-        requestId: 'permission-1',
-        outcome: { outcome: 'selected', optionId: 'allow' },
-      },
-    });
-    await Promise.resolve();
-    expect(harness.host.setPendingPermission).toHaveBeenLastCalledWith(1, true);
+      harness.publish({
+        type: 'permission_resolved',
+        data: {
+          requestId: 'permission-2',
+          outcome: { outcome: 'cancelled' },
+        },
+      });
+      await waitFor(() =>
+        expect(harness.host.setPendingPermission).toHaveBeenLastCalledWith(
+          1,
+          false,
+        ),
+      );
 
-    harness.publish({
-      type: 'permission_resolved',
-      data: {
-        requestId: 'permission-2',
-        outcome: { outcome: 'cancelled' },
-      },
-    });
-    await waitFor(() =>
+      harness.publish({
+        type: 'permission_request',
+        data: {
+          requestId: 'question-1',
+          toolCall: {
+            _meta: { qwenInteractionKind: 'user_question' },
+          },
+        },
+      });
+      await Promise.resolve();
       expect(harness.host.setPendingPermission).toHaveBeenLastCalledWith(
         1,
         false,
-      ),
-    );
+      );
+      expect(harness.realtime.close).not.toHaveBeenCalled();
+      expect(harness.host.failCall).not.toHaveBeenCalled();
 
-    harness.publish({
-      type: 'permission_request',
-      data: {
-        requestId: 'question-1',
-        toolCall: {
-          _meta: { qwenInteractionKind: 'user_question' },
-        },
-      },
-    });
-    await Promise.resolve();
-    expect(harness.host.setPendingPermission).toHaveBeenLastCalledWith(
-      1,
-      false,
-    );
-    expect(harness.realtime.close).not.toHaveBeenCalled();
-    expect(harness.host.failCall).not.toHaveBeenCalled();
-
-    harness.callbacks.onResponseCreated?.({
-      callEpoch: 1,
-      responseId: 'after-permission',
-      authority: 'direct',
-    });
-    harness.callbacks.onOutputAudioDelta?.({
-      callEpoch: 1,
-      responseId: 'after-permission',
-      audio: new Uint8Array([7, 0]),
-    });
-    expect(harness.host.sendOutputAudio).toHaveBeenLastCalledWith(
-      1,
-      new Uint8Array([7, 0]),
-    );
-  });
+      harness.callbacks.onResponseCreated?.({
+        callEpoch: 1,
+        responseId: 'after-permission',
+        authority: 'direct',
+      });
+      harness.callbacks.onOutputAudioDelta?.({
+        callEpoch: 1,
+        responseId: 'after-permission',
+        audio: new Uint8Array([7, 0]),
+      });
+      expect(harness.host.sendOutputAudio).toHaveBeenLastCalledWith(
+        1,
+        new Uint8Array([7, 0]),
+      );
+    },
+  );
 
   it('shows a permission already pending when a Live session resumes', async () => {
     const harness = makeHarness({

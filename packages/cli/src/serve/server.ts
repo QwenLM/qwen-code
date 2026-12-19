@@ -2383,8 +2383,8 @@ export function createServeApp(
         liveTaskService.interruptWait(callerSessionId),
     });
   liveCoordinator.setHandlers({
-    beforeStart: async () => {
-      await ensureConversationRuntimeWithLifecycle();
+    beforeStart: async (target) => {
+      if (!target) await ensureConversationRuntimeWithLifecycle();
       await publishLiveVoiceEnabled(true);
       await assertLiveDiscoveryPublisher(stableLiveDiscoveryBaseDir, {
         pid: process.pid,
