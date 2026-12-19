@@ -72,7 +72,7 @@ import {
   registerAgentTranscriptRoute,
   serializeWorkspaceTranscriptResponse,
 } from '../agent-transcript.js';
-import { replayTranscriptRecordPage } from '../../../acp-integration/session/history-replay-page.js';
+import { replayTranscriptRecordPage } from '@qwen-code/serve/support/acp-integration/session/history-replay-page.js';
 import {
   requireSessionId,
   withRequestAbortSignal,
