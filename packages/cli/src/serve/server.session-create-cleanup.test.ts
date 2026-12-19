@@ -23,7 +23,7 @@ import * as os from 'node:os';
 import { preclassifyWorktreeCleanup } from './server/worktree-orphan-cleanup.js';
 import * as path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import { SessionService } from '@qwen-code/qwen-code-core';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionNotFoundError } from './acp-session-bridge.js';
 import {
   createWorkspaceGenerationGuard,
