@@ -48,7 +48,7 @@ export interface GrepToolParams {
   pattern: string;
 
   /**
-   * The directory to search in (optional, defaults to current directory relative to root)
+   * Directory to search. If omitted, searches all of this agent's workspace roots.
    */
   path?: string;
 
@@ -966,7 +966,7 @@ export class GrepTool extends BaseDeclarativeTool<GrepToolParams, ToolResult> {
           path: {
             type: 'string',
             description:
-              'File or directory to search in. Defaults to current working directory.',
+              "Directory to search. Omit to search all of this agent's workspace roots.",
           },
           limit: {
             type: 'integer',
