@@ -7,6 +7,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('node:child_process', () => ({
@@ -1042,6 +1043,50 @@ describe('loadPrAutomationReportRulesFromWorkspace', () => {
     expect(loadPrAutomationReportRulesFromWorkspace(tmpDir)).toEqual({
       rules: [],
       warnings: [],
+    });
+  });
+
+  it('loads the checked-in repository rule and extracts a matching verify report', () => {
+    const repoRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../..',
+    );
+    const loaded = loadPrAutomationReportRulesFromWorkspace(repoRoot);
+    expect(loaded.warnings).toEqual([]);
+    expect(loaded.rules.map((rule) => rule.id)).toContain('qwen-triage-verify');
+
+    const reports = extractPrAutomationReports(
+      {
+        currentHeadSha: FULL_SHA,
+        checkRuns: [],
+        comments: [
+          {
+            id: 42,
+            author: 'qwen-code-review-bot[bot]',
+            createdAt: '2026-12-17T10:00:00Z',
+            updatedAt: '2026-12-17T10:05:00Z',
+            url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-42',
+            body: [
+              '<!-- qwen-triage:verify -->',
+              '<!-- qwen-triage:verify-run=7 -->',
+              `<!-- qwen-triage:verify-head=${FULL_SHA} -->`,
+              '<!-- qwen-triage:verify-verdict=passed:merge_ready -->',
+              '',
+              '**Sandboxed verification: ✅ passed — merge-ready (agent verdict)**',
+            ].join('\n'),
+          },
+        ],
+      },
+      loaded.rules,
+    );
+    expect(reports).toHaveLength(1);
+    expect(reports[0]).toMatchObject({
+      id: 'rule:qwen-triage-verify',
+      source: 'bot_comment',
+      status: 'passed',
+      verdict: 'passed',
+      headSha: FULL_SHA,
+      isStale: false,
     });
   });
 

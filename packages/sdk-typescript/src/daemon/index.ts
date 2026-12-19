@@ -1242,6 +1242,7 @@ export {
   type DaemonGitHubPrDecision,
   type DaemonGitHubPrDecisionResponse,
   type DaemonGitHubPrRecentComment,
+  type DaemonGitHubPrVerification,
   type DaemonGitHubRepoPermission,
 } from './workspace-pr-decision-types.js';
 export {

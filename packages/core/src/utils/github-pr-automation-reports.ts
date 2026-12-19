@@ -99,6 +99,32 @@ export interface PrAutomationReport {
   body?: string;
 }
 
+/**
+ * Declarative rule for one automation verdict source. Any repository can
+ * configure its own bots without code changes by committing
+ * `.qwen/pr-automation-reports.json` containing `{ "rules": [...] }` (or a
+ * bare array); workspace rules merge with caller-supplied `rules` by `id`.
+ *
+ * Example (`source: "bot_comment"`):
+ * ```json
+ * {
+ *   "id": "my-review-bot",
+ *   "name": "My Review Bot",
+ *   "source": "bot_comment",
+ *   "authorLogins": ["my-bot", "github-actions"],
+ *   "markerPattern": "<!-- my-bot:report -->",
+ *   "verdictPattern": "Verdict:\\s*([a-z-]+)",
+ *   "headShaPattern": "Head:\\s*([0-9a-f]{7,40})",
+ *   "summaryPattern": "Summary:\\s*(.+)",
+ *   "statusMap": { "merge-ready": "passed", "needs-changes": "blocked" }
+ * }
+ * ```
+ *
+ * `markerPattern` selects the comment/check text; `verdictPattern`,
+ * `headShaPattern`, and `summaryPattern` must contain one capturing group;
+ * `statusMap` maps normalized verdict tokens to report statuses. Patterns
+ * must be anchored/ReDoS-safe and rules are validated fail-closed.
+ */
 export interface PrAutomationReportRule {
   id: string;
   name: string;

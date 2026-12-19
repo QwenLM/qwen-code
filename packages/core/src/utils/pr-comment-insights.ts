@@ -2281,6 +2281,13 @@ function parseAssertionsFromTrustedHeader(bodyAfterHeader: string):
  * comment the allowlist rejects, so a rotated publishing identity is
  * distinguishable from "no verification was ever posted".
  */
+export function extractSandboxedVerificationReportBody(
+  rawBody: string,
+): string {
+  if (typeof rawBody !== 'string') return '';
+  return extractLeadingHeader(rawBody).bodyAfterHeader;
+}
+
 export function parseSandboxedVerificationFromComments(
   comments: readonly PrCommentInsightInput[],
   onUntrustedPublisher?: (login: string) => void,
