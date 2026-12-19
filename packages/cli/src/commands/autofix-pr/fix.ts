@@ -222,23 +222,39 @@ export function roundSnapshotPath(
     : fixSnapshotPath(paths, prNumber);
 }
 
-/** The `roundId` recorded on the current round's prepared snapshot, or null
- * when missing or unreadable. */
-export function readSnapshotRoundId(
+/** The `roundId`, `headSha` and `readAt` (epoch ms) recorded on the current
+ * round's prepared snapshot, or nulls when missing or unreadable. `readAt` is
+ * when the round started: it is what binds local evidence — a reflog entry,
+ * say — to this round rather than to any earlier one. */
+export function readRoundSnapshot(
   paths: AutofixPrPaths,
   prNumber: number,
-): string | null {
+): { roundId: string | null; headSha: string | null; readAt: number | null } {
+  const empty = { roundId: null, headSha: null, readAt: null };
   const path = roundSnapshotPath(paths, prNumber);
-  if (!isRegularFile(path)) return null;
+  if (!isRegularFile(path)) return empty;
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
       roundId?: unknown;
+      headSha?: unknown;
+      readAt?: unknown;
     } | null;
-    return typeof parsed?.roundId === 'string' && parsed.roundId.length > 0
-      ? parsed.roundId
-      : null;
+    const readAt =
+      typeof parsed?.readAt === 'string' ? Date.parse(parsed.readAt) : NaN;
+    return {
+      roundId:
+        typeof parsed?.roundId === 'string' && parsed.roundId.length > 0
+          ? parsed.roundId
+          : null,
+      headSha:
+        typeof parsed?.headSha === 'string' &&
+        /^[0-9a-f]{40,64}$/.test(parsed.headSha)
+          ? parsed.headSha
+          : null,
+      readAt: Number.isFinite(readAt) ? readAt : null,
+    };
   } catch {
-    return null;
+    return empty;
   }
 }
 
