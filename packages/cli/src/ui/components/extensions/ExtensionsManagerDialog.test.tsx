@@ -29,7 +29,13 @@ import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-clie
 import {
   ExtensionUpdateState,
   type ExtensionUpdateAction,
+  type ExtensionUpdateDisplayState,
 } from '../../state/extensions.js';
+
+const mockCheckForExtensionUpdate = vi.hoisted(() => vi.fn());
+vi.mock('@qwen-code/qwen-code-core/extension/github.js', () => ({
+  checkForExtensionUpdate: mockCheckForExtensionUpdate,
+}));
 
 // The Installed tab reads real user/workspace settings from disk when MCP
 // servers exist; stub loadSettings to keep these tests hermetic.
@@ -114,7 +120,7 @@ const createConfig = (
   }) as unknown as Config;
 
 const createUIState = (
-  extensionsUpdateState = new Map<string, ExtensionUpdateState>(),
+  extensionsUpdateState = new Map<string, ExtensionUpdateDisplayState>(),
   dispatchExtensionStateUpdate: (
     action: ExtensionUpdateAction,
   ) => void = vi.fn(),
@@ -231,6 +237,54 @@ describe('ExtensionsManagerDialog (tabbed)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
   });
+
+  it.each([
+    ExtensionUpdateState.UP_TO_DATE,
+    ExtensionUpdateState.UPDATE_AVAILABLE,
+  ])(
+    'clears the Git credential hint in the list and detail after a recheck returns %s',
+    async (state) => {
+      mockCheckForExtensionUpdate.mockResolvedValueOnce(state);
+      const manager = createManager({ extensions: [mockExtension('alpha')] });
+      const updates = new Map<string, ExtensionUpdateDisplayState>([
+        ['alpha', 'git_credentials_required'],
+      ]);
+      const dispatch = vi.fn((action: ExtensionUpdateAction) => {
+        if (action.type === 'SET_STATE') {
+          updates.set(action.payload.name, action.payload.state);
+        }
+      });
+      const { lastFrame, stdin } = renderDialog(createConfig(manager), {
+        uiState: createUIState(updates, dispatch),
+      });
+      const hint = 'Check your Git credentials and retry the update.';
+      await waitFor(() =>
+        expect(lastFrame()).toContain('update needs Git credentials'),
+      );
+      stdin.write('\r');
+      await waitFor(() => expect(lastFrame()).toContain(hint));
+      // Disable, Add to Favorites, Change scope, Mark for Update.
+      for (let i = 0; i < 3; i++) stdin.write('\x1B[B');
+      stdin.write('\r');
+      await waitFor(() => expect(lastFrame()).not.toContain(hint));
+
+      stdin.write('\x1b');
+      await waitFor(() => expect(lastFrame()).toContain('Enter details'));
+      expect(lastFrame()).not.toContain('update needs Git credentials');
+      expect(updates.get('alpha')).toBe(state);
+      stdin.write('\r');
+      await waitFor(() => expect(lastFrame()).toContain('Mark for Update'));
+      expect(lastFrame()).not.toContain(hint);
+      if (state === ExtensionUpdateState.UPDATE_AVAILABLE) {
+        expect(dispatch).toHaveBeenLastCalledWith({
+          type: 'SET_PROCESSED',
+          payload: { name: 'alpha', processed: true },
+        });
+        expect(lastFrame()).toContain('Update Now');
+      }
+      expect(manager.updateExtension).not.toHaveBeenCalled();
+    },
+  );
 
   it('renders the tab bar with all three tabs', () => {
     const { lastFrame } = renderDialog(createConfig(createManager()));

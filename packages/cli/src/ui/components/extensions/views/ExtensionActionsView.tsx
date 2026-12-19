@@ -18,6 +18,7 @@ import type {
 import { SettingScope } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import { checkForExtensionUpdate } from '@qwen-code/qwen-code-core/extension/github.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
+import { getExtensionUpdateErrorMessage } from '../../../../commands/extensions/update-error.js';
 import { ExtensionUpdateState } from '../../../state/extensions.js';
 import {
   PluginDetailView,
@@ -42,11 +43,7 @@ interface ExtensionActionsViewProps {
   onReload: () => void;
   /** Leave the detail and return to the list. */
   onExit: () => void;
-  /**
-   * Report the state an update settled on, so the parent's update-state map
-   * stops re-supplying the superseded "update available" value to a later
-   * mount of this view (leaving the detail and coming back remounts it).
-   */
+  /** Keep the list and reopened details in sync after a check or update. */
   onUpdateStateChange?: (name: string, state: ExtensionUpdateState) => void;
 }
 
@@ -128,9 +125,9 @@ export const ExtensionActionsView = ({
   const [checkedUpdateState, setCheckedUpdateState] = useState<
     string | undefined
   >(undefined);
+  const currentUpdateState = checkedUpdateState ?? updateState;
   const hasUpdate =
-    (checkedUpdateState ?? updateState) ===
-    ExtensionUpdateState.UPDATE_AVAILABLE;
+    currentUpdateState === ExtensionUpdateState.UPDATE_AVAILABLE;
 
   const settingScopeFor = (s: ExtensionScope) =>
     s === 'user' ? SettingScope.User : SettingScope.Workspace;
@@ -201,11 +198,14 @@ export const ExtensionActionsView = ({
             const target =
               manager.getExtensionsForUpdate?.().find((e) => e.name === name) ??
               extension;
-            const checked = (await checkForExtensionUpdate(
-              target,
-              manager,
-            )) as string;
+            const checked = await checkForExtensionUpdate(target, manager);
             setCheckedUpdateState(checked);
+            if (
+              checked === ExtensionUpdateState.UP_TO_DATE ||
+              checked === ExtensionUpdateState.UPDATE_AVAILABLE
+            ) {
+              onUpdateStateChange?.(name, checked);
+            }
             if (checked === ExtensionUpdateState.UPDATE_AVAILABLE) {
               onStatus({
                 type: 'info',
@@ -302,7 +302,10 @@ export const ExtensionActionsView = ({
             break;
         }
       } catch (error) {
-        onStatus({ type: 'error', text: getErrorMessage(error) });
+        onStatus({
+          type: 'error',
+          text: getExtensionUpdateErrorMessage(error),
+        });
       }
     },
     [
@@ -482,6 +485,11 @@ export const ExtensionActionsView = ({
       isFavorite={isFavorite}
       showFavorite={showFavorite}
       hasUpdateAvailable={hasUpdate}
+      updateCheckError={
+        currentUpdateState === 'git_credentials_required'
+          ? t('Check your Git credentials and retry the update.')
+          : undefined
+      }
       isFocused={isActive && sub === 'detail'}
       initialAction={lastActivatedAction}
       onAction={handleAction}

@@ -843,6 +843,9 @@ export default {
   'up to date': 'محدّث',
   'update available': 'يتوفر تحديث',
   'checking...': 'جارٍ التحقق...',
+  'update needs Git credentials': 'يتطلب التحديث بيانات اعتماد Git',
+  'Check your Git credentials and retry the update.':
+    'تحقّق من بيانات اعتماد Git ثم أعد محاولة التحديث.',
   'not updatable': 'غير قابل للتحديث',
   error: 'خطأ',
 

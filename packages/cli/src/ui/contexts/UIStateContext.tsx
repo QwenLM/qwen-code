@@ -32,7 +32,7 @@ import type { DOMElement } from 'ink';
 import type { SessionStatsState } from '../contexts/SessionContext.js';
 import type { PendingMcpServer } from '../hooks/useMcpApproval.js';
 import type { PendingProjectHooks } from '../hooks/use-project-hooks-approval.js';
-import type { ExtensionUpdateState } from '../state/extensions.js';
+import type { ExtensionUpdateDisplayState } from '../state/extensions.js';
 import type { UpdateObject } from '../utils/updateCheck.js';
 
 import { type UseHistoryManagerReturn } from '../hooks/useHistoryManager.js';
@@ -188,7 +188,7 @@ export interface UIState {
   showIdeRestartPrompt: boolean;
   ideTrustRestartReason: RestartReason;
   isRestarting: boolean;
-  extensionsUpdateState: Map<string, ExtensionUpdateState>;
+  extensionsUpdateState: Map<string, ExtensionUpdateDisplayState>;
   activePtyId: number | undefined;
   embeddedShellFocused: boolean;
   // Welcome back dialog

@@ -27,6 +27,7 @@ interface PluginDetailViewProps {
   scope: string;
   isFavorite: boolean;
   hasUpdateAvailable: boolean;
+  updateCheckError?: string;
   isFocused: boolean;
   /** Whether to offer the favorite toggle (hidden in the Sources tab). */
   showFavorite?: boolean;
@@ -65,6 +66,7 @@ export const PluginDetailView = ({
   scope,
   isFavorite,
   hasUpdateAvailable,
+  updateCheckError,
   isFocused,
   showFavorite = true,
   initialAction,
@@ -148,6 +150,9 @@ export const PluginDetailView = ({
           </Text>
           {isFavorite ? <Text color={theme.status.warning}> ★</Text> : null}
         </InfoRow>
+        {updateCheckError && (
+          <Text color={theme.status.error}>{updateCheckError}</Text>
+        )}
         {ext.installMetadata && (
           <InfoRow label={t('Source:')}>
             {redactUrlCredentials(ext.installMetadata.source)}
