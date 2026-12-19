@@ -169,6 +169,14 @@ describe('App daemon health wiring', () => {
   it('suppresses local daemon health indicator props on WebShellSidebar in managed mode', async () => {
     overloadPauseStub.healthStatus = 'warning';
     overloadPauseStub.issueCount = 2;
+    overloadPauseStub.issues = [
+      {
+        code: 'channel_restore_failed',
+        severity: 'error' as const,
+        message: 'GitHub rate limit exceeded',
+        section: 'channels' as const,
+      },
+    ];
     const { container } = renderApp({
       managedAgentProvider: {
         storageKey: 'managed-health-gate-test',
