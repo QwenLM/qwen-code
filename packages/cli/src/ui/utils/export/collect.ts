@@ -8,6 +8,7 @@ import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcri
 import { isShellResultDisplay } from '@qwen-code/qwen-code-core/shellResult';
 import { randomUUID } from 'node:crypto';
 import type {
+  ChatCompressionRecordPayload,
   ChatRecord,
   Config,
   GoalStateRecordPayloadV2,
@@ -265,10 +266,62 @@ function extractTaskToolTokens(record: ChatRecord): number {
   return 0;
 }
 
+type ContextReading = { contextTokenCount: number; contextWindowSize: number };
+
+/**
+ * The context reading after `record`, shared by the batch and streaming
+ * collectors so every export path reports the same context usage.
+ */
+function nextContextReading(
+  record: ChatRecord,
+  last: ContextReading | null,
+): ContextReading | null {
+  if (record.type === 'assistant') {
+    // Context usage is the prompt size, as in the footer and on resume. The
+    // total also counts this turn's output, which is not in the context yet.
+    // The recorder stores a prompt size the provider left out as 0, so a
+    // zero falls back to this turn's total. Resume uses `??` and skips such
+    // a reply, keeping the reading before it; export still counts the reply
+    // through its total. Neither lets a zero displace a real reading.
+    const contextTokenCount =
+      record.usageMetadata?.promptTokenCount ||
+      record.usageMetadata?.totalTokenCount;
+    return contextTokenCount && record.contextWindowSize !== undefined
+      ? { contextTokenCount, contextWindowSize: record.contextWindowSize }
+      : last;
+  }
+
+  // A compression shrinks the context until the next reply reports a new
+  // prompt size, so its new size replaces the last reading, keeping the
+  // window of the reply before it. Unlike resume, a size of 0 or a
+  // non-finite one is skipped, for the same reason a zero prompt size is
+  // above: export reports the last real reading rather than an empty one.
+  if (
+    record.type === 'system' &&
+    record.subtype === 'chat_compression' &&
+    last
+  ) {
+    const info = (
+      record.systemPayload as ChatCompressionRecordPayload | undefined
+    )?.info;
+    if (
+      typeof info?.newTokenCount === 'number' &&
+      Number.isFinite(info.newTokenCount) &&
+      info.newTokenCount > 0
+    ) {
+      return {
+        contextTokenCount: info.newTokenCount,
+        contextWindowSize: last.contextWindowSize,
+      };
+    }
+  }
+  return last;
+}
+
 /**
  * Calculate token statistics from ChatRecords.
  * Aggregates usageMetadata from assistant records and TaskTool executionSummary to get total token usage.
- * Uses the last assistant record that has both totalTokenCount and contextWindowSize for calculating context usage percent.
+ * Uses the last assistant record that has both a prompt size and contextWindowSize, or a later compression, for calculating context usage percent.
  */
 function calculateTokenStats(records: ChatRecord[]): {
   totalTokens: number;
@@ -276,30 +329,16 @@ function calculateTokenStats(records: ChatRecord[]): {
   contextWindowSize?: number;
 } {
   let totalTokens = 0;
-  // Track the last assistant record that has BOTH totalTokenCount and contextWindowSize
+  // Track the last assistant record that has BOTH a prompt size and contextWindowSize
   // to ensure the percentage calculation uses values from the same record
-  let lastValidRecord: {
-    totalTokenCount: number;
-    contextWindowSize: number;
-  } | null = null;
+  let lastValidRecord: ContextReading | null = null;
 
   // Aggregate usageMetadata from all assistant records
   for (const record of records) {
-    if (record.type === 'assistant') {
-      if (record.usageMetadata) {
-        totalTokens += record.usageMetadata.totalTokenCount ?? 0;
-      }
-      // Only update lastValidRecord when BOTH values are present in the same record
-      if (
-        record.usageMetadata?.totalTokenCount !== undefined &&
-        record.contextWindowSize !== undefined
-      ) {
-        lastValidRecord = {
-          totalTokenCount: record.usageMetadata.totalTokenCount,
-          contextWindowSize: record.contextWindowSize,
-        };
-      }
+    if (record.type === 'assistant' && record.usageMetadata) {
+      totalTokens += record.usageMetadata.totalTokenCount ?? 0;
     }
+    lastValidRecord = nextContextReading(record, lastValidRecord);
 
     // Include TaskTool token usage from executionSummary
     const taskTokens = extractTaskToolTokens(record);
@@ -309,10 +348,10 @@ function calculateTokenStats(records: ChatRecord[]): {
   }
 
   // Use last valid record's values for context usage calculation
-  // This represents how much of the context window is being used by the total tokens
+  // This represents how much of the context window the last prompt filled
   if (lastValidRecord) {
     const percent =
-      (lastValidRecord.totalTokenCount / lastValidRecord.contextWindowSize) *
+      (lastValidRecord.contextTokenCount / lastValidRecord.contextWindowSize) *
       100;
     return {
       totalTokens,
@@ -895,10 +934,7 @@ export class SessionMetadataAccumulator {
   private model: string | undefined;
   private promptCount = 0;
   private totalTokens = 0;
-  private lastValidContext: {
-    totalTokenCount: number;
-    contextWindowSize: number;
-  } | null = null;
+  private lastValidContext: ContextReading | null = null;
   private lastContextWindowSize: number | undefined;
   private linesAdded = 0;
   private linesRemoved = 0;
@@ -922,6 +958,7 @@ export class SessionMetadataAccumulator {
       this.cwd = record.cwd ?? '';
       this.gitBranch = record.gitBranch;
     }
+    this.lastValidContext = nextContextReading(record, this.lastValidContext);
 
     if (record.type === 'user') {
       this.promptCount += 1;
@@ -937,12 +974,6 @@ export class SessionMetadataAccumulator {
       }
       if (record.contextWindowSize !== undefined) {
         this.lastContextWindowSize = record.contextWindowSize;
-        if (record.usageMetadata?.totalTokenCount !== undefined) {
-          this.lastValidContext = {
-            totalTokenCount: record.usageMetadata.totalTokenCount,
-            contextWindowSize: record.contextWindowSize,
-          };
-        }
       }
       if (record.message?.parts) {
         for (const part of record.message.parts) {
@@ -1051,7 +1082,7 @@ export class SessionMetadataAccumulator {
 
     const contextUsagePercent = this.lastValidContext
       ? Math.round(
-          (this.lastValidContext.totalTokenCount /
+          (this.lastValidContext.contextTokenCount /
             this.lastValidContext.contextWindowSize) *
             100 *
             10,
