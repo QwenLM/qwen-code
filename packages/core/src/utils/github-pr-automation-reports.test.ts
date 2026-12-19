@@ -1087,7 +1087,60 @@ describe('loadPrAutomationReportRulesFromWorkspace', () => {
       verdict: 'passed',
       headSha: FULL_SHA,
       isStale: false,
+      sandboxedVerification: true,
     });
+  });
+
+  it('propagates the sandboxedVerification declaration and rejects invalid ones', () => {
+    const base = {
+      id: 'declared-verify',
+      name: 'Declared verify',
+      source: 'bot_comment',
+      markerPattern: '<!-- declared:verify -->',
+    };
+    const declared = validatePrAutomationReportRule({
+      ...base,
+      sandboxedVerification: true,
+    });
+    expect(declared.ok).toBe(true);
+    if (!declared.ok) throw new Error(declared.error);
+    expect(declared.rule.sandboxedVerification).toBe(true);
+
+    const reports = extractPrAutomationReports(
+      {
+        currentHeadSha: FULL_SHA,
+        checkRuns: [],
+        comments: [
+          {
+            id: 7,
+            author: 'someone',
+            createdAt: '2026-12-17T10:00:00Z',
+            body: '<!-- declared:verify -->\nVerdict: passed',
+          },
+        ],
+      },
+      [declared.rule],
+    );
+    expect(reports[0]?.sandboxedVerification).toBe(true);
+
+    const undeclared = validatePrAutomationReportRule(base);
+    expect(undeclared.ok).toBe(true);
+    if (!undeclared.ok) throw new Error(undeclared.error);
+    expect(undeclared.rule.sandboxedVerification).toBeUndefined();
+
+    expect(
+      validatePrAutomationReportRule({ ...base, sandboxedVerification: 'yes' })
+        .ok,
+    ).toBe(false);
+    expect(
+      validatePrAutomationReportRule({
+        ...base,
+        source: 'check_run',
+        checkNamePattern: 'verify',
+        markerPattern: undefined,
+        sandboxedVerification: true,
+      }).ok,
+    ).toBe(false);
   });
 
   it('loads rules from an array, from { rules }, and merges extra rules by id', () => {

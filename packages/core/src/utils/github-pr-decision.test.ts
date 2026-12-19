@@ -1632,9 +1632,104 @@ describe('github-pr-decision', () => {
       expect(mockArgsQuery(call.args)).toContain('viewerPermission');
       expect(mockArgsQuery(call.args)).toContain('endCursor');
       expect(mockArgsQuery(call.args)).toContain('comments(last: 100)');
-      expect(mockArgsQuery(call.args)).toContain(
+      expect(mockArgsQuery(call.args)).toContain('totalCount');
+      expect(mockArgsQuery(call.args)).not.toContain('earlyComments');
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
+    });
+
+    it('fetches the early comment page only when the PR has more comments than the window', async () => {
+      const earlyVerify = {
+        id: 'IC_early_verify',
+        author: { login: 'qwen-code-review-bot' },
+        createdAt: '2026-12-17T01:00:00Z',
+        updatedAt: '2026-12-17T01:30:00Z',
+        body: [
+          '<!-- qwen-triage:verify -->',
+          `<!-- qwen-triage:verify-head=${HEAD_SHA} -->`,
+          '<!-- qwen-triage:verify-verdict=passed:merge_ready -->',
+          '',
+          'Early page report body',
+        ].join('\n'),
+        url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-early',
+      };
+      mockExecOnce({
+        stdout: decisionPayload({
+          pullRequest: {
+            comments: { totalCount: 250, nodes: [] },
+          },
+        }),
+      });
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                earlyComments: { nodes: [earlyVerify] },
+              },
+            },
+          },
+        }),
+      });
+      const result = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+        env: { PATH: process.env['PATH'] },
+      });
+      expect(result.kind).toBe('ok');
+      if (result.kind === 'ok') {
+        expect(result.decision.verification?.commentId).toBe('IC_early_verify');
+        expect(result.decision.verification?.status).toBe('passed');
+      }
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(2);
+      expect(mockArgsQuery(lastExecCall().args)).toContain(
         'earlyComments: comments(first: 100)',
       );
+    });
+
+    it('keeps the single query when the comment count is within the window', async () => {
+      mockExecOnce({
+        stdout: decisionPayload({
+          pullRequest: { comments: { totalCount: 100, nodes: [] } },
+        }),
+      });
+      const result = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+        env: { PATH: process.env['PATH'] },
+      });
+      expect(result.kind).toBe('ok');
+      expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
+    });
+
+    it('still returns the newest-window verdict when the early page fetch fails', async () => {
+      mockExecOnce({
+        stdout: decisionPayload({
+          pullRequest: {
+            comments: {
+              totalCount: 400,
+              nodes: [
+                {
+                  id: 'IC_recent_verify',
+                  author: { login: 'qwen-code-review-bot' },
+                  createdAt: '2026-12-17T05:00:00Z',
+                  body: [
+                    '<!-- qwen-triage:verify -->',
+                    `<!-- qwen-triage:verify-head=${HEAD_SHA} -->`,
+                    '<!-- qwen-triage:verify-verdict=failed:findings -->',
+                  ].join('\n'),
+                },
+              ],
+            },
+          },
+        }),
+      });
+      mockExecOnce({ error: new Error('gh: network down'), stdout: '' });
+      const result = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+        env: { PATH: process.env['PATH'] },
+      });
+      expect(result.kind).toBe('ok');
+      if (result.kind === 'ok') {
+        expect(result.decision.verification?.commentId).toBe(
+          'IC_recent_verify',
+        );
+        expect(result.decision.verification?.status).toBe('failed');
+      }
     });
 
     it('paginates check contexts when the first page is truncated', async () => {

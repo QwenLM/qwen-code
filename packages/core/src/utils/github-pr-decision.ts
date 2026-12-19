@@ -270,9 +270,7 @@ const DECISION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number: 
         }
       }
       comments(last: ${DECISION_COMMENTS_WINDOW}) {
-        nodes { id author { login } createdAt updatedAt body url }
-      }
-      earlyComments: comments(first: ${DECISION_COMMENTS_WINDOW}) {
+        totalCount
         nodes { id author { login } createdAt updatedAt body url }
       }
       reviews(last: 10) {
@@ -330,6 +328,65 @@ const DECISION_CONTEXTS_PAGE_QUERY = `query($owner: String!, $repo: String!, $nu
 }`;
 
 const DECISION_CONTEXTS_PAGE_MAX = 10;
+
+// Only comment-heavy PRs pay for a second round trip: `comments(last: N)` already
+// covers every comment when the PR has at most N of them.
+const DECISION_EARLY_COMMENTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      earlyComments: comments(first: ${DECISION_COMMENTS_WINDOW}) {
+        nodes { id author { login } createdAt updatedAt body url }
+      }
+    }
+  }
+}`;
+
+function decisionPullRequestRecord(
+  rawJson: string,
+):
+  | { root: Record<string, unknown>; pullRequest: Record<string, unknown> }
+  | undefined {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return undefined;
+  }
+  if (!isRecord(parsed)) return undefined;
+  const data = isRecord(parsed['data']) ? parsed['data'] : undefined;
+  const repository = isRecord(data?.['repository'])
+    ? data['repository']
+    : undefined;
+  const pullRequest = isRecord(repository?.['pullRequest'])
+    ? repository['pullRequest']
+    : undefined;
+  return pullRequest ? { root: parsed, pullRequest } : undefined;
+}
+
+function commentsExceedWindow(rawJson: string): boolean {
+  const comments = decisionPullRequestRecord(rawJson)?.pullRequest['comments'];
+  const totalCount = isRecord(comments) ? comments['totalCount'] : undefined;
+  return (
+    typeof totalCount === 'number' &&
+    Number.isFinite(totalCount) &&
+    totalCount > DECISION_COMMENTS_WINDOW
+  );
+}
+
+function mergeEarlyComments(
+  rawJson: string,
+  earlyJson: string,
+): string | undefined {
+  const earlyComments =
+    decisionPullRequestRecord(earlyJson)?.pullRequest['earlyComments'];
+  if (!isRecord(earlyComments) || !Array.isArray(earlyComments['nodes'])) {
+    return undefined;
+  }
+  const target = decisionPullRequestRecord(rawJson);
+  if (!target) return undefined;
+  target.pullRequest['earlyComments'] = earlyComments;
+  return JSON.stringify(target.root);
+}
 
 function extractContextsPage(rawJson: string):
   | {
@@ -1882,8 +1939,34 @@ export async function fetchGitHubPullRequestDecision(
       cwd,
     );
   }
+  let decisionStdout = raw.stdout;
+  if (commentsExceedWindow(decisionStdout)) {
+    const early = await runGhRaw(
+      [
+        'api',
+        ...hostArgs,
+        'graphql',
+        '-f',
+        `query=${DECISION_EARLY_COMMENTS_QUERY}`,
+        '-f',
+        `owner=${target.owner}`,
+        '-f',
+        `repo=${target.repo}`,
+        '-F',
+        `number=${target.number}`,
+      ],
+      cwd,
+      childEnv,
+      GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+      options?.signal,
+    );
+    if (!early.error && early.stdout.trim().length > 0) {
+      const merged = mergeEarlyComments(decisionStdout, early.stdout);
+      if (merged) decisionStdout = merged;
+    }
+  }
   const parsed = parseGitHubPullRequestDecisionGraphQl(
-    raw.stdout,
+    decisionStdout,
     canonicalUrl,
   );
   if (parsed.kind === 'error' && parsed.reason !== 'invalid_url') {

@@ -4,6 +4,7 @@
       "id": "qwen-triage-verify",
       "name": "Qwen Triage Verify",
       "source": "bot_comment",
+      "sandboxedVerification": true,
       "authorLogins": ["qwen-code-review-bot", "github-actions"],
       "markerPattern": "<!-- qwen-triage:verify -->",
       "verdictPattern": "<!-- qwen-triage:verify-verdict=([a-z_]+):",

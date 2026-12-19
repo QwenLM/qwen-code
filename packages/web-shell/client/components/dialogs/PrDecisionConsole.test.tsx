@@ -514,16 +514,17 @@ describe('PrDecisionConsole', () => {
     expect(reasonPill?.className).not.toContain('pillSuccess');
   });
 
-  it('deduplicates rule:qwen-triage-verify even when it points to a newer incomplete comment URL', async () => {
+  it('deduplicates a rule-declared sandboxed verification report pointing at a different comment URL', async () => {
     const response = sampleResponse(
       {
         automationReports: [
           {
-            id: 'rule:qwen-triage-verify',
+            id: 'rule:my-verify-bot',
             name: 'PR Verification',
             source: 'bot_comment',
             status: 'inconclusive',
             isStale: false,
+            sandboxedVerification: true,
             url: 'https://github.com/org/repo/pull/108#issuecomment-999',
           },
         ],
@@ -548,9 +549,45 @@ describe('PrDecisionConsole', () => {
     ).not.toBeNull();
     expect(
       container.querySelector(
-        '[data-testid="pr-automation-report-rule:qwen-triage-verify"]',
+        '[data-testid="pr-automation-report-rule:my-verify-bot"]',
       ),
     ).toBeNull();
+  });
+
+  it('keeps an unrelated bot report that merely shares this repo’s verify rule id', async () => {
+    const response = sampleResponse(
+      {
+        automationReports: [
+          {
+            id: 'rule:qwen-triage-verify',
+            name: 'Unrelated automation report',
+            source: 'bot_comment',
+            status: 'blocked',
+            isStale: false,
+            url: 'https://github.com/org/repo/pull/108#issuecomment-999',
+          },
+        ],
+      },
+      {
+        verification: {
+          status: 'passed',
+          reason: 'merge_ready',
+          headSha: HEAD_SHA,
+          updatedAt: '2026-12-17T02:00:00Z',
+          isStale: false,
+          url: 'https://github.com/org/repo/pull/108#issuecomment-5',
+        },
+      },
+    );
+    workspaceJsonRequest.mockResolvedValue(response);
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector(
+        '[data-testid="pr-automation-report-rule:qwen-triage-verify"]',
+      ),
+    ).not.toBeNull();
   });
 
   it('hides write-only actions for read-only users and keeps label editing for triage users', async () => {

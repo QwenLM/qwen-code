@@ -187,7 +187,7 @@ function isDuplicateVerificationReport(
   verification: DaemonGitHubPrVerification | undefined,
 ): boolean {
   if (!verification || report.source !== 'bot_comment') return false;
-  if (report.id === 'rule:qwen-triage-verify') return true;
+  if (report.sandboxedVerification) return true;
   if (verification.url && report.url && verification.url === report.url) {
     return true;
   }
