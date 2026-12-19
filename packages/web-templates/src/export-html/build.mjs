@@ -768,6 +768,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,178,205 injected JS bytes on Node 26.12.1 (component CSS 2,018,709),
 // -2 under the 2,178,207 row above. Re-track with the same 713 / 1,713
 // margins.
+// Merging main babde7e5d8fb (Session Supervisor AI triage view #21185, MCP
+// tools/list_changed refresh #21407, hosted-harness tool-rebuild perf,
+// managed-agent JDBC trims #21278, autofix watches matcher #21345, and
+// web-shell test stabilizations) onto the 243f26e6195b row plus this PR keeps
+// 2,178,205 injected JS bytes on Node 26.12.1 (component CSS 2,019,033), +0
+// over the 2,178,205 row above. Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_205;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
