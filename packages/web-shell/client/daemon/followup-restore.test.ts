@@ -14,6 +14,7 @@ import {
   clearSidechannelFollowupSuggestion,
   followupGroup,
   followupOwner,
+  ignoreSidechannelFollowupSuggestion,
   invalidateFollowupOnPrompt,
   publishSidechannelFollowupSuggestion,
   rememberGroup,
@@ -54,8 +55,9 @@ const owner = followupOwner('host', 'credential', 'workspace', 's');
 const suggestions = ['One', 'Two'];
 let root: Root;
 let result: ReturnType<typeof useDaemonFollowupSuggestion>;
+let touch = false;
 function Host({ messages }: { messages: DaemonMessage[] }) {
-  result = useDaemonFollowupSuggestion({ messages });
+  result = useDaemonFollowupSuggestion({ messages, isTouch: touch });
   return null;
 }
 function render(messages: DaemonMessage[] = [user, answer]) {
@@ -84,6 +86,7 @@ function live() {
 }
 beforeEach(() => {
   root = createRoot(document.createElement('div'));
+  touch = false;
   Object.assign(connection, {
     followupScope: owner,
     catchingUp: false,
@@ -201,6 +204,304 @@ it('invalidates on a new remote prompt but not its predecessor or background fra
   );
   expect(followupGroup(owner)).toBeUndefined();
   expect(result.followupSuggestions).toEqual([]);
+});
+
+it('surfaces the first multi option as a desktop ghost and keeps touch list-only', () => {
+  vi.useFakeTimers();
+  live();
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(result.followupState).toMatchObject({
+    suggestion: 'One',
+    isVisible: true,
+  });
+  expect(result.followupSuggestions).toEqual(suggestions);
+  touch = true;
+  render();
+  expect(result.followupSuggestions).toEqual(suggestions);
+  expect(result.followupState.isVisible).toBe(false);
+});
+
+it('explicitly ignoring a group clears its cache and blocks same-tab restore', () => {
+  live();
+  expect(followupGroup(owner)?.suggestions).toEqual(suggestions);
+  act(() => result.onDismissFollowup());
+  expect(result.followupSuggestions).toEqual([]);
+  expect(result.followupState.isVisible).toBe(false);
+  expect(followupGroup(owner)).toBeUndefined();
+
+  connection.followupScope = followupOwner('host', 'credential', 'other', 's');
+  render();
+  connection.followupScope = owner;
+  render();
+  expect(result.followupSuggestions).toEqual([]);
+  push();
+  act(() => settle({ ...completed, replay: true }));
+  render();
+  expect(result.followupSuggestions).toEqual([]);
+  expect(followupGroup(owner)).toBeUndefined();
+
+  const nextUser = { ...user, id: 'u2', promptId: 'q', content: 'Next' };
+  const nextAnswer = {
+    ...answer,
+    id: 'a2',
+    promptId: 'q',
+    content: 'Next answer',
+  };
+  render([user, answer, nextUser, nextAnswer]);
+  act(() => settle({ ...completed, promptId: 'q' }));
+  act(() =>
+    publishSidechannelFollowupSuggestion(
+      {
+        sessionId: 's',
+        promptId: 'history-2',
+        daemonPromptId: 'q',
+        suggestion: '',
+        suggestions: ['Fresh'],
+      },
+      false,
+      owner,
+    ),
+  );
+  expect(result.followupSuggestions).toEqual(['Fresh']);
+});
+
+it('ignores a single suggestion ghost without reviving it on a duplicate frame', () => {
+  vi.useFakeTimers();
+  const frame = {
+    sessionId: 's',
+    promptId: 'history-single',
+    daemonPromptId: 'p',
+    suggestion: 'Only',
+  };
+  render();
+  act(() =>
+    publishSidechannelFollowupSuggestion(
+      frame,
+      false,
+      connection.followupScope,
+    ),
+  );
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(result.followupState).toMatchObject({
+    suggestion: 'Only',
+    isVisible: true,
+  });
+  act(() => result.onDismissFollowup());
+  expect(result.followupState.isVisible).toBe(false);
+  act(() =>
+    publishSidechannelFollowupSuggestion(
+      frame,
+      false,
+      connection.followupScope,
+    ),
+  );
+  act(() => {
+    vi.advanceTimersByTime(300);
+  });
+  expect(result.followupState.isVisible).toBe(false);
+});
+
+it.each(['sidechannel', 'SDK'])(
+  'withdraws the old ghost while the next %s suggestion is pending',
+  (source) => {
+    vi.useFakeTimers();
+    const snapshot = vi.spyOn(store, 'getSnapshot');
+    const show = (promptId: string, suggestion: string) => {
+      const frame = { sessionId: 's', promptId, suggestion };
+      if (source === 'SDK') {
+        snapshot.mockReturnValue({ lastFollowupSuggestion: frame });
+        render();
+      } else {
+        act(() => publishSidechannelFollowupSuggestion(frame, false, owner));
+      }
+    };
+    try {
+      render();
+      show('p', 'Old');
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(result.followupState.suggestion).toBe('Old');
+      show('q', 'Fresh');
+      expect(result.followupState.isVisible).toBe(false);
+      act(() => result.onDismissFollowup());
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(result.followupState.suggestion).toBe('Fresh');
+      act(() => result.onDismissFollowup());
+      show('q', 'Fresh');
+      act(() => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(result.followupState.isVisible).toBe(false);
+    } finally {
+      snapshot.mockRestore();
+    }
+  },
+);
+
+it('keeps a different ranked frame received before dismissal of the displayed group', () => {
+  live();
+  push(false, 'next');
+  expect(result.followupSuggestions).toEqual(suggestions);
+  act(() => result.onDismissFollowup());
+  expect(result.followupSuggestions).toEqual([]);
+  render([
+    { ...user, promptId: 'next' },
+    { ...answer, promptId: 'next' },
+  ]);
+  act(() => settle({ ...completed, promptId: 'next' }));
+  expect(result.followupSuggestions).toEqual(suggestions);
+  expect(followupGroup(owner)?.promptId).toBe('next');
+});
+
+it('filters ignored transcript replay without suppressing another turn', () => {
+  vi.useFakeTimers();
+  const frame = {
+    promptId: 'history',
+    daemonPromptId: 'p',
+    suggestion: 'Only',
+  };
+  const snapshot = vi.spyOn(store, 'getSnapshot');
+  try {
+    snapshot.mockReturnValue({ lastFollowupSuggestion: frame });
+    render();
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(result.followupState.suggestion).toBe('Only');
+    act(() => result.onDismissFollowup());
+    snapshot.mockReturnValue({});
+    render();
+    snapshot.mockReturnValue({ lastFollowupSuggestion: { ...frame } });
+    render();
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(result.followupState.isVisible).toBe(false);
+    snapshot.mockReturnValue({
+      lastFollowupSuggestion: {
+        ...frame,
+        daemonPromptId: 'q',
+        suggestion: 'Fresh',
+      },
+    });
+    render();
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(result.followupState.suggestion).toBe('Fresh');
+  } finally {
+    snapshot.mockRestore();
+  }
+});
+
+it('restores only scoped ignore digests on reload before the first replay frame', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('performance', {
+    getEntriesByType: () => [{ type: 'reload' }],
+  });
+  try {
+    const frame = {
+      sessionId: 's',
+      promptId: 'history-single',
+      daemonPromptId: 'admitted-single',
+      suggestion: 'Secret suggestion',
+    };
+    publishSidechannelFollowupSuggestion(frame, false, owner);
+    ignoreSidechannelFollowupSuggestion(owner, [
+      frame.daemonPromptId,
+      frame.promptId,
+    ]);
+    const stored = JSON.stringify(sessionStorage);
+    expect(stored).not.toContain(frame.daemonPromptId);
+    expect(stored).not.toContain(frame.promptId);
+    expect(stored).not.toContain(frame.suggestion);
+    vi.resetModules();
+    const cache = await import('./followupSidechannel');
+    cache.publishSidechannelFollowupSuggestion(frame, true, owner);
+    expect(cache.getSidechannelFollowupSuggestion(owner)).toBeUndefined();
+    cache.rememberGroup(owner, frame.daemonPromptId, 'digest', suggestions);
+    expect(cache.followupGroup(owner)).toBeUndefined();
+    cache.publishSidechannelFollowupSuggestion(frame, true, 'other');
+    expect(cache.getSidechannelFollowupSuggestion('other')).toEqual(frame);
+    vi.advanceTimersByTime(1800000);
+    cache.publishSidechannelFollowupSuggestion(frame, true, owner);
+    expect(cache.getSidechannelFollowupSuggestion(owner)).toEqual(frame);
+  } finally {
+    vi.unstubAllGlobals();
+    sessionStorage.clear();
+  }
+});
+
+it('clears inherited ignore digests on non-reload navigation so a later reload does not restore them', async () => {
+  vi.useFakeTimers();
+  try {
+    const frame = {
+      sessionId: 's',
+      promptId: 'history-nav',
+      daemonPromptId: 'admitted-nav',
+      suggestion: 'Inherited suggestion',
+    };
+    ignoreSidechannelFollowupSuggestion(owner, [
+      frame.daemonPromptId,
+      frame.promptId,
+    ]);
+    expect(sessionStorage.getItem('qwen:followup:ignored:v1')).not.toBeNull();
+
+    vi.stubGlobal('performance', {
+      getEntriesByType: () => [{ type: 'navigate' }],
+    });
+    vi.resetModules();
+    const freshTab = await import('./followupSidechannel');
+    freshTab.publishSidechannelFollowupSuggestion(frame, true, owner);
+    expect(sessionStorage.getItem('qwen:followup:ignored:v1')).toBeNull();
+    expect(freshTab.isIgnoredFollowupTurn(owner, frame.daemonPromptId)).toBe(
+      false,
+    );
+    expect(freshTab.getSidechannelFollowupSuggestion(owner)).toEqual(frame);
+    freshTab.rememberGroup(owner, frame.daemonPromptId, 'digest', suggestions);
+    expect(freshTab.followupGroup(owner)?.suggestions).toEqual(suggestions);
+
+    vi.stubGlobal('performance', {
+      getEntriesByType: () => [{ type: 'reload' }],
+    });
+    vi.resetModules();
+    const reloadedTab = await import('./followupSidechannel');
+    expect(reloadedTab.isIgnoredFollowupTurn(owner, frame.daemonPromptId)).toBe(
+      false,
+    );
+  } finally {
+    vi.unstubAllGlobals();
+    sessionStorage.clear();
+  }
+});
+
+it('evicts oldest ignored turn digests beyond the 128-entry bound', async () => {
+  vi.useFakeTimers();
+  sessionStorage.clear();
+  try {
+    vi.resetModules();
+    const cache = await import('./followupSidechannel');
+    for (let i = 0; i < 130; i++) {
+      cache.ignoreSidechannelFollowupSuggestion('s-evict', [`turn-${i}`]);
+    }
+    expect(cache.isIgnoredFollowupTurn('s-evict', 'turn-0')).toBe(false);
+    expect(cache.isIgnoredFollowupTurn('s-evict', 'turn-1')).toBe(false);
+    expect(cache.isIgnoredFollowupTurn('s-evict', 'turn-2')).toBe(true);
+    expect(cache.isIgnoredFollowupTurn('s-evict', 'turn-129')).toBe(true);
+    const persisted = JSON.parse(
+      sessionStorage.getItem('qwen:followup:ignored:v1') ?? '[]',
+    ) as unknown[];
+    expect(persisted).toHaveLength(128);
+  } finally {
+    sessionStorage.clear();
+  }
 });
 
 it('bounds cache by count, text size and age', () => {

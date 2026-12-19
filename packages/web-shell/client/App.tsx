@@ -55,6 +55,7 @@ import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './hooks/useIsTouchComposer';
+import { useFollowupListPresentation } from './hooks/useFollowupListPresentation';
 import {
   useMobileComposerCollapseController,
   useMobileComposerCollapseState,
@@ -9660,6 +9661,8 @@ export function App({
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
   const composerTextRef = useRef('');
+  const followupListSyncRef = useRef<(text: string) => void>(() => {});
+  const [composerShellMode, setComposerShellMode] = useState(false);
   const [hasComposerText, setHasComposerText] = useState(false);
   const effectiveComposerCollapsedRef = useRef(false);
   const mobileComposerCollapseState = useMobileComposerCollapseState({
@@ -10317,6 +10320,7 @@ export function App({
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
     getMessages: getLatestMessages,
+    isTouch: isTouchComposer,
     onAccept: (suggestion) => {
       expandMobileComposerIfCollapsed();
       editorRef.current?.insertText(suggestion);
@@ -19408,6 +19412,7 @@ export function App({
     (text: string) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
+      followupListSyncRef.current(text);
       if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
@@ -26671,7 +26676,8 @@ export function App({
     showTasks: environmentPanelItems.includes('subSessions'),
     onTasks: subSessions.fleet.onOpenPanel,
     onGit: handleOpenGitDiff,
-    empty: !hasComposerText && !hasComposerAttachments,
+    empty:
+      !composerShellMode && !composerTextRef.current && !hasComposerAttachments,
     editorRef,
     expand: expandMobileComposerIfCollapsed,
   });
@@ -26704,11 +26710,32 @@ export function App({
     onSessionIdChange,
   });
   visibleReminderRef.current = longSession?.dismiss;
+  const composerDisabled =
+    (collaborationAvailable && agentChatEntry.pending) ||
+    composerInputDisabled ||
+    isStartingNewSessionSuggestion ||
+    interactionBlocked ||
+    approvalOverlayActive;
   const hidePredictions =
-    approvalOverlayActive || showCurrentRetryHint || !!visibleFailedPromptBlock;
+    composerShellMode ||
+    approvalOverlayActive ||
+    showCurrentRetryHint ||
+    !!visibleFailedPromptBlock;
   const followupState = hidePredictions ? undefined : modelFollowup;
-  const followupSuggestions =
+  const visibleModelSuggestions =
     hidePredictions || hasStatusActions ? [] : modelSuggestions;
+  const inlineFollowup =
+    !composerDisabled && !effectiveComposerCollapsed && followupState?.isVisible
+      ? followupState.suggestion
+      : null;
+  const followup = useFollowupListPresentation(
+    visibleModelSuggestions,
+    composerTextRef,
+    isTouchComposer,
+    inlineFollowup,
+    !!subSessions.currentTasks?.length,
+  );
+  followupListSyncRef.current = followup.syncDraft;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: withModelRetry(
@@ -26718,10 +26745,12 @@ export function App({
         handleRetry,
       ),
       leadingTailKey: 'session-agent-runs',
-      suggestions: followupSuggestions,
+      suggestions: followup.suggestions,
+      groupSource: visibleModelSuggestions,
       disabled: tailDisabled,
       onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
+      onDismiss: onDismissFollowup,
     });
   const transcriptTail = useAsyncUserQuestionTail({
     blocks: getLatestBlocks(),
@@ -27692,12 +27721,6 @@ export function App({
     sessionWorkflowEnabled,
   };
 
-  const composerDisabled =
-    (collaborationAvailable && agentChatEntry.pending) ||
-    composerInputDisabled ||
-    isStartingNewSessionSuggestion ||
-    interactionBlocked ||
-    approvalOverlayActive;
   const regenerateDisabled = isDisabled || composerDisabled;
 
   const handleInlinePanelBack = () => {
@@ -30747,13 +30770,12 @@ export function App({
                       )}
                       <DaemonAutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
-                        suggestions={tailDisabled ? [] : followupSuggestions}
+                        suggestions={tailDisabled ? [] : followup.suggestions}
                         inline={
                           !tailDisabled &&
-                          !effectiveComposerCollapsed &&
-                          composerTextRef.current === '' &&
-                          followupState?.isVisible
-                            ? followupState.suggestion
+                          (composerTextRef.current === '' ||
+                            followup.primaryHidden)
+                            ? inlineFollowup
                             : null
                         }
                         onDismiss={dismissAutoRecap}
@@ -31390,7 +31412,11 @@ export function App({
                             interactionBlocked || approvalOverlayActive,
                           followupState,
                           onAcceptFollowup,
-                          onDismissFollowup,
+                          onDismissFollowup: tailDisabled
+                            ? undefined
+                            : onDismissFollowup,
+                          ...followup.composerProps,
+                          onShellModeChange: setComposerShellMode,
                           composerInput,
                           composerInputVersion,
                           placeholderText: composerPlaceholderText,

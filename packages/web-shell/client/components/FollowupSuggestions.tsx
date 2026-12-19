@@ -4,74 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  ArrowUpRightIcon,
-  MessageCircleIcon,
-  type LucideIcon,
-} from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import {
   memo,
   useCallback,
   useEffect,
   useMemo,
   useRef,
-  type ComponentProps,
   type ReactNode,
   type RefObject,
 } from 'react';
 import { flushSync } from 'react-dom';
 import { useI18n } from '../i18n';
-import { cn } from '../lib/utils';
 import { followupKey } from '../daemon/useDaemonFollowupSuggestion';
 import type { EditorHandle } from '../hooks/useComposerCore';
-import { Button } from './ui/button';
-import { FollowupEditor } from './FollowupEditor';
+import {
+  FollowupButton,
+  FollowupSuggestionList,
+  type FollowupSuggestionListEntry,
+} from './FollowupSuggestionList';
 
-export function FollowupButton({
-  icon: Icon = MessageCircleIcon,
-  label,
-  showSendControls,
-  ...props
-}: Pick<
-  ComponentProps<typeof Button>,
-  'disabled' | 'onClick' | 'onMouseDown'
-> & {
-  icon?: LucideIcon;
-  label: string;
-  showSendControls?: boolean;
-}) {
-  return (
-    <Button
-      type="button"
-      variant="ghost"
-      {...props}
-      title={label}
-      className={cn(
-        'h-auto min-w-0 max-w-full shrink cursor-pointer gap-1.5 rounded-[20px] border-0 px-3 text-start text-[14px] font-normal leading-[22px] text-[#696d7d] whitespace-normal transition-colors hover:text-(--agent-gray-800) disabled:opacity-55 active:translate-y-0 pointer-coarse:min-h-[44px] dark:text-foreground/70 dark:hover:text-foreground',
-        showSendControls
-          ? 'py-1 hover:bg-[#f3f4f6] dark:hover:bg-accent'
-          : 'py-0 hover:bg-transparent dark:hover:bg-transparent',
-      )}
-    >
-      {!showSendControls && (
-        <Icon
-          size={16}
-          aria-hidden="true"
-          className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-[#808598] dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
-        />
-      )}
-      <span className="line-clamp-2 min-w-0 break-words">{label}</span>
-      {showSendControls && (
-        <ArrowUpRightIcon
-          size={16}
-          strokeWidth={1.8}
-          aria-hidden="true"
-          className="size-4 text-[#b9bccb] transition-colors group-hover/button:text-(--agent-gray-500) rtl:-scale-x-100 dark:text-muted-foreground/70 dark:group-hover/button:text-muted-foreground"
-        />
-      )}
-    </Button>
-  );
-}
+export { FollowupButton };
 
 export interface FollowupSuggestionsProps {
   readonly icon?: LucideIcon;
@@ -80,6 +33,8 @@ export interface FollowupSuggestionsProps {
     | readonly { label: string; prompt: string }[];
   readonly disabled?: boolean;
   readonly showSendControls?: boolean;
+  readonly onDismiss?: () => void;
+  readonly groupSource?: readonly string[];
   readonly onSelect: (label: string, edited?: string) => boolean | void;
 }
 
@@ -88,6 +43,8 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
   icon,
   disabled = false,
   showSendControls = false,
+  groupSource,
+  onDismiss,
   onSelect,
 }: FollowupSuggestionsProps) {
   const { t } = useI18n();
@@ -99,20 +56,23 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
 
   const items = useMemo(() => {
     const seen = new Set<string>();
-    const out: Array<{ key: string; text: string; prompt: string }> = [];
+    const out: FollowupSuggestionListEntry[] = [];
     for (const item of suggestions) {
       const text = typeof item === 'string' ? item : item.label;
       const key = followupKey(text);
       if (!key || seen.has(key)) continue;
       seen.add(key);
+      const prompt = typeof item === 'string' ? item : item.prompt;
       out.push({
         key,
         text,
-        prompt: typeof item === 'string' ? item : item.prompt,
+        prompt,
+        editorSource:
+          typeof item === 'string' ? (groupSource ?? suggestions) : prompt,
       });
     }
     return out;
-  }, [suggestions]);
+  }, [suggestions, groupSource]);
 
   function select(label: string, edited?: string) {
     if (disabled || firingRef.current) return false;
@@ -138,40 +98,16 @@ export const FollowupSuggestions = memo(function FollowupSuggestions({
       role="group"
       aria-label={t('chat.followupSuggestions')}
     >
-      <ul
-        role="list"
-        className={cn(
-          'm-0 flex list-none flex-col p-0',
-          showSendControls ? 'gap-0.5' : 'gap-1.5',
-        )}
-      >
-        {items.map(({ key, text, prompt }) => (
-          <li key={key} className="flex min-w-0 items-center">
-            <FollowupButton
-              icon={icon}
-              label={text}
-              showSendControls={showSendControls}
-              disabled={disabled}
-              data-web-shell-followup-chip
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={(event) => {
-                event.stopPropagation();
-                select(text);
-              }}
-            />
-            {showSendControls && (
-              <FollowupEditor
-                key={prompt}
-                label={text}
-                prompt={prompt}
-                disabled={disabled}
-                source={prompt}
-                onSend={(edited) => select(text, edited)}
-              />
-            )}
-          </li>
-        ))}
-      </ul>
+      <FollowupSuggestionList
+        icon={icon}
+        items={items}
+        source={groupSource ?? suggestions}
+        collapsible={typeof suggestions[0] === 'string'}
+        showSendControls={showSendControls}
+        disabled={disabled}
+        onDismiss={onDismiss}
+        onSelect={select}
+      />
     </div>
   );
 });
@@ -207,6 +143,8 @@ export interface UseFollowupTranscriptTailOptions {
   readonly suggestions: readonly string[] | undefined;
   readonly hidden?: boolean;
   readonly disabled?: boolean;
+  readonly onDismiss?: () => void;
+  readonly groupSource?: readonly string[];
   readonly onFill: (text: string) => boolean;
   readonly onCommitFollowup: () => void;
 }
@@ -223,6 +161,8 @@ export function useFollowupTranscriptTail({
   suggestions,
   hidden = false,
   disabled = false,
+  groupSource,
+  onDismiss,
   onFill,
   onCommitFollowup,
 }: UseFollowupTranscriptTailOptions): {
@@ -230,6 +170,12 @@ export function useFollowupTranscriptTail({
   tailKey: string;
 } {
   const hasFollowups = !hidden && (suggestions?.length ?? 0) > 0;
+  const onSelect = useCallback(
+    (text: string) => {
+      if (onFill(text)) onCommitFollowup();
+    },
+    [onFill, onCommitFollowup],
+  );
   const effectiveDisabled = hasFollowups && disabled;
   const tailContent = useMemo(() => {
     if (!hasFollowups) return leadingTail ?? undefined;
@@ -238,20 +184,21 @@ export function useFollowupTranscriptTail({
         {leadingTail}
         <FollowupSuggestions
           suggestions={suggestions ?? []}
+          groupSource={groupSource}
           disabled={effectiveDisabled}
-          onSelect={(text) => {
-            if (onFill(text)) onCommitFollowup();
-          }}
+          onDismiss={onDismiss}
+          onSelect={onSelect}
         />
       </>
     );
   }, [
     leadingTail,
     hasFollowups,
+    groupSource,
     suggestions,
     effectiveDisabled,
-    onFill,
-    onCommitFollowup,
+    onSelect,
+    onDismiss,
   ]);
   return { tailContent, tailKey: leadingTailKey };
 }

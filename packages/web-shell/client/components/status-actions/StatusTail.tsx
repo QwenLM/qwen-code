@@ -10,6 +10,7 @@ import {
   ListChecksIcon,
   ListXIcon,
   X,
+  type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import type { EditorHandle } from '../../hooks/useComposerCore';
@@ -17,17 +18,25 @@ import type { WebShellLanguage } from '../../i18n-language';
 import { FollowupButton } from '../FollowupSuggestions';
 import { SessionActionSheet } from '../sidebar/SessionActionSheet';
 import { Button } from '../ui/button';
-import { statusActions, type StatusInput } from './actions';
-import { statusMessages } from './messages';
+import {
+  statusActions,
+  statusDraftKinds,
+  type StatusActionKind,
+  type StatusInput,
+} from './actions';
+import { statusMessages, statusPrompt } from './messages';
 import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
 
-const statusIcons = {
+const statusIcons: Record<StatusActionKind, LucideIcon> = {
   review: GitPullRequestIcon,
   checks: GitPullRequestIcon,
   conflict: GitPullRequestIcon,
   git: GitBranchIcon,
   failed: ListXIcon,
   draft: ListChecksIcon,
+  integration: ListChecksIcon,
+  analyze: ListXIcon,
+  retry: ListXIcon,
 };
 
 interface Settings {
@@ -108,9 +117,12 @@ export function useStatusTail(options: Options) {
           Date.now(),
         ).filter(({ kind, number }) => {
           if (quick && number !== undefined) return false;
-          if (kind === 'failed' && (!options.showTasks || !onTasks))
+          if (
+            (kind === 'failed' || kind === 'analyze' || kind === 'retry') &&
+            (!options.showTasks || !onTasks)
+          )
             return false;
-          return kind !== 'draft' || options.empty;
+          return !statusDraftKinds.has(kind) || options.empty;
         })
       : [];
   const deadline = Math.min(
@@ -127,8 +139,8 @@ export function useStatusTail(options: Options) {
   }, [deadline]);
   const pr = items.find((item) => item.number !== undefined);
   useEffect(() => setTrigger(null), [sessionKey, pr?.number, pr?.kind]);
-  const draft = items.find(({ kind }) => kind === 'draft');
-  const views = items.filter(({ kind }) => kind !== 'draft');
+  const drafts = items.filter(({ kind }) => statusDraftKinds.has(kind));
+  const views = items.filter(({ kind }) => !statusDraftKinds.has(kind));
   const dismiss = (
     <Button
       variant="ghost"
@@ -140,25 +152,31 @@ export function useStatusTail(options: Options) {
       <X aria-hidden="true" />
     </Button>
   );
-  const prompts = draft ? (
+  const prompts = drafts.length ? (
     <div
       role="group"
       aria-label={text.title}
       className="group/status relative mt-3 flex min-w-0 flex-col items-start gap-1.5 pe-8 *:mt-0 pointer-coarse:pe-[44px]"
     >
       {quick?.tail}
-      <FollowupButton
-        icon={statusIcons.draft}
-        label={text.draft}
-        onClick={(event) => {
-          event.stopPropagation();
-          const editor = editorRef.current;
-          if (Date.now() >= draft.expires || !editor || editor.getText() !== '')
-            return;
-          options.expand();
-          editor.insertText(text.prompt);
-        }}
-      />
+      {drafts.map((action) => {
+        const { kind, expires } = action;
+        return (
+          <FollowupButton
+            key={kind}
+            icon={statusIcons[kind]}
+            label={text[kind]}
+            onClick={(event) => {
+              event.stopPropagation();
+              const editor = editorRef.current;
+              if (Date.now() >= expires || !editor || editor.getText() !== '')
+                return;
+              options.expand();
+              editor.insertText(statusPrompt(text, action));
+            }}
+          />
+        );
+      })}
       {!views.length && dismiss}
     </div>
   ) : (

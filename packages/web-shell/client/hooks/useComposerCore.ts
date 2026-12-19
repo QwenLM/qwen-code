@@ -69,6 +69,10 @@ import {
 import type { UseDaemonFollowupSuggestionReturn } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useOptionalComposerWorkspace } from './useComposerWorkspace.js';
 import {
+  followupCursorAtEnd,
+  getFollowupCompletion,
+} from './useFollowupListPresentation';
+import {
   getImplicitTabCompletion,
   getMissingSlashPrefixCompletion,
   getSlashCommandCompletionResult,
@@ -803,16 +807,7 @@ export const editableCompartment = new Compartment();
 export const placeholderCompartment = new Compartment();
 export const followupGhostCompartment = new Compartment();
 
-export function getFollowupCompletion(
-  text: string,
-  suggestion: string | null | undefined,
-): string | null {
-  return suggestion &&
-    suggestion.length > text.length &&
-    suggestion.startsWith(text)
-    ? suggestion
-    : null;
-}
+export { getFollowupCompletion };
 
 function getFollowupRemainder(
   text: string,
@@ -822,6 +817,13 @@ function getFollowupRemainder(
   if (!completion || text.length === 0) return null;
   const remainder = completion.slice(text.length);
   return remainder.length > 0 ? remainder : null;
+}
+
+function visibleGhost(view: EditorView) {
+  const hint = view.contentDOM.querySelector('.cm-followup-ghost');
+  return hint?.checkVisibility?.({ checkVisibilityCSS: true }) === false
+    ? null
+    : hint?.textContent;
 }
 
 /**
@@ -946,13 +948,11 @@ function createFollowupGhostExtension(suggestion: string | null) {
       }
 
       private buildDecorations(view: EditorView): DecorationSet {
-        if (!suggestion) return Decoration.none;
-        const selection = view.state.selection.main;
+        if (!suggestion || !followupCursorAtEnd(view.state))
+          return Decoration.none;
         const text = view.state.doc.toString();
         const remainder = getFollowupRemainder(text, suggestion);
-        if (!remainder || !selection.empty || selection.head !== text.length) {
-          return Decoration.none;
-        }
+        if (!remainder) return Decoration.none;
         return Decoration.set([
           Decoration.widget({
             widget: new FollowupGhostWidget(remainder),
@@ -1051,6 +1051,9 @@ export interface UseComposerCoreOptions {
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  /** A model suggestion list is currently visible and can be ignored by Esc. */
+  hasFollowupGroup?: boolean;
+  onFollowupCursorChange?: (atEnd: boolean) => void;
   sessionId?: string;
   continuationDraft?: ContinuationDraft;
   sessionName?: string;
@@ -1519,7 +1522,7 @@ export interface UseComposerCoreReturn {
   followupState: UseDaemonFollowupSuggestionReturn['followupState'];
   disabled: boolean;
   onAcceptFollowup: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
-  onDismissFollowup: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
   slashMenu: SlashMenuState | null;
   openSlashMenu: () => boolean;
   closeSlashMenu: () => void;
@@ -1560,9 +1563,9 @@ export function useComposerCore(
     currentMode = 'default',
     onFocusFooter,
     dialogOpen = false,
-    followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    hasFollowupGroup = false,
     sessionId,
     continuationDraft,
     sessionName,
@@ -1845,12 +1848,14 @@ export function useComposerCore(
   queuedMessagesRef.current = queuedMessages;
   const onPopQueuedMessagesRef = useRef(onPopQueuedMessages);
   onPopQueuedMessagesRef.current = onPopQueuedMessages;
+  const [shellMode, setShellModeState] = useState(false);
+  const followupState = shellMode ? undefined : options.followupState;
+  const cursorChange = useRef(options.onFollowupCursorChange);
+  cursorChange.current = options.onFollowupCursorChange;
   const followupStateRef = useRef(followupState);
   followupStateRef.current = followupState;
   const onAcceptFollowupRef = useRef(onAcceptFollowup);
   onAcceptFollowupRef.current = onAcceptFollowup;
-  const onDismissFollowupRef = useRef(onDismissFollowup);
-  onDismissFollowupRef.current = onDismissFollowup;
   const onImageIngestionNoticeRef = useRef(onImageIngestionNotice);
   onImageIngestionNoticeRef.current = onImageIngestionNotice;
   const onFocusFooterRef = useRef(onFocusFooter);
@@ -1973,7 +1978,6 @@ export function useComposerCore(
     },
     [],
   );
-  const [shellMode, setShellModeState] = useState(false);
   const shellModeEnabledRef = useRef(shellModeEnabled);
   shellModeEnabledRef.current = shellModeEnabled;
   const oneShotShellModeRef = useRef(oneShotShellMode);
@@ -2085,6 +2089,22 @@ export function useComposerCore(
   const refreshAtMenuForTextarea = atMenu.refreshForTextarea;
   const moveAtSelection = atMenu.moveSelection;
   const acceptAtSelection = atMenu.accept;
+  const dismissFollowup = useRef<() => boolean>(() => false);
+  dismissFollowup.current = () => {
+    if (!onDismissFollowup || shellMode || atMenu.state || disabled)
+      return false;
+    if (!hasFollowupGroup) {
+      if (!followupState?.isVisible || !followupState.suggestion) return false;
+      const view = viewRef.current;
+      const input = mobileTextareaRef.current;
+      if (view && !visibleGhost(view)) return false;
+      if (!view && input?.value !== '') return false;
+      if (input?.checkVisibility?.({ checkVisibilityCSS: true }) === false)
+        return false;
+    }
+    onDismissFollowup();
+    return true;
+  };
 
   useEffect(() => {
     const view = viewRef.current;
@@ -2115,9 +2135,6 @@ export function useComposerCore(
 
   const toggleShellMode = useCallback(() => {
     if (!shellModeEnabledRef.current) return;
-    if (followupStateRef.current?.isVisible) {
-      onDismissFollowupRef.current?.();
-    }
     setShellMode((value) => !value);
     viewRef.current?.focus();
   }, [setShellMode]);
@@ -2126,7 +2143,6 @@ export function useComposerCore(
       toggleShellMode();
       return;
     }
-    onDismissFollowupRef.current?.();
     setShellMode(true);
     viewRef.current?.focus();
   }, [setShellMode, toggleShellMode]);
@@ -3903,6 +3919,7 @@ export function useComposerCore(
   const handleMobileKeyDown = useCallback(
     (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
       if (event.currentTarget === expandedTextareaRef.current) return;
+      if (event.defaultPrevented) return;
       if (
         composingRef.current ||
         event.nativeEvent.isComposing ||
@@ -3925,12 +3942,13 @@ export function useComposerCore(
         return;
       }
       const current = slashMenuRef.current;
-      if (!current) return;
       if (event.key === 'Escape') {
+        if (current) closeSlashMenu();
+        else if (!dismissFollowup.current()) return;
         event.preventDefault();
-        closeSlashMenu();
         return;
       }
+      if (!current) return;
       if (event.key === 'ArrowUp') {
         event.preventDefault();
         moveSlashCompletionSelection('up');
@@ -4377,7 +4395,6 @@ export function useComposerCore(
         recordSlashHistory();
         return;
       }
-      onDismissFollowupRef.current?.();
       if (isShellMode) {
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
@@ -4409,7 +4426,6 @@ export function useComposerCore(
       if (draftAssignment.assignedSessionId)
         forgetDraftAttachments(currentIdentity.draftStorageKey);
       setSlashMenu(null);
-      onDismissFollowupRef.current?.();
       composerTagsRef.current = [];
       setComposerTags([]);
       pastedImagesRef.current = [];
@@ -4464,29 +4480,21 @@ export function useComposerCore(
   const acceptFollowupIntoEditor = useCallback(
     (view: EditorView, method: 'tab' | 'right') => {
       const followup = followupStateRef.current;
-      const { doc, selection } = view.state;
+      const { doc } = view.state;
       if (
         !followup?.isVisible ||
         followupBlockedRef.current ||
         slashMenuRef.current ||
         view.compositionStarted ||
         completionStatus(view.state) !== null ||
-        selection.ranges.length !== 1 ||
-        !selection.main.empty ||
-        selection.main.head !== doc.length
+        !followupCursorAtEnd(view.state)
       )
         return false;
       const completion = getFollowupCompletion(
         doc.toString(),
         followup.suggestion,
       );
-      const hint = view.contentDOM.querySelector('.cm-followup-ghost');
-      if (
-        !completion ||
-        !hint ||
-        hint.textContent !== completion.slice(doc.length) ||
-        hint.checkVisibility?.({ checkVisibilityCSS: true }) === false
-      )
+      if (!completion || visibleGhost(view) !== completion.slice(doc.length))
         return false;
       view.dispatch({
         changes: { from: doc.length, insert: completion.slice(doc.length) },
@@ -4714,14 +4722,16 @@ export function useComposerCore(
           if (closeAtMenuIfOpen()) {
             return true;
           }
-          if (slashMenuRef.current?.items.length) {
+          if (slashMenuRef.current) {
+            const hadItems = slashMenuRef.current.items.length > 0;
             closeSlashMenu();
-            return true;
+            return hadItems;
           }
           if (shellModeRef.current) {
             setShellMode(false);
             return true;
           }
+          if (dismissFollowup.current()) return true;
           // Don't clear the queue on Escape — let it fall through to the
           // window handler, where Escape cancels the in-flight turn (queued
           // prompts are preserved and drain once it settles).
@@ -4973,6 +4983,9 @@ export function useComposerCore(
         historyBrowseActiveRef.current = false;
       }
       if (update.docChanged || update.selectionSet) {
+        const atEnd = followupCursorAtEnd(update.state);
+        if (atEnd !== followupCursorAtEnd(update.startState))
+          cursorChange.current?.(atEnd);
         refreshSlashMenuForView(update.view);
         // Match slash command behavior: history-recalled text like "@foo"
         // should stay as plain recalled input until the user edits it.
@@ -5252,6 +5265,7 @@ export function useComposerCore(
     }
 
     // Initial check
+    cursorChange.current?.(followupCursorAtEnd(view.state));
     const initialTextValue = view.state.doc.toString();
     const initialText = initialTextValue.trim();
     if (initialTextValue) {
@@ -5751,7 +5765,8 @@ export function useComposerCore(
       // wrapper) parks focus without intent to interact, so it counts as
       // body focus too — otherwise clicking the pane silences "type anywhere".
       const target = event.target as Node;
-      const isWithinContainer = containerRef.current?.contains(target);
+      const editor = containerRef.current ?? mobileTextareaRef.current;
+      const isWithinContainer = editor?.contains(target);
       // The focused element must be read from the container's own root: in a
       // shadow-root mount `document.activeElement` and `event.target` both
       // retarget to the host, which would make a parked focus region look
@@ -5759,28 +5774,44 @@ export function useComposerCore(
       // composer: two managed shells can share one shadow root, and their
       // parked wrappers are then siblings, so the attribute alone would let
       // one shell capture the keystrokes aimed at the other.
-      const activeRegion = getShadowAwareActiveElement(containerRef.current);
+      const activeRegion = getShadowAwareActiveElement(editor);
       const isBodyFocused =
         document.activeElement === document.body ||
         (activeRegion?.hasAttribute('data-web-shell-focus-region') === true &&
-          activeRegion.contains(containerRef.current));
+          activeRegion.contains(editor));
       if (!isWithinContainer && !isBodyFocused) return;
       const view = viewRef.current;
       if (
-        view &&
-        !view.hasFocus &&
-        isBodyFocused &&
-        (event.key === 'Tab' || event.key === 'ArrowRight') &&
-        !event.shiftKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !event.isComposing &&
-        event.keyCode !== 229 &&
-        !isEditableTarget(event.target) &&
-        acceptFollowupIntoEditor(view, event.key === 'Tab' ? 'tab' : 'right')
+        event.key === 'Escape' ||
+        event.key === 'Tab' ||
+        event.key === 'ArrowRight'
       ) {
-        event.preventDefault();
+        if (
+          view?.hasFocus ||
+          event.isComposing ||
+          event.keyCode === 229 ||
+          isEditableTarget(event.target) ||
+          slashMenuRef.current ||
+          (!isWithinContainer &&
+            (!activeRegion?.contains(editor) ||
+              activeRegion.querySelectorAll('[data-web-shell-composer-editor]')
+                .length !== 1))
+        )
+          return;
+        const handled =
+          event.key === 'Escape'
+            ? dismissFollowup.current()
+            : view &&
+              isBodyFocused &&
+              !event.shiftKey &&
+              !event.metaKey &&
+              !event.ctrlKey &&
+              !event.altKey &&
+              acceptFollowupIntoEditor(
+                view,
+                event.key === 'Tab' ? 'tab' : 'right',
+              );
+        if (handled) event.preventDefault();
         return;
       }
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -6830,7 +6861,6 @@ export function useComposerCore(
       const commitAccepted = () => {
         if (committed) return;
         committed = true;
-        onDismissFollowupRef.current?.();
         shellHistoryActionsRef.current.push(text);
         shellHistoryActionsRef.current.reset();
         historyDraftComposerTagsRef.current.shell = null;
@@ -7358,8 +7388,7 @@ export function useComposerCore(
     disabled,
     onAcceptFollowup:
       onAcceptFollowup as UseDaemonFollowupSuggestionReturn['onAcceptFollowup'],
-    onDismissFollowup:
-      onDismissFollowup as UseDaemonFollowupSuggestionReturn['onDismissFollowup'],
+    onDismissFollowup,
     slashMenu,
     openSlashMenu,
     closeSlashMenu,

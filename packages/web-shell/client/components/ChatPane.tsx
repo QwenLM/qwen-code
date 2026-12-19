@@ -10,7 +10,11 @@ import { useModelRefresh } from '../hooks/useModelRefresh';
 import { useDaemonModelHealth } from '../daemon/workspace/hooks/useDaemonModelHealth.js';
 import { ModelHealthEnabledContext } from '../ModelHealthEnabledContext.js';
 import { useSubscriptionLogout } from '../hooks/useSubscriptionLogout';
-import { isCoarsePointerDevice } from '../hooks/useIsTouchComposer';
+import {
+  isCoarsePointerDevice,
+  useIsTouchComposer,
+} from '../hooks/useIsTouchComposer';
+import { useFollowupListPresentation } from '../hooks/useFollowupListPresentation';
 import { CapacityRecoveryDialog } from './workspaces/CapacityRecoveryDialog';
 import { useCapacityRecovery } from '../hooks/useCapacityRecovery';
 import {
@@ -716,6 +720,8 @@ export function ChatPane({
     streamingState,
   ]);
   const firstPromptAdmittedRef = useRef(false);
+  const isTouchComposer = useIsTouchComposer();
+  const composerTextRef = useRef('');
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   const readCurrentBlocks = useCallback(
@@ -824,6 +830,7 @@ export function ChatPane({
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
     messages,
+    isTouch: isTouchComposer,
     onAccept: (suggestion) => {
       editorRef.current?.insertText(suggestion);
     },
@@ -967,16 +974,35 @@ export function ChatPane({
     readOnly || isResponding || sessionHasActivePrompt
       ? undefined
       : failedPromptBlock;
+  const [composerShellMode, setComposerShellMode] = useState(false);
   const hidePredictions =
-    readOnly || approvalActive || !!visibleFailedPromptBlock;
+    composerShellMode ||
+    readOnly ||
+    approvalActive ||
+    !!visibleFailedPromptBlock;
+  const visibleModelSuggestions = hidePredictions
+    ? []
+    : (followupSuggestions ?? []);
+  const inlineFollowup =
+    !hidePredictions && !approvalActive && followupState.isVisible
+      ? followupState.suggestion
+      : null;
+  const followupList = useFollowupListPresentation(
+    visibleModelSuggestions,
+    composerTextRef,
+    isTouchComposer,
+    inlineFollowup,
+  );
   const fillFollowup = useFillFollowup(editorRef);
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
-      suggestions: followupSuggestions,
+      suggestions: followupList.suggestions,
+      groupSource: visibleModelSuggestions,
       hidden: hidePredictions,
       disabled: tailDisabled,
       onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
+      onDismiss: onDismissFollowup,
     });
   const artifactsByTurn = useMemo(
     () =>
@@ -3126,7 +3152,12 @@ export function ChatPane({
                         ? undefined
                         : followupState,
                       onAcceptFollowup,
-                      onDismissFollowup,
+                      onDismissFollowup: tailDisabled
+                        ? undefined
+                        : onDismissFollowup,
+                      ...followupList.composerProps,
+                      onInputTextChange: followupList.syncDraft,
+                      onShellModeChange: setComposerShellMode,
                       onImageIngestionNotice,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,

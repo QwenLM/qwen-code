@@ -20,22 +20,47 @@ export interface StatusInput {
   tasks?: readonly DaemonSessionSubSessionTaskStatus[];
 }
 
-type Action = {
-  kind: 'review' | 'checks' | 'conflict' | 'git' | 'failed' | 'draft';
+export type StatusActionKind =
+  | 'review'
+  | 'checks'
+  | 'conflict'
+  | 'git'
+  | 'failed'
+  | 'draft'
+  | 'integration'
+  | 'analyze'
+  | 'retry';
+
+export interface StatusAction {
+  kind: StatusActionKind;
   expires: number;
   number?: number;
-};
+  completedTasks?: readonly string[];
+  failedTasks?: readonly string[];
+}
+
+export const statusDraftKinds: ReadonlySet<StatusActionKind> = new Set([
+  'draft',
+  'integration',
+  'analyze',
+  'retry',
+]);
 
 export const statusLifetime = 5 * 60_000;
+
+function taskLabel(task: DaemonSessionSubSessionTaskStatus): string {
+  const label = task.label.trim().replace(/\s+/g, ' ');
+  return label || task.id;
+}
 
 export function statusActions(
   { sessionId, workspaceCwd, summary, git, checkout, tasks }: StatusInput,
   now: number,
-): Action[] {
+): StatusAction[] {
   if (!sessionId || !workspaceCwd) return [];
   const fresh = (time: number) =>
     time > 0 && time <= now && now < time + statusLifetime;
-  const actions: Action[] = [];
+  const actions: StatusAction[] = [];
   if (
     summary?.sessionId === sessionId &&
     summary.workspaceCwd === workspaceCwd &&
@@ -79,27 +104,70 @@ export function statusActions(
   ) {
     actions.push({ kind: 'git', expires: git.computedAt + statusLifetime });
   }
-  if (tasks?.length) {
+  const scopedTasks = tasks?.filter(
+    (task) => !task.daemonLink && task.workspaceCwd === workspaceCwd,
+  );
+  if (scopedTasks?.length) {
     let latestFailure = 0;
-    let earliestCompletion = Infinity;
-    for (const task of tasks) {
+    let earliestEnd = Infinity;
+    let settled = true;
+    const completedTasks: string[] = [];
+    const failedTasks: string[] = [];
+    const labels = scopedTasks.map(taskLabel);
+    const seen = new Set<string>();
+    const duplicates = new Set<string>();
+    for (const label of labels) {
+      if (seen.has(label)) duplicates.add(label);
+      seen.add(label);
+    }
+    for (const [index, task] of scopedTasks.entries()) {
+      const label = labels[index];
+      let name = label;
+      if (duplicates.has(label)) {
+        const base = `${label} (${task.id})`;
+        name = base;
+        for (let n = 2; seen.has(name); n++) name = `${base} #${n}`;
+        seen.add(name);
+      }
       const end = task.endTime ?? 0;
       if (task.lostContact || !fresh(end) || end < task.startTime) {
-        earliestCompletion = 0;
+        settled = false;
         continue;
       }
-      if (task.status === 'failed')
+      if (task.status === 'failed') {
         latestFailure = Math.max(latestFailure, end);
-      earliestCompletion =
-        task.status === 'completed' ? Math.min(earliestCompletion, end) : 0;
+        failedTasks.push(name);
+      } else if (task.status === 'completed') {
+        completedTasks.push(name);
+      } else {
+        settled = false;
+        continue;
+      }
+      earliestEnd = Math.min(earliestEnd, end);
     }
-    if (latestFailure)
+    if (latestFailure) {
       actions.push({ kind: 'failed', expires: latestFailure + statusLifetime });
-    else if (earliestCompletion)
-      actions.push({
-        kind: 'draft',
-        expires: earliestCompletion + statusLifetime,
-      });
+      if (settled && completedTasks.length > 0) {
+        const expires = earliestEnd + statusLifetime;
+        actions.push({
+          kind: 'analyze',
+          expires,
+          completedTasks,
+          failedTasks,
+        });
+        actions.push({
+          kind: 'retry',
+          expires,
+          completedTasks,
+          failedTasks,
+        });
+      }
+    } else if (settled) {
+      const expires = earliestEnd + statusLifetime;
+      actions.push({ kind: 'draft', expires, completedTasks });
+      if (completedTasks.length > 1)
+        actions.push({ kind: 'integration', expires, completedTasks });
+    }
   }
   return actions;
 }

@@ -152,6 +152,59 @@ describe('App automatic recap', () => {
       );
       expect(container.textContent).toContain('Other');
       expect(getAutoRecap(container)?.textContent).toBe(
+        'Next step in composer',
+      );
+      expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('switches the recap cue to the reply list when dismissing task actions reveals a matching alternative', async () => {
+    const original = tasks.useEnvironmentSubSessions;
+    const spy = vi
+      .spyOn(tasks, 'useEnvironmentSubSessions')
+      .mockImplementation((deps) => ({
+        ...original(deps),
+        currentTasks: [
+          {
+            kind: 'session',
+            id: 'one',
+            sessionId: 'child',
+            workspaceCwd: '/tmp/project',
+            label: 'child',
+            status: 'completed',
+            startTime: Date.now(),
+            endTime: Date.now(),
+            runtimeMs: 0,
+            byPerson: false,
+          },
+        ],
+      }));
+    try {
+      const { prompt, draft, dismiss } = statusMessages.en;
+      mockFollowup.inline = prompt;
+      mockFollowup.followupSuggestions = [prompt, 'Other'];
+      const { recap, container } = await triggerAutoRecap();
+      await act(async () => {
+        recap.resolve({ sessionId: 'session-1', recap: 'Other' });
+        await recap.promise;
+      });
+      expect(container.textContent).toContain(draft);
+      expect(
+        container.querySelector('[data-web-shell-followup-chip]'),
+      ).toBeNull();
+      expect(getAutoRecap(container)?.textContent).toContain('Other');
+      expect(container.textContent).toContain('Next step in composer');
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(`[aria-label="${dismiss}"]`)!
+          .click(),
+      );
+      expect(
+        container.querySelector('[data-web-shell-followup-chip]')?.textContent,
+      ).toBe('Other');
+      expect(getAutoRecap(container)?.textContent).toBe(
         'Next steps below reply',
       );
       expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
@@ -161,18 +214,69 @@ describe('App automatic recap', () => {
   });
 
   it('tracks ready suggestions without a second recap request', async () => {
+    mockFollowup.inline = 'Run tests';
     mockFollowup.followupSuggestions = ['Run tests', 'Review changes'];
     const { recap, container, rerender } = await triggerAutoRecap();
     await act(async () => {
       recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
       await recap.promise;
     });
-    expect(getAutoRecap(container)?.textContent).toBe('Next steps below reply');
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+    mockFollowup.inline = null;
     mockFollowup.followupSuggestions = [];
     rerender();
     expect(getAutoRecap(container)?.textContent).toContain('Run tests');
     expect(getAutoRecap(container)?.textContent).not.toContain('Next steps');
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the primary chip until the inline ghost is visible and gates dismiss on tailDisabled', async () => {
+    mockFollowup.followupSuggestions = ['Run tests', 'Review changes'];
+    mockFollowup.inline = null;
+    const { container, rerender } = renderApp();
+    await flush();
+    const chipTexts = () =>
+      [...container.querySelectorAll('[data-web-shell-followup-chip]')].map(
+        (chip) => chip.textContent,
+      );
+    const props = () => testState.latestChatEditorProps!;
+    expect(chipTexts()).toEqual(['Run tests', 'Review changes']);
+    mockFollowup.inline = 'Run tests';
+    rerender();
+    expect(chipTexts()).toEqual(['Review changes']);
+    expect(props().onDismissFollowup).toBeTypeOf('function');
+    act(() => props().onSubmitBlockedChange?.(true));
+    expect(props().onDismissFollowup).toBeUndefined();
+    act(() => props().onSubmitBlockedChange?.(false));
+    expect(props().onDismissFollowup).toBeTypeOf('function');
+    act(() => props().onShellModeChange?.(true));
+    expect(chipTexts()).toEqual([]);
+    expect(props().followupState).toBeUndefined();
+    act(() => props().onShellModeChange?.(false));
+    expect(chipTexts()).toEqual(['Review changes']);
+    act(() => props().onToggleShortcuts?.());
+    expect(props().disabled).toBe(true);
+    expect(chipTexts()).toEqual(['Run tests', 'Review changes']);
+  });
+
+  it('dedupes recap against the hidden primary on a matching non-empty prefix', async () => {
+    mockFollowup.inline = 'Run tests';
+    mockFollowup.followupSuggestions = ['Run tests', 'Review changes'];
+    const { recap, container } = await triggerAutoRecap({ draft: 'Run' });
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Run tests' });
+      await recap.promise;
+    });
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+    act(() => testState.latestChatEditorProps?.onFollowupCursorChange?.(false));
+    expect(getAutoRecap(container)?.textContent).toBe('Next steps below reply');
+    act(() => testState.latestChatEditorProps?.onFollowupCursorChange?.(true));
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
+    act(() => testState.latestChatEditorProps?.onShellModeChange?.(true));
+    expect(getAutoRecap(container)?.textContent).toContain('Run tests');
+    expect(getAutoRecap(container)?.textContent).not.toContain('Next step');
+    act(() => testState.latestChatEditorProps?.onShellModeChange?.(false));
+    expect(getAutoRecap(container)?.textContent).toBe('Next step in composer');
   });
 
   it('leaves manual recap available when automatic recap is off', async () => {

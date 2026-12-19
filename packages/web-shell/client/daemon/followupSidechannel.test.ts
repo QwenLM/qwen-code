@@ -7,9 +7,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   clearSidechannelFollowupSuggestion,
+  followupGroup,
   getSidechannelFollowupSuggestion,
+  ignoreSidechannelFollowupSuggestion,
   parseSidechannelFollowupSuggestion,
   publishSidechannelFollowupSuggestion,
+  rememberGroup,
 } from './followupSidechannel.js';
 
 afterEach(() => {
@@ -127,6 +130,29 @@ describe('publishSidechannelFollowupSuggestion', () => {
       data,
     );
     clearSidechannelFollowupSuggestion('s-1');
+    expect(
+      getSidechannelFollowupSuggestion('s-1', 'admitted-turn-1'),
+    ).toBeUndefined();
+  });
+
+  it('does not republish or re-remember an ignored turn', () => {
+    const data = {
+      sessionId: 's-1',
+      promptId: 'history-turn-1',
+      daemonPromptId: 'admitted-turn-1',
+      suggestion: '',
+      suggestions: ['Next'],
+    };
+    rememberGroup('s-1', 'admitted-turn-1', 'digest', ['Next']);
+    ignoreSidechannelFollowupSuggestion('s-1', [
+      'history-turn-1',
+      'admitted-turn-1',
+    ]);
+    expect(followupGroup('s-1')).toBeUndefined();
+    rememberGroup('s-1', 'admitted-turn-1', 'digest', ['Next']);
+    expect(followupGroup('s-1')).toBeUndefined();
+    publishSidechannelFollowupSuggestion(data);
+    expect(getSidechannelFollowupSuggestion('s-1')).toBeUndefined();
     expect(
       getSidechannelFollowupSuggestion('s-1', 'admitted-turn-1'),
     ).toBeUndefined();

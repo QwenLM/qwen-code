@@ -119,6 +119,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
     useDaemonSessionOwnerGuard: () => ownerGuard,
     useDaemonFollowupSuggestion: () => ({
       followupState: null,
+      followupSuggestions: [],
       clear: vi.fn(),
       onAcceptFollowup: vi.fn(),
       onDismissFollowup: vi.fn(),
