@@ -7,7 +7,10 @@
 import { useId, useState, type ReactNode } from 'react';
 import { ChevronDownIcon } from 'lucide-react';
 import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
-import type { DaemonAutofixPrWatch } from '../../daemon/workspace/types';
+import type {
+  DaemonAutofixPrWatch,
+  DaemonPrWatchDiagnosticEntry,
+} from '../../daemon/workspace/types';
 import { useI18n } from '../../i18n';
 import {
   parseAutofixPrInput,
@@ -23,6 +26,10 @@ import {
 } from './AutofixPrWatchSummary';
 import { WatchFleetPrBadges } from './AutofixPrFleetBar';
 import { AutofixPrSelectionCheckbox } from './AutofixPrSelectionCheckbox';
+import {
+  WatchDiagnosticBadge,
+  WatchDiagnosticDetails,
+} from './WatchDiagnosticsSummary';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
 import styles from './WatchCompactRow.module.css';
 
@@ -83,6 +90,7 @@ export interface WatchCompactRowWatchProps extends WatchCompactRowCommonProps {
   actionsDisabled?: boolean;
   outsideDaemon?: boolean;
   note?: ReactNode;
+  watchDiagnostic?: DaemonPrWatchDiagnosticEntry;
 }
 
 export interface WatchCompactRowLinkOnlyProps
@@ -380,6 +388,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
             actionsDisabled={props.actionsDisabled}
             outsideDaemon={props.outsideDaemon}
           />
+          <WatchDiagnosticDetails entry={props.watchDiagnostic} />
           {props.note && <div className={styles.note}>{props.note}</div>}
         </>
       );
@@ -558,6 +567,9 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
               >
                 {chip.label}
               </span>
+            )}
+            {props.kind === 'watch' && props.watchDiagnostic && (
+              <WatchDiagnosticBadge entry={props.watchDiagnostic} />
             )}
           </div>
           {meta && <div className={styles.lineTwo}>{meta}</div>}

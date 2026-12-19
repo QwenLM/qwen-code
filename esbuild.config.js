@@ -237,6 +237,9 @@ const mainBuild = esbuild.build({
   },
   define: {
     'process.env.CLI_VERSION': JSON.stringify(pkg.version),
+    'process.env.CLI_SANDBOX_IMAGE_URI': JSON.stringify(
+      pkg.config.sandboxImageUri,
+    ),
     // react-reconciler ≥0.33 (ink 7) gates its dev build behind NODE_ENV
     // and calls performance.measure() on every render, leaking
     // PerformanceMeasure objects into the global measureEntryBuffer.

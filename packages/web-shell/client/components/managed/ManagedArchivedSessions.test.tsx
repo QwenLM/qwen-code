@@ -828,3 +828,46 @@ it('handles React StrictMode mount and debounced server search cleanly', async (
     ),
   ).toHaveLength(1);
 });
+
+it('retains cached workspace-label matches alongside non-empty server titleQuery hits', async () => {
+  vi.useFakeTimers();
+  const searchable = makeProvider(true);
+  listSessions.mockImplementation(async ({ titleQuery }) => ({
+    sessions: titleQuery
+      ? [
+          summary('srv-title', {
+            title: 'Payments Audit',
+            workspaceId: 'ws-other',
+          }),
+        ]
+      : [
+          summary('ws-match', {
+            title: 'Retry triage',
+            workspaceId: 'ws-pay',
+          }),
+        ],
+  }));
+
+  const workspaceNames = new Map([
+    ['ws-pay', 'Payments API'],
+    ['ws-other', 'Core'],
+  ]);
+  await render({
+    customProvider: searchable,
+    searchQuery: '',
+    workspaceFilter: 'all',
+    workspaceNames,
+  });
+  expect(container.textContent).toContain('Retry triage');
+
+  await render({
+    customProvider: searchable,
+    searchQuery: 'Payments',
+    workspaceFilter: 'all',
+    workspaceNames,
+  });
+  await advance(300);
+
+  expect(container.textContent).toContain('Payments Audit');
+  expect(container.textContent).toContain('Retry triage');
+});
