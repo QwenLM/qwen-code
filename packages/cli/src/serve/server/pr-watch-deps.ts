@@ -692,7 +692,14 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
           preCompressSession: createCentralDriverPrecompressHook({
             readUserAutofixPrConfig: (workspaceCwd) =>
               loadSettings(workspaceCwd).user.settings.autofixPr,
-            admitCompressPrompt: async ({ runtime, sessionId }) => {
+            admitCompressPrompt: async ({ runtime, sessionId, signal }) => {
+              if (signal.aborted) {
+                throw new Error('Autofix pre-compression aborted');
+              }
+              // Timeout bounds how long the driver waits here rather than
+              // cancelling an already-admitted /compress turn; if compaction
+              // outlives the wait, the follow-up repair prompt safely defers
+              // through the existing busy-session gate until the session idles.
               const delivery = await admitPromptWithSettlement(
                 runtime as WorkspaceRuntime,
                 sessionId,

@@ -6,6 +6,21 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createWorkspaceGenerationGuard,
+  type WorkspaceEntry,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import {
+  AutofixCentralDriver,
+  resolveStrictWorkspaceRuntime,
+} from './autofix-central-driver.js';
+import {
+  AUTOFIX_PR_AUDIT_REASONING_EFFORTS,
+  DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+} from './pr-watch-config.js';
+import type { PrWatchState } from './pr-watch-store.js';
+import {
   AUTOFIX_PRECOMPRESS_DEFAULT_COOLDOWN_MS,
   AUTOFIX_PRECOMPRESS_DEFAULT_RATIO,
   AUTOFIX_PRECOMPRESS_MAX_RATIO,
@@ -592,6 +607,26 @@ describe('validateAutofixPrSettingValue', () => {
         repair: { cooldownMs: 1_000 },
       }),
     ).toContain('between 5000 and 3600000');
+
+    for (const effort of AUTOFIX_PR_AUDIT_REASONING_EFFORTS) {
+      expect(
+        validateAutofixPrSettingValue('serve.autofixPr', {
+          audit: { reasoningEffort: effort },
+        }),
+      ).toBeUndefined();
+    }
+
+    expect(
+      validateAutofixPrSettingValue('serve.autofixPr', {
+        audit: { openEndedCleanRounds: 0 },
+      }),
+    ).toContain('between 1 and 5');
+
+    expect(
+      validateAutofixPrSettingValue('serve.autofixPr', {
+        audit: { auditTimeoutMs: 30_000 },
+      }),
+    ).toContain('between 60000 and 3600000');
   });
 });
 
@@ -666,5 +701,249 @@ describe('createCentralDriverPrecompressHook', () => {
         prKey: 'github.com/org/repo#1',
       }),
     ).toMatchObject({ action: 'skipped', reason: 'cooldown' });
+  });
+
+  it('does not clobber in-flight session context when a second overlapping call arrives', async () => {
+    let releaseFirst!: () => void;
+    const admittedPrKeys: string[] = [];
+    const hook = createCentralDriverPrecompressHook({
+      readUserAutofixPrConfig: () => ({
+        autoCompressBeforeRound: true,
+        autoCompressContextRatio: 0.65,
+      }),
+      admitCompressPrompt: async ({ prKey }) => {
+        admittedPrKeys.push(prKey);
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      },
+    });
+    const runtime = {
+      bridge: {
+        getSessionSummary: () => ({
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        }),
+        getSessionContextUsageStatus: async () => ({
+          usage: { totalTokens: 160_000, contextWindowSize: 200_000 },
+        }),
+      },
+    };
+
+    const first = hook({
+      runtime,
+      sessionId: 'sess-race',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#10',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const overlapping = await hook({
+      runtime,
+      sessionId: 'sess-race',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#11',
+    });
+    expect(overlapping).toMatchObject({
+      action: 'skipped',
+      reason: 'in_flight',
+    });
+
+    releaseFirst();
+    expect(await first).toMatchObject({ action: 'compressed' });
+    expect(admittedPrKeys).toEqual(['github.com/org/repo#10']);
+  });
+
+  it('fails open as session_busy when bridge.getSessionSummary throws synchronously', async () => {
+    const admitCompressPrompt = vi.fn(async () => {});
+    const hook = createCentralDriverPrecompressHook({
+      readUserAutofixPrConfig: () => ({
+        autoCompressBeforeRound: true,
+        autoCompressContextRatio: 0.65,
+      }),
+      admitCompressPrompt,
+    });
+    const res = await hook({
+      runtime: {
+        bridge: {
+          getSessionSummary: () => {
+            throw new Error('session not found');
+          },
+        },
+      },
+      sessionId: 'sess-missing',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#12',
+    });
+    expect(res).toEqual({ action: 'skipped', reason: 'session_busy' });
+    expect(admitCompressPrompt).not.toHaveBeenCalled();
+  });
+});
+
+describe('AutofixCentralDriver preCompressSession call site', () => {
+  function makeDriverHarness(options: {
+    preCompressSession: (input: {
+      runtime: WorkspaceRuntime;
+      sessionId: string;
+      workspaceCwd: string;
+      prKey: string;
+    }) => Promise<unknown>;
+    deliverPrompt?: () => Promise<{ deduplicated: boolean }>;
+  }) {
+    const guard = createWorkspaceGenerationGuard();
+    const runtime = {
+      workspaceId: 'ws-trusted',
+      workspaceCwd: '/ws/trusted',
+      sessionRuntimeBaseDir: '/ws/trusted/.qwen-runtime',
+      primary: true,
+      trusted: true,
+      env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
+      bridge: { markSessionCatalogChanged: vi.fn() },
+      generationGuard: guard,
+    } as unknown as WorkspaceRuntime;
+
+    const entry: WorkspaceEntry = {
+      workspaceId: 'ws-trusted',
+      workspaceCwd: '/ws/trusted',
+      primary: true,
+      removable: false,
+      internal: false,
+      registrationIds: [],
+      lastGenerationId: 1,
+      state: 'active',
+      current: {
+        generationId: 1,
+        policyRevision: 'rev-1',
+        runtime,
+        guard,
+      },
+      configuredRevision: 'rev-1',
+      appliedRevision: 'rev-1',
+    };
+    const registry = {
+      primary: runtime,
+      getEntryByWorkspaceCwd: (cwd: string) =>
+        cwd === '/ws/trusted' ? entry : undefined,
+      listAll: () => [runtime],
+    } as unknown as WorkspaceRegistry;
+
+    const deliverPrompt = vi.fn(
+      options.deliverPrompt ?? (async () => ({ deduplicated: false })),
+    );
+    const driver = new AutofixCentralDriver({
+      config: {
+        maxConcurrentRounds: 2,
+        centralDriver: true,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+        audit: DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+        configured: true,
+      },
+      resolveWorkspaceRuntime: (cwd) =>
+        resolveStrictWorkspaceRuntime(registry, cwd),
+      wakeDormant: false,
+      isSessionLive: () => true,
+      wakeSession: vi.fn(async () => ({ kind: 'unavailable' as const })),
+      preCompressSession: options.preCompressSession,
+      deliverPrompt,
+    });
+
+    const state: PrWatchState = {
+      pr: {
+        host: 'github.com',
+        repo: 'org/repo',
+        number: 99,
+      },
+      observedAt: '2026-12-19T00:00:00.000Z',
+      state: 'open',
+      headSha: 'sha-99',
+      headRefName: 'feat/pr-99',
+      baseRefName: 'main',
+      checks: 'failing',
+    };
+
+    const recipient = {
+      sessionId: 'sess-99',
+      workspaceCwd: '/ws/trusted',
+      url: 'https://github.com/org/repo/pull/99',
+    };
+    const pending = [
+      {
+        type: 'ci_failure' as const,
+        key: 'ci:sha-99',
+        summary: 'unit test failed',
+        detectedAt: '2026-12-19T00:00:00.000Z',
+        headSha: 'sha-99',
+      },
+    ];
+
+    return { driver, guard, deliverPrompt, state, recipient, pending };
+  }
+
+  it('invokes preCompressSession before deliverPrompt and fails open on rejection', async () => {
+    const order: string[] = [];
+    const h1 = makeDriverHarness({
+      preCompressSession: async () => {
+        order.push('precompress');
+      },
+      deliverPrompt: async () => {
+        order.push('deliver');
+        return { deduplicated: false };
+      },
+    });
+    const out1 = await h1.driver.handlePrWatchState({
+      state: h1.state,
+      recipient: h1.recipient,
+      pending: h1.pending,
+    });
+    expect(out1.deferredPendingKeys.has('ci:sha-99')).toBe(true);
+    await vi.waitFor(() => expect(order).toEqual(['precompress', 'deliver']));
+    const afterDelivered = await h1.driver.handlePrWatchState({
+      state: h1.state,
+      recipient: h1.recipient,
+      pending: h1.pending,
+    });
+    expect(afterDelivered.handledPendingKeys.has('ci:sha-99')).toBe(true);
+    h1.driver.dispose();
+
+    const h2 = makeDriverHarness({
+      preCompressSession: async () => {
+        throw new Error('precompress crashed');
+      },
+    });
+    const out2 = await h2.driver.handlePrWatchState({
+      state: h2.state,
+      recipient: h2.recipient,
+      pending: h2.pending,
+    });
+    expect(out2.deferredPendingKeys.has('ci:sha-99')).toBe(true);
+    await vi.waitFor(() => expect(h2.deliverPrompt).toHaveBeenCalledTimes(1));
+    h2.driver.dispose();
+  });
+
+  it('re-asserts runtime generationGuard after preCompressSession before calling deliverPrompt', async () => {
+    let precompressCalled = false;
+    const closeRef = { close: () => {} };
+    const h = makeDriverHarness({
+      preCompressSession: async () => {
+        precompressCalled = true;
+        closeRef.close();
+      },
+    });
+    closeRef.close = () => h.guard.close();
+
+    const out = await h.driver.handlePrWatchState({
+      state: h.state,
+      recipient: h.recipient,
+      pending: h.pending,
+    });
+    expect(out.deferredPendingKeys.has('ci:sha-99')).toBe(true);
+    await vi.waitFor(() => expect(precompressCalled).toBe(true));
+    // Give the post-preCompressSession microtask a chance to settle; closed
+    // generation guard must abort before deliverPrompt is ever called.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.deliverPrompt).not.toHaveBeenCalled();
+    h.driver.dispose();
   });
 });

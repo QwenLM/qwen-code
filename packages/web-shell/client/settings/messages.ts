@@ -870,6 +870,27 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.worktree.maxRetained': '保留的会话 Worktree 上限',
   'settings.description.worktree.maxRetained':
     '每个归属唯一的管理根保留最近相应数量的合规会话 worktree，默认 15。活跃及置顶会话不占删除候选配额。设为 0 只关闭自动清扫，不禁止显式恢复快照。归属不明、根重叠或配置不可读时保留；不顺带删除孤儿快照。不影响工具/agent worktree。',
+  'settings.label.serve.autofixPr': 'PR 自动修复编排',
+  'settings.description.serve.autofixPr':
+    'Daemon 侧 PR 自动修复中央调度、并发上限、合入收尾与模型路由配置（仅用户级，重启生效）。',
+  'settings.label.autofixPr': 'PR 自动修复轮次默认策略',
+  'settings.description.autofixPr':
+    'PR 自动修复监听的默认轮次指令、主动审计、推送上限与自动预压缩配置（仅用户级，热生效）。',
+  'settings.label.autofixPr.defaultInstructions': 'PR 自动修复默认指令',
+  'settings.description.autofixPr.defaultInstructions':
+    '未显式提供指令时，/autofix-pr 监听默认注入的轮次修复指令。',
+  'settings.label.autofixPr.auditOnStart': '启动时主动自审',
+  'settings.description.autofixPr.auditOnStart':
+    '即使暂无外部评审或 CI 阻塞，也在首轮主动触发一次自审。',
+  'settings.label.autofixPr.maxPushes': '最大自动推送次数',
+  'settings.description.autofixPr.maxPushes':
+    '单次 /autofix-pr 监听允许的自动推送上限（1–100）。',
+  'settings.label.autofixPr.autoCompressBeforeRound': '轮次边界自动预压缩',
+  'settings.description.autofixPr.autoCompressBeforeRound':
+    '新一轮 PR 修复开始前，会话空闲且上下文达到阈值时自动触发压缩。',
+  'settings.label.autofixPr.autoCompressContextRatio': '自动预压缩上下文阈值',
+  'settings.description.autofixPr.autoCompressContextRatio':
+    '触发轮次前预压缩的上下文占比阈值（0.20–0.95）。',
 };
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
@@ -1475,6 +1496,30 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.worktree.maxRetained': 'Лимит сохраняемых worktree',
   'settings.description.worktree.maxRetained':
     'Для каждого управляемого корня с уникальным владельцем сохраняйте до N самых недавних worktree для сеансов (по умолчанию N = 15). Активные и закреплённые сессии не входят в квоту на удаление. Значение 0 отключает только автоматическую очистку, но не явное восстановление снимков. При неясном владельце, перекрывающихся корнях или нечитаемой конфигурации состояние сохраняется. Сиротские снимки не удаляются. Рабочие деревья инструментов и агентов не затрагиваются.',
+  'settings.label.serve.autofixPr': 'Оркестрация PR Autofix',
+  'settings.description.serve.autofixPr':
+    'Центральный планировщик PR Autofix демона, лимит параллельных раундов, закрытие после слияния и маршрутизация моделей (только уровень User, требуется перезапуск).',
+  'settings.label.autofixPr': 'Профиль раундов PR Autofix',
+  'settings.description.autofixPr':
+    'Параметры по умолчанию для циклов /autofix-pr: инструкции, аудит при старте, лимит push и авто-сжатие (только уровень User, применяется сразу).',
+  'settings.label.autofixPr.defaultInstructions':
+    'Инструкции PR Autofix по умолчанию',
+  'settings.description.autofixPr.defaultInstructions':
+    'Инструкции по умолчанию для раундов /autofix-pr, если явные инструкции не переданы.',
+  'settings.label.autofixPr.auditOnStart': 'Аудит при запуске',
+  'settings.description.autofixPr.auditOnStart':
+    'Запускать упреждающий первый раунд аудита даже при отсутствии внешних блокеров.',
+  'settings.label.autofixPr.maxPushes': 'Максимум авто-push',
+  'settings.description.autofixPr.maxPushes':
+    'Максимальное число автоматических push за один цикл /autofix-pr (1–100).',
+  'settings.label.autofixPr.autoCompressBeforeRound':
+    'Авто-сжатие перед раундом',
+  'settings.description.autofixPr.autoCompressBeforeRound':
+    'Автоматически сжимать контекст простаивающей сессии перед новым раундом PR Autofix при достижении порога.',
+  'settings.label.autofixPr.autoCompressContextRatio':
+    'Порог авто-сжатия контекста',
+  'settings.description.autofixPr.autoCompressContextRatio':
+    'Доля заполнения контекста (0.20–0.95), при которой запускается сжатие перед раундом.',
 };
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {

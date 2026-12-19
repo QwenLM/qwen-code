@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
+  AUTOFIX_AUDIT_REASONING_EFFORT_VALUES,
   AUTOFIX_MAX_FALLBACK_MODELS,
   AUTOFIX_PR_SETTING_KEY,
   SERVE_AUTOFIX_PR_SETTING_KEY,
@@ -225,21 +226,57 @@ describe('autofix-pr-settings-model', () => {
       trustedBotReportMarkers: ['<!-- trusted-ci -->'],
     });
 
-    // Serve change preserves untouched audit extras like maxAuditRounds.
+    // Serve change preserves untouched audit extras like maxAuditRounds
+    // and repair extras like cooldownMs, and keeps default/none reasoningEffort.
+    const descriptorsWithExtras: DaemonSettingDescriptor[] = [
+      makeDescriptor(SERVE_AUTOFIX_PR_SETTING_KEY, {
+        centralDriver: false,
+        repair: { cooldownMs: 90_000 },
+        audit: {
+          enabled: false,
+          reasoningEffort: 'none',
+          maxAuditRounds: 6,
+          auditTimeoutMs: 120_000,
+        },
+      }),
+      makeDescriptor(AUTOFIX_PR_SETTING_KEY, {
+        maxPushes: 20,
+        trustedBotReportMarkers: ['<!-- trusted-ci -->'],
+      }),
+    ];
+    const initialWithExtras = extractAutofixPrSettingsDraft(
+      descriptorsWithExtras,
+    );
+    expect(initialWithExtras.serve.audit.reasoningEffort).toBe('none');
+    expect(
+      createDefaultAutofixPrSettingsDraft().serve.audit.reasoningEffort,
+    ).toBe('max');
+    expect([...AUTOFIX_AUDIT_REASONING_EFFORT_VALUES]).toEqual([
+      'default',
+      'none',
+      'low',
+      'medium',
+      'high',
+      'max',
+      'xhigh',
+    ]);
+
     const serveOnly = {
-      ...initial,
-      serve: { ...initial.serve, centralDriver: true },
+      ...initialWithExtras,
+      serve: { ...initialWithExtras.serve, centralDriver: true },
     };
     const servePlan = diffAutofixPrSettingsDraft(
-      initial,
+      initialWithExtras,
       serveOnly,
-      descriptors,
+      descriptorsWithExtras,
     );
     expect(servePlan.serveChanged).toBe(true);
     expect(servePlan.roundChanged).toBe(false);
     expect(servePlan.servePayload).toMatchObject({
       centralDriver: true,
+      repair: { cooldownMs: 90_000 },
       audit: {
+        reasoningEffort: 'none',
         maxAuditRounds: 6,
         auditTimeoutMs: 120_000,
       },

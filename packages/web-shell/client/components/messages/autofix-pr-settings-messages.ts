@@ -48,9 +48,12 @@ export interface AutofixPrSettingsMessages {
   auditReasoningEffortDescription: string;
   auditAdversarialLabel: string;
   auditAdversarialDescription: string;
+  effortDefault: string;
+  effortNone: string;
   effortLow: string;
   effortMedium: string;
   effortHigh: string;
+  effortMax: string;
   effortXhigh: string;
   modelIdPlaceholder: string;
   fallbackInputPlaceholder: string;
@@ -152,9 +155,12 @@ const EN_MESSAGES: AutofixPrSettingsMessages = {
   auditAdversarialLabel: 'Adversarial Red-Team Pass',
   auditAdversarialDescription:
     'Run Stage 2 adversarial review after open-ended passes are clean.',
+  effortDefault: 'Default',
+  effortNone: 'None',
   effortLow: 'Low',
   effortMedium: 'Medium',
   effortHigh: 'High',
+  effortMax: 'Max',
   effortXhigh: 'Extra high',
   modelIdPlaceholder: 'model(provider), e.g. deepseek-v4.1-flash(idealab)',
   fallbackInputPlaceholder: 'Add model(provider), comma-separated…',
@@ -262,9 +268,12 @@ const ZH_CN_MESSAGES: AutofixPrSettingsMessages = {
   auditReasoningEffortDescription: '只读审计轮次请求的推理深度档位。',
   auditAdversarialLabel: '启用对抗式红队复审',
   auditAdversarialDescription: '无方向审计通过后追加一轮对抗式漏洞与回归检查。',
+  effortDefault: '默认（default）',
+  effortNone: '关闭（none）',
   effortLow: '低（low）',
   effortMedium: '中（medium）',
   effortHigh: '高（high）',
+  effortMax: '最高（max）',
   effortXhigh: '极高（xhigh）',
   modelIdPlaceholder: '输入 model(provider)，例如 deepseek-v4.1-flash(idealab)',
   fallbackInputPlaceholder: '输入 model(provider)，支持逗号分隔…',
@@ -369,6 +378,9 @@ const ZH_TW_MESSAGES: AutofixPrSettingsMessages = {
   auditReasoningEffortDescription: '唯讀審計輪次請求的推理深度檔位。',
   auditAdversarialLabel: '啟用對抗式紅隊複審',
   auditAdversarialDescription: '無方向審計通過後追加一輪對抗式漏洞與回歸檢查。',
+  effortDefault: '預設（default）',
+  effortNone: '關閉（none）',
+  effortMax: '最高（max）',
   modelIdPlaceholder: '輸入 model(provider)，例如 deepseek-v4.1-flash(idealab)',
   fallbackInputPlaceholder: '輸入 model(provider)，支援逗號分隔…',
   fallbackAddButton: '新增',

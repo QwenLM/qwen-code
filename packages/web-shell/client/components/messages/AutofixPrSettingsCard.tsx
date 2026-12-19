@@ -944,12 +944,16 @@ export function AutofixPrSettingsCard({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="default">
+                      {messages.effortDefault}
+                    </SelectItem>
+                    <SelectItem value="none">{messages.effortNone}</SelectItem>
                     <SelectItem value="low">{messages.effortLow}</SelectItem>
                     <SelectItem value="medium">
                       {messages.effortMedium}
                     </SelectItem>
                     <SelectItem value="high">{messages.effortHigh}</SelectItem>
-                    <SelectItem value="max">Max</SelectItem>
+                    <SelectItem value="max">{messages.effortMax}</SelectItem>
                     <SelectItem value="xhigh">
                       {messages.effortXhigh}
                     </SelectItem>

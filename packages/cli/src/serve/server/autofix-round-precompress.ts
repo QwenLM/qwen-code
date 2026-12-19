@@ -36,13 +36,13 @@ const MIN_REPAIR_COOLDOWN_MS = 5_000;
 const MAX_REPAIR_COOLDOWN_MS = 3_600_000;
 const MIN_MAX_PUSHES = 1;
 const MAX_MAX_PUSHES = 100;
-const MIN_AUDIT_CLEAN_ROUNDS = 0;
+const MIN_AUDIT_CLEAN_ROUNDS = 1;
 const MAX_AUDIT_CLEAN_ROUNDS = 5;
 const MIN_AUDIT_ROUNDS = 1;
 const MAX_AUDIT_ROUNDS = 10;
 const MIN_CONCURRENT_AUDITS = 1;
 const MAX_CONCURRENT_AUDITS = 8;
-const MIN_AUDIT_TIMEOUT_MS = 30_000;
+const MIN_AUDIT_TIMEOUT_MS = 60_000;
 const MAX_AUDIT_TIMEOUT_MS = 3_600_000;
 const MIN_TRUSTED_MARKER_CHARS = 4;
 const MAX_TRUSTED_MARKER_CHARS = 200;
@@ -1029,15 +1029,21 @@ export function createCentralDriverPrecompressHook(
   workspaceCwd: string;
   prKey: string;
 }) => Promise<AutofixRoundPrecompressResult> {
-  const runtimeBySession = new Map<string, CentralDriverPrecompressRuntime>();
-  const prKeyBySession = new Map<string, string>();
+  const activeContextBySession = new Map<
+    string,
+    { runtime: CentralDriverPrecompressRuntime; prKey: string }
+  >();
   const precompressor = createAutofixRoundPrecompressor({
     compactSession: async (sessionId, { signal }) => {
-      const runtime = runtimeBySession.get(sessionId);
-      const prKey = prKeyBySession.get(sessionId) ?? '';
-      if (!runtime) return;
-      runtime.generationGuard?.assertOpen();
-      await deps.admitCompressPrompt({ runtime, sessionId, prKey, signal });
+      const ctx = activeContextBySession.get(sessionId);
+      if (!ctx) return;
+      ctx.runtime.generationGuard?.assertOpen();
+      await deps.admitCompressPrompt({
+        runtime: ctx.runtime,
+        sessionId,
+        prKey: ctx.prKey,
+        signal,
+      });
     },
     ...(deps.log ? { log: deps.log } : {}),
     ...(deps.minCooldownMs !== undefined
@@ -1058,10 +1064,16 @@ export function createCentralDriverPrecompressHook(
     if (!config.autoCompressBeforeRound) {
       return { action: 'skipped', reason: 'disabled' };
     }
-    const summary =
-      typeof runtime.bridge.getSessionSummary === 'function'
-        ? runtime.bridge.getSessionSummary(sessionId)
-        : undefined;
+    let summary:
+      | { hasActivePrompt?: boolean; pendingPromptCount?: number }
+      | undefined;
+    if (typeof runtime.bridge.getSessionSummary === 'function') {
+      try {
+        summary = runtime.bridge.getSessionSummary(sessionId);
+      } catch {
+        summary = undefined;
+      }
+    }
     const isIdle =
       summary !== undefined &&
       !summary.hasActivePrompt &&
@@ -1089,8 +1101,11 @@ export function createCentralDriverPrecompressHook(
         contextUsageRatio = undefined;
       }
     }
-    runtimeBySession.set(sessionId, runtime);
-    prKeyBySession.set(sessionId, prKey);
+    const context = { runtime, prKey };
+    const ownsContext = !activeContextBySession.has(sessionId);
+    if (ownsContext) {
+      activeContextBySession.set(sessionId, context);
+    }
     try {
       return await precompressor.maybePreCompress({
         sessionId,
@@ -1100,8 +1115,9 @@ export function createCentralDriverPrecompressHook(
         config,
       });
     } finally {
-      runtimeBySession.delete(sessionId);
-      prKeyBySession.delete(sessionId);
+      if (ownsContext && activeContextBySession.get(sessionId) === context) {
+        activeContextBySession.delete(sessionId);
+      }
     }
   };
 }

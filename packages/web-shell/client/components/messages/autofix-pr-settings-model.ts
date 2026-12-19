@@ -51,6 +51,8 @@ export const AUTOFIX_ON_MERGED_VALUES = [
 export type AutofixOnMergedMode = (typeof AUTOFIX_ON_MERGED_VALUES)[number];
 
 export const AUTOFIX_AUDIT_REASONING_EFFORT_VALUES = [
+  'default',
+  'none',
   'low',
   'medium',
   'high',
@@ -251,7 +253,7 @@ export function createDefaultAutofixPrSettingsDraft(): AutofixPrSettingsDraft {
         enabled: false,
         modelServiceId: '',
         fallbackModelServiceIds: [],
-        reasoningEffort: 'high',
+        reasoningEffort: 'max',
         adversarial: true,
       },
     },
@@ -609,6 +611,13 @@ export function buildServeAutofixPrPayload(
   existingRaw?: unknown,
 ): Record<string, unknown> {
   const existingRec = isPlainRecord(existingRaw) ? existingRaw : {};
+  const existingRepair = isPlainRecord(existingRec['repair'])
+    ? existingRec['repair']
+    : {};
+  const preservedRepairExtras: Record<string, unknown> = {};
+  if (existingRepair['cooldownMs'] !== undefined) {
+    preservedRepairExtras['cooldownMs'] = existingRepair['cooldownMs'];
+  }
   const existingAudit = isPlainRecord(existingRec['audit'])
     ? existingRec['audit']
     : {};
@@ -631,6 +640,7 @@ export function buildServeAutofixPrPayload(
     deleteMergedBranch:
       draft.onMerged === 'safe_closeout' ? draft.deleteMergedBranch : false,
     repair: {
+      ...preservedRepairExtras,
       modelServiceId: draft.repair.modelServiceId.trim(),
       fallbackModelServiceIds: draft.repair.fallbackModelServiceIds.map((id) =>
         id.trim(),
