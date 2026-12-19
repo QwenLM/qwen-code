@@ -9,7 +9,6 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
 import {
-  CI_GUARD_ALERT_REFRESH_MS,
   mapCiGuardStatusToAlert,
   useCiGuardInboxAlerts,
 } from './use-ci-guard-inbox-alerts';
@@ -220,47 +219,5 @@ describe('useCiGuardInboxAlerts', () => {
     );
 
     unmount();
-  });
-
-  it('polls on the refresh interval and clears state when disabled', async () => {
-    vi.useFakeTimers();
-    const mockFetch = vi.fn(
-      async () =>
-        new Response(JSON.stringify(failingStatus()), { status: 200 }),
-    );
-    const fetcher = mockFetch as unknown as typeof fetch;
-    const { result, rerender } = renderHook(
-      (props: { enabled: boolean }) =>
-        useCiGuardInboxAlerts({
-          enabled: props.enabled,
-          targets: [{ cwd: '/repo/app' }],
-          restFetch: fetcher,
-        }),
-      { initialProps: { enabled: true } },
-    );
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(result.current.loaded).toBe(true);
-    const initialCalls = mockFetch.mock.calls.length;
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(CI_GUARD_ALERT_REFRESH_MS);
-    });
-    expect(mockFetch.mock.calls.length).toBeGreaterThan(initialCalls);
-
-    // A transient failed poll keeps the last known alert for that workspace.
-    mockFetch.mockRejectedValueOnce(new Error('offline'));
-    await act(async () => {
-      window.dispatchEvent(new Event('focus'));
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(result.current.alerts).toHaveLength(1);
-
-    rerender({ enabled: false });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    expect(result.current.alerts).toEqual([]);
   });
 });

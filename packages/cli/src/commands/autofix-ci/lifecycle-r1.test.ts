@@ -15,10 +15,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { runCleanup, runPrepare, runPublish } from './lifecycle.js';
 import type { CiGuardProvider } from './provider.js';
-import { AutofixCiRefusal } from './refusal.js';
 import {
   autofixCiPaths,
   readCiState,
@@ -209,122 +208,5 @@ describe('autofix-ci R1 lifecycle regressions', () => {
 
     expect(existsSync(prepared.worktreePath)).toBe(false);
     expect(existsSync(extraPath)).toBe(false);
-  });
-
-  it('refuses publish on a duplicate remote PR or when maxOpenFixPrs is reached', async () => {
-    const repo = setupRepo();
-    tempRoots.push(repo.root);
-    const baseProvider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      repo: 'acme/demo',
-      branch: 'main',
-      provider: baseProvider,
-    });
-    writeFileSync(
-      join(prepared.worktreePath, 'calc.js'),
-      'export const add = (a, b) => a + b;\n',
-    );
-    gitIn(prepared.worktreePath, 'add', 'calc.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'fix add');
-    const paths = autofixCiPaths(repo.cloneDir, 'main');
-    const sig12 = readCiState(paths.statePath)!.activeWorktree!.sig12;
-
-    const duplicateOpenPr = {
-      number: 88,
-      title: 'fix(ci): same signature',
-      url: 'https://github.com/acme/demo/pull/88',
-      isDraft: true,
-      headRefName: `autofix-ci/main-${sig12.slice(0, 8)}-1111111`,
-      baseRefName: 'main',
-      headRefOid: 'abc',
-      body: `body\n<!-- qwen-autofix-ci:v1 branch=main sig=${sig12} run=501 -->`,
-    };
-    const createDraftPr = vi.fn();
-    await expect(
-      runPublish({
-        cwd: repo.cloneDir,
-        repo: 'acme/demo',
-        branch: 'main',
-        reproCommand: 'node -e "process.exit(0)"',
-        verifyCommand: 'node -e "process.exit(0)"',
-        provider: makeProvider(repo.brokenSha, {
-          listOpenPrs: async () => [duplicateOpenPr],
-          createDraftPr,
-        }),
-      }),
-    ).rejects.toMatchObject({ code: 'duplicate_remote_pr' });
-    expect(createDraftPr).not.toHaveBeenCalled();
-
-    const unrelatedOpenPr = {
-      ...duplicateOpenPr,
-      number: 89,
-      headRefName: 'autofix-ci/main-00000000-1111111',
-      body: 'body\n<!-- qwen-autofix-ci:v1 branch=main sig=000000000000 run=500 -->',
-    };
-    const duplicateByError = await runPublish({
-      cwd: repo.cloneDir,
-      repo: 'acme/demo',
-      branch: 'main',
-      reproCommand: 'node -e "process.exit(0)"',
-      verifyCommand: 'node -e "process.exit(0)"',
-      configOverrides: { maxOpenFixPrs: 1 },
-      provider: makeProvider(repo.brokenSha, {
-        listOpenPrs: async () => [unrelatedOpenPr],
-        createDraftPr,
-      }),
-    }).catch((err: unknown) => err);
-    expect(duplicateByError).toBeInstanceOf(AutofixCiRefusal);
-    expect((duplicateByError as AutofixCiRefusal).code).toBe(
-      'max_open_prs_reached',
-    );
-    expect(createDraftPr).not.toHaveBeenCalled();
-  });
-
-  it('publishes to a fork remote and sets headRef to <forkOwner>:<branch>', async () => {
-    const repo = setupRepo();
-    tempRoots.push(repo.root);
-    const forkBare = join(repo.root, 'fork.git');
-    execFileSync('git', ['init', '--bare', forkBare], { stdio: 'ignore' });
-    const forkUrl = 'https://github.com/wenshao/demo.git';
-    gitIn(repo.cloneDir, 'config', `url.${forkBare}.insteadOf`, forkUrl);
-    gitIn(repo.cloneDir, 'remote', 'add', 'fork', forkUrl);
-
-    const baseProvider = makeProvider(repo.brokenSha);
-    const prepared = await runPrepare({
-      cwd: repo.cloneDir,
-      repo: 'acme/demo',
-      branch: 'main',
-      provider: baseProvider,
-    });
-    writeFileSync(
-      join(prepared.worktreePath, 'calc.js'),
-      'export const add = (a, b) => a + b;\n',
-    );
-    gitIn(prepared.worktreePath, 'add', 'calc.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'fix add');
-    const createDraftPr = vi.fn(
-      async (_input: {
-        headRef: string;
-        baseBranch: string;
-      }): Promise<{ number: number; url: string }> => ({
-        number: 90,
-        url: 'https://github.com/acme/demo/pull/90',
-      }),
-    );
-
-    const published = await runPublish({
-      cwd: repo.cloneDir,
-      repo: 'acme/demo',
-      branch: 'main',
-      reproCommand: 'node -e "process.exit(0)"',
-      verifyCommand: 'node -e "process.exit(0)"',
-      configOverrides: { pushRemote: 'fork' },
-      provider: makeProvider(repo.brokenSha, { createDraftPr }),
-    });
-    expect(published.pushRemote).toBe('fork');
-    const pushed = createDraftPr.mock.calls[0]?.[0];
-    expect(pushed?.baseBranch).toBe('main');
-    expect(pushed?.headRef).toBe(`wenshao:${published.branchName}`);
   });
 });

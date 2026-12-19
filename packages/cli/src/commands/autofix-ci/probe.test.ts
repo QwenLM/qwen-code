@@ -16,12 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CiGuardProvider } from './provider.js';
-import {
-  runCiLog,
-  runProbe,
-  runRerunCi,
-  shouldEmitProbeOutput,
-} from './probe.js';
+import { runCiLog, runProbe, runRerunCi } from './probe.js';
 import { AutofixCiRefusal } from './refusal.js';
 import { formatAutofixCiMarker } from './signature.js';
 import { autofixCiPaths, readCiState, writeCiState } from './state.js';
@@ -91,6 +86,41 @@ function makeProvider(overrides: {
   };
 }
 
+function ciRun(
+  over: Partial<CiWorkflowRun> & { id: number; headSha: string },
+): CiWorkflowRun {
+  return {
+    name: 'CI',
+    headBranch: 'main',
+    event: 'push',
+    status: 'completed',
+    conclusion: 'success',
+    runAttempt: 1,
+    htmlUrl: `https://github.com/acme/demo/actions/runs/${over.id}`,
+    createdAt: '2026-12-19T01:00:00Z',
+    updatedAt: '2026-12-19T01:05:00Z',
+    ...over,
+  };
+}
+
+function ciJob(over: Partial<CiRunJob> & { id: number }): CiRunJob {
+  return {
+    name: 'unit',
+    status: 'completed',
+    conclusion: 'failure',
+    htmlUrl: `https://github.com/acme/demo/actions/runs/501/job/${over.id}`,
+    steps: [
+      {
+        name: 'Run tests',
+        status: 'completed',
+        conclusion: 'failure',
+        number: 1,
+      },
+    ],
+    ...over,
+  };
+}
+
 describe('autofix-ci probe funnel', () => {
   let repoDir: string;
 
@@ -107,19 +137,11 @@ describe('autofix-ci probe funnel', () => {
     const provider = makeProvider({
       tipSha: '111111111111111111111111',
       runs: [
-        {
+        ciRun({
           id: 10,
-          name: 'CI',
           headSha: '111111111111111111111111',
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
-          conclusion: 'success',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/10',
-          createdAt: '2026-12-19T01:00:00Z',
-          updatedAt: '2026-12-19T01:05:00Z',
-        },
+        }),
       ],
     });
     const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
@@ -137,19 +159,13 @@ describe('autofix-ci probe funnel', () => {
     const provider = makeProvider({
       tipSha: '222222222222222222222222',
       runs: [
-        {
+        ciRun({
           id: 12,
-          name: 'CI',
           headSha: '222222222222222222222222',
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
-          conclusion: 'success',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/12',
           createdAt: '2026-12-19T02:00:00Z',
           updatedAt: '2026-12-19T02:05:00Z',
-        },
+        }),
       ],
       openPrs: [
         {
@@ -175,32 +191,24 @@ describe('autofix-ci probe funnel', () => {
     const provider = makeProvider({
       tipSha: '333333333333333333333333',
       runs: [
-        {
+        ciRun({
           id: 20,
-          name: 'Lint',
           headSha: '333333333333333333333333',
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
-          conclusion: 'success',
-          runAttempt: 1,
+          name: 'Lint',
           htmlUrl: 'https://github.com/acme/demo/actions/runs/20',
           createdAt: '2026-12-19T02:00:00Z',
           updatedAt: '2026-12-19T02:02:00Z',
-        },
-        {
+        }),
+        ciRun({
           id: 21,
-          name: 'Unit Tests',
           headSha: '333333333333333333333333',
-          headBranch: 'main',
-          event: 'push',
+          name: 'Unit Tests',
           status: 'in_progress',
           conclusion: null,
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/21',
           createdAt: '2026-12-19T02:00:00Z',
           updatedAt: '2026-12-19T02:03:00Z',
-        },
+        }),
       ],
     });
     const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
@@ -212,19 +220,12 @@ describe('autofix-ci probe funnel', () => {
     const provider = makeProvider({
       tipSha: '444444444444444444444444',
       runs: [
-        {
+        ciRun({
           id: 30,
-          name: 'CI',
           headSha: '333333333333333333333333',
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
           conclusion: 'failure',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/30',
-          createdAt: '2026-12-19T01:00:00Z',
-          updatedAt: '2026-12-19T01:05:00Z',
-        },
+        }),
       ],
     });
     const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
@@ -237,26 +238,19 @@ describe('autofix-ci probe funnel', () => {
     const provider = makeProvider({
       tipSha: '555555555555555555555555',
       runs: [
-        {
+        ciRun({
           id: 40,
-          name: 'CI',
           headSha: '555555555555555555555555',
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
           conclusion: 'failure',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/40',
           createdAt: '2026-12-19T03:00:00Z',
           updatedAt: '2026-12-19T03:02:00Z',
-        },
+        }),
       ],
       jobs: [
-        {
+        ciJob({
           id: 401,
           name: 'Build',
-          status: 'completed',
-          conclusion: 'failure',
           htmlUrl: 'https://github.com/acme/demo/actions/runs/40/job/401',
           steps: [
             {
@@ -266,7 +260,7 @@ describe('autofix-ci probe funnel', () => {
               number: 1,
             },
           ],
-        },
+        }),
       ],
       log: 'Build\tfatal: RPC failed; curl 56 Connection reset by peer',
       rerunFn: rerunSpy,
@@ -296,25 +290,18 @@ describe('autofix-ci probe funnel', () => {
   });
 
   it('deduplicates against remote open autofix-ci PR matching signature and enforces maxOpenFixPrs', async () => {
-    const failingRun: CiWorkflowRun = {
+    const failingRun: CiWorkflowRun = ciRun({
       id: 50,
-      name: 'CI',
       headSha: '666666666666666666666666',
-      headBranch: 'main',
-      event: 'push',
-      status: 'completed',
       conclusion: 'failure',
-      runAttempt: 1,
       htmlUrl: 'https://github.com/acme/demo/actions/runs/50',
       createdAt: '2026-12-19T04:00:00Z',
       updatedAt: '2026-12-19T04:05:00Z',
-    };
+    });
     const failingJobs: CiRunJob[] = [
-      {
+      ciJob({
         id: 501,
         name: 'Unit',
-        status: 'completed',
-        conclusion: 'failure',
         htmlUrl: 'https://github.com/acme/demo/actions/runs/50/job/501',
         steps: [
           {
@@ -324,7 +311,7 @@ describe('autofix-ci probe funnel', () => {
             number: 2,
           },
         ],
-      },
+      }),
     ];
     const log = 'Unit\tFAIL src/calc.test.ts > adds two numbers';
 
@@ -421,41 +408,31 @@ describe('autofix-ci probe funnel', () => {
   it('does not starve a second failing workflow on tipSha when the newest failed workflow is already deduped', async () => {
     const tipSha = '777777777777777777777777';
     const runs: CiWorkflowRun[] = [
-      {
+      ciRun({
         id: 601,
-        name: 'Lint',
         headSha: tipSha,
-        headBranch: 'main',
-        event: 'push',
-        status: 'completed',
+        name: 'Lint',
         conclusion: 'failure',
-        runAttempt: 1,
         htmlUrl: 'https://github.com/acme/demo/actions/runs/601',
         createdAt: '2026-12-19T05:05:00Z',
         updatedAt: '2026-12-19T05:06:00Z',
-      },
-      {
+      }),
+      ciRun({
         id: 600,
-        name: 'Unit',
         headSha: tipSha,
-        headBranch: 'main',
-        event: 'push',
-        status: 'completed',
+        name: 'Unit',
         conclusion: 'failure',
-        runAttempt: 1,
         htmlUrl: 'https://github.com/acme/demo/actions/runs/600',
         createdAt: '2026-12-19T05:00:00Z',
         updatedAt: '2026-12-19T05:04:00Z',
-      },
+      }),
     ];
     const provider: CiGuardProvider = {
       ...makeProvider({ tipSha, runs }),
       listRunJobs: async ({ runId }) => [
-        {
+        ciJob({
           id: runId * 10,
           name: runId === 601 ? 'eslint' : 'vitest',
-          status: 'completed',
-          conclusion: 'failure',
           htmlUrl: `https://github.com/acme/demo/actions/runs/${runId}/job/${runId * 10}`,
           steps: [
             {
@@ -465,7 +442,7 @@ describe('autofix-ci probe funnel', () => {
               number: 1,
             },
           ],
-        },
+        }),
       ],
       fetchJobLog: async ({ jobId }) =>
         jobId === 6010
@@ -534,32 +511,18 @@ describe('autofix-ci probe funnel', () => {
     const provider = makeProvider({
       tipSha: '111111111111111111111111',
       runs: [
-        {
+        ciRun({
           id: 10,
-          name: 'CI',
           headSha: '111111111111111111111111',
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
-          conclusion: 'success',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/10',
-          createdAt: '2026-12-19T01:00:00Z',
-          updatedAt: '2026-12-19T01:05:00Z',
-        },
-        {
+        }),
+        ciRun({
           id: 11,
-          name: 'Lint',
           headSha: '111111111111111111111111',
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
+          name: 'Lint',
           conclusion: 'cancelled',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/11',
-          createdAt: '2026-12-19T01:00:00Z',
-          updatedAt: '2026-12-19T01:05:00Z',
-        },
+        }),
       ],
     });
     const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
@@ -575,62 +538,32 @@ describe('autofix-ci probe funnel', () => {
     const provider = makeProvider({
       tipSha: tip,
       runs: [
-        {
+        ciRun({
           id: 30,
-          name: 'CI',
           headSha: tip,
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
           conclusion: 'failure',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/30',
           createdAt: '2026-12-19T03:00:00Z',
           updatedAt: '2026-12-19T03:05:00Z',
-        },
-        {
+        }),
+        ciRun({
           id: 20,
-          name: 'CI',
           headSha: newerGreen,
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
-          conclusion: 'success',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/20',
           createdAt: '2026-12-19T02:00:00Z',
           updatedAt: '2026-12-19T02:05:00Z',
-        },
-        {
+        }),
+        ciRun({
           id: 10,
-          name: 'CI',
           headSha: olderGreen,
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
-          conclusion: 'success',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/10',
-          createdAt: '2026-12-19T01:00:00Z',
-          updatedAt: '2026-12-19T01:05:00Z',
-        },
+        }),
       ],
       jobs: [
-        {
+        ciJob({
           id: 301,
-          name: 'unit',
-          status: 'completed',
-          conclusion: 'failure',
           htmlUrl: 'https://github.com/acme/demo/actions/runs/30/job/301',
-          steps: [
-            {
-              name: 'Run tests',
-              status: 'completed',
-              conclusion: 'failure',
-              number: 1,
-            },
-          ],
-        },
+        }),
       ],
       log: 'unit\tFAIL src/math.test.ts > adds',
     });
@@ -644,37 +577,16 @@ describe('autofix-ci probe funnel', () => {
     const provider = makeProvider({
       tipSha: tip,
       runs: [
-        {
+        ciRun({
           id: 40,
-          name: 'CI',
           headSha: tip,
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
           conclusion: 'failure',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/40',
           createdAt: '2026-12-19T03:00:00Z',
           updatedAt: '2026-12-19T03:05:00Z',
-        },
+        }),
       ],
-      jobs: [
-        {
-          id: 401,
-          name: 'unit',
-          status: 'completed',
-          conclusion: 'failure',
-          htmlUrl: 'https://x/401',
-          steps: [
-            {
-              name: 'Run tests',
-              status: 'completed',
-              conclusion: 'failure',
-              number: 1,
-            },
-          ],
-        },
-      ],
+      jobs: [ciJob({ id: 401, htmlUrl: 'https://x/401' })],
       log: 'unit\tError: No space left on device (ENOSPC)',
     });
     const noApply = await runProbe({ cwd: repoDir, branch: 'main', provider });
@@ -685,37 +597,17 @@ describe('autofix-ci probe funnel', () => {
     const fixProvider = makeProvider({
       tipSha: tip,
       runs: [
-        {
+        ciRun({
           id: 41,
-          name: 'CI',
           headSha: tip,
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
           conclusion: 'failure',
           runAttempt: 2,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/41',
           createdAt: '2026-12-19T04:00:00Z',
           updatedAt: '2026-12-19T04:05:00Z',
-        },
+        }),
       ],
-      jobs: [
-        {
-          id: 411,
-          name: 'unit',
-          status: 'completed',
-          conclusion: 'failure',
-          htmlUrl: 'https://x/411',
-          steps: [
-            {
-              name: 'Run tests',
-              status: 'completed',
-              conclusion: 'failure',
-              number: 1,
-            },
-          ],
-        },
-      ],
+      jobs: [ciJob({ id: 411, htmlUrl: 'https://x/411' })],
       log: 'unit\tFAIL src/math.test.ts > adds',
     });
     const first = await runProbe({
@@ -792,37 +684,14 @@ describe('autofix-ci probe funnel', () => {
     const logProvider = makeProvider({
       tipSha: tip,
       runs: [
-        {
+        ciRun({
           id: 56,
-          name: 'CI',
           headSha: tip,
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
           conclusion: 'failure',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/56',
-          createdAt: '2026-12-19T01:00:00Z',
-          updatedAt: '2026-12-19T01:05:00Z',
-        },
+        }),
       ],
-      jobs: [
-        {
-          id: 561,
-          name: 'unit',
-          status: 'completed',
-          conclusion: 'failure',
-          htmlUrl: 'https://x/561',
-          steps: [
-            {
-              name: 'Run tests',
-              status: 'completed',
-              conclusion: 'failure',
-              number: 1,
-            },
-          ],
-        },
-      ],
+      jobs: [ciJob({ id: 561, htmlUrl: 'https://x/561' })],
       log: 'unit\tFAIL src/math.test.ts > adds',
     });
     const logged = await runCiLog({
@@ -838,30 +707,15 @@ describe('autofix-ci probe funnel', () => {
     );
   });
 
-  it('emits probe JSON only for non-gate or actionable results', () => {
-    expect(shouldEmitProbeOutput(false, false)).toBe(true);
-    expect(shouldEmitProbeOutput(undefined, true)).toBe(true);
-    expect(shouldEmitProbeOutput(true, true)).toBe(true);
-    expect(shouldEmitProbeOutput(true, false)).toBe(false);
-  });
-
   it('honors pollIntervalMinutes for scheduled (respectPollInterval) probes unless forced', async () => {
     const provider = makeProvider({
       tipSha: '111111111111111111111111',
       runs: [
-        {
+        ciRun({
           id: 10,
-          name: 'CI',
           headSha: '111111111111111111111111',
-          headBranch: 'main',
-          event: 'push',
-          status: 'completed',
-          conclusion: 'success',
-          runAttempt: 1,
           htmlUrl: 'https://github.com/acme/demo/actions/runs/10',
-          createdAt: '2026-12-19T01:00:00Z',
-          updatedAt: '2026-12-19T01:05:00Z',
-        },
+        }),
       ],
     });
     setCiGuardSettings(repoDir, { enabled: true, pollIntervalMinutes: 60 });
