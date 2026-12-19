@@ -937,7 +937,15 @@ public enum SurfaceRegistry {
             "/internal/managed-tool-publications/v1/sessions/{sessionId}"
                     + "/publications/{publicationId}/range",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
-            EnumSet.of(Capability.PUB_RANGE));
+            EnumSet.of(Capability.PUB_RANGE)),
+    WEBSHELL_STATUS_USAGE_QUERY(Method.POST,
+            "/api/agent/web-shell/v1/status/usage/query",
+            Surface.WEBSHELL, RuleClass.WORKSPACE_DISCOVERY,
+            EnumSet.of(Capability.STATUS_USAGE_QUERY)),
+    WEBSHELL_STATUS_PERFORMANCE_QUERY(Method.POST,
+            "/api/agent/web-shell/v1/status/performance/query",
+            Surface.WEBSHELL, RuleClass.WORKSPACE_DISCOVERY,
+            EnumSet.of(Capability.STATUS_PERFORMANCE_QUERY));
 
     private final String method;
     private final String template;
@@ -1168,7 +1176,9 @@ public enum SurfaceRegistry {
         PUB_ADMISSION_PREPARE,
         PUB_RECEIPT_VERIFY,
         PUB_RECEIPT_COMMIT,
-        PUB_RANGE
+        PUB_RANGE,
+        STATUS_USAGE_QUERY,
+        STATUS_PERFORMANCE_QUERY
     }
 
     /**

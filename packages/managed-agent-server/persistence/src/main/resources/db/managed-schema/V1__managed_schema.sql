@@ -1856,3 +1856,46 @@ CREATE TABLE ma_tenant_quota (
 CREATE INDEX idx_ma_turn_tenant_status_modified ON ma_turn (tenant_id, status, gmt_modified);
 
 CREATE INDEX idx_ma_runtime_workspace_active ON ma_runtime_binding (tenant_id, workspace_id, last_active_at);
+
+-- S2: managed-usage-rollup
+CREATE TABLE ma_usage_rollup_hourly (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
+    bucket_hour_ms BIGINT UNSIGNED NOT NULL COMMENT 'UTC hour start timestamp in Unix epoch milliseconds.',
+    workspace_id VARCHAR(128) NOT NULL COMMENT 'Workspace identity within the tenant.',
+    source_kind VARCHAR(32) NOT NULL COMMENT 'Rollup traffic source: main, side_query, sub_session, or schedule.',
+    model_key CHAR(64) NOT NULL COMMENT 'Canonical opaque model key within the tenant.',
+    model_display_name VARCHAR(256) NOT NULL COMMENT 'Safe user-visible model display name.',
+    requests_total BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total settled model requests in this hourly bucket.',
+    requests_success BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total succeeded model requests in this hourly bucket.',
+    requests_error BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total non-success model requests in this hourly bucket.',
+    prompt_tokens BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated prompt tokens across settled requests.',
+    output_tokens BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated output tokens across settled requests.',
+    cached_tokens BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated cached input tokens reported by cache-aware models.',
+    cache_known_prompt_tokens BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated prompt tokens for requests that reported cache metrics.',
+    cache_known_requests BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Count of requests that reported cache metrics.',
+    total_ttft_ms BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated time-to-first-token in milliseconds.',
+    ttft_count BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Count of requests contributing to total_ttft_ms.',
+    total_generation_ms BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated generation duration in milliseconds.',
+    generation_count BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Count of requests contributing to total_generation_ms.',
+    throughput_output_tokens BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated output tokens for requests with valid timing windows.',
+    throughput_ttft_ms BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated TTFT in milliseconds for requests with valid timing windows.',
+    throughput_generation_ms BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated generation duration in milliseconds for requests with valid timing windows.',
+    backoff_retries BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total backoff retry attempts recorded in this hourly bucket.',
+    failures_429 BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total HTTP 429 rate-limit failures in this hourly bucket.',
+    failures_5xx BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total HTTP 5xx provider failures in this hourly bucket.',
+    failures_timeout BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total timeout failures in this hourly bucket.',
+    failures_other BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total other failures in this hourly bucket.',
+    runtime_provision_ms_sum BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated runtime provision duration in milliseconds.',
+    runtime_provision_count BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Count of runtime provision samples in this hourly bucket.',
+    claim_wait_ms_sum BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Accumulated queue claim wait duration in milliseconds.',
+    claim_wait_count BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Count of queue claim wait samples in this hourly bucket.',
+    gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_usage_rollup_hourly_business_key UNIQUE (tenant_id, bucket_hour_ms, workspace_id, source_kind, model_key),
+    CONSTRAINT ck_ma_usage_rollup_hourly_source CHECK ((CASE source_kind WHEN 'main' THEN 4 WHEN 'side_query' THEN 10 WHEN 'sub_session' THEN 11 WHEN 'schedule' THEN 8 ELSE -1 END = CHAR_LENGTH(source_kind))),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_usage_rollup_hourly_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Hourly pre-aggregated tenant and Workspace model usage and performance SLO rollup.';
+
+CREATE INDEX idx_ma_usage_rollup_tenant_hour ON ma_usage_rollup_hourly (tenant_id, bucket_hour_ms);
+CREATE INDEX idx_ma_usage_rollup_tenant_ws_hour ON ma_usage_rollup_hourly (tenant_id, workspace_id, bucket_hour_ms);

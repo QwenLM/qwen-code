@@ -93,7 +93,15 @@ class ManagedSchemaTest {
             Map.entry("ma_wake_recovery_proof", List.of("tenant_id", "session_id")),
             Map.entry("ma_recovery_image", List.of("tenant_id", "session_id", "image_id")),
             Map.entry("ma_journal_pack", List.of("pack_id")),
-            Map.entry("ma_tenant_quota", List.of("tenant_id")));
+            Map.entry("ma_tenant_quota", List.of("tenant_id")),
+            Map.entry(
+                    "ma_usage_rollup_hourly",
+                    List.of(
+                            "tenant_id",
+                            "bucket_hour_ms",
+                            "workspace_id",
+                            "source_kind",
+                            "model_key")));
 
     @Test
     void journalPackRangesRemainUniqueUntilRetired() throws Exception {
