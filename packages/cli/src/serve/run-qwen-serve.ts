@@ -10,6 +10,7 @@ import {
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import {
   createServeExecutionSandboxController,
+  guardServeSandboxChannelSpawns,
   type ServeExecutionSandboxProbe,
 } from './execution-sandbox/guards.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
@@ -5652,8 +5653,9 @@ async function runQwenServeImpl(
       daemonWorkspaceHash,
       runtimeEffectiveEnv,
     );
-    const channelFactory = runtime.createSpawnChannelFactory(
-      channelFactoryOptions,
+    const channelFactory = guardServeSandboxChannelSpawns(
+      runtime.createSpawnChannelFactory(channelFactoryOptions),
+      pinnedExecutionSandbox,
     );
     const statusProvider = runtime.createDaemonStatusProvider({
       env: runtimeEffectiveEnv,
@@ -6977,8 +6979,9 @@ async function runQwenServeImpl(
         secondaryWorkspaceHash,
         secondaryEnv.effectiveEnv,
       );
-      const secondaryChannelFactory = runtime.createSpawnChannelFactory(
-        secondaryChannelFactoryOptions,
+      const secondaryChannelFactory = guardServeSandboxChannelSpawns(
+        runtime.createSpawnChannelFactory(secondaryChannelFactoryOptions),
+        pinnedExecutionSandbox,
       );
       const secondaryClientMcpSenderRegistry = new ClientMcpSenderRegistry();
       // Wire sub-session support for the secondary workspace too — without

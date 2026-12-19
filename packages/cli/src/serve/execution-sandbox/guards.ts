@@ -5,6 +5,7 @@
  */
 
 import type { Application, RequestHandler } from 'express';
+import type { ChannelFactory } from '@qwen-code/acp-bridge/channel';
 import {
   InvalidExecutionSandboxConfigError,
   readOperatorSandboxSettings,
@@ -531,6 +532,33 @@ export async function assertServeRuntimeExecutionSandbox(
       assertServeExecutionSandboxStartupAllowed(opts, { lspEnabled: true });
     }
   }
+}
+
+/**
+ * A freshly spawned `qwen --acp` child loads operator settings itself, so a
+ * policy changed after boot would give the daemon an unsandboxed child while
+ * it keeps advertising the pinned one. Re-read the operator policy per spawn
+ * and fail closed instead; applying a new policy still needs a daemon restart.
+ */
+export function guardServeSandboxChannelSpawns(
+  factory: ChannelFactory,
+  pinned: ExecutionSandboxSettings | undefined,
+): ChannelFactory {
+  if (!pinned) return factory;
+  const guarded: ChannelFactory = async (
+    workspaceCwd,
+    childEnvOverrides,
+    signal,
+    startup,
+  ) => {
+    assertServeExecutionSandboxPolicyMatches(
+      pinned,
+      validateExecutionSandboxSelection(readOperatorSandboxSettings()),
+      'acp child spawn',
+    );
+    return factory(workspaceCwd, childEnvOverrides, signal, startup);
+  };
+  return guarded;
 }
 
 export function createServeExecutionSandboxController(

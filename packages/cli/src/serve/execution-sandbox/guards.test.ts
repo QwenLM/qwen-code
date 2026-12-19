@@ -17,16 +17,20 @@ import {
   type ExecutionSandboxSettings,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import {
+  applyServeSandboxWsRoutes,
   assertServeExecutionSandboxPolicyMatches,
   assertServeExecutionSandboxStartupAllowed,
   createServeExecutionSandboxController,
   getServeSandboxSessionRequestError,
+  guardServeSandboxChannelSpawns,
   isServeExecutionSandboxHttpRequestAllowed,
   isServeSandboxAcpMethodAllowed,
   SANDBOX_DELEGATED_WRITE_MESSAGE,
   SANDBOX_WEB_TERMINAL_MESSAGE,
 } from './guards.js';
 import type { ServeOptions } from '../types.js';
+import type { ExtraWsRoute } from '../acp-http/index.js';
+import type { AcpChannel } from '@qwen-code/acp-bridge/channel';
 import { createBridgeFileSystemAdapter } from '../bridge-file-system-adapter.js';
 import { createWorkspaceFileSystemFactory } from '../fs/index.js';
 import { createServeApp } from '../server.js';
@@ -734,6 +738,71 @@ describe('serve execution-sandbox guards', () => {
         } finally {
           await handle.close();
         }
+      } finally {
+        if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+        else process.env['QWEN_HOME'] = prevQwenHome;
+      }
+    });
+  });
+
+  describe('sandbox WebSocket route table', () => {
+    it('drops /voice/stream and keeps the other routes', () => {
+      const onConnection = () => {};
+      const routes: ExtraWsRoute[] = [
+        { path: '/voice/stream', onConnection },
+        { path: '/terminal', onConnection },
+        { path: '/ide', onConnection },
+      ];
+      const paths = (sandboxed: boolean) =>
+        applyServeSandboxWsRoutes(sandboxed, routes).map((route) => route.path);
+      expect(paths(true)).toEqual(['/terminal', '/ide']);
+      expect(paths(false)).toEqual(['/voice/stream', '/terminal', '/ide']);
+    });
+  });
+
+  describe('acp child spawn policy drift', () => {
+    it('refuses a fresh ACP child once the operator policy no longer matches', async () => {
+      const workspace = makeTempWorkspace();
+      const qwenHome = makeTempWorkspace();
+      const operatorSettings = path.join(qwenHome, 'settings.json');
+      const writeOperatorPolicy = (policy?: ExecutionSandboxSettings) =>
+        fs.writeFileSync(
+          operatorSettings,
+          JSON.stringify({
+            $version: 3,
+            ...(policy ? { tools: { executionSandbox: policy } } : {}),
+          }),
+        );
+      writeOperatorPolicy(WORKSPACE_WRITE_POLICY);
+      const prevQwenHome = process.env['QWEN_HOME'];
+      process.env['QWEN_HOME'] = qwenHome;
+      try {
+        const controller = createServeExecutionSandboxController(
+          {},
+          { tools: { executionSandbox: WORKSPACE_WRITE_POLICY } },
+          {
+            bridge: makeFakeBridge(),
+            probeExecutionSandbox: vi.fn(async () => {}),
+          },
+        );
+        const pinned = await controller.finalizeBoot(
+          { port: 0, hostname: '127.0.0.1', mode: 'http-bridge' },
+          undefined,
+          [{ cwd: workspace }],
+        );
+        const spawn = vi.fn(async () => ({}) as AcpChannel);
+        const guarded = guardServeSandboxChannelSpawns(spawn, pinned);
+        await expect(guarded(workspace)).resolves.toBeDefined();
+        expect(spawn).toHaveBeenCalledTimes(1);
+
+        writeOperatorPolicy();
+        await expect(guarded(workspace)).rejects.toThrow(
+          InvalidExecutionSandboxConfigError,
+        );
+        await expect(
+          controller.assertRuntime(undefined, 'acp child spawn', true),
+        ).rejects.toThrow(InvalidExecutionSandboxConfigError);
+        expect(spawn).toHaveBeenCalledTimes(1);
       } finally {
         if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
         else process.env['QWEN_HOME'] = prevQwenHome;
