@@ -269,6 +269,29 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('forwards clientCapabilities including elicitation.form to Session', async () => {
+    await setupSessionMocks('elicit-session');
+    const agentPromise = runAcpAgent(
+      mockConfig,
+      makeSessionSettings(),
+      mockArgv,
+    );
+    await vi.waitFor(() => expect(capturedAgentFactory).toBeDefined());
+    const agent = capturedAgentFactory!({
+      get closed() {
+        return mockConnectionState.promise;
+      },
+    }) as AgentLike;
+    const clientCapabilities = { elicitation: { form: {} } };
+    await agent.initialize({ clientCapabilities });
+    await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+    expect(vi.mocked(Session).mock.calls.at(-1)?.[11]).toEqual(
+      clientCapabilities,
+    );
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
   it('aborts trusted session initialization at the bridge deadline', async () => {
     const innerConfig = await setupSessionMocks('deadline-session');
     vi.mocked(innerConfig.initialize).mockImplementationOnce(
