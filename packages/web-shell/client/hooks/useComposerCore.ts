@@ -3886,14 +3886,8 @@ export function useComposerCore(
       pendingMobileCaretRef.current = null;
       const target = event.target;
       const nextValue = target.value;
-      if (
-        shellInput.handleMobileChange(
-          target,
-          nextValue,
-          (event.nativeEvent as InputEvent).inputType,
-        )
-      )
-        return;
+      const inputType = (event.nativeEvent as InputEvent).inputType;
+      if (shellInput.handleMobileChange(target, nextValue, inputType)) return;
       setMobileText(nextValue);
       if (target === expandedTextareaRef.current) {
         setSlashMenu(null);
