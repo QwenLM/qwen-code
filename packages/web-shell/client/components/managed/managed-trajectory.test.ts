@@ -686,6 +686,38 @@ describe('tool timing join', () => {
     expect(JSON.stringify(timingFrame?.data)).toContain('"startedAt":900');
   });
 
+  it('joins padded activity and transcript call ids by their trimmed value', async () => {
+    const events = [
+      event(1, 'accepted', {
+        itemId: 'item_u1',
+        prompt: [{ type: 'text', text: 'check' }],
+      }),
+      event(2, 'tool_started', {
+        itemId: 'item_tool_1',
+        toolCallId: '  call-1  ',
+        toolName: 'read_file',
+        status: 'in_progress',
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+        listActivity: vi.fn(async () =>
+          toolsPage([measured(' call-1 ', '4321')]),
+        ),
+      }),
+      REQUEST,
+      { toolTiming: true },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolCallId).toBe('call-1');
+    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(4321);
+  });
+
   it('joins a title-only tool item without promoting its title to a tool name', async () => {
     const titleOnly: JavaAgentItem = {
       itemId: 'item-titleonly',

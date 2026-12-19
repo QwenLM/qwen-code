@@ -382,7 +382,9 @@ async function readToolTimings(
       });
       if (answer.kind !== 'tools') break;
       for (const item of answer.items) {
-        const callId = item.functionCallId;
+        const rawCallId = item.functionCallId;
+        const callId =
+          typeof rawCallId === 'string' ? rawCallId.trim() : rawCallId;
         if (typeof callId !== 'string' || !callIds.has(callId)) continue;
         seen.add(callId);
         if (timings.has(callId)) continue;
@@ -896,7 +898,9 @@ export function createManagedTrajectoryLiveFeed(
           const start = starts.get(callId);
           if (!start) continue;
           const item = answer.items.find(
-            (candidate) => candidate.functionCallId === callId,
+            (candidate) =>
+              typeof candidate.functionCallId === 'string' &&
+              candidate.functionCallId.trim() === callId,
           );
           const measurements = item?.measurements;
           if (!item || measurements == null) continue;

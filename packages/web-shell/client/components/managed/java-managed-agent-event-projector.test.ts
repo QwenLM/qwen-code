@@ -133,6 +133,46 @@ describe('java managed agent event projector', () => {
     ).toEqual([3, 0]);
   });
 
+  it('trims padded tool call ids on live events and materialized tool items', () => {
+    const live = projectJavaAgentEvent({
+      sequence: 1,
+      eventId: 'event-tool',
+      sessionId: 's',
+      turnId: 't',
+      itemId: 'item-tool',
+      type: 'item.tool_call.updated',
+      createdAt: 10,
+      terminal: false,
+      data: {
+        toolCallId: '  model-call  ',
+        toolName: 'read_file',
+        status: 'in_progress',
+      },
+    });
+    expect(live?.data['toolCallId']).toBe('model-call');
+
+    const replay = projectJavaAgentItem({
+      itemId: 'item-tool',
+      sessionId: 's',
+      turnId: 't',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: ' call-2 ',
+        toolName: 'read_file',
+        status: 'completed',
+      },
+      firstSequence: 2,
+      lastSequence: 2,
+      createdAt: 20,
+      updatedAt: 20,
+    });
+    expect(replay).toHaveLength(1);
+    expect(replay[0]?.data['toolCallId']).toBe('call-2');
+  });
+
   it('renders the same canonical result from a live event and a settled snapshot', () => {
     const cancelled = { ...result, execution_status: 'cancelled' as const };
     const live = projectJavaAgentEvent({
