@@ -259,6 +259,7 @@ beforeEach(() => {
     archiveSession: vi.fn(),
     renameSession: vi.fn(),
     bindSessionPr: vi.fn(),
+    unbindSessionPr: vi.fn(),
     exportSession: vi.fn(),
     restoreWorktreeSession: vi.fn(),
   };
