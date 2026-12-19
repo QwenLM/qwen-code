@@ -255,7 +255,7 @@ describe('Dream compaction acceptance and rollback', () => {
     expect(run2.compactionReport?.deletedEntries).toBe(0);
   });
 
-  it('restores the original file when a Dream rewrite produces invalid frontmatter or throws mid-run', async () => {
+  it('restores the original file when a reported Dream rewrite produces invalid frontmatter', async () => {
     const memoryRoot = getAutoMemoryRoot(projectRoot);
     const targetFile = path.join(memoryRoot, 'project', 'decision.md');
     const newInvalidFile = path.join(memoryRoot, 'project', 'broken-new.md');
@@ -291,10 +291,31 @@ describe('Dream compaction acceptance and rollback', () => {
     await expect(fs.stat(newInvalidFile)).rejects.toMatchObject({
       code: 'ENOENT',
     });
+  });
 
+  it('leaves unattributed bytes untouched when the agent throws mid-run', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const targetFile = path.join(memoryRoot, 'project', 'decision.md');
+    const newFile = path.join(memoryRoot, 'project', 'broken-new.md');
+    await fs.mkdir(path.dirname(targetFile), { recursive: true });
+    await fs.writeFile(
+      targetFile,
+      structuredDoc({
+        type: 'project',
+        name: 'Original Decision',
+        description: 'Keep this original file intact',
+        body: 'Original durable fact.',
+      }),
+    );
+
+    // A thrown agent reports no write set, so nothing distinguishes its own
+    // partial write from another task's concurrent edit. Leaving the bytes is
+    // the recoverable direction: a later Dream repairs invalid documents,
+    // while a reverted concurrent edit is lost for good.
     vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
       async () => {
         await fs.writeFile(targetFile, 'broken partial write');
+        await fs.writeFile(newFile, 'broken newly created file');
         throw new Error('agent timed out');
       },
     );
@@ -307,7 +328,12 @@ describe('Dream compaction acceptance and rollback', () => {
       ),
     ).rejects.toThrow('agent timed out');
 
-    await expect(fs.readFile(targetFile, 'utf-8')).resolves.toBe(original);
+    await expect(fs.readFile(targetFile, 'utf-8')).resolves.toBe(
+      'broken partial write',
+    );
+    await expect(fs.readFile(newFile, 'utf-8')).resolves.toBe(
+      'broken newly created file',
+    );
   });
 
   it('rejects and restores any attempt to modify or delete a pinned file', async () => {
@@ -426,6 +452,56 @@ describe('Dream compaction acceptance and rollback', () => {
     await expect(fs.readFile(concurrentNewFile, 'utf-8')).resolves.toBe(
       concurrentNewContent,
     );
+  });
+
+  it('preserves a concurrent writable-topic edit and creation while still rolling back the reported corruption', async () => {
+    const memoryRoot = getAutoMemoryRoot(projectRoot);
+    const projectDir = path.join(memoryRoot, 'project');
+    await fs.mkdir(projectDir, { recursive: true });
+    const topicFile = path.join(projectDir, 'topic.md');
+    await fs.writeFile(
+      topicFile,
+      structuredDoc({
+        type: 'project',
+        name: 'Topic',
+        description: 'A durable topic',
+        body: 'Durable fact.',
+      }),
+    );
+
+    // Another task's half-saved work: valid before the run, invalid after it,
+    // and absent from the agent's reported write set. Matching the failed
+    // snapshot only proves the bytes are unchanged since it, not who wrote
+    // them, so neither may be reverted nor unlinked.
+    const concurrentEdit = '---\ntype: project\nname: Topic\n';
+    const concurrentNewFile = path.join(projectDir, 'half-saved.md');
+    const concurrentNewContent = 'another task is still writing this topic';
+    const corruptedFile = path.join(projectDir, 'corrupted.md');
+
+    vi.mocked(planManagedAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        await fs.writeFile(topicFile, concurrentEdit);
+        await fs.writeFile(concurrentNewFile, concurrentNewContent);
+        await fs.writeFile(corruptedFile, 'corrupted non-frontmatter content');
+        return { status: 'completed', filesTouched: [corruptedFile] };
+      },
+    );
+
+    await expect(
+      runManagedAutoMemoryDream(
+        projectRoot,
+        new Date('2026-12-19T13:00:00.000Z'),
+        mockConfig,
+      ),
+    ).rejects.toThrow('invalid memory document');
+
+    await expect(fs.readFile(topicFile, 'utf-8')).resolves.toBe(concurrentEdit);
+    await expect(fs.readFile(concurrentNewFile, 'utf-8')).resolves.toBe(
+      concurrentNewContent,
+    );
+    await expect(fs.readFile(corruptedFile, 'utf-8')).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
   });
 
   it('restores pinned files when Dream removes the whole pinned directory', async () => {

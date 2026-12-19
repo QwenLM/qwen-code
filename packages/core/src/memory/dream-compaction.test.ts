@@ -14,6 +14,7 @@ import {
   countShortenedDreamEntries,
   DREAM_OVERSIZED_HARD_BODY_CHARS,
   DREAM_OVERSIZED_SOFT_BODY_CHARS,
+  type DreamCompactionPlan,
   formatDreamCompactionSummary,
   isProtectedDreamRelativePath,
   renderDreamPriorityPromptSection,
@@ -182,41 +183,60 @@ describe('dream-compaction', () => {
       countShortenedDreamEntries(before, after, new Set(['project/b.md'])),
     ).toBe(0);
 
+    const beforePlan: DreamCompactionPlan = {
+      metrics: {
+        activeTopics: 10,
+        totalBodyChars: 12_000,
+        indexChars: 1_500,
+        omittedTopics: 2,
+        oversizedTopics: 3,
+        hardOversizedTopics: 1,
+      },
+      candidates: [],
+      totalCandidates: 3,
+      deferredCandidateCount: 0,
+    };
+    const afterPlan: DreamCompactionPlan = {
+      metrics: {
+        activeTopics: 8,
+        totalBodyChars: 5_000,
+        indexChars: 1_100,
+        omittedTopics: 0,
+        oversizedTopics: 1,
+        hardOversizedTopics: 0,
+      },
+      candidates: [],
+      totalCandidates: 13,
+      deferredCandidateCount: 1,
+    };
     const report = buildDreamCompactionReport({
-      beforePlan: {
-        metrics: {
-          activeTopics: 10,
-          totalBodyChars: 12_000,
-          indexChars: 1_500,
-          omittedTopics: 2,
-          oversizedTopics: 3,
-          hardOversizedTopics: 1,
-        },
-        candidates: [],
-        totalCandidates: 3,
-        deferredCandidateCount: 0,
-      },
-      afterPlan: {
-        metrics: {
-          activeTopics: 8,
-          totalBodyChars: 5_000,
-          indexChars: 1_100,
-          omittedTopics: 0,
-          oversizedTopics: 1,
-          hardOversizedTopics: 0,
-        },
-        candidates: [],
-        totalCandidates: 1,
-        deferredCandidateCount: 0,
-      },
+      beforePlan,
+      afterPlan,
       shortenedEntries: 2,
       mergedEntries: 1,
       deletedEntries: 2,
     });
+    expect(report.deferredEntries).toBe(1);
     expect(
       formatDreamCompactionSummary('Managed auto-memory dream (agent)', report),
     ).toBe(
       'Managed auto-memory dream (agent): topics 10->8, body 12000->5000 chars, index 1500->1100 chars, omitted 2->0 (shortened 2, merged 1, deleted 2, deferred 1).',
     );
+
+    // A file this run processed that legitimately stays oversized or omitted is
+    // a remaining candidate, not work this batch deferred.
+    expect(
+      buildDreamCompactionReport({
+        beforePlan,
+        afterPlan: {
+          ...afterPlan,
+          totalCandidates: 1,
+          deferredCandidateCount: 0,
+        },
+        shortenedEntries: 1,
+        mergedEntries: 0,
+        deletedEntries: 0,
+      }).deferredEntries,
+    ).toBe(0);
   });
 });

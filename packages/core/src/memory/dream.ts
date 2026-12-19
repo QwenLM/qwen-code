@@ -287,9 +287,12 @@ async function resolveSafePathWithinRoot(
 /**
  * Restore pre-dream originals corrupted by a failed or invalid Dream rewrite
  * and remove newly created invalid files, only while on-disk bytes still match
- * the failed snapshot. A protected path is only reverted or unlinked when the
- * caller supplies the agent-reported write set, so a concurrent user edit to
- * pinned memory is never mistaken for agent tampering.
+ * the failed snapshot. Reverting bytes or unlinking a new file requires the
+ * caller to supply the agent-reported write set: matching the failed snapshot
+ * only proves the bytes are unchanged since it, not who wrote them, so an
+ * unattributed change may be a user's concurrent edit or half-saved new topic.
+ * Restoring a deleted protected file stays available without attribution
+ * because it only writes where the path is vacant.
  */
 export async function restoreFailedDreamChanges(
   memoryRoot: string,
@@ -307,13 +310,6 @@ export async function restoreFailedDreamChanges(
     options,
   );
   for (const { relativePath, reason } of violations) {
-    if (reason === 'protected' && !includedPaths) {
-      // No write set means no attribution: the change may be a user editing
-      // pinned memory while Dream ran, and reverting would destroy valid work
-      // — validation has already failed the run. Restoring a deletion below
-      // stays unattributed because it only writes where nothing exists.
-      continue;
-    }
     if (reason === 'protected-deleted') {
       const removed = before.get(relativePath);
       if (!removed) continue;
@@ -331,6 +327,11 @@ export async function restoreFailedDreamChanges(
         encoding: 'utf-8',
         noFollow: true,
       }).catch(() => {});
+      continue;
+    }
+    if (!includedPaths) {
+      // Unattributed: reverting would destroy a concurrent writer's work, and
+      // validation has already failed the run.
       continue;
     }
     const failedEntry = after.get(relativePath);

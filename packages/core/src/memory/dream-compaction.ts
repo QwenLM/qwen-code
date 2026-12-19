@@ -293,7 +293,7 @@ export function buildDreamCompactionReport(params: {
     shortenedEntries: params.shortenedEntries,
     mergedEntries: params.mergedEntries,
     deletedEntries: params.deletedEntries,
-    deferredEntries: params.afterPlan.totalCandidates,
+    deferredEntries: params.afterPlan.deferredCandidateCount,
   };
 }
 

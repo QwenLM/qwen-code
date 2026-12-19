@@ -468,6 +468,43 @@ describe('User Memory dream', () => {
     expect(result.systemMessage).not.toContain('prefs.md');
   });
 
+  it('preserves a concurrent writable-topic edit and creation while still rolling back the reported corruption', async () => {
+    const userDir = path.join(getUserAutoMemoryRoot(), 'user');
+    await fs.mkdir(userDir, { recursive: true });
+    const topicFile = path.join(userDir, 'role.md');
+    const original =
+      '---\ntype: user\nname: Role\ndescription: Durable role\ncategory: basic_information\nkeywords:\n  - platform engineer\n  - user role\nusage_scenarios:\n  - Personalizing technical answers\n---\n\nThe user is a platform engineer.\n';
+    await fs.writeFile(topicFile, original);
+
+    // Another task's half-saved work: valid before the run, invalid after it,
+    // and absent from the agent's reported write set, so it must survive.
+    const concurrentEdit = '---\ntype: user\nname: Role\n';
+    const concurrentNewFile = path.join(userDir, 'half-saved.md');
+    const concurrentNewContent = 'another task is still writing this topic';
+    const corruptedFile = path.join(userDir, 'corrupted.md');
+
+    vi.mocked(planUserAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        await fs.writeFile(topicFile, concurrentEdit);
+        await fs.writeFile(concurrentNewFile, concurrentNewContent);
+        await fs.writeFile(corruptedFile, 'broken non-frontmatter content');
+        return { status: 'completed', filesTouched: [corruptedFile] };
+      },
+    );
+
+    await expect(
+      runManagedUserAutoMemoryDream(projectRoot, config),
+    ).rejects.toThrow('invalid memory document');
+
+    await expect(fs.readFile(topicFile, 'utf-8')).resolves.toBe(concurrentEdit);
+    await expect(fs.readFile(concurrentNewFile, 'utf-8')).resolves.toBe(
+      concurrentNewContent,
+    );
+    await expect(fs.readFile(corruptedFile, 'utf-8')).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
   it('reports unavailable metrics instead of fabricated zero before-counts when the pre-run scan fails', async () => {
     const topicFile = path.join(getUserAutoMemoryRoot(), 'user', 'role.md');
     await fs.mkdir(path.dirname(topicFile), { recursive: true });
