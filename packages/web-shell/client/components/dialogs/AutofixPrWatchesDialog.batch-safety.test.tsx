@@ -473,3 +473,39 @@ it('hides watch-row single actions while the list request has an error', async (
   ensureExpanded();
   expect(buttonLabels()).toContain('Restart watch');
 });
+
+it('keeps native stalled watch resume and stop actions available on a healthy workspace when another workspace errored', async () => {
+  const stalledNative: DaemonAutofixPrWatch = {
+    ...watch(12),
+    health: 'stalled',
+    nativeWorkspaceId: 'main',
+    watch: {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'abcdef123456',
+    },
+  };
+  const main = { available: true, root: '/main', watches: [stalledNative] };
+  const other = { available: false, root: '/other', watches: [] };
+  await render(
+    main,
+    other,
+    'other workspace failed',
+    (cwd) => cwd === '/main',
+    {
+      resolveNativeWatchOwnerCwd: (w) =>
+        w.nativeWorkspaceId === 'main' ? '/main' : undefined,
+    },
+  );
+  act(() =>
+    row(12)
+      .querySelector<HTMLElement>('[data-testid="watch-compact-toggle"]')!
+      .click(),
+  );
+  const buttonLabels = Array.from(row(12).querySelectorAll('button')).map(
+    (button) => button.textContent,
+  );
+  expect(buttonLabels).toContain('Resume watch');
+  expect(buttonLabels).toContain('Stop watch');
+});

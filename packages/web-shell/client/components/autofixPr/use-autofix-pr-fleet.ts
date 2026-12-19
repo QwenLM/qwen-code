@@ -116,6 +116,8 @@ export function useAutofixPrFleet({
   }, []);
   const strictClient = useRef<AutofixPrStartClient | null>(null);
   const [snapshot, setSnapshot] = useState<AutofixPrFleetSnapshot | null>(null);
+  const pausedRef = useRef(false);
+  pausedRef.current = snapshot?.paused === true;
   const [fleetApiAvailable, setFleetApiAvailable] = useState(false);
   const [fleetMutationAvailable, setFleetMutationAvailable] = useState(true);
   const [auditMutationAvailable, setAuditMutationAvailable] = useState(() =>
@@ -351,6 +353,14 @@ export function useAutofixPrFleet({
         preferences?: WatchFleetPreferences;
       } = {},
     ): Promise<AutofixPrStartOutcome> => {
+      if (pausedRef.current) {
+        return {
+          ok: false,
+          transport: request.sessionId?.trim() ? 'rest' : 'legacy_new_session',
+          paused: true,
+          error: 'Autofix fleet is paused.',
+        };
+      }
       const prKey = normalizePrUrlKey(request.prUrl);
       if (prKey && pendingRef.current.has(prKey)) {
         return {
@@ -539,7 +549,7 @@ export function useAutofixPrFleet({
         failed: [],
         results: [],
       };
-      if (busyActionRef.current !== null) {
+      if (busyActionRef.current !== null || pausedRef.current) {
         return emptySummary;
       }
       const eligible: AutofixPrDirectStartRequest[] = [];

@@ -1517,4 +1517,29 @@ describe('QwenAgent loadSession / resumeSession', () => {
       }
     },
   );
+
+  it('emits one slow-restore diagnostic line when resumeSession exceeds the threshold', async () => {
+    bindRestoreMocks({ sessionExists: true });
+    const { agent, agentPromise } = await spawnAgent();
+    const stderrWrite = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    let clock = 0;
+    const perfSpy = vi
+      .spyOn(performance, 'now')
+      .mockImplementation(() => (clock += 100));
+    try {
+      await agent.resumeSession({ cwd: '/tmp', sessionId: 'persisted-1' });
+      const lines = stderrWrite.mock.calls
+        .map(([chunk]) => String(chunk))
+        .filter((line) => line.includes('Slow session_restore[resume]'));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toMatch(/status=ok sessionId=persisted-1/);
+    } finally {
+      perfSpy.mockRestore();
+      stderrWrite.mockRestore();
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
 });
