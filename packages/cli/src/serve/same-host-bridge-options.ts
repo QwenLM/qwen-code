@@ -229,6 +229,7 @@ export interface SameHostBridgeOptionsInput {
     sshWorkspace?: unknown;
   };
   allowSameHostToolWritesOutsideWorkspace?: boolean;
+  blockDelegatedWrites?: boolean;
   isWorkspaceTrusted: () => boolean;
   sessionRuntimeBaseDir: string | null | undefined;
   daemonLog?: Pick<DaemonLogger, 'warn'>;
@@ -259,12 +260,16 @@ export function createSameHostBridgeOptions(
     workspaceCwd,
     fsFactory,
     allowSameHostToolWritesOutsideWorkspace = true,
+    blockDelegatedWrites = false,
     isWorkspaceTrusted,
     sessionRuntimeBaseDir,
     daemonLog,
   } = input;
+  const allowOutsideToolWrites =
+    allowSameHostToolWritesOutsideWorkspace && !blockDelegatedWrites;
   const fileSystem = createBridgeFileSystemAdapter(fsFactory, {
-    allowSameHostToolWritesOutsideWorkspace,
+    allowSameHostToolWritesOutsideWorkspace: allowOutsideToolWrites,
+    blockDelegatedWrites,
   });
   const enableSameHostOffload =
     allowSameHostToolWritesOutsideWorkspace && !fsFactory.sshWorkspace;
@@ -502,7 +507,7 @@ export function createSameHostBridgeOptions(
   return {
     delegateReadTextFileToClient: false,
     fileSystem,
-    stageLargeSameHostWrites: true,
+    ...(blockDelegatedWrites ? {} : { stageLargeSameHostWrites: true }),
     readLocalTranscriptPage,
     readLocalWorkflowHistory,
   };

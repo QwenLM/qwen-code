@@ -102,11 +102,13 @@ export interface AdvertiseFeatureToggles {
    * QWEN_SERVE_ACP_HTTP=0). Workspace-qualified ACP is only advertised when on.
    */
   acpHttpEnabled?: boolean;
+  webTerminalAvailable?: boolean;
   realtimeVoiceEnabled?: boolean;
   realtimeVoiceWebEnabled?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   standaloneSessionsAvailable?: boolean;
   sessionPrRefreshAvailable?: boolean;
+  executionSandboxEnabled?: boolean;
 }
 
 export function isSessionPrRefreshEnabledByEnv(
@@ -386,7 +388,8 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     // but only becomes useful once the daemon has a secondary runtime.
     (toggles) =>
       toggles.acpHttpEnabled === true &&
-      toggles.multiWorkspaceSessionsEnabled === true,
+      toggles.multiWorkspaceSessionsEnabled === true &&
+      toggles.voiceWsAvailable !== false,
   ],
   [
     'workspace_qualified_memory',
@@ -420,7 +423,11 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
       toggles.acpHttpEnabled === true &&
       toggles.realtimeVoiceWebEnabled === true,
   ],
-  ['web_terminal', (toggles) => toggles.acpHttpEnabled === true],
+  [
+    'web_terminal',
+    (toggles) =>
+      toggles.acpHttpEnabled === true && toggles.webTerminalAvailable !== false,
+  ],
 ]);
 
 export const SERVE_FEATURES = Object.freeze(
@@ -461,10 +468,57 @@ export function hostedPersonaServeFeatures(): ServeFeature[] {
   });
 }
 
+function applyExecutionSandboxFeatureToggles(
+  toggles: AdvertiseFeatureToggles,
+): AdvertiseFeatureToggles {
+  if (toggles.executionSandboxEnabled !== true) return toggles;
+  return {
+    ...toggles,
+    turnSkillFileSnapshotAvailable: false,
+    turnExtensionStoreLeaseAvailable: false,
+    mcpPoolActive: false,
+    externalToolGuardActive: false,
+    persistSettingAvailable: false,
+    userSkillActivationAvailable: false,
+    sessionShellCommandEnabled: false,
+    sessionArtifactsPersistenceAvailable: false,
+    sessionGenerationAvailable: false,
+    currentSessionSchedulingAvailable: false,
+    workspaceGenerationAvailable: false,
+    workspaceGenerationOptionsAvailable: false,
+    reloadAvailable: false,
+    channelReloadAvailable: false,
+    channelControlAvailable: false,
+    channelManagementAvailable: false,
+    agentCollaborationEnabled: false,
+    dynamicWorkspaceRegistrationAvailable: false,
+    persistentWorkspaceRegistrationAvailable: false,
+    scratchWorkspaceRegistrationAvailable: false,
+    gitWorkspaceCloneAvailable: false,
+    workspaceRuntimeRemovalAvailable: false,
+    workspaceDirectoriesAvailable: false,
+    nativeDirectoryPickerAvailable: false,
+    localPathOpenAvailable: false,
+    localTerminalOpenAvailable: false,
+    workspaceTrustHotReloadAvailable: false,
+    webTerminalAvailable: false,
+    realtimeVoiceEnabled: false,
+    realtimeVoiceWebEnabled: false,
+    sessionPrRefreshAvailable: false,
+    standaloneSessionsAvailable: false,
+    clientMcpOverWsEnabled: false,
+    cdpTunnelOverWsEnabled: false,
+    browserAutomationMcpAvailable: false,
+    voiceTranscriptionAvailable: false,
+    voiceWsAvailable: false,
+  };
+}
+
 export function getAdvertisedServeFeatures(
   protocolVersion: ServeProtocolVersion = SERVE_PROTOCOL_VERSION,
   toggles: AdvertiseFeatureToggles = {},
 ): ServeFeature[] {
+  const effectiveToggles = applyExecutionSandboxFeatureToggles(toggles);
   return SERVE_FEATURES.filter((feature) => {
     if (!isFeatureAvailableInProtocol(feature, protocolVersion)) return false;
     // Conditional tags route through the per-feature toggle predicate;
@@ -473,7 +527,7 @@ export function getAdvertisedServeFeatures(
     // regardless of operator opt-in, breaking the "tag presence =
     // behavior is on" contract clients depend on.
     const predicate = CONDITIONAL_SERVE_FEATURES.get(feature);
-    if (predicate !== undefined) return predicate(toggles);
+    if (predicate !== undefined) return predicate(effectiveToggles);
     return true;
   });
 }
