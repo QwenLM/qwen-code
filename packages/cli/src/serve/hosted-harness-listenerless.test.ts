@@ -377,6 +377,8 @@ describe('Listener-less Hosted Harness pull mode', () => {
       );
       vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'harness-sigquit-0');
       vi.stubEnv('QWEN_HOSTED_HARNESS_HEALTH_FILE', healthFile);
+      const runtimeDir = path.join(dir, 'runtime');
+      vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
 
       const stderrSpy = vi
         .spyOn(process.stderr, 'write')
@@ -409,6 +411,11 @@ describe('Listener-less Hosted Harness pull mode', () => {
               .map(([chunk]) => String(chunk))
               .join('');
             expect(stderrText).toContain('ignoring SIGQUIT in hosted-harness');
+            expect(stderrText).toContain('supervised workers restart on exit');
+            expect(stderrText).toContain('qwen serve --managed');
+            expect(stderrText).not.toContain(
+              'send SIGTERM to stop this worker',
+            );
           },
           { timeout: 5_000 },
         );
@@ -421,11 +428,53 @@ describe('Listener-less Hosted Harness pull mode', () => {
         await handle.close();
         handles.delete(handle);
 
+        const daemonLogPath = path.join(
+          runtimeDir,
+          'debug',
+          'daemon',
+          'daemon.log',
+        );
+        expect(existsSync(daemonLogPath)).toBe(true);
+        const daemonLogContent = readFileSync(daemonLogPath, 'utf8');
+        expect(daemonLogContent).toContain(
+          'ignoring SIGQUIT in hosted-harness',
+        );
+
         expect(process.listeners('SIGQUIT').length).toBe(
           sigQuitListenersBefore,
         );
       } finally {
         stderrSpy.mockRestore();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not install a SIGQUIT listener for the default serve profile',
+    async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-default-sigquit-'));
+      tempDirs.push(dir);
+      const sigQuitListenersBefore = process.listeners('SIGQUIT').length;
+
+      const handle = await runQwenServe({
+        hostname: '127.0.0.1',
+        port: 0,
+        mode: 'http-bridge',
+        profile: 'default',
+        token: TOKEN,
+        requireAuth: true,
+        serveWebShell: false,
+        workspace: dir,
+      });
+      handles.add(handle);
+
+      try {
+        expect(process.listeners('SIGQUIT').length).toBe(
+          sigQuitListenersBefore,
+        );
+      } finally {
+        await handle.close();
+        handles.delete(handle);
       }
     },
   );

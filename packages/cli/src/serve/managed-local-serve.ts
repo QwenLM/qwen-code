@@ -258,8 +258,11 @@ async function stopChild(
   child: ChildProcess,
   processGroup: boolean,
 ): Promise<void> {
-  if (child.exitCode !== null || child.signalCode !== null || !child.pid)
+  if (!child.pid) return;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    if (processGroup) reapProcessGroup(child.pid);
     return;
+  }
   const exited = new Promise<void>((resolve) =>
     child.once('exit', () => resolve()),
   );

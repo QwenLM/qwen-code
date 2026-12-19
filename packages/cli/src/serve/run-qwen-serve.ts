@@ -10821,7 +10821,8 @@ async function runQwenServeImpl(
           ? () => {
               const msg =
                 `ignoring SIGQUIT in hosted-harness (pid=${process.pid}); ` +
-                `send SIGTERM to stop this worker or target the Java server PID for jstack`;
+                `supervised workers restart on exit — stop the managing process (e.g. qwen serve --managed) instead, ` +
+                `or target the Java server PID for jstack`;
               daemonLog.warn(msg);
               writeStderrLineSafe(`qwen serve: ${msg}`);
             }

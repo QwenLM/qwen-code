@@ -273,17 +273,23 @@ describe('Managed local harness supervision and lifecycle logging', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
 
     try {
-      // Attempts 1, 2, 3 with 1s -> 2s -> 4s backoff.
+      // Attempts 1, 2, 3 with 1s -> 2s -> 4s backoff (assert boundaries).
       crashChild(ctx.harnessChildren[0]!, 'SIGQUIT', null);
-      await vi.advanceTimersByTimeAsync(1_000);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(ctx.harnessChildren).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
       expect(ctx.harnessChildren).toHaveLength(2);
 
       crashChild(ctx.harnessChildren[1]!, null, 1);
-      await vi.advanceTimersByTimeAsync(2_000);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(ctx.harnessChildren).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
       expect(ctx.harnessChildren).toHaveLength(3);
 
       crashChild(ctx.harnessChildren[2]!, null, 1);
-      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(ctx.harnessChildren).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(1);
       expect(ctx.harnessChildren).toHaveLength(4);
       expect(ctx.frontDoorClose).not.toHaveBeenCalled();
 
@@ -371,6 +377,168 @@ describe('Managed local harness supervision and lifecycle logging', () => {
       );
     } finally {
       await rm(ctx.directory, { recursive: true, force: true });
+    }
+  });
+
+  it('shuts down and logs when restarting hosted-harness throws synchronously on spawn', async () => {
+    const ctx = await setupRunningManagedLocal();
+    vi.spyOn(process, 'kill').mockImplementation(() => true as never);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+    try {
+      mocks.spawn.mockImplementationOnce(() => {
+        throw Object.assign(new Error('spawn EAGAIN'), { code: 'EAGAIN' });
+      });
+
+      crashChild(ctx.harnessChildren[0]!, 'SIGQUIT', null);
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(await ctx.handle.finished).toBe(1);
+      expect(ctx.frontDoorClose).toHaveBeenCalledTimes(1);
+      expect(ctx.serverChildren[0]!.kill).toHaveBeenCalledWith('SIGTERM');
+      expect(ctx.release).toHaveBeenCalledTimes(1);
+
+      const harnessLog = readFileSync(ctx.harnessLogPath, 'utf8');
+      expect(harnessLog).toContain('harness restart failed: spawn EAGAIN');
+    } finally {
+      vi.useRealTimers();
+      await rm(ctx.directory, { recursive: true, force: true });
+    }
+  });
+
+  it('deduplicates error+exit on the same harness child and skips process-group reaping on spawn error', async () => {
+    const ctx = await setupRunningManagedLocal();
+    const killSpy = vi
+      .spyOn(process, 'kill')
+      .mockImplementation(() => true as never);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+
+    try {
+      const firstHarness = ctx.harnessChildren[0]!;
+      firstHarness.emit(
+        'error',
+        Object.assign(new Error('spawn ENOENT'), { code: 'ENOENT' }),
+      );
+      crashChild(firstHarness, null, 1);
+
+      expect(killSpy).not.toHaveBeenCalledWith(-firstHarness.pid!, 'SIGKILL');
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(ctx.harnessChildren).toHaveLength(2);
+
+      // No duplicate restart scheduled from the trailing exit event.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(ctx.harnessChildren).toHaveLength(2);
+
+      const harnessLog = readFileSync(ctx.harnessLogPath, 'utf8');
+      expect(harnessLog).toContain(
+        `harness spawn ENOENT (pid=${firstHarness.pid}); restarting in 1000ms (attempt 1/3).`,
+      );
+
+      await ctx.handle.close();
+      expect(await ctx.handle.finished).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      await rm(ctx.directory, { recursive: true, force: true });
+    }
+  });
+
+  it('reaps residual harness process group during shutdown if harness exits while front door is closing', async () => {
+    const ctx = await setupRunningManagedLocal();
+    const killSpy = vi
+      .spyOn(process, 'kill')
+      .mockImplementation(() => true as never);
+
+    try {
+      const firstHarness = ctx.harnessChildren[0]!;
+      let releaseFrontDoor!: () => void;
+      ctx.frontDoorClose.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            releaseFrontDoor = resolve;
+          }),
+      );
+
+      const closing = ctx.handle.close();
+      // Harness dies externally while shutdown is awaiting frontDoor.close().
+      crashChild(firstHarness, 'SIGKILL', null);
+      releaseFrontDoor();
+      await closing;
+
+      expect(await ctx.handle.finished).toBe(0);
+      if (process.platform !== 'win32') {
+        expect(killSpy).toHaveBeenCalledWith(-firstHarness.pid!, 'SIGKILL');
+      }
+      expect(ctx.harnessChildren).toHaveLength(1);
+    } finally {
+      await rm(ctx.directory, { recursive: true, force: true });
+    }
+  });
+
+  it('fails fast and logs the exit reason to harness.log when hosted-harness exits during startup', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-harness-startup-fail-'),
+    );
+    await mkdir(path.join(directory, 'logs'), { recursive: true });
+    const release = vi.fn(async () => {});
+    const killSpy = vi
+      .spyOn(process, 'kill')
+      .mockImplementation(() => true as never);
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: 'install-startup-fail',
+      publicToken: 'p'.repeat(64),
+      signingKey: 's'.repeat(64),
+      harnessToken: 'h'.repeat(64),
+      brokerToken: 'b'.repeat(64),
+      writerBindingKey: 'w'.repeat(64),
+      runtimeCredentialKey: Buffer.alloc(32, 7).toString('base64'),
+      capabilityDigest: `sha256:${'f'.repeat(64)}`,
+      javaPort: 45331,
+      harnessPort: 45332,
+    };
+    mocks.spawn.mockReset();
+    mocks.stdout.mockReset();
+    mocks.stderr.mockReset();
+    mocks.startWeb.mockReset();
+    mocks.openState.mockReset();
+    mocks.loadModels.mockReturnValue({ models: [] });
+    mocks.openState.mockResolvedValue({
+      state,
+      directory,
+      storageBackup: { backupCreated: false, prunedBackups: [] },
+      release,
+    });
+    let harnessPid = 0;
+    mocks.spawn.mockImplementation(() => {
+      const pid = 320_000;
+      harnessPid = pid;
+      const child = Object.assign(new EventEmitter(), {
+        pid,
+        exitCode: null as number | null,
+        signalCode: null as NodeJS.Signals | null,
+        kill: vi.fn(() => true),
+      }) as unknown as FakeChild;
+      queueMicrotask(() => crashChild(child, null, 2));
+      return child;
+    });
+
+    try {
+      await expect(runManagedLocalServe({ port: 4170 })).rejects.toThrow(
+        /harness exited \(2\)/u,
+      );
+      expect(release).toHaveBeenCalledTimes(1);
+      const harnessLog = readFileSync(
+        path.join(directory, 'logs', 'harness.log'),
+        'utf8',
+      );
+      expect(harnessLog).toContain(`harness exited (2) (pid=${harnessPid})`);
+      expect(harnessLog).not.toContain('restarting in');
+      if (process.platform !== 'win32') {
+        expect(killSpy).toHaveBeenCalledWith(-harnessPid, 'SIGKILL');
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
     }
   });
 });
