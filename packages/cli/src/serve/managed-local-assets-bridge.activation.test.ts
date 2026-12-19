@@ -101,7 +101,13 @@ describe('managed-local-assets-bridge activation reporting', () => {
       hookManifestActive: false,
     });
 
-    // Unreadable/invalid manifests fail closed to inactive.
+    // Unreadable/invalid manifests fail closed to inactive independently.
+    await writeFile(paths.hookManifestPath, 'not-json', { mode: 0o600 });
+    expect(readManagedLocalAssetManifestActivity(paths)).toEqual({
+      mcpManifestActive: true,
+      hookManifestActive: false,
+    });
+
     await writeFile(paths.mcpManifestPath, 'not-json', { mode: 0o600 });
     expect(readManagedLocalAssetManifestActivity(paths)).toEqual({
       mcpManifestActive: false,
