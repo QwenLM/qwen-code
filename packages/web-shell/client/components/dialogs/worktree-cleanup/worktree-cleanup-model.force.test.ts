@@ -118,9 +118,17 @@ describe('worktree force-clean eligibility', () => {
     expect(archivedEntry.isForceCleanEligible).toBe(true);
     expect(archivedEntry.forceBlockReason).toBeNull();
 
+    // An authoritative zero summary is what proves a worktree sessionless;
+    // a legacy daemon's empty client bucket cannot (see the case below).
     const sessionless = makeWorktree({
       path: '/repo/.qwen/worktrees/orphan',
       slug: 'orphan',
+      sessionSummary: {
+        totalCount: 0,
+        activeCount: 0,
+        archivedCount: 0,
+        runningCount: 0,
+      },
     });
     const sessionlessEntry = classifyWorktreeGovernance(
       sessionless,
@@ -184,6 +192,84 @@ describe('worktree force-clean eligibility', () => {
     expect(entry.archivedSessionCount).toBe(1);
     expect(entry.isForceCleanEligible).toBe(true);
     expect(entry.forceBlockReason).toBeNull();
+  });
+
+  it('never offers force on a legacy daemon when the session picture is unknown', () => {
+    // The legacy client list only covers the current workspace, so a
+    // worktree hosting a sibling workspace's live session arrives here with
+    // an empty bucket and no summary — byte-identical to a genuine orphan.
+    // Reading that as "no sessions" offers Force remove for a live checkout.
+    const foreignLive = makeWorktree({
+      path: '/repo/.qwen/worktrees/foreign-live',
+      slug: 'foreign-live',
+    });
+    const entry = classifyWorktreeGovernance(
+      foreignLive,
+      readyStatus(foreignLive.path),
+      [],
+      NOW,
+      '/repo',
+    );
+    expect(entry.hasNoSession).toBe(true);
+    expect(entry.isForceCleanEligible).toBe(false);
+    expect(entry.forceBlockReason).toBe('sessions_unknown');
+
+    // A failed session fetch and a sibling-owned worktree are the same
+    // unknown, whatever the row's own reclaimable signals look like.
+    const staleForeign = makeWorktree({
+      path: '/repo/.qwen/worktrees/stale-foreign',
+      slug: 'stale-foreign',
+      ownerWorkspaceCwd: '/repo-b',
+    });
+    expect(
+      classifyWorktreeGovernance(
+        staleForeign,
+        { kind: 'error' },
+        [],
+        NOW,
+        '/repo-a',
+      ),
+    ).toMatchObject({
+      isForceCleanEligible: false,
+      forceBlockReason: 'sessions_unknown',
+    });
+
+    // Ownership the current workspace can prove is still forceable, and so
+    // is an authoritative zero summary from a modern daemon.
+    const ownedHere = makeWorktree({
+      path: '/repo/.qwen/worktrees/owned-here',
+      slug: 'owned-here',
+      ownerWorkspaceCwd: '/repo',
+    });
+    expect(
+      classifyWorktreeGovernance(
+        ownedHere,
+        { kind: 'error' },
+        [],
+        NOW,
+        '/repo',
+      ),
+    ).toMatchObject({ isForceCleanEligible: true, forceBlockReason: null });
+
+    const modernOrphan = makeWorktree({
+      path: '/repo/.qwen/worktrees/modern-orphan',
+      slug: 'modern-orphan',
+      sessionSummary: {
+        totalCount: 0,
+        activeCount: 0,
+        archivedCount: 0,
+        runningCount: 0,
+      },
+    });
+    expect(
+      classifyWorktreeGovernance(
+        modernOrphan,
+        readyStatus(modernOrphan.path),
+        [],
+        NOW,
+        '/repo',
+      ),
+    ).toMatchObject({ isForceCleanEligible: true, forceBlockReason: null });
   });
 
   it('keeps locked worktrees force-eligible only when they belong to a reclaimable category', () => {

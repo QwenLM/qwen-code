@@ -505,7 +505,7 @@ describe('workspace git worktree routes', () => {
     );
   });
 
-  it('refuses a worktree with live sessions until force is given', async () => {
+  it('refuses a worktree with live sessions at every force level', async () => {
     const app = mount([
       runtime('primary', ROOT, true, [
         { sessionId: 's1', worktree: { path: LINKED.path } },
@@ -527,10 +527,39 @@ describe('workspace git worktree routes', () => {
     // Clean, so there is nothing else to warn about.
     expect(refused.body.changes).toBeUndefined();
 
+    // A live session is a hard protection, not a refusal the second click
+    // overrides: force must strand nothing.
     const forced = await request(app)
       .post('/workspaces/primary/git/worktrees/remove')
       .send({ path: LINKED.path, force: true });
-    expect(forced.status).toBe(200);
+    expect(forced.status).toBe(409);
+    expect(forced.body).toMatchObject({
+      code: 'worktree_in_use',
+      sessions: 1,
+    });
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(fs.existsSync(LINKED_PATH)).toBe(true);
+  });
+
+  it('refuses force for a live session that belongs to a sibling workspace', async () => {
+    // The tab's own session list cannot see this session, so the client may
+    // offer force on a false premise; the server is the gate that holds.
+    const app = mount([
+      runtime('primary', ROOT, true, []),
+      runtime('secondary', '/work/other', true, [
+        { sessionId: 'elsewhere', worktree: { path: LINKED.path } },
+      ]),
+    ]);
+    const forced = await request(app)
+      .post('/workspaces/primary/git/worktrees/remove')
+      .send({ path: LINKED.path, force: true });
+    expect(forced.status).toBe(409);
+    expect(forced.body).toMatchObject({
+      code: 'worktree_in_use',
+      sessions: 1,
+    });
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(fs.existsSync(LINKED_PATH)).toBe(true);
   });
 
   it('counts a session that belongs to another registered workspace', async () => {

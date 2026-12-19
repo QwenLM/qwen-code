@@ -373,7 +373,11 @@ describe('GitWorktreesDialog force cleanup flow', () => {
     const forceSection = panel.querySelector(
       '[data-testid="worktree-force-section"]',
     )!;
+    expect(forceSection.textContent).toContain('Force-eligible worktrees (1)');
     expect(forceSection.textContent).toContain('dirty-merged');
+    // The candidate carries its own safety block reason, so the user reads
+    // what force is about to discard before opting in.
+    expect(forceSection.textContent).toContain('uncommitted changes');
     expect(
       forceSection.querySelector(
         '[data-testid="worktree-artifact-node-modules"]',
@@ -530,5 +534,87 @@ describe('GitWorktreesDialog force cleanup flow', () => {
       'worktree_in_use: Sessions are still running in this worktree',
     );
     expect(summaryPanel.textContent).not.toContain('Force-removed');
+  });
+
+  it('never offers force for a legacy-daemon worktree whose sessions are unknown', async () => {
+    // A legacy daemon emits no sessionSummary and the client session list
+    // only covers this workspace, so a sibling workspace's live session in
+    // `legacy-foreign` is invisible here. Its empty bucket must read as
+    // unknown, not as the genuine orphan the zero-summary row proves.
+    const LEGACY_FOREIGN = {
+      path: '/repo/.qwen/worktrees/legacy-foreign',
+      head: 'a'.repeat(40),
+      branch: 'qwen/legacy-foreign',
+      detached: false,
+      bare: false,
+      isMain: false,
+      isWorkspace: false,
+      slug: 'legacy-foreign',
+    };
+    const MODERN_ORPHAN = {
+      ...LEGACY_FOREIGN,
+      path: '/repo/.qwen/worktrees/modern-orphan',
+      branch: 'qwen/modern-orphan',
+      slug: 'modern-orphan',
+      sessionSummary: {
+        totalCount: 0,
+        activeCount: 0,
+        archivedCount: 0,
+        runningCount: 0,
+      },
+    };
+    workspaceGitWorktrees.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      worktrees: [MAIN, LEGACY_FOREIGN, MODERN_ORPHAN],
+    });
+    listWorkspaceSessions.mockResolvedValue([]);
+    workspaceGitWorktreeStatus.mockImplementation(async (path: string) =>
+      status(path, { unstaged: 2 }),
+    );
+    workspaceGitRemoveWorktree.mockImplementation(async (path: string) => ({
+      removed: true as const,
+      path,
+    }));
+    mount('en');
+    await flush();
+    await flush();
+
+    const forceTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="worktree-force-cleanup-trigger"]',
+    )!;
+    expect(forceTrigger.textContent).toContain('Force remove (1)');
+    act(() => forceTrigger.click());
+    const forceSection = container.querySelector(
+      '[data-testid="worktree-force-section"]',
+    )!;
+    expect(forceSection.textContent).toContain('modern-orphan');
+    expect(forceSection.textContent).not.toContain('legacy-foreign');
+
+    act(() => {
+      forceSection
+        .querySelector<HTMLButtonElement>('button[role="checkbox"]')!
+        .click();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="worktree-batch-confirm"]',
+        )!
+        .click();
+    });
+    await flush();
+    await flush();
+
+    expect(workspaceGitRemoveWorktree).toHaveBeenCalledTimes(1);
+    expect(workspaceGitRemoveWorktree).toHaveBeenCalledWith(
+      MODERN_ORPHAN.path,
+      { force: true },
+    );
+    expect(workspaceGitRemoveWorktree).not.toHaveBeenCalledWith(
+      LEGACY_FOREIGN.path,
+      expect.anything(),
+    );
   });
 });

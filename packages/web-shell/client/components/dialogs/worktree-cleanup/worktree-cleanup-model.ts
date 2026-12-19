@@ -13,6 +13,7 @@ import type {
 import {
   hasOtherWorkspaceActiveSession,
   isCurrentWorkspaceCheckout,
+  sameWorkspacePath,
 } from './worktree-ownership-scope';
 
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -53,6 +54,7 @@ export type WorktreeForceBlockReason =
   | 'bare'
   | 'running_session'
   | 'other_workspace_session'
+  | 'sessions_unknown'
   | 'not_reclaimable';
 
 export type WorktreeTerminalPrState = 'merged' | 'closed' | null;
@@ -166,6 +168,26 @@ function computeDirtyCount(status: DaemonGitWorktreeStatus): number {
   );
 }
 
+/**
+ * The one part of a classification that moves with the clock. Exported so a
+ * caller caching entries can re-check just this instead of re-classifying a
+ * row whose inputs have not changed.
+ */
+export function isWorktreeStale7d(
+  worktree: DaemonGitWorktree,
+  lastActivityMs: number | null,
+  hasRunningSession: boolean,
+  nowMs: number,
+): boolean {
+  return (
+    !worktree.isMain &&
+    !worktree.isWorkspace &&
+    lastActivityMs !== null &&
+    !hasRunningSession &&
+    nowMs - lastActivityMs >= SEVEN_DAYS_MS
+  );
+}
+
 export function classifyWorktreeGovernance(
   worktree: DaemonGitWorktree,
   status: WorktreeStatusEntry | undefined,
@@ -200,6 +222,20 @@ export function classifyWorktreeGovernance(
     sessions,
     currentWorkspaceCwd,
   );
+  // The legacy client session list only covers the current workspace, so an
+  // empty bucket from a daemon without `sessionSummary` is "no sessions
+  // known", never "no sessions exist": a sibling workspace may be running a
+  // session in this very checkout. Only the server summary, the current
+  // workspace's own checkout/ownership, or a session it owns proves the
+  // picture is complete.
+  const sessionStateKnown =
+    summary !== undefined ||
+    currentWsCheckout ||
+    (worktree.ownerWorkspaceCwd !== undefined &&
+      sameWorkspacePath(worktree.ownerWorkspaceCwd, currentWorkspaceCwd)) ||
+    sessions.some((session) =>
+      sameWorkspacePath(session.workspaceCwd, currentWorkspaceCwd),
+    );
   const hasNoSession =
     !worktree.isMain && !worktree.isWorkspace && sessionTotalCount === 0;
   const terminalPrState: WorktreeTerminalPrState =
@@ -213,12 +249,12 @@ export function classifyWorktreeGovernance(
     summary !== undefined
       ? parseTimestampMs(summary.latestActivityAt)
       : latestSessionActivityMs(sessions);
-  const isStale7d =
-    !worktree.isMain &&
-    !worktree.isWorkspace &&
-    lastActivityMs !== null &&
-    !hasRunningSession &&
-    nowMs - lastActivityMs >= SEVEN_DAYS_MS;
+  const isStale7d = isWorktreeStale7d(
+    worktree,
+    lastActivityMs,
+    hasRunningSession,
+    nowMs,
+  );
 
   const readyAvailable =
     status?.kind === 'ready' && status.data.available === true;
@@ -252,7 +288,10 @@ export function classifyWorktreeGovernance(
   // Force may bypass dirty/locked/status/unmerged checks, but only for
   // worktrees that are clearly reclaimable: a closed-out PR, archived-only
   // sessions, no sessions at all, or stale for 7+ days. Hard protections
-  // (main, workspaces, bare, live sessions) are never overridable.
+  // (main, workspaces, bare, live sessions) are never overridable — the
+  // server refuses a live-session removal at every force level — so a
+  // session picture the client cannot prove complete blocks force as
+  // unknown rather than being read as empty.
   const hasArchivedOnlySessions =
     archivedSessionCount > 0 && activeSessionCount === 0;
   const isReclaimableForForce =
@@ -271,6 +310,8 @@ export function classifyWorktreeGovernance(
     forceBlockReason = 'running_session';
   } else if (otherWorkspaceActive) {
     forceBlockReason = 'other_workspace_session';
+  } else if (!sessionStateKnown) {
+    forceBlockReason = 'sessions_unknown';
   } else if (!isReclaimableForForce) {
     forceBlockReason = 'not_reclaimable';
   }

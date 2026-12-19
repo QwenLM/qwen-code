@@ -100,9 +100,10 @@ export interface DaemonGitWorktreeSessionSummary {
 - CLI 路由测试（mock + 真实 Git）验证：
   - 全部已注册 sibling 工作区（含符号链接）返回 `isWorkspace: true` 与 `ownerWorkspaceCwd`，未注册的主工作树不被误标。
   - 活跃会话、已归档会话、超过 100 条会话、merged/closed/open/review PR、孤儿 sidecar 过滤以及跨工作区实时/`enter_worktree` 会话均准确聚合进 `sessionSummary`。
-  - `POST /remove` 仍阻塞已注册 sibling 工作区（即使 `force: true` 也返回 `409 worktree_is_workspace`）以及跨工作区实时会话（`force: false` 返回 `409 worktree_in_use`）。
+  - `POST /remove` 在**任何** force 级别都阻塞已注册 sibling 工作区（`409 worktree_is_workspace`）与跨全部托管 runtime 统计到的实时会话（`409 worktree_in_use`）：`force: true` 可覆盖 dirty/locked/unmerged/status 拒绝，但绝不覆盖实时会话；没有实时会话的工作树仍可强制移除。
 - Web Shell 模型与组件测试验证：
   - 服务端 `sessionSummary` 彻底消除 100 条截断与归档失明；缺失时正确回退客户端会话。
+  - 缺失 `sessionSummary` 时，当前工作区无法证明会话画像完整的工作树（无摘要、无当前工作区归属、桶内也没有当前工作区会话）标为 `sessions_unknown`，绝不进入强制清理；权威零摘要与 legacy 仅归档场景仍可强制清理。
   - Sibling 工作区与其他工作区活跃/运行中会话绝不标为 `isSafeToClean`，且绝不进入一键安全清理。
   - 单工作区仓库不渲染范围切换；多工作区仓库默认显示当前工作区，可切换至整个仓库并展示清晰归属徽标，跨工作区点击会话芯片透传 `workspaceCwd`。
   - 全部 5 种语言目录通过键一致性、非英文译文、繁简字形与 transcript stub 门禁。

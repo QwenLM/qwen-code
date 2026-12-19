@@ -88,7 +88,31 @@ function dirtyMergedEntry(): WorktreeGovernanceEntry {
 }
 
 function lockedArchivedEntry(): WorktreeGovernanceEntry {
-  const wt = makeWorktree('locked-archived', { locked: 'keep-lock' });
+  const wt = makeWorktree('locked-archived', {
+    locked: 'keep-lock',
+    sessionSummary: {
+      totalCount: 2,
+      activeCount: 0,
+      archivedCount: 2,
+      runningCount: 0,
+    },
+  });
+  return classifyWorktreeGovernance(
+    wt,
+    cleanStatus(wt.path),
+    [],
+    Date.parse('2026-12-17T12:00:00.000Z'),
+    '/repo',
+  );
+}
+
+/**
+ * Legacy daemon, no summary, empty current-workspace bucket: the same lock
+ * as `lockedArchivedEntry`, but nothing proves a sibling workspace is not
+ * running a session in it.
+ */
+function legacyUnknownEntry(): WorktreeGovernanceEntry {
+  const wt = makeWorktree('legacy-unknown', { locked: 'keep-lock' });
   return classifyWorktreeGovernance(
     wt,
     cleanStatus(wt.path),
@@ -242,6 +266,41 @@ describe('runBatchWorktreeCleanup force opt-in', () => {
         path: dirtyMerged.worktree.path,
         name: 'dirty-merged',
         reason: 'dirty',
+      },
+    ]);
+  });
+
+  it('never sends force for a legacy worktree whose sessions are unknown', async () => {
+    const unknown = legacyUnknownEntry();
+    const archived = lockedArchivedEntry();
+    expect(unknown.isForceCleanEligible).toBe(false);
+    expect(unknown.forceBlockReason).toBe('sessions_unknown');
+    const removeWorktree = vi.fn(async (path: string) => ({
+      removed: true as const,
+      path,
+    }));
+
+    const summary = await runBatchWorktreeCleanup(
+      [unknown, archived],
+      removeWorktree,
+      {
+        forcePaths: new Set([unknown.worktree.path, archived.worktree.path]),
+      },
+    );
+
+    expect(removeWorktree).toHaveBeenCalledTimes(1);
+    expect(removeWorktree).toHaveBeenCalledWith(archived.worktree.path, {
+      force: true,
+    });
+    expect(removeWorktree).not.toHaveBeenCalledWith(
+      unknown.worktree.path,
+      expect.anything(),
+    );
+    expect(summary.skipped).toEqual([
+      {
+        path: unknown.worktree.path,
+        name: 'legacy-unknown',
+        reason: 'locked',
       },
     ]);
   });

@@ -48,6 +48,26 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({ client: workspaceClient }),
 }));
 
+const { classifiedPaths } = vi.hoisted(() => ({
+  classifiedPaths: [] as string[],
+}));
+
+// Counting wrapper over the real classifier: the cache must re-classify only
+// the paths a chunk carried, not the whole list on every arrival.
+vi.mock('./worktree-cleanup-model', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./worktree-cleanup-model')>();
+  return {
+    ...actual,
+    classifyWorktreeGovernance: (
+      ...args: Parameters<typeof actual.classifyWorktreeGovernance>
+    ) => {
+      classifiedPaths.push(args[0].path);
+      return actual.classifyWorktreeGovernance(...args);
+    },
+  };
+});
+
 const { GitWorktreesContent } = await import('../GitWorktreesDialog');
 
 let container: HTMLDivElement;
@@ -264,6 +284,55 @@ describe('GitWorktreesDialog batched status probing', () => {
     )!;
     act(() => scopeAll.click());
     expect(rowFor('other-00').textContent).toContain('clean');
+  });
+
+  it('re-classifies only the paths a status chunk carried', async () => {
+    const linked = Array.from({ length: 69 }, (_, index) => {
+      const slug = `wt-${String(index).padStart(2, '0')}`;
+      return {
+        path: `/repo/.qwen/worktrees/${slug}`,
+        head: 'c'.repeat(40),
+        branch: `qwen/${slug}`,
+        detached: false,
+        bare: false,
+        isMain: false,
+        isWorkspace: false,
+        ownerWorkspaceCwd: '/repo',
+        slug,
+      };
+    });
+    workspaceGitWorktrees.mockResolvedValue(listPayload([MAIN, ...linked]));
+    listWorkspaceSessions.mockResolvedValue([]);
+    let releaseSecond: (() => void) | undefined;
+    let batchCalls = 0;
+    workspaceGitWorktreeStatuses.mockImplementation((paths: string[]) => {
+      const items = paths.map((path) => batchItem(path));
+      batchCalls += 1;
+      if (batchCalls === 2) {
+        return new Promise((resolve) => {
+          releaseSecond = () => resolve({ v: 1 as const, items });
+        });
+      }
+      return Promise.resolve({ v: 1 as const, items });
+    });
+
+    mount();
+    await flush();
+    await flush();
+    const secondBatch = workspaceGitWorktreeStatuses.mock
+      .calls[1]![0] as string[];
+    expect(secondBatch).toHaveLength(6);
+
+    classifiedPaths.length = 0;
+    await act(async () => {
+      releaseSecond?.();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    // The other 64 rows keep their entry object, so `memo(WorktreeRow)` is
+    // not handed a fresh `governance` prop on this arrival.
+    expect([...classifiedPaths].sort()).toEqual([...secondBatch].sort());
+    expect(rowFor('wt-68').textContent).toContain('clean');
   });
 
   it('removes a deleted worktree locally without refetching the list or re-probing', async () => {

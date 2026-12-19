@@ -758,11 +758,36 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
           await listGitWorktrees(runtime.workspaceCwd, runtime.env.effectiveEnv)
         ).some((left) => left.path === entry.path);
       try {
+        // A live session is a hard protection, not a refusal the second click
+        // overrides: taking the checkout out from under a running session
+        // strands it, so this gate answers at every force level. It reads
+        // every registered workspace's bridge because the session holding
+        // this worktree may belong to a sibling workspace — the one case the
+        // tab's own session list cannot see.
+        const liveSessions = await countLiveSessionsIn(
+          deps.workspaceRegistry,
+          entry.path,
+        );
+        const inUse = liveSessions.sessions > 0 || liveSessions.unknown > 0;
+        const inUseMessage =
+          liveSessions.sessions > 0
+            ? 'Sessions are still running in this worktree'
+            : 'Could not tell whether a running session is in this worktree';
+        const inUseExtra = {
+          sessions: liveSessions.sessions,
+          ...(liveSessions.unknown > 0
+            ? { sessionsUnknown: liveSessions.unknown }
+            : {}),
+        };
+        if (force && inUse) {
+          sendError(res, 409, 'worktree_in_use', inUseMessage, inUseExtra);
+          return;
+        }
         // Everything the second click would discard is gathered before any of
         // it is reported. Whichever refusal wins, the user answers it once
-        // and `force` then overrides all of them at once — so a lock or a
-        // live session reported on its own would hide the uncommitted work
-        // behind a sentence that never mentions it.
+        // and `force` then overrides the rest at once — so a lock reported on
+        // its own would hide the uncommitted work behind a sentence that
+        // never mentions it.
         if (!force) {
           // A worktree git can no longer reach has no uncommitted work of
           // its own to protect — usually the directory is gone entirely, and
@@ -876,25 +901,8 @@ export function registerWorkspaceQualifiedGitWorktreeRoutes(
               ...(nestedUnknown ? { submodulesUnknown: true } : {}),
             });
           };
-          // Reads every registered workspace's bridge, so a forced removal
-          // never pays for an answer it would ignore.
-          const liveSessions = await countLiveSessionsIn(
-            deps.workspaceRegistry,
-            entry.path,
-          );
-          if (liveSessions.sessions > 0 || liveSessions.unknown > 0) {
-            await refuse(
-              'worktree_in_use',
-              liveSessions.sessions > 0
-                ? 'Sessions are still running in this worktree'
-                : 'Could not tell whether a running session is in this worktree',
-              {
-                sessions: liveSessions.sessions,
-                ...(liveSessions.unknown > 0
-                  ? { sessionsUnknown: liveSessions.unknown }
-                  : {}),
-              },
-            );
+          if (inUse) {
+            await refuse('worktree_in_use', inUseMessage, inUseExtra);
             return;
           }
           // git refuses a locked worktree and says so by naming the override

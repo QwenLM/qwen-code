@@ -89,7 +89,17 @@ const dirtyForceEntry = makeEntry(
   [mergedSession],
 );
 const lockedForceEntry = makeEntry(
-  { slug: 'locked-force', locked: 'manual', hasDist: true },
+  {
+    slug: 'locked-force',
+    locked: 'manual',
+    hasDist: true,
+    sessionSummary: {
+      totalCount: 1,
+      activeCount: 0,
+      archivedCount: 1,
+      runningCount: 0,
+    },
+  },
   {},
   [],
 );
@@ -106,14 +116,7 @@ const entryByPath = new Map<string, WorktreeGovernanceEntry>(
 let container: HTMLDivElement;
 let root: Root;
 
-function renderWizard(
-  state: WorktreeWizardState,
-  handlers: {
-    onTogglePreviewPath?: (path: string) => void;
-    onToggleForceOptIn?: () => void;
-    onConfirmRun?: () => void;
-  } = {},
-) {
+function renderWizard(state: WorktreeWizardState) {
   if (!container) {
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -126,10 +129,10 @@ function renderWizard(
           state={state}
           entryByPath={entryByPath}
           protectedCount={2}
-          onTogglePreviewPath={handlers.onTogglePreviewPath ?? vi.fn()}
-          onToggleForceOptIn={handlers.onToggleForceOptIn ?? vi.fn()}
+          onTogglePreviewPath={vi.fn()}
+          onToggleForceOptIn={vi.fn()}
           onCancelPreview={vi.fn()}
-          onConfirmRun={handlers.onConfirmRun ?? vi.fn()}
+          onConfirmRun={vi.fn()}
           onStopRun={vi.fn()}
           onDismissSummary={vi.fn()}
         />
@@ -145,88 +148,10 @@ afterEach(() => {
   root = undefined as unknown as Root;
 });
 
+// The opt-in-to-execution wiring and the confirm label's force counts are
+// pinned at a stronger layer by GitWorktreesDialog.force.test.tsx, which
+// drives the real model/runner and asserts the per-path force call args.
 describe('WorktreeCleanupWizard force flow', () => {
-  it('shows safe targets plus a force-eligible section gated by explicit opt-in', () => {
-    const onToggleForceOptIn = vi.fn();
-    const onConfirmRun = vi.fn();
-    renderWizard(
-      {
-        stage: 'preview',
-        targetPaths: [safeEntry.worktree.path],
-        forceTargetPaths: [
-          dirtyForceEntry.worktree.path,
-          lockedForceEntry.worktree.path,
-          runningMergedEntry.worktree.path,
-        ],
-        forceConfirmed: false,
-      },
-      { onToggleForceOptIn, onConfirmRun },
-    );
-
-    const panel = container.querySelector(
-      '[data-testid="worktree-batch-panel"]',
-    )!;
-    expect(panel.textContent).toContain('Preview safe removal (1)');
-    expect(panel.textContent).toContain('safe-wt');
-    // Artifact markers from the server wire appear compactly in the preview.
-    expect(
-      panel.querySelectorAll('[data-testid="worktree-artifact-node-modules"]')
-        .length,
-    ).toBeGreaterThan(0);
-    expect(
-      panel.querySelectorAll('[data-testid="worktree-artifact-dist"]').length,
-    ).toBeGreaterThan(0);
-
-    const forceSection = panel.querySelector(
-      '[data-testid="worktree-force-section"]',
-    )!;
-    expect(forceSection).toBeTruthy();
-    expect(forceSection.textContent).toContain('Force-eligible worktrees (2)');
-    expect(forceSection.textContent).toContain('dirty-force');
-    expect(forceSection.textContent).toContain('locked-force');
-    expect(forceSection.textContent).not.toContain('running-merged');
-    expect(forceSection.textContent).toContain('uncommitted changes');
-
-    const optIn = forceSection.querySelector<HTMLButtonElement>(
-      'button[role="checkbox"]',
-    )!;
-    expect(optIn.dataset['state']).toBe('unchecked');
-    act(() => optIn.click());
-    expect(onToggleForceOptIn).toHaveBeenCalledTimes(1);
-
-    const confirm = panel.querySelector<HTMLButtonElement>(
-      '[data-testid="worktree-batch-confirm"]',
-    )!;
-    expect(confirm.textContent).toBe('Confirm removal (1)');
-    expect(confirm.disabled).toBe(false);
-    act(() => confirm.click());
-    expect(onConfirmRun).toHaveBeenCalledTimes(1);
-  });
-
-  it('requires the opt-in and reflects force counts in the confirm action', () => {
-    renderWizard({
-      stage: 'preview',
-      targetPaths: [safeEntry.worktree.path],
-      forceTargetPaths: [
-        dirtyForceEntry.worktree.path,
-        lockedForceEntry.worktree.path,
-      ],
-      forceConfirmed: true,
-    });
-
-    const forceSection = container.querySelector(
-      '[data-testid="worktree-force-section"]',
-    )!;
-    const optIn = forceSection.querySelector<HTMLButtonElement>(
-      'button[role="checkbox"]',
-    )!;
-    expect(optIn.dataset['state']).toBe('checked');
-    const confirm = container.querySelector<HTMLButtonElement>(
-      '[data-testid="worktree-batch-confirm"]',
-    )!;
-    expect(confirm.textContent).toBe('Confirm force removal (3)');
-  });
-
   it('disables confirmation when only force candidates exist until opted in', () => {
     renderWizard({
       stage: 'preview',

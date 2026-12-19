@@ -33,6 +33,7 @@ import { Checkbox } from '../ui/checkbox';
 import {
   classifyWorktreeGovernance,
   computeGovernanceCounts,
+  isWorktreeStale7d,
   matchesGovernanceFilter,
   type WorktreeGovernanceEntry,
   type WorktreeGovernanceFilter,
@@ -65,7 +66,9 @@ const NO_SESSIONS: DaemonSessionSummary[] = [];
 const SESSION_PAGE_SIZE = 100;
 // Refusals a second, explicit click can override. `worktree_remove_refused`
 // is git's own refusal of a removal that changed nothing, which is forceable
-// far more often than not — see the route.
+// far more often than not — see the route. `worktree_in_use` is the exception:
+// a live session is a hard protection the route refuses at every force level,
+// so that second click re-reads the same refusal instead of overriding it.
 const BLOCKING_CODES = new Set([
   'worktree_dirty',
   'worktree_in_use',
@@ -105,6 +108,15 @@ interface RemoveState {
   };
   error?: string;
   busy: boolean;
+}
+
+/** The inputs a cached classification was computed from, compared by identity. */
+interface GovernanceCacheRecord {
+  worktree: DaemonGitWorktree;
+  rawStatus: DaemonGitWorktreeStatus | null | undefined;
+  sessions: readonly DaemonSessionSummary[];
+  workspaceCwd: string;
+  entry: WorktreeGovernanceEntry;
 }
 
 function errorBody(error: unknown): Record<string, unknown> | null {
@@ -715,6 +727,7 @@ export function GitWorktreesContent({
   const statusesRef = useRef<Record<string, DaemonGitWorktreeStatus | null>>(
     {},
   );
+  const governanceCacheRef = useRef(new Map<string, GovernanceCacheRecord>());
   const batchUnsupportedRef = useRef(false);
 
   const updateStatuses = useCallback(
@@ -788,6 +801,7 @@ export function GitWorktreesContent({
     // render the previous repository's rows until the new list lands.
     setList(null);
     resetStatuses();
+    governanceCacheRef.current = new Map();
     setNotice(null);
     setRemoving([]);
     confirmPathRef.current = null;
@@ -1147,27 +1161,66 @@ export function GitWorktreesContent({
     return byPath;
   }, [sessions]);
 
+  // A batch chunk replaces the whole status record, but only the paths it
+  // carried changed. Classifying per path against the previous inputs keeps
+  // every other row's entry object identical, so `memo(WorktreeRow)` is not
+  // handed a fresh `governance` prop on each of the N arrivals. Rebuilt per
+  // pass so paths that left the list drop out; a refresh brings new worktree
+  // objects, which miss the cache anyway.
   const allGovernanceEntries = useMemo(() => {
     if (!list?.available) return [] as WorktreeGovernanceEntry[];
     const nowMs = Date.now();
-    return list.worktrees
-      .filter((w) => !gone.has(w.path))
-      .map((worktree) => {
-        const raw = statuses[worktree.path];
-        const statusEntry: WorktreeStatusEntry =
-          raw === undefined
-            ? { kind: 'loading' }
-            : raw === null
-              ? { kind: 'error' }
-              : { kind: 'ready', data: raw };
-        return classifyWorktreeGovernance(
+    const prevCache = governanceCacheRef.current;
+    const nextCache = new Map<string, GovernanceCacheRecord>();
+    const entries: WorktreeGovernanceEntry[] = [];
+    for (const worktree of list.worktrees) {
+      if (gone.has(worktree.path)) continue;
+      const raw = statuses[worktree.path];
+      const bucket = sessionsByPath.get(worktree.path) ?? NO_SESSIONS;
+      const cached = prevCache.get(worktree.path);
+      // Staleness is the one output that moves with the clock rather than
+      // with the inputs, so it is re-checked instead of trusted.
+      if (
+        cached !== undefined &&
+        cached.worktree === worktree &&
+        cached.rawStatus === raw &&
+        cached.sessions === bucket &&
+        cached.workspaceCwd === workspaceCwd &&
+        isWorktreeStale7d(
           worktree,
-          statusEntry,
-          sessionsByPath.get(worktree.path) ?? NO_SESSIONS,
+          cached.entry.lastActivityMs,
+          cached.entry.hasRunningSession,
           nowMs,
-          workspaceCwd,
-        );
+        ) === cached.entry.isStale7d
+      ) {
+        nextCache.set(worktree.path, cached);
+        entries.push(cached.entry);
+        continue;
+      }
+      const statusEntry: WorktreeStatusEntry =
+        raw === undefined
+          ? { kind: 'loading' }
+          : raw === null
+            ? { kind: 'error' }
+            : { kind: 'ready', data: raw };
+      const entry = classifyWorktreeGovernance(
+        worktree,
+        statusEntry,
+        bucket,
+        nowMs,
+        workspaceCwd,
+      );
+      nextCache.set(worktree.path, {
+        worktree,
+        rawStatus: raw,
+        sessions: bucket,
+        workspaceCwd,
+        entry,
       });
+      entries.push(entry);
+    }
+    governanceCacheRef.current = nextCache;
+    return entries;
   }, [list, gone, statuses, sessionsByPath, workspaceCwd]);
 
   const thisWorkspaceEntries = useMemo(

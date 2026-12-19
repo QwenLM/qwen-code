@@ -100,9 +100,10 @@ Implemented in sibling module `packages/cli/src/serve/routes/workspace-git-workt
 - CLI route tests (mocked + real Git) verify:
   - All registered sibling workspaces (including symlinks) receive `isWorkspace: true` and `ownerWorkspaceCwd`, while unregistered main worktrees are not mislabeled.
   - Active, archived, >100 sessions, merged/closed/open/review PRs, orphan sidecar filtering, and sibling-workspace live/`enter_worktree` sessions aggregate accurately into `sessionSummary`.
-  - `POST /remove` blocks registered sibling workspaces (`409 worktree_is_workspace`, even with `force: true`) and cross-workspace live sessions (`409 worktree_in_use` when `force: false`).
+  - `POST /remove` blocks registered sibling workspaces (`409 worktree_is_workspace`) and live sessions counted across every managed runtime (`409 worktree_in_use`) at **every** force level: `force: true` overrides dirty/locked/unmerged/status refusals but never a live session, while a worktree with no live session is still force-removable.
 - Web Shell unit & component tests verify:
   - Server `sessionSummary` eliminates 100-item and archived blindness; legacy fallback works when absent.
+  - When `sessionSummary` is absent, a worktree whose session picture the current workspace cannot prove complete (no summary, no current-workspace ownership, no current-workspace session in its bucket) is `sessions_unknown` and never force-eligible; an authoritative zero summary and the legacy archived-only case stay force-eligible.
   - Sibling workspaces and foreign active/running sessions are never `isSafeToClean` and never included in `Safe remove`.
   - Single-workspace repos render no scope toggle; multi-workspace repos default to `This workspace`, switch cleanly to `All in repo`, render accurate badges, and pass `workspaceCwd` on cross-workspace session clicks.
   - All 5 locale packs pass parity, non-English, zh-TW glyph, and transcript-stub tests.
