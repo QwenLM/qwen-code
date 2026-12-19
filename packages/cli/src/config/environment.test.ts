@@ -38,7 +38,13 @@ import {
   agentExecutionBackend,
 } from './agent-execution.js';
 
+const REMOVED_LOOP_KEYS = [
+  'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+  'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+] as const;
+
 const TRACKED_ENV = [
+  ...REMOVED_LOOP_KEYS,
   AGENT_EXECUTION_BACKEND_ENV,
   'QWEN_VERIFY_ASSETS_REPO',
   'QWEN_VERIFY_ASSETS_BRANCH',
@@ -2256,6 +2262,25 @@ describe('loadEnvironment', () => {
 });
 
 describe('hasLoadedEnvironmentValues', () => {
+  it.each(
+    REMOVED_LOOP_KEYS.flatMap((key) =>
+      ['.env', 'settings.env'].map((source) => ({ key, source })),
+    ),
+  )('does not relaunch for retired $key in $source', ({ key, source }) => {
+    resetEnvironmentTrackingForTesting();
+    const workspace = makeWorkspace();
+    const settings = testSettings({});
+    if (source === 'settings.env') {
+      settings.env = { [key]: '0' };
+    } else {
+      fs.writeFileSync(path.join(workspace, '.env'), `${key}=0\n`);
+    }
+
+    loadEnvironment(settings, workspace);
+    expect(hasLoadedEnvironmentValues()).toBe(false);
+    expect(process.env[key]).toBeUndefined();
+  });
+
   it('ignores a configured provider key that settings.env supplies', () => {
     resetEnvironmentTrackingForTesting();
     const workspace = makeWorkspace();

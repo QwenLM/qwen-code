@@ -89,6 +89,10 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // must not be able to turn them on, nor to unset an operator's kill switch.
   'QWEN_CODE_ENABLE_LSP',
   'QWEN_CODE_DISABLE_LSP',
+  // Loading these retired switches from project .env or settings.env would
+  // trigger a CLI relaunch even though the loop no longer reads them.
+  'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+  'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
   // The streaming tool dispatch switch is the same class of opt-in
   // experiment: a project `.env` must not turn it on (or off) ahead of the
   // operator's explicit setting. The operator's launch environment is
