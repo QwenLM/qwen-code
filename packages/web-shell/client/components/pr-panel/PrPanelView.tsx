@@ -135,7 +135,6 @@ export interface PrPanelViewProps {
     signal?: AbortSignal;
   }) => Promise<PrDiscussionResponse>;
   createComment?: (body: string) => Promise<PrCreateCommentResult>;
-  onDecisionMutated?: () => void;
 }
 
 const WRITE_PERMS = new Set<DaemonGitHubRepoPermission>([
@@ -382,7 +381,6 @@ export function PrPanelView({
   discussionSupported = false,
   fetchDiscussion,
   createComment,
-  onDecisionMutated,
 }: PrPanelViewProps) {
   const { client, capabilities } = useWorkspace();
   const { t, language } = useI18n();
@@ -450,8 +448,6 @@ export function PrPanelView({
   clientRef.current = client;
   const onMetadataLoadedRef = useRef(onMetadataLoaded);
   onMetadataLoadedRef.current = onMetadataLoaded;
-  const onDecisionMutatedRef = useRef(onDecisionMutated);
-  onDecisionMutatedRef.current = onDecisionMutated;
   const fetchDiscussionRef = useRef(fetchDiscussion);
   fetchDiscussionRef.current = fetchDiscussion;
 
@@ -691,7 +687,6 @@ export function PrPanelView({
       if (!hadDiscussion && fetchDiscussionRef.current) {
         void loadDiscussion(true);
       }
-      onDecisionMutatedRef.current?.();
     },
     [createComment, loadDiscussion],
   );
@@ -729,7 +724,6 @@ export function PrPanelView({
     (resultText?: string, kind: 'success' | 'error' = 'success') => {
       if (resultText) setFeedback({ kind, text: resultText });
       setConfirmCloseOpen(false);
-      onDecisionMutatedRef.current?.();
       void loadDecision(true);
       if (discussionSupported && fetchDiscussionRef.current) {
         void loadDiscussion(true);

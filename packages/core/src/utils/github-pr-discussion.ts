@@ -138,11 +138,6 @@ export interface CreateGitHubPullRequestCommentOptions {
   signal?: AbortSignal;
 }
 
-export interface CreateWorkspaceGitHubPullRequestCommentOptions
-  extends CreateGitHubPullRequestCommentOptions {
-  repo?: string;
-}
-
 export type CreateGitHubPullRequestCommentResult =
   | { kind: 'ok'; comment: GitHubPullRequestCreatedComment }
   | {
@@ -1159,66 +1154,4 @@ export async function createGitHubPullRequestComment(
       ...(url ? { url } : {}),
     },
   };
-}
-
-/**
- * Resolve a PR number in a workspace (or explicit repository slug) and post a
- * new PR issue comment.
- */
-export async function createWorkspaceGitHubPullRequestComment(
-  cwd: string,
-  prNumber: number,
-  options: CreateWorkspaceGitHubPullRequestCommentOptions,
-): Promise<CreateGitHubPullRequestCommentResult> {
-  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
-    return {
-      kind: 'error',
-      reason: 'invalid_input',
-      message: 'Pull request number must be a positive integer.',
-    };
-  }
-  const bodyResult = validateGitHubPullRequestCommentBody(options.body);
-  if (bodyResult.kind === 'error') {
-    return {
-      kind: 'error',
-      reason: 'invalid_input',
-      message: bodyResult.message,
-    };
-  }
-  const rawRepo = options.repo;
-  let repoArg: string | undefined;
-  if (rawRepo !== undefined) {
-    if (!isSafeGhRepoArg(rawRepo)) {
-      return {
-        kind: 'error',
-        reason: 'invalid_input',
-        message: 'Invalid pull request repository.',
-      };
-    }
-    repoArg = canonicalGhRepoArg(rawRepo) ?? rawRepo;
-  }
-  const cwdError = actionWorkingDirectoryError(cwd);
-  if (cwdError !== undefined) return cwdError;
-
-  const gitRoot = findGitRoot(cwd) ?? (repoArg !== undefined ? cwd : undefined);
-  if (gitRoot === undefined) {
-    return {
-      kind: 'error',
-      reason: 'failed',
-      message: 'The workspace is not a git repository.',
-    };
-  }
-
-  const resolved = await resolveWorkspacePullRequestUrl(gitRoot, prNumber, {
-    ...(repoArg !== undefined ? { repo: repoArg } : {}),
-    ...(options.env !== undefined ? { env: options.env } : {}),
-    ...(options.signal !== undefined ? { signal: options.signal } : {}),
-  });
-  if (resolved.kind === 'error') return resolved;
-
-  return createGitHubPullRequestComment(resolved.url, cwd, {
-    body: bodyResult.body,
-    ...(options.env !== undefined ? { env: options.env } : {}),
-    ...(options.signal !== undefined ? { signal: options.signal } : {}),
-  });
 }

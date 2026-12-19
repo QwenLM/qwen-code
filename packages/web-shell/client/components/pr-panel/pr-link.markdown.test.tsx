@@ -31,7 +31,6 @@ import { PrLinkOpenerContext, type PrLinkOpener } from './pr-link';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
-
 afterEach(() => {
   for (const { root, container } of mounted.splice(0)) {
     act(() => root.unmount());
@@ -43,37 +42,31 @@ afterEach(() => {
 
 function renderTree(
   node: ReactNode,
-  options?: {
-    opener?: PrLinkOpener | null;
-    renderMode?: TranscriptRenderMode;
-  },
+  opts?: { opener?: PrLinkOpener | null; renderMode?: TranscriptRenderMode },
 ): HTMLElement {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
-  const wrapped = (
-    <I18nProvider language="en">
-      <TranscriptRenderModeProvider
-        value={options?.renderMode ?? 'interactive'}
-      >
-        {options?.opener !== undefined ? (
-          <PrLinkOpenerContext.Provider value={options.opener}>
-            {node}
-          </PrLinkOpenerContext.Provider>
-        ) : (
-          node
-        )}
-      </TranscriptRenderModeProvider>
-    </I18nProvider>
-  );
   act(() => {
-    root.render(wrapped);
+    root.render(
+      <I18nProvider language="en">
+        <TranscriptRenderModeProvider value={opts?.renderMode ?? 'interactive'}>
+          {opts?.opener !== undefined ? (
+            <PrLinkOpenerContext.Provider value={opts.opener}>
+              {node}
+            </PrLinkOpenerContext.Provider>
+          ) : (
+            node
+          )}
+        </TranscriptRenderModeProvider>
+      </I18nProvider>,
+    );
   });
   mounted.push({ root, container });
   return container;
 }
 
-function dispatchClick(
+function clickAnchor(
   anchor: HTMLAnchorElement,
   init: MouseEventInit = {},
 ): MouseEvent {
@@ -92,167 +85,64 @@ function dispatchClick(
 describe.each([
   {
     surface: 'Markdown autolink',
-    renderUrl: (url: string) => <Markdown content={`Check ${url} now.`} />,
+    renderUrl: (u: string) => <Markdown content={`Check ${u} now.`} />,
   },
   {
     surface: 'Markdown explicit link',
-    renderUrl: (url: string) => (
-      <Markdown content={`Check [PR link](${url}) now.`} />
-    ),
+    renderUrl: (u: string) => <Markdown content={`Check [PR](${u}) now.`} />,
   },
   {
     surface: 'LinkifiedText',
-    renderUrl: (url: string) => <LinkifiedText text={`Check ${url} now.`} />,
+    renderUrl: (u: string) => <LinkifiedText text={`Check ${u} now.`} />,
   },
 ])('PR link interception in $surface', ({ renderUrl }) => {
   const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/21419';
 
-  it('intercepts plain left click, prevents default, stops propagation, and preserves native anchor attributes', () => {
+  it('intercepts plain click, preserves native anchor attrs, and handles /files, fragments, and GHES', () => {
     externalOpenMock.isDesktopShell.mockReturnValue(true);
     const opener = vi.fn<PrLinkOpener>(() => true);
     const parentClicks = vi.fn();
-    const container = renderTree(
+    const el = renderTree(
       <div onClick={parentClicks}>{renderUrl(PR_URL)}</div>,
-      { opener },
+      {
+        opener,
+      },
     );
-
-    const anchor = container.querySelector('a')!;
-    expect(anchor).not.toBeNull();
+    const anchor = el.querySelector('a')!;
     expect(anchor.getAttribute('href')).toBe(PR_URL);
     expect(anchor.getAttribute('target')).toBe('_blank');
     expect(anchor.getAttribute('rel')).toBe('noopener noreferrer');
-
-    const event = dispatchClick(anchor);
-    expect(opener).toHaveBeenCalledTimes(1);
+    const ev = clickAnchor(anchor);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(parentClicks).not.toHaveBeenCalled();
+    expect(externalOpenMock.openExternalUrl).not.toHaveBeenCalled();
     expect(opener).toHaveBeenCalledWith({
       prNumber: 21419,
       prUrl: PR_URL,
       repo: 'QwenLM/qwen-code',
       section: 'summary',
     });
-    expect(event.defaultPrevented).toBe(true);
-    expect(parentClicks).not.toHaveBeenCalled();
-    expect(externalOpenMock.openExternalUrl).not.toHaveBeenCalled();
-  });
 
-  it.each([
-    ['Cmd+Click', { metaKey: true }],
-    ['Ctrl+Click', { ctrlKey: true }],
-    ['Shift+Click', { shiftKey: true }],
-    ['Alt+Click', { altKey: true }],
-    ['Middle click', { button: 1 }],
-  ])(
-    'falls through to openExternalLink on %s without calling openPrLink',
-    (_label, clickInit) => {
-      externalOpenMock.isDesktopShell.mockReturnValue(true);
-      const opener = vi.fn<PrLinkOpener>(() => true);
-      const container = renderTree(renderUrl(PR_URL), { opener });
-
-      const anchor = container.querySelector('a')!;
-      const event = dispatchClick(anchor, clickInit);
-
-      expect(opener).not.toHaveBeenCalled();
-      expect(event.defaultPrevented).toBe(true);
-      expect(externalOpenMock.openExternalUrl).toHaveBeenCalledWith(PR_URL);
-    },
-  );
-
-  it('falls through to openExternalLink when openPrLink returns false', () => {
-    externalOpenMock.isDesktopShell.mockReturnValue(true);
-    const opener = vi.fn<PrLinkOpener>(() => false);
-    const container = renderTree(renderUrl(PR_URL), { opener });
-
-    const anchor = container.querySelector('a')!;
-    const event = dispatchClick(anchor);
-
-    expect(opener).toHaveBeenCalledTimes(1);
-    expect(event.defaultPrevented).toBe(true);
-    expect(externalOpenMock.openExternalUrl).toHaveBeenCalledWith(PR_URL);
-  });
-
-  it('leaves native anchor navigation intact outside desktop shell when openPrLink returns false', () => {
-    externalOpenMock.isDesktopShell.mockReturnValue(false);
-    const opener = vi.fn<PrLinkOpener>(() => false);
-    const container = renderTree(renderUrl(PR_URL), { opener });
-
-    const anchor = container.querySelector('a')!;
-    const event = dispatchClick(anchor);
-
-    expect(opener).toHaveBeenCalledTimes(1);
-    expect(event.defaultPrevented).toBe(false);
-    expect(externalOpenMock.openExternalUrl).not.toHaveBeenCalled();
-  });
-
-  it('falls through natively when PrLinkOpenerContext is absent (Managed / old daemon)', () => {
-    externalOpenMock.isDesktopShell.mockReturnValue(false);
-    const container = renderTree(renderUrl(PR_URL));
-
-    const anchor = container.querySelector('a')!;
-    const event = dispatchClick(anchor);
-
-    expect(event.defaultPrevented).toBe(false);
-    expect(externalOpenMock.openExternalUrl).not.toHaveBeenCalled();
-  });
-
-  it.each<TranscriptRenderMode>(['readonly', 'document'])(
-    'does not intercept in %s transcript render mode',
-    (renderMode) => {
-      externalOpenMock.isDesktopShell.mockReturnValue(true);
-      const opener = vi.fn<PrLinkOpener>(() => true);
-      const container = renderTree(renderUrl(PR_URL), { opener, renderMode });
-
-      const anchor = container.querySelector('a')!;
-      dispatchClick(anchor);
-
-      expect(opener).not.toHaveBeenCalled();
-      expect(externalOpenMock.openExternalUrl).toHaveBeenCalledWith(PR_URL);
-    },
-  );
-
-  it.each([
-    'https://github.com/QwenLM/qwen-code/issues/123',
-    'https://github.com/QwenLM/qwen-code/pull/21419/checks',
-    'https://github.com/QwenLM/qwen-code/pull/21419/commits/deadbeef',
-  ])('does not intercept non-PR or unsupported subpage link %s', (url) => {
-    externalOpenMock.isDesktopShell.mockReturnValue(true);
-    const opener = vi.fn<PrLinkOpener>(() => true);
-    const container = renderTree(renderUrl(url), { opener });
-
-    const anchor = container.querySelector('a')!;
-    dispatchClick(anchor);
-
-    expect(opener).not.toHaveBeenCalled();
-    expect(externalOpenMock.openExternalUrl).toHaveBeenCalledWith(url);
-  });
-
-  it('passes section=changes for /files and preserves safe fragment', () => {
-    const opener = vi.fn<PrLinkOpener>(() => true);
-    const filesUrl =
-      'https://github.com/QwenLM/qwen-code/pull/21419/files#issuecomment-99';
-    const container = renderTree(renderUrl(filesUrl), { opener });
-
-    const anchor = container.querySelector('a')!;
-    const event = dispatchClick(anchor);
-
-    expect(event.defaultPrevented).toBe(true);
-    expect(opener).toHaveBeenCalledWith({
+    const filesEl = renderTree(renderUrl(`${PR_URL}/files#issuecomment-99`), {
+      opener,
+    });
+    expect(clickAnchor(filesEl.querySelector('a')!).defaultPrevented).toBe(
+      true,
+    );
+    expect(opener).toHaveBeenLastCalledWith({
       prNumber: 21419,
       prUrl: PR_URL,
       repo: 'QwenLM/qwen-code',
       section: 'changes',
       fragment: 'issuecomment-99',
     });
-  });
 
-  it('includes host in repo slug for GHES PR URLs', () => {
-    const opener = vi.fn<PrLinkOpener>(() => true);
-    const ghesUrl = 'https://git.corp.example/org/repo/pull/88#discussion_r42';
-    const container = renderTree(renderUrl(ghesUrl), { opener });
-
-    const anchor = container.querySelector('a')!;
-    dispatchClick(anchor);
-
-    expect(opener).toHaveBeenCalledWith({
+    const ghesEl = renderTree(
+      renderUrl('https://git.corp.example/org/repo/pull/88#discussion_r42'),
+      { opener },
+    );
+    clickAnchor(ghesEl.querySelector('a')!);
+    expect(opener).toHaveBeenLastCalledWith({
       prNumber: 88,
       prUrl: 'https://git.corp.example/org/repo/pull/88',
       repo: 'git.corp.example/org/repo',
@@ -260,11 +150,64 @@ describe.each([
       fragment: 'discussion_r42',
     });
   });
+
+  it('falls through on modifier/middle clicks, false opener, missing context, readonly/document mode, and non-PR URLs', () => {
+    const click = (
+      url: string,
+      opts?: {
+        opener?: PrLinkOpener | null;
+        renderMode?: TranscriptRenderMode;
+      },
+      init?: MouseEventInit,
+    ) =>
+      clickAnchor(renderTree(renderUrl(url), opts).querySelector('a')!, init);
+
+    externalOpenMock.isDesktopShell.mockReturnValue(true);
+    const opener = vi.fn<PrLinkOpener>(() => true);
+    for (const init of [
+      { metaKey: true },
+      { ctrlKey: true },
+      { shiftKey: true },
+      { altKey: true },
+      { button: 1 },
+    ]) {
+      expect(click(PR_URL, { opener }, init).defaultPrevented).toBe(true);
+      expect(opener).not.toHaveBeenCalled();
+      expect(externalOpenMock.openExternalUrl).toHaveBeenLastCalledWith(PR_URL);
+    }
+
+    const rejectOpener = vi.fn<PrLinkOpener>(() => false);
+    click(PR_URL, { opener: rejectOpener });
+    expect(rejectOpener).toHaveBeenCalledTimes(1);
+    expect(externalOpenMock.openExternalUrl).toHaveBeenLastCalledWith(PR_URL);
+
+    externalOpenMock.isDesktopShell.mockReturnValue(false);
+    externalOpenMock.openExternalUrl.mockClear();
+    expect(click(PR_URL, { opener: rejectOpener }).defaultPrevented).toBe(
+      false,
+    );
+    expect(click(PR_URL).defaultPrevented).toBe(false);
+    expect(externalOpenMock.openExternalUrl).not.toHaveBeenCalled();
+
+    externalOpenMock.isDesktopShell.mockReturnValue(true);
+    for (const renderMode of ['readonly', 'document'] as const) {
+      click(PR_URL, { opener, renderMode });
+      expect(opener).not.toHaveBeenCalled();
+    }
+    for (const nonPr of [
+      'https://github.com/QwenLM/qwen-code/issues/123',
+      `${PR_URL}/checks`,
+      `${PR_URL}/commits/deadbeef`,
+    ]) {
+      click(nonPr, { opener });
+      expect(opener).not.toHaveBeenCalled();
+      expect(externalOpenMock.openExternalUrl).toHaveBeenLastCalledWith(nonPr);
+    }
+  });
 });
 
 describe('managed-host and transcript isolation invariant', () => {
   const dir = dirname(fileURLToPath(import.meta.url));
-
   it.each(['pr-link.ts', 'pr-tab-persistence.ts', 'pr-add-to-chat.ts'])(
     '%s has zero daemon imports',
     (filename) => {

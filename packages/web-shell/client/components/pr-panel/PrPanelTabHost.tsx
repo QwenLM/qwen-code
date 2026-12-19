@@ -49,13 +49,7 @@ export function PrPanelTabIcon({
   return <GitPullRequestIcon className={className} strokeWidth={1.6} />;
 }
 
-export function PrPanelTabHost({
-  tab,
-  onDecisionMutated,
-}: {
-  tab: PrPanelTabData;
-  onDecisionMutated?: () => void;
-}) {
+export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
   const { client, capabilities } = useWorkspace();
   const insertChatText = usePrChatInserter();
   const updateTabMeta = usePrPanelTabMetaUpdater();
@@ -179,7 +173,6 @@ export function PrPanelTabHost({
       discussionSupported={discussionSupported}
       fetchDiscussion={discussionSupported ? fetchDiscussion : undefined}
       createComment={discussionSupported ? createComment : undefined}
-      onDecisionMutated={onDecisionMutated}
     />
   );
 }

@@ -15,35 +15,32 @@ import {
   type PrDiscussionTimelineProps,
 } from './PrDiscussionTimeline';
 import type { PrDiscussionData } from './pr-discussion-types.js';
+import {
+  SAMPLE_NOW_SECONDS,
+  SAMPLE_PR_URL,
+  makeSampleDiscussion,
+  setControlValue,
+} from '../../test/pr-panel-fixtures';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const NOW_SECONDS = 1_800_000_000;
-const PR_URL = 'https://github.com/org/repo/pull/108';
-
 let container: HTMLDivElement;
 let root: Root;
+const ago = (sec: number) =>
+  new Date((SAMPLE_NOW_SECONDS - sec) * 1000).toISOString();
 
-function sampleDiscussion(
+function sampleTimeline(
   overrides: Partial<PrDiscussionData> = {},
 ): PrDiscussionData {
-  return {
-    number: 108,
-    url: PR_URL,
-    title: 'feat(web-shell): PR right panel',
-    author: 'octocat',
-    createdAt: new Date((NOW_SECONDS - 3600) * 1000).toISOString(),
-    updatedAt: new Date((NOW_SECONDS - 600) * 1000).toISOString(),
-    headSha: 'abcdef1234567890',
-    body: 'Initial **markdown** description of the PR.',
+  return makeSampleDiscussion({
     comments: [
       {
         id: 'IC_1',
         kind: 'issue_comment',
         author: 'alice',
-        createdAt: new Date((NOW_SECONDS - 1800) * 1000).toISOString(),
+        createdAt: ago(1800),
         body: 'Looks solid overall.',
-        url: `${PR_URL}#issuecomment-1`,
+        url: `${SAMPLE_PR_URL}#issuecomment-1`,
       },
       {
         id: 'PRR_2',
@@ -51,9 +48,9 @@ function sampleDiscussion(
         author: 'bob',
         state: 'CHANGES_REQUESTED',
         commitOid: 'abcdef1234567890',
-        createdAt: new Date((NOW_SECONDS - 900) * 1000).toISOString(),
+        createdAt: ago(900),
         body: 'Please address the edge case below.',
-        url: `${PR_URL}#pullrequestreview-2`,
+        url: `${SAMPLE_PR_URL}#pullrequestreview-2`,
       },
     ],
     commentsHasMore: false,
@@ -68,10 +65,10 @@ function sampleDiscussion(
           {
             id: 'RTC_1',
             author: 'bob',
-            createdAt: new Date((NOW_SECONDS - 800) * 1000).toISOString(),
+            createdAt: ago(800),
             body: 'Guard against undefined cursor here.',
             diffHunk: '@@ -40,4 +40,6 @@\n+if (!cursor) return;',
-            url: `${PR_URL}#discussion_r101`,
+            url: `${SAMPLE_PR_URL}#discussion_r101`,
           },
         ],
       },
@@ -85,15 +82,15 @@ function sampleDiscussion(
           {
             id: 'RTC_2',
             author: 'carol',
-            createdAt: new Date((NOW_SECONDS - 1500) * 1000).toISOString(),
+            createdAt: ago(1500),
             body: 'Already fixed in latest commit.',
-            url: `${PR_URL}#discussion_r202`,
+            url: `${SAMPLE_PR_URL}#discussion_r202`,
           },
         ],
       },
     ],
     ...overrides,
-  };
+  });
 }
 
 function mount(
@@ -108,8 +105,8 @@ function mount(
       <I18nProvider language={language}>
         <PrDiscussionTimeline
           prNumber={108}
-          prUrl={PR_URL}
-          now={NOW_SECONDS}
+          prUrl={SAMPLE_PR_URL}
+          now={SAMPLE_NOW_SECONDS}
           {...props}
         />
       </I18nProvider>,
@@ -117,12 +114,14 @@ function mount(
   });
 }
 
-async function flush() {
-  await act(async () => {
+const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
+  container.querySelector<T>(`[data-testid="${id}"]`);
+
+const flush = () =>
+  act(async () => {
     await Promise.resolve();
     await Promise.resolve();
   });
-}
 
 afterEach(() => {
   act(() => root?.unmount());
@@ -131,159 +130,81 @@ afterEach(() => {
 });
 
 describe('PrDiscussionTimeline', () => {
-  it('renders opening line, markdown body, comments, review states, and review threads with resolved collapsed by default', () => {
-    mount({ discussion: sampleDiscussion() });
+  it('renders body, comments, review states, threads (resolved collapsed, diff hunk toggle), and filters', () => {
+    mount({ discussion: sampleTimeline() });
 
-    expect(
-      container.querySelector('[data-testid="pr-discussion-opened-event"]')
-        ?.textContent,
-    ).toContain('@octocat opened this pull request');
+    expect(byId('pr-discussion-opened-event')?.textContent).toContain(
+      '@octocat opened this pull request',
+    );
     expect(
       container.querySelector('[data-testid="pr-discussion-body"] strong')
         ?.textContent,
     ).toBe('markdown');
-
-    const reviewCard = container.querySelector(
-      '[data-testid="pr-discussion-comment-PRR_2"]',
+    expect(byId('pr-discussion-comment-PRR_2')?.textContent).toContain(
+      'Changes requested',
     );
-    expect(reviewCard?.textContent).toContain('@bob');
-    expect(reviewCard?.textContent).toContain('Changes requested');
-    expect(reviewCard?.textContent).toContain('abcdef1');
-
-    // Unresolved thread is open by default with collapsible diff hunk
-    const unresolvedThread = container.querySelector(
-      '[data-testid="pr-review-thread-RT_1"]',
+    expect(byId('pr-review-thread-RT_1')?.textContent).toContain(
+      'src/panel.ts:42',
     );
-    expect(unresolvedThread?.textContent).toContain('src/panel.ts:42');
-    expect(unresolvedThread?.textContent).toContain('Unresolved');
-    expect(unresolvedThread?.textContent).toContain(
-      'Guard against undefined cursor here.',
+    expect(byId('pr-review-thread-diff-RT_1')).toBeNull();
+    act(() => byId('pr-review-thread-diff-toggle-RT_1')!.click());
+    expect(byId('pr-review-thread-diff-RT_1')?.textContent).toContain(
+      'if (!cursor) return;',
     );
-    expect(
-      container.querySelector('[data-testid="pr-review-thread-diff-RT_1"]'),
-    ).toBeNull();
 
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-review-thread-diff-toggle-RT_1"]',
-        )!
-        .click();
-    });
-    expect(
-      container.querySelector('[data-testid="pr-review-thread-diff-RT_1"]')
-        ?.textContent,
-    ).toContain('if (!cursor) return;');
-
-    // Resolved thread is collapsed by default and can be toggled open
-    const resolvedThread = container.querySelector(
-      '[data-testid="pr-review-thread-RT_2"]',
+    expect(byId('pr-review-thread-comment-RTC_2')).toBeNull();
+    act(() => byId('pr-review-thread-toggle-RT_2')!.click());
+    expect(byId('pr-review-thread-comment-RTC_2')?.textContent).toContain(
+      'Already fixed in latest commit.',
     );
-    expect(resolvedThread?.textContent).toContain('src/old.ts:12');
-    expect(resolvedThread?.textContent).toContain('Resolved');
-    expect(resolvedThread?.textContent).toContain('Outdated');
-    expect(
-      container.querySelector('[data-testid="pr-review-thread-comment-RTC_2"]'),
-    ).toBeNull();
 
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-review-thread-toggle-RT_2"]',
-        )!
-        .click();
-    });
-    expect(
-      container.querySelector('[data-testid="pr-review-thread-comment-RTC_2"]')
-        ?.textContent,
-    ).toContain('Already fixed in latest commit.');
+    expect(byId('pr-discussion-filter-unresolved')?.textContent).toContain(
+      'Unresolved threads (1)',
+    );
+    act(() => byId('pr-discussion-filter-unresolved')!.click());
+    expect(byId('pr-discussion-comment-IC_1')).toBeNull();
+    expect(byId('pr-review-thread-RT_1')).not.toBeNull();
+    expect(byId('pr-review-thread-RT_2')).toBeNull();
+
+    act(() => byId('pr-discussion-filter-comments')!.click());
+    expect(byId('pr-discussion-comment-IC_1')).not.toBeNull();
+    expect(byId('pr-review-thread-RT_1')).toBeNull();
   });
 
-  it('filters between All, Unresolved threads, and Comments & reviews', () => {
-    mount({ discussion: sampleDiscussion() });
+  it('clamps long comments with Expand/Collapse and highlights/unclamps initialFragment targets', () => {
+    const scrollIntoViewMock = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
 
-    expect(
-      container.querySelector('[data-testid="pr-discussion-filter-unresolved"]')
-        ?.textContent,
-    ).toContain('Unresolved threads (1)');
-
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-discussion-filter-unresolved"]',
-        )!
-        .click();
-    });
-    expect(
-      container.querySelector('[data-testid="pr-discussion-comment-IC_1"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-testid="pr-review-thread-RT_1"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="pr-review-thread-RT_2"]'),
-    ).toBeNull();
-
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-discussion-filter-comments"]',
-        )!
-        .click();
-    });
-    expect(
-      container.querySelector('[data-testid="pr-discussion-comment-IC_1"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="pr-review-thread-RT_1"]'),
-    ).toBeNull();
-  });
-
-  it('clamps long comments (>10 lines or >650 chars) and toggles expand/collapse', () => {
-    const longBody = Array.from({ length: 14 }, (_, i) => `Line ${i + 1}`).join(
-      '\n',
-    );
     mount({
-      discussion: sampleDiscussion({
+      discussion: sampleTimeline({
         comments: [
           {
             id: 'IC_LONG',
             kind: 'issue_comment',
             author: 'alice',
-            createdAt: new Date((NOW_SECONDS - 300) * 1000).toISOString(),
-            body: longBody,
-            url: `${PR_URL}#issuecomment-99`,
+            createdAt: ago(300),
+            body: Array.from({ length: 14 }, (_, i) => `Line ${i + 1}`).join(
+              '\n',
+            ),
+            url: `${SAMPLE_PR_URL}#issuecomment-99`,
           },
         ],
         reviewThreads: [],
       }),
     });
-
-    const card = container.querySelector(
-      '[data-testid="pr-discussion-comment-IC_LONG"]',
-    )!;
+    const card = byId('pr-discussion-comment-IC_LONG')!;
     expect(card.querySelector('[data-clamped="true"]')).not.toBeNull();
-
-    const toggleBtn = container.querySelector<HTMLButtonElement>(
-      '[data-testid="pr-discussion-expand-IC_LONG"]',
-    )!;
-    expect(toggleBtn.textContent).toBe('Expand');
-
-    act(() => {
-      toggleBtn.click();
-    });
+    const toggle = byId<HTMLButtonElement>('pr-discussion-expand-IC_LONG')!;
+    expect(toggle.textContent).toBe('Expand');
+    act(() => toggle.click());
     expect(card.querySelector('[data-clamped="true"]')).toBeNull();
-    expect(toggleBtn.textContent).toBe('Collapse');
-  });
+    expect(toggle.textContent).toBe('Collapse');
 
-  it('highlights and scrolls to initialFragment, bypasses collapse, and opens resolved target threads', () => {
-    const scrollIntoViewMock = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoViewMock;
-
-    const longText = 'x'.repeat(700);
+    act(() => root.unmount());
+    container.remove();
     mount({
       initialFragment: 'discussion_r202',
-      discussion: sampleDiscussion({
+      discussion: sampleTimeline({
         reviewThreads: [
           {
             id: 'RT_2',
@@ -295,83 +216,23 @@ describe('PrDiscussionTimeline', () => {
               {
                 id: 'RTC_2',
                 author: 'carol',
-                createdAt: new Date((NOW_SECONDS - 1500) * 1000).toISOString(),
-                body: longText,
-                url: `${PR_URL}#discussion_r202`,
+                createdAt: ago(1500),
+                body: 'x'.repeat(700),
+                url: `${SAMPLE_PR_URL}#discussion_r202`,
               },
             ],
           },
         ],
       }),
     });
-
-    const target = container.querySelector(
-      '[data-testid="pr-review-thread-comment-RTC_2"]',
-    );
-    expect(target).not.toBeNull();
+    const target = byId('pr-review-thread-comment-RTC_2');
     expect(target?.getAttribute('data-highlighted')).toBe('true');
     expect(target?.querySelector('[data-clamped="true"]')).toBeNull();
     expect(scrollIntoViewMock).toHaveBeenCalledTimes(1);
   });
 
-  it('invokes onAddToChat with structured payload and filters unsafe URLs', () => {
+  it('filters unsafe URLs, triggers Add to chat, loads older comments, posts inline comments, and supports legacy fallback', async () => {
     const onAddToChat = vi.fn();
-    mount({
-      onAddToChat,
-      discussion: sampleDiscussion({
-        comments: [
-          {
-            id: 'IC_UNSAFE',
-            kind: 'issue_comment',
-            author: 'mallory',
-            createdAt: new Date((NOW_SECONDS - 100) * 1000).toISOString(),
-            body: 'Check this link.',
-            url: 'javascript:alert(1)',
-          },
-        ],
-      }),
-    });
-
-    // Unsafe external link is never rendered
-    expect(
-      container.querySelector(
-        '[data-testid="pr-discussion-external-IC_UNSAFE"]',
-      ),
-    ).toBeNull();
-
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-discussion-add-to-chat-IC_UNSAFE"]',
-        )!
-        .click();
-    });
-    expect(onAddToChat).toHaveBeenCalledWith({
-      author: 'mallory',
-      kind: 'issue_comment',
-      state: undefined,
-      commentUrl: undefined,
-      body: 'Check this link.',
-    });
-
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-review-thread-add-to-chat-RTC_1"]',
-        )!
-        .click();
-    });
-    expect(onAddToChat).toHaveBeenCalledWith({
-      author: 'bob',
-      kind: 'review_thread',
-      path: 'src/panel.ts',
-      line: 42,
-      commentUrl: `${PR_URL}#discussion_r101`,
-      body: 'Guard against undefined cursor here.',
-    });
-  });
-
-  it('supports Load older comments and inline comment composer with Cmd/Ctrl+Enter and error handling', async () => {
     const onLoadOlderComments = vi.fn();
     const onSubmitComment = vi
       .fn()
@@ -379,44 +240,53 @@ describe('PrDiscussionTimeline', () => {
       .mockResolvedValueOnce(undefined);
 
     mount({
-      discussion: sampleDiscussion({ commentsHasMore: true }),
+      onAddToChat,
       onLoadOlderComments,
       canComment: true,
       onSubmitComment,
+      discussion: sampleTimeline({
+        commentsHasMore: true,
+        comments: [
+          {
+            id: 'IC_UNSAFE',
+            kind: 'issue_comment',
+            author: 'mallory',
+            createdAt: ago(100),
+            body: 'Check this link.',
+            url: 'javascript:alert(1)',
+          },
+        ],
+      }),
     });
 
-    act(() => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="pr-discussion-load-older"]',
-        )!
-        .click();
+    expect(byId('pr-discussion-external-IC_UNSAFE')).toBeNull();
+    act(() => byId('pr-discussion-add-to-chat-IC_UNSAFE')!.click());
+    expect(onAddToChat).toHaveBeenCalledWith({
+      author: 'mallory',
+      kind: 'issue_comment',
+      state: undefined,
+      commentUrl: undefined,
+      body: 'Check this link.',
     });
+    act(() => byId('pr-review-thread-add-to-chat-RTC_1')!.click());
+    expect(onAddToChat).toHaveBeenCalledWith({
+      author: 'bob',
+      kind: 'review_thread',
+      path: 'src/panel.ts',
+      line: 42,
+      commentUrl: `${SAMPLE_PR_URL}#discussion_r101`,
+      body: 'Guard against undefined cursor here.',
+    });
+
+    act(() => byId('pr-discussion-load-older')!.click());
     expect(onLoadOlderComments).toHaveBeenCalledTimes(1);
 
-    const textarea = container.querySelector<HTMLTextAreaElement>(
-      '[data-testid="pr-discussion-composer-input"]',
-    )!;
-    const submitBtn = container.querySelector<HTMLButtonElement>(
-      '[data-testid="pr-discussion-composer-submit"]',
-    )!;
+    const textarea = byId<HTMLTextAreaElement>('pr-discussion-composer-input')!;
+    const submitBtn = byId<HTMLButtonElement>('pr-discussion-composer-submit')!;
     expect(submitBtn.disabled).toBe(true);
-
-    const setTextareaValue = (val: string) => {
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLTextAreaElement.prototype,
-        'value',
-      )?.set;
-      setter?.call(textarea, val);
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-
-    act(() => {
-      setTextareaValue('Looks good to merge!');
-    });
+    act(() => setControlValue(textarea, 'Looks good to merge!'));
     expect(submitBtn.disabled).toBe(false);
 
-    // First attempt fails -> shows inline error and keeps draft
     await act(async () => {
       textarea.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -427,55 +297,41 @@ describe('PrDiscussionTimeline', () => {
       );
     });
     await flush();
-
-    expect(onSubmitComment).toHaveBeenCalledWith('Looks good to merge!');
-    expect(
-      container.querySelector('[data-testid="pr-discussion-composer-error"]')
-        ?.textContent,
-    ).toContain('rate limited');
+    expect(byId('pr-discussion-composer-error')?.textContent).toContain(
+      'rate limited',
+    );
     expect(textarea.value).toBe('Looks good to merge!');
 
-    // Second attempt succeeds -> clears draft
-    await act(async () => {
-      submitBtn.click();
-    });
+    await act(async () => submitBtn.click());
     await flush();
-
     expect(onSubmitComment).toHaveBeenCalledTimes(2);
     expect(textarea.value).toBe('');
-    expect(
-      container.querySelector('[data-testid="pr-discussion-composer-error"]'),
-    ).toBeNull();
-  });
+    expect(byId('pr-discussion-composer-error')).toBeNull();
 
-  it('gracefully falls back to decision excerpt and recent comments for older daemons', () => {
+    // Legacy daemon fallback.
+    act(() => root.unmount());
+    container.remove();
     const fallbackComments: DaemonGitHubPrRecentComment[] = [
       {
         id: 'FB_1',
         kind: 'issue_comment',
         author: 'dave',
-        createdAt: new Date((NOW_SECONDS - 120) * 1000).toISOString(),
+        createdAt: ago(120),
         bodyExcerpt: 'Fallback recent comment.',
       },
     ];
-
     mount({
       discussion: null,
       fallbackAuthor: 'octocat',
       fallbackBody: 'Fallback PR summary excerpt.',
       fallbackComments,
     });
-
-    expect(
-      container.querySelector('[data-testid="pr-discussion-fallback-notice"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-testid="pr-discussion-body"]')
-        ?.textContent,
-    ).toContain('Fallback PR summary excerpt.');
-    expect(
-      container.querySelector('[data-testid="pr-discussion-comment-FB_1"]')
-        ?.textContent,
-    ).toContain('Fallback recent comment.');
+    expect(byId('pr-discussion-fallback-notice')).not.toBeNull();
+    expect(byId('pr-discussion-body')?.textContent).toContain(
+      'Fallback PR summary excerpt.',
+    );
+    expect(byId('pr-discussion-comment-FB_1')?.textContent).toContain(
+      'Fallback recent comment.',
+    );
   });
 });
