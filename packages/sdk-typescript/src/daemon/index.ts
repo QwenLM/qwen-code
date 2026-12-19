@@ -4,6 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
+export {
+  SESSION_SUPERVISOR_CATEGORIES,
+  SESSION_SUPERVISOR_LIMIT,
+  type SessionSupervisorFollowUpRequest,
+  type SessionSupervisorItem,
+  type SessionSupervisorRequest,
+} from './session-supervisor.js';
 export type {
   DaemonInboxActionKind,
   DaemonInboxAgentState,
@@ -1303,5 +1311,12 @@ export type {
   DaemonHostResourceLimitsSnapshot,
   DaemonHostResourceProcessTreeSnapshot,
 } from './host-resource-limits-types.js';
+
+export type {
+  DaemonAvailableMemorySource,
+  DaemonMemoryPressureLevel,
+  DaemonMemoryPressureSource,
+  DaemonTreeMemoryPressure,
+} from './memory-pressure-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

@@ -28,14 +28,19 @@ import {
   getUserAutoMemoryRoot,
   type ProjectMemoryOwner,
 } from './paths.js';
+import { resolveTrustedMemoryFile } from './trusted-memory-filesystem.js';
 import {
-  listTrustedMemoryMarkdownFiles,
-  resolveTrustedMemoryFile,
-} from './trusted-memory-filesystem.js';
+  createCooperativeYielder,
+  listTrustedMemoryMarkdownFilesCached,
+  runWithConcurrency,
+} from './recall-scan-cache.js';
 
 const debugLogger = createDebugLogger('AUTO_MEMORY_SCAN');
 
 export const MAX_SCANNED_MEMORY_FILES = 200;
+export const SCAN_FILE_CONCURRENCY = 32;
+export const SCAN_PARSE_YIELD_BATCH = 32;
+export const SCAN_STAT_YIELD_BATCH = 128;
 const MAX_MEMORY_KEYWORDS = 8;
 const MAX_MEMORY_KEYWORD_CHARS = 64;
 const MAX_MEMORY_KEYWORDS_TOTAL_CHARS = 512;
@@ -86,6 +91,7 @@ export interface AutoMemoryDocumentCacheEntry {
   ctimeMs: number;
   size: number;
   ino: number;
+  dev?: number;
   document: ScannedAutoMemoryDocument | null;
   skipIssue?: AutoMemoryTopicFrontmatterIssue;
 }
@@ -521,7 +527,7 @@ async function listMarkdownFiles(
   onUnreadableDir?: (relativeDir: string) => void,
   owner?: ProjectMemoryOwner,
 ) {
-  return listTrustedMemoryMarkdownFiles(
+  const listed = await listTrustedMemoryMarkdownFilesCached(
     root,
     getMemoryRootTrustedAnchor(root, owner),
     AUTO_MEMORY_INDEX_FILENAME,
@@ -533,6 +539,7 @@ async function listMarkdownFiles(
     // already rejects that shape (TeamMemoryRootSecurityError).
     { followRootSymlink: scope === 'user', onUnreadableDir },
   );
+  return listed.files;
 }
 
 /**
@@ -615,24 +622,32 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
   const docs: ScannedAutoMemoryDocument[] = [];
   const skipped: SkippedAutoMemoryDocument[] = [];
   let fileReadFailures = 0;
-  await Promise.all(
-    files.map(async ({ relativePath, resolvedPath: trustedFile }) => {
+  const maybeYield = createCooperativeYielder(
+    SCAN_PARSE_YIELD_BATCH,
+    SCAN_STAT_YIELD_BATCH,
+  );
+  await runWithConcurrency(
+    files,
+    SCAN_FILE_CONCURRENCY,
+    async ({ relativePath, resolvedPath: trustedFile }) => {
       const filePath = path.join(root, relativePath);
       try {
         const stats = await fs.stat(trustedFile);
-        const cacheKey = `${opts.scope}\0${trustedFile}`;
+        const cacheKey = `${opts.scope}\0${root}\0${relativePath}\0${trustedFile}`;
         const cached = opts.documentCache?.get(cacheKey);
         if (
           cached?.mtimeMs === stats.mtimeMs &&
           cached.ctimeMs === stats.ctimeMs &&
           cached.size === stats.size &&
-          cached.ino === stats.ino
+          cached.ino === stats.ino &&
+          (cached.dev === undefined || cached.dev === stats.dev)
         ) {
           if (cached.document) {
             docs.push(cached.document);
           } else if (cached.skipIssue) {
             skipped.push({ relativePath, issue: cached.skipIssue });
           }
+          await maybeYield(false);
           return;
         }
         const content = await fs.readFile(trustedFile, 'utf-8');
@@ -653,6 +668,7 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
           ctimeMs: stats.ctimeMs,
           size: stats.size,
           ino: stats.ino,
+          dev: stats.dev,
           document: parsed,
           skipIssue,
         });
@@ -661,6 +677,7 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
         } else if (skipIssue) {
           skipped.push({ relativePath, issue: skipIssue });
         }
+        await maybeYield(true);
       } catch (error) {
         fileReadFailures += 1;
         debugLogger.debug(
@@ -668,7 +685,7 @@ async function scanAutoMemoryDocumentsFromRootWithStatus(
           error,
         );
       }
-    }),
+    },
   );
 
   const ordered = sortScannedDocuments(docs, opts.deterministic);

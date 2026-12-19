@@ -71,12 +71,12 @@ class HarnessWorkPollTest {
     private final HarnessRequestStore requests = mock(HarnessRequestStore.class);
     private final HarnessBootLeaseStore boots = mock(HarnessBootLeaseStore.class);
     private final HarnessConnector harness = mock(HarnessConnector.class);
+    private final ManagedAgentProperties properties = new ManagedAgentProperties();
     private HarnessWorkPoll work;
     private Runnable demand;
 
     @BeforeEach
     void setup() {
-        var properties = new ManagedAgentProperties();
         properties.getHarness().setToken("test-token");
         properties.getHarness().setCapabilityDigest(DIGEST);
         work = new HarnessWorkPoll(placements, requests, boots, harness, properties);
@@ -669,6 +669,9 @@ class HarnessWorkPollTest {
 
     @Test
     void anotherPollClaimsOnlyAfterTheClaimingOneEndsAndIsWokenThen() throws Exception {
+        // Keep the second poll fresh regardless of scheduling; stale-poll hand-back is tested separately.
+        work.shutdown();
+        work = new HarnessWorkPoll(placements, requests, boots, harness, properties, () -> 0L);
         when(harness.acceptsWorkPullClaims("pod-c", "boot-c")).thenReturn(true);
         when(harness.acceptsWorkPullReoffers("pod-c", "boot-c")).thenReturn(true);
         var one = placement("one", 2);
@@ -693,12 +696,17 @@ class HarnessWorkPollTest {
                 new Claim(new Placement("t", "two", "ws", "pod-c", "boot-c", 6, "ACTIVE"), 99, true));
 
         var first = work.poll("test-token", poll(1, 20_000));
-        assertThat(claiming.await(5, TimeUnit.SECONDS)).isTrue();
-        var second = work.poll("test-token",
-                new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 1, 20_000, CAPABILITIES));
-        Thread.sleep(300);
-        assertThat(second).isNotDone();
-        release.countDown();
+        CompletableFuture<HarnessWorkPoll.Reply> second;
+        try {
+            assertThat(claiming.await(5, TimeUnit.SECONDS)).isTrue();
+            second = work.poll("test-token",
+                    new HarnessWorkPoll.Poll("pod-c", "boot-c", DIGEST, FEATURES, 1, 20_000, CAPABILITIES));
+            // Delivery follows the claim attempt; the second poll has now skipped the busy claimer.
+            verify(requests, timeout(2_000)).deliver("boot-c", 32, 16L << 20, null);
+            assertThat(second).isNotDone();
+        } finally {
+            release.countDown();
+        }
 
         assertThat(first.get(2, TimeUnit.SECONDS).claims())
                 .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("one");
