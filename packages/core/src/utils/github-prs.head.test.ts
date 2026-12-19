@@ -67,6 +67,27 @@ describe('parsePrHeadSpec and matchesPrHeadSpec', () => {
       matchesPrHeadSpec({ ...pr, headOwner: undefined }, 'wenshao:feat/x'),
     ).toBe(false);
   });
+
+  it('rejects a PR whose head branch differs from the requested branch', () => {
+    const pr = {
+      number: 77,
+      url: 'https://github.com/o/r/pull/77',
+      state: 'open' as const,
+      headRefName: 'feat/x',
+      headOwner: 'wenshao',
+    };
+    expect(matchesPrHeadSpec(pr, 'feat/x')).toBe(true);
+    expect(matchesPrHeadSpec(pr, 'wenshao:feat/x')).toBe(true);
+    expect(matchesPrHeadSpec({ ...pr, headRefName: 'other' }, 'feat/x')).toBe(
+      false,
+    );
+    expect(
+      matchesPrHeadSpec({ ...pr, headRefName: 'other' }, 'wenshao:feat/x'),
+    ).toBe(false);
+    expect(matchesPrHeadSpec({ ...pr, headRefName: undefined }, 'feat/x')).toBe(
+      false,
+    );
+  });
 });
 
 describe('fetchPullRequestsForHead and fork-branch fallback', () => {
