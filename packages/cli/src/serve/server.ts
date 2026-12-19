@@ -183,6 +183,8 @@ import {
 } from './routes/workspace-trust.js';
 import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
+import { registerSessionSupervisorRoutes } from './routes/session-supervisor.js';
+import { createSupervisorScope } from './supervisor/scope.js';
 import {
   resolveRuntimeWorktreeRootSetting,
   resolveWorkspaceWorktreeRootSetting,
@@ -400,15 +402,20 @@ import {
 import {
   registerAutofixPrWatchesRoutes,
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
+  type ReadWatchEvidence,
 } from './routes/autofix-pr-watches.js';
 import {
   registerAutofixPrFleetRoutes,
   type AutofixPrFleetAuditRouteHooks,
 } from './routes/autofix-pr-fleet.js';
-import type { AutofixPrFleetController } from './server/autofix-concurrency-gate.js';
+import type { AutofixConcurrencyGate } from './server/autofix-concurrency-gate.js';
 import { registerWorkspaceQualifiedGitWorktreeRoutes } from './routes/workspace-git-worktrees.js';
 import { registerWorkspaceLocalOpenRoutes } from './routes/workspace-local-open.js';
 import { WorkspaceGitState } from './workspace-git-state.js';
+import {
+  createServeWorktreeStandbyPools,
+  type WorktreeStandbyPoolManager,
+} from './worktree-standby-pool.js';
 import {
   registerWorkspaceMcpControlRoutes,
   registerWorkspaceQualifiedMcpControlRoutes,
@@ -614,6 +621,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   restartForUpdate?: (launcher: string) => Promise<void>;
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
+  /** Optional worktree standby pool manager (tests/embeds may inject). */
+  worktreeStandbyPools?: WorktreeStandbyPoolManager;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
    * keepalive (so their schedulers aren't idle-reaped) and a boot-time
@@ -875,7 +884,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   validateLiveProviderCredential?: (
     credential: LiveProviderCredential,
   ) => Promise<void>;
-  autofixFleet?: AutofixPrFleetController;
+  autofixFleet?: AutofixConcurrencyGate;
+  readWatchEvidence?: ReadWatchEvidence;
   getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
 }
 
@@ -2491,14 +2501,27 @@ export function createServeApp(
       primaryRouteFileSystemFactory;
   }
   const workspaceGitState = new WorkspaceGitState();
-  (app.locals as { stopWorkspaceGitState?: () => void }).stopWorkspaceGitState =
-    () => workspaceGitState.dispose();
-  (
-    app.locals as {
-      stopWorkspaceGitStateForWorkspace?: (workspaceCwd: string) => void;
-    }
-  ).stopWorkspaceGitStateForWorkspace = (workspaceCwd) =>
+  const ownedStandbyPools =
+    deps.worktreeStandbyPools === undefined
+      ? createServeWorktreeStandbyPools({
+          residentDaemon: deps.manageScheduledTaskSessions === true,
+          getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+          getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
+        })
+      : undefined;
+  const worktreeStandbyPools = deps.worktreeStandbyPools ?? ownedStandbyPools;
+  const gitStateLocals = app.locals as {
+    stopWorkspaceGitState?: () => void;
+    stopWorkspaceGitStateForWorkspace?: (workspaceCwd: string) => void;
+    stopWorktreeStandbyPoolsForWorkspace?: (
+      workspaceCwd: string,
+    ) => Promise<void>;
+  };
+  gitStateLocals.stopWorkspaceGitState = () => workspaceGitState.dispose();
+  gitStateLocals.stopWorkspaceGitStateForWorkspace = (workspaceCwd) =>
     workspaceGitState.disposeWorkspace(workspaceCwd);
+  gitStateLocals.stopWorktreeStandbyPoolsForWorkspace = (workspaceCwd) =>
+    worktreeStandbyPools?.disposeWorkspace(workspaceCwd) ?? Promise.resolve();
   const workspaceQualifiedAcpEnabled = acpHttpEnabledAtBoot;
 
   // Order matters: rejection guards (CORS / Host allowlist / bearer auth)
@@ -3400,7 +3423,10 @@ export function createServeApp(
   });
   // The /autofix-pr watches of a registered workspace's clone (the Web
   // Shell's "PR watches" page and scheduled-task cards). Read-only.
-  registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, { workspaceRegistry });
+  registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+    workspaceRegistry,
+    readWatchEvidence: deps.readWatchEvidence,
+  });
   registerWorkspaceQualifiedGitWorktreeRoutes(app, {
     workspaceRegistry,
     sendBridgeError,
@@ -3693,7 +3719,10 @@ export function createServeApp(
     workspaceRegistrationStore: deps.workspaceRegistrationStore,
     getAcpHandle: () => acpHandleRef.current,
     runtimeRemoval: deps.workspaceRuntimeRemoval,
-    onWorkspaceRemoved: invalidateSkillsConfigStatus,
+    onWorkspaceRemoved: (workspaceCwd: string) => {
+      invalidateSkillsConfigStatus(workspaceCwd);
+      void worktreeStandbyPools?.disposeWorkspace(workspaceCwd);
+    },
     ...(deps.liveConversationWorkspace
       ? { reservedWorkspaceRoots: [deps.liveConversationWorkspace.rootPath] }
       : {}),
@@ -4026,7 +4055,25 @@ export function createServeApp(
   const liveConversationWorkspaceForRoutes = deps.liveConversationWorkspace;
 
   registerSessionCatalogRoutes(app, workspaceRegistry);
+  registerSessionSupervisorRoutes(app, {
+    ...createSupervisorScope({
+      onInvalid: (event) =>
+        daemonLog?.warn('session supervisor rejected model item', {
+          workspaceId: event.workspaceId,
+          sessionId: event.sessionId,
+          reason: event.reason,
+        }),
+    }),
+    workspaceRegistry,
+    archiveCoordinator,
+    runtimeToken: opts.token,
+    strictGate: mutate({ strict: true }),
+    daemonLog,
+    promptDeadlineMs: opts.promptDeadlineMs,
+    isLiveSessionActive: (id) => liveCoordinator.isActiveSession(id),
+  });
   registerAutofixPrSessionStartRoutes(app, {
+    gate: deps.autofixFleet,
     strictSupported: () =>
       deps.getAutofixFleetAuditHooks?.()?.getAuditSnapshot?.()
         ?.strictSupported === true,
@@ -4058,6 +4105,7 @@ export function createServeApp(
     mutate,
     sendBridgeError,
     getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    worktreeStandbyPools,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
@@ -4368,6 +4416,7 @@ export function createServeApp(
   // The primary workspace's /autofix-pr watches, read from the clone's files
   // (as `qwen autofix-pr status` lists them). Read-only.
   registerAutofixPrWatchesRoutes(app, {
+    readWatchEvidence: deps.readWatchEvidence,
     boundWorkspace: primaryBoundWorkspace,
     isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
@@ -5025,6 +5074,9 @@ export function createServeApp(
       untrustedSkillsConfigStatus.dispose?.(),
     ]);
   };
+  if (ownedStandbyPools) {
+    serveAppLifecycle.addAppDrain(() => ownedStandbyPools.disposeAll());
+  }
   serveAppLifecycle.addAppDrain(disposeSkillsConfigStatus);
   if (
     healthMonitors.loadAdmission ||

@@ -83,13 +83,29 @@ export interface PrWatchPendingEntry {
   headSha?: string;
 }
 
+export interface AutofixWatchOwner {
+  workspaceId: string;
+  sessionId: string;
+  boundAt: string;
+  task: string;
+  autonomous: boolean;
+  disabled: boolean;
+  promptDigest: string;
+  watchRoot?: string;
+  retiredTasks?: string[];
+}
+
 export interface PrWatchState {
   pr: PrWatchIdentity;
+  autofix?: AutofixWatchOwner;
   lastBoundAt?: string;
   observedAt?: string;
   detailObservedAt?: string;
   commentsObservedAt?: string;
   commentsChangedAt?: string;
+  commentSignalKeys?: string[];
+  autofixRetry?: { digest: string; attempts: number; nextAt: string };
+  autofixBlockedDigest?: string;
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
@@ -666,6 +682,30 @@ export function parsePrWatchState(
   const state = value as Partial<PrWatchState>;
   if (!isIdentity(state.pr)) return null;
   if (expected && !sameIdentity(state.pr, expected)) return null;
+  const owner = state.autofix;
+  if (
+    owner !== undefined &&
+    (!owner ||
+      !isTimestamp(state.lastBoundAt) ||
+      !isSafeText(owner.workspaceId, 512) ||
+      !isSafeText(owner.sessionId, 128) ||
+      !isTimestamp(owner.boundAt) ||
+      typeof owner.task !== 'string' ||
+      !/^[0-9a-f]{12}$/.test(owner.task) ||
+      typeof owner.promptDigest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(owner.promptDigest) ||
+      typeof owner.autonomous !== 'boolean' ||
+      typeof owner.disabled !== 'boolean' ||
+      (owner.watchRoot !== undefined && !isSafeText(owner.watchRoot, 2048)) ||
+      (owner.retiredTasks !== undefined &&
+        (!Array.isArray(owner.retiredTasks) ||
+          owner.retiredTasks.length > 32 ||
+          !owner.retiredTasks.every(
+            (entry) =>
+              typeof entry === 'string' && /^[0-9a-f]{12}$/.test(entry),
+          ))))
+  )
+    return null;
   if (state.lastBoundAt !== undefined && !isTimestamp(state.lastBoundAt)) {
     return null;
   }
@@ -683,6 +723,34 @@ export function parsePrWatchState(
       !isTimestamp(state.commentsObservedAt)) ||
     (state.commentsChangedAt !== undefined &&
       !isTimestamp(state.commentsChangedAt))
+  ) {
+    return null;
+  }
+  if (
+    state.commentSignalKeys !== undefined &&
+    (!Array.isArray(state.commentSignalKeys) ||
+      state.commentSignalKeys.length > 32 ||
+      !state.commentSignalKeys.every((entry) => isSafeText(entry, 512)))
+  ) {
+    return null;
+  }
+  if (
+    state.autofixBlockedDigest !== undefined &&
+    (typeof state.autofixBlockedDigest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(state.autofixBlockedDigest))
+  ) {
+    return null;
+  }
+  if (
+    state.autofixRetry !== undefined &&
+    (typeof state.autofixRetry !== 'object' ||
+      state.autofixRetry === null ||
+      typeof state.autofixRetry.digest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(state.autofixRetry.digest) ||
+      !Number.isInteger(state.autofixRetry.attempts) ||
+      state.autofixRetry.attempts < 1 ||
+      state.autofixRetry.attempts > 10 ||
+      !isTimestamp(state.autofixRetry.nextAt))
   ) {
     return null;
   }
@@ -913,6 +981,7 @@ export function parsePrWatchState(
       repo: state.pr.repo,
       number: state.pr.number,
     },
+    ...(owner ? { autofix: owner } : {}),
     ...(state.lastBoundAt !== undefined
       ? { lastBoundAt: state.lastBoundAt }
       : {}),
@@ -925,6 +994,15 @@ export function parsePrWatchState(
       : {}),
     ...(state.commentsChangedAt !== undefined
       ? { commentsChangedAt: state.commentsChangedAt }
+      : {}),
+    ...(state.commentSignalKeys !== undefined
+      ? { commentSignalKeys: [...state.commentSignalKeys] }
+      : {}),
+    ...(state.autofixRetry !== undefined
+      ? { autofixRetry: { ...state.autofixRetry } }
+      : {}),
+    ...(state.autofixBlockedDigest !== undefined
+      ? { autofixBlockedDigest: state.autofixBlockedDigest }
       : {}),
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
@@ -1070,7 +1148,13 @@ export async function readPrWatchState(
   watchDir: string,
   identity: PrWatchIdentity,
 ): Promise<PrWatchReadResult> {
-  const filePath = prWatchFilePath(watchDir, identity);
+  return readPrWatchFile(prWatchFilePath(watchDir, identity), identity);
+}
+
+export async function readPrWatchFile(
+  filePath: string,
+  identity?: PrWatchIdentity,
+): Promise<PrWatchReadResult> {
   let stats;
   try {
     stats = await fsPromises.lstat(filePath);
