@@ -233,12 +233,10 @@ export function RunningRingIcon({ className }: { className?: string }) {
         r="9"
         stroke="currentColor"
         strokeOpacity="0.22"
-        strokeWidth="1.8"
       />
       <path
         d="M4.206 16.5a9 9 0 0 1 12.294-12.294"
         stroke="currentColor"
-        strokeWidth="2"
         strokeLinecap="round"
       />
     </svg>

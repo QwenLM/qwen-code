@@ -205,7 +205,7 @@ describe('SessionStatusIcon glyphs', () => {
     },
   );
 
-  it('renders a dual-track circle + arc ring for running status', () => {
+  it('renders a dual-track circle + arc ring for running status without hardcoded stroke-width overrides', () => {
     act(() => {
       root.render(<SessionStatusIcon kind="running" label="Running" />);
     });
@@ -213,8 +213,12 @@ describe('SessionStatusIcon glyphs', () => {
       '[data-web-shell-session-status-icon="running"] svg',
     );
     expect(svg).not.toBeNull();
-    expect(svg!.querySelector('circle')).not.toBeNull();
-    expect(svg!.querySelector('path')).not.toBeNull();
+    const circle = svg!.querySelector('circle');
+    const path = svg!.querySelector('path');
+    expect(circle).not.toBeNull();
+    expect(path).not.toBeNull();
+    expect(circle!.getAttribute('stroke-width')).toBeNull();
+    expect(path!.getAttribute('stroke-width')).toBeNull();
   });
 
   it('omits row-level selector hooks when rowHooks is false (details popover)', () => {

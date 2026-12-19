@@ -301,14 +301,30 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(treeRunning.get('color')).toContain('--session-running-color');
     expect(treeRunning.get('color')).not.toContain('--success-color');
     expect(sidebarCss).toMatch(
-      /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s+svg\s*\{[^}]*animation:\s*sidebarSpin/,
+      /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s+svg\s*\{[^}]*stroke-width:\s*2\.2;[^}]*animation:\s*sidebarSpin/,
     );
     expect(mediaText(/prefers-reduced-motion: reduce/)).toMatch(
       /\.sessionTreeToggle\[data-child-status='running'\]\s+\.sessionTreeCountBadgeDot\s+svg\s*\{[^}]*animation:\s*none;/,
     );
 
+    for (const badge of [
+      'sessionAttention',
+      'sessionContinuation',
+      'sessionRetryingBadge',
+      'sessionErrorBadge',
+      'sessionBackgroundBadge',
+    ]) {
+      expect(
+        declsOf(`.sessionSecondaryMeta .${badge}`).get('min-height'),
+        `.sessionSecondaryMeta .${badge} aligns to secondary-meta height`,
+      ).toBe('var(--session-secondary-meta-height)');
+    }
+
     expect(sidebarCss).toMatch(
       /\.sidebar\s+\[data-testid='recent-sessions'\]\s+:is\([^)]*\.sessionAttention[^)]*\.sessionContinuation[^)]*\.sessionRetryingBadge[^)]*\.sessionErrorBadge[^)]*\)\s*\{[^}]*background:\s*transparent;[^}]*box-shadow:\s*none;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\s+\[data-testid='recent-sessions'\]\s+\.sessionRow:not\(\.detailedRow\)\s+:is\([^)]*\.sessionAttention[^)]*\)\s*\{[^}]*padding-inline:\s*2px;/,
     );
   });
 

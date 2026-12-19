@@ -1469,6 +1469,7 @@ button.livePendingSession:hover {
   width: 11px;
   height: 11px;
   display: block;
+  stroke-width: 2.2;
   animation: sidebarSpin 1.15s linear infinite;
 }
 
@@ -2192,6 +2193,17 @@ button.livePendingSession:hover {
   ) {
   background: transparent;
   box-shadow: none;
+}
+
+.sidebar
+  [data-testid='recent-sessions']
+  .sessionRow:not(.detailedRow)
+  :is(
+    .sessionAttention,
+    .sessionContinuation,
+    .sessionRetryingBadge,
+    .sessionErrorBadge
+  ) {
   padding-inline: 2px;
 }
 
@@ -2430,7 +2442,9 @@ button.livePendingSession:hover {
   line-height: 1.63637;
 }
 
-.sessionSecondaryMeta .sessionRetryingBadge {
+.sessionSecondaryMeta .sessionRetryingBadge,
+.sessionSecondaryMeta .sessionErrorBadge,
+.sessionSecondaryMeta .sessionBackgroundBadge {
   min-height: var(--session-secondary-meta-height);
   font-size: var(--web-shell-text-2xs, 11px);
   line-height: 1.63637;
