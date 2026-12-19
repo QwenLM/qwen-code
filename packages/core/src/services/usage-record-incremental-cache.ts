@@ -529,9 +529,14 @@ function acquireUsageRecordLockSync(
 /**
  * Reclaims a stale lock by renaming it to a private path before unlinking, so
  * a fresh lock a racing reclaimer acquires between the identity check and the
- * rename is never deleted: if the rename moved a different inode than the one
- * verified stale, it is put back untouched. A failed rename (ENOENT) means
- * another reclaimer already removed the stale lock.
+ * rename is never deleted in the two-party race: if the rename moved a
+ * different inode than the one verified stale, it is hard-linked back under a
+ * bounded retry that re-checks the lock path. A failed rename (ENOENT) means
+ * another reclaimer already removed the stale lock. Residual window: a third
+ * appender keeping the lock path occupied, or a filesystem without hard-link
+ * support, can exhaust the restore retry; the quarantined fresh lock is then
+ * left in place to age out (with a debug trace) rather than deleting the live
+ * holder's only lock copy.
  */
 function reclaimStaleLockSync(lockPath: string, stale: fs.BigIntStats): void {
   const quarantined = `${lockPath}.reclaim.${randomUUID()}`;
@@ -551,13 +556,38 @@ function reclaimStaleLockSync(lockPath: string, stale: fs.BigIntStats): void {
     return;
   }
   // The rename moved a fresh lock acquired after our identity check. Restore
-  // it without clobbering any newer lock, then drop our private copy.
-  try {
-    fs.linkSync(quarantined, lockPath);
-  } catch {
-    // A newer lock already exists; only the orphaned copy can be removed.
+  // it without clobbering any newer lock, and never unlink the quarantine
+  // while it is the live holder's only lock copy.
+  const deadline = Date.now() + LOCK_RETRY_TIMEOUT_MS;
+  while (true) {
+    let current: fs.BigIntStats | undefined;
+    try {
+      current = fs.lstatSync(lockPath, { bigint: true });
+    } catch {
+      // lockPath is absent or uninspectable; attempt the restore below.
+    }
+    if (current && current.dev === moved.dev && current.ino === moved.ino) {
+      // The moved inode is already back at lockPath; drop our redundant copy.
+      fs.unlinkSync(quarantined);
+      return;
+    }
+    if (!current) {
+      try {
+        fs.linkSync(quarantined, lockPath);
+        fs.unlinkSync(quarantined);
+        return;
+      } catch {
+        // A newer lock appeared between the check and the link; re-check.
+      }
+    }
+    if (Date.now() >= deadline) {
+      debugLogger.debug(
+        `reclaimStaleLockSync: could not restore '${quarantined}' to '${lockPath}' within ${LOCK_RETRY_TIMEOUT_MS}ms; leaving the quarantined fresh lock in place`,
+      );
+      return;
+    }
+    sleepSync(LOCK_RETRY_STEP_MS);
   }
-  fs.unlinkSync(quarantined);
 }
 
 /**

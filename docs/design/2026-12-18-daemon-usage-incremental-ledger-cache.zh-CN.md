@@ -38,7 +38,7 @@
 ### 2. `usage_record.jsonl` 增量缓存、加锁追加与按目录僵尸清理（`usage-record-incremental-cache.ts`、`usage-summary-cache.ts`、`usageHistoryService.ts`）
 
 - 从 `parsedBytes` 增量解析 `usage_record.jsonl`（头尾锚点校验、跳过坏行不影响后续行、仅冻结新增记录）。
-- 通过 `appendUsageRecordsLockedSync`（`${target}.lock`，250ms 有界重试 + >5s 陈旧锁回收，异常时安全降级）串行化同步追加，防止多进程大行撕裂粘连。陈旧锁回收采用原子所有权转移（先 rename 到私有 `.reclaim.<uuid>` 路径，复核身份后仅 unlink 该私有路径），确保不会误删竞态回收者新取的锁；批量追加期间约每 1s 刷新一次锁 mtime，避免长批次在中途被当作陈旧锁回收；有界等待取锁失败时先打 debug 日志再降级为无锁追加。
+- 通过 `appendUsageRecordsLockedSync`（`${target}.lock`，250ms 有界重试 + >5s 陈旧锁回收，异常时安全降级）串行化同步追加，防止多进程大行撕裂粘连。陈旧锁回收采用原子所有权转移（先 rename 到私有 `.reclaim.<uuid>` 路径，复核身份后仅 unlink 该私有路径），保证两方竞态下不会误删竞态回收者新取的锁；若 rename 移走的是新锁，会在有界重试内反复复核锁路径并尝试硬链接还原，残余的三方竞态（第三个追加者持续占用锁路径）或不支持硬链接的文件系统可能耗尽该重试窗口，此时被隔离的新锁将原样保留、留待自然老化并打 debug 日志，而不是删除仍被持有者视为有效的唯一锁副本。批量追加期间约每 1s 刷新一次锁 mtime，避免长批次在中途被当作陈旧锁回收；有界等待取锁失败时先打 debug 日志再降级为无锁追加。
 - 用 `failedDiscoveryDirs` 集合替代全局 `hadDiscoveryDirErrors`（忽略 `ENOENT`/`ENOTDIR`），使 `pruneZombieSummaryCacheEntries` 仅保护磁盘仍存在且确实扫描失败的目录，其余失效条目全部清理。
 
 ## 设计决策、约束与风险

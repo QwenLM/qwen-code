@@ -5,11 +5,12 @@
  */
 
 import fs from 'node:fs';
-import { mkdtemp, rm, utimes } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
+import { setDebugLogSession } from '../utils/debugLogger.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import { ToolCallDecision } from '../telemetry/tool-call-decision.js';
 import type { SessionMetrics } from '../telemetry/uiTelemetry.js';
@@ -142,6 +143,7 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    setDebugLogSession(null);
     _resetReplayCacheForTest();
     setUsageSummaryCacheLimitsForTest();
     if (origHome === undefined) delete process.env['QWEN_HOME'];
@@ -555,7 +557,9 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
   });
 
   it('stale-lock reclaim never deletes a fresh lock acquired by a racing reclaimer', async () => {
-    const ledger = path.join(root, 'usage_record.jsonl');
+    // Production resolves the lock path via realpathSync; match it so the
+    // spy guards fire on macOS too (/var -> /private/var).
+    const ledger = path.join(fs.realpathSync(root), 'usage_record.jsonl');
     const lockPath = `${ledger}.lock`;
 
     // Plant a stale lock older than the 5s threshold.
@@ -612,11 +616,87 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     ).toHaveLength(0);
   });
 
+  it('leaves a quarantined fresh lock in place when a third appender blocks the restore', async () => {
+    const ledger = path.join(fs.realpathSync(root), 'usage_record.jsonl');
+    const lockPath = `${ledger}.lock`;
+
+    // Plant a stale lock older than the 5s threshold.
+    fs.writeFileSync(lockPath, '', 'utf8');
+    const staleSec = Math.floor(Date.now() / 1000) - 30;
+    await utimes(lockPath, staleSec, staleSec);
+
+    const origUnlink = fs.unlinkSync;
+    const origRename = fs.renameSync;
+    const origLink = fs.linkSync;
+    let fresh: fs.BigIntStats | undefined;
+    let newer: fs.BigIntStats | undefined;
+    let quarantinedPath: string | undefined;
+    let raceFired = false;
+    // The two-party race moves a fresh lock into quarantine; a third appender
+    // then wins lockPath before the restore link, so the restore keeps
+    // failing with EEXIST until its bounded retry exhausts.
+    const fireRace = () => {
+      if (raceFired) return;
+      raceFired = true;
+      origUnlink(lockPath);
+      const fd = fs.openSync(lockPath, 'wx', 0o600);
+      fresh = fs.fstatSync(fd, { bigint: true });
+      fs.closeSync(fd);
+    };
+    vi.spyOn(fs, 'renameSync').mockImplementation((oldP, newP) => {
+      if (String(oldP) === lockPath) {
+        fireRace();
+        quarantinedPath = String(newP);
+      }
+      return origRename(oldP, newP);
+    });
+    let linkAttempts = 0;
+    vi.spyOn(fs, 'linkSync').mockImplementation((src, dest) => {
+      if (++linkAttempts === 1) {
+        const fd = fs.openSync(lockPath, 'wx', 0o600);
+        newer = fs.fstatSync(fd, { bigint: true });
+        fs.closeSync(fd);
+        const err = new Error('file already exists') as NodeJS.ErrnoException;
+        err.code = 'EEXIST';
+        throw err;
+      }
+      return origLink(src, dest);
+    });
+
+    const startedAt = Date.now();
+    appendUsageRecordsLockedSync(ledger, [makeUsageRecord('third-party', 5)]);
+    const elapsedMs = Date.now() - startedAt;
+
+    // Availability: the append still completes within the bounded waits.
+    expect(elapsedMs).toBeLessThan(2_000);
+    const lines = fs
+      .readFileSync(ledger, 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l) as UsageSummaryRecord);
+    expect(lines.map((r) => r.sessionId)).toEqual(['third-party']);
+
+    // The third appender's lock is untouched, and the quarantined fresh lock
+    // survives as the live holder's only copy instead of being unlinked.
+    expect(quarantinedPath).toBeDefined();
+    expect(fresh).toBeDefined();
+    expect(newer).toBeDefined();
+    const atLockPath = fs.lstatSync(lockPath, { bigint: true });
+    expect(atLockPath.dev).toBe(newer!.dev);
+    expect(atLockPath.ino).toBe(newer!.ino);
+    expect(fs.existsSync(quarantinedPath!)).toBe(true);
+    const quarantined = fs.lstatSync(quarantinedPath!, { bigint: true });
+    expect(quarantined.dev).toBe(fresh!.dev);
+    expect(quarantined.ino).toBe(fresh!.ino);
+  });
+
   it('refreshes the lock mtime during a long batch so a concurrent reclaimer cannot steal it', () => {
     vi.useFakeTimers();
     const start = new Date(2026, 11, 18, 10, 0, 0);
     vi.setSystemTime(start);
-    const ledger = path.join(root, 'usage_record.jsonl');
+    // Match production's realpathSync resolution so the spy guard fires on
+    // macOS too (/var -> /private/var).
+    const ledger = path.join(fs.realpathSync(root), 'usage_record.jsonl');
     const lockPath = `${ledger}.lock`;
     const records = [
       makeUsageRecord('batch-1', 1),
@@ -668,7 +748,7 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     ]);
   });
 
-  it('a fresh-lock contender appends within the bounded wait without deleting the holder lock', () => {
+  it('a fresh-lock contender appends within the bounded wait without deleting the holder lock', async () => {
     const ledger = path.join(root, 'usage_record.jsonl');
     const lockPath = `${ledger}.lock`;
 
@@ -676,6 +756,10 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     const fd = fs.openSync(lockPath, 'wx', 0o600);
     const holder = fs.fstatSync(fd, { bigint: true });
     fs.closeSync(fd);
+
+    const sessionId = 'usage-record-lock-contention';
+    vi.stubEnv('QWEN_DEBUG_LOG_FILE', '1');
+    setDebugLogSession({ getSessionId: () => sessionId });
 
     const startedAt = Date.now();
     appendUsageRecordsLockedSync(ledger, [makeUsageRecord('contender', 9)]);
@@ -695,5 +779,13 @@ describe('usage_record.jsonl incremental cache & zombie cleanup', () => {
     const stillHeld = fs.lstatSync(lockPath, { bigint: true });
     expect(stillHeld.dev).toBe(holder.dev);
     expect(stillHeld.ino).toBe(holder.ino);
+
+    // The bounded-wait failure leaves the acquisition-failure debug trace.
+    await vi.waitFor(async () => {
+      const log = await readFile(Storage.getDebugLogPath(sessionId), 'utf8');
+      expect(log).toContain(
+        `appendUsageRecordsLockedSync: could not acquire '${lockPath}'`,
+      );
+    });
   });
 });
