@@ -768,12 +768,17 @@ export class ManagedDingtalkAdapter {
             this.cachedWebhook(target.conversationId) === target.webhook
           ) {
             delete state.webhooks[target.conversationId];
+            // The eviction is load-bearing for admission, so make it visible. Only
+            // the conversation id is logged: the webhook is a bearer capability and
+            // the provider errmsg is not trusted text.
             this.log(
               `Managed DingTalk evicted the cached webhook for conversation ${target.conversationId} after a definitive send refusal; the next frame must commit a fresh webhook.`,
             );
           }
           // A card refusal says nothing about the session webhook, which was not
-          // used: never evict it on the card path.
+          // used: never evict it on the card path. A definitive card refusal settles
+          // the delivery rejected, so make it diagnosable — log the fact, not the
+          // provider errmsg (untrusted text).
           if (card.render === 'card' && definitive) {
             this.log(
               `Managed DingTalk card send for ${delivery.deliveryId} was definitively refused; the delivery is rejected.`,
