@@ -3192,7 +3192,9 @@ jobs:
         )
       }}
     runs-on: 'windows-2022'
-    timeout-minutes: 60
+    # The unsharded workspace run was still executing Web Shell at 60 minutes
+    # in #20832, before the scripts, installer checks and Hosted process suite.
+    timeout-minutes: 120
     permissions:
       contents: 'read'
     steps:

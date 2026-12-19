@@ -49,9 +49,9 @@ export function boolSetting(): DaemonSettingDescriptor {
 
 export function unsetBoolSetting(): DaemonSettingDescriptor {
   return {
-    key: 'experimental.unifiedAgentLoop',
+    key: 'experimental.testUnsetFlag',
     type: 'boolean',
-    label: 'Unified Agent Loop',
+    label: 'Test Unset Flag',
     category: 'Experimental',
     requiresRestart: true,
     default: undefined,

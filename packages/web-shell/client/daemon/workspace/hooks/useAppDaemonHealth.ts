@@ -207,6 +207,7 @@ export function useAppDaemonHealth({
     refusalMessage: overloadRefusalMessage,
     healthStatus: daemonHealthStatus,
     issueCount: daemonIssueCount,
+    issues: daemonIssues,
     syncSummary: syncDaemonSummary,
   } = useDaemonOverloadPause({
     enabled: daemonAvailable,
@@ -327,6 +328,7 @@ export function useAppDaemonHealth({
     activeResourceHealth,
     daemonHealthStatus,
     daemonIssueCount,
+    daemonIssues,
     sidebarDaemonHealthStatus,
     sidebarDaemonIssueCount,
     syncDaemonSummary,
