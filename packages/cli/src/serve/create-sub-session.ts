@@ -3530,6 +3530,7 @@ export function createSubSessionLauncher(
           log.debug(
             'Sub-session worktree preserved after startupConfig rejection because session is still registered',
             startupConfigRejectedSessionId,
+            worktree,
           );
           return;
         }
@@ -3550,6 +3551,7 @@ export function createSubSessionLauncher(
             } else {
               log.debug(
                 'Sub-session worktree preserved after failed spawn because abandoned teardown was inconclusive',
+                worktree,
               );
             }
           });

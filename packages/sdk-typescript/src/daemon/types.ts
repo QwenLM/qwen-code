@@ -28,6 +28,7 @@ import type {
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonHostMemorySnapshot } from './host-memory-types.js';
 import type { DaemonHostResourceLimitsSnapshot } from './host-resource-limits-types.js';
+import type { DaemonTreeMemoryPressure } from './memory-pressure-types.js';
 import type { DaemonWorkspaceRemovalActivity } from './workspace-removal-types.js';
 
 export type {
@@ -1426,6 +1427,12 @@ export interface DaemonStatusReport {
         heapRatio: number;
         heapLimitBytes: number;
       };
+      /**
+       * Additive process-tree pressure (root plus sampled ACP children).
+       * Present only when at least one child contributed a reading; absent on
+       * daemons predating #21008.
+       */
+      treePressure?: DaemonTreeMemoryPressure;
     };
     cleanup?: DaemonCleanupSnapshot;
     /** Optional daemon-process performance counters. */
@@ -4572,6 +4579,8 @@ export interface DaemonSkillMutationResult {
 
 export type {
   DaemonSettingDescriptor,
+  DaemonFastModelDiagnostic,
+  DaemonFastModelIssue,
   DaemonWorkspaceSettingsStatus,
   DaemonWorkspaceSettingWriteOptions,
   DaemonSettingUpdateResult,
@@ -6534,7 +6543,10 @@ export type {
 
 export type {
   ManagedLocalLogSource,
+  ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsRuntimeConfig,
   ManagedLocalOpsStatusResponse,
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';

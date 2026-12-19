@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.ContextCompressionState;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellApprovalSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
@@ -29,6 +30,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 
+import java.time.Duration;
 import java.util.Collection;
 import java.util.List;
 import java.util.Map;
@@ -48,6 +50,7 @@ class ManagedAgentReadEntries {
     private final AgentTurnExecution turnExecution;
     private final AgentTurnHandOff turnHandOff;
     private final AgentStoreRows storeRows;
+    private final AgentTurnPhaseTimings turnPhaseTimings;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentLifecycleOperations lifecycleOperations;
     private final AgentExecutionOperations executionOperations;
@@ -56,6 +59,7 @@ class ManagedAgentReadEntries {
             AgentSessionContentSearch sessionContentSearch,
             AgentEventJournal eventJournal, AgentMessageProjection messageProjection,
             AgentTurnExecution turnExecution, AgentTurnHandOff turnHandOff, AgentStoreRows storeRows,
+            AgentTurnPhaseTimings turnPhaseTimings,
             AgentSessionPolicies sessionPolicies, AgentLifecycleOperations lifecycleOperations,
             AgentExecutionOperations executionOperations) {
         this.sessionCommands = sessionCommands;
@@ -66,9 +70,14 @@ class ManagedAgentReadEntries {
         this.turnExecution = turnExecution;
         this.turnHandOff = turnHandOff;
         this.storeRows = storeRows;
+        this.turnPhaseTimings = turnPhaseTimings;
         this.sessionPolicies = sessionPolicies;
         this.lifecycleOperations = lifecycleOperations;
         this.executionOperations = executionOperations;
+    }
+
+    AgentTurnPhaseTimings turnPhaseTimings() {
+        return turnPhaseTimings;
     }
 
     ActionParkingMetrics actionParkingMetrics() {
@@ -276,6 +285,33 @@ class ManagedAgentReadEntries {
 
     public boolean isHarnessSettledPrompt(String tenantId, String sessionId, String promptId) {
         return turnExecution.isHarnessSettledPrompt(tenantId, sessionId, promptId);
+    }
+
+    public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
+        return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
+    }
+
+    public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
+        turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
+    }
+
+    public void markSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {
+        turnExecution.markSubmissionAttempted(tenantId, sessionId, turnId, owner);
+    }
+
+    public Optional<TurnPhaseDiagnostics> findTurnPhaseDiagnostics(
+            String tenantId, String sessionId, String turnId) {
+        return turnPhaseTimings.findTurnPhaseDiagnostics(tenantId, sessionId, turnId);
+    }
+
+    public List<TurnPhaseDiagnostics> listTurnPhaseDiagnostics(
+            String tenantId, String sessionId) {
+        return turnPhaseTimings.listTurnPhaseDiagnostics(tenantId, sessionId);
+    }
+
+    public List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByPromptIds(
+            String tenantId, String sessionId, Collection<String> promptIds) {
+        return turnPhaseTimings.findTurnPhaseDiagnosticsByPromptIds(tenantId, sessionId, promptIds);
     }
 
     public boolean supportsPlanMode(SessionRecord session) { return sessionPolicies.supportsPlanMode(session); }

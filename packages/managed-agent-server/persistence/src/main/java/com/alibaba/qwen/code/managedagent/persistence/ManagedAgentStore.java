@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStor
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.TaskCancelOutcome;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
@@ -138,7 +139,8 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.sessionContentSearch(),
                 assembly.eventJournal(),
                 assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows(),
-                assembly.sessionPolicies(), assembly.lifecycleOperations(), assembly.executionOperations());
+                assembly.turnPhaseTimings(), assembly.sessionPolicies(), assembly.lifecycleOperations(),
+                assembly.executionOperations());
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
         this.sessionPolicies = assembly.sessionPolicies();
@@ -631,14 +633,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration);
     }
 
-    public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
-        return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
-    }
-
-    public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
-        turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
-    }
-
     @Override
     @Transactional
     public boolean markTurnRecoveryBlocked(String tenantId,
@@ -702,10 +696,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String turnId, String owner, String expectedHarnessBootId,
             String harnessBootId) {
         return turnExecution.bindRecoveredHarness(tenantId, sessionId, turnId, owner, expectedHarnessBootId, harnessBootId);
-    }
-
-    public void markSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {
-        turnExecution.markSubmissionAttempted(tenantId, sessionId, turnId, owner);
     }
 
     @Transactional
@@ -841,6 +831,12 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public static ContextBinding readBinding(ResultSet result)
             throws SQLException {
         return AgentStoreRows.readBinding(result);
+    }
+
+    @Override
+    @Transactional
+    public void mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings) {
+        turnPhaseTimings().mergeTurnPhaseTimings(tenantId, sessionId, turnId, timings);
     }
 
     @Override

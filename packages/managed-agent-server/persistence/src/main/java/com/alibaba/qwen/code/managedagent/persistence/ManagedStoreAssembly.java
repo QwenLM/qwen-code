@@ -38,6 +38,7 @@ final class ManagedStoreAssembly {
     private final AgentSessionAdmissions sessionAdmissions;
     private final AgentTurnExecution turnExecution;
     private final AgentTurnHandOff turnHandOff;
+    private final AgentTurnPhaseTimings turnPhaseTimings;
     private final AgentActionParking actionParking;
     private final AgentExecutionOperations executionOperations;
 
@@ -88,6 +89,7 @@ final class ManagedStoreAssembly {
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
                 properties.getDispatch().getLeaseDuration());
         this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
+        this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc);
         this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
         PlatformTransactionManager txManager = transactionManager != null
                 ? transactionManager
@@ -138,6 +140,10 @@ final class ManagedStoreAssembly {
 
     AgentTurnHandOff turnHandOff() {
         return turnHandOff;
+    }
+
+    AgentTurnPhaseTimings turnPhaseTimings() {
+        return turnPhaseTimings;
     }
 
     AgentActionParking actionParking() {
