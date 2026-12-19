@@ -110,7 +110,10 @@ export type {
   ChannelLoopController,
 } from './ChannelBase.js';
 export { ChannelLoopScheduler } from './ChannelLoopScheduler.js';
-export { CHANNEL_LOOP_MCP_SERVER_NAME } from './ChannelLoopTools.js';
+export {
+  CHANNEL_LOOP_MCP_SERVER_NAME,
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
+} from './ChannelLoopTools.js';
 export type {
   ChannelLoopSchedulerOptions,
   ChannelLoopRunner,
@@ -260,3 +263,25 @@ export {
   CHANNEL_INBOUND_TRUNCATION_NOTICE,
   fitInboundText,
 } from './managed-channel.js';
+// Only the surface the provider packages actually consume is re-exported here; the
+// driver's internal classifiers, batch/drop bounds and structural record types stay
+// module-local so the barrel does not carry API no caller reads.
+export {
+  ManagedLedgerStore,
+  countUnsettledManagedOutbound,
+  isManagedLegacyLedgerShape,
+  managedChannelEntryDir,
+} from './managed-ledger-store.js';
+export {
+  MANAGED_MAX_POLL_INTERVAL,
+  MANAGED_MIN_POLL_INTERVAL,
+  MANAGED_PENDING_LIMIT,
+  MANAGED_RECENT_LIMIT,
+  ManagedChannelDriver,
+  isManagedSenderAllowed,
+  isValidManagedCredential,
+  managedPersistErrorText,
+  managedSettledDeliveryState,
+  resolveManagedPollInterval,
+  resolveManagedPrivatePolicy,
+} from './managed-channel-driver.js';

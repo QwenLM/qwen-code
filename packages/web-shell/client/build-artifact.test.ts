@@ -8,6 +8,8 @@ import { LIVE_MESSAGES_EN } from './live/messages';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages';
 import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive';
 import { AR_TRANSCRIPT_MESSAGES } from './i18n/ar-transcript';
+import { getTranslator } from './i18n';
+import { ZH } from './i18n-zh-cn';
 
 const DIST_DIR = resolve(__dirname, '../dist');
 const DIST_PATH = resolve(DIST_DIR, 'index.js');
@@ -391,6 +393,68 @@ describe('build artifact — package boundary', () => {
     );
   });
 
+  it('resolves every Tailwind text-size token through the scoped font scale', () => {
+    const themeTextSizes = new Set<string>();
+    const scaleOverrides = new Map<string, string>();
+    postcss.parse(readInjectedCss()).walkRules((rule) => {
+      if (
+        rule.selector !== ':scope' ||
+        !hasWebShellScope(enclosingScope(rule))
+      ) {
+        return;
+      }
+      for (const node of rule.nodes) {
+        if (
+          node.type !== 'decl' ||
+          !/^--text-[a-z0-9]+$/.test(node.prop) ||
+          node.prop.endsWith('--line-height')
+        ) {
+          continue;
+        }
+        if (node.value.includes('var(--web-shell-text-')) {
+          scaleOverrides.set(node.prop, node.value);
+        } else {
+          themeTextSizes.add(node.prop);
+        }
+      }
+    });
+
+    // The theme provides the ladder; the scoped block must bind every rung of
+    // it with the exact baseline token, or a larger preset leaves `text-xl`
+    // smaller than `text-base` or silently aliases a rung to the wrong token.
+    expect([...themeTextSizes]).toEqual(
+      expect.arrayContaining([
+        '--text-xs',
+        '--text-sm',
+        '--text-base',
+        '--text-lg',
+        '--text-xl',
+        '--text-2xl',
+      ]),
+    );
+    const expectedScaleOverrides: Record<string, string> = {
+      '--text-xs': 'var(--web-shell-text-xs, 12px)',
+      '--text-sm': 'var(--web-shell-text-base, 14px)',
+      '--text-base': 'var(--web-shell-text-lg, 16px)',
+      '--text-lg': 'calc(var(--web-shell-text-lg, 16px) * 1.125)',
+      '--text-xl': 'calc(var(--web-shell-text-lg, 16px) * 1.25)',
+      '--text-2xl': 'calc(var(--web-shell-text-lg, 16px) * 1.5)',
+      '--text-3xl': 'calc(var(--web-shell-text-lg, 16px) * 1.875)',
+    };
+    const compact = (value: string | undefined) =>
+      (value ?? '').replace(/\s+/g, '');
+    for (const token of themeTextSizes) {
+      expect(
+        scaleOverrides.has(token),
+        `${token} must bind to the shell typography scale`,
+      ).toBe(true);
+      expect(
+        compact(scaleOverrides.get(token)),
+        `${token} must bind to its exact shell typography token`,
+      ).toBe(compact(expectedScaleOverrides[token]));
+    }
+  });
+
   it('keeps scrollbar styles available inside component and portal roots', () => {
     let scrollbarRootRule: Rule | undefined;
     postcss.parse(readInjectedCss()).walkRules((rule) => {
@@ -440,6 +504,12 @@ describe('build artifact — package boundary', () => {
     const utilityIndex = rules.findIndex((rule) =>
       rule.selector.includes('.px-2\\.5'),
     );
+    const fontSansIndex = rules.findIndex((rule) =>
+      rule.selector.includes('.font-sans'),
+    );
+    const approvalMenuIndex = rules.findIndex((rule) =>
+      rule.selector.includes('approvalMenu'),
+    );
     const cssModuleIndex = rules.findIndex((rule) =>
       rule.nodes.some(
         (node) => node.type === 'decl' && node.prop === '--chat-content-width',
@@ -450,6 +520,9 @@ describe('build artifact — package boundary', () => {
     expect(formControlIndex).toBeGreaterThanOrEqual(0);
     expect(utilityIndex).toBeGreaterThan(headingIndex);
     expect(utilityIndex).toBeGreaterThan(formControlIndex);
+    expect(fontSansIndex).toBeGreaterThan(headingIndex);
+    expect(approvalMenuIndex).toBeGreaterThan(utilityIndex);
+    expect(approvalMenuIndex).toBeGreaterThan(fontSansIndex);
     expect(cssModuleIndex).toBeGreaterThan(utilityIndex);
 
     const headingRule = rules[headingIndex]!;
@@ -512,7 +585,8 @@ describe('build artifact — package boundary', () => {
         (node) =>
           node.type === 'decl' &&
           node.prop === 'font-size' &&
-          node.value === '16px',
+          node.value.replace(/\s+/g, '') ===
+            'max(16px,var(--web-shell-text-base,14px))',
       ),
     ).toBe(true);
   });
@@ -601,6 +675,51 @@ describe('build artifact — package boundary', () => {
               node.type === 'decl' &&
               node.prop === 'transition' &&
               node.value === 'none' &&
+              node.important,
+          ),
+      ),
+    ).toBe(true);
+  });
+
+  it('disables animations, transitions, and smooth scrolling under prefers-reduced-motion inside the Web Shell scope', () => {
+    const matched: Rule[] = [];
+    postcss.parse(readInjectedCss()).walkAtRules('media', (atRule) => {
+      if (!/prefers-reduced-motion:\s*reduce/.test(atRule.params)) return;
+      atRule.walkRules((rule) => {
+        if (
+          hasWebShellScope(enclosingScope(rule)) &&
+          rule.selector.includes(':scope *') &&
+          /:?:before/.test(rule.selector) &&
+          /:?:after/.test(rule.selector)
+        ) {
+          matched.push(rule);
+        }
+      });
+    });
+
+    expect(matched.length).toBeGreaterThan(0);
+    expect(
+      matched.some(
+        (rule) =>
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'animation' &&
+              node.value === 'none' &&
+              node.important,
+          ) &&
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'transition' &&
+              node.value === 'none' &&
+              node.important,
+          ) &&
+          rule.nodes.some(
+            (node) =>
+              node.type === 'decl' &&
+              node.prop === 'scroll-behavior' &&
+              node.value === 'auto' &&
               node.important,
           ),
       ),
@@ -823,6 +942,61 @@ describe('build artifact — transcript entry (#11031)', () => {
     }
   });
 
+  it('keeps mobile composer and local-files blocker copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    const interactive = readPackageJavascript();
+    const en = getTranslator('en');
+    for (const key of [
+      'composerMobile.tapOrHold',
+      'localFiles.blocker.mobileUnsupported',
+      'localFiles.blocker.mobileInsecureContext',
+    ] as const) {
+      expect(transcript).not.toContain(`"${key}"`);
+      expect(transcript).not.toContain(`'${key}'`);
+      expect(interactive).toContain(key);
+      const values = [en(key), ZH[key]].filter(
+        (value): value is string => typeof value === 'string',
+      );
+      expect(values).toHaveLength(2);
+      for (const value of values) {
+        expect(value).not.toBe(key);
+        expect(transcript).not.toContain(value);
+        expect(interactive).toContain(value);
+      }
+    }
+    // The desktop insecure-context entry shares the catalog, so its presence
+    // shows the absence above is the transcript prune rather than a missing
+    // local-files dictionary.
+    expect(transcript).toContain('localFiles.blocker.insecureContext');
+  });
+
+  it('keeps first-task welcome copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    const interactive = readPackageJavascript();
+    const en = getTranslator('en');
+    for (const key of [
+      'welcome.explore',
+      'welcome.explorePrompt',
+      'welcome.run',
+      'welcome.runPrompt',
+    ] as const) {
+      expect(transcript).not.toContain(`"${key}"`);
+      expect(transcript).not.toContain(`'${key}'`);
+      expect(interactive).toContain(key);
+      const values = [en(key), ZH[key]].filter(
+        (value): value is string => typeof value === 'string',
+      );
+      expect(values).toHaveLength(2);
+      for (const value of values) {
+        expect(value).not.toBe(key);
+        expect(transcript).not.toContain(value);
+        expect(interactive).toContain(value);
+      }
+    }
+    // Sibling welcome keys stay: only the first-task suggestions are pruned.
+    expect(transcript).toContain('welcome.taskSuggestions');
+  });
+
   it('keeps Usage & Time copy and lookups in the interactive entry only', () => {
     expect(readTranscriptBundle()).not.toMatch(/["'`]tokenUsage\./);
     const interactive = readPackageJavascript();
@@ -831,6 +1005,20 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('用量加载失败。');
     expect(interactive).toContain('الاستخدام والوقت');
     expect(interactive).toContain('نسبة التخزين المؤقت:');
+  });
+
+  it('keeps context compression mode copy and slash hints in the interactive entry only', () => {
+    const transcript = readTranscriptBundle();
+    expect(transcript).not.toMatch(/["'`]contextCompressionModes\./);
+    expect(transcript).not.toContain('local.compressArgumentHint');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('contextCompressionModes.addInstructions');
+    expect(interactive).toContain('+ Add focus instructions (optional)');
+    expect(interactive).toContain('+ 添加保留说明（可选）');
+    expect(interactive).toContain('[保留重点说明]');
+    expect(interactive).toContain(
+      'contextCompressionModes.compressWithInstructions',
+    );
   });
 
   it('carries no Live Voice strings and looks none up', () => {
@@ -889,6 +1077,13 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(js.includes('managed.tasks.')).toBe(false);
   });
 
+  it('keeps Managed deliverable panel copy in the interactive entry', () => {
+    expect(readPackageJavascript()).toContain(
+      'managed.deliverables.turnHistory',
+    );
+    expect(readTranscriptBundle()).not.toContain('managed.deliverables.');
+  });
+
   it('keeps browser notification strings and lookups in the interactive entry only', () => {
     const js = readTranscriptBundle().replace(
       /^const __qwenWebShellCss=[^\n]*\n/,
@@ -903,6 +1098,18 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('افتح إعدادات النظام ← الإشعارات.');
   });
 
+  it('keeps read-aloud strings and controls in the interactive entry only', () => {
+    const js = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    expect(js).not.toContain('readAloud.');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('readAloud.play');
+    expect(interactive).toContain('readAloud.settings.localOnly');
+    expect(interactive).toContain('Прочитать вслух');
+  });
+
   it('keeps interactive-only Arabic copy out of the transcript entry', () => {
     const transcript = readTranscriptBundle().replace(
       /^const __qwenWebShellCss=[^\n]*\n/,
@@ -913,6 +1120,36 @@ describe('build artifact — transcript entry (#11031)', () => {
     // ar-transcript.ts would strip the exported document's UI copy while
     // the absence assertions below still pass.
     expect(transcript).toContain(AR_TRANSCRIPT_MESSAGES['footnotes.preview']);
+    const transcriptCatalog: Record<string, unknown> = AR_TRANSCRIPT_MESSAGES;
+    const interactiveCatalog: Record<string, unknown> = AR_INTERACTIVE_MESSAGES;
+    for (const key of [
+      'shell.card.aborted',
+      'shell.card.timedOut',
+      'shell.card.failed',
+      'shell.card.exitCode',
+      'shell.card.rerun',
+      'shell.card.edit',
+      'shell.card.stop',
+      'shell.card.openTerminal',
+      'shell.card.expand',
+      'shell.card.collapse',
+      'shell.card.copyOutput',
+    ]) {
+      expect(transcriptCatalog[key]).toBeDefined();
+      expect(interactiveCatalog[key]).toBeUndefined();
+    }
+    for (const value of [
+      AR_TRANSCRIPT_MESSAGES['shell.card.rerun'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.edit'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.stop'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.openTerminal'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.expand'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.collapse'],
+      AR_TRANSCRIPT_MESSAGES['shell.card.copyOutput'],
+    ]) {
+      expect(typeof value).toBe('string');
+      expect(transcript).toContain(value as string);
+    }
     expect(Object.keys(AR_INTERACTIVE_MESSAGES).length).toBeGreaterThan(500);
     for (const key of [
       'subscription.entryDescription',
@@ -942,6 +1179,19 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(js).not.toMatch(/["'`]settings\./);
   });
 
+  it('keeps hooks-management copy in the interactive entry only', () => {
+    const transcript = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('workspaceHooks.deleteConfirm');
+    expect(interactive).toContain('Manage hooks');
+    expect(transcript).not.toContain('workspaceHooks.');
+    expect(transcript).not.toContain('hooks.manage');
+    expect(transcript).not.toContain('Manage hooks');
+  });
+
   it('keeps MCP App message review strings in the interactive entry only', () => {
     const js = readTranscriptBundle().replace(
       /^const __qwenWebShellCss=[^\n]*\n/,
@@ -952,6 +1202,20 @@ describe('build artifact — transcript entry (#11031)', () => {
     expect(interactive).toContain('mcpApp.message.title');
     expect(interactive).toContain('Review App message');
     expect(interactive).toContain('审阅 App 消息');
+  });
+
+  it('keeps font-scale control strings in the interactive entry only', () => {
+    const transcript = readTranscriptBundle().replace(
+      /^const __qwenWebShellCss=[^\n]*\n/,
+      '',
+    );
+    expect(transcript).not.toMatch(/["'`]fontScale\./);
+    expect(transcript).not.toContain('Readable conversation headings');
+    expect(transcript).not.toContain('清晰易读的对话标题');
+    const interactive = readPackageJavascript();
+    expect(interactive).toContain('fontScale.preview.heading');
+    expect(interactive).toContain('Readable conversation headings');
+    expect(interactive).toContain('清晰易读的对话标题');
   });
 
   it('keeps trajectory chrome strings in the interactive entry only', () => {

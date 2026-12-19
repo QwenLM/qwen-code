@@ -16,7 +16,6 @@ import { ensureLocalAuth, gh, setGhHost } from '../review/lib/gh.js';
 import { git } from '../review/lib/git.js';
 import { pushTargetFor } from './prepare.js';
 import {
-  MAX_PUSHES,
   assertWatching,
   TASK_OPTION,
   taskArg,
@@ -32,6 +31,7 @@ import {
   type AutofixPrPaths,
   type AutofixPrState,
 } from './state.js';
+import { resolveEffectiveMaxPushes } from './watch-profile.js';
 import { assertNoFixInFlight, readSnapshotRoundId } from './fix.js';
 import {
   checkoutHoldsWork,
@@ -331,14 +331,15 @@ function pushLocked(
         `Merge the PR head into the worktree instead of rebasing.`,
     );
   }
+  const maxPushes = resolveEffectiveMaxPushes(state);
   const pushes = state.pushCount ?? 0;
-  if (pushes >= MAX_PUSHES) {
+  if (pushes >= maxPushes) {
     return {
       pushed: false,
       action: 'stop',
       pushes,
-      maxPushes: MAX_PUSHES,
-      reason: `this watch has used its ${MAX_PUSHES} pushes`,
+      maxPushes,
+      reason: `this watch has used its ${maxPushes} pushes`,
     };
   }
 
@@ -445,7 +446,7 @@ function pushLocked(
     pushed: true,
     sha: head,
     pushes: pushes + 1,
-    maxPushes: MAX_PUSHES,
+    maxPushes,
   };
 }
 

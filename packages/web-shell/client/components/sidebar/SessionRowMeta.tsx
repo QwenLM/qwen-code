@@ -17,17 +17,20 @@ export interface SessionRowMetaProps {
   scheduledTaskMarker: ReactNode;
   attention?: { short: string; full: string } | null;
   needsUserInput: boolean;
+  retryingBadge?: { short: string; full: string } | null;
+  secondaryStatusBadge?: {
+    kind: 'error' | 'background';
+    short: string;
+    full: string;
+  } | null;
   needsContinuation: boolean;
   continuationLabel: string;
   continuationShortLabel: string;
   running: boolean;
   leftShowsRunningStatus: boolean;
-  backgroundTasks: boolean;
-  backgroundRunning: boolean;
-  liveStarting: boolean;
   busyLabel: string;
-  backgroundRunningLabel: string;
   gitIcon: ReactNode;
+  gitTitle?: string;
   worktreeLabel?: string;
   /**
    * Compact stack-position pill for a stacked child row. Desktop keeps it in
@@ -46,15 +49,22 @@ export function hasMobileSecondaryMeta(
     | 'goalMarker'
     | 'scheduledTaskMarker'
     | 'attention'
+    | 'retryingBadge'
+    | 'secondaryStatusBadge'
     | 'needsContinuation'
     | 'worktreeLabel'
   >,
 ): boolean {
+  // Only error promotes a mobile row to two lines; background work stays
+  // single-line unless another badge already opens the secondary line so
+  // ordinary background tasks do not bloat mobile lists.
   return Boolean(
     props.hasPrBadge ||
       props.goalMarker ||
       props.scheduledTaskMarker ||
       props.attention ||
+      props.retryingBadge ||
+      props.secondaryStatusBadge?.kind === 'error' ||
       props.needsContinuation ||
       props.worktreeLabel,
   );
@@ -71,42 +81,28 @@ export function SessionRowMeta({
   scheduledTaskMarker,
   attention,
   needsUserInput,
+  retryingBadge,
+  secondaryStatusBadge,
   needsContinuation,
   continuationLabel,
   continuationShortLabel,
   running,
   leftShowsRunningStatus,
-  backgroundTasks,
-  backgroundRunning,
-  liveStarting,
   busyLabel,
-  backgroundRunningLabel,
   gitIcon,
+  gitTitle,
   worktreeLabel,
   stackMarker,
   actionsContent,
 }: SessionRowMetaProps) {
-  const showRightSpinner =
-    running && (!useActionSheet || !leftShowsRunningStatus);
-
-  const loadingSpinner = showRightSpinner ? (
-    <span
-      className={cx(
-        styles.sessionLoading,
-        backgroundTasks && styles.sessionLoadingBackground,
-      )}
-      // Stay unnamed only while the status dot is actually rendered to carry
-      // the name: repeating it would make the row announce it twice, and a
-      // live-starting row swaps the dot for its own spinner, leaving this as
-      // the carrier.
-      aria-label={backgroundRunning && !liveStarting ? undefined : busyLabel}
-      title={
-        backgroundTasks && !backgroundRunning
-          ? `${busyLabel} · ${backgroundRunningLabel}`
-          : undefined
-      }
-    />
-  ) : null;
+  const loadingSpinner =
+    running && !leftShowsRunningStatus ? (
+      <span
+        className={styles.sessionLoading}
+        role="img"
+        aria-label={busyLabel}
+      />
+    ) : null;
 
   const attentionNode = attention ? (
     <span
@@ -117,6 +113,32 @@ export function SessionRowMeta({
       aria-label={attention.full}
     >
       {attention.short}
+    </span>
+  ) : null;
+
+  const retryingNode = retryingBadge ? (
+    <span
+      className={styles.sessionRetryingBadge}
+      aria-hidden="true"
+      title={retryingBadge.full}
+      data-web-shell-session-retrying-badge=""
+    >
+      {retryingBadge.short}
+    </span>
+  ) : null;
+
+  const secondaryStatusNode = secondaryStatusBadge ? (
+    <span
+      className={
+        secondaryStatusBadge.kind === 'error'
+          ? styles.sessionErrorBadge
+          : styles.sessionBackgroundBadge
+      }
+      aria-hidden="true"
+      title={secondaryStatusBadge.full}
+      data-web-shell-session-secondary-status={secondaryStatusBadge.kind}
+    >
+      {secondaryStatusBadge.short}
     </span>
   ) : null;
 
@@ -137,8 +159,15 @@ export function SessionRowMeta({
   // Shared by both layouts: the branch glyph stays on otherwise-quiet rows,
   // touch or desktop, and only yields to the running spinner.
   const branchIconNode =
-    !running && !attention && !needsContinuation && gitIcon ? (
-      <span className={styles.sessionGitIcon}>{gitIcon}</span>
+    !running &&
+    !attention &&
+    !retryingBadge &&
+    !needsContinuation &&
+    secondaryStatusBadge?.kind !== 'error' &&
+    gitIcon ? (
+      <span className={styles.sessionGitIcon} title={gitTitle}>
+        {gitIcon}
+      </span>
     ) : null;
 
   if (!useActionSheet && !details) {
@@ -156,6 +185,7 @@ export function SessionRowMeta({
         >
           {scheduledTaskMarker}
           {attentionNode}
+          {retryingNode}
           {continuationNode}
           {loadingSpinner ?? branchIconNode}
           {actionsContent}
@@ -173,6 +203,8 @@ export function SessionRowMeta({
     goalMarker,
     scheduledTaskMarker,
     attention,
+    retryingBadge,
+    secondaryStatusBadge,
     needsContinuation,
     worktreeLabel: branchLabel,
   });
@@ -225,6 +257,8 @@ export function SessionRowMeta({
           {goalMarker}
           {scheduledTaskMarker}
           {attentionNode}
+          {retryingNode}
+          {secondaryStatusNode}
           {continuationNode}
           {activity?.full && (
             <time

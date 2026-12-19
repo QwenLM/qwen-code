@@ -16,7 +16,10 @@ import {
   formatDiskInodeAgeClause,
   getDiskFreshness,
 } from './daemon-disk-copy';
-import { isFullReportFresher } from './daemon-status-format';
+import {
+  connectionBacklogFrames,
+  isFullReportFresher,
+} from './daemon-status-format';
 
 /**
  * Freshness suffix for the export's `Level:` line. Exhaustive over the state
@@ -446,6 +449,14 @@ function formatNullableLimit(value: number | null | undefined): string {
   return value === null ? 'unlimited' : String(value);
 }
 
+function formatPerfExportMs(ms: number): string {
+  if (!Number.isFinite(ms)) return 'n/a';
+  const clamped = Math.max(0, ms);
+  if (clamped === 0) return '0ms';
+  if (clamped < 10) return `${clamped.toFixed(1)}ms`;
+  return `${Math.round(clamped)}ms`;
+}
+
 // Shared comparator with the dialog's overload-source block so the clipboard
 // cannot disagree with the on-screen cards on NaN/tie timestamps. The caller
 // passes the raw summary report plus its poll-error flag — the same two inputs
@@ -567,6 +578,23 @@ export function formatDaemonDiagnosticsSummary({
   lines.push(
     `  ACP channel: ${runtime.channel.live ? 'live' : 'down'}${runtime.loading ? ' (runtime starting)' : ''}`,
   );
+  const quarantinedChannels = runtime.channel.quarantined ?? [];
+  const quarantinedCount =
+    runtime.channel.quarantinedCount ?? quarantinedChannels.length;
+  if (quarantinedCount > 0 || quarantinedChannels.length > 0) {
+    lines.push(`  ACP quarantine: count=${quarantinedCount}`);
+    for (const entry of quarantinedChannels) {
+      const where = entry.internal
+        ? 'internal'
+        : redactDiagnosticText(entry.workspaceCwd ?? 'unknown');
+      lines.push(
+        `    - channel=${redactDiagnosticText(entry.channelId)} workspace=${where} reason=${redactDiagnosticText(entry.reason)} exitUnverified=${entry.exitUnverified ? 'yes' : 'no'} drainDeadlineAt=${entry.drainDeadlineAt ?? 'none'}${entry.executionEngine ? ` engine=${redactDiagnosticText(entry.executionEngine)}` : ''}`,
+      );
+    }
+  }
+  if (runtime.sessions.admissionInFlight !== undefined) {
+    lines.push(`  Admissions in flight: ${runtime.sessions.admissionInFlight}`);
+  }
   if (runtime.error) {
     lines.push(`  Runtime error: ${redactDiagnosticText(runtime.error)}`);
   }
@@ -595,6 +623,21 @@ export function formatDaemonDiagnosticsSummary({
       ns.retired ? `retired=${ns.retiredReason ?? 'yes'}` : null,
     ].filter(Boolean);
     lines.push(`  Native scanner: ${nsParts.join(', ')}`);
+  }
+
+  const cleanup = fresherReport.runtime.cleanup ?? runtime.cleanup;
+  if (cleanup) {
+    lines.push(
+      `  Cleanup: enabled=${cleanup.enabled ? 'yes' : 'no'}, running=${cleanup.running ? 'yes' : 'no'}, intervalMs=${cleanup.intervalMs}`,
+    );
+    if (cleanup.lastRun) {
+      const run = cleanup.lastRun;
+      lines.push(
+        `  Cleanup last run: reason=${run.reason} | finished=${run.finishedAt} | duration=${formatDurationMs(run.durationMs)} | removed=${run.totalRemoved} | reclaimed=${formatBytes(run.totalReclaimedBytes)} | errors=${run.totalErrors}`,
+      );
+    } else {
+      lines.push('  Cleanup last run: none');
+    }
   }
 
   // Load admission
@@ -638,14 +681,38 @@ export function formatDaemonDiagnosticsSummary({
 
   // Memory
   lines.push('', 'Memory:');
+  const hostMemory = metricsSource.runtime.hostMemory ?? runtime.hostMemory;
+  if (!hostMemory) {
+    lines.push('  System memory: not reported');
+  } else if (!hostMemory.enabled) {
+    lines.push('  System memory: disabled');
+  } else if (hostMemory.sampledAtMs <= 0) {
+    lines.push('  System memory: not yet sampled');
+  } else if (hostMemory.scope === 'daemon_tree') {
+    // `daemon_tree` figures are the daemon tree's RSS against a budget or host
+    // total, not host capacity; never print the ratio/available host claims.
+    lines.push(
+      `  System memory (${hostMemory.scope}/${hostMemory.source}): level=${hostMemory.level}, treeRss=${formatBytes(hostMemory.usedBytes)}, denominator=${formatBytes(hostMemory.totalBytes)}`,
+    );
+  } else {
+    lines.push(
+      `  System memory (${hostMemory.scope}/${hostMemory.source}): level=${hostMemory.level}, used=${formatBytes(hostMemory.usedBytes)} / ${formatBytes(hostMemory.totalBytes)} (${Math.round(hostMemory.usedRatio * 100)}%), available=${formatBytes(hostMemory.availableBytes)}`,
+    );
+  }
+  const processMemory = metricsSource.runtime.process ?? runtime.process;
   lines.push(
-    `  Process: rss=${formatBytes(runtime.process.rss)}, heapUsed=${formatBytes(runtime.process.heapUsed)}, heapTotal=${formatBytes(runtime.process.heapTotal)}${runtime.process.external !== undefined ? `, external=${formatBytes(runtime.process.external)}` : ''}`,
+    `  Process: rss=${formatBytes(processMemory.rss)}, heapUsed=${formatBytes(processMemory.heapUsed)}, heapTotal=${formatBytes(processMemory.heapTotal)}${processMemory.external !== undefined ? `, external=${formatBytes(processMemory.external)}` : ''}`,
   );
-  if (runtime.memory) {
-    const mem = runtime.memory;
+  const runtimeMemory = metricsSource.runtime.memory ?? runtime.memory;
+  if (runtimeMemory) {
+    const mem = runtimeMemory;
     const memParts = [
       `registeredWorkspaces=${mem.registeredWorkspaces}`,
       `activeAcpChildren=${mem.activeAcpChildren}`,
+      mem.committedAcpChildren !== undefined &&
+      mem.committedAcpChildren !== null
+        ? `committedAcpChildren=${mem.committedAcpChildren}`
+        : null,
       mem.pressure
         ? `pressure=${mem.pressure.level} (mode=${mem.pressure.mode}, source=${mem.pressure.source}, ratio=${mem.pressure.ratio.toFixed(2)})`
         : null,
@@ -654,6 +721,17 @@ export function formatDaemonDiagnosticsSummary({
     if (mem.children) {
       lines.push(
         `  Children RSS: ${formatBytes(mem.children.rssBytes)} (sampled=${mem.children.sampled}/${mem.activeAcpChildren})`,
+      );
+    }
+    if (mem.treePressure) {
+      const tp = mem.treePressure;
+      const ratioText =
+        tp.source === 'unknown' ? 'ratio=n/a' : `ratio=${tp.ratio.toFixed(2)}`;
+      const coverageText = tp.coverageComplete
+        ? `sampled=${tp.childrenSampled}/${tp.activeAcpChildren}, coverage=complete`
+        : `sampled=${tp.childrenSampled}/${tp.activeAcpChildren}, coverage=partial`;
+      lines.push(
+        `  Tree pressure: level=${tp.level} (source=${tp.source}, ${ratioText}, treeRss=${formatBytes(tp.treeRssBytes)}, rootRss=${formatBytes(tp.rootRssBytes)}, childrenRss=${formatBytes(tp.childrenRssBytes)}, available=${formatBytes(tp.availableBytes)}, availableSource=${tp.availableMemorySource}, ${coverageText})`,
       );
     }
   }
@@ -679,7 +757,7 @@ export function formatDaemonDiagnosticsSummary({
         // since boot still reports its attempts, so it cannot read like a fresh one.
         lines.push(
           state.attempt
-            ? `  Level: not yet sampled (last attempt ${state.attempt})`
+            ? `  Level: not yet sampled (${ENGLISH_FRESHNESS_LABELS.lastAttempt(state.attempt)})`
             : '  Level: not yet sampled',
         );
       } else {
@@ -722,6 +800,11 @@ export function formatDaemonDiagnosticsSummary({
   lines.push(
     `  ACP: enabled=${acp.enabled ? 'yes' : 'no'}, connections=${acp.connections}, sessionStreams=${acp.sessionStreams}, sseStreams=${acp.sseStreams}, wsStreams=${acp.wsStreams}, pendingClientRequests=${acp.pendingClientRequests}`,
   );
+  if (acp.preAttach) {
+    lines.push(
+      `  ACP pre-attach: usedFrames=${acp.preAttach.usedFrames}, usedBytes=${acp.preAttach.usedBytes}, highWaterFrames=${acp.preAttach.highWaterFrames}, highWaterBytes=${acp.preAttach.highWaterBytes}, guardFailures=${acp.preAttach.guardFailures}`,
+    );
+  }
   const rejected = Object.entries(runtime.rateLimit.rejectedSinceStart)
     .map(([tier, count]) => `${tier}=${count}`)
     .join(', ');
@@ -729,11 +812,35 @@ export function formatDaemonDiagnosticsSummary({
     `  Rate limit: enabled=${runtime.rateLimit.enabled ? 'yes' : 'no'}${rejected ? ` (rejected: ${rejected})` : ''}`,
   );
 
+  // Instantaneous runtime performance counters
+  const perf = metricsSource.runtime.perf ?? runtime.perf;
+  if (perf) {
+    lines.push('', 'Performance:');
+    const el = perf.eventLoop;
+    lines.push(
+      `  Event loop lag: p50=${formatPerfExportMs(el.p50Ms)}, p99=${formatPerfExportMs(el.p99Ms)}, max=${formatPerfExportMs(el.maxMs)}, mean=${formatPerfExportMs(el.meanMs)}`,
+    );
+    if (perf.promptQueueWait) {
+      const pq = perf.promptQueueWait;
+      const lastText =
+        pq.lastMs === null ? 'none' : formatPerfExportMs(pq.lastMs);
+      lines.push(
+        `  Prompt queue wait: count=${pq.count}, mean=${formatPerfExportMs(pq.meanMs)}, max=${formatPerfExportMs(pq.maxMs)}, last=${lastText}`,
+      );
+    }
+    const inbound = perf.pipe.inbound;
+    const outbound = perf.pipe.outbound;
+    lines.push(
+      `  ACP pipe inbound: count=${inbound.count}, total=${formatBytes(inbound.totalBytes)}, max=${formatBytes(inbound.maxBytes)}`,
+    );
+    lines.push(
+      `  ACP pipe outbound: count=${outbound.count}, total=${formatBytes(outbound.totalBytes)}, max=${formatBytes(outbound.maxBytes)}`,
+    );
+  }
+
   // Slow routes
   const slowRoutes =
-    metricsSource.runtime.metrics?.slowRoutes ??
-    runtime.metrics?.slowRoutes ??
-    fullReport?.runtime.metrics?.slowRoutes;
+    metricsSource.runtime.metrics?.slowRoutes ?? runtime.metrics?.slowRoutes;
   lines.push('', 'Slow routes (recent 60s):');
   if (slowRoutes === undefined) {
     lines.push('  not reported');
@@ -753,7 +860,7 @@ export function formatDaemonDiagnosticsSummary({
     `  Security: tokenConfigured=${security.tokenConfigured ? 'yes' : 'no'}, requireAuth=${security.requireAuth ? 'yes' : 'no'}, loopbackBind=${security.loopbackBind ? 'yes' : 'no'}, allowOriginMode=${security.allowOriginMode}, sessionShellCommand=${security.sessionShellCommandEnabled ? 'yes' : 'no'}`,
   );
   lines.push(
-    `  Limits: maxSessions=${formatNullableLimit(limits.maxSessions)}, maxTotalSessions=${formatNullableLimit(limits.maxTotalSessions)}, maxConnections=${formatNullableLimit(limits.listenerMaxConnections)}, maxSseConnections=${formatNullableLimit(limits.maxSseConnections)}, promptDeadlineMs=${formatNullableLimit(limits.promptDeadlineMs)}, sessionIdleTimeoutMs=${limits.sessionIdleTimeoutMs}`,
+    `  Limits: maxSessions=${formatNullableLimit(limits.maxSessions)}, maxTotalSessions=${formatNullableLimit(limits.maxTotalSessions)}, maxSessionsPerChild=${formatNullableLimit(limits.maxSessionsPerChild)}, maxConnections=${formatNullableLimit(limits.listenerMaxConnections)}, maxSseConnections=${formatNullableLimit(limits.maxSseConnections)}, promptDeadlineMs=${formatNullableLimit(limits.promptDeadlineMs)}, sessionIdleTimeoutMs=${limits.sessionIdleTimeoutMs}`,
   );
 
   // Full diagnostics overview
@@ -765,6 +872,30 @@ export function formatDaemonDiagnosticsSummary({
     lines.push(
       `  Sessions (${full.sessions.length}), ACP connections (${full.acpConnections.length}), Auth pendingDeviceFlows=${full.auth.pendingDeviceFlowCount}`,
     );
+    if (full.workspaceTarget) {
+      lines.push(
+        `  Workspace target: id=${redactDiagnosticText(full.workspaceTarget.id)}, cwd=${redactDiagnosticText(full.workspaceTarget.cwd)}, primary=${full.workspaceTarget.primary ? 'yes' : 'no'}${full.workspaceTarget.displayName ? `, displayName=${redactDiagnosticText(full.workspaceTarget.displayName)}` : ''}`,
+      );
+    }
+    if (full.acpMounts) {
+      lines.push(`  ACP mounts (${full.acpMounts.length}):`);
+      for (const mount of full.acpMounts) {
+        lines.push(
+          `    - workspace=${redactDiagnosticText(mount.workspaceId ?? 'unknown')} primary=${mount.primary ? 'yes' : 'no'} activeAcpChildren=${mount.activeAcpChildren ?? 'n/a'} connections=${mount.connectionCount} wsStreams=${mount.wsStreams} preAttachGuardFailures=${mount.preAttachGuardFailures}`,
+        );
+      }
+    }
+    const backlogConnections = full.acpConnections.filter(
+      (connection) => connectionBacklogFrames(connection) > 0,
+    );
+    if (backlogConnections.length > 0) {
+      lines.push(`  Buffered ACP connections (${backlogConnections.length}):`);
+      for (const connection of backlogConnections.slice(0, 10)) {
+        lines.push(
+          `    - ${redactDiagnosticText(connection.connectionIdPrefix ?? connection.workspaceId ?? 'connection')} workspace=${redactDiagnosticText(connection.workspaceCwd ?? 'unknown')} bufferedConnectionFrames=${connection.bufferedConnectionFrames ?? 0} bufferedSessionFrames=${connection.bufferedSessionFrames ?? 0} pendingDeliveryFrames=${connection.pendingDeliveryFrames ?? 0}`,
+        );
+      }
+    }
     for (const session of full.sessions.slice(0, 10)) {
       const name = session.displayName
         ? ` "${redactDiagnosticText(session.displayName)}"`

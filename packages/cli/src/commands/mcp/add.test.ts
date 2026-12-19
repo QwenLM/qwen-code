@@ -7,14 +7,17 @@
 import yargs from 'yargs';
 import type { Argv } from 'yargs';
 import { addCommand } from './add.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import type { Mock } from 'vitest';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
   clearScreen: vi.fn(),
@@ -42,8 +45,10 @@ vi.mock('os', async (importOriginal) => {
   };
 });
 
-vi.mock('../../config/settings.js', async () => {
-  const actual = await vi.importActual('../../config/settings.js');
+vi.mock('@qwen-code/settings/config/settings.js', async () => {
+  const actual = await vi.importActual(
+    '@qwen-code/settings/config/settings.js',
+  );
   return {
     ...actual,
     loadSettings: vi.fn(),
@@ -610,6 +615,103 @@ describe('mcp add command', () => {
       );
       expect(mockProcessExit).toHaveBeenCalledWith(1);
       expect(mockSetValue).not.toHaveBeenCalled();
+    });
+
+    it('should enable OAuth discovery with only --oauth-enabled', async () => {
+      await parser.parseAsync(
+        'add oauth-server https://example.com/mcp --transport http --oauth-enabled',
+      );
+
+      expect(mockSetValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'mcpServers',
+        expect.objectContaining({
+          'oauth-server': expect.objectContaining({
+            oauth: { enabled: true },
+          }),
+        }),
+      );
+    });
+
+    it('should map comma-separated and repeated --oauth-audience flags', async () => {
+      await parser.parseAsync(
+        'add oauth-server https://example.com/mcp --transport http ' +
+          '--oauth-audience "read, write" --oauth-audience admin,',
+      );
+
+      expect(mockSetValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'mcpServers',
+        expect.objectContaining({
+          'oauth-server': expect.objectContaining({
+            oauth: expect.objectContaining({
+              audiences: ['read', 'write', 'admin'],
+            }),
+          }),
+        }),
+      );
+    });
+
+    it('should map --oauth-registration-url to oauth.registrationUrl', async () => {
+      await parser.parseAsync(
+        'add oauth-server https://example.com/mcp --transport sse ' +
+          '--oauth-registration-url https://auth.example.com/register',
+      );
+
+      expect(mockSetValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'mcpServers',
+        expect.objectContaining({
+          'oauth-server': expect.objectContaining({
+            oauth: {
+              enabled: true,
+              registrationUrl: 'https://auth.example.com/register',
+            },
+          }),
+        }),
+      );
+    });
+
+    it.each([
+      '--oauth-enabled',
+      '--oauth-audience read',
+      '--oauth-registration-url https://auth.example.com/register',
+    ])('should reject %s when transport is stdio', async (oauthFlag) => {
+      const mockProcessExit = vi
+        .spyOn(process, 'exit')
+        .mockImplementation((() => {
+          throw new Error('process.exit called');
+        }) as typeof process.exit);
+
+      await expect(
+        parser.parseAsync(
+          `add stdio-server /usr/bin/my-server --transport stdio ${oauthFlag}`,
+        ),
+      ).rejects.toThrow('process.exit called');
+
+      expect(mockWriteStderrLine).toHaveBeenCalledWith(
+        expect.stringContaining(
+          'OAuth options (--oauth-*) are only supported with --transport sse or --transport http.',
+        ),
+      );
+      expect(mockProcessExit).toHaveBeenCalledWith(1);
+      expect(mockSetValue).not.toHaveBeenCalled();
+    });
+
+    it('should treat --no-oauth-enabled as unset', async () => {
+      await parser.parseAsync(
+        'add oauth-server https://example.com/mcp --transport http --no-oauth-enabled',
+      );
+
+      expect(mockSetValue).toHaveBeenCalledWith(
+        SettingScope.User,
+        'mcpServers',
+        {
+          'oauth-server': expect.not.objectContaining({
+            oauth: expect.anything(),
+          }),
+        },
+      );
     });
 
     it('should split comma-separated scopes and trim whitespace', async () => {

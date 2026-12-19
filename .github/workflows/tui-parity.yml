@@ -77,6 +77,7 @@ jobs:
               render: [
                 /^packages\/cli\/src\/ui\/.*(status.?line|footer|header|viewport|transcript|messages|markdown|theme|colors|layout|textUtils|HistoryItemDisplay|useGitBranchName|hooksCommand|contexts\/SessionContext|model\/)/i,
                 /^packages\/serve\/src\/support\/utils\/escape-ansi-ctrl-codes/i,
+                /^packages\/serve\/src\/support\/utils\/terminal-text/i,
                 /^packages\/core\/src\/telemetry\/uiTelemetry/i,
                 /^integration-tests\/(renderer-matrix|interactive\/(tui-migration|tui-dialog-bounds|interactive-session-viewport|statusline-parity))/i,
               ],
@@ -89,11 +90,13 @@ jobs:
               recovery: [
                 /^packages\/cli\/src\/ui\/.*(session|resume|rewind|restore|checkpoint|history|item-projection|exit-|backgroundWork|useBranchCommand|commands\/(clear|quit))/i,
                 /^packages\/serve\/src\/support\/ui\/voice\/.*session/i,
+                /^packages\/serve\/src\/support\/ui\/utils\/history-gap-notice/i,
                 /^packages\/core\/src\/(core\/session-recovery|services\/(session|chatRecording|fileHistory|chatCompression|visionBridge)|config\/storage|tools\/(edit|write-file)|utils\/(api-history-metadata|transcript-records|conversation-chain|jsonl-utils|sessionStorageUtils|atomicFileWrite|paths))/i,
                 /^integration-tests\/interactive\/tui-(session-recovery|checkpoint-restore)/i,
               ],
               integration: [
                 /^packages\/cli\/src\/(ui\/(opentui\/(MemoryDialog|dialogs-memory-status|opentui-dialog-mount)\.|components\/MemoryDialog\.|hooks\/useLaunchEditor\.|commands\/memoryCommand\.)|config\/settings\.)/,
+                /^packages\/settings\/src\/config\/settings\./,
                 /^packages\/core\/src\/(memory\/|utils\/(memory-constants|editor)\.)/,
                 /^packages\/cli\/src\/(dualOutput\/|ui\/.*(shell|client-tool-run|dialogs-confirm|extension|useReactToolScheduler|keyToAnsi)|services\/(interactive-mod|mod-session)|config\/extension|commands\/extensions)/i,
                 /^packages\/core\/src\/(extension|confirmation-bus|permissions|tools\/|services\/(shellExecutionService|backgroundShellRegistry|shellContextEnv)|sandbox\/|.*runtime-shell|mods\/tool)/i,
@@ -109,6 +112,7 @@ jobs:
               /^scripts\/(tui-parity\/|tests\/(e2e-workflow|tui-impact)\.test\.js$|build|prepare|copy_|generate-git|cli-entry)/,
               /^packages\/core\/src\/config\/config\./,
               /^packages\/cli\/(scripts\/|src\/(utils\/(tui-runtime|npm-runtime)\.|index\.|cli\.|llm\.|config\/(config|settings)\.|ui\/(App[./]|AppContainer[./]|startInteractiveUI\.|opentui\/(opentui-(runtime|host|app-shell|assets)|renderer-selection|start-opentui-ui))))/,
+              /^packages\/settings\/src\/config\/settings\./,
               /^integration-tests\/(test-helper|interactive\/interactive-session\.|vitest|installed\/)/,
             ];
             try {

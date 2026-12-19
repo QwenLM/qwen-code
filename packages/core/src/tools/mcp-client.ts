@@ -35,8 +35,14 @@ import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
 import {
+  collectExpandedMcpSecretValues,
+  resolveProjectMcpServerEnvVars,
+} from './mcp-env-resolver.js';
+import {
   MCPServerStatus,
   recordMCPServerLastError,
+  redactMcpServerError,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-status.js';
 export {
@@ -48,15 +54,24 @@ export {
   recordMCPServerLastError,
   removeMCPServerStatus,
   removeMCPStatusChangeListener,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-status.js';
 
 import type { FunctionDeclaration } from '@google/genai';
 import { existsSync } from 'node:fs';
-import { MCPOAuthProvider } from '../mcp/oauth-provider.js';
+import {
+  MCPOAuthProvider,
+  type MCPOAuthConfig,
+} from '../mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '../mcp/oauth-token-storage.js';
 import { OAuthUtils } from '../mcp/oauth-utils.js';
 import type { OAuthCredentials } from '../mcp/token-storage/types.js';
+import {
+  SilentMcpOAuthClientProvider,
+  credentialsBindToConfiguredUrl,
+} from '../mcp/silent-oauth-client-provider.js';
+export { credentialsBindToConfiguredUrl } from '../mcp/silent-oauth-client-provider.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { ResourceRegistry } from '../resources/resource-registry.js';
 import {
@@ -117,6 +132,8 @@ export const MCP_APP_RESOURCE_MIME_TYPE = 'text/html;profile=mcp-app';
  * Upper bound on `tools/list` round-trips for one server. The @google/genai
  * pager this walk replaced stopped after 100 tools, so a 100-page ceiling is
  * never stricter for a server that returns at least one tool per page.
+ * Also caps the raw-request prompts/list and resources/list walks (the
+ * modern typed helpers page inside the SDK).
  */
 export const MCP_MAX_TOOL_LIST_PAGES = 100;
 
@@ -579,14 +596,21 @@ export class McpClient {
    * consumer post-disconnect.
    */
   private lastTransportError?: Error;
+  private modernConnection = false;
   private instructions: string | undefined;
   private unlistenDirectories?: Unsubscribe;
 
   constructor(
     private readonly serverName: string,
     private readonly serverConfig: MCPServerConfig,
-    private readonly toolRegistry: ToolRegistry,
-    private readonly promptRegistry: PromptRegistry,
+    // Structural subset: McpClient only registers discovered tools/prompts and
+    // reads the isolation flag. Accepting a `Pick` lets the pool's unpooled
+    // path pass its session-registry views without a full ToolRegistry.
+    private readonly toolRegistry: Pick<
+      ToolRegistry,
+      'registerTool' | 'mcpStatusIsolated'
+    >,
+    private readonly promptRegistry: Pick<PromptRegistry, 'registerPrompt'>,
     private readonly workspaceContext: WorkspaceContext,
     private readonly debugMode: boolean,
     private readonly sendSdkMcpMessage?: SendSdkMcpMessage,
@@ -612,6 +636,7 @@ export class McpClient {
     // synthetic marker — but a stale error from a previous incarnation
     // would mis-attribute a fresh transport drop to an old cause.
     this.lastTransportError = undefined;
+    this.modernConnection = false;
     this.updateStatus(MCPServerStatus.CONNECTING);
     // This attempt's transport, held locally: `this.transport` still points at
     // the previous incarnation when the factory itself throws, which would
@@ -649,7 +674,36 @@ export class McpClient {
         // a bare "fetch failed". Critical for diagnosing local-server /
         // proxy connectivity issues.
         debugLogger.error(
-          `MCP ERROR (${this.serverName}): ${enriched.message}`,
+          `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, enriched.message)}`,
+        );
+        // On a 2026-07-28 connection the SDK also reports errors it recovers
+        // from (a stdout line it skips, a stream it reopens); that connection
+        // ends when its transport closes, which `onclose` handles.
+        if (!this.modernConnection) {
+          this.updateStatus(MCPServerStatus.DISCONNECTED);
+        }
+      };
+
+      // Set before `bindWorkspaceRoots`, which chains onto it. Legacy
+      // connections keep their status on a close, as before: the next failed
+      // request reconnects them.
+      this.client.onclose = () => {
+        if (this.isDisconnecting || !this.modernConnection) {
+          return;
+        }
+        // Recorded in place of any earlier error on this connection, which the
+        // SDK had recovered from; the stderr tail explains a crash better.
+        const closed = enrichErrorWithStderr(
+          undefined,
+          attemptTransport,
+          'Connection closed',
+        );
+        this.lastTransportError = closed.error;
+        if (this.publishesMcpStatus) {
+          recordMCPServerLastError(this.serverName, closed.message);
+        }
+        debugLogger.error(
+          `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, closed.message)}`,
         );
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
@@ -662,6 +716,7 @@ export class McpClient {
       await this.client.connect(this.transport, {
         timeout: this.serverConfig.timeout,
       });
+      this.modernConnection = this.client.getProtocolEra?.() === 'modern';
       this.instructions = this.client.getInstructions();
       bindInvocationContextPolicy(this.client, this.transport);
 
@@ -735,7 +790,7 @@ export class McpClient {
    */
   async discover(
     cliConfig: Config,
-    opts?: { preserveStatusOnFailure?: boolean },
+    opts?: { preserveStatusOnFailure?: boolean; discoveryStartedAt?: number },
   ): Promise<void> {
     // legacy
     // `discover()` path (used by non-pool sessions and any direct
@@ -753,7 +808,10 @@ export class McpClient {
     // to applying filters; pool callers explicitly opt out.
     const { tools, prompts, resources } = await this.discoverAndReturn(
       cliConfig,
-      { preserveStatusOnFailure: opts?.preserveStatusOnFailure },
+      {
+        preserveStatusOnFailure: opts?.preserveStatusOnFailure,
+        discoveryStartedAt: opts?.discoveryStartedAt,
+      },
     );
     for (const tool of tools) {
       this.toolRegistry.registerTool(tool);
@@ -814,12 +872,15 @@ export class McpClient {
    *   inconsistently across sessions).
    * @param opts.preserveStatusOnFailure Skip the DISCONNECTED flip.
    *   See `discover()`. Defaults to `false`.
+   * @param opts.discoveryStartedAt When the caller's discovery timer
+   *   started, if before `connect()`; paging counts from it.
    */
   async discoverAndReturn(
     cliConfig: Config,
     opts?: {
       applyConfigFilters?: boolean;
       preserveStatusOnFailure?: boolean;
+      discoveryStartedAt?: number;
     },
   ): Promise<{
     tools: DiscoveredMCPTool[];
@@ -836,9 +897,13 @@ export class McpClient {
       // requests by JSON-RPC id) to save round-trips per server at startup.
       // Each helper retries transient errors internally, then swallows
       // permanent errors and returns [], so Promise.all never rejects here.
+      const pageOptions = discoveryPageOptions(
+        this.serverConfig,
+        opts?.discoveryStartedAt,
+      );
       const [prompts, resources, toolDiscovery] = await Promise.all([
-        listMcpPrompts(this.serverName, this.client),
-        listMcpResources(this.serverName, this.client),
+        listMcpPrompts(this.serverName, this.client, pageOptions),
+        listMcpResources(this.serverName, this.client, pageOptions),
         discoverToolsWithMetadata(
           this.serverName,
           this.serverConfig,
@@ -904,12 +969,12 @@ export class McpClient {
    * shut down propagation from any in-flight `connect()` / `discover()`
    * whose catch will fire after the transport has been torn down.
    */
-  async disconnect(): Promise<void> {
+  async disconnect(opts?: { suppressStatusUpdate?: boolean }): Promise<void> {
     // Set the local status BEFORE flipping `isDisconnecting`. A concurrent
     // `discover()` reading `this.status` would otherwise see the stale
     // CONNECTED value and try to register tools that we're about to drop.
     this.status = MCPServerStatus.DISCONNECTED;
-    if (this.publishesMcpStatus) {
+    if (this.publishesMcpStatus && !opts?.suppressStatusUpdate) {
       updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
     }
     this.isDisconnecting = true;
@@ -948,7 +1013,7 @@ export class McpClient {
           );
         } catch (error) {
           debugLogger.debug(
-            `Could not terminate MCP session for server '${this.serverName}' during disconnect (continuing): ${getErrorMessage(error)}`,
+            `Could not terminate MCP session for server '${this.serverName}' during disconnect (continuing): ${redactMcpServerError(this.serverName, getErrorMessage(error))}`,
           );
         }
       }
@@ -963,6 +1028,10 @@ export class McpClient {
    */
   getStatus(): MCPServerStatus {
     return this.status;
+  }
+
+  getDirectClient(): Client {
+    return this.client;
   }
 
   /**
@@ -1261,7 +1330,7 @@ export async function probeMcpServerForOAuth(
       }
     } catch (fetchError) {
       debugLogger.debug(
-        `Failed to probe MCP server for OAuth challenge: ${getErrorMessage(fetchError)}`,
+        `Failed to probe MCP server for OAuth challenge: ${redactMcpServerError(mcpServerName, getErrorMessage(fetchError))}`,
       );
     }
 
@@ -1298,7 +1367,11 @@ async function handleAutomaticOAuth(
       oauthConfig = await retryWithBackoff(
         () => OAuthUtils.discoverOAuthConfig(resourceMetadataUri),
         `${mcpServerName}/oauth-discovery`,
-        { maxRetries: 1 },
+        {
+          maxRetries: 1,
+          redactErrorMessage: (message) =>
+            redactMcpServerError(mcpServerName, message),
+        },
       );
     } else if (hasNetworkTransport(mcpServerConfig)) {
       // Fallback: try to discover OAuth config from the base URL
@@ -1309,7 +1382,11 @@ async function handleAutomaticOAuth(
       oauthConfig = await retryWithBackoff(
         () => OAuthUtils.discoverOAuthConfig(baseUrl),
         `${mcpServerName}/oauth-discovery`,
-        { maxRetries: 1 },
+        {
+          maxRetries: 1,
+          redactErrorMessage: (message) =>
+            redactMcpServerError(mcpServerName, message),
+        },
       );
     }
 
@@ -1346,7 +1423,7 @@ async function handleAutomaticOAuth(
     return true;
   } catch (error) {
     debugLogger.error(
-      `Failed to handle automatic OAuth for server '${mcpServerName}': ${getErrorMessage(error)}`,
+      `Failed to handle automatic OAuth for server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(error))}`,
     );
     return false;
   }
@@ -1420,59 +1497,97 @@ export async function attemptAutomaticMcpOAuth(
   return recovery;
 }
 
+function stripAuthorizationHeader(
+  headers: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!headers) {
+    return undefined;
+  }
+  const filtered: Record<string, string> = {};
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== 'authorization') {
+      filtered[key] = value;
+    }
+  }
+  return Object.keys(filtered).length > 0 ? filtered : undefined;
+}
+
+function createSilentOAuthProvider(
+  mcpServerName: string,
+  mcpServerConfig: MCPServerConfig,
+  oauthConfig?: MCPOAuthConfig,
+  tokenStorage?: MCPOAuthTokenStorage,
+  oauthProvider?: MCPOAuthProvider,
+): SilentMcpOAuthClientProvider {
+  return new SilentMcpOAuthClientProvider({
+    serverName: mcpServerName,
+    mcpServerConfig,
+    oauthConfig,
+    tokenStorage,
+    oauthProvider,
+    onAuthRequired: (wwwAuthenticate) => {
+      setMcpOAuthRequirement(mcpServerName, mcpServerConfig, wwwAuthenticate);
+    },
+    onAuthRecovered: () => {
+      clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
+    },
+  });
+}
+
 /**
- * Create a transport with OAuth token for the given server configuration.
- *
- * @param mcpServerName The name of the MCP server
- * @param mcpServerConfig The MCP server configuration
- * @param accessToken The OAuth access token
- * @returns The transport with OAuth token, or null if creation fails
+ * Create a transport with runtime OAuth silent token refresh.
  */
 async function createTransportWithOAuth(
   mcpServerName: string,
   mcpServerConfig: MCPServerConfig,
-  accessToken: string,
+  oauthConfig?: MCPOAuthConfig,
+  tokenStorage?: MCPOAuthTokenStorage,
+  oauthProvider?: MCPOAuthProvider,
 ): Promise<StreamableHTTPClientTransport | SSEClientTransport | null> {
   try {
+    const silentAuthProvider = createSilentOAuthProvider(
+      mcpServerName,
+      mcpServerConfig,
+      oauthConfig,
+      tokenStorage,
+      oauthProvider,
+    );
+    const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
+
     if (mcpServerConfig.httpUrl) {
-      // Create HTTP transport with OAuth token
-      const oauthHeaders = {
-        ...mcpServerConfig.headers,
-        Authorization: `Bearer ${accessToken}`,
-      };
       const oauthTransportOptions: StreamableHTTPClientTransportOptions = {
         fetch: createMcpStreamableHttpFetch(mcpServerName, mcpServerConfig),
-        requestInit: {
-          headers: oauthHeaders,
-          ...(agentPluginForbidsRedirect(
-            mcpServerConfig,
-            new Headers(oauthHeaders),
-          )
+        authProvider: silentAuthProvider,
+      };
+      if (customHeaders || mcpServerConfig.agentPluginV1 === true) {
+        oauthTransportOptions.requestInit = {
+          ...(customHeaders ? { headers: customHeaders } : {}),
+          ...(mcpServerConfig.agentPluginV1 === true
             ? { redirect: 'manual' as const }
             : {}),
-        },
-      };
+        };
+      }
 
       return new StreamableHTTPClientTransport(
         new URL(mcpServerConfig.httpUrl),
         oauthTransportOptions,
       );
-    } else if (mcpServerConfig.url) {
-      // Create SSE transport with OAuth token in Authorization header
-      return new SSEClientTransport(new URL(mcpServerConfig.url), {
-        requestInit: {
-          headers: {
-            ...mcpServerConfig.headers,
-            Authorization: `Bearer ${accessToken}`,
-          },
-        },
-      });
+    }
+
+    if (mcpServerConfig.url) {
+      const sseOptions: SSEClientTransportOptions = {
+        authProvider: silentAuthProvider,
+      };
+      if (customHeaders) {
+        sseOptions.requestInit = { headers: customHeaders };
+      }
+      return new SSEClientTransport(new URL(mcpServerConfig.url), sseOptions);
     }
 
     return null;
   } catch (error) {
     debugLogger.error(
-      `Failed to create OAuth transport for server '${mcpServerName}': ${getErrorMessage(error)}`,
+      `Failed to create OAuth transport for server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(error))}`,
     );
     return null;
   }
@@ -1500,6 +1615,36 @@ export async function discoverMcpTools(
 ): Promise<void> {
   mcpDiscoveryState = MCPDiscoveryState.IN_PROGRESS;
   try {
+    // Expand approved project configs BEFORE populateMcpServerCommand stamps a
+    // default cwd, so a literal ${...} inside the workspace targetDir is never
+    // expanded into the child's cwd (mirrors McpClientManager.getEffectiveMcpServers).
+    // Gate on trust/approval/disabled exactly as the manager does; the stamped
+    // cwd is added after expansion and is therefore never re-expanded.
+    if (cliConfig.isTrustedFolder?.() !== false) {
+      let changed = false;
+      const entries: Array<[string, MCPServerConfig]> = [];
+      for (const [name, cfg] of Object.entries(mcpServers)) {
+        if (
+          cfg.scope === 'project' &&
+          !cliConfig.isMcpServerPendingApproval?.(name) &&
+          !cliConfig.isMcpServerDisabled?.(name)
+        ) {
+          const expanded = resolveProjectMcpServerEnvVars(cfg);
+          if (expanded !== cfg) {
+            changed = true;
+            setMCPServerExpandedSecrets(
+              name,
+              collectExpandedMcpSecretValues(cfg, expanded),
+            );
+          }
+          entries.push([name, expanded]);
+        } else {
+          entries.push([name, cfg]);
+        }
+      }
+      if (changed) mcpServers = Object.fromEntries(entries);
+    }
+
     mcpServers = populateMcpServerCommand(
       mcpServers,
       mcpServerCommand,
@@ -1587,6 +1732,20 @@ export async function connectAndDiscover(
   cliConfig: Config,
   sendSdkMcpMessage?: SendSdkMcpMessage,
 ): Promise<void> {
+  if (cliConfig.isMcpServerPendingApproval?.(mcpServerName)) {
+    debugLogger.debug(`Skipping MCP server pending approval: ${mcpServerName}`);
+    return;
+  }
+
+  // Expansion happens in discoverMcpTools BEFORE populateMcpServerCommand stamps
+  // a default cwd, so a literal ${...} inside the workspace targetDir is never
+  // expanded into the child's cwd. This function receives the already-expanded
+  // config and passes it to EVERY downstream consumer (connect, discovery, OAuth
+  // set/clear): oauthRecoveryKey is derived from httpUrl/url, so mixing raw and
+  // expanded configs across set/clear would silently fail to clear the OAuth
+  // marker.
+  const effectiveServerConfig = mcpServerConfig;
+
   updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTING);
 
   let mcpClient: Client | undefined;
@@ -1598,7 +1757,7 @@ export async function connectAndDiscover(
   try {
     mcpClient = await connectToMcpServer(
       mcpServerName,
-      mcpServerConfig,
+      effectiveServerConfig,
       debugMode,
       workspaceContext,
       sendSdkMcpMessage,
@@ -1619,7 +1778,10 @@ export async function connectAndDiscover(
       ).message;
       recordMCPServerLastError(mcpServerName, message);
       onErrorRecordedCause = true;
-      debugLogger.error(`MCP ERROR (${mcpServerName}):`, message);
+      debugLogger.error(
+        `MCP ERROR (${mcpServerName}):`,
+        redactMcpServerError(mcpServerName, message),
+      );
       updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
     };
 
@@ -1636,7 +1798,7 @@ export async function connectAndDiscover(
     );
     const toolDiscovery = await discoverToolsWithMetadata(
       mcpServerName,
-      mcpServerConfig,
+      effectiveServerConfig,
       mcpClient,
       cliConfig,
     );
@@ -1656,7 +1818,7 @@ export async function connectAndDiscover(
     updateMCPServerStatus(mcpServerName, MCPServerStatus.CONNECTED);
     // A successful connect proves authentication works now — clear the sticky
     // 401 marker so later unrelated outages aren't mislabeled as auth failures.
-    clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
+    clearMcpOAuthRequirement(mcpServerName, effectiveServerConfig);
 
     // Register any discovered tools
     for (const tool of tools) {
@@ -1688,7 +1850,7 @@ export async function connectAndDiscover(
       recordMCPServerLastError(mcpServerName, message);
     }
     debugLogger.error(
-      `Error connecting to MCP server '${mcpServerName}': ${message}`,
+      `Error connecting to MCP server '${mcpServerName}': ${redactMcpServerError(mcpServerName, message)}`,
     );
     updateMCPServerStatus(mcpServerName, MCPServerStatus.DISCONNECTED);
   }
@@ -1846,6 +2008,10 @@ async function discoverToolsWithMetadata(
     const tool = await retryWithBackoff(
       () => mcpCallableTool.tool(),
       `${mcpServerName}/tools/list`,
+      {
+        redactErrorMessage: (message) =>
+          redactMcpServerError(mcpServerName, message),
+      },
     );
 
     if (!Array.isArray(tool.functionDeclarations)) {
@@ -1954,7 +2120,7 @@ async function discoverToolsWithMetadata(
         debugLogger.error(
           `Error discovering tool: '${
             funcDecl.name
-          }' from MCP server '${mcpServerName}': ${(error as Error).message}`,
+          }' from MCP server '${mcpServerName}': ${redactMcpServerError(mcpServerName, (error as Error).message)}`,
         );
       }
     }
@@ -1969,8 +2135,9 @@ async function discoverToolsWithMetadata(
   } catch (error) {
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error discovering tools from ${mcpServerName}: ${getErrorMessage(
-          error,
+        `Error discovering tools from ${mcpServerName}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2086,6 +2253,142 @@ function canUseModernTypedHelper(
   );
 }
 
+/** Options for the paged `prompts/list` / `resources/list` walk. */
+export interface ListPagesOptions {
+  /**
+   * Epoch ms by which every page after the first must finish, retries
+   * included; the pages already listed are returned. The first page is
+   * always requested.
+   */
+  deadline?: number;
+}
+
+/**
+ * A caller that runs discovery under `discoveryTimeoutFor(cfg)` passes when
+ * its timer started; a timeout there drops the whole server, tools included.
+ * Later prompt/resource pages must then finish by 80% of that budget, so
+ * registration still fits; a partial list is better than a disconnected
+ * server. Without a timer there is no deadline, only the page cap. Applies
+ * to the raw-request walk; modern sessions with the capability declared use
+ * the SDK's typed helper, which this does not bound.
+ */
+export function discoveryPageOptions(
+  cfg: MCPServerConfig,
+  timerStartedAt: number | undefined,
+): ListPagesOptions {
+  if (timerStartedAt === undefined) return {};
+  // Whole milliseconds: `AbortSignal.timeout` rejects fractional delays.
+  return {
+    deadline: timerStartedAt + Math.floor(discoveryTimeoutFor(cfg) * 0.8),
+  };
+}
+
+/**
+ * Walks a `prompts/list` or `resources/list` cursor chain. The v2 typed
+ * helpers already aggregate pages, but the raw-request path used by legacy
+ * (2025-era) sessions, and by modern sessions without the capability, would
+ * otherwise return only the first page.
+ */
+async function collectPages<T>(
+  mcpServerName: string,
+  method: 'prompts/list' | 'resources/list',
+  fetchPage: (
+    cursor: string | undefined,
+    signal?: AbortSignal,
+  ) => Promise<{ items: T[]; nextCursor?: string }>,
+  keyOf: (item: T) => string,
+  deadline?: number,
+): Promise<T[]> {
+  const items: T[] = [];
+  const seenKeys = new Set<string>();
+  const seenCursors = new Set<string>();
+  const stop = (reason: string) =>
+    debugLogger.warn(
+      `MCP server '${mcpServerName}' ${reason} in ${method}; ` +
+        `stopping after ${items.length} entries.`,
+    );
+  let cursor: string | undefined;
+  let barrenPages = 0;
+  for (let pages = 0; ; pages++) {
+    if (pages >= MCP_MAX_TOOL_LIST_PAGES) {
+      stop(`was still paginating after ${MCP_MAX_TOOL_LIST_PAGES} pages`);
+      break;
+    }
+    const remainingMs =
+      deadline === undefined ? undefined : deadline - Date.now();
+    if (cursor !== undefined && remainingMs !== undefined && remainingMs <= 0) {
+      stop('was still paginating at the discovery page budget');
+      break;
+    }
+    let page: { items: T[]; nextCursor?: string };
+    try {
+      if (cursor === undefined) {
+        // The caller's retry covers the first page.
+        page = await fetchPage(cursor);
+      } else {
+        // Later pages retry here so a transient error doesn't cut the
+        // listing short, bounded by what is left of the page budget.
+        const signal =
+          remainingMs === undefined
+            ? undefined
+            : AbortSignal.timeout(remainingMs);
+        const pageCursor = cursor;
+        page = await retryWithBackoff(
+          () => fetchPage(pageCursor, signal),
+          `${mcpServerName}/${method}`,
+          {
+            signal,
+            redactErrorMessage: (message) =>
+              redactMcpServerError(mcpServerName, message),
+          },
+        );
+      }
+    } catch (error) {
+      // The first page keeps the caller's error handling; a later page
+      // failing must not discard the pages already listed.
+      if (cursor === undefined) throw error;
+      stop(
+        `failed on a later page (${redactMcpServerError(mcpServerName, getErrorMessage(error))})`,
+      );
+      break;
+    }
+    const next = page.nextCursor;
+    const before = items.length;
+    for (const item of page.items) {
+      const key = keyOf(item);
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      items.push(item);
+    }
+    // A server that ignores the cursor answers with the page it already
+    // sent (duplicates are dropped above).
+    if (cursor !== undefined && next === cursor) {
+      stop(`ignored cursor '${cursor}'`);
+      break;
+    }
+    // A server that mints a fresh cursor per call while repeating the same
+    // entries would otherwise run to the page cap.
+    barrenPages =
+      cursor !== undefined && items.length === before ? barrenPages + 1 : 0;
+    if (barrenPages >= 2) {
+      stop('returned no new entries on 2 pages in a row');
+      break;
+    }
+    // `''` is a valid opaque cursor: the MCP client SDK's own page walk,
+    // used for modern sessions, follows it too. tools/list treats it as
+    // terminal only because of the @google/genai pager.
+    if (next === undefined) break;
+    // A server that cycles through cursors would otherwise loop forever.
+    if (seenCursors.has(next)) {
+      stop(`repeated cursor '${next}'`);
+      break;
+    }
+    seenCursors.add(next);
+    cursor = next;
+  }
+  return items;
+}
+
 /**
  * Pure prompt listing. Asks the MCP server for its prompts and returns
  * enriched `DiscoveredMCPPrompt[]` (with `serverName` + bound `invoke`)
@@ -2110,17 +2413,35 @@ function canUseModernTypedHelper(
 export async function listMcpPrompts(
   mcpServerName: string,
   mcpClient: Client,
+  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPPrompt[]> {
   try {
     const response = await retryWithBackoff(
       () =>
         canUseModernTypedHelper(mcpClient, 'prompts')
           ? mcpClient.listPrompts()
-          : mcpClient.request(
-              { method: 'prompts/list', params: {} },
-              ListPromptsResultSchema,
-            ),
+          : collectPages(
+              mcpServerName,
+              'prompts/list',
+              async (cursor, signal) => {
+                const page = await mcpClient.request(
+                  {
+                    method: 'prompts/list',
+                    params: cursor === undefined ? {} : { cursor },
+                  },
+                  ListPromptsResultSchema,
+                  signal === undefined ? undefined : { signal },
+                );
+                return { items: page.prompts, nextCursor: page.nextCursor };
+              },
+              (prompt) => prompt.name,
+              options?.deadline,
+            ).then((prompts) => ({ prompts })),
       `${mcpServerName}/prompts/list`,
+      {
+        redactErrorMessage: (message) =>
+          redactMcpServerError(mcpServerName, message),
+      },
     );
 
     return response.prompts.map((prompt) => ({
@@ -2134,8 +2455,9 @@ export async function listMcpPrompts(
     // Don't log an error if the method is not found, which is a common case.
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error discovering prompts from ${mcpServerName}: ${getErrorMessage(
-          error,
+        `Error discovering prompts from ${mcpServerName}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2200,8 +2522,9 @@ export async function invokeMcpPrompt(
   } catch (error) {
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error invoking prompt '${promptName}' from ${mcpServerName} ${promptParams}: ${getErrorMessage(
-          error,
+        `Error invoking prompt '${promptName}' from ${mcpServerName} ${promptParams}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2224,22 +2547,40 @@ export async function invokeMcpPrompt(
  * not found`, swallowed below.
  *
  * When the capability is declared, the v2 helper also aggregates cursor
- * pagination. Legacy sessions preserve the existing first-page behavior.
+ * pagination; other sessions walk the cursor chain in `collectPages`.
  */
 export async function listMcpResources(
   mcpServerName: string,
   mcpClient: Client,
+  options?: ListPagesOptions,
 ): Promise<DiscoveredMCPResource[]> {
   try {
     const response = await retryWithBackoff(
       () =>
         canUseModernTypedHelper(mcpClient, 'resources')
           ? mcpClient.listResources()
-          : mcpClient.request(
-              { method: 'resources/list', params: {} },
-              ListResourcesResultSchema,
-            ),
+          : collectPages(
+              mcpServerName,
+              'resources/list',
+              async (cursor, signal) => {
+                const page = await mcpClient.request(
+                  {
+                    method: 'resources/list',
+                    params: cursor === undefined ? {} : { cursor },
+                  },
+                  ListResourcesResultSchema,
+                  signal === undefined ? undefined : { signal },
+                );
+                return { items: page.resources, nextCursor: page.nextCursor };
+              },
+              (resource) => resource.uri,
+              options?.deadline,
+            ).then((resources) => ({ resources })),
       `${mcpServerName}/resources/list`,
+      {
+        redactErrorMessage: (message) =>
+          redactMcpServerError(mcpServerName, message),
+      },
     );
 
     return response.resources.map((resource) => ({
@@ -2252,8 +2593,9 @@ export async function listMcpResources(
     // servers).
     if (!isMethodNotFound(error)) {
       debugLogger.error(
-        `Error discovering resources from ${mcpServerName}: ${getErrorMessage(
-          error,
+        `Error discovering resources from ${mcpServerName}: ${redactMcpServerError(
+          mcpServerName,
+          getErrorMessage(error),
         )}`,
       );
     }
@@ -2332,7 +2674,7 @@ export async function connectToMcpServer(
       );
     } catch (error) {
       debugLogger.warn(
-        `Failed to pre-read stored OAuth credentials for SSE server '${mcpServerName}': ${getErrorMessage(error)}`,
+        `Failed to pre-read stored OAuth credentials for SSE server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(error))}`,
       );
     }
   }
@@ -2383,7 +2725,7 @@ export async function connectToMcpServer(
           credentials = await tokenStorage.getCredentials(mcpServerName);
         } catch (credentialError) {
           debugLogger.error(
-            `Failed to re-read stored OAuth credentials for SSE server '${mcpServerName}' after 401: ${getErrorMessage(credentialError)}`,
+            `Failed to re-read stored OAuth credentials for SSE server '${mcpServerName}' after 401: ${redactMcpServerError(mcpServerName, getErrorMessage(credentialError))}`,
           );
         }
         let tokenState: SseOAuth401TokenState =
@@ -2399,7 +2741,7 @@ export async function connectToMcpServer(
               : 'unusable';
           } catch (tokenError) {
             debugLogger.error(
-              `Failed to validate stored OAuth token for SSE server '${mcpServerName}': ${getErrorMessage(tokenError)}`,
+              `Failed to validate stored OAuth token for SSE server '${mcpServerName}': ${redactMcpServerError(mcpServerName, getErrorMessage(tokenError))}`,
             );
             tokenState = 'unusable';
           }
@@ -2446,11 +2788,17 @@ export async function connectToMcpServer(
             );
 
             if (accessToken) {
-              // Create transport with OAuth token
+              // Create transport with runtime OAuth silent refresh
               const oauthTransport = await createTransportWithOAuth(
                 mcpServerName,
                 mcpServerConfig,
-                accessToken,
+                {
+                  ...mcpServerConfig.oauth,
+                  clientId:
+                    mcpServerConfig.oauth?.clientId ?? credentials.clientId,
+                },
+                tokenStorage,
+                authProvider,
               );
               if (oauthTransport) {
                 unlistenDirectories = bindWorkspaceRoots(
@@ -2469,8 +2817,9 @@ export async function connectToMcpServer(
                   unlistenDirectories?.();
                   unlistenDirectories = undefined;
                   debugLogger.error(
-                    `Failed to connect with OAuth token: ${getErrorMessage(
-                      retryError,
+                    `Failed to connect with OAuth token: ${redactMcpServerError(
+                      mcpServerName,
+                      getErrorMessage(retryError),
                     )}`,
                   );
                   throw retryError;
@@ -2529,13 +2878,17 @@ export async function connectToMcpServer(
             oauthConfig = await retryWithBackoff(
               () => OAuthUtils.discoverOAuthConfig(baseUrl),
               `${mcpServerName}/oauth-discovery`,
-              { maxRetries: 1 },
+              {
+                maxRetries: 1,
+                redactErrorMessage: (message) =>
+                  redactMcpServerError(mcpServerName, message),
+              },
             );
           } catch (discoveryError) {
             const oauthMessage =
               `OAuth discovery failed for server '${mcpServerName}'. ` +
               getMcpOAuthDialogInstruction('authenticate', mcpServerName) +
-              ` Original error: ${getErrorMessage(discoveryError)}`;
+              ` Original error: ${redactMcpServerError(mcpServerName, getErrorMessage(discoveryError))}`;
             debugLogger.error(oauthMessage);
             throw new Error(oauthMessage, { cause: discoveryError });
           }
@@ -2583,11 +2936,17 @@ export async function connectToMcpServer(
                 },
               );
               if (accessToken) {
-                // Create transport with OAuth token
+                // Create transport with runtime OAuth silent refresh
                 const oauthTransport = await createTransportWithOAuth(
                   mcpServerName,
                   mcpServerConfig,
-                  accessToken,
+                  {
+                    ...mcpServerConfig.oauth,
+                    clientId:
+                      mcpServerConfig.oauth?.clientId ?? credentials.clientId,
+                  },
+                  tokenStorage,
+                  authProvider,
                 );
                 if (oauthTransport) {
                   unlistenDirectories = bindWorkspaceRoots(
@@ -2606,8 +2965,9 @@ export async function connectToMcpServer(
                     unlistenDirectories?.();
                     unlistenDirectories = undefined;
                     debugLogger.error(
-                      `Failed to connect with OAuth token: ${getErrorMessage(
-                        retryError,
+                      `Failed to connect with OAuth token: ${redactMcpServerError(
+                        mcpServerName,
+                        getErrorMessage(retryError),
                       )}`,
                     );
                     throw retryError;
@@ -2694,41 +3054,6 @@ function loadGoogleAuthModule<T>(load: () => Promise<T>): Promise<T> {
   });
 }
 
-/**
- * Normalizes an MCP endpoint URL for credential binding. Stored OAuth
- * credentials are recorded against the endpoint they were issued for
- * (`OAuthCredentials.mcpServerUrl`); only that exact endpoint may read, refresh
- * or delete them, because the credential store is keyed by the bare server
- * name and an agent-declared spec can shadow a session spec under that name.
- */
-function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
-  if (!raw) return undefined;
-  try {
-    const parsed = new URL(raw);
-    parsed.hash = '';
-    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
-    return parsed.toString();
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * True when the stored credentials were issued for the endpoint this server
- * config currently points at. Credentials with no recorded URL cannot be
- * verified and are treated as unbound (fail closed).
- */
-export function credentialsBindToConfiguredUrl(
-  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
-  config: MCPServerConfig,
-): boolean {
-  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
-  const issued = normalizeMcpEndpointUrl(credentials.mcpServerUrl);
-  return (
-    configured !== undefined && issued !== undefined && configured === issued
-  );
-}
-
 /** Visible for Testing */
 export async function createTransport(
   mcpServerName: string,
@@ -2811,8 +3136,8 @@ export async function createTransport(
   }
 
   // Check if we have OAuth configuration or stored tokens
-  let accessToken: string | null = null;
-  let hasOAuthConfig = mcpServerConfig.oauth?.enabled;
+  let silentAuthProvider: SilentMcpOAuthClientProvider | undefined;
+  const hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
   const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
 
@@ -2839,7 +3164,7 @@ export async function createTransport(
       );
     }
     const authProvider = new MCPOAuthProvider(tokenStorage);
-    accessToken = await authProvider.getValidToken(
+    const accessToken = await authProvider.getValidToken(
       mcpServerName,
       mcpServerConfig.oauth,
     );
@@ -2854,6 +3179,13 @@ export async function createTransport(
           getMcpOAuthDialogInstruction('authenticate', mcpServerName),
       );
     }
+    silentAuthProvider = createSilentOAuthProvider(
+      mcpServerName,
+      mcpServerConfig,
+      mcpServerConfig.oauth,
+      tokenStorage,
+      authProvider,
+    );
   } else {
     // Check if we have stored OAuth tokens for this server (from previous authentication)
     const tokenStorage = new MCPOAuthTokenStorage();
@@ -2869,13 +3201,19 @@ export async function createTransport(
       );
     } else if (credentials) {
       const authProvider = new MCPOAuthProvider(tokenStorage);
-      accessToken = await authProvider.getValidToken(mcpServerName, {
+      const accessToken = await authProvider.getValidToken(mcpServerName, {
         // Pass client ID if available
         clientId: credentials.clientId,
       });
 
       if (accessToken) {
-        hasOAuthConfig = true;
+        silentAuthProvider = createSilentOAuthProvider(
+          mcpServerName,
+          mcpServerConfig,
+          { clientId: credentials.clientId },
+          tokenStorage,
+          authProvider,
+        );
         debugLogger.debug(
           `Found stored OAuth token for server '${mcpServerName}'`,
         );
@@ -2893,14 +3231,12 @@ export async function createTransport(
       fetch: createMcpStreamableHttpFetch(mcpServerName, mcpServerConfig),
     };
 
-    // Set up headers with OAuth token if available
-    if (hasOAuthConfig && accessToken) {
-      transportOptions.requestInit = {
-        headers: {
-          ...mcpServerConfig.headers,
-          Authorization: `Bearer ${accessToken}`,
-        },
-      };
+    if (silentAuthProvider) {
+      transportOptions.authProvider = silentAuthProvider;
+      const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
+      if (customHeaders) {
+        transportOptions.requestInit = { headers: customHeaders };
+      }
     } else if (mcpServerConfig.headers) {
       transportOptions.requestInit = {
         headers: mcpServerConfig.headers,
@@ -2909,14 +3245,19 @@ export async function createTransport(
 
     // The compatibility fetch answers the request it issues, but the SDK
     // resolves a redirect before that, against this field.
-    if (
-      transportOptions.requestInit &&
-      agentPluginForbidsRedirect(
-        mcpServerConfig,
-        new Headers(transportOptions.requestInit.headers as HeadersInit),
-      )
-    ) {
-      transportOptions.requestInit.redirect = 'manual';
+    const forbidPluginRedirect =
+      (mcpServerConfig.agentPluginV1 === true &&
+        silentAuthProvider !== undefined) ||
+      (transportOptions.requestInit !== undefined &&
+        agentPluginForbidsRedirect(
+          mcpServerConfig,
+          new Headers(transportOptions.requestInit.headers as HeadersInit),
+        ));
+    if (forbidPluginRedirect) {
+      transportOptions.requestInit = {
+        ...transportOptions.requestInit,
+        redirect: 'manual',
+      };
     }
 
     return new StreamableHTTPClientTransport(
@@ -2928,14 +3269,12 @@ export async function createTransport(
   if (mcpServerConfig.url) {
     const transportOptions: SSEClientTransportOptions = {};
 
-    // Set up headers with OAuth token if available
-    if (hasOAuthConfig && accessToken) {
-      transportOptions.requestInit = {
-        headers: {
-          ...mcpServerConfig.headers,
-          Authorization: `Bearer ${accessToken}`,
-        },
-      };
+    if (silentAuthProvider) {
+      transportOptions.authProvider = silentAuthProvider;
+      const customHeaders = stripAuthorizationHeader(mcpServerConfig.headers);
+      if (customHeaders) {
+        transportOptions.requestInit = { headers: customHeaders };
+      }
     } else if (mcpServerConfig.headers) {
       transportOptions.requestInit = {
         headers: mcpServerConfig.headers,

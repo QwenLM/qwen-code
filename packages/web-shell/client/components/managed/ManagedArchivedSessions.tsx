@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import {
@@ -9,11 +9,18 @@ import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
+import {
+  collectManagedArchivedWorkspaceOptions,
+  filterManagedArchivedSessions,
+  type ManagedSidebarWorkspaceOption,
+} from './managed-sidebar-bridge';
 
 export interface ManagedArchivedSessionsStatus {
   count: number;
+  matchedCount?: number;
   loading: boolean;
   error: boolean;
+  workspaces?: readonly ManagedSidebarWorkspaceOption[];
 }
 
 export function ManagedArchivedSessions({
@@ -21,6 +28,9 @@ export function ManagedArchivedSessions({
   clientId,
   sessionId,
   active,
+  searchQuery,
+  workspaceFilter,
+  workspaceNames,
   onSelectSession,
   renderSessionActions,
   onSessionsChange,
@@ -30,6 +40,9 @@ export function ManagedArchivedSessions({
   clientId: string;
   sessionId?: string;
   active: boolean;
+  searchQuery?: string;
+  workspaceFilter?: string;
+  workspaceNames?: ReadonlyMap<string, string>;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   renderSessionActions: (session: ManagedAgentSessionSummary) => ReactNode;
   onSessionsChange: (sessions: ManagedAgentSessionSummary[]) => void;
@@ -82,6 +95,20 @@ export function ManagedArchivedSessions({
     return () => abort.abort();
   }, [provider, clientId, cursor, attempt]);
 
+  const filteredSessions = useMemo(
+    () =>
+      filterManagedArchivedSessions(page.sessions, {
+        searchQuery,
+        workspaceFilter,
+        workspaceNames,
+      }),
+    [page.sessions, searchQuery, workspaceFilter, workspaceNames],
+  );
+  const archivedWorkspaces = useMemo(
+    () => collectManagedArchivedWorkspaceOptions(page.sessions, workspaceNames),
+    [page.sessions, workspaceNames],
+  );
+
   useEffect(
     () => onSessionsChange(page.sessions),
     [onSessionsChange, page.sessions],
@@ -94,23 +121,40 @@ export function ManagedArchivedSessions({
     statusChange.current = onStatusChange;
   }, [onStatusChange]);
   const statusCount = page.sessions.length;
+  const statusMatchedCount = filteredSessions.length;
   const statusLoading = page.loading;
   const statusError = Boolean(page.error);
   // Presence, not identity: a host may supply the callback only after the
   // list has settled (a props update or `shell.update`), and the ref alone
   // would never deliver the current status to it.
   const hasStatusChange = onStatusChange !== undefined;
+  const filterActive =
+    searchQuery !== undefined || workspaceFilter !== undefined;
   useEffect(() => {
     statusChange.current?.({
       count: statusCount,
       loading: statusLoading,
       error: statusError,
+      ...(filterActive
+        ? {
+            matchedCount: statusMatchedCount,
+            workspaces: archivedWorkspaces,
+          }
+        : {}),
     });
-  }, [statusCount, statusLoading, statusError, hasStatusChange]);
+  }, [
+    statusCount,
+    statusMatchedCount,
+    statusLoading,
+    statusError,
+    archivedWorkspaces,
+    filterActive,
+    hasStatusChange,
+  ]);
 
   return (
     <div data-managed-archived-sessions>
-      {page.sessions.map((session) => (
+      {filteredSessions.map((session) => (
         <div key={session.sessionId} className="flex min-w-0 items-center">
           <Button
             variant={

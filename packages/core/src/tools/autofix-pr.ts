@@ -12,7 +12,7 @@
  * confirmed run its commands without asking.
  */
 
-import { accessSync, constants, statSync } from 'node:fs';
+import { accessSync, constants, lstatSync, mkdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/approval-mode.js';
@@ -27,6 +27,7 @@ import {
   type ShellOutputEvent,
 } from '../services/shellExecutionService.js';
 import { resolveInteractionMode } from '../core/prompts.js';
+import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { getJsInterpreterCommand } from '../utils/runtime-info.js';
 import { sanitizeChildEnv } from '../utils/sanitize-child-env.js';
@@ -46,6 +47,7 @@ import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import {
   backgroundFixOf,
   canonicalWorktreePath,
+  clearPendingDisable,
   confirmedPrsForTargetDir,
   consumeInitialSchedule,
   settleBackgroundFix,
@@ -54,10 +56,14 @@ import {
   grantInitialSchedule,
   grantUnattendedFixes,
   hasInitialSchedule,
+  pendingDisable,
+  readOwnedWatchState,
   recordConfirmedWatch,
+  recordPendingDisable,
   recordWatchTask,
   revokeUnattendedFixes,
   unattendedFixGranted,
+  worktreeSharedWithOtherWatch,
   type BackgroundFix,
   type ConfirmedWatch,
 } from './autofix-pr-grants.js';
@@ -95,12 +101,17 @@ export interface AutofixPrParams {
   host?: string;
   take_over?: boolean;
   in_place?: boolean;
+  auto_workspace?: boolean;
   watch?: boolean;
+  autonomous?: boolean;
+  strict?: boolean;
   task?: string;
   run_id?: string;
   job_ids?: number[];
   lines?: number;
+  no_brief?: boolean;
   plan?: string;
+  plan_data?: Record<string, unknown>;
   no_post?: boolean;
   no_resolve?: boolean;
   discard?: boolean;
@@ -117,16 +128,26 @@ type OptionName = Exclude<keyof AutofixPrParams, 'command' | 'pr'>;
 
 /** The options each command takes; any other is a refusal. */
 const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
-  prepare: ['repo', 'host', 'take_over', 'in_place', 'watch'],
+  prepare: [
+    'repo',
+    'host',
+    'take_over',
+    'in_place',
+    'auto_workspace',
+    'watch',
+    'autonomous',
+    'strict',
+  ],
   snapshot: ['repo', 'host', 'task'],
   'ci-log': ['run_id', 'job_ids', 'lines', 'task'],
   push: ['task', 'snapshot_round'],
   sync: ['discard', 'task'],
-  reply: ['plan', 'no_post', 'no_resolve', 'task'],
+  reply: ['plan', 'plan_data', 'no_post', 'no_resolve', 'task'],
   rerun: ['run_id', 'task'],
-  'round-begin': ['discard', 'lines', 'task'],
+  'round-begin': ['discard', 'lines', 'no_brief', 'task'],
   'round-finish': [
     'plan',
+    'plan_data',
     'task',
     'snapshot_round',
     'skip_push',
@@ -145,19 +166,24 @@ const OPTIONS: Readonly<Record<AutofixPrCommand, readonly OptionName[]>> = {
 /** Shared with `ci-log --job-ids`; a test pins the two to the same value. */
 export const MAX_JOB_IDS = 100;
 
+/** Upper bound on serialized `plan_data` payload size written to disk. */
+const MAX_PLAN_DATA_BYTES = 2 * 1024 * 1024;
+
 const REQUIRED: Partial<Record<AutofixPrCommand, readonly OptionName[]>> = {
   prepare: ['repo'],
   'ci-log': ['run_id'],
-  reply: ['plan'],
   rerun: ['run_id'],
-  'round-finish': ['plan'],
   'fix-end': ['attempt'],
 };
 
 const BOOLEAN_OPTIONS = new Set<OptionName>([
   'take_over',
   'in_place',
+  'auto_workspace',
   'watch',
+  'autonomous',
+  'strict',
+  'no_brief',
   'no_post',
   'no_resolve',
   'discard',
@@ -226,8 +252,16 @@ export function validateAutofixPrParams(
   for (const [key, value] of Object.entries(params)) {
     if (key === 'command' || key === 'pr' || value === undefined) continue;
     const option = key as OptionName;
-    // An option left at its default says nothing, whichever command it is.
-    if (value === false && BOOLEAN_OPTIONS.has(option)) continue;
+    // An option left at its default says nothing, whichever command it is —
+    // except `prepare`'s tri-state `autonomous`, where `false` clears a
+    // resumed watch's recorded autonomy.
+    if (
+      value === false &&
+      BOOLEAN_OPTIONS.has(option) &&
+      !(command === 'prepare' && option === 'autonomous')
+    ) {
+      continue;
+    }
     if (!allowed.includes(option)) {
       return allowed.length === 0
         ? `"${command}" takes no option but "pr"; got "${key}".`
@@ -253,6 +287,24 @@ export function validateAutofixPrParams(
       if (new Set(value).size > MAX_JOB_IDS) {
         return `"job_ids" accepts at most ${MAX_JOB_IDS} job ids.`;
       }
+    } else if (option === 'plan_data') {
+      if (
+        typeof value !== 'object' ||
+        value === null ||
+        Array.isArray(value) ||
+        Object.keys(value).length === 0
+      ) {
+        return '"plan_data" must be a non-empty JSON object.';
+      }
+      let serialized: string;
+      try {
+        serialized = JSON.stringify(value);
+      } catch {
+        return '"plan_data" must be a JSON-serializable object.';
+      }
+      if (Buffer.byteLength(serialized, 'utf8') > MAX_PLAN_DATA_BYTES) {
+        return `"plan_data" exceeds the ${MAX_PLAN_DATA_BYTES} byte limit.`;
+      }
     } else {
       if (typeof value !== 'string' || value === '') {
         return `"${key}" must be a non-empty string.`;
@@ -271,12 +323,28 @@ export function validateAutofixPrParams(
       return `"${command}" needs "${option}".`;
     }
   }
+  if (command === 'reply' || command === 'round-finish') {
+    if (params.plan !== undefined && params.plan_data !== undefined) {
+      return '"plan" and "plan_data" cannot both be set.';
+    }
+    if (params.plan === undefined && params.plan_data === undefined) {
+      return `"${command}" needs "plan" (or "plan_data").`;
+    }
+  }
+  if (
+    command === 'prepare' &&
+    params.auto_workspace === true &&
+    params.in_place === true
+  ) {
+    return '"auto_workspace" cannot be combined with "in_place".';
+  }
   if (
     command === 'prepare' &&
     params.watch === true &&
-    params.in_place !== true
+    params.in_place !== true &&
+    params.auto_workspace !== true
   ) {
-    return '"watch" needs "in_place".';
+    return '"watch" needs "in_place" or "auto_workspace".';
   }
   if (
     command === 'round-finish' &&
@@ -331,7 +399,12 @@ export function autofixPrArgs(params: AutofixPrParams): string[] {
   value('snapshot-round', params.snapshot_round);
   flag('take-over', params.take_over);
   flag('in-place', params.in_place);
+  flag('auto-workspace', params.auto_workspace);
   flag('watch', params.watch);
+  if (params.autonomous === false) args.push('--no-autonomous');
+  else flag('autonomous', params.autonomous);
+  flag('strict', params.strict);
+  flag('no-brief', params.no_brief);
   flag('no-post', params.no_post);
   flag('discard', params.discard);
   flag('skip-push', params.skip_push);
@@ -716,6 +789,13 @@ export async function checkUnattendedWatch(
       refused: `the author of PR #${pr} cannot push to the repository, so its code is never run unattended`,
     };
   }
+  if (
+    worktreeSharedWithOtherWatch(config.getSessionId(), pr, prepared.worktree)
+  ) {
+    return {
+      refused: `another watch of this session also runs in ${prepared.worktree}, so PR #${pr}'s fixes keep asking`,
+    };
+  }
   const inspected = await inspectConfirmedWatch(config, prepared, signal, {
     forUnattended: true,
   });
@@ -733,6 +813,7 @@ interface PreparedLike {
   tookOver?: unknown;
   inPlace?: unknown;
   inPlaceWatch?: unknown;
+  autonomous?: unknown;
 }
 
 /** How long `cleanup` waits for a stopped fix agent to end. */
@@ -856,8 +937,33 @@ class AutofixPrInvocation extends BaseToolInvocation<
     return this.config.getApprovalMode() === ApprovalMode.YOLO;
   }
 
+  private expectedPlanPath(): string | null {
+    if (this.params.plan !== undefined) return this.params.plan;
+    if (this.params.plan_data === undefined || this.params.pr === undefined) {
+      return null;
+    }
+    const pr = this.params.pr;
+    const watch = preparedWatch(this.config, pr);
+    const planDir = watch
+      ? watch.inPlace
+        ? path.join(watch.worktree, '.qwen', 'tmp')
+        : path.dirname(watch.worktree)
+      : path.join(this.config.getTargetDir(), '.qwen', 'tmp');
+    return path.join(planDir, `autofix-pr-${pr}-plan.json`);
+  }
+
+  private effectiveParams(): AutofixPrParams {
+    if (this.params.plan !== undefined || this.params.plan_data === undefined) {
+      return this.params;
+    }
+    const plan = this.expectedPlanPath();
+    return plan && isPlanPath(plan, this.params.pr)
+      ? { ...this.params, plan }
+      : this.params;
+  }
+
   getDescription(): string {
-    return `autofix-pr ${autofixPrArgs(this.params).join(' ')}`;
+    return `autofix-pr ${autofixPrArgs(this.effectiveParams()).join(' ')}`;
   }
 
   /**
@@ -899,7 +1005,7 @@ class AutofixPrInvocation extends BaseToolInvocation<
    * does, so matching the top-level command alone would let it through.
    */
   private shellCommands(): string[] {
-    const p = this.params;
+    const p = this.effectiveParams();
     const inner: AutofixPrParams[] = [];
     if (p.command === 'round-begin') {
       // `syncForRoundBegin` runs plain `sync` and, outside in-place, escalates
@@ -1135,6 +1241,11 @@ class AutofixPrInvocation extends BaseToolInvocation<
           ? `Takes the in-place watch of PR #${pr} over from any other session that holds it: the fix agent works in your own checkout of the PR branch, in the foreground; rounds push what the branch holds — your commits included — and reply on the PR (resolving fixed review threads unless --no-resolve).`
           : `Starts an in-place watch of PR #${pr}: the fix agent works in your own checkout of the PR branch, in the foreground; rounds push what the branch holds — your commits included — and reply on the PR (resolving fixed review threads unless --no-resolve).`;
       }
+      if (this.params.auto_workspace) {
+        return this.params.take_over
+          ? `Takes the watch of PR #${pr} over from any other session that holds it using automatic workspace resolution (clean PR linked worktree in place, otherwise an isolated worktree inside this session); rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`
+          : `Starts or resumes this session's watch of PR #${pr} using automatic workspace resolution (clean PR linked worktree in place, otherwise an isolated worktree inside this session); rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`;
+      }
       return this.params.take_over
         ? `Takes the watch of PR #${pr} over from any other session that holds it: from now on its rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`
         : `Starts or resumes this session's watch of PR #${pr}: from now on its rounds push to the PR branch and reply on the PR without asking (resolving fixed review threads unless --no-resolve).`;
@@ -1188,6 +1299,11 @@ class AutofixPrInvocation extends BaseToolInvocation<
         activeHere &&
         prepared !== undefined &&
         unattendedFixGranted(sessionId, prepared.worktree);
+      watch['autonomous'] =
+        activeHere &&
+        prepared !== undefined &&
+        prepared.autonomous === true &&
+        prepared.authorCanPush === true;
     }
     const unreadable = Array.isArray(parsed.unreadable)
       ? parsed.unreadable
@@ -1234,6 +1350,8 @@ class AutofixPrInvocation extends BaseToolInvocation<
     parsed['unattended'] =
       here &&
       unattendedFixGranted(this.config.getSessionId(), prepared.worktree);
+    parsed['autonomous'] =
+      here && prepared.autonomous === true && prepared.authorCanPush === true;
     return JSON.stringify(parsed);
   }
 
@@ -1266,6 +1384,10 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     }
     const sessionId = this.config.getSessionId();
+    const hadInitialSchedule =
+      this.params.command === 'schedule' &&
+      this.params.pr !== undefined &&
+      hasInitialSchedule(sessionId, this.params.pr);
     if (
       this.params.pr !== undefined &&
       INITIAL_SCHEDULE_REVOKE_COMMANDS.has(this.params.command)
@@ -1310,11 +1432,48 @@ class AutofixPrInvocation extends BaseToolInvocation<
         error: { message: misplaced, type: ToolErrorType.INVALID_TOOL_PARAMS },
       };
     }
-    const run = await runAutofixPrHelper(
-      this.config,
-      autofixPrArgs(this.params),
-      signal,
-    );
+    let execParams = this.params;
+    if (this.params.plan_data !== undefined) {
+      const materialized = this.materializePlanData();
+      if ('error' in materialized) {
+        return {
+          llmContent: materialized.error,
+          returnDisplay: materialized.error,
+          error: {
+            message: materialized.error,
+            type: materialized.type,
+          },
+        };
+      }
+      execParams = { ...this.params, plan: materialized.planPath };
+    }
+    const updateWatch = this.config.updateAutofixWatch;
+    if (updateWatch && this.params.command === 'schedule') {
+      const prepared = preparedWatch(this.config, this.params.pr!);
+      if (!prepared?.host || !prepared.authorCanPush) {
+        const message =
+          'Prepare this watch in the owning session before scheduling';
+        return {
+          llmContent: message,
+          returnDisplay: message,
+          error: { message, type: ToolErrorType.EXECUTION_FAILED },
+        };
+      }
+    }
+    // Cleanup removes the generation from disk even when it keeps the worktree.
+    const stopping =
+      updateWatch && this.params.command === 'cleanup'
+        ? readOwnedWatchState(
+            this.config.getTargetDir(),
+            this.params.pr!,
+            sessionId,
+          )
+        : undefined;
+    const helperArgs =
+      updateWatch && this.params.command === 'schedule'
+        ? [...autofixPrArgs(execParams), '--emit-rollback']
+        : autofixPrArgs(execParams);
+    const run = await runAutofixPrHelper(this.config, helperArgs, signal);
     const out =
       run.stdout.trim() +
       (run.truncated
@@ -1355,7 +1514,171 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     }
     if (this.params.command === 'prepare') this.recordPrepared(sessionId, out);
-    if (this.params.command === 'schedule') this.recordTask(sessionId, out);
+    if (this.params.command === 'cleanup')
+      forgetConfirmedWatch(sessionId, this.params.pr!);
+    try {
+      if (this.params.command === 'schedule') {
+        if (updateWatch) {
+          const pr = this.params.pr!;
+          const prepared = preparedWatch(this.config, pr);
+          const printed = lastJsonLine(out) as
+            | Record<string, unknown>
+            | undefined;
+          const task = printed?.['task'];
+          const previousTask = printed?.['previousTask'];
+          const rollbackSnapshot = printed?.['rollbackSnapshot'];
+          if (
+            !prepared?.host ||
+            !prepared.authorCanPush ||
+            typeof task !== 'string' ||
+            !/^[a-f0-9]{12}$/.test(task)
+          ) {
+            throw new Error(
+              'Prepare this watch in the owning session before scheduling',
+            );
+          }
+          const prUrl = `https://${prepared.host}/${prepared.repo}/pull/${pr}`;
+          try {
+            await updateWatch({
+              action: 'register',
+              prUrl,
+              task,
+              autonomous: prepared.autonomous === true,
+            });
+          } catch (registerErr) {
+            const rollbackArgs = [
+              'schedule',
+              String(pr),
+              '--rollback',
+              task,
+              ...(typeof rollbackSnapshot === 'string' &&
+              rollbackSnapshot.length > 0
+                ? ['--restore-snapshot', rollbackSnapshot]
+                : typeof previousTask === 'string' &&
+                    /^[a-f0-9]{12}$/.test(previousTask)
+                  ? ['--restore-task', previousTask]
+                  : []),
+            ];
+            const rollbackController = new AbortController();
+            const rollbackTimer = setTimeout(
+              () => rollbackController.abort(),
+              15_000,
+            );
+            rollbackTimer.unref?.();
+            let rolled: Awaited<ReturnType<typeof runAutofixPrHelper>> | null =
+              null;
+            try {
+              rolled = await runAutofixPrHelper(
+                this.config,
+                rollbackArgs,
+                rollbackController.signal,
+              ).catch(() => null);
+            } finally {
+              clearTimeout(rollbackTimer);
+            }
+            const rolledJson =
+              rolled &&
+              !rolled.failure &&
+              rolled.exitCode === 0 &&
+              !rolled.truncated
+                ? (lastJsonLine(rolled.stdout.trim()) as
+                    | Record<string, unknown>
+                    | undefined)
+                : undefined;
+            const reverted = rolledJson?.['rolledBack'] === true;
+            if (
+              reverted &&
+              !signal.aborted &&
+              hadInitialSchedule &&
+              preparedWatch(this.config, pr) !== undefined
+            ) {
+              grantInitialSchedule(sessionId, pr);
+            }
+            const suffix = reverted
+              ? ' Local schedule state was rolled back.'
+              : ' Local schedule state could not be rolled back automatically; run cleanup before retrying.';
+            throw new Error(`${getErrorMessage(registerErr)}${suffix}`);
+          }
+          this.recordTask(sessionId, out);
+          const receipt = JSON.stringify({
+            ...printed,
+            nativeRegistration: { prUrl, sessionId, task },
+          });
+          return { llmContent: receipt, returnDisplay: receipt };
+        }
+        this.recordTask(sessionId, out);
+      }
+      if (updateWatch && this.params.command === 'cleanup') {
+        const pr = this.params.pr!;
+        const printed = lastJsonLine(out) as
+          | Record<string, unknown>
+          | undefined;
+        const rawStopped = printed?.['stoppedWatch'];
+        const stoppedFromOut =
+          rawStopped && typeof rawStopped === 'object'
+            ? (rawStopped as Record<string, unknown>)
+            : undefined;
+        const candidate =
+          stoppedFromOut &&
+          typeof stoppedFromOut['host'] === 'string' &&
+          typeof stoppedFromOut['owner'] === 'string' &&
+          typeof stoppedFromOut['repo'] === 'string' &&
+          typeof stoppedFromOut['task'] === 'string' &&
+          /^[a-f0-9]{12}$/.test(stoppedFromOut['task']) &&
+          typeof stoppedFromOut['sessionId'] === 'string'
+            ? {
+                host: stoppedFromOut['host'],
+                owner: stoppedFromOut['owner'],
+                repo: stoppedFromOut['repo'],
+                task: stoppedFromOut['task'],
+                takeOver: stoppedFromOut['sessionId'] !== sessionId,
+                allowed:
+                  stoppedFromOut['sessionId'] === sessionId ||
+                  this.params.take_over === true,
+              }
+            : stopping &&
+                typeof stopping.watch.task === 'string' &&
+                typeof stopping.host === 'string' &&
+                typeof stopping.owner === 'string' &&
+                typeof stopping.repo === 'string'
+              ? {
+                  host: stopping.host,
+                  owner: stopping.owner,
+                  repo: stopping.repo,
+                  task: stopping.watch.task,
+                  takeOver: false,
+                  allowed: true,
+                }
+              : (() => {
+                  const prior = pendingDisable(sessionId, pr);
+                  return prior ? { ...prior, allowed: true } : undefined;
+                })();
+        if (candidate?.allowed) {
+          recordPendingDisable(sessionId, pr, {
+            host: candidate.host,
+            owner: candidate.owner,
+            repo: candidate.repo,
+            task: candidate.task,
+            takeOver: candidate.takeOver,
+          });
+          await updateWatch({
+            action: 'disable',
+            prUrl: `https://${candidate.host}/${candidate.owner}/${candidate.repo}/pull/${pr}`,
+            task: candidate.task,
+            autonomous: false,
+            ...(candidate.takeOver ? { takeOver: true } : {}),
+          });
+          clearPendingDisable(sessionId, pr, candidate.task);
+        }
+      }
+    } catch (error) {
+      const message = `autofix-pr ${this.params.command} completed locally but the daemon did not confirm the watch update: ${getErrorMessage(error)}. Do not create a cron task or start a round.`;
+      return {
+        llmContent: message,
+        returnDisplay: message,
+        error: { message, type: ToolErrorType.EXECUTION_FAILED },
+      };
+    }
     if (this.params.command === 'status' && !run.truncated) {
       const annotated = this.annotateStatus(out);
       return { llmContent: annotated, returnDisplay: annotated };
@@ -1363,9 +1686,6 @@ class AutofixPrInvocation extends BaseToolInvocation<
     if (this.params.command === 'round-begin' && !run.truncated) {
       const annotated = this.annotateRoundBegin(out);
       return { llmContent: annotated, returnDisplay: annotated };
-    }
-    if (this.params.command === 'cleanup') {
-      forgetConfirmedWatch(sessionId, this.params.pr!);
     }
     return { llmContent: out, returnDisplay: out };
   }
@@ -1523,8 +1843,10 @@ class AutofixPrInvocation extends BaseToolInvocation<
    * watch's tmp is the worktree's parent; an in-place watch's worktree IS
    * the user's checkout, so its tmp is inside it.
    */
-  private misplacedPlan(): string | null {
-    if (this.params.plan === undefined) return null;
+  private misplacedPlan(
+    planPath: string | undefined = this.params.plan,
+  ): string | null {
+    if (planPath === undefined) return null;
     const pr = this.params.pr!;
     const watch = preparedWatch(this.config, pr);
     if (!watch) return null;
@@ -1533,12 +1855,58 @@ class AutofixPrInvocation extends BaseToolInvocation<
       : path.dirname(watch.worktree);
     const expected = path.join(planDir, `autofix-pr-${pr}-plan.json`);
     const given = path.join(
-      canonicalWorktreePath(path.dirname(this.params.plan)),
-      path.basename(this.params.plan),
+      canonicalWorktreePath(path.dirname(planPath)),
+      path.basename(planPath),
     );
     return given === expected
       ? null
       : `"plan" must be ${expected}, the reply plan beside the worktree of PR #${pr}.`;
+  }
+
+  /**
+   * Atomically writes inline `plan_data` to the allowed
+   * `.qwen/tmp/autofix-pr-<pr>-plan.json` location with no-symlink enforcement.
+   */
+  private materializePlanData():
+    | { planPath: string }
+    | { error: string; type: ToolErrorType } {
+    const pr = this.params.pr;
+    const planPath = this.expectedPlanPath();
+    if (!planPath || !isPlanPath(planPath, pr)) {
+      return {
+        error: `"plan_data" cannot resolve a safe plan path (<clone>/.qwen/tmp/autofix-pr-${pr ?? '<pr>'}-plan.json beside the worktree).`,
+        type: ToolErrorType.INVALID_TOOL_PARAMS,
+      };
+    }
+    const tmpDir = path.dirname(planPath);
+    const qwenDir = path.dirname(tmpDir);
+    try {
+      for (const dir of [qwenDir, tmpDir]) {
+        const st = lstatSync(dir, { throwIfNoEntry: false });
+        if (st) {
+          if (st.isSymbolicLink() || !st.isDirectory()) {
+            return {
+              error: `Refusing to write inline plan through non-directory or symlink: ${dir}`,
+              type: ToolErrorType.EXECUTION_DENIED,
+            };
+          }
+        } else {
+          mkdirSync(dir);
+        }
+      }
+      const misplaced = this.misplacedPlan(planPath);
+      if (misplaced) {
+        return { error: misplaced, type: ToolErrorType.INVALID_TOOL_PARAMS };
+      }
+      const serialized = `${JSON.stringify(this.params.plan_data, null, 2)}\n`;
+      atomicWriteFileSync(planPath, serialized, { noFollow: true });
+      return { planPath };
+    } catch (err) {
+      return {
+        error: `Failed to write inline plan to ${planPath}: ${getErrorMessage(err)}`,
+        type: ToolErrorType.EXECUTION_FAILED,
+      };
+    }
   }
 
   /**
@@ -1557,13 +1925,33 @@ class AutofixPrInvocation extends BaseToolInvocation<
     const before = preparedWatch(this.config, pr);
     const preparedAt =
       typeof reported.preparedAt === 'string' ? reported.preparedAt : null;
+    const nextAuthorCanPush = reported.authorCanPush === true;
+    const nextWorktree = canonicalWorktreePath(reported.worktreePath);
+    const sameWatch =
+      before !== undefined &&
+      reported.tookOver !== true &&
+      before.repo.toLowerCase() === this.params.repo!.toLowerCase() &&
+      before.worktree === nextWorktree &&
+      before.inPlace === (reported.inPlace === true) &&
+      before.authorCanPush === nextAuthorCanPush;
+    // The authorization recorded when this session prepared the watch is the
+    // only evidence of autonomy: a resumed prepare echoes whatever the state
+    // file holds, and untrusted PR code can write that file. Explicit
+    // `autonomous: true` on this call re-authorizes; `false` clears it.
+    const nextAutonomous =
+      nextAuthorCanPush &&
+      reported.autonomous === true &&
+      this.params.autonomous !== false &&
+      (this.params.autonomous === true ||
+        (sameWatch && before?.autonomous === true));
     if (
       !before ||
       reported.tookOver === true ||
       before.preparedAt !== preparedAt ||
       before.repo.toLowerCase() !== this.params.repo!.toLowerCase() ||
-      before.worktree !== canonicalWorktreePath(reported.worktreePath) ||
-      before.authorCanPush !== (reported.authorCanPush === true)
+      before.worktree !== nextWorktree ||
+      before.authorCanPush !== nextAuthorCanPush ||
+      Boolean(before.autonomous) !== nextAutonomous
     ) {
       revokeUnattendedFixes(sessionId, pr);
     }
@@ -1573,9 +1961,10 @@ class AutofixPrInvocation extends BaseToolInvocation<
       host: typeof reported.host === 'string' ? reported.host : null,
       targetDir: this.config.getTargetDir(),
       preparedAt,
-      worktree: canonicalWorktreePath(reported.worktreePath),
+      worktree: nextWorktree,
       inPlace: reported.inPlace === true,
-      authorCanPush: reported.authorCanPush === true,
+      ...(nextAutonomous ? { autonomous: true } : {}),
+      authorCanPush: nextAuthorCanPush,
     });
     const allowInitialSchedule =
       reported.authorCanPush === true &&
@@ -1600,6 +1989,12 @@ class AutofixPrInvocation extends BaseToolInvocation<
       };
     };
     if (this.yolo()) {
+      const watch = preparedWatch(this.config, pr);
+      if (watch && !watch.authorCanPush) {
+        return refuse(
+          `the author of PR #${pr} cannot push to the repository, so its code is never run unattended`,
+        );
+      }
       const message = `Nothing recorded: YOLO mode already runs every command without asking.`;
       return { llmContent: message, returnDisplay: message };
     }
@@ -1694,12 +2089,27 @@ export class AutofixPrTool extends BaseDeclarativeTool<
           in_place: {
             type: 'boolean',
             description:
-              "--in-place (prepare): fix in the user's own checkout of the PR head branch — attended, never unattended or background, nothing ever discarded.",
+              "--in-place (prepare): fix in the user's own checkout of the PR head branch — foreground, nothing ever discarded (attended unless prepared with autonomous: true and authorCanPush: true).",
+          },
+          auto_workspace: {
+            type: 'boolean',
+            description:
+              '--auto-workspace (prepare): automatically select in-place in a clean PR linked worktree (or attachable detached HEAD) or fall back to an isolated worktree inside the session workspace.',
           },
           watch: {
             type: 'boolean',
             description:
-              '--watch (prepare, with --in-place): record consent for scheduled in-place rounds.',
+              '--watch (prepare, with --in-place or --auto-workspace): record consent for scheduled rounds.',
+          },
+          strict: {
+            type: 'boolean',
+            description:
+              '--strict (prepare): require full-PR audits and real-environment verification without changing approval mode.',
+          },
+          autonomous: {
+            type: 'boolean',
+            description:
+              '--autonomous (prepare): authorize autonomous execution without per-round prompts (requires authorCanPush === true).',
           },
           task: {
             type: 'string',
@@ -1720,9 +2130,20 @@ export class AutofixPrTool extends BaseDeclarativeTool<
             type: 'integer',
             description: 'ci-log / round-begin --lines.',
           },
+          no_brief: {
+            type: 'boolean',
+            description:
+              'round-begin --no-brief: disable automatic generation of .qwen/tmp/autofix-pr-<pr>-brief.md.',
+          },
           plan: {
             type: 'string',
-            description: 'Path of the reply plan (reply, round-finish).',
+            description:
+              'Path of the reply plan (reply, round-finish). Omit when passing inline `plan_data`.',
+          },
+          plan_data: {
+            type: 'object',
+            description:
+              'Inline reply plan JSON object (reply, round-finish); atomically written to .qwen/tmp/autofix-pr-<pr>-plan.json when `plan` is omitted.',
           },
           no_post: {
             type: 'boolean',

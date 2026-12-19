@@ -12,6 +12,8 @@ import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindo
 import { createTrajectoryPageLoader } from '../../trajectory/transcriptPageLoader';
 import { createTrajectoryLiveStore } from '../../trajectory/trajectory-live-store';
 import type { components } from './generated/managed-agent-api';
+import { projectJavaAgentItem } from './java-managed-agent-event-projector';
+import type { JavaAgentItem } from './java-managed-agent-client';
 import type {
   ManagedAgentProvider,
   ManagedAgentRequestOptions,
@@ -236,6 +238,45 @@ describe('createManagedTrajectoryTranscriptClient', () => {
     expect(trajectory.rows.some((row) => row.kind === 'request')).toBe(false);
     expect(page.hasMore).toBe(false);
     expect(page.nextCursor).toBeUndefined();
+  });
+
+  it('stamps persisted item identity onto projected tool frames', async () => {
+    const events = [
+      event(1, 'accepted', {
+        itemId: 'item_t_turn-1_input',
+        prompt: [{ type: 'text', text: 'check' }],
+      }),
+      event(2, 'tool_requested', {
+        itemId: 'item_t_turn-1_tool_1',
+        toolCallId: 'call-read-1',
+        toolName: 'read_file',
+        status: 'pending',
+      }),
+      event(3, 'tool_completed', {
+        itemId: 'item_t_turn-1_tool_1',
+        toolCallId: 'call-read-1',
+        toolName: 'read_file',
+        status: 'completed',
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+      }),
+      REQUEST,
+      { toolTiming: false },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.sourceRecordIds).toEqual([
+      'item_t_turn-1_tool_1',
+    ]);
+    expect(tool?.kind === 'tool' && tool.block.segmentId).toBe(
+      'item_t_turn-1_tool_1',
+    );
   });
 
   it('clamps the page limit to the server hard cap', async () => {
@@ -620,7 +661,7 @@ describe('tool timing join', () => {
     return client.getSessionTranscriptPage(SESSION_ID, { limit: 100 });
   }
 
-  it('attaches a measured duration to the tool row, never a start', async () => {
+  it('attaches a measured duration and recorded start timestamp to the tool row', async () => {
     const listActivity = vi.fn(async () =>
       toolsPage([measured('call-1', '1234')]),
     );
@@ -629,6 +670,7 @@ describe('tool timing join', () => {
     const tool = trajectory.rows.find((row) => row.kind === 'tool');
     expect(tool?.kind === 'tool' && tool.timing).toEqual({
       durationMs: 1234,
+      startedAt: 900,
     });
     expect(tool?.kind === 'tool' && tool.toolStatus).toBe('success');
     expect(listActivity).toHaveBeenCalledWith(SESSION_ID, {
@@ -641,7 +683,128 @@ describe('tool timing join', () => {
         frame.type === 'session_update' &&
         JSON.stringify(frame.data).includes('"timing"'),
     );
-    expect(JSON.stringify(timingFrame?.data)).not.toContain('startedAt');
+    expect(JSON.stringify(timingFrame?.data)).toContain('"startedAt":900');
+  });
+
+  it('joins padded activity and transcript call ids by their trimmed value', async () => {
+    const events = [
+      event(1, 'accepted', {
+        itemId: 'item_u1',
+        prompt: [{ type: 'text', text: 'check' }],
+      }),
+      event(2, 'tool_started', {
+        itemId: 'item_tool_1',
+        toolCallId: '  call-1  ',
+        toolName: 'read_file',
+        status: 'in_progress',
+      }),
+    ];
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(events)),
+        listActivity: vi.fn(async () =>
+          toolsPage([measured(' call-1 ', '4321')]),
+        ),
+      }),
+      REQUEST,
+      { toolTiming: true },
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolCallId).toBe('call-1');
+    expect(tool?.kind === 'tool' && tool.timing?.durationMs).toBe(4321);
+  });
+
+  it('joins a title-only tool item without promoting its title to a tool name', async () => {
+    const titleOnly: JavaAgentItem = {
+      itemId: 'item-titleonly',
+      sessionId: SESSION_ID,
+      turnId: 'turn-1',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: 'call-1',
+        title: 'Read spec.md',
+        status: 'completed',
+      },
+      firstSequence: 6,
+      lastSequence: 6,
+      createdAt: 1_006,
+      updatedAt: 1_783,
+    };
+    const projected = projectJavaAgentItem(titleOnly);
+    const projectedData = (projected[0]?.data ?? {}) as Record<string, unknown>;
+    expect(projectedData['title']).toBe('Read spec.md');
+    expect(projectedData['toolName']).toBeUndefined();
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () => transcript(projected)),
+        listActivity: vi.fn(async () => toolsPage([measured('call-1', '777')])),
+      }),
+      REQUEST,
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(update['toolName']).toBe('read_file');
+    expect(update['title']).toBe('Read spec.md');
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolName).toBe('read_file');
+    expect(tool?.kind === 'tool' && tool.block.title).toBe('Read spec.md');
+    expect(tool?.kind === 'tool' && tool.timing).toEqual({
+      durationMs: 777,
+      startedAt: 900,
+    });
+  });
+
+  it('keeps an unmeasured title-only tool from adopting its title as its name', async () => {
+    const titleOnly: JavaAgentItem = {
+      itemId: 'item-titleonly',
+      sessionId: SESSION_ID,
+      turnId: 'turn-1',
+      type: 'tool_call',
+      role: 'assistant',
+      status: 'completed',
+      content: [],
+      attributes: {
+        toolCallId: 'call-1',
+        title: 'Open draft.md',
+        status: 'completed',
+      },
+      firstSequence: 6,
+      lastSequence: 6,
+      createdAt: 1_006,
+      updatedAt: 1_783,
+    };
+    const client = createManagedTrajectoryTranscriptClient(
+      fakeProvider({
+        getTranscript: vi.fn(async () =>
+          transcript(projectJavaAgentItem(titleOnly)),
+        ),
+        listActivity: vi.fn(async () => toolsPage([])),
+      }),
+      REQUEST,
+    );
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const update = (page.events[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(update['toolName']).toBeUndefined();
+    expect(update['title']).toBe('Open draft.md');
+    const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+    const tool = trajectory.rows.find((row) => row.kind === 'tool');
+    expect(tool?.kind === 'tool' && tool.block.toolName).toBeUndefined();
+    expect(tool?.kind === 'tool' && tool.block.title).toBe('Open draft.md');
+    expect(tool?.kind === 'tool' && tool.timing).toBeUndefined();
   });
 
   it.each([
@@ -1113,6 +1276,24 @@ describe('managedTrajectoryLiveFrames', () => {
     expect(frames[0]!.id).toBe(11);
   });
 
+  it('names a title-only live start from its title', () => {
+    const frames = managedTrajectoryLiveFrames(
+      event(17, 'tool_started', {
+        toolCallId: 'call-1',
+        title: 'Read spec.md',
+      }),
+    );
+    expect(frames).toHaveLength(1);
+    const update = (frames[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(extractToolLifecycle(update)).toMatchObject({
+      kind: 'tool',
+      callId: 'call-1',
+      toolName: 'Read spec.md',
+      phase: 'started',
+    });
+  });
+
   it('emits nothing for completions, requests, or unnamed tools', () => {
     expect(
       managedTrajectoryLiveFrames(
@@ -1133,6 +1314,11 @@ describe('managedTrajectoryLiveFrames', () => {
         event(15, 'tool_started', { toolCallId: 'call-1', toolName: '' }),
       ),
     ).toEqual([]);
+    expect(
+      managedTrajectoryLiveFrames(
+        event(15, 'tool_started', { toolCallId: 'call-1', title: '' }),
+      ),
+    ).toEqual([]);
   });
 
   it('maps a stream gap onto state_resync_required', () => {
@@ -1147,6 +1333,25 @@ describe('managedTrajectoryLiveFrames', () => {
         event(16, 'tool_started', { toolCallId: '', toolName: 'read_file' }),
       ),
     ).toEqual([]);
+  });
+
+  it('trims a padded live tool call id on the started frame', () => {
+    const frames = managedTrajectoryLiveFrames(
+      event(18, 'tool_started', {
+        toolCallId: '  call-trim  ',
+        toolName: 'read_file',
+        status: 'in_progress',
+      }),
+    );
+    expect(frames).toHaveLength(1);
+    const update = (frames[0]!.data as { update: Record<string, unknown> })
+      .update;
+    expect(extractToolLifecycle(update)).toMatchObject({
+      kind: 'tool',
+      executionId: 'call-trim',
+      callId: 'call-trim',
+      phase: 'started',
+    });
   });
 });
 
@@ -1234,6 +1439,81 @@ describe('createManagedTrajectoryLiveFeed', () => {
         entry.event.executionStatus !== 'not_started' &&
         entry.event.executionDurationMs,
     ).toBe(40);
+  });
+
+  it('settles a title-only live tool with its measured duration', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured('call-title', '777')]),
+    );
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-title',
+          title: 'Read spec.md',
+        }),
+        event(13, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    const lifecycle = frames.flatMap((frame) => {
+      const update = (
+        frame.data as { update?: Record<string, unknown> } | undefined
+      )?.update;
+      return update ? [extractToolLifecycle(update)] : [];
+    });
+    expect(lifecycle).toMatchObject([
+      { callId: 'call-title', toolName: 'Read spec.md', phase: 'started' },
+      {
+        callId: 'call-title',
+        toolName: 'Read spec.md',
+        phase: 'ended',
+        executionDurationMs: 777,
+      },
+    ]);
+  });
+
+  it('settles a live tool against a padded activity call id', async () => {
+    const listActivity = vi.fn(async () =>
+      toolsPage([measured(' call-1 ', '40')]),
+    );
+    const { provider } = feedProvider(
+      [
+        event(11, 'tool_started', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(12, 'tool_completed', {
+          toolCallId: 'call-1',
+          toolName: 'read_file',
+        }),
+        event(13, 'completed', {}),
+      ],
+      listActivity,
+    );
+    const frames = await collect(
+      createManagedTrajectoryLiveFeed(provider, SESSION_ID, {
+        request: REQUEST,
+      }),
+    );
+    const lifecycle = frames.flatMap((frame) => {
+      const update = (
+        frame.data as { update?: Record<string, unknown> } | undefined
+      )?.update;
+      return update ? [extractToolLifecycle(update)] : [];
+    });
+    expect(lifecycle).toMatchObject([
+      { callId: 'call-1', phase: 'started' },
+      { callId: 'call-1', phase: 'ended', executionDurationMs: 40 },
+    ]);
   });
 
   it('leaves the overlay to the window refresh when no measurement exists', async () => {

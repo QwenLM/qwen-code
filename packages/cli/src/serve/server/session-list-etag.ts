@@ -31,6 +31,11 @@ import {
 } from './session-list-worktree-stat-cache.js';
 import { runWithConcurrency } from '../concurrency.js';
 import {
+  captureUnwatchedPageSidecars,
+  verifyUnwatchedPageSidecars,
+  type UnwatchedTrackedSidecar,
+} from './persisted-session-list-unwatched-revalidation.js';
+import {
   computeLiveFingerprint,
   hashLiveSessions,
 } from './session-list-live-fingerprint.js';
@@ -49,7 +54,8 @@ import {
 
 const MAX_FAST_ETAG_ENTRIES = 256;
 const UNWATCHED_ETAG_MAX_AGE_MS = 2_000;
-const WORKTREE_VALIDATION_CONCURRENCY = 8;
+const UNWATCHED_FINGERPRINT_ETAG_MAX_AGE_MS = 300_000;
+const WORKTREE_VALIDATION_CONCURRENCY = 32;
 const COARSE_FS_CLOCK_TICK_MS = 50;
 
 interface WorktreeMarkerStamp {
@@ -65,6 +71,7 @@ interface ActiveWorktreeCheckTarget {
   kind: 'active';
   path: string;
   sessionId: string;
+  dirStamp?: string;
   markerStamp?: WorktreeMarkerStamp;
 }
 
@@ -102,6 +109,8 @@ interface FastEtagRecord {
   removedWorktreeParents: readonly RemovedWorktreeParentCheck[];
   otherChatsDir?: string;
   otherChatsDirStamp?: string;
+  unwatchedSidecarsTracked?: boolean;
+  unwatchedSidecarChecks?: readonly UnwatchedTrackedSidecar[];
   recordedAt: number;
 }
 
@@ -127,12 +136,22 @@ export interface SessionListEtagCapture {
   orgStampBefore: string | undefined;
   otherChatsDir: string | undefined;
   otherChatsDirStampBefore: string | undefined;
+  startedAtMs?: number;
 }
 
+interface CachedDirectoryResolution {
+  pathStamp: string;
+  parentStamp: string;
+  real: string;
+}
+
+const MAX_DIRECTORY_RESOLUTION_CACHE_ENTRIES = 1024;
 const fastEtagEntries = new Map<string, FastEtagRecord>();
+const directoryResolutionCache = new Map<string, CachedDirectoryResolution>();
 
 export function clearSessionListEtagCache(): void {
   fastEtagEntries.clear();
+  directoryResolutionCache.clear();
   clearWorktreeStatCache();
 }
 
@@ -169,6 +188,7 @@ function buildFastEtagCacheKey(
     o.view ?? '',
     o.group ?? '',
     o.sortBy ?? '',
+    o.groupByParent === true,
     o.parentSessionId ?? '',
     o.sourceType ?? '',
     o.sourceId ?? '',
@@ -297,22 +317,110 @@ async function resolveExistingPathRealpath(
   }
 }
 
+async function readSingleDirectoryAncestorStamp(
+  ancestorPath: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  return runWorktreeStatSingleFlight(
+    `ancestor:${ancestorPath}`,
+    signal,
+    async (): Promise<string | undefined> => {
+      try {
+        const st = await fsPromises.lstat(ancestorPath, { bigint: true });
+        signal?.throwIfAborted();
+        if (st.isDirectory()) {
+          // Omit mtime/ctime on real directories: creating or removing
+          // unrelated siblings in `/tmp` or `<workspace>` changes directory
+          // mtime/ctime without changing `realpath(dirPath)`. Replacing the
+          // directory with a symlink or different directory changes dev/ino/mode.
+          return `dir:${st.dev}:${st.ino}:${st.mode}`;
+        }
+        if (st.isSymbolicLink()) {
+          const target = await fsPromises.readlink(ancestorPath);
+          signal?.throwIfAborted();
+          return `lnk:${st.dev}:${st.ino}:${st.mode}:${st.mtimeNs}:${st.ctimeNs}:${target}`;
+        }
+        return undefined;
+      } catch {
+        signal?.throwIfAborted();
+        return undefined;
+      }
+    },
+  );
+}
+
+async function readDirectoryResolutionParentStamp(
+  dirPath: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const ancestors: string[] = [];
+  let current = path.dirname(path.resolve(dirPath));
+  for (;;) {
+    ancestors.push(current);
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  const stamps = await Promise.all(
+    ancestors.map((ancestor) =>
+      readSingleDirectoryAncestorStamp(ancestor, signal),
+    ),
+  );
+  if (stamps.some((stamp) => stamp === undefined)) {
+    return undefined;
+  }
+  return stamps.join('|');
+}
+
 async function readDirectoryLstatStamp(
   dirPath: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
+  const resolvedKey = path.resolve(dirPath);
   return runWorktreeStatSingleFlight(
-    `dir:${dirPath}`,
+    `dir:${resolvedKey}`,
     signal,
     async (): Promise<string | undefined> => {
       try {
         const st = await fsPromises.lstat(dirPath, { bigint: true });
         if (!st.isDirectory()) return undefined;
+        const pathStamp = `${st.dev}:${st.ino}:${st.mode}`;
+        const parentStamp = await readDirectoryResolutionParentStamp(
+          dirPath,
+          signal,
+        );
+        if (parentStamp !== undefined) {
+          const cached = directoryResolutionCache.get(resolvedKey);
+          if (
+            cached !== undefined &&
+            cached.pathStamp === pathStamp &&
+            cached.parentStamp === parentStamp
+          ) {
+            return `${pathStamp}:${cached.real}`;
+          }
+        }
+        signal?.throwIfAborted();
         const real = await fsPromises.realpath(dirPath);
-        return `${st.dev}:${st.ino}:${st.mode}:${real}`;
+        signal?.throwIfAborted();
+        if (parentStamp !== undefined) {
+          if (
+            directoryResolutionCache.size >=
+              MAX_DIRECTORY_RESOLUTION_CACHE_ENTRIES &&
+            !directoryResolutionCache.has(resolvedKey)
+          ) {
+            const oldest = directoryResolutionCache.keys().next().value;
+            if (oldest !== undefined) directoryResolutionCache.delete(oldest);
+          }
+          directoryResolutionCache.set(resolvedKey, {
+            pathStamp,
+            parentStamp,
+            real,
+          });
+        }
+        return `${pathStamp}:${real}`;
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-          const real = await resolveExistingPathRealpath(dirPath);
+          const real = await resolveExistingPathRealpath(dirPath, signal);
           return real !== undefined ? `enoent:${real}` : undefined;
         }
         return undefined;
@@ -343,6 +451,12 @@ async function activeWorktreeTargetStillMatches(
   signal?: AbortSignal,
 ): Promise<boolean> {
   signal?.throwIfAborted();
+  if (target.dirStamp !== undefined) {
+    const currentDirStamp = await readDirectoryLstatStamp(target.path, signal);
+    if (currentDirStamp !== target.dirStamp) {
+      return false;
+    }
+  }
   const markerPath = path.join(target.path, WORKTREE_SESSION_FILE);
   const savedStamp =
     target.markerStamp ??
@@ -521,6 +635,7 @@ export async function checkFastSessionListNotModified(
     },
     chatsDir,
     ctx.signal,
+    record.pageSessionIds,
   );
   ctx.signal?.throwIfAborted();
   if (
@@ -530,11 +645,28 @@ export async function checkFastSessionListNotModified(
   ) {
     return { orgStamp };
   }
-  if (
-    !fresh.hasHealthyWatcher &&
-    Date.now() - record.recordedAt >= UNWATCHED_ETAG_MAX_AGE_MS
-  ) {
+  const etagAgeMs = Date.now() - record.recordedAt;
+  if (etagAgeMs < 0) {
     return { orgStamp };
+  }
+  if (!fresh.hasHealthyWatcher) {
+    if (fresh.fingerprintVerified && record.unwatchedSidecarsTracked) {
+      if (etagAgeMs >= UNWATCHED_FINGERPRINT_ETAG_MAX_AGE_MS) {
+        return { orgStamp };
+      }
+      if (
+        record.unwatchedSidecarChecks !== undefined &&
+        record.unwatchedSidecarChecks.length > 0 &&
+        !(await verifyUnwatchedPageSidecars(
+          record.unwatchedSidecarChecks,
+          ctx.signal,
+        ))
+      ) {
+        return { orgStamp };
+      }
+    } else if (etagAgeMs >= UNWATCHED_ETAG_MAX_AGE_MS) {
+      return { orgStamp };
+    }
   }
 
   if (record.otherChatsDir !== undefined) {
@@ -581,6 +713,7 @@ export async function captureSessionListEtagBefore(
   ctx: SessionListEtagContext,
   prefetchedOrgStamp?: string,
 ): Promise<SessionListEtagCapture> {
+  const startedAtMs = Date.now();
   const archiveState = ctx.options.archiveState ?? 'active';
   const resolvedRuntimeBaseDir = new Storage(
     ctx.workspaceCwd,
@@ -621,6 +754,7 @@ export async function captureSessionListEtagBefore(
     orgStampBefore,
     otherChatsDir,
     otherChatsDirStampBefore,
+    startedAtMs,
   };
 }
 
@@ -698,6 +832,30 @@ export async function recordSessionListResponseEtag(
         path: wt.path,
         sessionId: session.sessionId,
       });
+    }
+  }
+
+  const activeTargets = worktreeTargets.filter(
+    (target): target is ActiveWorktreeCheckTarget => target.kind === 'active',
+  );
+  if (activeTargets.length > 0) {
+    let activeDirsValid = true;
+    await runWithConcurrency(
+      activeTargets,
+      WORKTREE_VALIDATION_CONCURRENCY,
+      async (target) => {
+        const stamp = await readDirectoryLstatStamp(target.path, ctx.signal);
+        if (stamp === undefined) {
+          activeDirsValid = false;
+          return;
+        }
+        target.dirStamp = stamp;
+      },
+      { signal: ctx.signal, shouldStop: () => !activeDirsValid },
+    );
+    if (!activeDirsValid) {
+      fastEtagEntries.delete(capture.cacheKey);
+      return;
     }
   }
 
@@ -839,13 +997,47 @@ export async function recordSessionListResponseEtag(
     }
   }
 
-  // Check versions synchronously right before writing fastEtagEntries so no
-  // await sits between version validation and cache insertion.
-  const versions = getPersistedSessionListCacheVersions({
+  const versionScope = {
     runtimeBaseDir: capture.resolvedRuntimeBaseDir,
     workspaceCwd: ctx.workspaceCwd,
     archiveState: capture.archiveState,
-  });
+  };
+  const versionsBeforeSidecar =
+    getPersistedSessionListCacheVersions(versionScope);
+  if (
+    !versionsBeforeSidecar ||
+    versionsBeforeSidecar.contentVersion !==
+      observedCatalogVersions.contentVersion ||
+    versionsBeforeSidecar.sidecarVersion !==
+      observedCatalogVersions.sidecarVersion
+  ) {
+    return;
+  }
+
+  let unwatchedSidecarChecks: readonly UnwatchedTrackedSidecar[] | undefined;
+  if (
+    !versionsBeforeSidecar.hasHealthyWatcher &&
+    versionsBeforeSidecar.fingerprintBacked === true
+  ) {
+    const chatsDir = getChatsDirForContext(
+      ctx.workspaceCwd,
+      capture.resolvedRuntimeBaseDir,
+      capture.archiveState,
+      ctx.worktreeRoot,
+    );
+    unwatchedSidecarChecks = await captureUnwatchedPageSidecars(
+      chatsDir,
+      capture.archiveState,
+      pageSessionIds,
+      COARSE_FS_CLOCK_TICK_MS,
+      ctx.signal,
+      capture.startedAtMs,
+    );
+  }
+
+  // Check versions synchronously right before writing fastEtagEntries so no
+  // await sits between version validation and cache insertion.
+  const versions = getPersistedSessionListCacheVersions(versionScope);
   if (
     !versions ||
     versions.contentVersion !== observedCatalogVersions.contentVersion ||
@@ -873,6 +1065,9 @@ export async function recordSessionListResponseEtag(
     ...(otherChatsDir !== undefined
       ? { otherChatsDir, otherChatsDirStamp }
       : {}),
+    ...(unwatchedSidecarChecks !== undefined
+      ? { unwatchedSidecarsTracked: true, unwatchedSidecarChecks }
+      : {}),
     recordedAt: Date.now(),
   });
 }
@@ -890,6 +1085,7 @@ export async function resolveUsePersistedForSessionList(params: {
   const { options, signal } = params;
   const hasPersistedFilter =
     options.view === 'organized' ||
+    options.groupByParent ||
     (options.sortBy ?? 'updatedAt') !== 'updatedAt' ||
     options.archiveState === 'archived' ||
     options.parentSessionId !== undefined ||
@@ -919,6 +1115,7 @@ export async function resolveUsePersistedForSessionList(params: {
   if (
     !usePersisted &&
     (options.view !== undefined ||
+      options.groupByParent ||
       options.archiveState === 'archived' ||
       options.parentSessionId !== undefined ||
       options.sourceType !== undefined)

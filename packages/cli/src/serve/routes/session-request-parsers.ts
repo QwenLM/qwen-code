@@ -15,7 +15,13 @@ import {
   APPROVAL_MODES,
   type ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import {
+  SESSION_AUTOMATIC_MEMORY_POLICIES,
+  isValidSessionAutomaticMemoryPolicy,
+  type SessionAutomaticMemoryPolicy,
+} from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SESSION_TITLE_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { MAX_SUB_SESSION_WORKSPACE_CHARS } from '@qwen-code/acp-bridge/bridgeOptions';
 import {
@@ -163,6 +169,103 @@ export function parseOptionalPlanMode(
     return null;
   }
   return true;
+}
+
+export function parseOptionalAutomaticMemory(
+  body: Record<string, unknown>,
+  sessionScope: 'single' | 'thread' | undefined,
+  res: Response,
+): SessionAutomaticMemoryPolicy | undefined | null {
+  const raw = body['automaticMemory'];
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!isValidSessionAutomaticMemoryPolicy(raw)) {
+    res.status(400).json({
+      error: '`automaticMemory` must be "default" or "off" when provided',
+      code: 'invalid_automatic_memory',
+      allowed: SESSION_AUTOMATIC_MEMORY_POLICIES,
+    });
+    return null;
+  }
+  if (raw === 'off' && sessionScope === 'single') {
+    res.status(400).json({
+      error:
+        '`automaticMemory` "off" cannot be combined with sessionScope "single"',
+      code: 'invalid_automatic_memory',
+    });
+    return null;
+  }
+  return raw;
+}
+
+export interface ParsedSessionInitialDisplayName {
+  displayName: string;
+  titleSource: 'manual' | 'auto';
+}
+
+export function parseOptionalSessionDisplayName(
+  body: Record<string, unknown>,
+  res: Response,
+): ParsedSessionInitialDisplayName | undefined | null {
+  const rawDisplayName = body['displayName'];
+  const rawTitleSource = body['titleSource'];
+  if (rawDisplayName === undefined) {
+    if (rawTitleSource !== undefined) {
+      res.status(400).json({
+        error: 'Invalid session metadata: `titleSource` requires `displayName`',
+        code: 'invalid_metadata',
+        field: 'titleSource',
+      });
+      return null;
+    }
+    return undefined;
+  }
+  if (typeof rawDisplayName !== 'string') {
+    res.status(400).json({
+      error: '`displayName` must be a string',
+      code: 'invalid_metadata',
+      field: 'displayName',
+    });
+    return null;
+  }
+  const displayName = rawDisplayName.slice(0, SESSION_TITLE_MAX_LENGTH);
+  if (displayName.trim() === '') {
+    res.status(400).json({
+      error: 'Invalid session metadata: `displayName` must not be empty',
+      code: 'invalid_metadata',
+      field: 'displayName',
+    });
+    return null;
+  }
+  if (
+    Array.from(displayName).some((character) => {
+      const code = character.charCodeAt(0);
+      return code <= 31 || code === 127;
+    })
+  ) {
+    res.status(400).json({
+      error:
+        'Invalid session metadata: `displayName` must not contain control characters',
+      code: 'invalid_metadata',
+      field: 'displayName',
+    });
+    return null;
+  }
+  let titleSource: 'manual' | 'auto' = 'auto';
+  if (rawTitleSource !== undefined) {
+    if (rawTitleSource !== 'manual' && rawTitleSource !== 'auto') {
+      res.status(400).json({
+        error:
+          'Invalid session metadata: `titleSource` must be either `manual` or `auto`',
+        code: 'invalid_metadata',
+        field: 'titleSource',
+      });
+      return null;
+    }
+    titleSource = rawTitleSource;
+  }
+  return { displayName, titleSource };
 }
 
 export function parseRequestedSessionSource(

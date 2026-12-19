@@ -39,7 +39,9 @@ import {
 import {
   commitProjectMemoryWrite,
   getProjectMemoryWriteRoot,
-  projectMemoryIndexWriteError,
+  isManagedMemoryTopicPath,
+  managedMemoryIndexWriteError,
+  managedMemoryTopicWriteError,
 } from '../memory/project-write.js';
 import {
   checkTeamMemorySecrets,
@@ -57,7 +59,7 @@ import type {
   TextFileMutation,
 } from '../services/fileSystemService.js';
 import type { Stats } from 'node:fs';
-import { createPatchSmart, getDiffStat } from './diffOptions.js';
+import { createPatchSmart, createPatchAndDiffStat } from './diffOptions.js';
 import {
   checkPriorRead,
   StructuredToolError,
@@ -633,6 +635,25 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       }
     }
 
+    if (!error) {
+      const topicMemoryError = managedMemoryTopicWriteError(
+        params.file_path,
+        newContent,
+        this.config.getProjectRoot(),
+        {
+          owner,
+          followAliases: !this.config.getFileSystemService().textFileIo,
+        },
+      );
+      if (topicMemoryError) {
+        error = {
+          display: topicMemoryError,
+          raw: topicMemoryError,
+          type: ToolErrorType.INVALID_TOOL_PARAMS,
+        };
+      }
+    }
+
     return {
       currentContent,
       rawContent,
@@ -643,7 +664,18 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       occurrences,
       error,
       isNewFile,
-      bom: useBOM,
+      bom:
+        useBOM &&
+        isManagedMemoryTopicPath(
+          params.file_path,
+          this.config.getProjectRoot(),
+          {
+            owner,
+            followAliases: !this.config.getFileSystemService().textFileIo,
+          },
+        )
+          ? false
+          : useBOM,
       encoding: detectedEncoding,
       recoveredFromStale,
       staleSnapshot,
@@ -966,6 +998,19 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
           // No explicit setting: auto-detect (e.g. .ps1 on non-UTF-8 Windows)
           useBOM = needsUtf8Bom(this.params.file_path);
         }
+        if (
+          useBOM &&
+          isManagedMemoryTopicPath(
+            this.params.file_path,
+            this.config.getProjectRoot(),
+            {
+              owner: editData.owner,
+              followAliases: !this.config.getFileSystemService().textFileIo,
+            },
+          )
+        ) {
+          useBOM = false;
+        }
         await write({
           path: this.params.file_path,
           content: editData.contentForWrite,
@@ -1045,27 +1090,32 @@ class EditToolInvocation implements ToolInvocation<EditToolParams, ToolResult> {
       const fileName = path.basename(this.params.file_path);
       const originallyProposedContent =
         this.params.ai_proposed_content || newContent;
-      const diffStat = getDiffStat(
+      const preview = previewContents(editData, newContent);
+      const patch = createPatchAndDiffStat(
         fileName,
         editData.currentContent ?? '',
         originallyProposedContent,
         newContent,
-      );
-
-      const preview = previewContents(editData, newContent);
-      const fileDiff = createPatchSmart(
-        fileName,
-        preview.originalContent ?? '',
-        preview.newContent,
         'Current',
         'Proposed',
       );
+      const fileDiff =
+        preview.originalContent === editData.currentContent &&
+        preview.newContent === newContent
+          ? patch.fileDiff
+          : createPatchSmart(
+              fileName,
+              preview.originalContent ?? '',
+              preview.newContent,
+              'Current',
+              'Proposed',
+            );
       const displayResult: FileDiff = {
         fileDiff,
         fileName,
         filePath: this.params.file_path,
         ...preview,
-        diffStat,
+        diffStat: patch.diffStat,
       };
 
       // Log file operation for telemetry (without diff_stat to avoid double-counting)
@@ -1254,13 +1304,13 @@ The user may modify \`new_string\`. The response reports any such change.`,
     if (!path.isAbsolute(params.file_path)) {
       return `File path must be absolute: ${params.file_path}`;
     }
-    const indexError = projectMemoryIndexWriteError(
-      getAutoMemoryRoot(
-        this.config.getProjectRoot(),
-        this.config.getProjectMemoryOwner?.(),
-      ),
+    const indexError = managedMemoryIndexWriteError(
       params.file_path,
-      !this.config.getFileSystemService().textFileIo,
+      this.config.getProjectRoot(),
+      {
+        owner: this.config.getProjectMemoryOwner?.(),
+        followAliases: !this.config.getFileSystemService().textFileIo,
+      },
     );
     if (indexError) return indexError;
 

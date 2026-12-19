@@ -70,6 +70,7 @@ export type {
   AuthenticatedBrowserSession,
   OAuthBrowserSessionRecord,
   OAuthBrowserSessionView,
+  OAuthSessionRevokeListener,
   PublicOAuthConfigResponse,
   PublicOAuthProviderInfo,
   RemoteOAuthConfigInput,

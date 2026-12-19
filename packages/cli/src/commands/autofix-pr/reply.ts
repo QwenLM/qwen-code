@@ -50,6 +50,18 @@ import {
 } from './state.js';
 import { assertNoFixInFlight, roundSnapshotPath } from './fix.js';
 import { appendActivity } from './activity.js';
+import {
+  computeCommentRevision,
+  isActionableTrustedBotReportComment,
+  isSameCommentRevision,
+  pruneCommentRevisions,
+} from './bot-report-comments.js';
+import {
+  buildNeedsHumanPruneContext,
+  mergeNeedsHuman,
+  pruneNeedsHuman,
+} from './needs-human-dedup.js';
+import { loadWatchProfile } from './watch-profile.js';
 import { AutofixPrRefusal } from './refusal.js';
 
 /** GitHub refuses a comment body longer than this. */
@@ -286,31 +298,50 @@ function roundSnapshot(path: string): {
   checks: Set<string>;
   headSha: string | null;
   roundId: string | null;
+  commentRevisions: Map<string, string>;
 } {
+  const empty = {
+    checks: new Set<string>(),
+    headSha: null,
+    roundId: null,
+    commentRevisions: new Map<string, string>(),
+  };
   // A FIFO in its place would block, the lock held.
-  if (!isRegularFile(path)) {
-    return { checks: new Set(), headSha: null, roundId: null };
-  }
+  if (!isRegularFile(path)) return empty;
   let parsed: unknown;
   try {
     parsed = JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    return { checks: new Set(), headSha: null, roundId: null };
+    return empty;
   }
   const obj = parsed as {
     events?: unknown;
     headSha?: unknown;
     roundId?: unknown;
+    commentRevisions?: unknown;
   } | null;
   const headSha =
     typeof obj?.headSha === 'string' && obj.headSha !== '' ? obj.headSha : null;
   const roundId =
     typeof obj?.roundId === 'string' && obj.roundId !== '' ? obj.roundId : null;
+  const commentRevisions = new Map<string, string>();
+  if (
+    obj?.commentRevisions &&
+    typeof obj.commentRevisions === 'object' &&
+    !Array.isArray(obj.commentRevisions)
+  ) {
+    for (const [id, rev] of Object.entries(obj.commentRevisions)) {
+      if (typeof rev === 'string') commentRevisions.set(id, rev);
+    }
+  }
   const events = obj?.events;
-  if (!Array.isArray(events)) return { checks: new Set(), headSha, roundId };
+  if (!Array.isArray(events)) {
+    return { checks: new Set(), headSha, roundId, commentRevisions };
+  }
   return {
     headSha,
     roundId,
+    commentRevisions,
     checks: new Set(
       events.flatMap((event: unknown) => {
         const { type, key } = (event ?? {}) as {
@@ -886,6 +917,36 @@ function replyLocked(
     writeState(paths.statePath, state);
   };
 
+  const trustedBotReportMarkers = loadWatchProfile().trustedBotReportMarkers;
+  const roundSnap = roundSnapshot(roundSnapshotPath(paths, args.pr));
+  const liveReportRevisions = new Map<string, string>();
+  for (const node of pr.comments.nodes) {
+    if (
+      isActionableTrustedBotReportComment(node.body, trustedBotReportMarkers)
+    ) {
+      liveReportRevisions.set(node.id, computeCommentRevision(node));
+    }
+  }
+  const onPageCommentIds = new Set(pr.comments.nodes.map((n) => n.id));
+  const revisionPatch = (ids: readonly string[]): Partial<AutofixPrState> => {
+    let changed = false;
+    const next: Record<string, string> = { ...(state.commentRevisions ?? {}) };
+    for (const id of ids) {
+      // The watermark is the revision the round actually read; if the bot
+      // edited again mid-round, recording the live revision would swallow it.
+      const rev =
+        roundSnap.commentRevisions.get(id) ?? liveReportRevisions.get(id);
+      if (rev !== undefined && !isSameCommentRevision(next[id], rev)) {
+        next[id] = rev;
+        changed = true;
+      }
+    }
+    if (!changed) return {};
+    return {
+      commentRevisions: pruneCommentRevisions(next, onPageCommentIds),
+    };
+  };
+
   // Replies an earlier run was posting when it stopped: each one on the PR
   // was posted although its answer was lost, and is recorded with exactly
   // the comments it answered; one that is not on the PR never was posted.
@@ -926,6 +987,7 @@ function replyLocked(
       handledCommentIds: [
         ...new Set([...state.handledCommentIds, ...handledIds]),
       ],
+      ...revisionPatch(handledIds),
       pendingPosts: [],
       ...(summarized ? { summarizedSha: summarized } : {}),
       ...(summarized !== null && summarizedBlocked !== null
@@ -950,9 +1012,14 @@ function replyLocked(
     });
   }
 
-  const offer = actionable(buildSnapshot(pr, state));
-  const handledBefore = new Set(state.handledCommentIds);
-  const done = new Set(handledBefore);
+  const offer = actionable(
+    buildSnapshot(pr, state, undefined, trustedBotReportMarkers),
+  );
+  // Comments currently offered as actionable (including trusted bot reports
+  // edited in place to a newer revision) are not treated as already done.
+  const done = new Set(
+    state.handledCommentIds.filter((id) => !offer.comments.has(id)),
+  );
 
   // Everything is checked before anything is posted.
   const pending: typeof plan.replies = [];
@@ -997,7 +1064,6 @@ function replyLocked(
   // current head, so it is not recorded.
   // The round of a background fix claimed its snapshot under another
   // name, and no round prepared one since.
-  const roundSnap = roundSnapshot(roundSnapshotPath(paths, args.pr));
   const roundChecks = roundSnap.checks;
   const held = needsChecks ? heldKeys(pr, state) : new Set<string>();
   const currentChecks: string[] = [];
@@ -1035,28 +1101,32 @@ function replyLocked(
     currentChecks.push(key);
   }
 
-  // Kept per head, newest last: a later round answers new events only, so
-  // what an earlier one left stays listed until the watch ends. Recorded
-  // before anything is posted: a reply that reaches the PR marks its
-  // comments handled at once, and a round after a later failure would not
-  // see them again.
+  // Deduplicated by stable key, newest last, and auto-pruned once linked
+  // threads are resolved, checks turn green, or a newer head fixes them.
   const now = new Date().toISOString();
-  const freshNeedsHuman = [...new Set(plan.needsHuman)].filter(
-    (text) =>
-      text !== '' &&
-      !(state.needsHuman ?? []).some(
-        (item) => item.sha === head && item.text === text,
-      ),
+  const prunedNeedsHuman = pruneNeedsHuman(
+    state.needsHuman ?? [],
+    buildNeedsHumanPruneContext(pr, state),
   );
-  const needsHuman = [
-    ...(state.needsHuman ?? []),
-    ...freshNeedsHuman.map((text) => ({ sha: head, at: now, text })),
-  ].slice(-MAX_NEEDS_HUMAN);
-  if (freshNeedsHuman.length > 0)
+  const mergedNeedsHuman = mergeNeedsHuman(
+    prunedNeedsHuman,
+    plan.needsHuman,
+    head,
+    now,
+    MAX_NEEDS_HUMAN,
+  );
+  if (
+    mergedNeedsHuman.changed ||
+    JSON.stringify(mergedNeedsHuman.items) !==
+      JSON.stringify(state.needsHuman ?? [])
+  ) {
     record({
-      needsHuman,
-      activity: appendActivity(state.activity, 'needsHuman'),
+      needsHuman: mergedNeedsHuman.items,
+      ...(mergedNeedsHuman.added > 0
+        ? { activity: appendActivity(state.activity, 'needsHuman') }
+        : {}),
     });
+  }
 
   // What this plan asks to report, against what a summary that reached the PR
   // already reported on this head. Deliberately not `freshNeedsHuman`: the
@@ -1182,9 +1252,9 @@ function replyLocked(
         ? [...state.postedCommentIds, result.posted.id]
         : state.postedCommentIds,
       handledCommentIds: [
-        ...state.handledCommentIds,
-        ...addHandled(summaryHandled),
+        ...new Set([...state.handledCommentIds, ...addHandled(summaryHandled)]),
       ],
+      ...revisionPatch(summaryHandled),
       summarizedSha: head,
       // Only now, with the summary posted (or recorded for a watch that posts
       // nothing), are its items reported: a failed POST above leaves this
@@ -1207,9 +1277,9 @@ function replyLocked(
   outcome.handledChecks = currentChecks.length;
   record({
     handledCommentIds: [
-      ...state.handledCommentIds,
-      ...addHandled(otherHandled),
+      ...new Set([...state.handledCommentIds, ...addHandled(otherHandled)]),
     ],
+    ...revisionPatch(otherHandled),
     handledChecks: [...(state.handledChecks ?? []), ...currentChecks],
     // A conflict is recorded only while there is one: GitHub reports it,
     // or — right after this watch pushed the head, when GitHub answers
@@ -1324,6 +1394,18 @@ function replyLocked(
           break;
         }
       }
+    }
+  }
+  if (
+    outcome.resolvedThreads.length > 0 &&
+    (state.needsHuman?.length ?? 0) > 0
+  ) {
+    const afterResolve = pruneNeedsHuman(
+      state.needsHuman ?? [],
+      buildNeedsHumanPruneContext(pr, state, outcome.resolvedThreads),
+    );
+    if (afterResolve.length !== (state.needsHuman ?? []).length) {
+      record({ needsHuman: afterResolve });
     }
   }
   return outcome;

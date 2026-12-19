@@ -7,8 +7,73 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { flush, overloadPauseStub, renderApp } from './test/app-fixture';
+import type { DaemonSettingDescriptor } from '@qwen-code/sdk/daemon';
+import {
+  flush,
+  mockWorkspace,
+  overloadPauseStub,
+  renderApp,
+  testState,
+} from './test/app-fixture';
 import { offlineDaemon } from './daemon/availability.test-fixtures.js';
+
+const GiB = 1024 ** 3;
+
+const sidebarSetting = (
+  key: string,
+  effective: boolean,
+): DaemonSettingDescriptor => ({
+  key,
+  type: 'boolean',
+  label: key,
+  category: 'UI',
+  requiresRestart: false,
+  default: true,
+  values: { effective },
+});
+
+const managedProviderFixture = () => ({
+  storageKey: 'managed-resource-strip-test',
+  canCancel: true,
+  listSessions: vi.fn(),
+  getSession: vi.fn(),
+  getTranscript: vi.fn(),
+  createSession: vi.fn(),
+  submitPrompt: vi.fn(),
+  cancel: vi.fn(),
+  queryCancelOperation: vi.fn(),
+  async *subscribeEvents() {
+    yield* [];
+  },
+});
+
+const healthyLoadAdmission = {
+  enabled: true,
+  overloaded: false,
+  reason: null,
+  loadRatio: 0.6,
+  eventLoopLagP99Ms: 10,
+  sampledAtMs: 5_000,
+};
+
+const warningHostMemory = {
+  enabled: true,
+  level: 'warning' as const,
+  source: 'meminfo' as const,
+  scope: 'host' as const,
+  usedBytes: 56 * GiB,
+  availableBytes: 8 * GiB,
+  totalBytes: 64 * GiB,
+  usedRatio: 0.875,
+  sampledAtMs: 5_000,
+};
+
+const warningDiskSpace = {
+  enabled: true,
+  level: 'warning' as const,
+  sampledAtMs: 5_000,
+  mounts: [],
+};
 
 describe('App daemon health wiring', () => {
   it('forwards daemon health summary to WebShellSidebar, wires syncSummary, and suspends outer polling only while DaemonStatusDialog is actively polling', async () => {
@@ -201,6 +266,142 @@ describe('App daemon health wiring', () => {
     expect(overloadPauseStub.suspendedHistory.length).toBeGreaterThan(0);
     expect(overloadPauseStub.suspendedHistory[0]).toBe(true);
     expect(overloadPauseStub.lastSuspended).toBe(true);
+  });
+
+  it.each([
+    [undefined, false, false],
+    [false, false, false],
+    [true, false, true],
+    [true, true, false],
+  ] as const)(
+    'gates model health requests for effective=%s, managed=%s',
+    async (effective, managed, enabled) => {
+      const loadDaemonModelHealth = vi.fn().mockResolvedValue({ routes: [] });
+      const actions = { ...mockWorkspace.actions, loadDaemonModelHealth };
+      testState.workspaceRuntime = { ...mockWorkspace, actions };
+      testState.settings =
+        effective === undefined
+          ? []
+          : [
+              {
+                ...sidebarSetting('ui.showModelHealth', effective),
+                default: false,
+              },
+            ];
+      renderApp(
+        managed ? { managedAgentProvider: managedProviderFixture() } : {},
+      );
+      await flush();
+      expect(loadDaemonModelHealth).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    },
+  );
+
+  it('keeps the sidebar resource strip off by default and gates resource pass-through in managed mode', async () => {
+    overloadPauseStub.loadAdmission = healthyLoadAdmission;
+    overloadPauseStub.hostMemory = warningHostMemory;
+    overloadPauseStub.diskSpace = warningDiskSpace;
+
+    const unset = renderApp();
+    await flush();
+    const unsetSidebar = unset.container.querySelector(
+      '[data-testid="sidebar"]',
+    )!;
+    expect(unsetSidebar.getAttribute('data-show-resource-strip')).toBe('false');
+    expect(unsetSidebar.getAttribute('data-host-memory-level')).toBe('warning');
+    expect(unsetSidebar.getAttribute('data-has-load-admission')).toBe('true');
+    expect(unsetSidebar.getAttribute('data-disk-space-level')).toBe('warning');
+    unset.unmount();
+
+    testState.settings = [sidebarSetting('ui.sidebar.showResourceStrip', true)];
+    const enabledView = renderApp();
+    await flush();
+    expect(
+      enabledView.container
+        .querySelector('[data-testid="sidebar"]')!
+        .getAttribute('data-show-resource-strip'),
+    ).toBe('true');
+    enabledView.unmount();
+
+    testState.settings = [
+      sidebarSetting('ui.sidebar.showResourceStrip', false),
+    ];
+    const disabledView = renderApp();
+    await flush();
+    expect(
+      disabledView.container
+        .querySelector('[data-testid="sidebar"]')!
+        .getAttribute('data-show-resource-strip'),
+    ).toBe('false');
+    disabledView.unmount();
+
+    testState.settings = [sidebarSetting('ui.sidebar.showResourceStrip', true)];
+    const managed = renderApp({
+      managedAgentProvider: managedProviderFixture(),
+      language: 'en',
+    });
+    await flush();
+    const managedSidebar = managed.container.querySelector(
+      '[data-testid="sidebar"]',
+    )!;
+    expect(managedSidebar.getAttribute('data-host-memory-level')).toBe('');
+    expect(managedSidebar.getAttribute('data-has-load-admission')).toBe(
+      'false',
+    );
+    expect(managedSidebar.getAttribute('data-disk-space-level')).toBe('');
+  });
+
+  it('forwards resourceHealth and the inspect handler to SessionOverviewPanel and suppresses them in managed mode', async () => {
+    overloadPauseStub.loadAdmission = healthyLoadAdmission;
+    overloadPauseStub.hostMemory = warningHostMemory;
+    overloadPauseStub.diskSpace = warningDiskSpace;
+
+    const { container } = renderApp();
+    await flush();
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )!
+        .click();
+    });
+    await flush();
+    expect(testState.latestSessionOverviewProps?.resourceHealth).toEqual({
+      loadAdmission: healthyLoadAdmission,
+      hostMemory: warningHostMemory,
+      diskSpace: warningDiskSpace,
+    });
+    expect(
+      typeof testState.latestSessionOverviewProps?.onInspectDaemonResource,
+    ).toBe('function');
+    act(() => {
+      testState.latestSessionOverviewProps?.onInspectDaemonResource?.(
+        'overview',
+      );
+    });
+    await flush();
+    const dialog = container.querySelector(
+      '[data-testid="daemon-status-dialog"]',
+    );
+    expect(dialog).not.toBeNull();
+    expect(dialog!.getAttribute('data-initial-tab')).toBe('overview');
+
+    const managed = renderApp({
+      managedAgentProvider: managedProviderFixture(),
+      language: 'en',
+    });
+    await flush();
+    act(() => {
+      managed.container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sessions-overview"]',
+        )!
+        .click();
+    });
+    await flush();
+    expect(testState.latestSessionOverviewProps).not.toBeNull();
+    expect(
+      testState.latestSessionOverviewProps?.resourceHealth,
+    ).toBeUndefined();
   });
 
   it('clears sidebar daemon health props when the daemon is unavailable', async () => {

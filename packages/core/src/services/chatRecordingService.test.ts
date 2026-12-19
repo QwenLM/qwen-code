@@ -30,6 +30,7 @@ import {
   type SessionModelRecordPayload,
   type TurnResultRecordPayload,
 } from './chatRecordingService.js';
+import { restoreToolResultDisplayEnvelope } from '../utils/tool-result-display-envelope.js';
 import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '../utils/toolResultDisplayCompaction.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import * as storageUtils from '../utils/sessionStorageUtils.js';
@@ -57,6 +58,11 @@ import {
   writeSessionGoalSidecar,
 } from './session-goal-sidecar.js';
 import { writeFencedSessionAttributionSidecar } from './session-attribution-sidecar.js';
+import {
+  appendFencedSessionTelemetrySidecarRecord,
+  mergeTelemetryRecordsIntoMessages,
+  pruneSessionTelemetrySidecar,
+} from './session-telemetry-sidecar.js';
 import type {
   GoalStateRecordPayloadV2,
   GoalTurnPermit,
@@ -193,6 +199,11 @@ vi.mock('./session-attribution-sidecar.js', async (importOriginal) => ({
   >()),
   writeFencedSessionAttributionSidecar: vi.fn(() => Promise.resolve()),
 }));
+vi.mock('./session-telemetry-sidecar.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./session-telemetry-sidecar.js')>()),
+  appendFencedSessionTelemetrySidecarRecord: vi.fn(() => Promise.resolve()),
+  pruneSessionTelemetrySidecar: vi.fn(() => Promise.resolve(false)),
+}));
 
 const boundaryObserveMock = vi.hoisted(() =>
   vi.fn((_observation: ToolResultBoundaryObservation) => false),
@@ -218,6 +229,8 @@ describe('ChatRecordingService', () => {
     uuidCounter = 0;
     boundaryObserveMock.mockClear();
     vi.mocked(writeFencedSessionAttributionSidecar).mockClear();
+    vi.mocked(appendFencedSessionTelemetrySidecarRecord).mockClear();
+    vi.mocked(pruneSessionTelemetrySidecar).mockClear();
 
     const returns = (value: unknown) => vi.fn().mockReturnValue(value);
     mockConfig = {
@@ -734,6 +747,36 @@ describe('ChatRecordingService', () => {
         modelId: 'gemini-pro',
         approvalMode: 'default',
       });
+    });
+
+    it('counts full summaries and retains their turn boundaries through fast compression and rewind', async () => {
+      const notify = vi.fn();
+      svc.setSummaryCountChangedCallback(notify);
+      const tokens = { originalTokenCount: 100, newTokenCount: 20 };
+      const compress = (
+        compressionStatus: CompressionStatus,
+        prefix?: number,
+      ) =>
+        svc.recordChatCompression({
+          info: { ...tokens, compressionStatus, summaryPrefixLength: prefix },
+          summaryPrefixLength: 1,
+          compressedHistory: [{ role: 'user', parts: [{ text: 'summary' }] }],
+        });
+      user('first');
+      compress(CompressionStatus.COMPRESSED, 1);
+      user('second');
+      compress(CompressionStatus.NOOP, 1);
+      compress(CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY, 1);
+      compress(CompressionStatus.COMPRESSED, 1);
+      compress(CompressionStatus.COMPRESSED);
+      const records = await flushedAll();
+      const checkpoint = records.at(-1)?.systemPayload;
+      expect(checkpoint).toHaveProperty('summaryTurns', [1, 2]);
+      svc.rebuildTurnBoundaries(records);
+      svc.rewindRecording(1, { truncatedCount: 1 });
+      expect(svc.getContextSummaryCount()).toBe(1);
+      expect(notify.mock.calls).toEqual([[1], [2], [1]]);
+      await svc.flush();
     });
 
     it('preserves prompt identities in compression checkpoints', async () => {
@@ -1758,6 +1801,17 @@ describe('ChatRecordingService', () => {
         parentUuid: notificationId,
         systemPayload: { taskId: workerTask.taskId },
       });
+      expect(
+        Object.hasOwn(written(1).systemPayload ?? {}, 'deliveredTurn'),
+      ).toBe(false);
+
+      svc.recordBackgroundNotificationDelivery(workerTask.taskId, true);
+      await svc.flush();
+      expect(written(2)).toMatchObject({
+        type: 'system',
+        subtype: 'background_notification_delivery',
+        systemPayload: { taskId: workerTask.taskId, deliveredTurn: true },
+      });
     });
 
     it('rejects instead of acknowledging an inactive recorder', async () => {
@@ -1792,6 +1846,35 @@ describe('ChatRecordingService', () => {
   });
 
   describe('rewindRecording', () => {
+    it.each(['live', 'full restore'])(
+      'keeps rejected turns rewindable through %s',
+      async (mode) => {
+        user('keep', undefined, undefined, 'p1');
+        reply('answer');
+        const before = (await flushedAll()).at(-1)!;
+        for (const id of ['p2', 'p3']) {
+          user('blocked', undefined, undefined, id);
+          svc.recordInputRejection(id);
+        }
+        expect(svc.getRejectedPromptSuccessor('p2')).toBeNull();
+        user('later', undefined, undefined, 'p4');
+        if (mode === 'full restore')
+          svc.rebuildTurnBoundaries(await flushedAll());
+        expect(svc.getRejectedPromptSuccessor('p2')).toBe('p4');
+        expect(svc.getRejectedPromptSuccessor('p1')).toBeUndefined();
+        svc.rewindRecording(svc.getRewindTurnIndex('p2'), {
+          truncatedCount: 3,
+        });
+        expect(
+          (await flushedAll()).findLast((r) => r.subtype === 'rewind')
+            ?.parentUuid,
+        ).toBe(before.uuid);
+        user('replacement', undefined, undefined, 'p2');
+        expect(svc.getRejectedPromptSuccessor('p2')).toBeUndefined();
+        await svc.flush();
+      },
+    );
+
     it.each(['live', 'full restore', 'selective restore'])(
       'rewinds hooks recorded before the prompt through %s',
       async (mode) => {
@@ -1816,11 +1899,18 @@ describe('ChatRecordingService', () => {
         };
         svc.recordUiTelemetryEvent(hook);
         user('remove', undefined, undefined, 'p2');
-        const records = await flushedAll();
+        const mainRecords = await flushedAll();
+        const telemetryRecords = vi
+          .mocked(appendFencedSessionTelemetrySidecarRecord)
+          .mock.calls.map((call) => call[1]);
+        const records = mergeTelemetryRecordsIntoMessages(
+          mainRecords,
+          telemetryRecords,
+        );
         if (mode === 'full restore') svc.rebuildTurnBoundaries(records);
         if (mode === 'selective restore') {
           svc = new ChatRecordingService(mockConfig, undefined, false, {
-            lastCompletedUuid: records.at(-1)!.uuid,
+            lastCompletedUuid: mainRecords.at(-1)!.uuid,
             ...collectSessionTurnState(records, 'test-session-id'),
           });
         }
@@ -1831,6 +1921,9 @@ describe('ChatRecordingService', () => {
         ).toBe(before.uuid);
         if (mode !== 'selective restore') {
           const count = writes().length;
+          const telemetryCount = vi.mocked(
+            appendFencedSessionTelemetrySidecarRecord,
+          ).mock.calls.length;
           svc.recordUiTelemetryEvent({
             ...hook,
             phase: 'ended',
@@ -1840,6 +1933,9 @@ describe('ChatRecordingService', () => {
           });
           await svc.flush();
           expect(writes()).toHaveLength(count);
+          expect(
+            vi.mocked(appendFencedSessionTelemetrySidecarRecord).mock.calls,
+          ).toHaveLength(telemetryCount);
         }
       },
     );
@@ -2632,7 +2728,7 @@ describe('ChatRecordingService', () => {
       ...args: Parameters<ChatRecordingService['recordToolResult']>
     ) {
       svc.recordToolResult(...args);
-      return flushed();
+      return restoreToolResultDisplayEnvelope(await flushed());
     }
     type ToolMeta = Parameters<ChatRecordingService['recordToolResult']>[1];
     // One call-1 response plus success metadata echoing it; the metadata
@@ -2756,24 +2852,25 @@ describe('ChatRecordingService', () => {
       }
     });
 
+    const shellDisplay = (text: string): ShellResultDisplay => ({
+      type: 'shell_result',
+      version: 1,
+      text,
+      output: text,
+      directory: '/tmp',
+      exitCode: 0,
+      signal: null,
+      pid: null,
+      error: null,
+      outcome: 'completed',
+      notices: [],
+      truncated: false,
+      outputFiles: [],
+    });
     it.each(['', 'small display', 'x'.repeat(40_000)])(
       'observes structured shell display before and after recording (case %#)',
       async (text) => {
-        const display: ShellResultDisplay = {
-          type: 'shell_result',
-          version: 1,
-          text,
-          output: text,
-          directory: '/tmp',
-          exitCode: 0,
-          signal: null,
-          pid: null,
-          error: null,
-          outcome: 'completed',
-          notices: [],
-          truncated: false,
-          outputFiles: [],
-        };
+        const display = shellDisplay(text);
         const record = await recordTool([{ text: 'model response' }], {
           callId: 'shell-1',
           status: 'success',
@@ -2802,7 +2899,33 @@ describe('ChatRecordingService', () => {
         expect(display.text).toBe(text);
       },
     );
-
+    it('envelopes large displays on the raw persisted record', async () => {
+      svc.recordToolResult(
+        ...successResult('shell', 'result', 'x'.repeat(10_000), true),
+      );
+      const raw = await flushed();
+      expect(raw.toolCallResult?.resultDisplay).toMatchObject({
+        $qwenDisplayEnvelope: 1,
+      });
+    });
+    it('leaves Managed sink shell displays verbatim', async () => {
+      const written: ChatRecord[] = [];
+      const managed = new ChatRecordingService(mockConfig, undefined, true);
+      managed.bindManagedSink({
+        canCarry: () => true,
+        write: async (record: ChatRecord) => void written.push(record),
+        logSize: () => 0,
+      } as never);
+      activateRecording(managed);
+      managed.recordToolResult([{ text: 'r' }], {
+        callId: 'c',
+        status: 'success',
+        resultDisplay: shellDisplay('x'.repeat(10_000)),
+      });
+      await managed.flush();
+      const d = written[0].toolCallResult?.resultDisplay;
+      expect(d).toMatchObject({ type: 'shell_result' });
+    });
     it('should keep small file diff resultDisplay unchanged', async () => {
       await expectSmallDiffKept();
       expect(inputMutated()).toBe(false);

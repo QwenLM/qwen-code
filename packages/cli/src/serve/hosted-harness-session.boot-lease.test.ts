@@ -11,6 +11,7 @@ import {
   app,
   headers,
   listeners,
+  settleTimeoutMs,
   state,
   store,
   useHostedTextSession,
@@ -149,13 +150,16 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
         payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
       });
     expect(prompted.status).toBe(202);
-    await vi.waitFor(async () => {
-      const status = await headers(
-        supertest(server).get(`/session/${SESSION_ID}/status`),
-      ).set('X-Qwen-Client-Id', loaded.body.clientId as string);
-      expect(status.status).toBe(200);
-      expect(status.body.hasActivePrompt).toBe(false);
-    });
+    await vi.waitFor(
+      async () => {
+        const status = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        ).set('X-Qwen-Client-Id', loaded.body.clientId as string);
+        expect(status.status).toBe(200);
+        expect(status.body.hasActivePrompt).toBe(false);
+      },
+      { timeout: settleTimeoutMs() },
+    );
   });
 
   it('keeps refusing stale or mismatched placement epochs and malformed superseded loads', async () => {
@@ -313,10 +317,13 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
       const random = vi.spyOn(Math, 'random').mockReturnValue(0);
       try {
         registration.renewWriters();
-        await vi.waitFor(() => {
-          expect(registration.owns(SESSION_ID)).toBe(false);
-          expect(registration.freeClaimSlots()).toBe(1);
-        });
+        await vi.waitFor(
+          () => {
+            expect(registration.owns(SESSION_ID)).toBe(false);
+            expect(registration.freeClaimSlots()).toBe(1);
+          },
+          { timeout: settleTimeoutMs() },
+        );
       } finally {
         random.mockRestore();
       }
@@ -538,10 +545,13 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
     const random = vi.spyOn(Math, 'random').mockReturnValue(0);
     try {
       registration.renewWriters();
-      await vi.waitFor(() => {
-        expect(registration.owns(SESSION_ID)).toBe(false);
-        expect(registration.freeClaimSlots()).toBe(1);
-      });
+      await vi.waitFor(
+        () => {
+          expect(registration.owns(SESSION_ID)).toBe(false);
+          expect(registration.freeClaimSlots()).toBe(1);
+        },
+        { timeout: settleTimeoutMs() },
+      );
     } finally {
       random.mockRestore();
     }
@@ -831,14 +841,18 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
       }),
     );
 
-    await vi.waitFor(() =>
-      expect(replies.find((r) => r.id === 'create-epoch-1:reply')?.status).toBe(
-        200,
-      ),
+    await vi.waitFor(
+      () =>
+        expect(
+          replies.find((r) => r.id === 'create-epoch-1:reply')?.status,
+        ).toBe(200),
+      { timeout: settleTimeoutMs() },
     );
 
     phase = 'outage';
-    await vi.waitFor(() => expect(state.writerRenewalPauses).toBe(1));
+    await vi.waitFor(() => expect(state.writerRenewalPauses).toBe(1), {
+      timeout: settleTimeoutMs(),
+    });
 
     state.writerRenewalError = () =>
       new ManagedSessionStoreHttpError(
@@ -852,25 +866,31 @@ describe('Hosted Harness boot-lease post-outage placement recovery', () => {
     try {
       phase = 'recover';
 
-      await vi.waitFor(() => {
-        expect(
-          replies.find((r) => r.id === 'attach-epoch-2:reply')?.status,
-        ).toBe(200);
-        expect(
-          replies.find((r) => r.id === 'prompt-epoch-2:reply')?.status,
-        ).toBe(202);
-      });
+      await vi.waitFor(
+        () => {
+          expect(
+            replies.find((r) => r.id === 'attach-epoch-2:reply')?.status,
+          ).toBe(200);
+          expect(
+            replies.find((r) => r.id === 'prompt-epoch-2:reply')?.status,
+          ).toBe(202);
+        },
+        { timeout: settleTimeoutMs() },
+      );
     } finally {
       random.mockRestore();
     }
-    await vi.waitFor(async () => {
-      const status = await headers(
-        supertest(server).get(`/session/${SESSION_ID}/status`),
-      ).set('X-Qwen-Client-Id', loadedClientId!);
-      expect(status.status).toBe(200);
-      expect(status.body.hasActivePrompt).toBe(false);
-      expect(status.body.recoveryBlocked).toBe(false);
-    });
+    await vi.waitFor(
+      async () => {
+        const status = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        ).set('X-Qwen-Client-Id', loadedClientId!);
+        expect(status.status).toBe(200);
+        expect(status.body.hasActivePrompt).toBe(false);
+        expect(status.body.recoveryBlocked).toBe(false);
+      },
+      { timeout: settleTimeoutMs() },
+    );
     expect(state.model).toHaveBeenCalledTimes(1);
     expect(state.writerLocalStops).toBe(1);
     expect(state.ownershipTransitions).toEqual([]);

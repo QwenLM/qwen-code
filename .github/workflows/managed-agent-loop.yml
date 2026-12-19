@@ -29,6 +29,8 @@ on:
       - '!packages/**/__snapshots__/**'
       - '!packages/cli/src/ui/**'
       - '!packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts'
+      - '!packages/serve/src/support/utils/terminal-text.ts'
+      - '!packages/serve/src/support/ui/utils/history-gap-notice.ts'
       - '!packages/serve/src/support/ui/voice/**'
   push:
     branches: ['main']

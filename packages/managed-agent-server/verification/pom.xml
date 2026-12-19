@@ -65,6 +65,10 @@
             <artifactId>qwen-managed-agent-server</artifactId>
         </dependency>
         <dependency>
+            <groupId>com.alibaba</groupId>
+            <artifactId>qwen-managed-agent-spring-boot-starter</artifactId>
+        </dependency>
+        <dependency>
             <groupId>com.aliyun.oss</groupId>
             <artifactId>aliyun-sdk-oss</artifactId>
             <scope>test</scope>
@@ -417,7 +421,7 @@
                                     qwen.hosted.mysql.isolation = true
                                 </configurationParameters>
                             </properties>
-                            <forkedProcessTimeoutInSeconds>12282</forkedProcessTimeoutInSeconds>
+                            <forkedProcessTimeoutInSeconds>12874</forkedProcessTimeoutInSeconds>
                         </configuration>
                     </plugin>
                 </plugins>

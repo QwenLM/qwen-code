@@ -772,6 +772,34 @@ describe('AnthropicContentGenerator', () => {
       );
     });
 
+    it('disables provider retries under a boundedRetries context', async () => {
+      const { retryContext } = await import('../../utils/retryContext.js');
+      const context = {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        boundedRetries: true,
+      };
+      const generator = await newGenerator(cfg());
+      createImpl.mockResolvedValueOnce(reply('claude-test'));
+      await retryContext.run(context, () => generator.generateContent(hello()));
+      createImpl
+        .mockResolvedValueOnce(streamOf(messageDelta('end_turn', 1)))
+        .mockResolvedValueOnce(streamOf({ type: 'message_stop' }))
+        .mockResolvedValueOnce(reply('claude-test'));
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      await retryContext.run(context, async () => {
+        await drain(await generator.generateContentStream(hello()));
+      });
+      expect(
+        createImpl.mock.calls.map(
+          ([, options]) => (options as { maxRetries?: number })?.maxRetries,
+        ),
+      ).toEqual([0, 0, 0, 0]);
+    });
+
     it('does not retry an unrelated proxy 400', async () => {
       createImpl.mockRejectedValue(
         status400('Invalid signature in thinking block'),
@@ -907,6 +935,19 @@ describe('AnthropicContentGenerator', () => {
       expect(second.req.messages[0].content[0]).not.toHaveProperty(
         'cache_control',
       );
+    });
+
+    it('marks no message when the request asks for system-only caching', async () => {
+      const { req } = await send(base({ reasoning: false }), {
+        ...sysAndTools(),
+        promptCacheSystemOnly: true,
+      });
+      expect(
+        (req.system as Array<{ cache_control?: unknown }>)[0],
+      ).toHaveProperty('cache_control');
+      expect(req.tools?.[0]).toHaveProperty('cache_control');
+      expect(req.messages[0].content[0]).not.toHaveProperty('cache_control');
+      expect(req).not.toHaveProperty('promptCacheSystemOnly');
     });
 
     it('suppresses the cache-scope beta when the body has no scope field (empty system + no tools)', async () => {

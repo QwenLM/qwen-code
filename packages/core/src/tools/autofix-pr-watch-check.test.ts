@@ -558,6 +558,8 @@ describe('the watch-state scan both readers share', () => {
       { inPlace: 'yes' },
       { inPlace: false },
       { inPlaceWatch: false },
+      { autonomous: false },
+      { autonomous: 'yes' },
       { watch: [] },
       { watch: { every: 2, task: 'aaaaaaaaaaaa' } },
       { watch: { ...validWatch, every: 999 } },
