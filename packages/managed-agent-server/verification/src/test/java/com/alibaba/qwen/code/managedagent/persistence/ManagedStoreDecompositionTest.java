@@ -134,7 +134,7 @@ class ManagedStoreDecompositionTest {
                 blockLifecycleOperation/7::REQUIRED:DEFAULT:false blockLifecycleOperation/8::REQUIRED:DEFAULT:false retryOperation/6::REQUIRED:DEFAULT:false
                 retryOperation/7::REQUIRED:DEFAULT:false markOperationAnswered/5::REQUIRED:DEFAULT:false replayCommand/4:-
                 findCommand/3:- hasExternalPackageChildAdmission/2:- findSession/2:- findSessionById/1:-
-                listSessions/5:- listSessions/6:- listSessions/7:-
+                listSessions/5:- listSessions/6:- listSessions/7:- searchSessions/6:-
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
                 findLatestTurns/2:- findModelContexts/2:- modelOptions/0:-
                 findModelSelections/2:- findTurnModelSelection/3:- changeSessionModel/8::REQUIRED:DEFAULT:false
@@ -213,13 +213,13 @@ class ManagedStoreDecompositionTest {
                     AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
                     AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class,
                     AgentSessionPolicies.class, AgentLifecycleOperations.class, AgentExecutionOperations.class,
-                    AgentTurnPhaseTimings.class);
+                    AgentTurnPhaseTimings.class, AgentSessionContentSearch.class);
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
                 "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-", "findSession/2:-", "findSessionById/1:-",
                 "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-",
                 "findChildLineage/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
-                "listSessions/5:-", "listSessions/6:-", "listSessions/7:-",
+                "listSessions/5:-", "listSessions/6:-", "listSessions/7:-", "searchSessions/6:-",
                 "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
                 "findLatestTurns/2:-", "findModelContexts/2:-", "modelOptions/0:-",
                 "findModelSelections/2:-", "findTurnModelSelection/3:-",

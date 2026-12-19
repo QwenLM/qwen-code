@@ -75,11 +75,14 @@ class ManagedSessionSearchBudgetTest {
             }
         };
 
-        SessionSearchResult result = search(observing, fixedClock()).searchSessions(
-                tenant, "alice", QUERY, "all", null, 20);
+        // The title statement starts with 3s of the 5s budget left, the content
+        // statement with 2s, so each is bounded by what remains, not by a flat 5s.
+        SessionSearchResult result = search(observing,
+                scriptedClock(0L, 2_000L, 3_000L, 3_100L, 3_200L))
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
 
         assertThat(result.hits()).hasSize(1);
-        assertThat(searchTimeouts).containsExactly(5, 5);
+        assertThat(searchTimeouts).containsExactly(3, 2);
     }
 
     @Test
@@ -92,8 +95,27 @@ class ManagedSessionSearchBudgetTest {
         assertThat(withinBudget.hits()).hasSize(1);
         assertThat(withinBudget.truncated()).isFalse();
 
-        SessionSearchResult exhausted = search(jdbc, new Clock() {
-            private int calls;
+        SessionSearchResult exhausted = search(jdbc, scriptedClock(0L, 5_000L))
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
+
+        assertThat(exhausted.hits()).isEmpty();
+        assertThat(exhausted.truncated()).isTrue();
+    }
+
+    private AgentSessionContentSearch search(JdbcTemplate template, Clock clock) {
+        return new AgentSessionContentSearch(
+                new AgentStoreRows(new SdkHarnessRules(), template, objectMapper),
+                new LocalWorktreeFiles(), template, objectMapper, clock);
+    }
+
+    private static Clock fixedClock() {
+        return Clock.fixed(Instant.ofEpochMilli(0), ZoneOffset.UTC);
+    }
+
+    /** Repeats the last reading once the script runs out. */
+    private static Clock scriptedClock(long... readings) {
+        return new Clock() {
+            private int index;
 
             @Override
             public ZoneId getZone() {
@@ -112,22 +134,9 @@ class ManagedSessionSearchBudgetTest {
 
             @Override
             public long millis() {
-                return calls++ == 0 ? 0L : 5_000L;
+                return readings[Math.min(index++, readings.length - 1)];
             }
-        }).searchSessions(tenant, "alice", QUERY, "all", null, 20);
-
-        assertThat(exhausted.hits()).isEmpty();
-        assertThat(exhausted.truncated()).isTrue();
-    }
-
-    private AgentSessionContentSearch search(JdbcTemplate template, Clock clock) {
-        return new AgentSessionContentSearch(
-                new AgentStoreRows(new SdkHarnessRules(), template, objectMapper),
-                new LocalWorktreeFiles(), template, objectMapper, clock);
-    }
-
-    private static Clock fixedClock() {
-        return Clock.fixed(Instant.ofEpochMilli(0), ZoneOffset.UTC);
+        };
     }
 
     private void seedMessage(String tenant) throws Exception {
