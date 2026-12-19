@@ -79,10 +79,13 @@ vi.mock('./lib/platform/registry.js', async (importOriginal) => {
 });
 
 // The handler's stdout summary (the blocker count) is asserted below.
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => {
-  const actual = (await importOriginal()) as Record<string, unknown>;
-  return { ...actual, writeStdoutLine: writeStdoutLineMock };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => {
+    const actual = (await importOriginal()) as Record<string, unknown>;
+    return { ...actual, writeStdoutLine: writeStdoutLineMock };
+  },
+);
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;

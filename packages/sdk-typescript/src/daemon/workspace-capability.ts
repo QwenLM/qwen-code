@@ -23,6 +23,12 @@ export interface DaemonWorkspaceCapability {
   workflowsEnabled?: boolean;
   /** Whether this runtime can be removed without restarting the daemon. */
   removable?: boolean;
+  /**
+   * Membership in the daemon startup set: always the primary (including the
+   * implicit cwd primary), plus every `--workspace` secondary. Only on a
+   * removable row does it imply an external launch script to update.
+   */
+  startup?: boolean;
   /** Daemon-owned Live conversation runtime. */
   kind?: 'live';
 }

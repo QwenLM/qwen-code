@@ -130,6 +130,10 @@ A successful update fans `session_metadata_updated` to every subscriber.
 
 ### Termination
 
+During workspace draining or replacement, session-owner routing returns `503 workspace_runtime_unavailable` until the old runtime has finished shutting down. An early bridge removal event or a best-effort kill signal does not clear that ownership. A close request that already resolved its runtime also returns `503 workspace_draining` if bridge shutdown has begun, even when the bridge has cleared its session map. A failed shutdown keeps the owner unavailable; cancelling a drain before it commits restores normal routing.
+
+`DELETE /session/:id` returns `204` when close succeeds. `404 session_not_found` only describes absence from the current daemon; it does not prove a child from a previous daemon process has exited. `404 session_closing` means another close is still in progress.
+
 | Terminal frame   | Trigger                                                                                                                                                                                                                                                                          |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `session_closed` | `DELETE /session/:id` (client_close), programmatic close, or confirmed workspace runtime stop (`cause: workspace_runtime_stop`). A stop-associated fatal exit also carries `persistenceUnconfirmed: true`.                                                                       |
@@ -179,12 +183,17 @@ actual result arrives on SSE as `turn_complete` / `turn_error`, and the
 has an active event subscription and transparently matches the result from the
 SSE stream.
 
-### Session Recap (`session_recap` capability tag)
+### Session Recap (`session_recap`, `session_recap_cached` capability tags)
 
 `POST /session/:id/recap` asks the fast model for a one-line "where did I leave
-off" summary. It returns `{ sessionId, recap: string | null }`; `null` means the
-history was too short or the model failed temporarily. This endpoint is
-best-effort.
+off" summary. It returns `{ sessionId, recap: string | null, outcome?, contentVersion? }`;
+`null` means the visible history was too short, the model was unavailable, the
+model failed temporarily, or the request was cancelled. This endpoint is
+best-effort. On daemons advertising `session_recap_cached`, send
+`{ "trigger": "automatic" }` to reuse the last successful result for an
+unchanged visible dialog and coalesce concurrent generations; omit `trigger`
+for a manual refresh. The generator keeps at most the 30 most recent visible
+messages within 8192 UTF-8 bytes of input text including instructions.
 
 ### Mod Rows (`session_mod_rows` capability tag)
 
@@ -419,14 +428,14 @@ resets that window, including when the channel was already live.
 
 ## Configuration
 
-- `BridgeOptions.maxSessions` (default 32) — cap.
+- `BridgeOptions.maxSessions` (default 128) — cap.
 - `BridgeOptions.sessionScope` (default `'single'`; optional `'thread'`).
 - `BridgeOptions.initializeTimeoutMs` (default 10s) — ACP child startup
   deadline (Channel factory + `initialize` handshake) and default request
   timeout.
 - `BridgeOptions.sessionRestoreTimeoutMs` (default 60s) — ACP `loadSession` / `unstable_resumeSession` deadline. Defaults to 60s; an explicitly configured initialize timeout can raise it, but never lower it.
 - `BridgeOptions.channelIdleTimeoutMs` (unset or `0` reaps after runtime work drains, except that plain preheat is preserved for first use; a positive value or active keepalive delays reaping, and the longer delay wins).
-- Capability tags: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume` (deprecated alias), `session_list`, `session_info`, `session_close`, `session_metadata`, `session_set_model`, `client_identity`, `client_heartbeat`, `session_recap`, `session_mod_rows`, `session_generation`, `session_btw`, `session_btw_stream`, `session_context_usage`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `non_blocking_prompt`.
+- Capability tags: `session_create`, `session_startup_config`, `session_id_override`, `session_scope_override`, `session_load`, `session_resume`, `unstable_session_resume` (deprecated alias), `session_list`, `session_info`, `session_close`, `session_metadata`, `session_set_model`, `client_identity`, `client_heartbeat`, `session_recap`, `session_recap_cached`, `session_mod_rows`, `session_generation`, `session_btw`, `session_btw_stream`, `session_context_usage`, `session_tasks`, `session_monitor_tool_correlation`, `session_stats`, `session_lsp`, `session_resources`, `session_status`, `non_blocking_prompt`.
 
 ### Stateless generation (`session_generation` capability tag)
 

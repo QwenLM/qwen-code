@@ -59,12 +59,16 @@ const WRITE_COPIES = [
   {
     lang: 'en',
     marker: '**If you have write access to this repository**',
-    terms: ['non-draft', 'branch lives in this repository', 'every push'],
+    terms: [
+      'non-draft',
+      'branch lives in this repository or in your own personal fork',
+      'every push',
+    ],
   },
   {
     lang: 'zh',
     marker: '**如果你对本仓库有 write 权限**',
-    terms: ['不是 draft', '分支在本仓库', '每次 push'],
+    terms: ['不是 draft', '分支在本仓库或你自己的个人 fork 中', '每次 push'],
   },
 ];
 const STRIPPED_GITHUB_VARS = [
@@ -652,13 +656,13 @@ describe('contributor merge-gate skip rule stays bound to the lane', () => {
     );
     assert.match(
       autoBlock,
-      /^\s*if \[ "\$PR_HEAD_REPO" != "\$GITHUB_REPOSITORY" \]; then\n[\s\S]*?^\s*exit 0\n^\s*fi$/m,
-      'automatic verify requires a same-repo branch and exits',
+      /^\s*if \[ "\$PR_HEAD_REPO" != "\$GITHUB_REPOSITORY" \]; then\n[\s\S]*?\[ "\$\{PR_HEAD_OWNER_TYPE:-\}" != 'User' \][\s\S]*?\[ "\$pr_head_owner_lc" != "\$pr_author_lc" \][\s\S]*?^\s*exit 0\n[\s\S]*?^\s*is_author_personal_fork=true\n^\s*fi$/m,
+      'automatic verify requires a same-repo branch or an author-owned personal User fork and exits otherwise',
     );
     assert.match(
       autoBlock,
-      /^\s*case "\$author_perm" in\n^\s*admin\|maintain\|write\)\n[\s\S]*?^\s*echo "verify_lane=true" >> "\$GITHUB_OUTPUT"$/m,
-      'automatic verify gates verify_lane=true on write permission',
+      /^\s*case "\$author_perm" in\n^\s*admin\|maintain\|write\)\n[\s\S]*?if \[ "\$is_author_personal_fork" = true \]; then[\s\S]*?PR_SENDER[\s\S]*?^\s*echo "verify_lane=true" >> "\$GITHUB_OUTPUT"$/m,
+      'automatic verify gates verify_lane=true on write permission (plus sender write on personal forks)',
     );
     assert.match(
       autoBlock,

@@ -140,7 +140,7 @@ describe('Live Host OSS mirror workflow', () => {
       getWorkflowJob(syncWorkflow, 'sync'),
       'Install ossutil',
     );
-    expect(install).toContain('"$HOME/.local/bin/ossutil" >/dev/null');
+    expect(install).toContain('"$RUNNER_TEMP/ossutil-bin/ossutil" >/dev/null');
   });
 
   it('verifies Live Host signing against the configured APPLE_TEAM_ID', () => {

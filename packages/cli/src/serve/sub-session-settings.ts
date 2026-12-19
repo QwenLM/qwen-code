@@ -37,38 +37,66 @@ function intSetting(
 }
 
 /**
- * Reads the optional `serve.maxConcurrentSubSessions*` overrides. Only
+ * Reads the optional sub-session concurrency and depth limits. Only
  * positive integers are honored; anything else falls back to the launcher's
- * built-in defaults with a warning (see {@link intSetting}). Caps are a
- * daemon-resource control, so an untrusted workspace's settings (skipped at
- * load time) must not raise them — the caller passes the already
- * trust-filtered merged settings.
+ * built-in defaults. A present-but-invalid value is reported through
+ * `onWarning` (matching the other settings-load fallback sites in this file)
+ * so an operator who mistypes a cap sees the fallback instead of silently
+ * running on the default. Caps are a daemon-resource control, so an untrusted
+ * workspace's settings (skipped at load time) must not raise them — the
+ * caller passes the already trust-filtered merged settings.
  */
 export function subSessionConcurrencyCapsFromSettings(
   serve: {
     maxConcurrentSubSessionsPerCaller?: unknown;
     maxConcurrentSubSessionsTotal?: unknown;
+    maxSubSessionDepth?: unknown;
   },
   onWarning: (message: string) => void = writeStderrLine,
 ): {
   maxConcurrentPerCaller?: number;
   maxConcurrentTotal?: number;
+  maxSubSessionDepth?: number;
 } {
-  const maxConcurrentPerCaller = intSetting(
-    'serve.maxConcurrentSubSessionsPerCaller',
-    serve.maxConcurrentSubSessionsPerCaller,
-    1,
-    'expected a positive integer',
-    onWarning,
+  const asCap = (
+    key: string,
+    value: unknown,
+    maximum = Infinity,
+  ): number | undefined => {
+    if (value === undefined) return undefined;
+    if (
+      typeof value === 'number' &&
+      Number.isInteger(value) &&
+      value >= 1 &&
+      value <= maximum
+    ) {
+      return value;
+    }
+    const range =
+      maximum === Infinity
+        ? 'a positive integer'
+        : `an integer between 1 and ${maximum}`;
+    onWarning(
+      `qwen serve: ignoring invalid ${key} (${JSON.stringify(value)}); ` +
+        `expected ${range}, falling back to the built-in default.`,
+    );
+    return undefined;
+  };
+  const maxSubSessionDepth = asCap(
+    'maxSubSessionDepth',
+    serve.maxSubSessionDepth,
+    100,
   );
-  const maxConcurrentTotal = intSetting(
-    'serve.maxConcurrentSubSessionsTotal',
+  const maxConcurrentPerCaller = asCap(
+    'maxConcurrentSubSessionsPerCaller',
+    serve.maxConcurrentSubSessionsPerCaller,
+  );
+  const maxConcurrentTotal = asCap(
+    'maxConcurrentSubSessionsTotal',
     serve.maxConcurrentSubSessionsTotal,
-    1,
-    'expected a positive integer',
-    onWarning,
   );
   return {
+    ...(maxSubSessionDepth !== undefined ? { maxSubSessionDepth } : {}),
     ...(maxConcurrentPerCaller !== undefined ? { maxConcurrentPerCaller } : {}),
     ...(maxConcurrentTotal !== undefined ? { maxConcurrentTotal } : {}),
   };

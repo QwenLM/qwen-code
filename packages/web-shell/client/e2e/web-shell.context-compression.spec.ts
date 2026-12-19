@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { DaemonSessionContextUsageStatus } from '@qwen-code/sdk/daemon';
 import {
   createWebShellDaemonScenario,
@@ -30,6 +30,20 @@ for (const theme of ['light', 'dark']) {
             { modelId: 'qwen-test', name: 'Qwen Test', contextLimit: 100_000 },
           ],
         },
+      },
+      settings: {
+        v: 1,
+        settings: [
+          {
+            key: 'context.autoCompactThreshold',
+            type: 'number',
+            label: 'Auto-Compact Threshold',
+            category: 'Context',
+            requiresRestart: false,
+            default: 0.85,
+            values: { effective: 0.85 },
+          },
+        ],
       },
     });
     const daemon = await installMockDaemon(page, scenario, {
@@ -105,8 +119,8 @@ for (const theme of ['light', 'dark']) {
     });
     const ring = page.locator('[data-web-shell-context-usage]');
     await expect(ring).toHaveAttribute('aria-label', '64.0% context used');
-    // The ring opens the details panel, so the transcript snapshot this
-    // scenario asserts on comes from the slash command instead.
+    // The transcript snapshot this scenario asserts on comes from the slash
+    // command, while the popover exposes the details panel entry.
     const snapshotEditor = page.locator(
       '[data-web-shell-composer-surface] .cm-content[contenteditable="true"]',
     );
@@ -177,18 +191,29 @@ for (const theme of ['light', 'dark']) {
       name: 'Compress context',
       exact: true,
     });
-    const secondAction = hover.getByRole('button', {
+    const detailsAction = hover.getByRole('button', {
       name: 'View details',
       exact: true,
     });
+    const thirdAction = hover.getByRole('button', {
+      name: '+ Add focus instructions (optional)',
+      exact: true,
+    });
+    await expect(
+      hover.getByRole('button', { name: 'Compaction settings' }),
+    ).toHaveCount(0);
     await expect(firstAction).toBeFocused();
     await firstAction.press('Tab');
-    await expect(secondAction).toBeFocused();
-    await secondAction.press('Tab');
+    await expect(detailsAction).toBeFocused();
+    await detailsAction.press('Tab');
+    await expect(thirdAction).toBeFocused();
+    await thirdAction.press('Tab');
     await expect(firstAction).toBeFocused();
     await firstAction.press('Shift+Tab');
-    await expect(secondAction).toBeFocused();
-    await secondAction.press('Shift+Tab');
+    await expect(thirdAction).toBeFocused();
+    await thirdAction.press('Shift+Tab');
+    await expect(detailsAction).toBeFocused();
+    await detailsAction.press('Shift+Tab');
     await expect(firstAction).toBeFocused();
     expect(
       daemon.requests.filter((request) =>
@@ -203,7 +228,8 @@ for (const theme of ['light', 'dark']) {
     await ring.focus();
     await ring.press('ArrowDown');
     await firstAction.press('Tab');
-    await secondAction.press('Enter');
+    await expect(detailsAction).toBeFocused();
+    await detailsAction.press('Enter');
     await expect(hover).not.toBeVisible();
     await expect(ring).toBeFocused();
     await expect(
@@ -213,7 +239,7 @@ for (const theme of ['light', 'dark']) {
     ).toHaveCount(1);
     const panel = page.locator('[class*="panel"][aria-busy]');
     const feedbackColor =
-      theme === 'dark' ? 'rgb(160, 160, 160)' : 'rgb(95, 98, 89)';
+      theme === 'dark' ? 'rgb(188, 192, 202)' : 'rgb(80, 87, 101)';
     const errorColor =
       theme === 'dark' ? 'rgb(252, 129, 129)' : 'rgb(192, 54, 44)';
     const compress = panel.getByRole('button', {
@@ -244,9 +270,11 @@ for (const theme of ['light', 'dark']) {
     await hoverCompress.press('Enter');
     await expect(hover).toBeFocused();
     await page.keyboard.press('Shift+Tab');
-    await expect(secondAction).toBeFocused();
+    await expect(detailsAction).toBeFocused();
     await page.keyboard.press('Tab');
-    await expect(secondAction).toBeFocused();
+    await expect(
+      hover.getByRole('button', { name: 'Cancel compression', exact: true }),
+    ).toBeFocused();
     await hover.focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('body')).not.toHaveAttribute(
@@ -258,11 +286,13 @@ for (const theme of ['light', 'dark']) {
       prompt: [{ type: 'text', text: '/compress' }],
     });
     await expect(
-      panel.getByRole('button', { name: 'Compressing…', exact: true }),
-    ).toBeDisabled();
+      panel.getByRole('button', { name: 'Cancel compression', exact: true }),
+    ).toBeEnabled();
     await expect(
-      hover.getByRole('button', { name: 'Compressing…', exact: true }),
-    ).toBeDisabled();
+      hover.getByRole('button', { name: 'Cancel compression', exact: true }),
+    ).toBeEnabled();
+    await expect(panel).toContainText(/Compressing context… \d+s/);
+    await expect(hover).toContainText(/Compressing context… \d+s/);
     await expect(
       panel.getByRole('button', { name: 'Refresh', exact: true }),
     ).toBeDisabled();
@@ -283,7 +313,7 @@ for (const theme of ['light', 'dark']) {
       }),
     );
     await expect(panel).toContainText(
-      'Compression completed. Context usage refreshed.',
+      'Compressed: 64.0% → 20.0% (released 44.0k tokens)',
     );
     await expect(panel.getByRole('status')).toHaveCSS('color', feedbackColor);
     await expect(hover.getByRole('status')).toHaveCSS('color', feedbackColor);
@@ -291,9 +321,9 @@ for (const theme of ['light', 'dark']) {
     await expect(ring).toHaveAttribute('aria-label', '20.0% context used');
     await expect(hover).toContainText('20,000 tokens');
     await expect(hover).toContainText(
-      'Compression completed. Context usage refreshed.',
+      'Compressed: 64.0% → 20.0% (released 44.0k tokens)',
     );
-    await expect(panel).toContainText('Remaining 80.0k');
+    await expect(panel).toContainText('Until auto-compression 70.0k');
     await expect(historical.locator('[class*="percentage"]')).toHaveText(
       '64.0%',
     );
@@ -305,14 +335,15 @@ for (const theme of ['light', 'dark']) {
 
     await hover
       .getByRole('button', { name: 'View details', exact: true })
-      .click();
+      .press('Enter');
     await compress.click();
     await expect.poll(() => submitted.length).toBe(2);
     await ring.hover();
+    await hover.hover();
     await expect(hover).toHaveAttribute('data-state', 'open');
     await expect(
-      hover.getByRole('button', { name: 'Compressing…', exact: true }),
-    ).toBeDisabled();
+      hover.getByRole('button', { name: 'Cancel compression', exact: true }),
+    ).toBeEnabled();
     await daemon.sendEvent({
       id: 40,
       v: 1,
@@ -325,16 +356,16 @@ for (const theme of ['light', 'dark']) {
       },
     });
     await expect(panel.getByRole('alert')).toHaveText(
-      'Compression failed. You can try again.',
+      'Compression failed: Provider compression failed',
     );
     await expect(panel.getByRole('alert')).toHaveCSS('color', errorColor);
     await expect(hover.getByRole('alert')).toHaveText(
-      'Compression failed. You can try again.',
+      'Compression failed: Provider compression failed',
     );
     await expect(hover.getByRole('alert')).toHaveCSS('color', errorColor);
     await hover
       .getByRole('button', { name: 'View details', exact: true })
-      .click();
+      .press('Enter');
     await expect(compress).toBeEnabled();
     await expect(ring).toHaveAttribute('aria-label', '20.0% context used');
 
@@ -356,7 +387,7 @@ for (const theme of ['light', 'dark']) {
     readFails = false;
     await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
     await expect(ring).toHaveAttribute('aria-label', '15.0% context used');
-    await expect(panel).toContainText('Remaining 85.0k');
+    await expect(panel).toContainText('Until auto-compression 75.0k');
     expect(submitted).toHaveLength(3);
     await expect(historical.locator('[class*="percentage"]')).toHaveText(
       '64.0%',

@@ -5,6 +5,7 @@
  */
 
 import { logs } from '@opentelemetry/api-logs';
+import { UsageHistory } from './usage-history.js';
 import { SemanticAttributes } from '@opentelemetry/semantic-conventions';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
@@ -64,6 +65,7 @@ import {
   logStartSession,
   logSessionEnd,
   logUserPrompt,
+  logPromptSuggestion,
   logToolCall,
   logLoopDetected,
   logFlashFallback,
@@ -105,6 +107,7 @@ import {
   StartSessionEvent,
   ToolCallEvent,
   UserPromptEvent,
+  PromptSuggestionEvent,
   RipgrepFallbackEvent,
   RipgrepRuntimeRecoveryEvent,
   SkillLaunchEvent,
@@ -165,6 +168,22 @@ describe('loggers', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('exports generated counts and zero-duration measurements', () => {
+    logPromptSuggestion(
+      makeFakeConfig({ sessionId: 'test-session-id' }),
+      new PromptSuggestionEvent({
+        outcome: 'generated',
+        generation_ms: 0,
+        generated_count: 2,
+      }),
+    );
+    expect(mockLogger.emit.mock.lastCall?.[0].attributes).toMatchObject({
+      outcome: 'generated',
+      generation_ms: 0,
+      generated_count: 2,
+    });
   });
 
   const TS = '2025-01-01T00:00:00.000Z';
@@ -1544,6 +1563,32 @@ describe('loggers', () => {
       );
     };
 
+    it('uses measured tool boundaries without logging commands or inventing a start', () => {
+      const config = recordingConfig();
+      const history = new UsageHistory(config, config.getSessionId());
+      history.beginTurn('p');
+      const event = rawEvent({
+        function_name: 'read_file',
+        prompt_id: 'p',
+        function_args: { command: 'secret-command' },
+        error: 'secret-error',
+        duration_ms: 25,
+      });
+      logToolCall(config, { ...event, started_at_ms: undefined });
+      logToolCall(config, { ...event, started_at_ms: 300 });
+      expect(history.snapshot().executionSpans).toEqual([
+        {
+          id: '1',
+          kind: 'tool',
+          startMs: 300,
+          endMs: 325,
+          turnId: 'p',
+          label: 'read_file',
+        },
+      ]);
+      expect(JSON.stringify(history.snapshot())).not.toContain('secret');
+    });
+
     it('normalizes an unclassified error before every consumer', () => {
       const recordUiTelemetryEvent = vi.fn();
       const configWithRecording = recordingConfig(recordUiTelemetryEvent);
@@ -2395,6 +2440,18 @@ describe('loggers', () => {
         retryDelayMs: 1500,
         subagentName,
       });
+
+    it('excludes internal retries from live history', () => {
+      const config = makeFakeConfig({ sessionId: 's' });
+      const history = new UsageHistory(config, 's');
+      logApiRetry(config, {
+        ...buildEvent(),
+        prompt_id: 'side-query:vision-bridge',
+      });
+      expect(history.snapshot().usageHistory.minutes).toEqual([]);
+      logApiRetry(config, buildEvent());
+      expect(history.snapshot().usageHistory.minutes[0].retry).toBe(1);
+    });
 
     it('fans out to all 3 sinks: QwenLogger, OTel log, and metric counter', () => {
       const mockConfig = makeFakeConfig({ sessionId: 'test-session-id' });

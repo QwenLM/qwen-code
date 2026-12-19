@@ -9,11 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { pathToFileURL } from 'node:url';
-import {
-  FatalSandboxError,
-  PRIVATE_ACP_CAPABILITY_ENV,
-  QWEN_DIR,
-} from '@qwen-code/qwen-code-core';
+import { FatalSandboxError } from '@qwen-code/qwen-code-core/utils/errors.js';
+import { PRIVATE_ACP_CAPABILITY_ENV } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const spawnMock = vi.hoisted(() => vi.fn());
@@ -681,8 +679,7 @@ describe('getSandboxPassthroughEnvArgs', () => {
         QWEN_CODE_MANAGED_RUNTIME: '1',
         QWEN_CODE_ENABLE_WORKFLOWS: '1',
         QWEN_CODE_DISABLE_WORKFLOWS: '1',
-        QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '0',
-        QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: '0',
+        QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH: '0',
       }),
     ).toEqual([
       '--env',
@@ -708,9 +705,7 @@ describe('getSandboxPassthroughEnvArgs', () => {
       '--env',
       'QWEN_CODE_DISABLE_WORKFLOWS=1',
       '--env',
-      'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP=0',
-      '--env',
-      'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP=0',
+      'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=0',
     ]);
   });
 });

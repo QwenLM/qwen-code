@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 
 for (const width of [1280, 390]) {
   test(`Managed imports a local directory without a registered parent at ${width}px @smoke`, async ({

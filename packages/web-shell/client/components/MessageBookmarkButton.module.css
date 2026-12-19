@@ -1,0 +1,84 @@
+.bookmarkButton {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: var(--background);
+  color: var(--muted-foreground);
+  cursor: pointer;
+  transition:
+    color 0.12s ease,
+    opacity 0.12s ease;
+}
+
+.bookmarkButton:hover,
+.bookmarkButton:focus-visible {
+  color: var(--foreground);
+  outline: none;
+}
+
+.bookmarkButton:focus-visible {
+  box-shadow: 0 0 0 1px var(--ring);
+}
+
+.bookmarkButton svg {
+  width: 14px;
+  height: 14px;
+}
+
+.bookmarkButtonActive,
+.bookmarkButtonActive:hover,
+.bookmarkButtonActive:focus-visible {
+  color: var(--timeline-bookmark, #d97706);
+}
+
+:global([data-message-chat-actions]):has(> .bookmarkButtonActive) {
+  opacity: 1;
+}
+
+:global([data-message-chat-actions]):has(> .bookmarkButtonActive)
+  > :not(.bookmarkButtonActive) {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+:global([data-message-chat-actions]):has(> .bookmarkButtonActive)
+  > .bookmarkButtonActive {
+  opacity: 0.85;
+}
+
+:global([data-message-chat-row]:hover > [data-message-chat-actions]):has(
+    > .bookmarkButtonActive
+  )
+  > :not(.bookmarkButtonActive),
+:global([data-message-chat-row]:focus-within > [data-message-chat-actions]):has(
+    > .bookmarkButtonActive
+  )
+  > :not(.bookmarkButtonActive),
+:global([data-message-chat-actions][data-menu-open='true']):has(
+    > .bookmarkButtonActive
+  )
+  > :not(.bookmarkButtonActive) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+:global([data-message-chat-row]:hover > [data-message-chat-actions]):has(
+    > .bookmarkButtonActive
+  )
+  > .bookmarkButtonActive,
+:global([data-message-chat-row]:focus-within > [data-message-chat-actions]):has(
+    > .bookmarkButtonActive
+  )
+  > .bookmarkButtonActive,
+:global([data-message-chat-actions][data-menu-open='true']):has(
+    > .bookmarkButtonActive
+  )
+  > .bookmarkButtonActive {
+  opacity: 1;
+}

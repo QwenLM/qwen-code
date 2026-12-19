@@ -16,13 +16,13 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
-import {
-  SessionService,
-  TURN_INTERRUPTION_HISTORY_TAIL_COUNT,
-  type ChatRecord,
-  type SessionPromptReconciliationResult,
-  type SessionPromptReconciliationTarget,
+import type {
+  ChatRecord,
+  SessionPromptReconciliationResult,
+  SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core';
+import { TURN_INTERRUPTION_HISTORY_TAIL_COUNT } from '@qwen-code/qwen-code-core/core/turn-interruption.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import * as promptLedger from '@qwen-code/acp-bridge/promptLedger';
 import {
   appendPromptLedgerRecord,
@@ -38,7 +38,7 @@ import {
   reconcileDanglingPromptTerminals,
   withPromptTerminals,
 } from './prompt-terminal-ledger.js';
-import * as stdioHelpers from '../utils/stdioHelpers.js';
+import * as stdioHelpers from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { RestartRecoveryCache } from './restart-recovery-cache.js';
 
 const tmpRoot = mkdtempSync(path.join(tmpdir(), 'prompt-terminals-test-'));
