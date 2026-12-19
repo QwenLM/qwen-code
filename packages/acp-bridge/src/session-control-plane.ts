@@ -14226,7 +14226,8 @@ export function createSessionControlPlane(
         const upgradesPendingInitialTitle =
           titleSource === 'manual' &&
           entry.displayNameSource !== 'manual' &&
-          entry.pendingInitialTitle?.displayName === nextDisplayName;
+          entry.pendingInitialTitle !== undefined &&
+          entry.pendingInitialTitle.displayName === nextDisplayName;
         if (
           !skipInitialTitleClobber &&
           (entry.displayName !== nextDisplayName || upgradesPendingInitialTitle)
