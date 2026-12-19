@@ -35,6 +35,12 @@ The wording says "earlier content", not "earlier tool_result": the cache is also
 - **Structured `file_unchanged` result.** main's `ToolResult` has no `toolUseResult` channel and no consumer reads one; adding a single producer would create a dead channel. Needs a cross-package contract change plus at least one consumer (Web Shell or SDK) in the same change.
 - **Per-invocation `dedupUnchangedReads`.** main has no invocation-context API; the only non-model-facing ReadFileTool caller found is the managed CSI file worker's host-driven retirement/composition flow, whose Config/FileReadCache sharing semantics need managed-domain review before wiring an opt-out. Shipping the flag without a setter would be a dead switch.
 
+### 4. User control over unchanged reads (#21297)
+
+Some headless clients repeat the same read when a model cannot recover earlier text. Set `tools.readFile.dedupUnchangedReads` to `false` in settings and restart to return text on repeated full and ranged reads. Omitting the setting or using `true` preserves the placeholder behavior. Repeated text can increase token usage.
+
+The CLI passes this preference through Config to the local reader and container worker. Only the placeholder shortcut changes. Keep recording successful reads so that edit and write checks still reject unread or stale files. This setting adds no model-facing argument or loop detector. Verify both read shapes, changed content and write checks with the opt-out.
+
 ## Constraints
 
 - The full-read placeholder behavior is unchanged: same flags, same order, same exclusions (auto-memory, nested code-mode reads, disabled-cache escape hatch).

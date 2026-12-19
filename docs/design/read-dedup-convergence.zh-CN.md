@@ -35,6 +35,12 @@
 - **结构化 `file_unchanged` 结果。** main 的 `ToolResult` 没有 `toolUseResult` 通道，也没有任何消费方读它；只加单个生产者会造出死通道。需要跨包契约变更，且同一变更内至少接一个消费方（Web Shell 或 SDK）。
 - **调用级 `dedupUnchangedReads`。** main 没有调用上下文 API；目前唯一非模型面向的 ReadFileTool 调用方是 managed CSI file worker 的宿主驱动 retirement/composition 流，其 Config/FileReadCache 共享语义需 managed 域复核后才能接退出开关。先加开关而无 setter 即为死开关。
 
+### 4. 允许用户关闭未变化文件的读取去重（#21297）
+
+当模型无法找回之前的内容时，部分无头客户端会重复读取相同内容。在设置中将 `tools.readFile.dedupUnchangedReads` 设为 `false` 并重启后，重复读取整份文件或相同区间都会返回正文。省略设置或设为 `true` 时保留原有占位提示。重复返回正文可能增加 token 用量。
+
+CLI 通过 Config 将偏好传给本地读取工具和容器工作进程。该设置仅控制是否返回占位提示。成功读取后仍记录读取信息，以便编辑和写入检查继续拒绝覆盖未读或已变化的文件。不增加模型可控的参数或循环检测机制。关闭去重后需验证两种读取方式、文件变化和写入检查。
+
 ## 约束
 
 - 整读占位行为不变：同样的标志、同样的顺序、同样的排除项（auto-memory、code_mode 嵌套读、会话级缓存禁用逃生口）。

@@ -1879,6 +1879,17 @@
             }
           }
         },
+        "readFile": {
+          "description": "Settings for the built-in read_file tool.",
+          "type": "object",
+          "properties": {
+            "dedupUnchangedReads": {
+              "description": "Return a placeholder for repeated reads of unchanged files or identical line ranges. Disable to return the text again, which may increase token usage.",
+              "type": "boolean",
+              "default": true
+            }
+          }
+        },
         "listDirectory": {
           "description": "Settings for the built-in list_directory tool. Opt-in: the tool is disabled by default because glob covers directory listing in most cases.",
           "type": "object",

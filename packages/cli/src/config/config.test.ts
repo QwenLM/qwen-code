@@ -5440,6 +5440,20 @@ describe('mergeExcludeTools', () => {
     },
   );
 
+  it.each([undefined, true, false])(
+    'loads tools.readFile.dedupUnchangedReads=%s without disabling the file cache',
+    async (dedupUnchangedReads) => {
+      process.argv = ['node', 'script.js'];
+      const argv = await parseArguments();
+      const settings: Settings = {
+        tools: { readFile: { dedupUnchangedReads } },
+      };
+      const config = await loadCliConfig(settings, argv, undefined, []);
+      expect(config.dedupUnchangedReads).toBe(dedupUnchangedReads ?? true);
+      expect(config.getFileReadCacheDisabled()).toBe(false);
+    },
+  );
+
   it('should default tools.listDirectory.enabled to false', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();

@@ -522,6 +522,8 @@ const RECORDED_DEFAULTS: Record<string, unknown> = {
   'tools.listDirectory.enabled': false,
   'tools.lspEnabled': false,
   'tools.mode': 'direct',
+  'tools.readFile': {},
+  'tools.readFile.dedupUnchangedReads': true,
   'tools.sandbox': undefined,
   'tools.sandboxImage': undefined,
   'tools.shell': {},
