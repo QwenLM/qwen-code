@@ -97,6 +97,12 @@ export const OUTPUT_LANGUAGE_TABLE: readonly OutputLanguageEntry[] = [
     fullName: 'Arabic',
     nativeName: 'العربية',
   },
+  {
+    code: 'sv',
+    id: 'sv-SE',
+    fullName: 'Swedish',
+    nativeName: 'Svenska',
+  },
 ];
 
 /**

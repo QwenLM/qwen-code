@@ -23,6 +23,7 @@ vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
       de: 'German',
       ja: 'Japanese',
       pt: 'Portuguese',
+      sv: 'Swedish',
     };
     return map[locale] || 'English';
   }),
@@ -706,6 +707,21 @@ describe('languageCommand', () => {
       );
     });
 
+    it('should normalize locale code "sv" to "Swedish"', async () => {
+      if (!languageCommand.action) {
+        throw new Error('The language command must have an action.');
+      }
+
+      await languageCommand.action(mockContext, 'output sv');
+
+      // Verify setting was saved with normalized value
+      expect(mockContext.services.settings?.setValue).toHaveBeenCalledWith(
+        expect.anything(),
+        'general.outputLanguage',
+        'Swedish',
+      );
+    });
+
     it('should save the setting and report success on a valid argument', async () => {
       if (!languageCommand.action) {
         throw new Error('The language command must have an action.');
@@ -931,6 +947,24 @@ describe('languageCommand', () => {
       const result = await arSASubcommand.action(mockContext, '');
 
       expect(i18n.setLanguageAsync).toHaveBeenCalledWith('ar');
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'info',
+        content: expect.stringContaining('UI language changed'),
+      });
+    });
+
+    const svSESubcommand = uiSubcommand?.subCommands?.find(
+      (c) => c.name === 'sv-SE',
+    );
+    it('sv-SE action should set Swedish', async () => {
+      if (!svSESubcommand?.action) {
+        throw new Error('sv-SE subcommand must have an action.');
+      }
+
+      const result = await svSESubcommand.action(mockContext, '');
+
+      expect(i18n.setLanguageAsync).toHaveBeenCalledWith('sv');
       expect(result).toEqual({
         type: 'message',
         messageType: 'info',
