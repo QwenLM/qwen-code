@@ -208,7 +208,7 @@ qwen daemon logs --port 4170 --source daemon --follow
 qwen daemon logs --port 4170 --source server --lines 100
 qwen daemon logs --port 4170 --source harness --follow
 
-# 优雅停止（为前门 + Harness + Java/H2 提供 25 秒优雅停机窗口）
+# 优雅停止（为前门 + Harness + Java/H2 提供 40 秒优雅停机窗口）
 qwen daemon stop --port 4170
 
 # 原地重启（自动回放端口、监听地址、数据目录、审批模式与启动工作区）

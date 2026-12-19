@@ -585,4 +585,111 @@ describe('managed-local pure gateway', () => {
     });
     expect(wssBadScheme.status).toBe(403);
   });
+
+  it('serves pre-auth WebShell document navigations, /index.html, and /mcp-app-sandbox while leaving JSON/POST/unknown routes token-gated', async () => {
+    gateway = await startGateway();
+
+    // Direct /index.html shell load works pre-auth with managed marker.
+    const indexHtmlRes = await fetch(`${gateway.url}/index.html`);
+    expect(indexHtmlRes.status).toBe(200);
+    expect(indexHtmlRes.headers.get('Content-Type')).toContain('text/html');
+    expect(await indexHtmlRes.text()).toContain(
+      '<meta name="qwen-managed-app" content="true">',
+    );
+
+    // Pre-auth document navigations for page paths & session deep links return HTML.
+    for (const docPath of ['/settings', '/plugins', '/session/sess-123']) {
+      const navRes = await fetch(`${gateway.url}${docPath}`, {
+        headers: {
+          Accept: 'text/html,application/xhtml+xml',
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Dest': 'document',
+        },
+      });
+      expect(
+        { docPath, status: navRes.status },
+        `document nav ${docPath}`,
+      ).toEqual({ docPath, status: 200 });
+      expect(navRes.headers.get('Content-Type')).toContain('text/html');
+      expect(await navRes.text()).toContain(
+        '<meta name="qwen-managed-app" content="true">',
+      );
+
+      // Programmatic JSON fetches and writes on the same path stay 401.
+      const jsonRes = await fetch(`${gateway.url}${docPath}`, {
+        headers: { Accept: 'application/json' },
+      });
+      expect({ docPath, status: jsonRes.status }).toEqual({
+        docPath,
+        status: 401,
+      });
+
+      const postRes = await fetch(`${gateway.url}${docPath}`, {
+        method: 'POST',
+        headers: { Accept: 'text/html' },
+      });
+      expect({ docPath, status: postRes.status }).toEqual({
+        docPath,
+        status: 401,
+      });
+    }
+
+    // Unknown document navigation and writes to /assets/* stay behind bearerAuth.
+    const unknownNav = await fetch(`${gateway.url}/unknown-deep-link`, {
+      headers: {
+        Accept: 'text/html',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Dest': 'document',
+      },
+    });
+    expect(unknownNav.status).toBe(401);
+
+    const postAsset = await fetch(`${gateway.url}/assets/app.js`, {
+      method: 'POST',
+    });
+    expect(postAsset.status).toBe(401);
+
+    // Pre-auth /mcp-app-sandbox returns 302 redirect to an isolated localhost origin.
+    const sandboxRes = await fetch(
+      `${gateway.url}/mcp-app-sandbox?hostOrigin=${encodeURIComponent(gateway.url)}`,
+      { redirect: 'manual' },
+    );
+    expect(sandboxRes.status).toBe(302);
+    expect(sandboxRes.headers.get('Location')).toMatch(
+      /^http:\/\/[0-9a-f-]+\.localhost:\d+\/mcp-app-sandbox$/u,
+    );
+  });
+
+  it('normalizes bracketed IPv6 hostnames ([::1]) when binding and serves /health', async () => {
+    try {
+      gateway = await startGateway({ hostname: '[::1]' });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EADDRNOTAVAIL' || code === 'EAFNOSUPPORT') {
+        // Host kernel has IPv6 disabled; syntax normalization still must not throw ENOTFOUND.
+        return;
+      }
+      throw error;
+    }
+
+    expect(gateway.url).toBe(`http://[::1]:${gateway.port}`);
+    const unauth = await fetch(`${gateway.url}/health`);
+    expect(unauth.status).toBe(401);
+    const authed = await authedFetch('/health');
+    expect(authed.status).toBe(200);
+    expect(await authed.json()).toEqual({ status: 'ok' });
+
+    const discoveries = readDaemonDiscoveries(discoveryDir);
+    expect(discoveries.entries).toHaveLength(1);
+    expect(discoveries.entries[0]!.record).toMatchObject({
+      hostname: '[::1]',
+      url: `http://[::1]:${gateway.port}`,
+      managedLocal: {
+        enabled: true,
+        dataDirectory: dataDir,
+        approvalMode: 'auto-edit',
+        managedOnly: true,
+      },
+    });
+  });
 });

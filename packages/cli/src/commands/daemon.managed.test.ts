@@ -970,11 +970,11 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       },
     );
 
-    it('uses a 25s graceful shutdown window for managedLocal daemons and 10s for plain daemons', () => {
+    it('uses a 40s graceful shutdown window for managedLocal daemons and 10s for plain daemons', () => {
       expect(stopTimeoutForRecord(makeManagedRecord())).toBe(
         MANAGED_STOP_TIMEOUT_MS,
       );
-      expect(MANAGED_STOP_TIMEOUT_MS).toBe(25_000);
+      expect(MANAGED_STOP_TIMEOUT_MS).toBe(40_000);
       expect(
         stopTimeoutForRecord(makeManagedRecord({ managedLocal: undefined })),
       ).toBe(10_000);

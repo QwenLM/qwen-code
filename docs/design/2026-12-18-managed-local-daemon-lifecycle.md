@@ -142,7 +142,7 @@ In `packages/cli/src/serve/managed-local-serve.ts`, startup executes strictly in
 | ----------------------------- | ------------ | -------------------- | ----------------------------------------------------------- |
 | Discovery publish wait        | 30 s         | 120 s                | Covers Java JVM boot + Flyway + Hosted Harness readiness    |
 | `--wait` readiness wait       | 30 s         | 120 s                | Covers full runtime mount after discovery publish           |
-| Graceful `daemon stop` window | 10 s         | 25 s                 | Covers front-door + Harness + Java/H2 graceful shutdown     |
+| Graceful `daemon stop` window | 10 s         | 40 s                 | Covers front-door + Harness + Java/H2 35 s child grace      |
 | Unwaited settle grace window  | 3 s          | 3 s                  | Catches immediate post-listen `startRuntime()` crashes fast |
 
 If the detached child exits before publishing a discovery record, the discovery wait loop breaks immediately on `child.exitCode !== null || child.signalCode !== null`, reports the exit code/signal, and prints the trailing 40 lines of the startup log instead of waiting out the full 120 s timeout.

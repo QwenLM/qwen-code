@@ -28,7 +28,7 @@ import { isLoopbackBind } from '../serve/loopback-binds.js';
 
 export const MANAGED_START_TIMEOUT_MS = 120_000;
 export const MANAGED_START_READY_TIMEOUT_MS = 120_000;
-export const MANAGED_STOP_TIMEOUT_MS = 25_000;
+export const MANAGED_STOP_TIMEOUT_MS = 40_000;
 export const DAEMON_DETAIL_AUTH_REQUIRED =
   'auth required; set QWEN_SERVER_TOKEN';
 

@@ -56,20 +56,15 @@ import {
   installRemoteSelfOriginMiddleware,
   installSelfOriginStripMiddleware,
 } from './server/self-origin.js';
+import { normalizeServeListenHostname } from './serve-option-validation.js';
 import {
   loadServingTlsFiles,
   type ServingTlsFiles,
 } from './serving-tls-options.js';
-import { WEB_SHELL_PWA_ASSETS } from './web-shell-preauth.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import { mountWebShellAssets } from './web-shell-static.js';
 
 const MAX_PORT_RETRIES = 20;
-const PUBLIC_STATIC_EXACT_PATHS = new Set<string>([
-  '/',
-  '/index.html',
-  ...WEB_SHELL_PWA_ASSETS.map(({ route }) => route),
-]);
 
 export interface ManagedLocalGatewayOptions {
   port: number;
@@ -99,7 +94,7 @@ function isAllowedLoopbackHost(
   hostname: string,
   port: number,
 ): boolean {
-  const boundHost = formatHostForAuthority(hostname);
+  const boundHost = formatHostForAuthority(hostname).toLowerCase();
   const allowed = new Set<string>([
     `localhost:${port}`,
     `127.0.0.1:${port}`,
@@ -259,7 +254,13 @@ export async function startManagedLocalGateway(
   if (!webShellDir) {
     throw new Error('The Managed distribution requires built WebShell assets.');
   }
+  const listenHostname = normalizeServeListenHostname(options.hostname);
   const allowedOrigins = parseAllowOriginPatterns(options.allowOrigins ?? []);
+  const webShellFrameAncestors = (options.allowOrigins ?? []).filter(
+    (origin) =>
+      origin.startsWith('chrome-extension://') ||
+      origin.startsWith('moz-extension://'),
+  );
   const tlsFiles =
     options.tlsFiles ?? loadServingTlsFiles(options.tlsCert, options.tlsKey);
   const managedWebOptions: ManagedLocalWebOptions = {
@@ -286,17 +287,36 @@ export async function startManagedLocalGateway(
 
   const assets = express();
   assets.disable('x-powered-by');
-  mountWebShellAssets(assets, webShellDir, [], false, true);
+  mountWebShellAssets(assets, webShellDir, webShellFrameAncestors, false, true);
   app.use((req, res, next) => {
-    if (
-      (req.method === 'GET' || req.method === 'HEAD') &&
-      (PUBLIC_STATIC_EXACT_PATHS.has(req.path) ||
-        req.path.startsWith('/assets/'))
-    ) {
+    if (req.method === 'GET' || req.method === 'HEAD') {
       assets(req, res, next);
       return;
     }
     next();
+  });
+
+  // process-global: pre-auth MCP App iframe sandbox proxy (matches createServeApp)
+  const mcpAppSandboxHandle = mountLazyRoutes(app, {
+    match: (req) => /^\/mcp-app-sandbox\/?$/i.test(req.path),
+    register: async (router) =>
+      (await import('./mcp-app-sandbox.js')).mountMcpAppSandbox(
+        router,
+        (origin, req) => {
+          if (originIsExplicitlyAllowed(allowedOrigins, origin)) return true;
+          const hostHeader = req.headers.host;
+          if (!hostHeader) return false;
+          const scheme =
+            req.socket instanceof TLSSocket && req.socket.encrypted
+              ? 'https'
+              : 'http';
+          try {
+            return origin === new URL(`${scheme}://${hostHeader}`).origin;
+          } catch {
+            return false;
+          }
+        },
+      ),
   });
 
   app.use(bearerAuth(token));
@@ -413,7 +433,7 @@ export async function startManagedLocalGateway(
   const bound = await listenWithBoundedRetry(
     server,
     options.port,
-    options.hostname,
+    listenHostname,
   );
   actualPort = bound.port;
 
@@ -509,6 +529,7 @@ export async function startManagedLocalGateway(
       closePromise ??= (async () => {
         process.off('exit', cleanupDiscovery);
         cleanupDiscovery();
+        await mcpAppSandboxHandle.stop();
         for (const socket of upgradedSockets) {
           socket.destroy();
         }

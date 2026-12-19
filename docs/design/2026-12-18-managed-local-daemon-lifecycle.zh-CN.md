@@ -142,7 +142,7 @@ export interface DaemonDiscoveryManagedLocal {
 | ---------------------- | ----------- | -------------------- | ------------------------------------------------------ |
 | 发现记录发布等待       | 30s         | 120s                 | 覆盖 Java JVM 启动 + Flyway 迁移 + Hosted Harness 就绪 |
 | `--wait` 就绪等待      | 30s         | 120s                 | 覆盖发现记录发布后的完整前门 runtime 挂载              |
-| `daemon stop` 优雅退出 | 10s         | 25s                  | 覆盖前门 + Harness + Java/H2 优雅落盘停机              |
+| `daemon stop` 优雅退出 | 10s         | 40s                  | 覆盖前门 + Harness + Java/H2 35s 子进程优雅宽限        |
 | 未传 `--wait` 稳定窗口 | 3s          | 3s                   | 快速捕获监听后 `startRuntime()` 立即崩溃的失败         |
 
 若分离启动的子进程在发布发现记录前提前退出，等待循环会立即因 `child.exitCode !== null || child.signalCode !== null` 中止，直接报告退出码/信号并打印启动日志末尾 40 行，而不会空等 120 秒。

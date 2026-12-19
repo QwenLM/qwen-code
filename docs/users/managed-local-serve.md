@@ -246,7 +246,7 @@ qwen daemon logs --port 4170 --source daemon --follow
 qwen daemon logs --port 4170 --source server --lines 100
 qwen daemon logs --port 4170 --source harness --follow
 
-# Gracefully stop (25s graceful window for front door + Harness + Java/H2)
+# Gracefully stop (40s graceful window for front door + Harness + Java/H2)
 qwen daemon stop --port 4170
 
 # Restart in place, replaying recorded port, hostname, data dir, approval mode, and workspaces
