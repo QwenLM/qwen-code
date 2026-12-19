@@ -47,6 +47,7 @@ vi.mock('./managed-local-runtime.js', () => ({
     cliEntry: '/package/cli.js',
     serverSha256: 'f'.repeat(64),
   }),
+  readManagedLocalRuntimeMetadata: async () => ({}),
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
@@ -209,6 +210,31 @@ describe('Managed local service environment', () => {
     });
     expect(environment['GIT_CEILING_DIRECTORIES']).toBe(
       `/existing/ceiling${path.delimiter}/private/data`,
+    );
+  });
+
+  it('preserves an empty GIT_CEILING_DIRECTORIES entry that disables symlink resolution', () => {
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', `${path.delimiter}/slow/nfs/mount`);
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: 'local-id',
+      publicToken: 'public',
+      harnessToken: 'harness',
+      brokerToken: 'broker',
+      signingKey: 'signing',
+      writerBindingKey: 'writer',
+      runtimeCredentialKey: 'runtime-key',
+      capabilityDigest: 'sha256:digest',
+      javaPort: 5011,
+      harnessPort: 5012,
+    };
+    const environment = managedLocalJavaEnvironment(state, '/private/data', {
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    expect(environment['GIT_CEILING_DIRECTORIES']).toBe(
+      `${path.delimiter}/slow/nfs/mount${path.delimiter}/private/data`,
     );
   });
 
@@ -430,6 +456,12 @@ describe('Managed local startup supervision', () => {
                 startedAt: expect.any(String),
                 javaPid: children[1]!.pid,
                 harnessPid: children[0]!.pid,
+                // Ensured manifests are empty on a fresh data dir, so neither
+                // bridge is active even though both manifest paths exist.
+                runtimeInfo: expect.objectContaining({
+                  mcpManifestActive: false,
+                  hookManifestActive: false,
+                }),
                 redactedSecrets: expect.arrayContaining([
                   state.publicToken,
                   state.signingKey,

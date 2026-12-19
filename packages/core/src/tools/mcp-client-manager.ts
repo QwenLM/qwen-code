@@ -617,6 +617,7 @@ export class McpClientManager {
    */
   private stopTimedOut = false;
   private bundledLazyRegistered = false;
+  private bundledStaticRegistered = false;
   private bundledLazyConfigKey?: string;
   private bundledLastSpawnFailed = false;
   private bundledConnectInFlight?: Promise<McpClient>;
@@ -1202,17 +1203,19 @@ export class McpClientManager {
     if (this.pool) {
       return this.discoverAllMcpToolsViaPool(cliConfig, { incremental: false });
     }
-    const hadBundledLazy = this.bundledLazyRegistered;
+    const hadBundledStatic =
+      this.bundledLazyRegistered || this.bundledStaticRegistered;
     await this.stop();
 
     const servers = this.getEffectiveMcpServers();
     if (
-      hadBundledLazy &&
+      hadBundledStatic &&
       (!servers[BUNDLED_GENERATED_UI_SERVER] ||
         cliConfig.isMcpServerDisabled(BUNDLED_GENERATED_UI_SERVER) ||
         cliConfig.isMcpServerPendingApproval?.(BUNDLED_GENERATED_UI_SERVER) ||
         !this.isLazyBundledGeneratedUi(BUNDLED_GENERATED_UI_SERVER, cliConfig))
     ) {
+      this.bundledStaticRegistered = false;
       this.purgeServerRegistries(BUNDLED_GENERATED_UI_SERVER);
       if (!this.toolRegistry.mcpStatusIsolated) {
         removeMCPServerStatus(BUNDLED_GENERATED_UI_SERVER);
@@ -1405,6 +1408,7 @@ export class McpClientManager {
       if (
         serverName === BUNDLED_GENERATED_UI_SERVER &&
         (this.bundledLazyRegistered ||
+          this.bundledStaticRegistered ||
           this.clients.has(BUNDLED_GENERATED_UI_SERVER) ||
           this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER))
       ) {
@@ -1844,7 +1848,7 @@ export class McpClientManager {
         }
       }
       if (
-        this.bundledLazyRegistered &&
+        (this.bundledLazyRegistered || this.bundledStaticRegistered) &&
         (!desiredIds.has(BUNDLED_GENERATED_UI_SERVER) ||
           !this.isLazyBundledGeneratedUi(
             BUNDLED_GENERATED_UI_SERVER,
@@ -2521,7 +2525,7 @@ export class McpClientManager {
       // Find servers that are new or have changed configuration
       const serversToUpdate: string[] = [];
       const currentServerNames = new Set(this.clients.keys());
-      if (this.bundledLazyRegistered) {
+      if (this.bundledLazyRegistered || this.bundledStaticRegistered) {
         currentServerNames.add(BUNDLED_GENERATED_UI_SERVER);
       }
 
@@ -2569,7 +2573,8 @@ export class McpClientManager {
           // status so the Footer pill stops counting it.
           if (
             this.clients.has(name) ||
-            (name === BUNDLED_GENERATED_UI_SERVER && this.bundledLazyRegistered)
+            (name === BUNDLED_GENERATED_UI_SERVER &&
+              (this.bundledLazyRegistered || this.bundledStaticRegistered))
           ) {
             await this.removeServer(name);
           }
@@ -2981,6 +2986,7 @@ export class McpClientManager {
    */
   private async removeServer(serverName: string): Promise<void> {
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {
+      this.bundledStaticRegistered = false;
       this.resetBundledGeneratedUiState(false);
     }
     const client = this.clients.get(serverName);
@@ -3829,6 +3835,7 @@ export class McpClientManager {
     this.bundledLastSpawnFailed = false;
     this.bundledConnectInFlight = undefined;
     if (purge) {
+      this.bundledStaticRegistered = false;
       this.purgeServerRegistries(BUNDLED_GENERATED_UI_SERVER);
       if (!this.toolRegistry.mcpStatusIsolated) {
         removeMCPServerStatus(BUNDLED_GENERATED_UI_SERVER);
@@ -3905,6 +3912,7 @@ export class McpClientManager {
       this.bundledConnectInFlight = undefined;
     }
     this.bundledLazyRegistered = true;
+    this.bundledStaticRegistered = true;
     this.bundledLazyConfigKey = desiredKey;
     this.toolRegistry.removeMcpToolsByServer(BUNDLED_GENERATED_UI_SERVER);
     const tool = createBundledGeneratedUiTool(

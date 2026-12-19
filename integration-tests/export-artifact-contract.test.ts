@@ -44,7 +44,7 @@ vi.mock('@qwen-code/qwen-code-core/services/sessionService.js', () => ({
   },
 }));
 
-vi.mock('../packages/cli/src/ui/utils/export/index.js', () => ({
+vi.mock('@qwen-code/serve/support/ui/utils/export/index.js', () => ({
   collectSessionData: vi.fn(async () => ({
     sessionId: 'contract-session',
     startTime: '2026-09-18T00:00:00.000Z',
