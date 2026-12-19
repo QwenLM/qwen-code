@@ -5,6 +5,9 @@
  */
 
 import { useState } from 'react';
+import { isIosBrowser } from '../utils/iosBrowser';
+
+export { isIosBrowser };
 
 /**
  * Matches devices whose primary interaction is a touchscreen with no hover —

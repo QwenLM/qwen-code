@@ -11,6 +11,7 @@
 
 import {
   expect,
+  isIosMobileProject,
   test,
   type Locator,
   type Page,
@@ -852,9 +853,9 @@ test('anchors the empty mobile composer with the textarea backend', async ({
   const layout = await emptyMobileComposerLayout(page);
   expectEmptyMobileComposerAnchored(layout);
 
-  // The bottom-anchored compact layout above is gated on the visual viewport
+  // The bottom-anchored compact layout above is gated on the content box
   // actually being occluded. With no keyboard open the group must stay
-  // vertically centred, so this pins the `inset > 0` half of the toggle:
+  // vertically centred, so this pins the `contentInset > 0` half of the toggle:
   // forcing the attribute on would bottom-anchor a phone that has no keyboard.
   const unoccluded = await page
     .getByTestId('chat-pane-container')
@@ -1611,13 +1612,14 @@ function minEditingKeyWidth(viewportWidth: number): number {
 }
 
 for (const width of [390, 320, 310, 240]) {
-  test(`editing row keeps all 8 editing keys on one row at ${width}px @smoke`, async ({
+  test(`editing row keeps every editing key on one row at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     const scenario = createWebShellDaemonScenario();
     const daemon = await installScenario(page, scenario, testInfo);
     await gotoSession(page, scenario, daemon);
+    const isIosProject = isIosMobileProject(testInfo);
     const textarea = page.locator(COMPOSER_TEXTAREA);
     await textarea.fill('当前草稿 😀\nsecond line');
     const buttons = page
@@ -1628,8 +1630,8 @@ for (const width of [390, 320, 310, 240]) {
     ).toHaveCount(1);
     await expect(
       page.getByRole('button', { name: 'Hide keyboard', exact: true }),
-    ).toHaveCount(1);
-    expect(await buttons.count()).toBe(8);
+    ).toHaveCount(isIosProject ? 0 : 1);
+    expect(await buttons.count()).toBe(isIosProject ? 7 : 8);
     const row = page.locator('[data-web-shell-mobile-editing-actions]');
     const rowBox = (await row.boundingBox())!;
     const boxes = await Promise.all(
@@ -1701,7 +1703,7 @@ test('mobile editing preserves draft, selection and keyboard dismissal @smoke', 
       element.selectionEnd,
     ]),
   ).toEqual([2, 6]);
-  await page.getByRole('button', { name: 'Hide keyboard' }).tap();
+  await dismissMobileKeyboard(page, textarea, testInfo);
   await expect(textarea).not.toBeFocused();
   await expect(textarea).toHaveValue('edited 😀\nsecond line');
   expect(daemon.promptRequests()).toHaveLength(0);
@@ -2044,13 +2046,39 @@ test('mobile context icon is centered in a compact toolbar target @smoke', async
     .toBe(true);
 });
 
+async function dismissMobileKeyboard(
+  page: Page,
+  textarea: Locator,
+  info: TestInfo,
+) {
+  const btn = page.getByRole('button', { name: 'Hide keyboard', exact: true });
+  if (isIosMobileProject(info)) {
+    await expect(btn).toHaveCount(0);
+    await textarea.evaluate((el) => el.blur());
+    return null;
+  }
+  await expect(btn).toBeVisible();
+  const box = (await btn.boundingBox())!;
+  await btn.tap();
+  return box;
+}
+
+const expectBlurredHideKeyboard = (scope: Locator, isIos: boolean) =>
+  isIos
+    ? expect(scope.locator('button[aria-label="Hide keyboard"]')).toHaveCount(0)
+    : expect(scope.locator('button[aria-label="Hide keyboard"]')).toHaveCSS(
+        'visibility',
+        'hidden',
+      );
+
 async function expectInlineEditingKeysUsable(
   actions: Locator,
   editingKeys: Locator,
   viewportWidth: number,
+  expectedCount = 8,
 ) {
   const buttons = await editingKeys.locator('button').all();
-  expect(buttons).toHaveLength(8);
+  expect(buttons).toHaveLength(expectedCount);
   const actionsBox = (await actions.boundingBox())!;
   const minKeyWidth = minEditingKeyWidth(viewportWidth);
   const boxes = await Promise.all(
@@ -2137,6 +2165,7 @@ test('iPad touch composer shares the single editing row with workspace and git w
     actions,
     actions.locator('[data-web-shell-mobile-editing-keys]'),
     1024,
+    isIosMobileProject(testInfo) ? 7 : 8,
   );
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
     1024,
@@ -2308,8 +2337,11 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
       ).toBeVisible();
     }
 
+    const isIosProject = isIosMobileProject(testInfo);
     await textarea.tap();
-    await expect(keyboard).toBeVisible();
+    await (isIosProject
+      ? expect(keyboard).toHaveCount(0)
+      : expect(keyboard).toBeVisible());
     const focusedEditingHeight = (await editingKeys.boundingBox())!.height;
     if (width >= 460) {
       expect(
@@ -2319,7 +2351,12 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
       expect(focusedEditingHeight).toBeGreaterThan(0);
     }
 
-    await expectInlineEditingKeysUsable(actions, editingKeys, width);
+    await expectInlineEditingKeysUsable(
+      actions,
+      editingKeys,
+      width,
+      isIosProject ? 7 : 8,
+    );
 
     if (width >= 460) {
       const workspaceBox = (await workspace.boundingBox())!;
@@ -2344,10 +2381,7 @@ for (const width of [240, 310, 320, 345, 390, 460, 480]) {
     }
 
     await textarea.evaluate((element) => element.blur());
-    await expect(keyboard).toBeHidden();
-    await expect(
-      composer.locator('button[aria-label="Hide keyboard"]'),
-    ).toHaveCSS('visibility', 'hidden');
+    await expectBlurredHideKeyboard(composer, isIosProject);
 
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth),
@@ -2735,7 +2769,7 @@ for (const width of [240, 360]) {
     ).toHaveCount(0);
 
     const buttons = actions.getByRole('button');
-    await expect(buttons).toHaveCount(8);
+    await expect(buttons).toHaveCount(isIosMobileProject(testInfo) ? 7 : 8);
     const actionBox = (await actions.boundingBox())!;
     for (const button of await buttons.all()) {
       const box = (await button.boundingBox())!;
@@ -2820,33 +2854,27 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await expect(messageList).toContainText('Detailed answer 12');
 
-  // Focus textarea -> slot 6 shows Hide keyboard.
+  // Focus textarea -> non-iOS shows Hide keyboard in slot 6; iOS omits it.
   await textarea.fill('unsent reading draft');
-  const hideKeyboard = page.getByRole('button', {
-    name: 'Hide keyboard',
-    exact: true,
-  });
-  await expect(hideKeyboard).toBeVisible();
   await expect(
     page.locator('[data-web-shell-mobile-collapse-composer]'),
   ).toHaveCount(0);
-  const slot6FocusedBox = (await hideKeyboard.boundingBox())!;
-
-  // First tap dismisses the keyboard; slot 6 switches in place to Hide input.
-  await hideKeyboard.tap();
+  const slot6FocusedBox = await dismissMobileKeyboard(page, textarea, testInfo);
   await expect(textarea).not.toBeFocused();
   const collapseButton = page.locator(
     '[data-web-shell-mobile-collapse-composer]',
   );
   await expect(collapseButton).toBeVisible();
   await expect(collapseButton).toHaveAttribute('aria-label', 'Hide input');
-  const slot6BlurredBox = (await collapseButton.boundingBox())!;
-  expect(Math.abs(slot6BlurredBox.x - slot6FocusedBox.x)).toBeLessThanOrEqual(
-    1.5,
-  );
-  expect(Math.abs(slot6BlurredBox.y - slot6FocusedBox.y)).toBeLessThanOrEqual(
-    1.5,
-  );
+  if (slot6FocusedBox) {
+    const slot6BlurredBox = (await collapseButton.boundingBox())!;
+    expect(Math.abs(slot6BlurredBox.x - slot6FocusedBox.x)).toBeLessThanOrEqual(
+      1.5,
+    );
+    expect(Math.abs(slot6BlurredBox.y - slot6FocusedBox.y)).toBeLessThanOrEqual(
+      1.5,
+    );
+  }
 
   await page.screenshot({
     path: testInfo.outputPath('mobile-composer-before-collapse.png'),
@@ -3301,11 +3329,10 @@ test('collapsed mobile composer auto-expands on SPA session switch and omits Hid
   await expect(
     page.locator('[data-web-shell-collapsed-composer-fab]'),
   ).toHaveCount(0);
-  await expect(
-    page.locator(
-      '[data-web-shell-composer] button[aria-label="Hide keyboard"]',
-    ),
-  ).toHaveCSS('visibility', 'hidden');
+  await expectBlurredHideKeyboard(
+    page.locator('[data-web-shell-composer]'),
+    isIosMobileProject(testInfo),
+  );
 });
 
 test('collapsed mobile composer shows attachment draft dot, suspends during approval cards, and stays absent on desktop @smoke', async ({

@@ -110,6 +110,7 @@ import {
 } from '../utils/popoverRoom';
 import {
   isCoarsePointerDevice,
+  isIosBrowser,
   MODEL_SHEET_QUERY,
 } from '../hooks/useIsTouchComposer';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
@@ -2823,39 +2824,39 @@ export const ChatEditor = memo(
     }, [onSkillsOpenChange, skillsOpen]);
     const hasAtMenu = Boolean(atMenu);
     const editorViewRef = core.viewRef;
-    const slashPanelPointerActiveRef = useRef(false);
-    const slashPanelPointerTimerRef = useRef<number | null>(null);
-    const clearSlashPanelPointerState = useCallback(() => {
-      if (slashPanelPointerTimerRef.current !== null) {
-        window.clearTimeout(slashPanelPointerTimerRef.current);
-        slashPanelPointerTimerRef.current = null;
+    const panelPointerActiveRef = useRef(false);
+    const panelPointerTimerRef = useRef<number | null>(null);
+    const clearPanelPointerState = useCallback(() => {
+      if (panelPointerTimerRef.current !== null) {
+        window.clearTimeout(panelPointerTimerRef.current);
+        panelPointerTimerRef.current = null;
       }
-      slashPanelPointerActiveRef.current = false;
+      panelPointerActiveRef.current = false;
     }, []);
-    const markSlashPanelPointerStart = useCallback(() => {
-      if (slashPanelPointerTimerRef.current !== null) {
-        window.clearTimeout(slashPanelPointerTimerRef.current);
-        slashPanelPointerTimerRef.current = null;
+    const markPanelPointerStart = useCallback(() => {
+      if (panelPointerTimerRef.current !== null) {
+        window.clearTimeout(panelPointerTimerRef.current);
+        panelPointerTimerRef.current = null;
       }
-      slashPanelPointerActiveRef.current = true;
+      panelPointerActiveRef.current = true;
     }, []);
-    const markSlashPanelPointerEnd = useCallback(() => {
-      if (slashPanelPointerTimerRef.current !== null) {
-        window.clearTimeout(slashPanelPointerTimerRef.current);
+    const markPanelPointerEnd = useCallback(() => {
+      if (panelPointerTimerRef.current !== null) {
+        window.clearTimeout(panelPointerTimerRef.current);
       }
       // iOS Safari can blur the textarea between touchend and synthetic click;
-      // keep the menu open across that brief gap so tapping a skill registers.
-      slashPanelPointerTimerRef.current = window.setTimeout(() => {
-        slashPanelPointerTimerRef.current = null;
-        slashPanelPointerActiveRef.current = false;
+      // keep the open panel across that brief gap so tapping a row registers.
+      panelPointerTimerRef.current = window.setTimeout(() => {
+        panelPointerTimerRef.current = null;
+        panelPointerActiveRef.current = false;
       }, 400);
     }, []);
     useEffect(() => {
-      if (!hasSlashMenu) {
-        clearSlashPanelPointerState();
+      if (!hasSlashMenu && !hasAtMenu) {
+        clearPanelPointerState();
       }
-    }, [clearSlashPanelPointerState, hasSlashMenu]);
-    useEffect(() => clearSlashPanelPointerState, [clearSlashPanelPointerState]);
+    }, [clearPanelPointerState, hasAtMenu, hasSlashMenu]);
+    useEffect(() => clearPanelPointerState, [clearPanelPointerState]);
 
     useEffect(() => {
       if (!hasSlashMenu && !hasAtMenu) return;
@@ -4529,7 +4530,7 @@ export const ChatEditor = memo(
               }}
               onKeyDown={core.mobileComposer.onKeyDown}
               onFocus={() => {
-                clearSlashPanelPointerState();
+                clearPanelPointerState();
                 setMobileFocused(true);
                 core.mobileComposer?.onFocus?.();
               }}
@@ -4537,11 +4538,20 @@ export const ChatEditor = memo(
                 setMobileFocused(false);
                 const nextTarget = event.relatedTarget;
                 const keepSlashMenu =
-                  slashPanelPointerActiveRef.current ||
-                  (nextTarget instanceof Node &&
-                    (slashPanelRef.current?.contains(nextTarget) ||
-                      slashDetailRef.current?.contains(nextTarget)));
-                core.mobileComposer?.onBlur(event, { keepSlashMenu });
+                  hasSlashMenu &&
+                  (panelPointerActiveRef.current ||
+                    (nextTarget instanceof Node &&
+                      (slashPanelRef.current?.contains(nextTarget) ||
+                        slashDetailRef.current?.contains(nextTarget))));
+                const keepAtMenu =
+                  hasAtMenu &&
+                  (panelPointerActiveRef.current ||
+                    (nextTarget instanceof Node &&
+                      atPanelRef.current?.contains(nextTarget)));
+                core.mobileComposer?.onBlur(event, {
+                  keepSlashMenu,
+                  keepAtMenu,
+                });
               }}
               placeholder={
                 canHold &&
@@ -5198,12 +5208,12 @@ export const ChatEditor = memo(
                 detailRef={slashDetailRef}
                 compact={compactOverlays}
                 mobile={isMobile}
-                onPanelInteractStart={markSlashPanelPointerStart}
-                onPanelInteractEnd={markSlashPanelPointerEnd}
+                onPanelInteractStart={markPanelPointerStart}
+                onPanelInteractEnd={markPanelPointerEnd}
                 onClose={core.closeSlashMenu}
                 onSelect={core.selectSlashCompletion}
                 onAccept={(index) => {
-                  clearSlashPanelPointerState();
+                  clearPanelPointerState();
                   return core.acceptSlashCompletion(index, true);
                 }}
               />
@@ -5226,6 +5236,8 @@ export const ChatEditor = memo(
                 }}
                 onSearch={core.updateAtSearch}
                 onSelectTab={core.selectAtTab}
+                onPanelInteractStart={markPanelPointerStart}
+                onPanelInteractEnd={markPanelPointerEnd}
               />
             )}
             {core.mobileComposer && !isSimple && !mobileVoiceActive && (
@@ -5353,7 +5365,7 @@ export const ChatEditor = memo(
                         data-web-shell-mobile-collapse-composer
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
-                          clearSlashPanelPointerState();
+                          clearPanelPointerState();
                           core.closeSlashMenu();
                           core.closeAtMenu();
                           if (searchMode) closeSearch(true, false);
@@ -5366,7 +5378,7 @@ export const ChatEditor = memo(
                       >
                         <PanelBottomCloseIcon />
                       </button>
-                    ) : (
+                    ) : isIosBrowser() ? null : (
                       <button
                         key="mobile-hide-keyboard"
                         type="button"
@@ -5378,7 +5390,7 @@ export const ChatEditor = memo(
                         aria-label={t('composerMobile.hideKeyboard')}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
-                          clearSlashPanelPointerState();
+                          clearPanelPointerState();
                           core.closeSlashMenu();
                           core.closeAtMenu();
                           core.mobileComposer?.textareaRef.current?.blur();
@@ -5701,17 +5713,19 @@ export const ChatEditor = memo(
             >
               <div className={styles.mobileExpandedHeader}>
                 <DialogTitle>{t('composerMobile.expand')}</DialogTitle>
-                <Button
-                  variant="ghost"
-                  className="size-11"
-                  aria-label={t('composerMobile.hideKeyboard')}
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() =>
-                    core.mobileComposer?.expandedTextareaRef.current?.blur()
-                  }
-                >
-                  <KeyboardIcon />
-                </Button>
+                {!isIosBrowser() && (
+                  <Button
+                    variant="ghost"
+                    className="size-11"
+                    aria-label={t('composerMobile.hideKeyboard')}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() =>
+                      core.mobileComposer?.expandedTextareaRef.current?.blur()
+                    }
+                  >
+                    <KeyboardIcon />
+                  </Button>
+                )}
                 <Button
                   variant="ghost"
                   className="min-h-11"
