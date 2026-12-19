@@ -143,7 +143,7 @@ describe('compressed recovery boundaries', () => {
         getSessionId: () => 'session',
         getProjectRoot: () => dir,
         getCliVersion: () => 'test',
-        storage: { getProjectDir: () => dir },
+        storage: { getProjectDir: () => dir, getRuntimeBaseDir: () => dir },
         getClearContextOnIdle: () => ({ toolResultsNumToKeep: 1 }),
         getToolRegistry: () => undefined,
         getUsageStatisticsEnabled: () => false,

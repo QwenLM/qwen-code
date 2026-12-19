@@ -17,7 +17,11 @@ import {
 import { acquireSessionArchiveWriteLock } from './session-archive-write-fence.js';
 import { readSessionTitleSidecar } from './session-title-sidecar.js';
 import { SessionService } from './sessionService.js';
-import { SessionTranscriptChangedError } from './session-writer-lease.js';
+import {
+  SessionTranscriptChangedError,
+  SessionWriterConflictError,
+  SessionWriterLease,
+} from './session-writer-lease.js';
 
 const sessionId = '550e8400-e29b-41d4-a716-446655440000';
 
@@ -145,6 +149,55 @@ describe('archive fences legacy transcript writers', () => {
       'Restored title',
     );
     expect(fs.existsSync(archivedPath)).toBe(false);
+  });
+
+  it.each(['active', 'sealed'])(
+    'rejects a legacy append behind a %s writer',
+    async (state) => {
+      const { writer, content } = await seed();
+      const lease = await SessionWriterLease.acquire({
+        sessionId,
+        runtimeBaseDir: path.join(root, 'runtime'),
+        transcriptPath: livePath,
+      });
+      try {
+        if (state === 'sealed') await lease.sealForHandoff();
+        await expect(writer.assertLegacyTurnCurrent()).rejects.toBeInstanceOf(
+          SessionWriterConflictError,
+        );
+        writer.recordUserMessage('must not be persisted');
+        await expect(writer.flush()).rejects.toThrow();
+        expect(fs.readFileSync(livePath, 'utf8')).toBe(content);
+        if (state === 'active') await lease.assertOwnedAndUnchanged();
+      } finally {
+        if (!lease.isReleased) await lease.release();
+      }
+    },
+  );
+
+  it('rejects a stale parent even after the deleting recorder exits', async () => {
+    const { writer, content } = await seed();
+    const records = content
+      .trimEnd()
+      .split('\n')
+      .map((line) => JSON.parse(line) as ChatRecord);
+    const other = recorder({ records, tail: records.at(-1)!.uuid });
+    const { groups, snapshot } = await other.getMessageGroups();
+    await other.deleteMessageGroups({
+      snapshot,
+      groupIds: [groups.at(-1)!.id],
+    });
+    await other.close({ handoff: true });
+    const rewritten = fs.readFileSync(livePath, 'utf8');
+    expect(rewritten).not.toContain('Second prompt');
+    await expect(writer.assertLegacyTurnCurrent()).rejects.toBeInstanceOf(
+      SessionTranscriptChangedError,
+    );
+    writer.recordUserMessage('stale branch');
+    await expect(writer.flush()).rejects.toBeInstanceOf(
+      SessionTranscriptChangedError,
+    );
+    expect(fs.readFileSync(livePath, 'utf8')).toBe(rewritten);
   });
 
   it('does not let a pre-archive recorder obtain a writer lease after restore', async () => {

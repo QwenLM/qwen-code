@@ -37,6 +37,7 @@ import {
   AuthType,
   SessionService,
   ApprovalMode,
+  hasSessionWriterFence,
   sessionIdContext,
   type Config,
 } from '@qwen-code/qwen-code-core';
@@ -60,6 +61,43 @@ import { loadCliConfig } from '../config/config.js';
 import { Session } from './session/Session.js';
 
 describe('QwenAgent loadSession / resumeSession', () => {
+  it.each([
+    { trusted: true, fenced: true },
+    { trusted: true, fenced: false },
+    { trusted: false, fenced: true },
+  ])(
+    'selects certified restore only for a trusted parent and a fence (trusted=$trusted, fenced=$fenced)',
+    async ({ trusted, fenced }) => {
+      bindRestoreMocks({ sessionExists: true });
+      mockConfig.isSessionWriterLeaseEnabled = vi.fn(() => false);
+      const { agent, agentPromise } = await spawnAgent(
+        trusted ? 'parent' : undefined,
+      );
+      try {
+        if (trusted)
+          vi.mocked(hasSessionWriterFence).mockResolvedValueOnce(fenced);
+        await agent.loadSession({
+          cwd: '/tmp',
+          sessionId: 'persisted-1',
+          mcpServers: [],
+        });
+        expect(
+          vi.mocked(loadCliConfig).mock.calls[0]?.[0].experimental
+            ?.sessionWriterLease,
+        ).toBe(trusted && fenced);
+        if (trusted)
+          expect(hasSessionWriterFence).toHaveBeenCalledWith(
+            '/tmp/qwen-runtime-test',
+            'persisted-1',
+          );
+        else expect(hasSessionWriterFence).not.toHaveBeenCalled();
+      } finally {
+        mockConnectionState.resolve();
+        await agentPromise;
+      }
+    },
+  );
+
   it.each([
     { action: 'load', standalone: false },
     { action: 'resume', standalone: false },
