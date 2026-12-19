@@ -3157,6 +3157,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
   'sidebar.renameAiSuggestTooLarge':
     'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestNoModel':
+    'No fast model is available. Configure one in model settings, then try again.',
+  'sidebar.renameAiSuggestRateLimited':
+    'The fast model is rate limited or out of quota. Try again later or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestAuthError':
+    'The fast model rejected authentication. Check its API key or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestNetworkError':
+    'Could not reach the fast model endpoint. Check the network or endpoint and try again.',
+  'sidebar.renameAiSuggestTimeout':
+    'The fast model timed out. Try again or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'The fast model returned an unusable response. Try again or choose another fast model in model settings.',
   'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',

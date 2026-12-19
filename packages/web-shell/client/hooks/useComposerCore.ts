@@ -983,6 +983,8 @@ export interface ComposerSubmitMetadata {
   inputAnnotations?: DaemonInputAnnotation[];
   shellMode?: boolean;
   continuationCommand?: { text: string; referenceId: string };
+  draftText?: string;
+  draftTags?: readonly WebShellComposerTag[];
 }
 
 export function resolveComposerSubmission(
@@ -4478,6 +4480,8 @@ export function useComposerCore(
         ...(inputAnnotations.length > 0 ? { inputAnnotations } : {}),
         ...(isShellMode ? { shellMode: true } : {}),
         ...(continuationCommand ? { continuationCommand } : {}),
+        ...(tags.length > 0 ? { draftTags: tags } : {}),
+        draftText: text,
         isCurrentDraft,
         retainDraftDuringSessionCreation,
       },
