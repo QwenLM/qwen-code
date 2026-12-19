@@ -2264,6 +2264,27 @@ describe('runSnapshot --gate', () => {
         task: 'aaaaaaaaaaaa',
       });
 
+    it('coalesces new comments and a moved HEAD on the first fire after a fix', () => {
+      watchOf('o', 'r');
+      plantMarker();
+      own();
+      expect(mockGh).not.toHaveBeenCalled();
+      rmSync(paths().fixPath);
+      const latest = { ...withComments('I1', 'I2'), headRefOid: NEXT_HEAD };
+      respond(latest);
+      own();
+      expect(JSON.parse(mocks.stdout.mock.calls[0]![0])).toMatchObject({
+        events: expect.arrayContaining([
+          { type: 'head_moved_externally', sha: NEXT_HEAD },
+          expect.objectContaining({ id: 'I1' }),
+          expect.objectContaining({ id: 'I2' }),
+        ]),
+      });
+      respond(latest);
+      own();
+      expect(mocks.stdout).toHaveBeenCalledTimes(1);
+    });
+
     it("is another clone's when no watch here names this repository: the gate reads and prints", () => {
       // The marker's path names the PR number alone.
       plantMarker();

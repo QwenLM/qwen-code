@@ -22,6 +22,11 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
     v?.['count'] === 1 ? '1 feature' : `${v?.['count'] ?? 0} features`,
   'daemon.memory.title': 'Memory & pressure',
   'daemon.memory.pressure': 'Root pressure',
+  'daemon.memory.treePressure': 'Process tree pressure',
+  'daemon.memory.treeBreakdown': (v) =>
+    `Root ${v?.['root'] ?? ''} + children ${v?.['children'] ?? ''}`,
+  'daemon.memory.treePartialCoverage': (v) =>
+    `Partial sample lower bound (${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0} sampled)`,
   'daemon.memory.pressure.normal': 'Normal',
   'daemon.memory.pressure.soft': 'Soft',
   'daemon.memory.pressure.hard': 'Hard',
@@ -173,6 +178,20 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.full.workspace.loadFailed': 'Failed to load workspace diagnostics',
   'daemon.full.workspace.untrustedDisabled':
     'Untrusted workspaces cannot be diagnosed',
+  'daemon.perf.title': 'Runtime performance snapshot',
+  'daemon.perf.eventLoop': 'Event loop lag',
+  'daemon.perf.promptQueueWait': 'Prompt queue wait',
+  'daemon.perf.pipe': 'ACP pipe throughput',
+  'daemon.perf.mean': 'Mean',
+  'daemon.perf.max': 'Max',
+  'daemon.perf.count': 'Count',
+  'daemon.perf.last': 'Last',
+  'daemon.perf.none': 'No samples',
+  'daemon.perf.pipeInbound': 'Inbound',
+  'daemon.perf.pipeOutbound': 'Outbound',
+  'daemon.perf.messagesCount': (v) =>
+    Number(v?.['count']) === 1 ? '1 msg' : `${v?.['count'] ?? 0} msgs`,
+  'daemon.perf.maxPayload': (v) => `max ${v?.['value'] ?? ''}`,
 };
 
 export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -186,6 +205,11 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.config.featuresCount': (v) => `${v?.['count'] ?? 0} 项能力`,
   'daemon.memory.title': '内存与压力',
   'daemon.memory.pressure': '根进程内存压力',
+  'daemon.memory.treePressure': '进程树内存压力',
+  'daemon.memory.treeBreakdown': (v) =>
+    `根进程 ${v?.['root'] ?? ''} + 子进程 ${v?.['children'] ?? ''}`,
+  'daemon.memory.treePartialCoverage': (v) =>
+    `部分采样下界（已采样 ${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0}）`,
   'daemon.memory.pressure.normal': '正常',
   'daemon.memory.pressure.soft': '轻度',
   'daemon.memory.pressure.hard': '重度',
@@ -333,6 +357,19 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
     '当前 Daemon 不支持按工作区诊断，请切回主工作区查看其诊断。',
   'daemon.full.workspace.loadFailed': '加载工作区诊断失败',
   'daemon.full.workspace.untrustedDisabled': '未信任的工作区无法诊断',
+  'daemon.perf.title': '运行时瞬时性能',
+  'daemon.perf.eventLoop': '事件循环延迟',
+  'daemon.perf.promptQueueWait': 'Prompt 队列等待',
+  'daemon.perf.pipe': 'ACP 管道吞吐',
+  'daemon.perf.mean': '平均',
+  'daemon.perf.max': '最大',
+  'daemon.perf.count': '次数',
+  'daemon.perf.last': '最近',
+  'daemon.perf.none': '暂无',
+  'daemon.perf.pipeInbound': '入站',
+  'daemon.perf.pipeOutbound': '出站',
+  'daemon.perf.messagesCount': (v) => `${v?.['count'] ?? 0} 条`,
+  'daemon.perf.maxPayload': (v) => `单条最大 ${v?.['value'] ?? ''}`,
 };
 
 export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -346,6 +383,11 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemon.config.featuresCount': (v) => `${v?.['count'] ?? 0} 項能力`,
   'daemon.memory.title': '記憶體與壓力',
   'daemon.memory.pressure': '根程序記憶體壓力',
+  'daemon.memory.treePressure': '程序樹記憶體壓力',
+  'daemon.memory.treeBreakdown': (v) =>
+    `根程序 ${v?.['root'] ?? ''} + 子程序 ${v?.['children'] ?? ''}`,
+  'daemon.memory.treePartialCoverage': (v) =>
+    `部分採樣下界（已採樣 ${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0}）`,
   'daemon.memory.pressure.normal': '正常',
   'daemon.memory.pressure.soft': '輕度',
   'daemon.memory.pressure.hard': '重度',
@@ -493,6 +535,19 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '目前 Daemon 不支援依工作區診斷，請切回主工作區檢視其診斷。',
   'daemon.full.workspace.loadFailed': '載入工作區診斷失敗',
   'daemon.full.workspace.untrustedDisabled': '未信任的工作區無法診斷',
+  'daemon.perf.title': '執行時瞬時效能',
+  'daemon.perf.eventLoop': '事件迴圈延遲',
+  'daemon.perf.promptQueueWait': 'Prompt 佇列等待',
+  'daemon.perf.pipe': 'ACP 管道吞吐',
+  'daemon.perf.mean': '平均',
+  'daemon.perf.max': '最大',
+  'daemon.perf.count': '次數',
+  'daemon.perf.last': '最近',
+  'daemon.perf.none': '尚無',
+  'daemon.perf.pipeInbound': '入站',
+  'daemon.perf.pipeOutbound': '出站',
+  'daemon.perf.messagesCount': (v) => `${v?.['count'] ?? 0} 筆`,
+  'daemon.perf.maxPayload': (v) => `單筆最大 ${v?.['value'] ?? ''}`,
 };
 
 export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -505,7 +560,12 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'daemon.config.authNone': 'Auth необязателен',
   'daemon.config.featuresCount': (v) => `Возможностей: ${v?.['count'] ?? 0}`,
   'daemon.memory.title': 'Память и давление',
-  'daemon.memory.pressure': 'Давление памяти',
+  'daemon.memory.pressure': 'Давление корня',
+  'daemon.memory.treePressure': 'Давление дерева процессов',
+  'daemon.memory.treeBreakdown': (v) =>
+    `Корень ${v?.['root'] ?? ''} + дочерние ${v?.['children'] ?? ''}`,
+  'daemon.memory.treePartialCoverage': (v) =>
+    `Нижняя оценка по частичной выборке (измерено ${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0})`,
   'daemon.memory.pressure.normal': 'Норма',
   'daemon.memory.pressure.soft': 'Мягкое',
   'daemon.memory.pressure.hard': 'Высокое',
@@ -665,6 +725,19 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
     'Не удалось загрузить диагностику рабочей области',
   'daemon.full.workspace.untrustedDisabled':
     'Недоверенные рабочие области нельзя диагностировать',
+  'daemon.perf.title': 'Снимок производительности',
+  'daemon.perf.eventLoop': 'Задержка цикла событий',
+  'daemon.perf.promptQueueWait': 'Ожидание очереди запросов',
+  'daemon.perf.pipe': 'Пропускная способность ACP-канала',
+  'daemon.perf.mean': 'Среднее',
+  'daemon.perf.max': 'Макс.',
+  'daemon.perf.count': 'Кол-во',
+  'daemon.perf.last': 'Последнее',
+  'daemon.perf.none': 'Нет данных',
+  'daemon.perf.pipeInbound': 'Входящие',
+  'daemon.perf.pipeOutbound': 'Исходящие',
+  'daemon.perf.messagesCount': (v) => `${v?.['count'] ?? 0} сообщ.`,
+  'daemon.perf.maxPayload': (v) => `макс. ${v?.['value'] ?? ''}`,
 };
 
 export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -687,6 +760,11 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
     ),
   'daemon.memory.title': 'الذاكرة والضغط',
   'daemon.memory.pressure': 'ضغط ذاكرة العملية الجذرية',
+  'daemon.memory.treePressure': 'ضغط ذاكرة شجرة العمليات',
+  'daemon.memory.treeBreakdown': (v) =>
+    `الجذر ${v?.['root'] ?? ''} + الفرعية ${v?.['children'] ?? ''}`,
+  'daemon.memory.treePartialCoverage': (v) =>
+    `حد أدنى من عيّنة جزئية (مقاسة ${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0})`,
   'daemon.memory.pressure.normal': 'طبيعي',
   'daemon.memory.pressure.soft': 'خفيف',
   'daemon.memory.pressure.hard': 'مرتفع',
@@ -855,4 +933,26 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.full.workspace.loadFailed': 'فشل تحميل تشخيص مساحة العمل',
   'daemon.full.workspace.untrustedDisabled':
     'لا يمكن تشخيص مساحات العمل غير الموثوقة',
+  'daemon.perf.title': 'لقطة أداء وقت التشغيل',
+  'daemon.perf.eventLoop': 'تأخير حلقة الأحداث',
+  'daemon.perf.promptQueueWait': 'انتظار طابور المطالبات',
+  'daemon.perf.pipe': 'معدل نقل أنبوب ACP',
+  'daemon.perf.mean': 'المتوسط',
+  'daemon.perf.max': 'الأقصى',
+  'daemon.perf.count': 'العدد',
+  'daemon.perf.last': 'الأخير',
+  'daemon.perf.none': 'لا توجد عينات',
+  'daemon.perf.pipeInbound': 'الوارد',
+  'daemon.perf.pipeOutbound': 'الصادر',
+  'daemon.perf.messagesCount': (v) =>
+    arPlural(
+      v?.['count'],
+      '0 رسالة',
+      'رسالة واحدة',
+      'رسالتان',
+      `${v?.['count'] ?? 0} رسائل`,
+      `${v?.['count'] ?? 0} رسالة`,
+      `${v?.['count'] ?? 0} رسالة`,
+    ),
+  'daemon.perf.maxPayload': (v) => `الأقصى ${v?.['value'] ?? ''}`,
 };
