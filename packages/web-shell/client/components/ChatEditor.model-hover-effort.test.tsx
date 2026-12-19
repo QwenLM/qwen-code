@@ -1003,11 +1003,7 @@ describe('ChatEditor model hover card and mobile slider', () => {
   it('keeps channel details and thinking-off text in recent row accessible names', () => {
     localStorage.clear();
     const channelKey = 'a'.repeat(64);
-    const effortKey = `qwen:composer-effort:${JSON.stringify([
-      scope.daemonBaseUrl,
-      scope.workspaceId,
-      scope.workspaceCwd,
-    ])}`;
+    const effortKey = `qwen:composer-effort:${JSON.stringify([scope.daemonBaseUrl, scope.workspaceId, scope.workspaceCwd])}`;
     localStorage.setItem(
       effortKey,
       JSON.stringify([{ id: 'shared-model(openai)', effort: 'none' }]),
@@ -1025,7 +1021,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
     const recent = document.querySelector<HTMLButtonElement>(
       '[data-web-shell-recent-model="shared-model(openai)"]',
     );
-    expect(recent).not.toBeNull();
     expect(recent?.getAttribute('aria-label')).toBeNull();
     expect(recent?.textContent).toContain('Shared');
     expect(recent?.textContent).toContain('#aaaaaaaa');
@@ -1041,9 +1036,9 @@ describe('ChatEditor model hover card and mobile slider', () => {
       currentModel: 'model-1',
       availableModels: [
         { id: 'channel-model', label: 'Studio', channelKey },
-        ...Array.from({ length: 8 }, (_, index) => ({
-          id: `model-${index + 1}`,
-          label: `Model ${index + 1}`,
+        ...Array.from({ length: 8 }, (_, i) => ({
+          id: `m${i}`,
+          label: `M${i}`,
         })),
       ],
       modelPickerScope: scope,
@@ -1052,7 +1047,6 @@ describe('ChatEditor model hover card and mobile slider', () => {
     const search = document.querySelector<HTMLInputElement>(
       'input[type="search"]',
     )!;
-    expect(search).not.toBeNull();
     const setSearch = (value: string) => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
@@ -1065,11 +1059,11 @@ describe('ChatEditor model hover card and mobile slider', () => {
       document.querySelector('[data-model-id="channel-model"]'),
     ).toBeNull();
     localStorage.setItem(aliasKey, 'Blue');
-    act(() => {
+    act(() =>
       window.dispatchEvent(
         new StorageEvent('storage', { key: aliasKey, newValue: 'Blue' }),
-      );
-    });
+      ),
+    );
     expect(
       document.querySelector('[data-model-id="channel-model"]'),
     ).not.toBeNull();

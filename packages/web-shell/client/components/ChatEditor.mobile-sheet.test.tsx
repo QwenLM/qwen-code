@@ -1022,34 +1022,26 @@ describe('ChatEditor mobile sheet and context placement', () => {
         availableModels: [{ id: 'model-a', label: 'Studio', channelKey }],
         onSelectModel: vi.fn(),
       });
-      act(() =>
-        container
-          .querySelector<HTMLButtonElement>('[data-web-shell-model-button]')!
-          .click(),
-      );
+      const click = (root: ParentNode, selector: string) =>
+        act(() => root.querySelector<HTMLButtonElement>(selector)!.click());
+      click(container, '[data-web-shell-model-button]');
       const sheet = document.querySelector<HTMLElement>(
         '[data-web-shell-model-sheet]',
-      );
-      expect(sheet).not.toBeNull();
-      act(() =>
-        sheet!
-          .querySelector<HTMLButtonElement>('[data-channel-alias]')!
-          .click(),
-      );
-      const input = sheet!.querySelector<HTMLInputElement>(
+      )!;
+      click(sheet, '[data-channel-alias]');
+      const input = sheet.querySelector<HTMLInputElement>(
         '[data-channel-input]',
-      );
-      expect(input).not.toBeNull();
-      act(() => {
-        input!.dispatchEvent(
+      )!;
+      act(() =>
+        input.dispatchEvent(
           new KeyboardEvent('keydown', {
             key: 'Escape',
             bubbles: true,
             cancelable: true,
           }),
-        );
-      });
-      expect(sheet!.querySelector('[data-channel-input]')).toBeNull();
+        ),
+      );
+      expect(sheet.querySelector('[data-channel-input]')).toBeNull();
       expect(
         document.querySelector('[data-web-shell-model-sheet]'),
       ).not.toBeNull();

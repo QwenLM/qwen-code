@@ -67,6 +67,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       ]),
       getSubscriptionModelIds: discovered,
+      getApprovalMode: vi.fn().mockReturnValue('default'),
       getContentGeneratorConfig: vi.fn().mockReturnValue({
         authType: AuthType.QWEN_SUBSCRIPTION,
         model: 'saved-chat',
@@ -129,9 +130,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       builders
         .buildConfigOptions(mockConfig)
         .find((option) => option.id === 'model')
-        ?.options?.find((option) => option.value === 'api-chat(openai)')?._meta?.[
-        'channelKey'
-      ],
+        ?.options?.find((option) => option.value === 'api-chat(openai)')
+        ?._meta?.['channelKey'],
     ).toBe(apiChatChannelKey);
     discovered.mockReturnValue([]);
     const failed = await agent.extMethod(

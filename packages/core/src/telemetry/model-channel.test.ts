@@ -10,7 +10,6 @@ import {
   startModelInvocationObservation,
   withModelObservationSource,
 } from './model-observation.js';
-
 const observation = (executionId = 'attempt') =>
   startModelInvocationObservation({
     sessionId: 's',
@@ -19,7 +18,6 @@ const observation = (executionId = 'attempt') =>
     startedAt: Date.now(),
     retryAttempt: 1,
   });
-
 it('separates same-name routes and downgrades pending success when validation fails', () => {
   const endpoint = 'https://user:pass@private.invalid/v1?key=secret';
   const key = modelChannelKey('openai', 'same', endpoint, 'SOURCE');
@@ -33,7 +31,6 @@ it('separates same-name routes and downgrades pending success when validation fa
       modelChannelKey('openai', 'different', endpoint, 'SOURCE'),
     ]).size,
   ).toBe(5);
-
   const emit = vi.fn();
   const attempt = createModelChannelAttempt(key, emit);
   const stream = observeModelChannel('s', attempt, () => {
@@ -64,7 +61,6 @@ it('separates same-name routes and downgrades pending success when validation fa
     success: true,
     ttftMs: 123,
   });
-
   const failedEmit = vi.fn();
   const failedAttempt = createModelChannelAttempt(key, failedEmit);
   const failedStream = observeModelChannel('s', failedAttempt, observation);
@@ -80,7 +76,6 @@ it('separates same-name routes and downgrades pending success when validation fa
     at: expect.any(Number),
     success: false,
   });
-
   const cancelledEmit = vi.fn();
   const cancelledAttempt = createModelChannelAttempt(key, cancelledEmit);
   const cancelledStream = observeModelChannel(
@@ -93,7 +88,6 @@ it('separates same-name routes and downgrades pending success when validation fa
   cancelledAttempt.confirm();
   expect(cancelledEmit).not.toHaveBeenCalled();
 });
-
 it('defers error observations until validation commits the attempt', () => {
   const key = modelChannelKey(
     'openai',
@@ -115,7 +109,6 @@ it('defers error observations until validation commits the attempt', () => {
     success: true,
     ttftMs: 456,
   });
-
   const failedEmit = vi.fn();
   const failedAttempt = createModelChannelAttempt(key, failedEmit);
   const failedStream = observeModelChannel('s', failedAttempt, observation);
@@ -130,7 +123,6 @@ it('defers error observations until validation commits the attempt', () => {
     success: false,
   });
 });
-
 it('flushes each failed attempt and drops pending errors after abort', () => {
   const key = modelChannelKey(
     'openai',
@@ -156,7 +148,6 @@ it('flushes each failed attempt and drops pending errors after abort', () => {
     'first-failure',
     'second-failure',
   ]);
-
   const controller = new AbortController();
   const abortedEmit = vi.fn();
   const abortedAttempt = createModelChannelAttempt(
@@ -175,7 +166,6 @@ it('flushes each failed attempt and drops pending errors after abort', () => {
   abortedAttempt.cancel();
   expect(abortedEmit).not.toHaveBeenCalled();
 });
-
 it('prefers the selected route over a same-id runtime row and withholds ambiguous requests', () => {
   const routes = [
     {
@@ -247,7 +237,6 @@ it('prefers the selected route over a same-id runtime row and withholds ambiguou
     modelChannelKey('openai', 'shared', 'https://default.example/v1', 'KEY'),
   );
 });
-
 it('swallows observation callback errors', () => {
   const emit = vi.fn(() => {
     throw new Error('observer failed');
@@ -263,7 +252,6 @@ it('swallows observation callback errors', () => {
   }).not.toThrow();
   expect(emit).toHaveBeenCalledTimes(2);
 });
-
 it('resolves stable catalog keys across endpoint overrides and runtime routes', () => {
   const routes = [
     {
@@ -325,7 +313,6 @@ it('resolves stable catalog keys across endpoint overrides and runtime routes', 
       { registryBaseUrl: 'https://b.example/v1' },
     ),
   ).toBe(explicitKey);
-
   expect(
     modelChannelKeyForRequest(
       'shared',
@@ -352,7 +339,6 @@ it('resolves stable catalog keys across endpoint overrides and runtime routes', 
       },
     ),
   ).toBe(implicitKey);
-
   const runtimeRoute = {
     authType: 'openai',
     id: 'runtime-model',
@@ -412,7 +398,6 @@ it('resolves stable catalog keys across endpoint overrides and runtime routes', 
     ),
   );
 });
-
 it('pins request-attribution fallback precedence and runtime fallback defaults', () => {
   const route = (baseUrl: string, envKey: string) => ({
     authType: 'openai',
@@ -420,90 +405,72 @@ it('pins request-attribution fallback precedence and runtime fallback defaults',
     baseUrl,
     envKey,
   });
-  const key = (baseUrl: string | undefined, envKey: string | undefined) =>
+  const key = (baseUrl?: string, envKey?: string) =>
     modelChannelKey('openai', 'shared', baseUrl, envKey);
   const request = (baseUrl: string, apiKeyEnvKey: string) => ({
     authType: 'openai',
     baseUrl,
     apiKeyEnvKey,
   });
-
   const exactRoutes = [
     route('https://a.example/v1', 'KEY_A'),
     route('https://a.example/v1', 'KEY_B'),
   ];
-  // Exact endpoint + env wins over the earlier sameEndpoint route.
-  expect(
-    modelChannelKeyForRequest(
-      'shared',
-      request('https://a.example/v1', 'KEY_B'),
-      exactRoutes,
-    ),
-  ).toBe(key('https://a.example/v1', 'KEY_B'));
-  // sameEndpoint still attributes when env keys do not match.
-  expect(
-    modelChannelKeyForRequest(
-      'shared',
-      request('https://a.example/v1', 'KEY_MISSING'),
-      exactRoutes,
-    ),
-  ).toBe(key('https://a.example/v1', 'KEY_A'));
-
   const fallbackRoutes = [
     route('https://a.example/v1', 'KEY_A'),
     route('https://b.example/v1', 'KEY_B'),
     route('https://c.example/v1', 'KEY_C'),
   ];
-  // A matching endpoint wins over a different route that uniquely owns the env.
-  expect(
-    modelChannelKeyForRequest(
-      'shared',
+  const cases: Array<
+    [ReturnType<typeof request>, Array<ReturnType<typeof route>>, string | undefined]
+  > = [
+    [
+      request('https://a.example/v1', 'KEY_B'),
+      exactRoutes,
+      key('https://a.example/v1', 'KEY_B'),
+    ],
+    [
+      request('https://a.example/v1', 'KEY_MISSING'),
+      exactRoutes,
+      key('https://a.example/v1', 'KEY_A'),
+    ],
+    [
       request('https://b.example/v1', 'KEY_C'),
       fallbackRoutes,
-    ),
-  ).toBe(key('https://b.example/v1', 'KEY_B'));
-  // A unique env match wins over an ambiguous multi-candidate request.
-  expect(
-    modelChannelKeyForRequest(
-      'shared',
+      key('https://b.example/v1', 'KEY_B'),
+    ],
+    [
       request('https://unlisted.example/v1', 'KEY_C'),
       fallbackRoutes,
-    ),
-  ).toBe(key('https://c.example/v1', 'KEY_C'));
-  // Ambiguous multi-candidate requests without any match stay unattributed.
-  expect(
-    modelChannelKeyForRequest(
-      'shared',
+      key('https://c.example/v1', 'KEY_C'),
+    ],
+    [
       request('https://unlisted.example/v1', 'KEY_MISSING'),
       fallbackRoutes,
-    ),
-  ).toBeUndefined();
-  // A single candidate is attributed even when both endpoint and env differ.
-  expect(
-    modelChannelKeyForRequest(
-      'shared',
+      undefined,
+    ],
+    [
       request('https://unlisted.example/v1', 'KEY_MISSING'),
-      [fallbackRoutes[0]],
-    ),
-  ).toBe(key('https://a.example/v1', 'KEY_A'));
-
-  // Runtime routes fall back to the request endpoint/env when no runtime snapshot is supplied.
+      [fallbackRoutes[0]!],
+      key('https://a.example/v1', 'KEY_A'),
+    ],
+  ];
+  for (const [req, list, expected] of cases) {
+    expect(modelChannelKeyForRequest('shared', req, list)).toBe(expected);
+  }
   const runtimeRoute = {
     authType: 'openai',
     id: 'runtime-only',
     runtimeSnapshotId: 'runtime-snapshot',
     isRuntimeModel: true,
   };
+  const runtimeRequest = {
+    authType: 'openai',
+    baseUrl: 'https://request.example/v1',
+    apiKeyEnvKey: 'REQUEST_KEY',
+  };
   expect(
-    modelChannelKeyForRequest(
-      'runtime-only',
-      {
-        authType: 'openai',
-        baseUrl: 'https://request.example/v1',
-        apiKeyEnvKey: 'REQUEST_KEY',
-      },
-      [runtimeRoute],
-    ),
+    modelChannelKeyForRequest('runtime-only', runtimeRequest, [runtimeRoute]),
   ).toBe(
     modelChannelKey(
       'openai',
@@ -515,11 +482,7 @@ it('pins request-attribution fallback precedence and runtime fallback defaults',
   expect(
     modelChannelKeyForRequest(
       'runtime-only',
-      {
-        authType: 'openai',
-        baseUrl: 'https://request.example/v1',
-        apiKeyEnvKey: 'REQUEST_KEY',
-      },
+      runtimeRequest,
       [{ ...runtimeRoute, baseUrl: 'https://route.example/v1' }],
       { registryBaseUrl: null },
     ),

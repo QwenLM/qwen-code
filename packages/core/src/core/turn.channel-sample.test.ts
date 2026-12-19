@@ -3,13 +3,10 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { expect, it, vi } from 'vitest';
 import type { LlmPreparedRequest } from './llm-chat.js';
 import { Turn } from './turn.js';
-
 const TurnCtor = Turn as unknown as new (...args: unknown[]) => Turn;
-
 it('suppresses onChannelSample through prepared resume outside session turns', async () => {
   const onChannelSample = vi.fn();
   const sendMessageStream = vi.fn();

@@ -10,7 +10,6 @@ import {
 import { ChannelAlias, ModelChannel } from './ModelChannel';
 import { isChannelAliasInput } from './model-picker-alias';
 import { filterToolbarDropdownItems } from './toolbarDropdown';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 function typeValue(input: HTMLInputElement, value: string) {
   Object.getOwnPropertyDescriptor(
@@ -70,7 +69,6 @@ it('changes only the local alias for the edited channel without selecting a mode
     host.remove();
   }
 });
-
 it('renders measured health and saves an alias on blur while Escape cancels', async () => {
   await loadLanguage('en');
   const key = 'c'.repeat(64);
@@ -133,7 +131,6 @@ it('renders measured health and saves an alias on blur while Escape cancels', as
     localStorage.clear();
   }
 });
-
 it('commits a typed alias when the picker unmounts without a blur event', () => {
   const key = 'e'.repeat(64);
   localStorage.clear();
@@ -163,7 +160,6 @@ it('commits a typed alias when the picker unmounts without a blur event', () => 
     localStorage.clear();
   }
 });
-
 it('ignores WebKit IME keyCode 229 confirmation keys while editing', () => {
   const key = 'b'.repeat(64);
   localStorage.clear();
@@ -209,7 +205,6 @@ it('ignores WebKit IME keyCode 229 confirmation keys while editing', () => {
     localStorage.clear();
   }
 });
-
 it('does not steal focus when an alias blur saves into another field', async () => {
   await loadLanguage('en');
   const key = '1'.repeat(64);
@@ -245,7 +240,6 @@ it('does not steal focus when an alias blur saves into another field', async () 
     localStorage.clear();
   }
 });
-
 it('returns focus to the edit button after Enter saves an alias', async () => {
   await loadLanguage('en');
   const key = '2'.repeat(64);
@@ -284,7 +278,6 @@ it('returns focus to the edit button after Enter saves an alias', async () => {
     localStorage.clear();
   }
 });
-
 it('saves and returns focus when the input blurs to the save button', async () => {
   await loadLanguage('en');
   const key = '3'.repeat(64);
@@ -333,7 +326,6 @@ it('saves and returns focus when the input blurs to the save button', async () =
     localStorage.clear();
   }
 });
-
 it('defers a pointer blur save until the click completes', async () => {
   await loadLanguage('en');
   const key = '4'.repeat(64);
@@ -390,7 +382,6 @@ it('defers a pointer blur save until the click completes', async () => {
     localStorage.clear();
   }
 });
-
 it('defers a touch blur save when pointerup precedes blur', async () => {
   await loadLanguage('en');
   const key = '5'.repeat(64);
@@ -444,7 +435,6 @@ it('defers a touch blur save when pointerup precedes blur', async () => {
     localStorage.clear();
   }
 });
-
 it('flushes a deferred blur save on the pointerup fallback without a click', async () => {
   await loadLanguage('en');
   const key = '6'.repeat(64);
@@ -495,7 +485,6 @@ it('flushes a deferred blur save on the pointerup fallback without a click', asy
     localStorage.clear();
   }
 });
-
 it('flushes a deferred blur save when pointerup is lost', async () => {
   await loadLanguage('en');
   const key = '7'.repeat(64);
@@ -545,7 +534,6 @@ it('flushes a deferred blur save when pointerup is lost', async () => {
     localStorage.clear();
   }
 });
-
 it('flushes a deferred blur save on pointercancel', async () => {
   await loadLanguage('en');
   const key = '8'.repeat(64);
@@ -591,7 +579,6 @@ it('flushes a deferred blur save on pointercancel', async () => {
     localStorage.clear();
   }
 });
-
 it('keeps editing when the input regains focus before the deferred flush', async () => {
   await loadLanguage('en');
   const key = '9'.repeat(64);
@@ -640,7 +627,6 @@ it('keeps editing when the input regains focus before the deferred flush', async
     localStorage.clear();
   }
 });
-
 it('keeps the pointerup fallback deadline when blur follows pointerup', async () => {
   await loadLanguage('en');
   const key = 'b'.repeat(64);
@@ -691,7 +677,6 @@ it('keeps the pointerup fallback deadline when blur follows pointerup', async ()
     localStorage.clear();
   }
 });
-
 it('restarts the safety deadline when a pending save sees another pointerdown', async () => {
   await loadLanguage('en');
   const key = 'c'.repeat(64);
@@ -743,7 +728,6 @@ it('restarts the safety deadline when a pending save sees another pointerdown', 
     localStorage.clear();
   }
 });
-
 it('does not treat another row save button as this row save button', async () => {
   await loadLanguage('en');
   const firstKey = 'd'.repeat(64);
@@ -814,7 +798,6 @@ it('does not treat another row save button as this row save button', async () =>
     localStorage.clear();
   }
 });
-
 it('keeps the draft open when a deferred storage write fails', async () => {
   await loadLanguage('en');
   const key = 'a'.repeat(64);
@@ -868,7 +851,6 @@ it('keeps the draft open when a deferred storage write fails', async () => {
     localStorage.clear();
   }
 });
-
 it('tracks the focused alias input across closed shadow retargeting', async () => {
   await loadLanguage('en');
   localStorage.clear();
@@ -903,7 +885,6 @@ it('tracks the focused alias input across closed shadow retargeting', async () =
     localStorage.clear();
   }
 });
-
 it('cancels editing with Escape while saving has failed on the save button', async () => {
   await loadLanguage('en');
   const key = '2'.repeat(64);
@@ -953,7 +934,6 @@ it('cancels editing with Escape while saving has failed on the save button', asy
     localStorage.clear();
   }
 });
-
 it('lets Tab leave the alias input while handling Enter and Escape locally', async () => {
   await loadLanguage('en');
   const key = '0'.repeat(64);
@@ -1015,7 +995,6 @@ it('lets Tab leave the alias input while handling Enter and Escape locally', asy
     localStorage.clear();
   }
 });
-
 it('keeps the draft open when storage rejects an alias write', async () => {
   await loadLanguage('en');
   const key = 'f'.repeat(64);
@@ -1058,7 +1037,6 @@ it('keeps the draft open when storage rejects an alias write', async () => {
     localStorage.clear();
   }
 });
-
 it('matches a local alias in the model search', () => {
   const key = 'd'.repeat(64);
   localStorage.setItem(`qwen.modelAlias.v1.${key}`, 'Blue');

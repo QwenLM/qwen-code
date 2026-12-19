@@ -5,7 +5,6 @@ import {
   setFocusedChannelAliasInput,
   unsetFocusedChannelAliasInput,
 } from './model-picker-alias';
-
 it('recognizes an alias input through shadow DOM event retargeting', () => {
   const host = document.createElement('div');
   const shadow = host.attachShadow({ mode: 'open' });
@@ -35,7 +34,6 @@ it('recognizes an alias input through shadow DOM event retargeting', () => {
     host.remove();
   }
 });
-
 it('recognizes a focused alias input through a closed shadow root', () => {
   const host = document.createElement('div');
   const shadow = host.attachShadow({ mode: 'closed' });
@@ -78,7 +76,6 @@ it('recognizes a focused alias input through a closed shadow root', () => {
     host.remove();
   }
 });
-
 it('recognizes the alias save button as part of the alias editor', () => {
   const button = document.createElement('button');
   button.setAttribute('data-channel-alias-save', '');
@@ -98,7 +95,6 @@ it('recognizes the alias save button as part of the alias editor', () => {
     button.remove();
   }
 });
-
 it('ignores events outside alias inputs', () => {
   const button = document.createElement('button');
   document.body.append(button);

@@ -13,7 +13,33 @@ import {
   observeModelChannel,
 } from '../telemetry/model-channel.js';
 import { startModelInvocationObservation } from '../telemetry/model-observation.js';
-
+const selectedKey = modelChannelKey(
+  'openai',
+  'shared',
+  'https://selected.example/v1',
+  'KEY',
+);
+function observeAttempt(
+  attempt: NonNullable<ReturnType<typeof createChatChannelAttempt>>,
+  executionId: string,
+  outcome: 'success' | 'error' = 'success',
+  ttftMs?: number,
+  error?: unknown,
+) {
+  const observation = observeModelChannel('s', attempt, () =>
+    startModelInvocationObservation({
+      sessionId: 's',
+      executionId,
+      model: 'shared',
+      startedAt: Date.now(),
+      retryAttempt: 1,
+    }),
+  );
+  if (ttftMs !== undefined) {
+    observation?.update(undefined, undefined, { ttftMs });
+  }
+  observation?.finish(outcome, error);
+}
 const routes = [
   {
     authType: 'openai',
@@ -35,14 +61,12 @@ const routes = [
     isRuntimeModel: true,
   },
 ];
-
 const actualConfig = {
   authType: 'openai',
   baseUrl: 'https://selected.example/v1',
   apiKeyEnvKey: 'KEY',
   reasoningRouteBaseUrl: 'https://selected.example/v1',
 } as unknown as ContentGeneratorConfig;
-
 function configWith(getRegistry: () => string | null | undefined): Config {
   return {
     getAllConfiguredModels: () => routes,
@@ -54,7 +78,6 @@ function configWith(getRegistry: () => string | null | undefined): Config {
     getContentGeneratorConfig: () => actualConfig,
   } as unknown as Config;
 }
-
 it('uses the request route selection over the session route and runtime row', async () => {
   const emit = vi.fn();
   const attempt = createChatChannelAttempt(
@@ -63,18 +86,7 @@ it('uses the request route selection over the session route and runtime row', as
     actualConfig,
     emit,
   );
-  const observation = observeModelChannel('s', attempt!, () => {
-    const started = startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'call',
-      model: 'shared',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    });
-    started?.update(undefined, undefined, { ttftMs: 87 });
-    return started;
-  });
-  observation?.finish('success');
+  observeAttempt(attempt!, 'call', 'success', 87);
   const stream = trackProcessedStreamChannel(
     (async function* () {
       yield 'done';
@@ -85,19 +97,13 @@ it('uses the request route selection over the session route and runtime row', as
     expect(value).toBe('done');
   }
   expect(emit).toHaveBeenCalledWith({
-    channelKey: modelChannelKey(
-      'openai',
-      'shared',
-      'https://selected.example/v1',
-      'KEY',
-    ),
+    channelKey: selectedKey,
     executionId: 'call',
     at: expect.any(Number),
     success: true,
     ttftMs: 87,
   });
 });
-
 it('downgrades a pending success when the processed stream fails, and drops aborts', async () => {
   const emit = vi.fn();
   const attempt = createChatChannelAttempt(
@@ -106,18 +112,7 @@ it('downgrades a pending success when the processed stream fails, and drops abor
     actualConfig,
     emit,
   )!;
-  const observation = observeModelChannel('s', attempt, () => {
-    const started = startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'failed',
-      model: 'shared',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    });
-    started?.update(undefined, undefined, { ttftMs: 40 });
-    return started;
-  });
-  observation?.finish('success');
+  observeAttempt(attempt, 'failed', 'success', 40);
   const failed = trackProcessedStreamChannel(
     (async function* () {
       yield 'partial';
@@ -131,17 +126,11 @@ it('downgrades a pending success when the processed stream fails, and drops abor
     })(),
   ).rejects.toThrow('invalid stream');
   expect(emit).toHaveBeenCalledWith({
-    channelKey: modelChannelKey(
-      'openai',
-      'shared',
-      'https://selected.example/v1',
-      'KEY',
-    ),
+    channelKey: selectedKey,
     executionId: 'failed',
     at: expect.any(Number),
     success: false,
   });
-
   emit.mockClear();
   const controller = new AbortController();
   const abortedAttempt = createChatChannelAttempt(
@@ -152,16 +141,7 @@ it('downgrades a pending success when the processed stream fails, and drops abor
     undefined,
     controller.signal,
   )!;
-  const abortedObservation = observeModelChannel('s', abortedAttempt, () =>
-    startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'aborted',
-      model: 'shared',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    }),
-  );
-  abortedObservation?.finish('success');
+  observeAttempt(abortedAttempt, 'aborted', 'success');
   controller.abort();
   const aborted = trackProcessedStreamChannel(
     (async function* () {
@@ -177,7 +157,6 @@ it('downgrades a pending success when the processed stream fails, and drops abor
   ).rejects.toThrow('socket reset');
   expect(emit).not.toHaveBeenCalled();
 });
-
 it('records a failure when an abort-shaped error arrives without an aborted signal', async () => {
   const emit = vi.fn();
   const attempt = createChatChannelAttempt(
@@ -186,16 +165,7 @@ it('records a failure when an abort-shaped error arrives without an aborted sign
     actualConfig,
     emit,
   )!;
-  const observation = observeModelChannel('s', attempt, () =>
-    startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'abort-error-without-signal',
-      model: 'shared',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    }),
-  );
-  observation?.finish('success');
+  observeAttempt(attempt, 'abort-error-without-signal', 'success');
   const abortError = new Error('aborted');
   abortError.name = 'AbortError';
   const failed = trackProcessedStreamChannel(
@@ -211,18 +181,12 @@ it('records a failure when an abort-shaped error arrives without an aborted sign
     })(),
   ).rejects.toThrow('aborted');
   expect(emit).toHaveBeenCalledWith({
-    channelKey: modelChannelKey(
-      'openai',
-      'shared',
-      'https://selected.example/v1',
-      'KEY',
-    ),
+    channelKey: selectedKey,
     executionId: 'abort-error-without-signal',
     at: expect.any(Number),
     success: false,
   });
 });
-
 it('emits success when validation accepts a trailing error observation', async () => {
   const emit = vi.fn();
   const attempt = createChatChannelAttempt(
@@ -250,19 +214,13 @@ it('emits success when validation accepts a trailing error observation', async (
   );
   for await (const value of stream) void value;
   expect(emit).toHaveBeenCalledWith({
-    channelKey: modelChannelKey(
-      'openai',
-      'shared',
-      'https://selected.example/v1',
-      'KEY',
-    ),
+    channelKey: selectedKey,
     executionId: 'trailing-error',
     at: expect.any(Number),
     success: true,
     ttftMs: 42,
   });
 });
-
 it('drops a pending success completed after abort', async () => {
   const emit = vi.fn();
   const controller = new AbortController();
@@ -274,16 +232,7 @@ it('drops a pending success completed after abort', async () => {
     undefined,
     controller.signal,
   )!;
-  const observation = observeModelChannel('s', attempt, () =>
-    startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'completed-after-abort',
-      model: 'shared',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    }),
-  );
-  observation?.finish('success');
+  observeAttempt(attempt, 'completed-after-abort', 'success');
   controller.abort();
   const completed = trackProcessedStreamChannel(
     (async function* () {
@@ -294,7 +243,6 @@ it('drops a pending success completed after abort', async () => {
   for await (const value of completed) void value;
   expect(emit).not.toHaveBeenCalled();
 });
-
 it('drops a non-abort error reported after the send was aborted', () => {
   const emit = vi.fn();
   const controller = new AbortController();
@@ -307,21 +255,17 @@ it('drops a non-abort error reported after the send was aborted', () => {
     undefined,
     controller.signal,
   )!;
-  const observation = observeModelChannel('s', attempt, () =>
-    startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'aborted-network',
-      model: 'shared',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    }),
+  observeAttempt(
+    attempt,
+    'aborted-network',
+    'error',
+    undefined,
+    new TypeError('network reset'),
   );
-  observation?.finish('error', new TypeError('network reset'));
   attempt.fail();
   attempt.confirm();
   expect(emit).not.toHaveBeenCalled();
 });
-
 it('freezes route attribution at send start instead of reading live config', async () => {
   const emit = vi.fn();
   const getRoutes = vi.fn(() => routes.slice(0, 2));
@@ -349,16 +293,7 @@ it('freezes route attribution at send start instead of reading live config', asy
   );
   expect(getRoutes).toHaveBeenCalledTimes(1);
   expect(attempt).toBeDefined();
-  const observation = observeModelChannel('s', attempt!, () =>
-    startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'snapshotted',
-      model: 'shared',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    }),
-  );
-  observation?.finish('success');
+  observeAttempt(attempt!, 'snapshotted', 'success');
   const stream = trackProcessedStreamChannel(
     (async function* () {
       yield 'done';
@@ -367,18 +302,12 @@ it('freezes route attribution at send start instead of reading live config', asy
   );
   for await (const value of stream) void value;
   expect(emit).toHaveBeenCalledWith({
-    channelKey: modelChannelKey(
-      'openai',
-      'shared',
-      'https://selected.example/v1',
-      'KEY',
-    ),
+    channelKey: selectedKey,
     executionId: 'snapshotted',
     at: expect.any(Number),
     success: true,
   });
 });
-
 it('withholds samples when a multi-route endpoint cannot be attributed', () => {
   const emit = vi.fn();
   const config = {
@@ -399,7 +328,6 @@ it('withholds samples when a multi-route endpoint cannot be attributed', () => {
   ).toBeUndefined();
   expect(emit).not.toHaveBeenCalled();
 });
-
 it('builds channel snapshots only when a sample callback is present', () => {
   const config = configWith(() => null);
   expect(createChannelSnapshotBuilder(config, undefined)).toBeUndefined();
@@ -423,16 +351,7 @@ it('syncs the tracker when the route changes and fails attempts on stream errors
   expect(first).toBeDefined();
   tracker.sync({ model: 'shared', config: actualConfig, overrides });
   expect(tracker.current).toBe(first);
-  const oldObservation = observeModelChannel('s', first!, () =>
-    startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'old-route',
-      model: 'shared',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    }),
-  );
-  oldObservation?.finish('error');
+  observeAttempt(first!, 'old-route', 'error');
   tracker.sync({
     model: 'shared',
     config: actualConfig,
@@ -444,16 +363,7 @@ it('syncs the tracker when the route changes and fails attempts on stream errors
   );
   emit.mockClear();
   const second = tracker.current!;
-  const newObservation = observeModelChannel('s', second, () =>
-    startModelInvocationObservation({
-      sessionId: 's',
-      executionId: 'new-route',
-      model: 'shared',
-      startedAt: Date.now(),
-      retryAttempt: 1,
-    }),
-  );
-  newObservation?.finish('success');
+  observeAttempt(second, 'new-route', 'success');
   await expect(
     tracker.awaitProviderStream(Promise.reject(new Error('refused'))),
   ).rejects.toThrow('refused');

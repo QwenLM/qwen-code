@@ -12,7 +12,6 @@ import {
   subscribeChannelAliases,
   subscribeChannels,
 } from './model-channel';
-
 const key = 'a'.repeat(64);
 const sample = (id: number) => ({
   executionId: id.toString(16).padStart(36, '0'),

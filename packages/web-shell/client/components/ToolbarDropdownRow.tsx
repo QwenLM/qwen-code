@@ -228,6 +228,9 @@ export function ToolbarDropdownRow({
           <span className={styles.dropdownItemDesc}>{item.description}</span>
         )}
       </span>
+      {activeHealth && !mobileSheet && activeHealthSummary && (
+        <ModelHealthMetaRow health={activeHealth} language={language} />
+      )}
     </>
   ) : hasCheckItems ? (
     <>

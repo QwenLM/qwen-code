@@ -14,6 +14,9 @@ import {
   type StreamEvent,
 } from './llm-chat.js';
 import { AuthType } from './contentGenerator.js';
+import { snapshotBoundRoute } from './bound-route.js';
+import { createRetryRouteState } from './llm-chat-retry.js';
+import { StreamContentError } from './openaiContentGenerator/pipeline.js';
 import type { Config } from '../config/config.js';
 import {
   collect,
@@ -23,7 +26,10 @@ import {
   userText,
 } from '../test-utils/model-fixtures.js';
 import { startModelInvocationObservation } from '../telemetry/model-observation.js';
-import type { ChannelSample } from '../telemetry/model-channel.js';
+import {
+  modelChannelKey,
+  type ChannelSample,
+} from '../telemetry/model-channel.js';
 
 const { mockRetryWithBackoff } = vi.hoisted(() => ({
   mockRetryWithBackoff: vi.fn(),
@@ -596,6 +602,159 @@ describe('LlmChat retry backoff governance', () => {
       { isSessionTurn: true, onChannelSample },
     );
     await expect(drain(stream)).rejects.toThrow();
+    expect(onChannelSample).not.toHaveBeenCalled();
+  });
+  it('attaches channel snapshots to initial and refreshed retry route overrides', () => {
+    let routeConfig = {
+      authType: AuthType.USE_OPENAI,
+      model: 'test-model',
+      baseUrl: 'https://a.example/v1',
+    };
+    const generator = { generateContentStream: vi.fn() };
+    const config = {
+      getModel: () => 'test-model',
+      getContentGenerator: () => generator,
+      getContentGeneratorConfig: () => routeConfig,
+      getModelRouteIdentity: (_m: string, cfg?: { baseUrl?: string }) =>
+        cfg?.baseUrl ?? '',
+    } as unknown as Config;
+    const state = createRetryRouteState({
+      config,
+      initialModel: 'test-model',
+      exactRoute: undefined,
+      boundRoute: snapshotBoundRoute(config),
+      routeConfig,
+      initialRouteKey: 'test-model@https://a.example/v1',
+      allowPersistentRetry: false,
+      preparedRequestPresent: false,
+      buildChannelSnapshot: (cfg) => ({
+        routes: [],
+        request: { baseUrl: cfg?.baseUrl },
+      }),
+      defaults: { maxRetries: 1, initialDelayMs: 1, maxDelayMs: 1 },
+    });
+    expect(state.requestOverrides?.channelSnapshot?.request?.baseUrl).toBe(
+      'https://a.example/v1',
+    );
+    routeConfig = { ...routeConfig, baseUrl: 'https://b.example/v1' };
+    expect(
+      state.refresh(() => {})?.overrides?.channelSnapshot?.request?.baseUrl,
+    ).toBe('https://b.example/v1');
+  });
+  it('attributes a refreshed retry route to its own channel key', async () => {
+    vi.useFakeTimers();
+    const { retryWithBackoff } =
+      await vi.importActual<typeof import('../utils/retry.js')>(
+        '../utils/retry.js',
+      );
+    mockRetryWithBackoff.mockImplementation(retryWithBackoff);
+    let baseUrl = 'https://a.example/v1';
+    const routes = ['a', 'b'].map((name) => ({
+      authType: AuthType.USE_OPENAI,
+      id: 'test-model',
+      baseUrl: `https://${name}.example/v1`,
+    }));
+    const { chat, generateContentStream } = createHarness(
+      {},
+      {
+        getContentGeneratorConfig: () => ({
+          authType: AuthType.USE_OPENAI,
+          model: 'test-model',
+          baseUrl,
+          maxRetries: 1,
+          retryInitialDelayMs: 1_000,
+          retryMaxDelayMs: 2_000,
+        }),
+        getModelRouteIdentity: (_m: string, cfg?: { baseUrl?: string }) =>
+          cfg?.baseUrl ?? '',
+        getAllConfiguredModels: () => routes,
+      },
+    );
+    const error = Object.assign(
+      new Error('503 UNAVAILABLE: service overloaded'),
+      { status: 503, headers: { 'retry-after': '5' } },
+    );
+    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
+    generateContentStream
+      .mockImplementationOnce(async () => {
+        endObservation('route-a-attempt', 'error', error);
+        baseUrl = 'https://b.example/v1';
+        throw error;
+      })
+      .mockImplementationOnce(async () => {
+        endObservation('route-b-attempt', 'success');
+        return textStream('Routed response');
+      });
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'test' },
+      'prompt-channel-route-switch',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    const first = await stream.next();
+    expect(first.value.type).toBe(StreamEventType.RETRY);
+    if (first.value.type === StreamEventType.RETRY)
+      first.value.retryInfo?.skipDelay();
+    const events = [first.value, ...(await collect(stream))];
+    expect(hasChunkText(events, 'Routed response')).toBe(true);
+    const samples = onChannelSample.mock.calls.map(([sample]) => sample);
+    expect(samples.map((s) => s.success)).toEqual([false, true]);
+    expect(samples.map((s) => s.channelKey)).toEqual(
+      ['a', 'b'].map((n) =>
+        modelChannelKey(
+          'openai',
+          'test-model',
+          `https://${n}.example/v1`,
+          undefined,
+        ),
+      ),
+    );
+  });
+  it('excludes fallback model sends from channel samples', async () => {
+    const fallback = vi.fn(async () => {
+      endObservation('fallback-attempt', 'success');
+      return textStream('Fallback answered');
+    });
+    const { chat, generateContentStream } = createHarness(
+      { maxRetries: 0 },
+      {
+        getModelFallbacks: () => ['fallback-model'],
+        getAllConfiguredModels: () =>
+          ['test-model', 'fallback-model'].map((id) => ({
+            authType: AuthType.USE_OPENAI,
+            id,
+          })),
+        getBaseLlmClient: () => ({
+          resolveForModel: vi.fn().mockResolvedValue({
+            model: 'fallback-model',
+            contentGenerator: { generateContentStream: fallback },
+            contentGeneratorConfig: {
+              authType: AuthType.USE_OPENAI,
+              model: 'fallback-model',
+            },
+          }),
+        }),
+      },
+    );
+    const onChannelSample = vi.fn<(sample: ChannelSample) => void>();
+    const error = Object.assign(
+      new StreamContentError(
+        '{"error":{"code":"429","message":"Throttling: TPM(1/1)"}}',
+      ),
+      { status: 429 },
+    );
+    generateContentStream.mockRejectedValueOnce(error);
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'test' },
+      'prompt-channel-fallback',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    const events = await collect(stream);
+    expect(hasChunkText(events, 'Fallback answered')).toBe(true);
+    expect(fallback).toHaveBeenCalledTimes(1);
     expect(onChannelSample).not.toHaveBeenCalled();
   });
 });

@@ -5,9 +5,7 @@ import { expect, it, vi } from 'vitest';
 import { I18nProvider, loadLanguage } from '../i18n';
 import { ChannelAlias, ModelChannel } from './ModelChannel';
 import { isChannelAliasInput } from './model-picker-alias';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 function typeValue(input: HTMLInputElement, value: string) {
   Object.getOwnPropertyDescriptor(
     HTMLInputElement.prototype,
@@ -15,15 +13,9 @@ function typeValue(input: HTMLInputElement, value: string) {
   )!.set!.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
-
+const ESCAPE = { key: 'Escape', bubbles: true, cancelable: true };
 const escapeEvent = (composed = false) =>
-  new KeyboardEvent('keydown', {
-    key: 'Escape',
-    bubbles: true,
-    cancelable: true,
-    composed,
-  });
-
+  new KeyboardEvent('keydown', { ...ESCAPE, composed });
 it('tracks a focused save button through a closed shadow root until Escape cancels', async () => {
   await loadLanguage('en');
   localStorage.clear();
@@ -58,18 +50,13 @@ it('tracks a focused save button through a closed shadow root until Escape cance
     act(() => input.focus());
     const save = query('[data-channel-alias-save]') as HTMLButtonElement;
     act(() => save.focus());
-    expect(query('[data-channel-input]')).not.toBeNull();
     act(() => save.blur());
     matched = undefined;
-    act(() => {
-      document.body.dispatchEvent(escapeEvent());
-    });
+    act(() => void document.body.dispatchEvent(escapeEvent()));
     expect(matched).toBe(false);
     act(() => save.focus());
     matched = undefined;
-    act(() => {
-      save.dispatchEvent(escapeEvent(true));
-    });
+    act(() => void save.dispatchEvent(escapeEvent(true)));
     expect(matched).toBe(true);
     expect(query('[data-channel-input]')).toBeNull();
     const edit = query('[data-channel-alias]');
