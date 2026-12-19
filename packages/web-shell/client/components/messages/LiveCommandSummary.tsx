@@ -19,30 +19,72 @@ const MAX_VISIBLE_COMMANDS = 3;
 const MAX_DESCRIPTION_CHARS = 120;
 const MAX_TAIL_CHARS = 80;
 
+// A credential identifier must contain a core credential word AND end on a
+// credential word, so `secret_key`/`sessionToken` mask while `token_count`,
+// `secret_name` and `secretKeyName` stay intact. Bare `key`/`hash` may only
+// terminate a name, never qualify one on their own (`sort_key` stays intact).
+const CRED_CORE =
+  'token|secret|password|passwd|passphrase|credential|api[-_]?key|apikey|private[-_]?key|access[-_]?key|signing[-_]?key';
+const CRED_END = `${CRED_CORE}|key|hash`;
+const CRED_CORE_CAMEL = 'Token|Secret|Password|Passphrase|Credential';
+const CRED_END_CAMEL = `${CRED_CORE_CAMEL}|Key|Hash`;
+// A camelCase name qualifies either by a capitalized core word anywhere, or by
+// a lowercase core word at the start followed by a case transition. The
+// transition itself may be camelCase (`sessionToken`) or PascalCase
+// (`AccessToken`); a single capitalized word is left to the segment rule.
+// Authorization keys are excluded here because their values run to end of line
+// and are handled by the dedicated rules below.
+const CAMEL_CORE_LOOKAHEAD = `(?:[\\w-]*(?:${CRED_CORE_CAMEL})|(?:token|secret|password|passwd|passphrase|credential)[a-z0-9]*[A-Z])`;
+const CAMEL_TRANSITION = '(?:[a-z0-9]+[A-Z]|[A-Z][a-z0-9]+[A-Z])';
+const REDACT_VALUE =
+  '("(?:[^"\\\\]|\\\\.)*(?:"|$)|\'(?:[^\'\\\\]|\\\\.)*(?:\'|$)|[^\\s,;]+)';
+const REDACT_FLAG_VALUE =
+  '("(?:[^"\\\\]|\\\\.)*(?:"|$)|\'(?:[^\'\\\\]|\\\\.)*(?:\'|$)|[^\\s,;"]+)';
+
+const SEGMENT_KV = new RegExp(
+  `(?<![\\w-])(?=(?:[\\w-]*[_-])?(?:${CRED_CORE})(?:[_-][\\w-]*)?(?![\\w-]))(?=(?:[\\w-]*[_-])?(?:${CRED_END})(?![\\w-]))([\\w-]+)(?![\\w-])(["']?\\s*[=:]\\s*)${REDACT_VALUE}`,
+  'gi',
+);
+const SEGMENT_FLAG = new RegExp(
+  `(^|[\\s"'=(,:;|&])(?=--?(?:[\\w-]*[_-])?(?:${CRED_CORE}|authorization)(?:[_-][\\w-]*)?(?![\\w-]))(?=--?(?:[\\w-]*[_-])?(?:${CRED_END}|authorization)(?![\\w-]))(--?[\\w-]+)(?![\\w-])([ \\t]+)${REDACT_FLAG_VALUE}`,
+  'gi',
+);
+const CAMEL_KV = new RegExp(
+  `(?<![\\w-])(?=${CAMEL_TRANSITION})(?=${CAMEL_CORE_LOOKAHEAD})(?=[\\w-]*(?:${CRED_END_CAMEL})(?![\\w-]))([\\w-]+)(?![\\w-])(["']?\\s*[=:]\\s*)${REDACT_VALUE}`,
+  'g',
+);
+const CAMEL_FLAG = new RegExp(
+  `(^|[\\s"'=(,:;|&])(?=--?${CAMEL_TRANSITION})(?=--?${CAMEL_CORE_LOOKAHEAD})(?=--?[\\w-]*(?:${CRED_END_CAMEL})(?![\\w-]))(--?[\\w-]+)(?![\\w-])([ \\t]+)${REDACT_FLAG_VALUE}`,
+  'g',
+);
+// Authorization values run to end of line, so a prefixed camelCase/PascalCase
+// Authorization key needs its own whole-value rule. A bare `Authorization` or
+// `*_AUTHORIZATION` key is already handled by the rule above, so requiring a
+// non-empty prefix word here keeps the two from masking each other's output.
+const CAMEL_AUTHORIZATION =
+  /(?<![\w-])(?=(?:[a-z0-9]+|[A-Z][a-z0-9]+)Authorization)([\w-]+)(?![\w-])(["']?\s*[:=]\s*["']?(?:[A-Za-z][\w-]*\s+)?)[^"\r\n]+/g;
+
 function redactLiveTail(line: string) {
   return line
     .replace(
-      /(?<![\w-])(?=[\w-]*authorization)([\w-]+)(?![\w-])(["']?\s*[:=]\s*["']?(?:[a-z][\w-]*\s+)?)[^"\r\n]+/gi,
+      /(?<![\w-])(?=[\w-]*authorization)(?=(?:[\w-]*[_-])?(?:authorization|token|secret|password|passwd|passphrase|credential|key|hash)(?![\w-]))([\w-]+)(?![\w-])(["']?\s*[:=]\s*["']?(?:[a-z][\w-]*\s+)?)[^"\r\n]+/gi,
       '$1$2…',
     )
+    .replace(CAMEL_AUTHORIZATION, '$1$2…')
     .replace(/\b((?:set-)?cookie\s*[:=]\s*)[^"\r\n]+/gi, '$1…')
     .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
     .replace(
       /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/\s:?#]*):[^/\s?#]+@/gi,
       '$1:…@',
     )
-    .replace(
-      /(^|[\s"'=(,:;|&])(?=--?(?:[\w-]*[_-])?(?:token|secret|password|passwd|passphrase|api[-_]?key|apikey|private[-_]?key|access[-_]?key|signing[-_]?key|authorization|credential|accessToken|refreshToken|idToken|clientSecret|secretKey|passwordHash)(?:[_-][\w-]*)?(?![\w-]))(--?[\w-]+)(?![\w-])([ \t]+)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;"]+)/gi,
-      '$1$2$3…',
-    )
+    .replace(SEGMENT_FLAG, '$1$2$3…')
+    .replace(CAMEL_FLAG, '$1$2$3…')
     .replace(
       /(^|[\s"'=(])(-u[ \t]*|--user(?:[ \t]+|=))(?!\d+(?::\d+)+(?:[\s,;]|$))("(?:[^"\\:]|\\.)*:(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\:]|\\.)*:(?:[^'\\]|\\.)*(?:'|$)|[^\s:]*:[^\s,;"]+|[^\s:]+:)/gi,
       '$1$2…',
     )
-    .replace(
-      /(?<![\w-])(?=(?:[\w-]*[_-])?(?:token|secret|password|passwd|passphrase|api[-_]?key|apikey|private[-_]?key|access[-_]?key|signing[-_]?key|credential|accessToken|refreshToken|idToken|clientSecret|secretKey|passwordHash)(?:[_-][\w-]*)?(?![\w-]))([\w-]+)(?![\w-])(["']?\s*[=:]\s*)("(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s,;]+)/gi,
-      '$1$2…',
-    )
+    .replace(SEGMENT_KV, '$1$2…')
+    .replace(CAMEL_KV, '$1$2…')
     .replace(
       /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/g,
       '…',
