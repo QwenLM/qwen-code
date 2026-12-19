@@ -118,13 +118,27 @@ function pane(options?: {
   sideSessionHost?: EventInboxSideSessionHost;
   onLiveSessionChange?: ReturnType<typeof vi.fn>;
   onTerminalArchived?: ReturnType<typeof vi.fn>;
+  cardOverride?: SessionCard;
 }) {
+  const activeCard = options?.cardOverride ?? card;
+  const activeItem: EventInboxItem =
+    activeCard === card
+      ? item
+      : {
+          ...item,
+          entityKey: `standalone\0${activeCard.sessionId}`,
+          card: activeCard,
+        };
+  const activeRelations =
+    activeCard === card
+      ? relations
+      : indexInboxRelations([activeCard], new Set([activeCard.workspaceCwd]));
   return (
     <I18nProvider language="en">
       <EventInboxSidePane
-        relations={relations}
+        relations={activeRelations}
         onPrChange={vi.fn()}
-        item={item}
+        item={activeItem}
         isResolved={false}
         narrow={false}
         navigation={{ index: 0, total: 1 }}
@@ -248,6 +262,21 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
     unmount();
     expect(onLiveSessionChange).toHaveBeenLastCalledWith(null);
     expect(onLiveSessionChange).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports standalone cards as standalone live sessions without a workspace path', () => {
+    const standaloneCard: SessionCard = {
+      ...card,
+      sourceType: 'standalone',
+      workspaceCwd: '',
+    };
+    const onLiveSessionChange = vi.fn();
+    render(pane({ cardOverride: standaloneCard, onLiveSessionChange }));
+    expect(onLiveSessionChange).toHaveBeenLastCalledWith({
+      sessionId: 'sess-1',
+      workspaceCwd: undefined,
+      isStandalone: true,
+    });
   });
 
   it('pins the session-id and archive clause guards of the shared presence hook', () => {

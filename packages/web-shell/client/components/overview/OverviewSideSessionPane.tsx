@@ -55,7 +55,6 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 import {
-  getSessionIdentity,
   isCurrentSession,
   openSessionContext,
   type SessionCard,
@@ -234,12 +233,6 @@ export function OverviewSideSessionPane({
   // objects; the handler reads the latest navigation through a ref.
   const navigationRef = useRef(navigation);
   navigationRef.current = navigation;
-  const previousIdentity = navigation.previous
-    ? getSessionIdentity(navigation.previous)
-    : null;
-  const nextIdentity = navigation.next
-    ? getSessionIdentity(navigation.next)
-    : null;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -286,7 +279,7 @@ export function OverviewSideSessionPane({
     // overview panel.
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [nextIdentity, previousIdentity, onClose, onNavigate, portalRoot]);
+  }, [onClose, onNavigate, portalRoot]);
 
   const composerInteractionRef = useRef(false);
 

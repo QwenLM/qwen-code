@@ -943,6 +943,23 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     await renderPanel();
     expect(suspendSseCalls.at(-1)).toBe(true);
 
+    // The match must also agree on workspace and product context.
+    connectionState = { ...connectionState, workspaceCwd: '/ws-other' };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = { ...connectionState, workspaceCwd: '/ws-primary' };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(true);
+    connectionState = {
+      ...connectionState,
+      sessionContext: { kind: 'standalone' },
+    };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(false);
+    connectionState = { ...connectionState, sessionContext: undefined };
+    await renderPanel();
+    expect(suspendSseCalls.at(-1)).toBe(true);
+
     // Alt+ArrowDown skips s-voice (live voice) and lands directly on s-idle.
     act(() => {
       document.body.dispatchEvent(
@@ -1021,6 +1038,20 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     ).toBeNull();
   });
 
+  it('does not suspend the outer SSE when a standalone side-pane session shares the outer session id', async () => {
+    standaloneSessions = [makeStandalone('s-current')];
+    await renderPanel();
+
+    act(() => click(titleButton('Standalone s-current')));
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-pane]'),
+    ).not.toBeNull();
+    const mounted = mountedProviderHistory.at(-1);
+    expect(mounted?.sessionId).toBe('s-current');
+    expect(mounted?.sessionContext).toEqual({ kind: 'standalone' });
+    expect(suspendSseCalls.at(-1)).toBe(false);
+  });
+
   it('keeps the document shortcut listener stable when overview polls refresh card objects', async () => {
     await renderPanel();
     // Land on s-current so both queue neighbours exist.
@@ -1050,6 +1081,22 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
       );
       expect(keydownAdds).toHaveLength(0);
       expect(keydownRemoves).toHaveLength(0);
+
+      // A poll that changes the navigable-neighbour set must not churn the
+      // document listener either: the handler reads navigation through the ref.
+      sessionsState = {
+        ...sessionsState,
+        sessions: sessionsState.sessions.filter(
+          (item) => item.sessionId !== 's-approve',
+        ),
+      };
+      await renderPanel();
+      expect(
+        addSpy.mock.calls.filter(([type]) => type === 'keydown'),
+      ).toHaveLength(0);
+      expect(
+        removeSpy.mock.calls.filter(([type]) => type === 'keydown'),
+      ).toHaveLength(0);
 
       act(() => {
         document.body.dispatchEvent(
@@ -1362,6 +1409,46 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     });
     expect(window.localStorage.getItem(OVERVIEW_SPLIT_RATIO_STORAGE_KEY)).toBe(
       '0.6500',
+    );
+  });
+
+  it('persists split ratio while dragging the splitter in RTL and clamps during the drag', async () => {
+    await renderPanel();
+    act(() => click(titleButton('Approve work')));
+    const shell = container!.querySelector<HTMLElement>(
+      '[data-web-shell-overview-split]',
+    )!;
+    shell.style.direction = 'rtl';
+    const splitter = container!.querySelector<HTMLElement>(
+      '[data-web-shell-overview-splitter]',
+    )!;
+    act(() => {
+      splitter.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          button: 0,
+          clientX: 742,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 640, bubbles: true }),
+      );
+    });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('50');
+    act(() => {
+      window.dispatchEvent(
+        new PointerEvent('pointermove', { clientX: 1200, bubbles: true }),
+      );
+    });
+    expect(splitter.getAttribute('aria-valuenow')).toBe('30');
+    act(() => {
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+    });
+    expect(window.localStorage.getItem(OVERVIEW_SPLIT_RATIO_STORAGE_KEY)).toBe(
+      '0.3000',
     );
   });
 
