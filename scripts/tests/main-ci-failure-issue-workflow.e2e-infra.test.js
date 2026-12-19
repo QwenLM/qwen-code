@@ -100,5 +100,8 @@ it.skipIf(process.platform === 'win32')(
     expect(
       classify([download, { ...test, conclusion: 'cancelled' }], annotations),
     ).toBe('infra_only=false');
+    expect(
+      classify([download, { ...test, conclusion: 'timed_out' }], annotations),
+    ).toBe('infra_only=false');
   },
 );
