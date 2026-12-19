@@ -42,6 +42,7 @@ export interface DaemonPrAutomationReport {
   url?: string;
   author?: string;
   body?: string;
+  sandboxedVerification?: boolean;
 }
 
 export interface DaemonPrAutomationReportRule {
@@ -56,6 +57,7 @@ export interface DaemonPrAutomationReportRule {
   summaryPattern?: string;
   statusMap?: Record<string, DaemonPrAutomationReportVerdictStatus>;
   findingsPatterns?: Partial<Record<DaemonPrAutomationFindingSeverity, string>>;
+  sandboxedVerification?: boolean;
 }
 
 const REPORT_SOURCES: readonly DaemonPrAutomationReportSource[] = [
@@ -155,5 +157,12 @@ export function isDaemonPrAutomationReport(
   }
   const findings = value['findings'];
   if (findings !== undefined && !isValidFindings(findings)) return false;
+  const sandboxedVerification = value['sandboxedVerification'];
+  if (
+    sandboxedVerification !== undefined &&
+    typeof sandboxedVerification !== 'boolean'
+  ) {
+    return false;
+  }
   return true;
 }

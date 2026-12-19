@@ -278,6 +278,318 @@ describe('PrDecisionConsole', () => {
     ).not.toBeNull();
   });
 
+  it('renders structured merge-ready verification with assertions, updated time, and expandable full report body', async () => {
+    const body =
+      'Sandboxed verification: passed\n\nLine 2\nScripted assertions: 8 passed';
+    const verification: NonNullable<DaemonGitHubPrDecision['verification']> = {
+      status: 'passed',
+      reason: 'merge_ready',
+      headSha: HEAD_SHA,
+      assertionsPassed: 8,
+      assertionsFailed: 0,
+      assertionsTotal: 8,
+      updatedAt: '2026-12-17T02:00:00Z',
+      commentId: 'IC_verify',
+      isStale: false,
+      url: 'https://github.com/org/repo/pull/108#issuecomment-9',
+      body,
+    };
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse({ automationReports: [] }, { verification }),
+    );
+    mount();
+    await flush();
+
+    const card = container.querySelector(
+      '[data-testid="pr-decision-verification"]',
+    );
+    expect(card?.getAttribute('data-tone')).toBe('success');
+    expect(card?.getAttribute('data-stale')).toBe('false');
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-status"]')
+        ?.textContent,
+    ).toContain('Passed');
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-reason"]')
+        ?.textContent,
+    ).toContain('Merge Ready');
+    expect(
+      container.querySelector(
+        '[data-testid="pr-decision-verification-assertions"]',
+      )?.textContent,
+    ).toContain('8 passed · 0 failed · 8 total');
+    expect(
+      container.querySelector(
+        '[data-testid="pr-decision-verification-updated"]',
+      )?.textContent,
+    ).toContain('Updated');
+    expect(
+      container
+        .querySelector('[data-testid="pr-decision-verification-open"]')
+        ?.getAttribute('href'),
+    ).toBe(verification.url);
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-body"]'),
+    ).toBeNull();
+
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-verification-toggle"]',
+    );
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+    act(() => {
+      toggle!.click();
+    });
+    const bodyEl = container.querySelector(
+      '[data-testid="pr-decision-verification-body"]',
+    );
+    expect(bodyEl?.tagName).toBe('PRE');
+    expect(bodyEl?.textContent).toBe(body);
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+
+    act(() => {
+      toggle!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-body"]'),
+    ).toBeNull();
+  });
+
+  it('marks stale verification against the current PR head with its old short SHA', async () => {
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse(
+        { automationReports: [] },
+        {
+          verification: {
+            status: 'passed',
+            reason: 'merge_ready',
+            headSha: '1111222233334444',
+            assertionsPassed: 3,
+            assertionsFailed: 0,
+            assertionsTotal: 3,
+            updatedAt: '2026-12-17T02:00:00Z',
+            isStale: true,
+          },
+        },
+      ),
+    );
+    mount();
+    await flush();
+
+    const card = container.querySelector(
+      '[data-testid="pr-decision-verification"]',
+    );
+    expect(card?.getAttribute('data-stale')).toBe('true');
+    expect(card?.getAttribute('data-tone')).toBe('neutral');
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-stale"]')
+        ?.textContent,
+    ).toContain('Stale · built on 1111222');
+  });
+
+  it('renders failed verification, truncated body notice, and untrusted body as inert text', async () => {
+    const body = 'line1\nline2\n<img src=x onerror="window.__prDecisionXss=4">';
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse(
+        { automationReports: [] },
+        {
+          verification: {
+            status: 'failed',
+            reason: 'findings',
+            headSha: HEAD_SHA,
+            updatedAt: '2026-12-17T02:00:00Z',
+            isStale: false,
+            body,
+            bodyTruncated: true,
+          },
+        },
+      ),
+    );
+    mount();
+    await flush();
+
+    const card = container.querySelector(
+      '[data-testid="pr-decision-verification"]',
+    );
+    expect(card?.getAttribute('data-tone')).toBe('danger');
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-status"]')
+        ?.textContent,
+    ).toContain('Failed');
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-reason"]')
+        ?.textContent,
+    ).toContain('Findings');
+    expect(
+      container.querySelector(
+        '[data-testid="pr-decision-verification-assertions"]',
+      ),
+    ).toBeNull();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="pr-decision-verification-toggle"]',
+        )!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification-body"]')
+        ?.textContent,
+    ).toBe(body);
+    expect(
+      container.querySelector(
+        '[data-testid="pr-decision-verification-truncated"]',
+      )?.textContent,
+    ).toContain('Report truncated.');
+    expect(container.querySelector('img')).toBeNull();
+  });
+
+  it('deduplicates the verify automation report when structured verification has the same source URL', async () => {
+    const response = sampleResponse(
+      {},
+      {
+        verification: {
+          status: 'passed',
+          reason: 'merge_ready',
+          headSha: HEAD_SHA,
+          updatedAt: '2026-12-17T02:00:00Z',
+          isStale: false,
+          url: 'https://github.com/org/repo/pull/108#issuecomment-5',
+        },
+      },
+    );
+    response.automationReports = [
+      ...(response.automationReports ?? []),
+      {
+        id: 'rule:other',
+        name: 'Other Check',
+        source: 'check_run',
+        status: 'passed',
+        isStale: false,
+      },
+    ];
+    workspaceJsonRequest.mockResolvedValue(response);
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="pr-automation-report-rule:verifier"]',
+      ),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="pr-automation-report-rule:other"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('demotes passed merge-ready verification to neutral when either head SHA is missing', async () => {
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse(
+        { automationReports: [] },
+        {
+          verification: {
+            status: 'passed',
+            reason: 'merge_ready',
+            updatedAt: '2026-12-17T02:00:00Z',
+            isStale: false,
+          },
+        },
+      ),
+    );
+    mount();
+    await flush();
+
+    const card = container.querySelector(
+      '[data-testid="pr-decision-verification"]',
+    );
+    expect(card?.getAttribute('data-tone')).toBe('neutral');
+    const reasonPill = container.querySelector(
+      '[data-testid="pr-decision-verification-reason"]',
+    );
+    expect(reasonPill?.className).not.toContain('pillSuccess');
+  });
+
+  it('deduplicates a rule-declared sandboxed verification report pointing at a different comment URL', async () => {
+    const response = sampleResponse(
+      {
+        automationReports: [
+          {
+            id: 'rule:my-verify-bot',
+            name: 'PR Verification',
+            source: 'bot_comment',
+            status: 'inconclusive',
+            isStale: false,
+            sandboxedVerification: true,
+            url: 'https://github.com/org/repo/pull/108#issuecomment-999',
+          },
+        ],
+      },
+      {
+        verification: {
+          status: 'passed',
+          reason: 'merge_ready',
+          headSha: HEAD_SHA,
+          updatedAt: '2026-12-17T02:00:00Z',
+          isStale: false,
+          url: 'https://github.com/org/repo/pull/108#issuecomment-5',
+        },
+      },
+    );
+    workspaceJsonRequest.mockResolvedValue(response);
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-verification"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-testid="pr-automation-report-rule:my-verify-bot"]',
+      ),
+    ).toBeNull();
+  });
+
+  it('keeps an unrelated bot report that merely shares this repo’s verify rule id', async () => {
+    const response = sampleResponse(
+      {
+        automationReports: [
+          {
+            id: 'rule:qwen-triage-verify',
+            name: 'Unrelated automation report',
+            source: 'bot_comment',
+            status: 'blocked',
+            isStale: false,
+            url: 'https://github.com/org/repo/pull/108#issuecomment-999',
+          },
+        ],
+      },
+      {
+        verification: {
+          status: 'passed',
+          reason: 'merge_ready',
+          headSha: HEAD_SHA,
+          updatedAt: '2026-12-17T02:00:00Z',
+          isStale: false,
+          url: 'https://github.com/org/repo/pull/108#issuecomment-5',
+        },
+      },
+    );
+    workspaceJsonRequest.mockResolvedValue(response);
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector(
+        '[data-testid="pr-automation-report-rule:qwen-triage-verify"]',
+      ),
+    ).not.toBeNull();
+  });
+
   it('hides write-only actions for read-only users and keeps label editing for triage users', async () => {
     workspaceJsonRequest.mockResolvedValue(
       sampleResponse({}, { viewerPermission: 'read' }),
