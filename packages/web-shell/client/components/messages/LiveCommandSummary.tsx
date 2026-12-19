@@ -20,12 +20,13 @@ const MAX_DESCRIPTION_CHARS = 120;
 const MAX_TAIL_CHARS = 80;
 
 // A credential name must contain a core credential word (or a known
-// compound such as `accessToken`/`SECRETKEY`) and not end on a benign
-// diagnostic suffix (`token_count`, `secret_name`, `secretKeyName`, ...).
+// compound such as `accessToken`/`SECRETKEY`) and carry no benign diagnostic
+// word (`token_count`, `secret_name_prod`, `secretKeyName`, ...). `auth` only
+// qualifies as a whole word so `oauth`/`--oauth-provider` stay intact.
 const CREDENTIAL_WORD =
-  /^(?:\w*(?:token|secret|password|passwd|passphrase|credential)|(?:api|private|access|signing|secret)key|passwordhash)$/;
-const BENIGN_SUFFIX =
-  /^(?:count|limit|type|expiry|policy|name|helper|required|algorithm|status|version)$/;
+  /^(?:auth|\w*(?:token|secret|password|passwd|passphrase|credential)|(?:api|private|access|signing|secret)key|passwordhash)$/;
+const BENIGN_WORD =
+  /^(?:count|limit|type|expiry|policy|name|helper|required|algorithm|status|version|enabled|mode|method|scheme|provider)$/;
 const SHORT_CREDENTIAL_FLAG = /^(?:pass|pwd|pat|auth)$/;
 const SCHEME =
   /(?:Basic|Bearer|Digest|Negotiate|Token|AWS4-HMAC-SHA256)[ \t]+/iy;
@@ -45,14 +46,16 @@ function identifierWords(identifier: string) {
 function isAuthorizationIdentifier(identifier: string) {
   const words = identifierWords(identifier);
   return (
-    words.includes('authorization') && !BENIGN_SUFFIX.test(words.at(-1) ?? '')
+    words.includes('authorization') &&
+    !words.some((word) => BENIGN_WORD.test(word))
   );
 }
 
 function isCredentialIdentifier(identifier: string, isFlag: boolean) {
   const words = identifierWords(identifier);
-  const last = words.at(-1) ?? '';
-  if (!last || BENIGN_SUFFIX.test(last)) return false;
+  if (!words.length || words.some((word) => BENIGN_WORD.test(word))) {
+    return false;
+  }
   if (
     isFlag &&
     SHORT_CREDENTIAL_FLAG.test(identifier.replace(/^-+/, '').toLowerCase())
@@ -182,16 +185,24 @@ function redactLiveTail(line: string) {
         .replace(
           /(^|[\s"'=(])(-u[ \t]*|--user(?:[ \t]+|=))(?!\d+(?::\d+)+(?:[\s,;]|$))("(?:[^"\\:]|\\.)*:(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\:]|\\.)*:(?:[^'\\]|\\.)*(?:'|$)|[^\s:]*:[^\s,;"]+|[^\s:]+:)/gi,
           '$1$2…',
+        )
+        // Attached `-p<password>` must be masked before the flag scanner, or
+        // `-psecret` reads as a credential flag name and eats the next word.
+        .replace(
+          /(^|[\s"'=(,:;|&])(-p)(?![\s-])(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s"']+)/g,
+          (
+            match,
+            boundary: string,
+            flag: string,
+            offset: number,
+            subject: string,
+          ) =>
+            /\b(?:mysql|mariadb)[\w-]*/i.test(subject.slice(0, offset))
+              ? `${boundary}${flag}…`
+              : match,
         ),
     ),
   )
-    .replace(
-      /(^|[\s"'=(,:;|&])(-p)(?![\s-])(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s"']+)/g,
-      (match, boundary: string, flag: string, offset: number) =>
-        /\b(?:mysql|mariadb)\b/i.test(line.slice(0, offset))
-          ? `${boundary}${flag}…`
-          : match,
-    )
     .replace(
       /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/g,
       '…',
