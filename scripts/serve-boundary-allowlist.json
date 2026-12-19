@@ -14,7 +14,6 @@
     "packages/cli/src/services/web-shell-brand.ts",
     "packages/cli/src/test-utils/hosted-approval-hold.ts",
     "packages/cli/src/test-utils/worktree-session-retention-fixtures.ts",
-    "packages/cli/src/ui/utils/export/index.ts",
     "packages/cli/src/utils/managed-npm-update.ts"
   ]
 }
