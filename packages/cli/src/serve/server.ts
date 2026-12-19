@@ -33,7 +33,10 @@ import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-
 import type { DurableCronTask } from '@qwen-code/qwen-code-core';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { DaemonTrustPolicySnapshot } from '@qwen-code/serve/support/config/daemon-trust-policy.js';
-import { resolveDaemonExportChannel } from '@qwen-code/settings/config/acp-channel-fallback.js';
+import {
+  QWEN_CODE_DESKTOP_ENV,
+  resolveDaemonExportChannel,
+} from '@qwen-code/settings/config/acp-channel-fallback.js';
 import type {
   DaemonMetricsBucket,
   DaemonSlowRouteSummary,
@@ -4055,6 +4058,11 @@ export function createServeApp(
     sendBridgeError,
     boundWorkspace: primaryBoundWorkspace,
     allowPrivateAuthBaseUrl: opts.allowPrivateAuthBaseUrl === true,
+    allowDesktopLoopback:
+      daemonEnvAtBoot[QWEN_CODE_DESKTOP_ENV] === '1' &&
+      opts.profile !== 'hosted-harness' &&
+      opts.requireAuth === true &&
+      isLoopbackBind(opts.hostname),
     installAuthProvider: deps.installAuthProvider,
     syncModelProvidersRuntime: () =>
       syncModelProvidersRuntime('POST /workspace/auth/provider'),
