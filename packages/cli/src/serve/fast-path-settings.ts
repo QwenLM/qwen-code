@@ -153,7 +153,7 @@ export function resetServeFastPathHomeEnvBootstrapForTesting(): void {
   cachedTrustedFolderRules = undefined;
 }
 
-function getHomeEnvFallbackVarsFastPath(): Record<string, string> {
+export function getHomeEnvFallbackVarsFastPath(): Record<string, string> {
   const globalQwenDir = getGlobalQwenDirLite();
   const candidates = [path.join(globalQwenDir, '.env')];
   if (!process.env['QWEN_HOME']) {
@@ -783,6 +783,28 @@ function pickFastPathSettings(
   return out;
 }
 
+/**
+ * Merges `serve.sessionPrWatch` across operator scopes (`system-defaults < user
+ * < system`), preserving earlier scope properties and merging `actions` maps by
+ * key so daemon boot and runtime hot reload agree.
+ */
+export function mergeSessionPrWatchSetting(
+  prev: unknown,
+  next: unknown,
+): unknown {
+  if (next === undefined) return prev;
+  if (!isPlainObject(prev) || !isPlainObject(next)) return next;
+  const prevActions = prev['actions'];
+  const nextActions = next['actions'];
+  return {
+    ...prev,
+    ...next,
+    ...(isPlainObject(prevActions) && isPlainObject(nextActions)
+      ? { actions: { ...prevActions, ...nextActions } }
+      : {}),
+  };
+}
+
 function mergeFastPathSettings(
   ...sources: readonly ServeFastPathSettings[]
 ): ServeFastPathSettings {
@@ -852,7 +874,14 @@ function mergeFastPathSettings(
           ...(merged.serve ?? {}),
           ...(tokenQr !== undefined ? { tokenQr } : {}),
           ...(maxSessions !== undefined ? { maxSessions } : {}),
-          ...(sessionPrWatch !== undefined ? { sessionPrWatch } : {}),
+          ...(sessionPrWatch !== undefined
+            ? {
+                sessionPrWatch: mergeSessionPrWatchSetting(
+                  merged.serve?.sessionPrWatch,
+                  sessionPrWatch,
+                ),
+              }
+            : {}),
           ...(oauth !== undefined ? { oauth } : {}),
           ...(autofixPr !== undefined ? { autofixPr } : {}),
         };

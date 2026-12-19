@@ -5,6 +5,13 @@
  */
 
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
+export {
+  SESSION_SUPERVISOR_CATEGORIES,
+  SESSION_SUPERVISOR_LIMIT,
+  type SessionSupervisorFollowUpRequest,
+  type SessionSupervisorItem,
+  type SessionSupervisorRequest,
+} from './session-supervisor.js';
 export type {
   DaemonInboxActionKind,
   DaemonInboxAgentState,
