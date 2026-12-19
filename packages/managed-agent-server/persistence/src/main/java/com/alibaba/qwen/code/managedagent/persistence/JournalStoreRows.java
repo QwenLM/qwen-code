@@ -26,7 +26,6 @@ import org.springframework.jdbc.core.RowMapper;
 
 import javax.sql.DataSource;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
@@ -36,17 +35,16 @@ import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.Base64;
 import java.util.List;
-import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
 final class JournalStoreRows {
     private final JdbcTemplate jdbc;
-    private final ToolPublicationObjectStore objects;
+    private final ActivationLeaseRows activationLeaseRows;
 
     JournalStoreRows(JdbcTemplate jdbc, ToolPublicationObjectStore objects) {
         this.jdbc = jdbc;
-        this.objects = objects;
+        this.activationLeaseRows = new ActivationLeaseRows(jdbc, objects);
         this.headMapper = (result, row) ->
                 new HeadRow(result.getString("tenant_id"),
                         result.getString("workspace_id"),
@@ -147,11 +145,7 @@ final class JournalStoreRows {
     }
 
     RestoreHead restoreHead(HeadRow head) {
-        boolean renewed = "active".equals(head.activationPhase()) && !jdbc.queryForList(
-                "SELECT 1 FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
-                        + " AND activation_epoch = ? AND activation_lease_until IS NOT NULL LIMIT 1",
-                head.tenantId(), head.sessionId(), head.activationEpoch()).isEmpty();
-        var lease = renewed ? activationLeaseRow(head).lease() : null;
+        var lease = activationLeaseRows.restoreActivationLease(head);
         return new RestoreHead(head.state(), head.activityDiagnostics(),
                 head.writerGeneration(), head.journalRevision(),
                 head.committedSequence(), head.lastCommitDigest(),
@@ -164,63 +158,7 @@ final class JournalStoreRows {
     }
 
     ActivationLeaseRow activationLeaseRow(HeadRow head) {
-        // Every activation renewal reads this row, three times a minute per
-        // resident Session. Renewals update the activation row in place, so
-        // without idx_ma_session_journal_tx_activation the lookup walked back
-        // over every transaction the activation had committed.
-        var rows = jdbc.query("SELECT journal_revision, record_bytes, record_digest, byte_length, activation_lease_until,"
-                        + " activation_renewal_seq FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
-                        + " AND activation_epoch = ? AND is_activation_record = TRUE"
-                        + " ORDER BY journal_revision DESC LIMIT 1", (result, index) -> {
-                            try {
-                                byte[] raw = result.getBytes("record_bytes");
-                                if (raw == null) {
-                                    if (objects == null) {
-                                        throw journalCorrupt();
-                                    }
-                                    raw = new JdbcJournalPacks(jdbc, objects, null).resolveBytes(head.tenantId(),
-                                            head.sessionId(), result.getLong("journal_revision"),
-                                            result.getString("record_digest"), result.getLong("byte_length"));
-                                }
-                                if (raw == null || raw.length != result.getLong("byte_length")
-                                        || !sha256(raw).equals(result.getString("record_digest"))) {
-                                    throw journalCorrupt();
-                                }
-                                String first = new String(raw, StandardCharsets.UTF_8).split("\n", 2)[0];
-                                JsonNode event = TERMINAL_JSON.readTree(first).path("managedSession");
-                                JsonNode payload = event.path("payload");
-                                if (!"activation.changed".equals(event.path("kind").asText())
-                                        || !"active".equals(payload.path("phase").asText())) {
-                                    throw journalCorrupt();
-                                }
-                                long renewal = payload.path("renewalSeq").asLong(0);
-                                long until = payload.path("expiresAt").asLong(-1);
-                                Long savedUntil = result.getObject("activation_lease_until", Long.class);
-                                Long savedRenewal = result.getObject("activation_renewal_seq", Long.class);
-                                if ((savedUntil == null) != (savedRenewal == null)
-                                        || savedUntil != null && (savedUntil < until || savedRenewal <= renewal
-                                                || savedRenewal > ManagedSessionStoreModels.MAX_SAFE_COUNTER)) {
-                                    throw journalCorrupt();
-                                }
-                                var lease = new ManagedSessionStoreModels.ActivationLease(
-                                        payload.path("activationId").textValue(), payload.path("epoch").asLong(),
-                                        savedRenewal == null ? renewal : savedRenewal,
-                                        savedUntil == null ? until : savedUntil);
-                                if (!Objects.equals(head.activationId(), lease.activationId())
-                                        || !Objects.equals(head.activationEventEpoch(), lease.epoch())
-                                        || !Objects.equals(head.activationExpiresAt(), lease.expiresAt())) {
-                                    throw journalCorrupt();
-                                }
-                                return new ActivationLeaseRow(result.getLong("journal_revision"),
-                                        payload.path("workerId").textValue(), lease);
-                            } catch (IOException error) {
-                                throw journalCorrupt();
-                            }
-                        }, head.tenantId(), head.sessionId(), head.activationEpoch());
-        if (rows.size() != 1) {
-            throw journalCorrupt();
-        }
-        return rows.getFirst();
+        return activationLeaseRows.activationLeaseRow(head);
     }
 
     static int toolResultLimit(String kind) {
