@@ -32,6 +32,7 @@ export const workspacePackageNames = new Set([
   '@qwen-code/cli',
   '@qwen-code/core',
   '@qwen-code/cua-sdk',
+  '@qwen-code/document-generation',
   '@qwen-code/external-context',
   '@qwen-code/external-context-mem0',
   '@qwen-code/resource',
