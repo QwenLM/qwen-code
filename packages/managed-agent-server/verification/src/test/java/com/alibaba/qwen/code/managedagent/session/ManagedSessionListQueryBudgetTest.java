@@ -115,6 +115,36 @@ class ManagedSessionListQueryBudgetTest {
                 .containsExactly(sessionA);
     }
 
+    @Test
+    void planModeSupportedSessionsSeparatesTenantsSharingOneSessionId() {
+        Fixture fixture = new Fixture();
+        String tenantA = UUID.randomUUID().toString();
+        String tenantB = UUID.randomUUID().toString();
+        fixture.createWorkspace(tenantA);
+        fixture.createWorkspace(tenantB);
+        String shared = fixture.createWorkspaceSession(tenantA, "qwen-code");
+        String tenantBSession = fixture.createWorkspaceSession(tenantB, "qwen-code");
+        // uk_ma_session_business_key is (tenant_id, session_id), so both tenants may
+        // carry this id. Rename the stream row too: requireSession LEFT JOINs it and
+        // refuses a Session whose stream row is missing.
+        fixture.jdbc.update("UPDATE ma_session SET session_id = ? WHERE tenant_id = ? AND session_id = ?",
+                shared, tenantB, tenantBSession);
+        fixture.jdbc.update("UPDATE ma_event_stream SET session_id = ? WHERE tenant_id = ? AND session_id = ?",
+                shared, tenantB, tenantBSession);
+        fixture.jdbc.update("UPDATE ma_session SET parent_session_id = 'parent-b', root_session_id = 'parent-b',"
+                + " parent_child_run_id = 'run-b', child_depth = 1 WHERE tenant_id = ? AND session_id = ?",
+                tenantB, shared);
+
+        var recordA = fixture.store.requireSession(tenantA, shared);
+        var recordB = fixture.store.requireSession(tenantB, shared);
+        // tenantA's root stays supported; tenantB's child row must not leak across the
+        // tenant predicate and demote tenantA's root to a child.
+        assertThat(fixture.store.planModeSupportedSessions(List.of(recordA, recordB)))
+                .containsExactly(shared);
+        assertThat(fixture.store.planModeSupportedSessions(List.of(recordB, recordA)))
+                .containsExactly(shared);
+    }
+
     private PageAudit auditMixedPage(int repeats) throws Exception {
         Fixture fixture = new Fixture();
         String tenant = UUID.randomUUID().toString();
