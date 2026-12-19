@@ -228,3 +228,87 @@ it('collapses standalone completed items by default while keeping higher-priorit
     act(() => root.unmount());
   }
 });
+
+it('does not merge PR groups across different hosts or mismatched PR numbers', () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const cards = new Map<string, SessionCard>([
+    [
+      'gh',
+      {
+        ...card('gh'),
+        prs: [{ number: 42, url: 'https://github.com/org/app/pull/42' }],
+      },
+    ],
+    [
+      'ghe',
+      {
+        ...card('ghe'),
+        prs: [{ number: 42, url: 'https://ghe.example/org/app/pull/42' }],
+      },
+    ],
+    [
+      'mismatch',
+      {
+        ...card('mismatch'),
+        prs: [{ number: 99, url: 'https://github.com/org/app/pull/42' }],
+      },
+    ],
+  ]);
+  const ids = ['gh', 'ghe', 'mismatch'];
+  const result = [
+    {
+      workspaceId: 'w',
+      sessionId: 'gh',
+      version: 'v1',
+      category: 'decision' as const,
+      reason: 'reason-gh',
+    },
+    {
+      workspaceId: 'w',
+      sessionId: 'ghe',
+      version: 'v2',
+      category: 'waiting' as const,
+      reason: 'reason-ghe',
+    },
+    {
+      workspaceId: 'w',
+      sessionId: 'mismatch',
+      version: 'v3',
+      category: 'running' as const,
+      reason: 'reason-mismatch',
+    },
+  ];
+  try {
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <SupervisorResults
+            workspaceId="w"
+            ids={ids}
+            cards={cards}
+            names={supervisorNames(cards, [], 'missing')}
+            snapshot={new Map(ids.map((id) => [id, 'fresh']))}
+            result={result}
+            onOpen={vi.fn()}
+          />
+        </I18nProvider>,
+      ),
+    );
+    const sections = host.querySelectorAll('section');
+    expect(Array.from(sections, (s) => s.dataset['supervisorGroup'])).toEqual([
+      'decision',
+      'waiting',
+      'running',
+    ]);
+    expect(sections[0]!.querySelectorAll('button')).toHaveLength(1);
+    expect(sections[0]!.textContent).toContain('reason-gh');
+    expect(sections[0]!.textContent).not.toContain('reason-ghe');
+    expect(sections[0]!.textContent).not.toContain('reason-mismatch');
+    expect(sections[1]!.textContent).toContain('reason-ghe');
+    expect(sections[2]!.textContent).toContain('reason-mismatch');
+  } finally {
+    act(() => root.unmount());
+  }
+});
