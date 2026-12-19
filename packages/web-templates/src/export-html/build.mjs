@@ -774,7 +774,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // web-shell test stabilizations) onto the 243f26e6195b row plus this PR keeps
 // 2,178,205 injected JS bytes on Node 26.12.1 (component CSS 2,019,033), +0
 // over the 2,178,205 row above. Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_205;
+// Merging main abd3cf4b3e6a (#20789 PR unbind, #21076 multi-workspace
+// worktree management, #21387 managed channel adapter migration, #21388/
+// #21389 stalled and repetitive-tool recovery, #21181 voice perf, #21412,
+// #21419) onto the babde7e5d8fb row plus this PR measures 2,178,341
+// injected JS bytes on Node 26.12.1 (component CSS 2,019,375), +136 over the
+// 2,178,205 row above. Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_178_341;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
