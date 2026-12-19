@@ -358,6 +358,7 @@ import {
 import { Storage } from './storage.js';
 import { SESSION_RECENCY_SUFFIX } from '../services/session-recency.js';
 import { SESSION_CWD_SIDECAR_SUFFIX } from '../services/session-cwd-sidecar.js';
+import { SESSION_BOOKMARKS_SIDECAR_SUFFIX } from '../services/session-bookmarks-sidecar.js';
 import {
   ChatRecordingService,
   type ChatRecordingFailureEvent,
@@ -1526,6 +1527,7 @@ export interface ConfigParameters {
   chatRecording?: boolean;
   chatCompression?: ChatCompressionSettings;
   autoCompactThreshold?: number;
+  autoCompactTokenLimit?: number;
   interactive?: boolean;
   trustedFolder?: boolean;
   /**
@@ -2641,6 +2643,13 @@ export function deriveConfig(
   return Object.defineProperty(derived, DERIVED_CONFIG, { value: true });
 }
 
+const AUTOFIX_PR_PROMPT_TRIGGER =
+  /(?:^|[\s"'`([])\/autofix-pr(?=$|[\s"'`)\],.:;!?])/;
+
+export function shouldAutoEnableAutofixPrTool(prompt: string): boolean {
+  return AUTOFIX_PR_PROMPT_TRIGGER.test(prompt);
+}
+
 export class Config {
   private shellExecutionSandbox:
     | Readonly<ShellExecutionSandboxPolicy>
@@ -3119,6 +3128,7 @@ export class Config {
   private readonly loadMemoryFromIncludeDirectories: boolean = false;
   private readonly importFormat: 'tree' | 'flat';
   private readonly chatCompression: ChatCompressionSettings | undefined;
+  readonly autoCompactTokenLimit?: number;
   private readonly autoCompactThreshold: number | undefined;
   private readonly interactive: boolean;
   private readonly trustedFolder: boolean | undefined;
@@ -3630,6 +3640,13 @@ export class Config {
     this.importFormat = params.importFormat ?? 'tree';
     this.chatCompression = params.chatCompression;
     this.autoCompactThreshold = params.autoCompactThreshold;
+    if (
+      params.autoCompactTokenLimit !== undefined &&
+      Number.isSafeInteger(params.autoCompactTokenLimit) &&
+      params.autoCompactTokenLimit > 0
+    ) {
+      this.autoCompactTokenLimit = params.autoCompactTokenLimit;
+    }
     this.interactive = params.interactive ?? false;
     this.trustedFolder = params.trustedFolder;
     this.trustFileDecisionBelowIdeRoot = params.trustFileDecisionBelowIdeRoot;
@@ -8058,6 +8075,7 @@ export class Config {
       `${this.sessionId}.goal.json`,
       `${this.sessionId}.attribution.json`,
       `${this.sessionId}${SESSION_CWD_SIDECAR_SUFFIX}`,
+      `${this.sessionId}${SESSION_BOOKMARKS_SIDECAR_SUFFIX}`,
     ].map((fileName) => ({
       from: path.join(oldStorage.getProjectDir(), 'chats', fileName),
       to: path.join(newStorage.getProjectDir(), 'chats', fileName),
@@ -8613,10 +8631,13 @@ export class Config {
   }
 
   getAppendSystemPrompt(): string | undefined {
-    const parts = [this.appendSystemPrompt, this.liveAppendSystemPrompt].filter(
-      (part): part is string => Boolean(part?.trim()),
-    );
-    return parts.length > 0 ? parts.join('\n\n') : undefined;
+    return this.appendSystemPrompt?.trim()
+      ? this.appendSystemPrompt
+      : undefined;
+  }
+
+  getLiveConversationReminder(): string | undefined {
+    return this.liveAppendSystemPrompt;
   }
 
   setLiveAppendSystemPrompt(prompt: string | undefined): void {
@@ -8989,8 +9010,13 @@ export class Config {
         this.extensionManager.getRuntimeMcpServers(extension) ?? {},
       ).forEach(([key, server]) => {
         if (mcpServers[key]) return;
+        // `scope` is loader-assigned (project `.mcp.json` / settings). Drop any
+        // manifest-supplied value so an extension cannot impersonate a loader-
+        // assigned project server and gain post-approval env expansion.
+        const extensionServer = { ...server };
+        delete extensionServer.scope;
         mcpServers[key] = {
-          ...server,
+          ...extensionServer,
           extensionName: extension.config.name,
           ...(extension.artifactGeneration !== undefined
             ? {
@@ -9616,8 +9642,20 @@ export class Config {
     this.assertGeneratedUiServerNotReplaced({ [name]: config });
     if (this.shellExecutionSandbox)
       throw new Error('Tool execution sandbox does not support MCP servers.');
-    this.runtimeMcpServers.set(name, config);
-    syncFirstPartyRuntimeMcpServer(this.firstPartyMcp, name, config, options);
+    // Runtime additions are never loader-assigned project servers; strip a
+    // caller-supplied scope so they cannot gain post-approval env expansion.
+    let runtimeConfig = config;
+    if (Object.prototype.hasOwnProperty.call(config, 'scope')) {
+      const { scope: _scope, ...stripped } = config;
+      runtimeConfig = stripped;
+    }
+    this.runtimeMcpServers.set(name, runtimeConfig);
+    syncFirstPartyRuntimeMcpServer(
+      this.firstPartyMcp,
+      name,
+      runtimeConfig,
+      options,
+    );
   }
 
   /**
@@ -11536,6 +11574,21 @@ export class Config {
     if (await this.registerAutofixPrTool(registry)) {
       await this.getLlmClient()?.setTools();
     }
+  }
+
+  /**
+   * Idempotently activates `autofix_pr` before sending a prompt that invokes
+   * `/autofix-pr` (including `Run /autofix-pr tick ...` and `after-fix`),
+   * preserving all safety gates in {@link enableAutofixPrTool}.
+   */
+  async enableAutofixPrToolForPrompt(prompt: string): Promise<void> {
+    if (!shouldAutoEnableAutofixPrTool(prompt)) return;
+    if (
+      this.getToolRegistry()?.getAllToolNames().includes(ToolNames.AUTOFIX_PR)
+    ) {
+      return;
+    }
+    await this.enableAutofixPrTool();
   }
 
   /**
@@ -14720,6 +14773,14 @@ export class Config {
   private subSessionWorkspaceResolver?: SubSessionWorkspaceResolver;
 
   private currentSessionScheduledTaskCreator?: CurrentSessionScheduledTaskCreator;
+
+  updateAutofixWatch?: (request: {
+    action: 'register' | 'disable';
+    prUrl: string;
+    task: string;
+    autonomous: boolean;
+    takeOver?: boolean;
+  }) => Promise<void>;
 
   /**
    * Wire the sub-session spawner used by the `create_sub_session` tool. Set by

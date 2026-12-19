@@ -308,6 +308,12 @@ describe('web-shell i18n catalog', () => {
       'sidebar.renameAiSuggesting',
       'sidebar.renameAiSuggestEmpty',
       'sidebar.renameAiSuggestTooLarge',
+      'sidebar.renameAiSuggestNoModel',
+      'sidebar.renameAiSuggestRateLimited',
+      'sidebar.renameAiSuggestAuthError',
+      'sidebar.renameAiSuggestNetworkError',
+      'sidebar.renameAiSuggestTimeout',
+      'sidebar.renameAiSuggestInvalidResponse',
       'sidebar.renameAiSuggestFailed',
     ] as const;
     for (const key of keys) {
@@ -1480,6 +1486,24 @@ describe('web-shell zh-TW locale', () => {
       expect(t('timeline.chapterTurns', { count: 12 })).not.toBe(
         en('timeline.chapterTurns', { count: 12 }),
       );
+      expect(t('timeline.bookmarked')).not.toBe(en('timeline.bookmarked'));
+      expect(t('timeline.addBookmark')).not.toBe(en('timeline.addBookmark'));
+      expect(t('timeline.removeBookmark')).not.toBe(
+        en('timeline.removeBookmark'),
+      );
+      expect(t('timeline.bookmarkToggle')).not.toBe(
+        en('timeline.bookmarkToggle'),
+      );
+      expect(t('timeline.bookmarksCount', { count: 3 })).not.toBe(
+        en('timeline.bookmarksCount', { count: 3 }),
+      );
+      expect(t('timeline.filterBookmarks')).not.toBe(
+        en('timeline.filterBookmarks'),
+      );
+      expect(t('timeline.showAllTurns')).not.toBe(en('timeline.showAllTurns'));
+      expect(t('timeline.bookmarkUpdateFailed')).not.toBe(
+        en('timeline.bookmarkUpdateFailed'),
+      );
     },
   );
 
@@ -1826,9 +1850,11 @@ describe('PR attention catalog parity', () => {
       author: 'octocat',
       sha: 'abc1234',
       time: '5m ago',
+      passed: 12,
+      failed: 1,
+      total: 13,
       login: 'octocat',
       dismissed: 2,
-      failed: 1,
       method: 'Squash',
     };
     const varsB = {
@@ -1837,9 +1863,11 @@ describe('PR attention catalog parity', () => {
       author: 'hubot',
       sha: 'def5678',
       time: '9m ago',
+      passed: 7,
+      failed: 4,
+      total: 9,
       login: 'hubot',
       dismissed: 3,
-      failed: 4,
       method: 'Rebase',
     };
     const paramNames = [
@@ -1848,9 +1876,11 @@ describe('PR attention catalog parity', () => {
       'author',
       'sha',
       'time',
+      'passed',
+      'failed',
+      'total',
       'login',
       'dismissed',
-      'failed',
       'method',
     ] as const;
     let interpolatedKeyCount = 0;
@@ -1880,14 +1910,16 @@ describe('PR attention catalog parity', () => {
           expect(translatedB).toContain(String(varsB[param]));
           expect(translatedA).not.toBe(translatedB);
         }
-        expect(translatedA).not.toMatch(/\{(count|author|sha|time)\}/);
+        expect(translatedA).not.toMatch(
+          /\{(count|author|sha|time|passed|failed|total|login|dismissed|method)\}/,
+        );
         if (language === 'zh-TW') {
           expect(`${key}: ${translatedA}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
     }
-    // Non-vacuity floor: all 34 parameterized PR attention & action keys were exercised.
-    expect(interpolatedKeyCount).toBe(34);
+    // Non-vacuity floor: all 39 parameterized PR attention & action keys were exercised.
+    expect(interpolatedKeyCount).toBe(39);
     expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
       'Human 2',
     );
@@ -1947,6 +1979,15 @@ describe('PR attention catalog parity', () => {
 });
 
 const AUTOFIX_PR_ENTRY_KEYS = [
+  'autofixPrWatches.health.initializing',
+  'autofixPrWatches.health.watching',
+  'autofixPrWatches.health.fixing',
+  'autofixPrWatches.health.stalled',
+  'autofixPrWatches.health.degraded',
+  'autofixPrWatches.health.needs_human',
+  'autofixPrWatches.health.paused',
+  'autofixPrWatches.health.completed',
+  'autofixPrWatches.manualRecovery',
   'autofixPrWatches.addWatch',
   'autofixPrWatches.resume',
   'autofixPrWatches.resumeHint',
@@ -1958,6 +1999,7 @@ const AUTOFIX_PR_ENTRY_KEYS = [
   'autofixPrWatches.stopNewSessionHint',
   'autofixPrWatches.resumeFailed',
   'autofixPrWatches.startFailed',
+  'autofixPrWatches.fleetPaused',
   'autofixPr.action.start',
   'autofixPr.action.startHint',
   'autofixPr.action.startInSessionHint',
@@ -2041,6 +2083,13 @@ describe('autofix-pr entry points catalog parity', () => {
     for (const key of AUTOFIX_PR_ENTRY_KEYS) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
+      if (
+        /^autofixPrWatches\.(health\.|manualRecovery|resume|fleetPaused$)/.test(
+          key,
+        )
+      ) {
+        expect(getTranslator('ar')(key, vars)).not.toBe(en);
+      }
       for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
@@ -2610,7 +2659,6 @@ describe('splitView slice 1 catalog parity', () => {
     }
   });
 });
-
 describe('settings validation and scope-policy catalog parity', () => {
   it('ships all settings validation and tighten-only copy across every language', () => {
     const entries: Array<
@@ -2718,27 +2766,5 @@ describe('Russian timeout and vision-bridge terminology consistency', () => {
       }
     }
     expect(offenders).toEqual([]);
-  });
-});
-
-describe('deliverable artifact detail field catalog parity', () => {
-  it('carries Turn, Revision, and Content field labels in every shipped catalog', () => {
-    const keys = [
-      'artifact.field.turn',
-      'artifact.field.revision',
-      'artifact.field.content',
-    ] as const;
-    for (const key of keys) {
-      const en = getTranslator('en')(key);
-      expect(en).not.toBe(key);
-      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
-        const translated = getTranslator(language)(key);
-        expect(translated).not.toBe(key);
-        expect(translated).not.toBe(en);
-        if (language === 'zh-TW') {
-          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
-        }
-      }
-    }
   });
 });

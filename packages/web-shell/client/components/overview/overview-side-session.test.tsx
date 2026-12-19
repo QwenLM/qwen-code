@@ -626,6 +626,110 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     ).toBe('Approve');
   });
 
+  it('shows stack context and navigates between stack members in the side pane', async () => {
+    sessionsState.sessions = [
+      makeSession('stack-base', {
+        displayName: 'Stack Base',
+        updatedAt: '2026-12-14T10:03:00.000Z',
+        prs: [
+          {
+            number: 701,
+            url: 'https://github.com/QwenLM/qwen-code/pull/701',
+            state: 'open',
+            headRefName: 'feat/stack-base',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T10:00:00.000Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+      makeSession('stack-mid', {
+        displayName: 'Stack Mid',
+        updatedAt: '2026-12-14T10:02:00.000Z',
+        prs: [
+          {
+            number: 702,
+            url: 'https://github.com/QwenLM/qwen-code/pull/702',
+            state: 'open',
+            headRefName: 'feat/stack-mid',
+            baseRefName: 'feat/stack-base',
+          },
+        ],
+      }),
+      makeSession('stack-top', {
+        displayName: 'Stack Top',
+        updatedAt: '2026-12-14T10:01:00.000Z',
+        prs: [
+          {
+            number: 703,
+            url: 'https://github.com/QwenLM/qwen-code/pull/703',
+            state: 'open',
+            headRefName: 'feat/stack-top',
+            baseRefName: 'feat/stack-mid',
+          },
+        ],
+      }),
+    ];
+
+    await renderPanel();
+    act(() => click(titleButton('Stack Mid')));
+    const sidePane = () =>
+      container!.querySelector<HTMLElement>(
+        '[data-web-shell-overview-side-pane]',
+      );
+    const stackBar = () =>
+      sidePane()!.querySelector<HTMLElement>(
+        '[data-web-shell-overview-side-stack]',
+      );
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('stack-mid');
+    expect(
+      stackBar()?.getAttribute('data-web-shell-overview-side-stack-position'),
+    ).toBe('2/3');
+    expect(
+      stackBar()?.querySelector('[data-web-shell-overview-side-stack-current]')
+        ?.textContent,
+    ).toBe('#702 (current)');
+    expect(
+      stackBar()?.querySelector(
+        '[data-web-shell-overview-side-waiting-upstream="1"]',
+      )?.textContent,
+    ).toContain('Waiting upstream');
+
+    const baseButton = stackBar()!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-stack-member="1"]',
+    )!;
+    expect(baseButton.tagName).toBe('BUTTON');
+    act(() => click(baseButton));
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('stack-base');
+    expect(
+      stackBar()?.getAttribute('data-web-shell-overview-side-stack-position'),
+    ).toBe('1/3');
+    expect(
+      stackBar()?.querySelector('[data-web-shell-overview-side-stack-current]')
+        ?.textContent,
+    ).toBe('#701 (current)');
+    expect(
+      stackBar()?.querySelector(
+        '[data-web-shell-overview-side-downstream-impact="2"]',
+      )?.textContent,
+    ).toContain('2 downstream');
+
+    const topButton = stackBar()!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-stack-member="3"]',
+    )!;
+    act(() => click(topButton));
+    expect(
+      sidePane()?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('stack-top');
+  });
+
   it('hands focus from the autofocusing composer to the pane so Escape and Alt+Arrow work immediately', async () => {
     await renderPanel();
     const sidePane = () =>
@@ -1092,9 +1196,9 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     expect(backButton?.getAttribute('aria-label')).toBe('返回总览');
     expect(
       container!
-        .querySelector('[data-web-shell-overview-side-open-full]')
+        .querySelector('[data-web-shell-overview-side-more]')
         ?.getAttribute('aria-label'),
-    ).toBe('全屏打开');
+    ).toBe('更多操作');
     expect(
       container!
         .querySelector('[data-web-shell-overview-side-next]')
@@ -1269,5 +1373,322 @@ describe('SessionOverviewPanel side-by-side interactive session pane', () => {
     expect(
       container!.querySelector('[data-web-shell-overview-side-pane]'),
     ).toBeNull();
+  });
+
+  it('keeps cards-mode side navigation on the visible monitor cards', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-approval', {
+          displayName: 'Approval task',
+          hasActivePrompt: true,
+          isWaitingForPermission: true,
+          updatedAt: '2026-12-14T10:03:00.000Z',
+        }),
+        makeSession('s-running', {
+          displayName: 'Running task',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:02:00.000Z',
+        }),
+        makeSession('s-idle', {
+          displayName: 'Idle task',
+          hasActivePrompt: false,
+          updatedAt: '2026-12-14T10:01:00.000Z',
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+
+    // A hidden list status filter must not constrain cards-mode side navigation.
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-filter="idle"]')!,
+      ),
+    );
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    expect(
+      container!.querySelectorAll('[data-testid="live-monitor-card"]'),
+    ).toHaveLength(2);
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-approval"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-approval');
+
+    act(() =>
+      click(container!.querySelector('[data-web-shell-overview-side-next]')!),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-running');
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-next]',
+      )!.disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      click(container!.querySelector('[data-testid="monitor-toggle-idle"]')!);
+      await Promise.resolve();
+    });
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-next]',
+    )!;
+    expect(next.disabled).toBe(false);
+    act(() => click(next));
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-idle');
+  });
+
+  it('follows the rendered lineage cards, including idle siblings and focused clusters, in side navigation', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-parent', {
+          displayName: 'Parent task',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:03:00.000Z',
+        }),
+        makeSession('s-child', {
+          displayName: 'Idle child',
+          hasActivePrompt: false,
+          parentSessionId: 's-parent',
+          updatedAt: '2026-12-14T10:02:00.000Z',
+        }),
+        makeSession('s-other', {
+          displayName: 'Other task',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:01:00.000Z',
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    const gridCardIds = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLElement>(
+          '[data-testid="live-monitor-grid"] [data-testid="live-monitor-card"]',
+        ),
+      ).map((card) => card.getAttribute('data-session-id'));
+    expect(gridCardIds()).toEqual(['s-parent', 's-other']);
+
+    act(() =>
+      click(container!.querySelector('[data-testid="monitor-view-lineage"]')!),
+    );
+    expect(gridCardIds()).toEqual(['s-parent', 's-child', 's-other']);
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-child"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    const sideId = () =>
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id');
+    const counter = () =>
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent;
+    const nextButton = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-next]',
+      )!;
+    const previousButton = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-prev]',
+      )!;
+    expect(sideId()).toBe('s-child');
+    expect(counter()).toBe('2 / 3');
+    expect(previousButton().disabled).toBe(false);
+    expect(nextButton().disabled).toBe(false);
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-child"] [data-testid="live-monitor-card-lineage"]',
+        )!,
+      ),
+    );
+    expect(gridCardIds()).toEqual(['s-parent', 's-child']);
+    expect(counter()).toBe('2 / 2');
+    expect(nextButton().disabled).toBe(true);
+    act(() => click(previousButton()));
+    expect(sideId()).toBe('s-parent');
+    expect(counter()).toBe('1 / 2');
+  });
+
+  it('orders cards-mode side navigation by the rendered grid order instead of the list order', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-newer', {
+          displayName: 'Newer run',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:05:00.000Z',
+        }),
+        makeSession('s-danger', {
+          displayName: 'PR danger run',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:01:00.000Z',
+          prs: [
+            {
+              number: 101,
+              url: 'https://github.com/QwenLM/qwen-code/pull/101',
+              state: 'open',
+              activity: {
+                observedAt: '2026-12-14T10:00:00.000Z',
+                checks: 'failing',
+                failingChecksTotal: 1,
+                mergeable: 'conflicting',
+              },
+            },
+          ],
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+    const timeSortButton = () => {
+      const header = Array.from(container!.querySelectorAll('th')).find((th) =>
+        th.textContent?.includes('Time'),
+      );
+      const button = header?.querySelector<HTMLButtonElement>('button');
+      if (!button) throw new Error('Time sort button not found');
+      return button;
+    };
+    act(() => click(timeSortButton()));
+    act(() => click(timeSortButton()));
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    const gridCardIds = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLElement>(
+          '[data-testid="live-monitor-grid"] [data-testid="live-monitor-card"]',
+        ),
+      ).map((card) => card.getAttribute('data-session-id'));
+    expect(gridCardIds()).toEqual(['s-danger', 's-newer']);
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-danger"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-danger');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('1 / 2');
+    const next = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-next]',
+    )!;
+    expect(next.disabled).toBe(false);
+    act(() => click(next));
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-newer');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('2 / 2');
+    expect(
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-side-next]',
+      )!.disabled,
+    ).toBe(true);
+  });
+
+  it('keeps the hidden lineage parent in cards-mode side navigation under search', async () => {
+    sessionsState = {
+      sessions: [
+        makeSession('s-parent', {
+          displayName: 'Parent alpha',
+          hasActivePrompt: true,
+          updatedAt: '2026-12-14T10:02:00.000Z',
+        }),
+        makeSession('s-child', {
+          displayName: 'Child beta',
+          hasActivePrompt: true,
+          parentSessionId: 's-parent',
+          updatedAt: '2026-12-14T10:01:00.000Z',
+        }),
+      ],
+      loading: false,
+    };
+    await renderPanel();
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    const search = container!.querySelector<HTMLInputElement>(
+      'input[aria-label="Search title, branch, PR or ID…"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(search, 'Child beta');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    act(() =>
+      click(container!.querySelector('[data-testid="monitor-view-lineage"]')!),
+    );
+    expect(
+      container!.querySelector('[data-session-id="s-parent"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-session-id="s-child"]'),
+    ).not.toBeNull();
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-session-id="s-child"] [data-testid="live-monitor-card-open"]',
+        )!,
+      ),
+    );
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-child');
+    expect(
+      container!.querySelector('[data-web-shell-overview-side-counter]')
+        ?.textContent,
+    ).toBe('2 / 2');
+    const previous = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-side-prev]',
+    )!;
+    expect(previous.disabled).toBe(false);
+    act(() => click(previous));
+    expect(
+      container!
+        .querySelector('[data-web-shell-overview-side-pane]')
+        ?.getAttribute('data-web-shell-overview-side-session-id'),
+    ).toBe('s-parent');
   });
 });

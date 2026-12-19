@@ -166,6 +166,11 @@ export const SERVE_STATUS_EXT_METHODS = {
   workspaceResource: 'qwen/status/workspace/resource',
 } as const;
 
+export {
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+  parseModelRouteHealthNotification,
+} from './model-route-health-notification.js';
+
 /**
  * The client capability (`clientCapabilities._meta`) naming the Mod row
  * sites a client draws. The child then runs each session's Mods on the
@@ -189,6 +194,9 @@ export type BridgeModRowAnswer =
   | { status: 'unhooked' }
   | { status: 'unanswered' }
   | { status: 'answered'; props?: Record<string, unknown> };
+
+/** Wake an active model-retry backoff wait in the child session runtime. */
+export const SKIP_RETRY_DELAY_EXT_METHOD = '_qwencode/skip_retry_delay';
 
 /**
  * Control-plane (mutation) ACP extMethods introduced in Mutation control.
@@ -367,6 +375,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   createSubSession: 'qwen/control/create-sub-session',
   querySubSessions: 'qwen/control/query-sub-sessions',
   cancelSubSessionQuery: 'qwen/control/cancel-sub-session-query',
+  updateAutofixWatch: 'qwen/control/autofix-watch/update',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',
   liveCaptureScreenContext: 'qwen/control/live/capture-screen-context',

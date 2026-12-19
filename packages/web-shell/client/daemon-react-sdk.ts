@@ -192,6 +192,9 @@ export { DAEMON_APPROVAL_MODES } from './daemon/index.js';
 /** HTTP statuses that mean the requested daemon session no longer exists. */
 export { isMissingSessionHttpStatus } from './daemon/index.js';
 
+/** Merge a live SSE retry status with its `/status` snapshot fallback. */
+export { resolveSessionRetryStatus } from './daemon/index.js';
+
 /** Canonical Agent (sub-agent) tool name + predicate for permission UIs. */
 export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 
@@ -200,6 +203,8 @@ export { AGENT_TOOL_NAME, isAgentTool } from './constants/toolNames.js';
 export type {
   /** Full connection state: status, session id, models, context, capabilities. */
   DaemonConnectionState,
+  DaemonConnectionRetryStatus,
+  DaemonSessionRetryStatus,
   /** Connection lifecycle: `'idle' | 'connecting' | 'connected' | 'disconnected' | 'error'`. */
   DaemonConnectionStatus,
   /** Latest main-conversation token usage reported by the daemon. */
@@ -420,6 +425,14 @@ export type {
   DaemonHostMemorySnapshot,
   /** Underlying memory probe source (`cgroup_v2`, `cgroup_v1`, `meminfo`, `daemon_tree`). */
   DaemonHostMemorySource,
+  /** Available-memory denominator source (`constrained` cgroup limit vs bare-metal `host`). */
+  DaemonAvailableMemorySource,
+  /** Daemon memory pressure severity (`normal`, `soft`, `hard`, `critical`). */
+  DaemonMemoryPressureLevel,
+  /** Which ratio side produced a pressure reading (`rss`, `heap`, or `unknown`). */
+  DaemonMemoryPressureSource,
+  /** Additive process-tree memory pressure snapshot on `runtime.memory.treePressure`. */
+  DaemonTreeMemoryPressure,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */

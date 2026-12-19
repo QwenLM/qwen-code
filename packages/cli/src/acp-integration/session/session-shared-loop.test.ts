@@ -2522,12 +2522,12 @@ describe('Session', () => {
         });
 
       const backgroundResponses = () =>
-        updates().filter(
-          (update) =>
-            update.sessionUpdate === 'agent_message_chunk' &&
-            (update._meta as { source?: string } | undefined)?.source ===
-              'background_notification_response',
-        );
+        updates()
+          .filter((update) => update.sessionUpdate === 'agent_message_chunk')
+          .filter(
+            (update) =>
+              update._meta?.['source'] === 'background_notification_response',
+          );
 
       it('runs a cron fire as a Cron round and records its prompt once sent', async () => {
         const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');

@@ -24,6 +24,8 @@ import type {
 import {
   getSessionCatalogQueryKey,
   getSessionCatalogStore,
+  SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+  type OptimisticCreatedSessionInput,
   type SessionCatalogQuery,
   type SessionCatalogSnapshot,
 } from './session-catalog-store';
@@ -41,6 +43,7 @@ interface SessionCatalogHookOptions {
 
 interface SessionCatalogQueriesOptions extends SessionCatalogHookOptions {
   pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
+  retainStagedPage?: (query: SessionCatalogQuery, index: number) => boolean;
 }
 
 export interface WebShellSessionsOptions extends SessionCatalogHookOptions {
@@ -135,6 +138,7 @@ export function useSessionCatalogQueries(
     maxAgeMs,
     pollIntervalMs,
     pollQueries,
+    retainStagedPage,
   } = options;
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
   const queriesKey = queries.map(getSessionCatalogQueryKey).join('\n');
@@ -156,10 +160,11 @@ export function useSessionCatalogQueries(
           .join('');
   const cachedSnapshots = useRef<readonly SessionCatalogSnapshot[]>([]);
   const subscriptionOptions = useCallback(
-    (poll: boolean) => ({
+    (poll: boolean, retain: boolean) => ({
       autoLoad,
       ...(maxAgeMs !== undefined ? { maxAgeMs } : {}),
       ...(pollIntervalMs !== undefined && poll ? { pollIntervalMs } : {}),
+      ...(retain ? { excludeFromStagedRefresh: true } : {}),
     }),
     [autoLoad, maxAgeMs, pollIntervalMs],
   );
@@ -179,7 +184,10 @@ export function useSessionCatalogQueries(
           unsubscribe: store.subscribe(
             query,
             listener,
-            subscriptionOptions(poll),
+            subscriptionOptions(
+              poll,
+              retainStagedPage?.(query, index) ?? false,
+            ),
           ),
           poll,
         };
@@ -190,7 +198,7 @@ export function useSessionCatalogQueries(
         for (const entry of entries) entry.unsubscribe();
       };
     },
-    [enabled, stableQueries, store, subscriptionOptions],
+    [enabled, stableQueries, store, subscriptionOptions, retainStagedPage],
   );
   // Only the queries whose poll bit actually flipped are re-subscribed: a full
   // fan-out teardown would restart every other workspace's poll schedule and
@@ -208,13 +216,13 @@ export function useSessionCatalogQueries(
       entry.unsubscribe = store.subscribe(
         query,
         active.listener,
-        subscriptionOptions(poll),
+        subscriptionOptions(poll, retainStagedPage?.(query, index) ?? false),
       );
       entry.poll = poll;
       changed = true;
     });
     if (changed) active.listener();
-  }, [pollMask, stableQueries, store, subscriptionOptions]);
+  }, [pollMask, stableQueries, store, subscriptionOptions, retainStagedPage]);
   const getSnapshot = useCallback(() => {
     if (!enabled || stableQueries.length === 0) {
       cachedSnapshots.current = EMPTY_SNAPSHOTS;
@@ -522,11 +530,20 @@ export function useSessionCatalogController(client: DaemonClient) {
           store.invalidateWorkspace(workspaceCwd, { interactive: true }),
         );
       },
-      sessionCreated(workspaceCwd: string, _sessionId: string) {
+      sessionCreated(
+        workspaceCwd: string,
+        sessionId: string,
+        metadata?: OptimisticCreatedSessionInput,
+      ) {
         update(() => {
-          store.invalidateWorkspace(workspaceCwd);
-          if (store.isWorkspaceLiveStateEnabled(workspaceCwd)) return;
-          store.scheduleWorkspaceRefresh(workspaceCwd);
+          store.insertCreatedSession(workspaceCwd, sessionId, metadata);
+          // Coalesce bursty post-create updates (create + rename + first
+          // prompt) into one background catalog reconciliation instead of
+          // firing an immediate full scan plus a second trailing scan.
+          store.scheduleCreatedWorkspaceSync(
+            workspaceCwd,
+            SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+          );
         });
       },
       promptAdmitted(workspaceCwd: string, sessionId: string) {
@@ -535,6 +552,13 @@ export function useSessionCatalogController(client: DaemonClient) {
             hasActivePrompt: true,
           });
           if (store.isWorkspaceLiveStateEnabled(workspaceCwd)) return;
+          if (store.hasPendingCreatedSync(workspaceCwd)) {
+            store.scheduleCreatedWorkspaceSync(
+              workspaceCwd,
+              SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+            );
+            return;
+          }
           store.invalidateWorkspace(workspaceCwd);
           store.scheduleWorkspaceRefresh(workspaceCwd);
         });
@@ -552,7 +576,22 @@ export function useSessionCatalogController(client: DaemonClient) {
           // the following stale snapshot cannot restore it over this name.
           store.clearPendingSessionTitle(workspaceCwd, sessionId);
           store.patchSession(workspaceCwd, sessionId, { displayName });
+          if (
+            !store.isWorkspaceLiveStateEnabled(workspaceCwd) &&
+            store.hasPendingCreatedSync(workspaceCwd)
+          ) {
+            store.scheduleCreatedWorkspaceSync(
+              workspaceCwd,
+              SESSION_CATALOG_CREATED_SYNC_DEBOUNCE_MS,
+            );
+            return;
+          }
           store.invalidateWorkspace(workspaceCwd);
+        });
+      },
+      clearPendingSessionTitle(workspaceCwd: string, sessionId: string) {
+        update(() => {
+          store.clearPendingSessionTitle(workspaceCwd, sessionId);
         });
       },
       setPendingSessionTitle(

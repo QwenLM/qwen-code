@@ -3,6 +3,7 @@ import { MANAGED_LIFECYCLE_MESSAGES_EN } from './components/managed/managed-life
 import { plural } from './utils/plural.js';
 import { ACTIVITY_MESSAGES_EN } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
@@ -21,6 +22,7 @@ import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
@@ -40,7 +42,9 @@ import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_EN } from './components/managed
 import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WORKSPACE_PRS_S4_MESSAGES_EN } from './components/dialogs/workspace-prs-s4-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
+import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_EN } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_EN } from './components/dialogs/worktree-lock-messages.js';
@@ -2507,6 +2511,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'A background fix was left behind — the next round redoes it',
   'autofixPrWatches.phase.watching': 'Watching',
   'autofixPrWatches.phase.idle': 'Not checked recently',
+  'autofixPrWatches.health.initializing': 'First round',
+  'autofixPrWatches.health.watching': 'Watching',
+  'autofixPrWatches.health.fixing': 'Fixing',
+  'autofixPrWatches.health.stalled': 'Interrupted',
+  'autofixPrWatches.health.degraded': 'Degraded',
+  'autofixPrWatches.health.needs_human': 'Needs your decision',
+  'autofixPrWatches.health.paused': 'Paused',
+  'autofixPrWatches.health.completed': 'Completed',
+  'autofixPrWatches.manualRecovery':
+    'Cannot resume here. Check this PR and its schedule in the original session before resuming.',
   'autofixPrWatches.pushes': (v) => `Pushes ${v?.count ?? 0}/${v?.max ?? 0}`,
   'autofixPrWatches.lastCheck': (v) => `Last check ${v?.when ?? ''}`,
   'autofixPrWatches.neverChecked': 'Not checked yet',
@@ -2540,6 +2554,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Runs /autofix-pr stop ${v?.pr ?? ''} in a new session to stop this watch`,
   'autofixPrWatches.resumeFailed': 'Could not resume the watch',
   'autofixPrWatches.startFailed': 'Could not start /autofix-pr',
+  'autofixPrWatches.fleetPaused': 'All PR watches are paused.',
   'autofixPr.action.resume': 'Resume',
   'autofixPr.action.resumeHint': (v) =>
     `Resume /autofix-pr watch for PR #${v?.number ?? ''}`,
@@ -2816,7 +2831,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.more': 'More',
   'sidebar.navigation': 'Main navigation',
   'sidebar.toggleMenu': 'Toggle menu',
-  'sidebar.newChat': 'New chat',
   'sidebar.newTask': 'New session',
   'sidebar.overloadPaused': 'System overloaded — new tasks paused',
   'sidebar.overloadDetail': (v) =>
@@ -3153,6 +3167,18 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.renameAiSuggestEmpty': 'Not enough conversation to generate a title',
   'sidebar.renameAiSuggestTooLarge':
     'Conversation is too large to generate a title',
+  'sidebar.renameAiSuggestNoModel':
+    'No fast model is available. Configure one in model settings, then try again.',
+  'sidebar.renameAiSuggestRateLimited':
+    'The fast model is rate limited or out of quota. Try again later or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestAuthError':
+    'The fast model rejected authentication. Check its API key or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestNetworkError':
+    'Could not reach the fast model endpoint. Check the network or endpoint and try again.',
+  'sidebar.renameAiSuggestTimeout':
+    'The fast model timed out. Try again or choose another fast model in model settings.',
+  'sidebar.renameAiSuggestInvalidResponse':
+    'The fast model returned an unusable response. Try again or choose another fast model in model settings.',
   'sidebar.renameAiSuggestFailed': 'Failed to generate title',
   'sidebar.deleteFailed': 'Failed to delete session',
   'sidebar.newSessionFailed': 'Failed to create a new session',
@@ -3165,6 +3191,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
+  'retryStatus.compact': (v) => {
+    const reason = v?.['reason'];
+    return `Retrying (${v?.attempt ?? 0}/${v?.maxRetries ?? 0}${reason ? ` · ${reason}` : ''})`;
+  },
   'sidebar.activeWork': 'Active work',
   'sidebar.activityUnknown': 'Background activity unknown',
   'sidebar.waitingForApproval': 'Waiting for approval',
@@ -3339,6 +3369,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'background.peerProcess': (v) => `Process (${v?.who ?? ''})`,
   'background.source': 'Source',
   'background.pending': 'Awaiting processing',
+  'background.pendingCompact': 'Pending',
   'background.rounds.shell': (v) => `${v?.count ?? 0} background shell rounds`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} monitor rounds`,
   'background.rounds.agent': (v) => `${v?.count ?? 0} background agent rounds`,
@@ -4696,6 +4727,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.disconnected': 'Disconnected',
   'stream.cancel': 'esc to cancel',
   'stream.cancelArmed': 'Press Esc again to stop',
+  'stream.retryNow': 'Retry now',
+  'stream.retryStatus': (v) =>
+    `Retrying ${v?.attempt ?? 0}/${v?.maxRetries ?? 0} · ${v?.remaining ?? '0s'}`,
+  'stream.retryStatusTitle': (v) =>
+    `Retrying attempt ${v?.attempt ?? 0} of ${v?.maxRetries ?? 0} in ${v?.remaining ?? '0s'}`,
   'stream.duration': (v) => {
     const hours = Number(v?.hours ?? 0);
     const minutes = Number(v?.minutes ?? 0);
@@ -4933,6 +4969,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'userMessage.edit': 'Edit message',
   'message.moreActions': 'More message actions',
   ...MESSAGE_DELETION_MESSAGES_EN,
+  ...TURN_BOOKMARKS_MESSAGES_EN,
   'userMessage.editSubmit': 'Send',
   'userMessage.editSending': 'Sending…',
   'userMessage.editBusy': 'Wait for the current turn to finish before editing.',
@@ -5985,6 +6022,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,
   ...MANAGED_EXTENSION_MESSAGES_EN,
   ...TRAJECTORY_EXECUTION_MESSAGES_EN,
@@ -6010,7 +6048,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_PRS_S1_MESSAGES_EN,
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
+  ...WORKSPACE_PRS_S4_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
+  ...WATCH_FIX_CHECK_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,
   ...MONITOR_MESSAGES_EN,
   ...WORKTREE_LOCK_MESSAGES_EN,

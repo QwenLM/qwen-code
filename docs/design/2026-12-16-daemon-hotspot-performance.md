@@ -2,7 +2,7 @@
 
 [English](2026-12-16-daemon-hotspot-performance.md) | [简体中文](2026-12-16-daemon-hotspot-performance.zh-CN.md)
 
-**Status:** Implemented and integrated on PR #20937 (`perf/daemon-hotspots-integrated`, 2026-12-16). All four `qwen-session-scan` helper binaries (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) are synced and verified against embedded source digests (`14/14`).
+**Status:** Merged to `main` via PR #20937 (`83fb626f1eb6`, 2026-12-17). All four `qwen-session-scan` helper binaries (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) are synced and verified against embedded source digests.
 
 ## Problem Statement
 

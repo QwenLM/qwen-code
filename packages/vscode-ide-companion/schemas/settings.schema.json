@@ -602,6 +602,11 @@
             }
           }
         },
+        "showModelHealth": {
+          "description": "Show recent model health metrics in the Web Shell model picker.",
+          "type": "boolean",
+          "default": false
+        },
         "autoModeAcknowledged": {
           "description": "True once the user has seen the first-time information message about the AUTO approval mode. Set automatically; not intended for manual configuration.",
           "type": "boolean",
@@ -1425,6 +1430,11 @@
               "default": true
             }
           }
+        },
+        "autoCompactTokenLimit": {
+          "description": "Optional token limit for automatic context compaction. The percentage threshold and summary reserve can trigger compaction earlier.",
+          "type": "integer",
+          "minimum": 1
         },
         "autoCompactThreshold": {
           "type": "number",

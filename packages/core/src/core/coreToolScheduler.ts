@@ -160,7 +160,7 @@ import {
 } from '../tools/skill-utils.js';
 import { escapeSystemReminderTags } from '../utils/xml.js';
 import {
-  promptIdContext,
+  runInToolCallContext,
   todoWorkChainContext,
 } from '../utils/promptIdContext.js';
 import {
@@ -2883,7 +2883,15 @@ export class CoreToolScheduler {
     opts: StartHookSpanOptions,
     fn: () => Promise<T>,
     toEndMeta: (result: T) => HookSpanMetadata,
+    toolCallContext?: { promptId: string; callId: string },
   ): Promise<T> {
+    if (toolCallContext) {
+      return runInToolCallContext(
+        toolCallContext.promptId,
+        toolCallContext.callId,
+        () => this.withHookSpan(opts, fn, toEndMeta),
+      );
+    }
     const hookSpan = startHookSpan(opts);
     // Default endMeta carries an `error` so OTel maps the span to ERROR
     // status if `fn()` ever throws (today unreachable — hook helpers
@@ -4883,18 +4891,23 @@ export class CoreToolScheduler {
                       shouldAllow: true,
                       updatedPermissions: permissionRequestGrant,
                     }
-                  : await this.withToolApiTiming(reqInfo, () =>
-                      runInRequestGoalContext(reqInfo, () =>
-                        firePermissionRequestHook(
-                          messageBus,
-                          canonicalName,
-                          (reqInfo.args as Record<string, unknown>) || {},
-                          permissionMode,
-                          undefined,
-                          signal,
-                          this.hookOwners.get(reqInfo.callId),
+                  : await runInToolCallContext(
+                      reqInfo.prompt_id,
+                      reqInfo.callId,
+                      () =>
+                        this.withToolApiTiming(reqInfo, () =>
+                          runInRequestGoalContext(reqInfo, () =>
+                            firePermissionRequestHook(
+                              messageBus,
+                              canonicalName,
+                              (reqInfo.args as Record<string, unknown>) || {},
+                              permissionMode,
+                              undefined,
+                              signal,
+                              this.hookOwners.get(reqInfo.callId),
+                            ),
+                          ),
                         ),
-                      ),
                     );
               if (
                 this.cancelPreExecutionIfAborted(
@@ -6317,6 +6330,7 @@ export class CoreToolScheduler {
                   blockType: r.shouldProceed ? undefined : r.blockType,
                   hasAdditionalContext: !!r.additionalContext,
                 },
+          { promptId: reqInfo.prompt_id, callId },
         ),
       ),
     );
@@ -6894,7 +6908,7 @@ export class CoreToolScheduler {
         };
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
+          runInToolCallContext(scheduledCall.request.prompt_id, callId, () => {
             // Keep this transition and execution span at the invocation
             // boundary so setup failures remain not_started.
             executionStartedAt = performance.now();
@@ -6944,7 +6958,7 @@ export class CoreToolScheduler {
       } else {
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
+          runInToolCallContext(scheduledCall.request.prompt_id, callId, () => {
             // Keep this transition and execution span at the invocation
             // boundary so setup failures remain not_started.
             executionStartedAt = performance.now();
@@ -7292,6 +7306,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished(cancelMessage)) return;
 
@@ -7421,6 +7436,7 @@ export class CoreToolScheduler {
                   ),
               ),
             postToolUseEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished()) return;
           if (postHookResult.endsTurn) {
@@ -7996,6 +8012,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished()) return;
           if (failureHookResult.endsTurn) {
@@ -8431,6 +8448,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished(cancelMessage)) return;
 
@@ -8483,6 +8501,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished(cancelMessage)) return;
           if (failureHookResult.endsTurn) {

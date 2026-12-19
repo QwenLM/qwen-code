@@ -60,7 +60,12 @@ final class JournalLifecycleAuthorization {
                 JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc, tenantId,
                 JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
-        storeRows.ensureSessionRoot(tenantId, sessionId);
+        if (jdbc.queryForList("SELECT 1 FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                + " AND stream_kind = 'SESSION' AND stream_id = ''", tenantId, sessionId).isEmpty()) {
+            storeRows.ensureSessionRoot(tenantId, sessionId);
+        } else {
+            ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
+        }
         fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
         jdbc.queryForList(
                 "SELECT session_id FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR"
@@ -273,9 +278,9 @@ final class JournalLifecycleAuthorization {
                 || ("qwen-code".equals(row.agentId())
                         ? row.agentDefinitionDigest() != null : row.agentDefinitionDigest() == null)
                 || !(WorkspaceToolProfiles.isExternal(row.toolProfile())
-                        ? "qwen-code".equals(row.agentId()) && row.agentDefinitionDigest() == null
-                                && row.parentSessionId() == null
-                                && (row.publicChildAgentsVersion() == 0 || row.publicChildAgentsVersion() == 1)
+                        ? row.parentSessionId() == null
+                                && (row.publicChildAgentsVersion() == 0
+                                        || row.publicChildAgentsVersion() == 1 && "qwen-code".equals(row.agentId()))
                         : WorkspaceToolProfiles.FILES.equals(row.toolProfile())
                         || WorkspaceToolProfiles.FILES_V3.equals(row.toolProfile())
                         || WorkspaceToolProfiles.FILES_V4.equals(row.toolProfile())

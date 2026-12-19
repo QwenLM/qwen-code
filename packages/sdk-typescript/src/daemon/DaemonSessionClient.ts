@@ -39,6 +39,7 @@ import type {
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
   DaemonSessionTranscriptPageOptions,
+  DaemonSessionTurnBookmarksResult,
   DaemonSessionTurnChapterTitleRequest,
   DaemonSessionTurnIndexPage,
   DaemonSessionTurnIndexPageOptions,
@@ -709,6 +710,10 @@ export class DaemonSessionClient {
     return this.session.planModeApplied;
   }
 
+  get displayName(): DaemonSession['displayName'] {
+    return this.session.displayName;
+  }
+
   get startupConfigApplied(): DaemonSession['startupConfigApplied'] {
     return this.session.startupConfigApplied;
   }
@@ -1119,6 +1124,10 @@ export class DaemonSessionClient {
     }
   }
 
+  retryNow(): Promise<{ skipped: boolean }> {
+    return this.client.retryNow(this.sessionId, this.clientId);
+  }
+
   /**
    * Bump the daemon's last-seen bookkeeping for this session. Adapters
    * with a long-lived view of a session (TUI/IDE/web) can fire this on
@@ -1487,6 +1496,24 @@ export class DaemonSessionClient {
     );
   }
 
+  addTurnBookmark(turnId: string): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.addSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
+  }
+
+  removeTurnBookmark(
+    turnId: string,
+  ): Promise<DaemonSessionTurnBookmarksResult> {
+    return this.client.removeSessionTurnBookmark(
+      this.sessionId,
+      turnId,
+      this.clientId,
+    );
+  }
+
   removePendingPrompt(
     promptId: string,
   ): Promise<DaemonRemovePendingPromptResult> {
@@ -1730,11 +1757,15 @@ export class DaemonSessionClient {
     initialDisplayName?: string;
     pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
   }): Promise<SessionMetadataResult> {
-    return await this.client.updateSessionMetadata(
+    const result = await this.client.updateSessionMetadata(
       this.sessionId,
       metadata,
       this.clientId,
     );
+    if (result.displayName !== undefined) {
+      this.session.displayName = result.displayName;
+    }
+    return result;
   }
 
   events(

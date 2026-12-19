@@ -481,11 +481,46 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // f72a1b0d0158, which measures 2,170,686 injected JS bytes on Node 26.12.1,
 // component CSS 2,009,288) with this PR's CJK-aware bare-URL boundary plugin
 // inlined into the managed-session export entry measures 2,173,789 injected
-// JS bytes on Node 26.12.1: +3,103 over that base, all first-party
-// (first-party pre-minify 2,195,682 -> 2,200,468), third-party mix unchanged
-// and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same 713 / 1,713
+// JS bytes on Node 26.12.1. Re-track with the same 713 / 1,713 margins.
+// Merging main up to 5d89fe194a9c plus the model-retry visibility UI and its
+// five locale catalogs (including the Channels activity-log transcript stubs)
+// measures 2,170,188 injected JS bytes on Node 22.23.4 (component CSS
+// 2,009,288). Re-track with the same 713 / 1,713 margins.
+// Merging main up to 31cac98697a2 (Watch and Fix transcript folding, OAuth
+// re-login, and the dialog scaling ratchet) plus the model-retry visibility UI
+// and its five locale catalogs measures 2,170,740 injected JS bytes on Node
+// 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
 // margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_173_789;
+// Merging main 665c1bee1bab (through #21109) with this PR's turn-bookmark
+// transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
+// Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 6ad7a9fe7532 (through #20963) with this PR's compact
+// background-task completion row (a ChevronRightIcon import, expand/collapse
+// state, and three transcript-inlined catalog keys across EN, ZH-CN and AR)
+// measures 2,172,843 injected JS bytes on Node 26.12.1 (component CSS
+// 2,016,376, separate). Re-track with the same 713 / 1,713 margins.
+// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
+// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
+// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
+// Merging main 07a2f208ceed (through #21143) with this PR's localized
+// PR-watch health labels and shared phase mapping measures 2,173,965 injected
+// JS bytes on Node 26.12.1 (component CSS 2,017,260, separate), +1,122 over
+// the 2,172,843 row above. Re-track with the same 713 / 1,713 margins.
+// Merging main 25910ffa9fba (through #21266 and #21187) and main 4a7731d6457a
+// (#20981) with this PR's localized PR-watch health labels and unified
+// autofix-pr round flow measures 2,173,833 injected JS bytes on Node 26.12.1
+// (component CSS 2,017,783, separate). Re-track with the same 713 / 1,713
+// margins.
+// Merging main c245228e00a7 (through #21305) with this PR's localized
+// PR-watch health labels and unified autofix-pr round flow measures 2,174,349
+// injected JS bytes on Node 26.12.1 (component CSS 2,016,787, separate).
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 96308df2d3e6 (through #21058) with this PR's localized
+// PR-watch health labels and unified autofix-pr round flow measures 2,174,220
+// injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_174_220;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

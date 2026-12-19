@@ -9,6 +9,7 @@ import { MANAGED_MCP_MESSAGES_AR } from './components/managed/managed-mcp-messag
 import { MANAGED_TASK_MESSAGES_AR } from './components/managed/managed-task-messages.js';
 import { MCP_APP_MESSAGES_AR } from './mcp-app/messages.js';
 import { MESSAGE_DELETION_MESSAGES_AR } from './components/message-deletion-messages.js';
+import { TURN_BOOKMARKS_MESSAGES_AR } from './components/turn-bookmarks-messages.js';
 import { SETTINGS_MESSAGES_AR } from './settings/messages.js';
 import { TOKEN_USAGE_MESSAGES_AR } from './components/artifacts/token-usage-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_AR } from './components/composer/context-compression-modes-messages.js';
@@ -37,7 +38,9 @@ import { LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_AR } from './components/managed
 import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs-s1-messages.js';
 import { WORKSPACE_PRS_S2_MESSAGES_AR } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_AR } from './components/dialogs/workspace-prs-s3-messages.js';
+import { WORKSPACE_PRS_S4_MESSAGES_AR } from './components/dialogs/workspace-prs-s4-messages.js';
 import { WATCH_FLEET_MESSAGES_AR } from './components/autofixPr/watch-fleet-messages.js';
+import { WATCH_FIX_CHECK_MESSAGES_AR } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
 import { MONITOR_MESSAGES_AR } from './components/monitor/monitor-messages.js';
 import { WORKTREE_LOCK_MESSAGES_AR } from './components/dialogs/worktree-lock-messages.js';
@@ -57,6 +60,7 @@ export const AR: Messages = {
   ...MANAGED_TASK_MESSAGES_AR,
   ...MCP_APP_MESSAGES_AR,
   ...MESSAGE_DELETION_MESSAGES_AR,
+  ...TURN_BOOKMARKS_MESSAGES_AR,
   ...SETTINGS_MESSAGES_AR,
   ...TOKEN_USAGE_MESSAGES_AR,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_AR,
@@ -83,7 +87,9 @@ export const AR: Messages = {
   ...WORKSPACE_PRS_S1_MESSAGES_AR,
   ...WORKSPACE_PRS_S2_MESSAGES_AR,
   ...WORKSPACE_PRS_S3_MESSAGES_AR,
+  ...WORKSPACE_PRS_S4_MESSAGES_AR,
   ...WATCH_FLEET_MESSAGES_AR,
+  ...WATCH_FIX_CHECK_MESSAGES_AR,
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
   ...MONITOR_MESSAGES_AR,
   ...WORKTREE_LOCK_MESSAGES_AR,

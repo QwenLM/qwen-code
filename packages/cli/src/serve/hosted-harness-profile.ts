@@ -101,6 +101,7 @@ export function validateHostedHarnessProfile(
     if (
       opts.managedRuntimeBrokerUrl === undefined &&
       opts.managedRuntimeBrokerToken === undefined &&
+      opts.managedRuntimeBrokerRequireTls !== false &&
       opts.hostedHarnessCapabilityDigest === undefined
     ) {
       return;
@@ -150,7 +151,10 @@ export function validateHostedHarnessProfile(
     ) {
       throw new Error('Hosted Runtime Broker requires both URL and token.');
     }
-    resolveManagedRuntimeBrokerBaseUrl(opts.managedRuntimeBrokerUrl);
+    resolveManagedRuntimeBrokerBaseUrl(
+      opts.managedRuntimeBrokerUrl,
+      opts.managedRuntimeBrokerRequireTls,
+    );
   }
   if (
     !opts.hostedHarnessCapabilityDigest ||
