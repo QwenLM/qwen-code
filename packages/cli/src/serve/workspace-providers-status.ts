@@ -37,6 +37,7 @@ import {
   getModelPreferenceKey,
   type ModelPreference,
 } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   isReasoningEffortPlaceholder,
   normalizeReasoningEffort,
@@ -453,6 +454,12 @@ function buildWorkspaceProvidersStatus(
         model.registryBaseUrl,
       );
       const providerModel: ServeWorkspaceProviderModel = {
+        channelKey: modelChannelKey(
+          model.authType,
+          model.id,
+          model.baseUrl,
+          model.envKey,
+        ),
         ...(configurationKey ? { configurationKey } : {}),
         ...(preferenceKey ? { preferenceKey } : {}),
         ...(registryRouteKey ? { registryRouteKey } : {}),

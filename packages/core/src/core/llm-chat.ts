@@ -10,6 +10,8 @@ import {
   measureToolOutput,
   type ToolOutputProvenance,
 } from '../tools/tool-output-size.js';
+import type { ChannelSample } from '../telemetry/model-channel.js';
+import * as chatChannel from './llm-chat-channel.js';
 import { usageHistory } from '../telemetry/usage-history.js';
 import { recordChatCompressionFanout } from './chat-compression-record.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
@@ -60,7 +62,6 @@ import {
   wrapActiveSamplingStream,
 } from './turn-timing-tracker.js';
 import { snapshotBoundRoute, type RequestOverrides } from './bound-route.js';
-import { abortableProviderStream } from './abortable-provider-stream.js';
 import { syncFunctionCallsField } from './function-calls-field.js';
 import { movePromptContextAheadOfUserText } from './prompt-context-order.js';
 import {
@@ -709,6 +710,7 @@ export function llmPreparedProviderPin(
 }
 
 export interface LlmChatSendOptions {
+  onChannelSample?: (sample: ChannelSample) => void;
   onPreparedRequest?: LlmPreparedRequestCallback;
   onModelRequestDispatched?: () => void;
   preparedRequest?: LlmPreparedRequest;
@@ -3552,6 +3554,7 @@ export class LlmChat {
     promptId: string,
     signal: AbortSignal,
     onPreparedRequest?: LlmPreparedRequestCallback,
+    onChannelSample?: LlmChatSendOptions['onChannelSample'],
   ): Promise<AsyncGenerator<StreamEvent>> {
     signal.throwIfAborted();
     if (hasImagePayloadReferences(prepared.history))
@@ -3574,6 +3577,7 @@ export class LlmChat {
         // A prepared resume continues the live session turn, so it belongs to
         // the ledger's turn boundary like the interactive path.
         isSessionTurn: true,
+        ...(onChannelSample ? { onChannelSample } : {}),
       },
     );
   }
@@ -3631,6 +3635,8 @@ export class LlmChat {
     let boundRoute = exactRoute ? undefined : snapshotBoundRoute(this.config);
     const routeConfig =
       exactRoute?.contentGeneratorConfig ?? boundRoute?.contentGeneratorConfig;
+    const cgConfigForThresholds =
+      routeConfig ?? this.config.getContentGeneratorConfig();
     let requestRouteKey = this.config.getModelRouteIdentity(model, routeConfig);
     // Counts recorded for a route other than this request's target must not
     // anchor its admission/clamp/compression decisions (#9454). Comparing
@@ -3692,8 +3698,6 @@ export class LlmChat {
     // or QWEN_CODE_MAX_OUTPUT_TOKENS from user config), else
     // defaultOutputCeiling(model) (the model's output limit clipped to
     // OUTPUT_TOKEN_CEILING).
-    const cgConfigForThresholds =
-      routeConfig ?? this.config.getContentGeneratorConfig();
     const parsedEnvMaxTokensForClamp = parsePositiveIntegerEnvValue(
       process.env['QWEN_CODE_MAX_OUTPUT_TOKENS'],
     );
@@ -4634,6 +4638,10 @@ export class LlmChat {
           allowPersistentRetry:
             options?.preparedRequest?.allowPersistentRetry === true,
           preparedRequestPresent: options?.preparedRequest !== undefined,
+          buildChannelSnapshot: chatChannel.createChannelSnapshotBuilder(
+            self.config,
+            options?.onChannelSample,
+          ),
           defaults: RATE_LIMIT_RETRY_OPTIONS,
         });
         const refreshRetryRoute = (): RefreshedRetryRoute | undefined =>
@@ -4799,6 +4807,7 @@ export class LlmChat {
                   rateLimitRetryCount > 0,
                   onRetryProgress,
                   refreshRetryRoute,
+                  options?.onChannelSample,
                 ),
               (retryInfo): StreamEvent => ({
                 type: StreamEventType.RETRY,
@@ -5777,6 +5786,7 @@ export class LlmChat {
                 false,
                 undefined,
                 refreshRetryRoute,
+                options?.onChannelSample,
               );
               for await (const chunk of stream) {
                 yield { type: StreamEventType.CHUNK, value: chunk };
@@ -6485,6 +6495,7 @@ export class LlmChat {
     singleAttempt = false,
     onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
     refreshRetryRoute?: () => RefreshedRetryRoute | undefined,
+    onChannelSample?: LlmChatSendOptions['onChannelSample'],
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     requestContents = projectSessionReferenceHistory(
       requestContents,
@@ -6509,6 +6520,12 @@ export class LlmChat {
       active.request.config?.systemInstruction,
     );
     const fixedInputVersion = this.toolBudgetFixedInputVersion;
+    const channelTracker = chatChannel.createChatChannelTracker({
+      config: this.config,
+      route: active,
+      onChannelSample,
+      abortSignal: params.config?.abortSignal,
+    });
     if (onPreparedRequest) {
       const initialConfig = active.config;
       const {
@@ -6559,6 +6576,7 @@ export class LlmChat {
             nextRequest.config?.systemInstruction,
           ),
       );
+      channelTracker.sync(active);
       const groups = new Map<ToolOutputProvenance, Part[]>();
       for (const content of requestContents)
         for (const part of content.parts ?? []) {
@@ -6620,7 +6638,11 @@ export class LlmChat {
         }),
       };
       onModelRequestDispatched?.();
-      return active.generator.generateContentStream(active.request, prompt_id);
+      return chatChannel.observeChatChannelDispatch(
+        this.config.getSessionId(),
+        channelTracker.current,
+        () => active.generator.generateContentStream(active.request, prompt_id),
+      );
     };
     const authType = active.authType;
     const extraRetryErrorCodes = active.retryErrorCodes;
@@ -6671,11 +6693,11 @@ export class LlmChat {
         },
       });
 
-      const streamResponse = await abortableProviderStream(
+      const streamResponse = await channelTracker.awaitProviderStream(
         pendingStream,
         params.config?.abortSignal,
       );
-      return this.processStreamResponse(
+      const processedStream = this.processStreamResponse(
         active.model,
         rejectDegradedPlaceholderResponse(streamResponse),
         active.routeKey,
@@ -6688,6 +6710,10 @@ export class LlmChat {
           authType: active.authType,
           extraRetryErrorCodes: active.retryErrorCodes,
         },
+      );
+      return chatChannel.trackProcessedStreamChannel(
+        processedStream,
+        channelTracker.current,
       );
     });
   }

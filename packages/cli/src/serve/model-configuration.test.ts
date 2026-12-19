@@ -7,6 +7,7 @@ import {
   getQwenOAuthConfig,
   QWEN_SUBSCRIPTION_BASE_URL,
 } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   loadSettings,
   SettingScope,
@@ -188,6 +189,25 @@ describe('persisted model configuration', () => {
     },
   );
 
+  it('computes channelKey from the resolved default endpoint', () => {
+    fs.writeFileSync(
+      path.join(temp, 'settings.json'),
+      JSON.stringify({
+        modelProviders: {
+          openai: [{ id: 'm', envKey: 'K' }],
+          gemini: [{ id: 'g' }],
+        },
+      }),
+    );
+    const configs = listModelConfigurations(load());
+    expect(configs.find((config) => config.modelId === 'm')?.channelKey).toBe(
+      modelChannelKey('openai', 'm', 'https://api.openai.com/v1', 'K'),
+    );
+    expect(configs.find((config) => config.modelId === 'g')?.channelKey).toBe(
+      modelChannelKey('gemini', 'g', '', undefined),
+    );
+  });
+
   it('projects service models and explicit windows without credentials', () => {
     const configs = listModelConfigurations(load());
     expect(configs).toHaveLength(3);
@@ -199,6 +219,12 @@ describe('persisted model configuration', () => {
     expect(configs[2]).toMatchObject({
       purpose: 'image',
       imageModel: 'openai:image-01\0https://images.example/v1',
+      channelKey: modelChannelKey(
+        'openai',
+        'image-01',
+        'https://images.example/v1',
+        'IMAGE',
+      ),
     });
     expect(JSON.stringify(configs)).not.toMatch(
       /secret-one|env-secret|X-Secret|private/,

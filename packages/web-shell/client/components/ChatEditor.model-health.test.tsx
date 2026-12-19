@@ -452,4 +452,50 @@ describe('ChatEditor model route health UI', () => {
       host.querySelector('[data-web-shell-model-trigger-health]'),
     ).toBeNull();
   });
+  it('keeps route-health meta and alias editing on channel rows across desktop and mobile', () => {
+    const health: WebShellModelRouteHealth = {
+      routeKey: 'openai/m',
+      modelId: 'm',
+      authType: 'openai',
+      source: 'provider',
+      status: 'healthy',
+      outputTokensPerSec: 7.5,
+      ttftP50Ms: 300,
+      activeSessions: 1,
+      updatedAt: Date.now(),
+    };
+    const item = { id: 'm', label: 'Model', channelKey: 'a'.repeat(64) };
+    const rowProps = {
+      activeId: 'other',
+      hasRichItems: false,
+      hasCheckItems: true,
+      onSelect: vi.fn(),
+      overlayRoot: null,
+      health,
+      language: 'en' as const,
+    };
+    for (const mobileSheet of [false, true]) {
+      const host = document.createElement('div');
+      container = host;
+      root = createRoot(host);
+      act(() =>
+        root?.render(
+          <I18nProvider language="en">
+            <ToolbarDropdownRow
+              mobileSheet={mobileSheet}
+              item={item}
+              {...rowProps}
+            />
+          </I18nProvider>,
+        ),
+      );
+      expect(
+        host.querySelectorAll('[data-web-shell-model-health-meta]'),
+      ).toHaveLength(1);
+      expect(host.querySelector('[data-channel-alias]')).not.toBeNull();
+      act(() => root?.unmount());
+      container.remove();
+      root = null;
+    }
+  });
 });

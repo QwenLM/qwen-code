@@ -5,6 +5,7 @@
  */
 
 import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
+import type { ChannelSample } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -8721,6 +8722,8 @@ export class Session implements SessionContext {
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: (sample) =>
+              this.#publishModelChannelSample(sample),
             ...round.options,
           },
         },
@@ -9691,6 +9694,13 @@ export class Session implements SessionContext {
 
   #getCurrentChat(): LlmChat {
     return this.config.getLlmClient()!.getChat();
+  }
+
+  #publishModelChannelSample(sample: ChannelSample): void {
+    void this.sendUpdate({
+      sessionUpdate: 'session_info_update',
+      _meta: { modelChannel: sample },
+    }).catch(() => undefined);
   }
 
   async #runWithFullTurnModel<T>(

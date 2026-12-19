@@ -547,7 +547,7 @@ interface ChatEditorRenderProps
   currentModel?: string;
   modelControlsDisabled?: boolean;
   modelRefresh?: ComponentProps<typeof ChatEditor>['modelRefresh'];
-  availableModels?: Array<{ id: string; label?: string }>;
+  availableModels?: Array<{ id: string; label?: string; channelKey?: string }>;
   unavailableModels?: readonly WebShellUnavailableModel[];
   mountUnavailableModelTooltip?: WebShellUnavailableModelTooltipMount;
   sessionWorkflowEnabled?: boolean;
@@ -1009,5 +1009,48 @@ describe('ChatEditor mobile sheet and context placement', () => {
     expect(onSelectModel).toHaveBeenCalledExactlyOnceWith('model-b');
     expect(composerCoreState.closeSlashMenu).toHaveBeenCalled();
     expect(composerCoreState.closeAtMenu).toHaveBeenCalled();
+  });
+
+  it('cancels alias editing with Escape without closing the mobile model sheet', () => {
+    const restoreMedia = mockCoarsePointerMedia();
+    const channelKey = 'd'.repeat(64);
+    localStorage.clear();
+    try {
+      const container = renderChatEditor({
+        visibleToolbarActions: ['model'],
+        currentModel: 'model-a',
+        availableModels: [{ id: 'model-a', label: 'Studio', channelKey }],
+        onSelectModel: vi.fn(),
+      });
+      const click = (root: ParentNode, selector: string) =>
+        act(() => root.querySelector<HTMLButtonElement>(selector)!.click());
+      click(container, '[data-web-shell-model-button]');
+      const sheet = document.querySelector<HTMLElement>(
+        '[data-web-shell-model-sheet]',
+      )!;
+      click(sheet, '[data-channel-alias]');
+      const input = sheet.querySelector<HTMLInputElement>(
+        '[data-channel-input]',
+      )!;
+      act(() =>
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        ),
+      );
+      expect(sheet.querySelector('[data-channel-input]')).toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-model-sheet]'),
+      ).not.toBeNull();
+      expect(
+        localStorage.getItem(`qwen.modelAlias.v1.${channelKey}`),
+      ).toBeNull();
+    } finally {
+      localStorage.clear();
+      restoreMedia();
+    }
   });
 });

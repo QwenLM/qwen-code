@@ -28,7 +28,7 @@ import type {
 } from '@google/genai';
 import { reportError } from '../utils/errorReporting.js';
 import type { LlmChat } from './llm-chat.js';
-import { StreamEventType } from './llm-chat.js';
+import { StreamEventType, type LlmPreparedRequest } from './llm-chat.js';
 import { normalizeModelToolCallIds } from './toolCallIdUtils.js';
 import { markToolCallArgumentsIncomplete } from './incomplete-tool-call-args.js';
 import { setToolCallPreparations } from './tool-call-preparation.js';
@@ -283,6 +283,7 @@ describe('Turn', () => {
       // Interior link of the ledger-key hop: Turn must forward the sender's
       // membership flag and the Goal run's fresh turn key to LlmChat, or the
       // headless runtime Goal boundary never reaches the ledger.
+      const onChannelSample = vi.fn();
       const isolated = new Turn(
         { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
         'goal-prompt',
@@ -296,6 +297,9 @@ describe('Turn', () => {
         undefined,
         true,
         'goal-prompt/goal/goal-runtime:t1',
+        undefined,
+        undefined,
+        onChannelSample,
       );
       for await (const event of isolated.run(
         'test-model',
@@ -307,7 +311,77 @@ describe('Turn', () => {
       expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
         isSessionTurn: true,
         ledgerTurnKey: 'goal-prompt/goal/goal-runtime:t1',
+        onChannelSample,
       });
+    });
+    it('suppresses onChannelSample outside session turns', async () => {
+      const isolated = new Turn(
+        { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
+        'background-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        vi.fn(),
+      );
+      for await (const event of isolated.run(
+        'test-model',
+        [{ text: 'hello' }],
+        new AbortController().signal,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({});
+    });
+    it('forwards onChannelSample through prepared resume in session turns', async () => {
+      const onChannelSample = vi.fn();
+      const sendPreparedMessageStream = vi
+        .fn()
+        .mockResolvedValue((async function* () {})());
+      const isolated = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          sendPreparedMessageStream,
+        } as unknown as LlmChat,
+        'prepared-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        undefined,
+        onChannelSample,
+      );
+      const prepared = {} as unknown as LlmPreparedRequest;
+      for await (const event of isolated.run(
+        'test-model',
+        [],
+        new AbortController().signal,
+        prepared,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(sendPreparedMessageStream).toHaveBeenCalledWith(
+        prepared,
+        'prepared-prompt',
+        expect.any(AbortSignal),
+        undefined,
+        onChannelSample,
+      );
     });
     it('forwards deliveredNotificationTurn to the chat send options (#12042)', async () => {
       const isolated = new Turn(

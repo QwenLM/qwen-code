@@ -25,6 +25,7 @@ import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-pr
 import { runAcpAgent } from './acpAgent.js';
 import { AuthType, tokenLimit, type Config } from '@qwen-code/qwen-code-core';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   HOOK_PUBLIC_PROJECTION,
   IDLE_HOOK_EVENTS,
@@ -66,6 +67,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       ]),
       getSubscriptionModelIds: discovered,
+      getApprovalMode: vi.fn().mockReturnValue('default'),
       getContentGeneratorConfig: vi.fn().mockReturnValue({
         authType: AuthType.QWEN_SUBSCRIPTION,
         model: 'saved-chat',
@@ -78,7 +80,16 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         currentModelId: string;
         availableModels: Array<{ modelId: string }>;
       };
+      buildConfigOptions(config: Config): Array<{
+        id?: string;
+        options?: Array<{ value: string; _meta?: Record<string, unknown> }>;
+      }>;
     };
+    const apiChatChannelKey = modelChannelKey(
+      AuthType.USE_OPENAI,
+      'api-chat',
+      'https://api.example/v1',
+    );
     const status = await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.workspaceProviders,
       {},
@@ -94,16 +105,34 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           current: false,
           models: [expect.objectContaining({ baseModelId: 'remote-chat' })],
         }),
-        expect.objectContaining({ authType: AuthType.USE_OPENAI }),
+        expect.objectContaining({
+          authType: AuthType.USE_OPENAI,
+          models: expect.arrayContaining([
+            expect.objectContaining({
+              modelId: 'api-chat(openai)',
+              channelKey: apiChatChannelKey,
+            }),
+          ]),
+        }),
       ]),
     });
     expect(builders.buildAvailableModels(mockConfig)).toMatchObject({
       currentModelId: 'saved-chat(qwen-subscription)',
       availableModels: [
         expect.objectContaining({ modelId: 'remote-chat(qwen-subscription)' }),
-        expect.objectContaining({ modelId: 'api-chat(openai)' }),
+        expect.objectContaining({
+          modelId: 'api-chat(openai)',
+          _meta: expect.objectContaining({ channelKey: apiChatChannelKey }),
+        }),
       ],
     });
+    expect(
+      builders
+        .buildConfigOptions(mockConfig)
+        .find((option) => option.id === 'model')
+        ?.options?.find((option) => option.value === 'api-chat(openai)')
+        ?._meta?.['channelKey'],
+    ).toBe(apiChatChannelKey);
     discovered.mockReturnValue([]);
     const failed = await agent.extMethod(
       SERVE_STATUS_EXT_METHODS.workspaceProviders,

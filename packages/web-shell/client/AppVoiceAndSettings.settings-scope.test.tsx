@@ -219,6 +219,31 @@ describe('Settings model pickers honour the persist scope', () => {
     expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
   });
 
+  it('preserves the voice model channelKey in the picker catalog', async () => {
+    twoWorkspaces();
+    const channelKey = 'a'.repeat(64);
+    rootWorkspaceVoice.mockResolvedValue({
+      ...voiceWorkspaceStatus('/work/primary'),
+      availableVoiceModels: [
+        { id: 'voice-channel', name: 'Voice Channel', channelKey },
+      ],
+    });
+    qualifiedWorkspaceVoice.mockResolvedValue(
+      voiceWorkspaceStatus('/work/secondary'),
+    );
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+    await click(container, 'open-voice-model-user');
+    const el = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    const models = JSON.parse(
+      el?.getAttribute('data-models') ?? '[]',
+    ) as Array<{ id: string; channelKey?: string }>;
+    expect(models).toEqual([
+      expect.objectContaining({ id: 'voice-channel', channelKey }),
+    ]);
+  });
   it('pins a stored vision model the scoped catalog no longer offers instead of highlighting row 0', async () => {
     twoWorkspaces();
     testState.settingsByWorkspace['/work/secondary'] = [

@@ -130,6 +130,14 @@ import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
+import { ModelChannel } from './ModelChannel';
+import {
+  isChannelAliasInput,
+  useChannelAliasRevision,
+  withAliasSearchItems,
+} from './model-picker-alias';
+import { validChannelKey } from '../utils/model-channel';
+import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { useModelShortcuts } from './model-shortcuts';
 import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
 import type { VoiceButtonHandle } from '../voice/VoiceButton';
@@ -877,6 +885,8 @@ function ToolbarPopover({
 }) {
   const { t, language, isRtl } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
+  useChannelAliasRevision();
+  usePreserveImeEscape(open);
   // Touch and narrow viewports open toolbar pickers (model and approval mode)
   // as bottom sheets instead of anchored popovers.
   const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
@@ -912,8 +922,9 @@ function ToolbarPopover({
     isModelPickerOverlayEvent(overlayRoot, event);
   const hasRichItems =
     !pickerContext && items.some((item) => item.description || item.icon);
+  const searchableItems = searchable ? withAliasSearchItems(items) : items;
   const filteredItems = searchable
-    ? filterToolbarDropdownItems(items, searchQuery)
+    ? filterToolbarDropdownItems(searchableItems, searchQuery)
     : items;
   const { sortMode, hasModelHealth, visibleItems, hoverItems, toggleSortMode } =
     useModelHealthPickerState(
@@ -1145,7 +1156,9 @@ function ToolbarPopover({
             triggerRef.current?.focus();
           }}
           onEscapeKeyDown={(event) => {
-            if (isHostOverlayEvent(event)) event.preventDefault();
+            if (isChannelAliasInput(event) || isHostOverlayEvent(event)) {
+              event.preventDefault();
+            }
           }}
           onPointerDownOutside={(event) => {
             if (isHostOverlayEvent(event.detail.originalEvent)) {
@@ -1234,6 +1247,10 @@ function ToolbarPopover({
         onPointerDownCapture={hover?.content.onPointerDownCapture}
         onFocusCapture={hover?.content.onFocusCapture}
         onEscapeKeyDown={(event) => {
+          if (isChannelAliasInput(event)) {
+            event.preventDefault();
+            return;
+          }
           if (isHostOverlayEvent(event) || hoverCard.handleEscapeKeyDown()) {
             event.preventDefault();
           } else {
@@ -3057,11 +3074,14 @@ export const ChatEditor = memo(
           (model) => model.id === id && !model.disabled,
         );
         if (!item) return [];
-        const label = modelItems.some(
-          (other) => other.id !== id && other.label === item.label,
-        )
-          ? id
-          : item.label;
+        const channelKey = validChannelKey(item.channelKey);
+        const label = channelKey
+          ? item.label
+          : modelItems.some(
+                (other) => other.id !== id && other.label === item.label,
+              )
+            ? id
+            : item.label;
         return [
           <button
             type="button"
@@ -3069,7 +3089,7 @@ export const ChatEditor = memo(
             className={styles.dropdownItem}
             data-web-shell-recent-model={id}
             aria-label={
-              effort === 'none'
+              effort === 'none' && !channelKey
                 ? `${label} · ${t('reasoning.thinkingOff')}`
                 : undefined
             }
@@ -3077,8 +3097,15 @@ export const ChatEditor = memo(
             onClick={() => void choices.selectModel(id, effort)}
           >
             <span className={styles.dropdownItemContent}>
-              <span className={styles.dropdownItemLabel}>{label}</span>
+              {channelKey ? (
+                <ModelChannel channelKey={channelKey} label={label} />
+              ) : (
+                <span className={styles.dropdownItemLabel}>{label}</span>
+              )}
             </span>
+            {effort === 'none' && channelKey && (
+              <span className="sr-only">{t('reasoning.thinkingOff')}</span>
+            )}
             {effort !== 'none' && (
               <span className="text-muted-foreground">
                 {effort === 'default'

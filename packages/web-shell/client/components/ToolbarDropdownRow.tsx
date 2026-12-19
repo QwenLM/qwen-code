@@ -17,7 +17,9 @@ import type {
   WebShellModelPickerOptions,
 } from '../model-picker';
 import type { WebShellUnavailableModelTooltipMount } from '../unavailableModels';
+import { channelAliasFor, validChannelKey } from '../utils/model-channel';
 import { resolveModelVendor } from '../utils/modelVendor';
+import { ChannelAlias, ModelChannel } from './ModelChannel';
 import { ModelPickerContent } from './ModelPickerContent';
 import {
   formatModelHealthMetric,
@@ -194,7 +196,43 @@ export function ToolbarDropdownRow({
       reasoningLabel,
     ],
   );
-  const nativeContent = hasCheckItems ? (
+  const channelKey = validChannelKey(item.channelKey);
+  const channelAlias = channelKey ? channelAliasFor(channelKey) : '';
+  const ariaLabel = pickerContext
+    ? channelKey
+      ? customActive
+        ? `${item.label} ${channelAlias ? `${channelAlias} ` : ''}#${channelKey.slice(0, 8)}`
+        : undefined
+      : item.label
+    : undefined;
+  const nativeContent = channelKey ? (
+    <>
+      {hasRichItems && (
+        <span className={styles.dropdownItemIcon}>{item.icon}</span>
+      )}
+      <span className={styles.dropdownItemContent}>
+        {reasoningLabel ? (
+          <span className={styles.dropdownItemNameRow}>
+            <ModelChannel channelKey={channelKey} label={item.label} />
+            <span
+              className={styles.dropdownItemEffort}
+              data-web-shell-model-row-effort=""
+            >
+              {reasoningLabel}
+            </span>
+          </span>
+        ) : (
+          <ModelChannel channelKey={channelKey} label={item.label} />
+        )}
+        {!pickerContext && item.description && (
+          <span className={styles.dropdownItemDesc}>{item.description}</span>
+        )}
+      </span>
+      {activeHealth && !mobileSheet && activeHealthSummary && (
+        <ModelHealthMetaRow health={activeHealth} language={language} />
+      )}
+    </>
+  ) : hasCheckItems ? (
     <>
       {hasRichItems && (
         <span className={styles.dropdownItemIcon}>{item.icon}</span>
@@ -234,7 +272,7 @@ export function ToolbarDropdownRow({
           ? undefined
           : buildModelRowTitle(item.label, activeHealth, language)
       }
-      aria-label={pickerContext ? item.label : undefined}
+      aria-label={ariaLabel}
       aria-pressed={pickerContext ? selected : undefined}
       aria-disabled={item.disabled || undefined}
       data-disabled={item.disabled ? '' : undefined}
@@ -293,7 +331,7 @@ export function ToolbarDropdownRow({
     </button>
   );
   if (mobileSheet && activeHealth && activeHealthSummary && !mount) {
-    return (
+    const healthRow = (
       <div className={styles.mobileHealthRow}>
         {button}
         <button
@@ -314,7 +352,20 @@ export function ToolbarDropdownRow({
         )}
       </div>
     );
+    return channelKey ? (
+      <ChannelAlias key={channelKey} channelKey={channelKey}>
+        {healthRow}
+      </ChannelAlias>
+    ) : (
+      healthRow
+    );
   }
+  if (channelKey && !item.disabled)
+    return (
+      <ChannelAlias key={channelKey} channelKey={channelKey}>
+        {button}
+      </ChannelAlias>
+    );
   return item.disabled ? (
     <UnavailableModelTooltip
       enabled={!customActive}

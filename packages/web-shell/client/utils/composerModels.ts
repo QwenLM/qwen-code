@@ -78,6 +78,7 @@ export function isStandaloneModelPickerUnavailable(input: {
 }
 
 export interface ComposerModelOption {
+  channelKey?: string;
   id: string;
   label?: string;
   description?: string;
@@ -93,6 +94,7 @@ export type ComposerModelHint = Pick<
   ComposerModelOption,
   | 'id'
   | 'label'
+  | 'channelKey'
   | 'description'
   | 'reasoningPreview'
   | 'authType'
@@ -116,6 +118,7 @@ export function appendUnavailableComposerModels(
     merged.push({
       id: model.id,
       label: model.label,
+      channelKey: model.channelKey,
       ...(model.description ? { description: model.description } : {}),
       ...(model.reasoningPreview
         ? { reasoningPreview: model.reasoningPreview }

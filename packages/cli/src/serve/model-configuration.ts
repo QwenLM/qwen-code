@@ -9,6 +9,8 @@ import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscrip
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   ModelRegistry,
   tryResolveModelProtocol,
@@ -234,6 +236,13 @@ export function listModelConfigurations(loaded: LoadedSettings) {
           ? publicProviderBaseUrl(model.baseUrl)
           : undefined,
         envKey: typeof model.envKey === 'string' ? model.envKey : undefined,
+        channelKey: modelChannelKey(
+          authType,
+          model.id,
+          model.baseUrl ||
+            (authType === AuthType.USE_OPENAI ? DEFAULT_OPENAI_BASE_URL : ''),
+          typeof model.envKey === 'string' ? model.envKey : undefined,
+        ),
         contextWindowSize:
           typeof model.generationConfig?.contextWindowSize === 'number' &&
           Number.isInteger(model.generationConfig.contextWindowSize) &&
@@ -332,6 +341,12 @@ export function listImageModelConfigurations(
     modelId: model.id,
     name: model.label,
     baseUrl: model.baseUrl,
+    channelKey: modelChannelKey(
+      model.authType,
+      model.id,
+      model.baseUrl,
+      undefined,
+    ),
     contextWindowSize: model.contextWindowSize,
     canEditContextWindow: false,
     purpose: 'image' as const,

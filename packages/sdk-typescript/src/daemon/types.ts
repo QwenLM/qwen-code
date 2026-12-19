@@ -4607,6 +4607,7 @@ export interface DaemonModelConfiguration {
   name?: string;
   baseUrl?: string;
   envKey?: string;
+  channelKey?: string;
   contextWindowSize?: number;
   canEditContextWindow?: boolean;
   purpose: 'chat' | 'image' | 'voice' | 'realtime';
@@ -4718,6 +4719,7 @@ export interface DaemonVoiceModelDescriptor {
   contextWindow?: number;
   id: string;
   authType?: string;
+  channelKey?: string;
   transport: DaemonVoiceTransport;
 }
 
