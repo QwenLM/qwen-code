@@ -528,6 +528,27 @@ export function createJavaManagedAgentProvider(
           sessionId,
         );
       },
+      async listModelAttempts(sessionId, request) {
+        return requireDiagnosticSnapshot(
+          await client.listDiagnosticModelAttempts(
+            {
+              sessionId,
+              ...(request.turnId !== undefined
+                ? { turnId: request.turnId }
+                : {}),
+              ...(request.source !== undefined
+                ? { source: request.source }
+                : {}),
+              ...(request.cursor !== undefined
+                ? { cursor: request.cursor }
+                : {}),
+              ...(request.limit !== undefined ? { limit: request.limit } : {}),
+            },
+            request.signal,
+          ),
+          sessionId,
+        );
+      },
       async getResources(sessionId, request) {
         return requireDiagnosticSnapshot(
           await client.getDiagnosticResources(sessionId, request.signal),

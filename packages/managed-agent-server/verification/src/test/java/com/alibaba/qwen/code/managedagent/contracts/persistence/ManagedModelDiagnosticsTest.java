@@ -17,16 +17,31 @@ class ManagedModelDiagnosticsTest {
 
     @Test
     void sharesTheHostedProducerFixtures() throws Exception {
+        for (String name : List.of("managed-model-statistics-v1.fixtures.json",
+                "managed-model-statistics-v2.fixtures.json")) {
+            var fixtures = json.readTree(VerificationFixtures.moduleRoot()
+                    .resolve("../core/src/managed-runtime/contracts/" + name).toFile());
+            for (var value : fixtures.get("valid")) {
+                assertDoesNotThrow(() -> ManagedModelDiagnostics.requireBody(value.get("kind").asText(), value.get("body")),
+                        name + ":" + value.get("name").asText());
+            }
+            for (var value : fixtures.get("invalid")) {
+                assertThatThrownBy(() -> ManagedModelDiagnostics.requireBody(value.get("kind").asText(), value.get("body")))
+                        .as(name + ":" + value.get("name").asText())
+                        .isInstanceOf(ManagedExtensionRecords.InvalidRecordException.class);
+            }
+        }
+    }
+
+    @Test
+    void validatesPerAttemptRecordsStrictly() throws Exception {
         var fixtures = json.readTree(VerificationFixtures.moduleRoot()
-                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v1.fixtures.json").toFile());
-        for (var value : fixtures.get("valid")) {
-            assertDoesNotThrow(() -> ManagedModelDiagnostics.requireBody(value.get("kind").asText(), value.get("body")),
-                    value.get("name").asText());
-        }
-        for (var value : fixtures.get("invalid")) {
-            assertThatThrownBy(() -> ManagedModelDiagnostics.requireBody(value.get("kind").asText(), value.get("body")))
-                    .as(value.get("name").asText()).isInstanceOf(ManagedExtensionRecords.InvalidRecordException.class);
-        }
+                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile());
+        ObjectNode attempt = fixtures.get("valid").get(0).get("body").at("/statistics/recent/0").deepCopy();
+        assertDoesNotThrow(() -> ManagedModelDiagnostics.requireAttemptRecord(attempt));
+        attempt.remove("inputTokens");
+        assertThatThrownBy(() -> ManagedModelDiagnostics.requireAttemptRecord(attempt))
+                .isInstanceOf(ManagedExtensionRecords.InvalidRecordException.class);
     }
 
     @Test

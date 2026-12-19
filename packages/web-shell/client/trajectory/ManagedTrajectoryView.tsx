@@ -77,9 +77,12 @@ export function ManagedTrajectoryView({
     setStatsSummary(managedStatsSummarySupplement(undefined));
   }, [provider, sessionId]);
   const handleStatsRead = useCallback(
-    (stats: ManagedDiagnosticStats | undefined) => {
+    (
+      stats: ManagedDiagnosticStats | undefined,
+      meta?: { hasPersistedAttempts?: boolean },
+    ) => {
       if (stats && stats.sessionId !== currentSessionIdRef.current) return;
-      setStatsSummary(managedStatsSummarySupplement(stats));
+      setStatsSummary(managedStatsSummarySupplement(stats, meta));
     },
     [],
   );

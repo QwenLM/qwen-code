@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.149.0",
+    "version": "1.150.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -9015,6 +9015,141 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/WebShellDiagnosticStatsRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/model-attempts": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "description": "Paginated durable per-request model invocation telemetry projected for this Session (self scope). Supports optional turn_id and source filters. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Bounded page of persisted per-request model invocation observations with explicit coverage.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedDiagnosticModelAttemptsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionDiagnosticModelAttempts",
+        "parameters": [
+          {
+            "name": "turn_id",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 128 }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": ["main", "hook", "compression"]
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": { "type": "string", "maxLength": 512 }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ]
+      }
+    },
+    "/api/agent/web-shell/v1/session-model-attempts/query": {
+      "post": {
+        "description": "Paginated durable per-request model invocation telemetry projected for this Session (self scope). Supports optional turnId and source filters. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Bounded page of persisted per-request model invocation observations with explicit coverage.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "private, no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedDiagnosticModelAttemptsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "querySessionDiagnosticModelAttempts",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellModelAttemptsQueryRequest"
               }
             }
           }
@@ -22211,6 +22346,21 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "totalTimedGenerationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "totalOutputSpeedTokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "totalOutputSpeedDurationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
               }
             }
           },
@@ -22267,7 +22417,7 @@
         "properties": {
           "version": {
             "type": "integer",
-            "const": 1
+            "enum": [1, 2]
           },
           "snapshotRevision": {
             "type": "integer",
@@ -22451,6 +22601,101 @@
                   "type": "integer",
                   "minimum": 0,
                   "maximum": 9007199254740991
+                },
+                "startedAt": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "model": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "turnId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "attemptId": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "firstVisibleOffsetMs": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "inputTokens": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "cachedTokens": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thoughtsTokens": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "totalTokens": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               }
             },
@@ -22903,6 +23148,39 @@
           "rollup": {
             "$ref": "#/components/schemas/ManagedDiagnosticStatsRollup"
           },
+          "promptCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "recentSamples": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticModelAttempt"
+            },
+            "maxItems": 200
+          },
+          "recentSamplesTruncated": {
+            "type": "boolean"
+          },
+          "recentFailures": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticFailureEvent"
+            },
+            "maxItems": 50
+          },
+          "failuresByKind": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "usageHistory": {
+            "$ref": "#/components/schemas/ManagedDiagnosticUsageHistory"
+          },
           "statistics": {
             "anyOf": [
               {
@@ -22912,6 +23190,311 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "ManagedDiagnosticModelAttempt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "executionId",
+          "source",
+          "modelKey",
+          "startedAt",
+          "at",
+          "outcome",
+          "durationMs",
+          "ttftMs",
+          "generationMs",
+          "firstVisibleOffsetMs",
+          "model",
+          "turnId",
+          "attemptId",
+          "inputTokens",
+          "outputTokens",
+          "cachedTokens",
+          "thoughtsTokens",
+          "totalTokens",
+          "failureKind",
+          "statusCode",
+          "backoffRetryOrdinal"
+        ],
+        "properties": {
+          "executionId": { "type": "string" },
+          "source": {
+            "type": "string",
+            "enum": ["main", "hook", "compression"]
+          },
+          "modelKey": { "type": "string" },
+          "startedAt": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["success", "error", "cancelled", "interrupted"]
+          },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "ttftMs": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          },
+          "generationMs": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          },
+          "firstVisibleOffsetMs": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          },
+          "model": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "turnId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "attemptId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "inputTokens": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          },
+          "outputTokens": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          },
+          "cachedTokens": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          },
+          "thoughtsTokens": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          },
+          "totalTokens": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          },
+          "failureKind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["http", "transport", "timeout", "other"]
+              },
+              { "type": "null" }
+            ]
+          },
+          "statusCode": {
+            "anyOf": [
+              { "type": "integer", "minimum": 100, "maximum": 599 },
+              { "type": "null" }
+            ]
+          },
+          "backoffRetryOrdinal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "ManagedDiagnosticModelAttemptsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "scope",
+          "readRevision",
+          "coveredThroughSequence",
+          "availability",
+          "coverageReasons",
+          "items",
+          "hasMore",
+          "nextCursor"
+        ],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 1 },
+          "sessionId": { "type": "string" },
+          "scope": { "type": "string", "const": "self" },
+          "readRevision": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }]
+          },
+          "coveredThroughSequence": {
+            "anyOf": [{ "type": "string" }, { "type": "null" }]
+          },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded", "unsupported"]
+          },
+          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticModelAttempt"
+            }
+          },
+          "hasMore": { "type": "boolean" },
+          "nextCursor": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+        }
+      },
+      "ManagedDiagnosticFailureEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "executionId",
+          "at",
+          "source",
+          "model",
+          "modelKey",
+          "turnId",
+          "outcome",
+          "failureKind",
+          "statusCode",
+          "kind"
+        ],
+        "properties": {
+          "executionId": { "type": "string" },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "source": {
+            "type": "string",
+            "enum": ["main", "hook", "compression"]
+          },
+          "model": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "modelKey": { "type": "string" },
+          "turnId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
+          "outcome": {
+            "type": "string",
+            "enum": ["error", "cancelled", "interrupted"]
+          },
+          "failureKind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": ["http", "transport", "timeout", "other"]
+              },
+              { "type": "null" }
+            ]
+          },
+          "statusCode": {
+            "anyOf": [
+              { "type": "integer", "minimum": 100, "maximum": 599 },
+              { "type": "null" }
+            ]
+          },
+          "kind": { "type": "string" }
+        }
+      },
+      "ManagedDiagnosticUsageMinute": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "startMs",
+          "requests",
+          "errors",
+          "durationMs",
+          "cacheInput",
+          "cached",
+          "contextTokens",
+          "retry",
+          "compression",
+          "modelChange"
+        ],
+        "properties": {
+          "startMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "requests": { "type": "integer", "minimum": 0 },
+          "errors": { "type": "integer", "minimum": 0 },
+          "durationMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cacheInput": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "cached": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "contextTokens": {
+            "anyOf": [
+              { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              { "type": "null" }
+            ]
+          },
+          "retry": { "type": "boolean" },
+          "compression": { "type": "boolean" },
+          "modelChange": { "type": "boolean" }
+        }
+      },
+      "ManagedDiagnosticUsageTurn": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["turnId", "startMs", "requests", "errors", "slowestMs"],
+        "properties": {
+          "turnId": { "type": "string" },
+          "startMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "requests": { "type": "integer", "minimum": 0 },
+          "errors": { "type": "integer", "minimum": 0 },
+          "slowestMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "ManagedDiagnosticUsageHistory": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["truncated", "minutes", "turns"],
+        "properties": {
+          "truncated": { "type": "boolean" },
+          "minutes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticUsageMinute"
+            }
+          },
+          "turns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ManagedDiagnosticUsageTurn"
+            }
           }
         }
       },
@@ -23506,6 +24089,38 @@
             "type": ["boolean", "null"],
             "default": false,
             "description": "Only true requests a subtree rollup. Null and omission select self only."
+          }
+        }
+      },
+      "WebShellModelAttemptsQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": { "type": "string", "format": "uuid" },
+          "turnId": {
+            "anyOf": [
+              { "type": "string", "maxLength": 128 },
+              { "type": "null" }
+            ]
+          },
+          "source": {
+            "anyOf": [
+              { "type": "string", "enum": ["main", "hook", "compression"] },
+              { "type": "null" }
+            ]
+          },
+          "cursor": {
+            "anyOf": [
+              { "type": "string", "maxLength": 512 },
+              { "type": "null" }
+            ]
+          },
+          "limit": {
+            "anyOf": [
+              { "type": "integer", "minimum": 1, "maximum": 200 },
+              { "type": "null" }
+            ]
           }
         }
       },

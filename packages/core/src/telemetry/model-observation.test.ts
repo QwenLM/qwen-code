@@ -58,6 +58,7 @@ describe('model invocation observer', () => {
         thoughtsTokenCount: NaN,
       },
       'resolved-model',
+      { ttftMs: 40, generationMs: 120, firstVisibleOffsetMs: 55 },
     );
     tracker.finish('success');
     tracker.finish('error', new Error('business parse error'));
@@ -65,7 +66,11 @@ describe('model invocation observer', () => {
     expect(observe.mock.calls[0][0]).toMatchObject({
       source: 'compression',
       model: 'resolved-model',
+      startedAt: 0,
       outcome: 'success',
+      ttftMs: 40,
+      generationMs: 120,
+      firstVisibleOffsetMs: 55,
       backoffRetryOrdinal: 2,
       usage: { promptTokenCount: 10, candidatesTokenCount: 3 },
     });

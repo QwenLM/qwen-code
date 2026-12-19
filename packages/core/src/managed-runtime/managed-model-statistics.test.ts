@@ -11,8 +11,10 @@ import {
   addModelStatisticsGap,
   boundManagedModelStatistics,
   createManagedModelStatistics,
+  type ManagedModelStatistics,
   parseManagedStatisticsEnvelope,
   recordManagedModelObservation,
+  upgradeManagedModelStatisticsToV2,
 } from './managed-model-statistics.js';
 import type { ModelInvocationObservation } from '../telemetry/model-observation.js';
 
@@ -20,6 +22,19 @@ const fixtures = JSON.parse(
   readFileSync(
     new URL(
       './contracts/managed-model-statistics-v1.fixtures.json',
+      import.meta.url,
+    ),
+    'utf8',
+  ),
+) as {
+  valid: Array<{ name: string; kind: string; body: unknown }>;
+  invalid: Array<{ name: string; kind: string; body: unknown }>;
+};
+
+const fixturesV2 = JSON.parse(
+  readFileSync(
+    new URL(
+      './contracts/managed-model-statistics-v2.fixtures.json',
       import.meta.url,
     ),
     'utf8',
@@ -49,6 +64,12 @@ describe('bounded Managed model statistics', () => {
     expect(parseManagedStatisticsEnvelope(kind, body)).toEqual(body);
   });
   it.each(fixtures.invalid)('rejects shared $name', ({ kind, body }) => {
+    expect(() => parseManagedStatisticsEnvelope(kind, body)).toThrow();
+  });
+  it.each(fixturesV2.valid)('accepts shared v2 $name', ({ kind, body }) => {
+    expect(parseManagedStatisticsEnvelope(kind, body)).toEqual(body);
+  });
+  it.each(fixturesV2.invalid)('rejects shared v2 $name', ({ kind, body }) => {
     expect(() => parseManagedStatisticsEnvelope(kind, body)).toThrow();
   });
 
@@ -247,5 +268,239 @@ describe('bounded Managed model statistics', () => {
     expect(Buffer.byteLength(JSON.stringify(bounded))).toBeLessThanOrEqual(
       40 * 1024,
     );
+  });
+
+  it('accumulates v2 full-window output speed and enriched per-request sample fields', () => {
+    const statistics = createManagedModelStatistics();
+    recordManagedModelObservation(
+      statistics,
+      observation({
+        startedAt: 1000,
+        at: 3450,
+        durationMs: 2450,
+        ttftMs: 420,
+        generationMs: 2030,
+        firstVisibleOffsetMs: 460,
+        usage: {
+          promptTokenCount: 18420,
+          candidatesTokenCount: 612,
+          totalTokenCount: 19032,
+          cachedContentTokenCount: 14200,
+          thoughtsTokenCount: 180,
+        },
+      }),
+      { turnId: 'turn-42', attemptId: 'attempt-9' },
+    );
+    expect(statistics.version).toBe(2);
+    expect(statistics.totals.timing).toEqual({
+      ttftCount: 1,
+      totalTtftMs: 420,
+      generationCount: 1,
+      totalGenerationMs: 2030,
+      throughputOutputTokens: 612,
+      totalTimedGenerationMs: 2030,
+      totalOutputSpeedTokens: 612,
+      totalOutputSpeedDurationMs: 2450,
+    });
+    expect(statistics.recent[0]).toMatchObject({
+      startedAt: 1000,
+      at: 3450,
+      model: 'qwen-test',
+      turnId: 'turn-42',
+      attemptId: 'attempt-9',
+      firstVisibleOffsetMs: 460,
+      inputTokens: 18420,
+      cachedTokens: 14200,
+      thoughtsTokens: 180,
+      totalTokens: 19032,
+      outputTokens: 612,
+    });
+  });
+
+  it('upgrades restored v1 statistics cleanly to v2', () => {
+    const v1Body = structuredClone(fixtures.valid[0].body) as {
+      statistics: ReturnType<typeof createManagedModelStatistics>;
+    };
+    const upgraded = upgradeManagedModelStatisticsToV2(v1Body.statistics);
+    expect(upgraded.version).toBe(2);
+    expect(upgraded.totals.timing.totalTimedGenerationMs).toBe(0);
+    expect(upgraded.totals.timing.totalOutputSpeedTokens).toBe(0);
+    expect(upgraded.totals.timing.totalOutputSpeedDurationMs).toBe(0);
+    expect(() =>
+      parseManagedStatisticsEnvelope(fixtures.valid[0].kind, v1Body),
+    ).not.toThrow();
+  });
+
+  describe('v1 output-speed history on upgrade', () => {
+    type Timing = ManagedModelStatistics['totals']['timing'];
+    const SPEED_FIELDS = [
+      'totalTimedGenerationMs',
+      'totalOutputSpeedTokens',
+      'totalOutputSpeedDurationMs',
+    ] as const;
+    const V2_SAMPLE_FIELDS = [
+      'startedAt',
+      'model',
+      'turnId',
+      'attemptId',
+      'firstVisibleOffsetMs',
+      'inputTokens',
+      'cachedTokens',
+      'thoughtsTokens',
+      'totalTokens',
+    ];
+    const speedSums = (timing: Timing) => ({
+      totalTimedGenerationMs: timing.totalTimedGenerationMs,
+      totalOutputSpeedTokens: timing.totalOutputSpeedTokens,
+      totalOutputSpeedDurationMs: timing.totalOutputSpeedDurationMs,
+    });
+    // Records a history with the current recorder, then reduces it to what a v1
+    // snapshot held: no v2 sums and no v2 sample fields.
+    const legacy = (
+      calls: Array<Partial<ModelInvocationObservation>>,
+      recentLimit = Infinity,
+    ) => {
+      const statistics = createManagedModelStatistics();
+      for (const call of calls)
+        recordManagedModelObservation(statistics, observation(call));
+      const recorded = structuredClone(statistics);
+      const buckets = [
+        statistics.totals,
+        statistics.overflow,
+        ...Object.values(statistics.sources),
+        ...statistics.models.map((model) => model.metrics),
+      ];
+      for (const { timing } of buckets)
+        for (const field of SPEED_FIELDS) delete timing[field];
+      statistics.version = 1;
+      statistics.recent = statistics.recent
+        .slice(-recentLimit)
+        .map((sample) => {
+          const v1Sample: Record<string, unknown> = { ...sample };
+          for (const key of V2_SAMPLE_FIELDS) delete v1Sample[key];
+          return v1Sample as unknown as typeof sample;
+        });
+      return { statistics, recorded };
+    };
+    const call = (
+      generationMs: number,
+      outputTokens: number | undefined,
+    ): Partial<ModelInvocationObservation> => ({
+      ttftMs: 300,
+      generationMs,
+      ...(outputTokens === undefined
+        ? {}
+        : { usage: { candidatesTokenCount: outputTokens } }),
+    });
+
+    it.each([
+      ['aligned', [call(700, 200), call(700, 200), call(700, 200)]],
+      ['a short reply', [call(700, 200), call(700, 200), call(60, 200)]],
+      ['only short replies', [call(60, 200), call(60, 200), call(60, 200)]],
+      ['a single short reply', [call(60, 200)]],
+      [
+        'a success without output usage',
+        [call(700, 200), call(700, undefined)],
+      ],
+      ['zero output', [call(700, 0), call(700, 0)]],
+    ])('rebuilds the exact v2 sums from retained samples: %s', (_, calls) => {
+      const { statistics, recorded } = legacy(calls);
+      upgradeManagedModelStatisticsToV2(statistics);
+      expect(speedSums(statistics.totals.timing)).toEqual(
+        speedSums(recorded.totals.timing),
+      );
+      expect(speedSums(statistics.sources.main.timing)).toEqual(
+        speedSums(recorded.sources.main.timing),
+      );
+      expect(speedSums(statistics.models[0]!.metrics.timing)).toEqual(
+        speedSums(recorded.models[0]!.metrics.timing),
+      );
+    });
+
+    it('rebuilds each source, model and overflow bucket from its own samples', () => {
+      // Sources and models differ in generation windows; 17 models push the
+      // last one, a short reply, into the overflow bucket while every sample is
+      // still retained.
+      const calls: Array<Partial<ModelInvocationObservation>> = [
+        { ...call(700, 200), source: 'main', model: 'model-0' },
+        { ...call(60, 100), source: 'hook', model: 'model-0' },
+        { ...call(300, 50), source: 'compression', model: 'model-1' },
+        ...Array.from({ length: 15 }, (_, index) => ({
+          ...call(index === 14 ? 60 : 120 + index * 10, 40),
+          source: 'main' as const,
+          model: `model-${index + 2}`,
+        })),
+      ];
+      const { statistics, recorded } = legacy(calls);
+      expect(recorded.overflow.requests.total).toBe(1);
+      upgradeManagedModelStatisticsToV2(statistics);
+      for (const source of ['main', 'hook', 'compression'] as const)
+        expect(speedSums(statistics.sources[source].timing)).toEqual(
+          speedSums(recorded.sources[source].timing),
+        );
+      expect(speedSums(statistics.overflow.timing)).toEqual(
+        speedSums(recorded.overflow.timing),
+      );
+      expect(statistics.models).toHaveLength(16);
+      statistics.models.forEach((model, index) =>
+        expect(speedSums(model.metrics.timing)).toEqual(
+          speedSums(recorded.models[index]!.metrics.timing),
+        ),
+      );
+    });
+
+    it('carries the v1 sums over when samples no longer cover the bucket', () => {
+      // 21 aligned requests keep 20 samples; with one short reply among them the
+      // short reply's generation window is unknown, so its time to first token
+      // is the average one credited to the others.
+      const { statistics, recorded } = legacy(
+        Array.from({ length: 21 }, () => call(700, 200)),
+        20,
+      );
+      upgradeManagedModelStatisticsToV2(statistics);
+      expect(speedSums(statistics.totals.timing)).toEqual(
+        speedSums(recorded.totals.timing),
+      );
+
+      const mixed = legacy(
+        [...Array.from({ length: 20 }, () => call(700, 200)), call(60, 200)],
+        20,
+      );
+      upgradeManagedModelStatisticsToV2(mixed.statistics);
+      expect(mixed.statistics.totals.timing).toMatchObject({
+        totalTimedGenerationMs: 14000,
+        totalOutputSpeedTokens: 4000,
+        totalOutputSpeedDurationMs: 14000 + 20 * 300,
+      });
+    });
+
+    it('keeps the credited time to first token a whole number', () => {
+      const { statistics } = legacy(
+        [
+          { ...call(700, 200), ttftMs: 100 },
+          { ...call(700, 200), ttftMs: 100 },
+          { ...call(60, 200), ttftMs: 101 },
+        ],
+        2,
+      );
+      upgradeManagedModelStatisticsToV2(statistics);
+      // average (100 + 100 + 101) / 3 = 100.33; two generation windows.
+      expect(statistics.totals.timing.totalOutputSpeedDurationMs).toBe(
+        1400 + 201,
+      );
+    });
+
+    it('starts at zero when the bucket has neither samples nor sums', () => {
+      const { statistics } = legacy(
+        [call(700, 0), call(700, 0), call(700, 0)],
+        2,
+      );
+      upgradeManagedModelStatisticsToV2(statistics);
+      expect(speedSums(statistics.totals.timing)).toEqual({
+        totalTimedGenerationMs: 0,
+        totalOutputSpeedTokens: 0,
+        totalOutputSpeedDurationMs: 0,
+      });
+    });
   });
 });

@@ -1266,6 +1266,10 @@ export class LoggingContentGenerator implements ContentGenerator {
         observation?.update(lastUsageMetadata, firstModelVersion, {
           ttftMs,
           generationMs,
+          firstVisibleOffsetMs:
+            firstVisibleAt !== undefined
+              ? Math.max(0, firstVisibleAt - startTime)
+              : undefined,
         });
         observation?.touchStream();
         yield response;

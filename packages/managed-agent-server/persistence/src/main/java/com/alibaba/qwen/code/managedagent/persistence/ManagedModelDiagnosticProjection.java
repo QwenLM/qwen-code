@@ -34,10 +34,12 @@ final class ManagedModelDiagnosticProjection {
     private static final String MODEL_USAGE_KIND = "managed-hosted-model-usage";
     private final JdbcTemplate jdbc;
     private final JdbcManagedExtensionRecordStore store;
+    private final ManagedModelAttemptProjection attemptProjection;
 
     ManagedModelDiagnosticProjection(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore store) {
         this.jdbc = jdbc;
         this.store = store;
+        this.attemptProjection = new ManagedModelAttemptProjection(jdbc, store);
     }
 
     static boolean hasActivityDiagnostics(List<JsonNode> records,
@@ -191,6 +193,8 @@ final class ManagedModelDiagnosticProjection {
                 }
                 return;
             }
+            require(statistics.get("version").intValue() >= previous.get("version").intValue(),
+                    "Statistics version cannot downgrade.");
             for (String field : List.of("totals", "sources", "overflow", "rawOutputTokensTotal")) {
                 requireMonotonicStatistics(previous.get(field), statistics.get(field));
             }
@@ -214,6 +218,7 @@ final class ManagedModelDiagnosticProjection {
                 + " AND owner_ref = ?", tenantId, sessionId, ManagedSchemaKeys.identity(ownerRef));
         JdbcManagedExtensionRecordStore.referenceProjectionResource(jdbc, ownerRef, sequence, tenantId, workspaceId,
                 sessionId, resource.resourceId());
+        attemptProjection.project(tenantId, workspaceId, sessionId, statistics, sequence);
     }
 
     private static void requireMonotonicStatistics(JsonNode before, JsonNode after) {

@@ -157,6 +157,7 @@ final class ManagedSessionUsageRollup {
         private final Map<String, ObjectNode> models = new LinkedHashMap<>();
         private final Map<String, JsonNode> recent = new LinkedHashMap<>();
         private boolean observed;
+        private boolean allV2 = true;
         private boolean samplesTruncated;
         private boolean breakdownOmitted;
         private long revision;
@@ -202,6 +203,9 @@ final class ManagedSessionUsageRollup {
 
         private void add(JsonNode stats) {
             observed = true;
+            if (stats.path("version").asInt(1) < 2) {
+                allV2 = false;
+            }
             revision = sum(revision, stats.path("snapshotRevision").asLong());
             observedAt = Math.max(observedAt, stats.path("observedAt").asLong());
             stats.path("coverage").path("gaps").forEach(gap -> reasons.add(gap.asText()));
@@ -253,19 +257,52 @@ final class ManagedSessionUsageRollup {
         }
 
         ObjectNode snapshot() {
-            ObjectNode result = JSON.objectNode().put("version", 1).put("snapshotRevision", revision).put("observedAt", observedAt)
+            int version = allV2 ? 2 : 1;
+            ObjectNode result = JSON.objectNode().put("version", version).put("snapshotRevision", revision)
+                    .put("observedAt", observedAt)
                     .put("modelBreakdownOmitted", breakdownOmitted)
                     .put("samplesTruncated", samplesTruncated || recent.size() > 20);
             ManagedModelDiagnostics.GAPS.stream().filter(reasons::contains).forEach(result.putObject("coverage").putArray("gaps")::add);
+            if (!allV2) {
+                stripV2Timing(totals);
+                sources.elements().forEachRemaining(ManagedSessionUsageRollup::stripV2Timing);
+                stripV2Timing(overflow);
+                models.values().forEach(model -> stripV2Timing(model.path("metrics")));
+            }
             result.set("totals", totals);
             result.set("sources", sources);
             result.set("overflow", overflow);
             models.values().forEach(result.putArray("models")::add);
+            ArrayNode recentArray = result.putArray("recent");
             recent.values().stream().sorted(Comparator.comparingLong((JsonNode sample) -> sample.path("at").asLong())
                     .thenComparing(sample -> sample.path("executionId").asText()))
-                    .skip(Math.max(0, recent.size() - 20)).forEach(result.putArray("recent")::add);
+                    .skip(Math.max(0, recent.size() - 20))
+                    .forEach(sample -> recentArray.add(allV2 ? scrubTurnIdentity(sample) : stripV2Sample(sample)));
             return result;
         }
+    }
+
+    private static void stripV2Timing(JsonNode bucket) {
+        if (bucket.path("timing") instanceof ObjectNode timing) {
+            timing.remove(List.of("totalTimedGenerationMs", "totalOutputSpeedTokens", "totalOutputSpeedDurationMs"));
+        }
+    }
+
+    /**
+     * Samples of a subtree come from different Sessions, and their turn and attempt identities are only meaningful
+     * inside their own Session; the parent rollup must not present them as its own.
+     */
+    private static ObjectNode scrubTurnIdentity(JsonNode sample) {
+        ObjectNode copy = (ObjectNode) sample.deepCopy();
+        copy.putNull("turnId").putNull("attemptId");
+        return copy;
+    }
+
+    private static ObjectNode stripV2Sample(JsonNode sample) {
+        ObjectNode copy = (ObjectNode) sample.deepCopy();
+        copy.remove(List.of("startedAt", "model", "turnId", "attemptId", "firstVisibleOffsetMs",
+                "inputTokens", "cachedTokens", "thoughtsTokens", "totalTokens"));
+        return copy;
     }
 
     private static String wrapper(TaskRow task) {

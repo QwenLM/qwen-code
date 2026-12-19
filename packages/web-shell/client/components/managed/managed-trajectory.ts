@@ -12,11 +12,13 @@
  * the existing trajectory projection pipeline already consumes, so S3 can
  * reuse `createTrajectoryPageLoader` and `trajectory-live-store` unchanged.
  *
- * Every carried value is recorded data: timing frames come only from
- * executor-measured activity diagnostics, and absent measurements stay
- * absent. Per-request history timing and per-round tokens are not exposed by
- * the Managed read surface; this layer never synthesizes them. See
- * `docs/design/2026-12-12-managed-trajectory-data-layer.md`.
+ * Every carried value is recorded data: tool timing frames come only from
+ * executor-measured activity diagnostics, per-request timing/usage frames come
+ * from persisted `session-model-attempts/query` records (falling back to
+ * `session-stats/query`), and absent measurements stay absent — this layer
+ * never synthesizes them. See
+ * `docs/design/2026-12-12-managed-trajectory-data-layer.md` and
+ * `docs/design/2026-12-18-managed-per-request-telemetry-parity.md`.
  */
 
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
@@ -33,6 +35,7 @@ import type {
 } from './managed-agent-provider';
 import {
   planManagedRequestTimingInsertions,
+  readManagedTrajectoryAttempts,
   readManagedTrajectoryStats,
 } from './managed-trajectory-stats';
 import { planManagedPhaseInsertions } from './managed-trajectory-phases';
@@ -72,7 +75,9 @@ export function managedTrajectoryCapabilities(
     toolTiming:
       diagnostics && typeof provider.diagnostics?.listActivity === 'function',
     modelStats:
-      diagnostics && typeof provider.diagnostics?.getStatistics === 'function',
+      diagnostics &&
+      (typeof provider.diagnostics?.getStatistics === 'function' ||
+        typeof provider.diagnostics?.listModelAttempts === 'function'),
   };
 }
 
@@ -90,7 +95,10 @@ export interface ManagedTrajectoryOptions {
    */
   modelStats?: boolean;
   /** Invoked with the latest stats envelope read alongside a transcript page. */
-  onStatsRead?: (stats: ManagedDiagnosticStats | undefined) => void;
+  onStatsRead?: (
+    stats: ManagedDiagnosticStats | undefined,
+    meta?: { hasPersistedAttempts?: boolean },
+  ) => void;
 }
 
 export interface ManagedTrajectoryBootstrap {
@@ -457,8 +465,9 @@ async function readManagedTrajectoryPage(
     typeof provider.diagnostics?.listActivity === 'function';
   const modelStats =
     options.modelStats ??
-    typeof provider.diagnostics?.getStatistics === 'function';
-  const [timings, stats] = await Promise.all([
+    (typeof provider.diagnostics?.getStatistics === 'function' ||
+      typeof provider.diagnostics?.listModelAttempts === 'function');
+  const [timings, stats, attempts] = await Promise.all([
     toolTiming && callIds.size > 0
       ? readToolTimings(
           provider,
@@ -472,8 +481,15 @@ async function readManagedTrajectoryPage(
     modelStats
       ? readManagedTrajectoryStats(provider, sessionId, request)
       : Promise.resolve(undefined),
+    modelStats
+      ? readManagedTrajectoryAttempts(provider, sessionId, request)
+      : Promise.resolve(undefined),
   ]);
-  if (modelStats) options.onStatsRead?.(stats);
+  if (modelStats) {
+    options.onStatsRead?.(stats, {
+      hasPersistedAttempts: attempts !== undefined && attempts.length > 0,
+    });
+  }
 
   const resolvedToolNames = new Map<string, string>();
   for (const [callId, timing] of timings) {
@@ -581,6 +597,7 @@ async function readManagedTrajectoryPage(
       ...(pageBounds?.newerPageMinAt !== undefined
         ? { newerPageMinAt: pageBounds.newerPageMinAt }
         : {}),
+      ...(attempts !== undefined ? { attempts } : {}),
     },
   );
   for (const insertion of requestInsertions) {

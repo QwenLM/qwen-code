@@ -128,6 +128,10 @@ export type ManagedDiagnosticContextUsage =
   components['schemas']['ManagedDiagnosticContextUsage'];
 export type ManagedDiagnosticStats =
   components['schemas']['ManagedDiagnosticStats'];
+export type ManagedDiagnosticModelAttempt =
+  components['schemas']['ManagedDiagnosticModelAttempt'];
+export type ManagedDiagnosticModelAttemptsPage =
+  components['schemas']['ManagedDiagnosticModelAttemptsPage'];
 export type ManagedDiagnosticResources =
   components['schemas']['ManagedDiagnosticResources'];
 export type ManagedDiagnosticAgentTrace =
@@ -153,6 +157,15 @@ export interface ManagedDiagnosticsProvider {
       limit?: number;
     },
   ): Promise<components['schemas']['ManagedDiagnosticActivityPage']>;
+  listModelAttempts?(
+    sessionId: string,
+    options: ManagedAgentRequestOptions & {
+      turnId?: string;
+      source?: 'main' | 'hook' | 'compression';
+      cursor?: string;
+      limit?: number;
+    },
+  ): Promise<ManagedDiagnosticModelAttemptsPage>;
   getContextUsage(
     sessionId: string,
     options: ManagedAgentRequestOptions,
