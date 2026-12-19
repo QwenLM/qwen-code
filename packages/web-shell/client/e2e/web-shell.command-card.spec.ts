@@ -39,6 +39,7 @@ test('shell card separates output, reveals and copies commands, and retains fail
   page,
   context,
 }, testInfo) => {
+  test.setTimeout(120_000);
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   const scenario = createWebShellDaemonScenario({
     events: [
@@ -106,6 +107,7 @@ test('shell card separates output, reveals and copies commands, and retains fail
     .getByRole('button', { name: 'Wait for daemon health', exact: true })
     .click();
   const health = page.locator('[data-transcript-tool-call-id="health"]');
+  await health.getByRole('button', { name: '查看命令和输出' }).press('Enter');
   const card = health.locator('[data-shell-command-card]');
   await expect(card).toBeVisible();
   await expect(card.locator('[class*="expandedCardTitle"]')).toHaveText(
@@ -170,6 +172,12 @@ test('shell card separates output, reveals and copies commands, and retains fail
   await page
     .getByRole('button', { name: 'Read missing file', exact: true })
     .click();
+  const failedPreview = page.locator(
+    '[data-transcript-tool-call-id="failure"] [data-shell-preview]',
+  );
+  await expect(failedPreview).toContainText('退出码 2');
+  await expect(failedPreview).toContainText('permission denied');
+  await failedPreview.getByRole('button').click();
   const failure = page.locator(
     '[data-transcript-tool-call-id="failure"] [data-shell-command-card]',
   );
@@ -181,6 +189,10 @@ test('shell card separates output, reveals and copies commands, and retains fail
     path: testInfo.outputPath('command-card-failure.png'),
   });
   await page.getByRole('button', { name: 'Wait briefly', exact: true }).click();
+  await page
+    .locator('[data-transcript-tool-call-id="timeout"]')
+    .getByRole('button', { name: '查看命令和输出' })
+    .click();
   await expect(
     page
       .locator(
@@ -206,16 +218,28 @@ test('shell card separates output, reveals and copies commands, and retains fail
     '200px',
   );
   await expect(card.locator('dl')).toHaveCSS('max-height', '200px');
+  await health.getByRole('button', { name: '收起详情' }).click();
   await page.setViewportSize({ width: 390, height: 844 });
-  await card.scrollIntoViewIfNeeded();
+  await health.getByRole('button', { name: '查看命令和输出' }).click();
+  const sheet = page.getByRole('dialog', { name: '查看命令和输出' });
+  await expect(sheet.getByText(command, { exact: true })).toBeVisible();
+  await expect(sheet.locator('[class*="shellDetails"] > pre')).toHaveText(
+    output,
+  );
   expect(
     await page.evaluate(
       () => document.documentElement.scrollWidth <= window.innerWidth,
     ),
   ).toBe(true);
-  await card.screenshot({
+  await sheet.screenshot({
     path: testInfo.outputPath('command-card-mobile.png'),
   });
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await health.getByRole('button', { name: '查看命令和输出' }).click();
+  await expect(sheet).toBeVisible();
+  await sheet.getByRole('button', { name: '关闭' }).click();
+  await expect(sheet).toBeHidden();
 });
 
 test('running shell renders snapshots and follows output until the reader scrolls up', async ({
@@ -246,6 +270,7 @@ test('running shell renders snapshots and follows output until the reader scroll
       ++id,
     );
   const scenario = createWebShellDaemonScenario({
+    sessionId: 'test-session',
     events: [
       sessionUpdateEvent(
         {
@@ -269,7 +294,12 @@ test('running shell renders snapshots and follows output until the reader scroll
   await page
     .getByRole('button', { name: /正在执行.*long-running-check/ })
     .click();
+  const preview = page.locator('[data-shell-preview]');
+  await expect(preview).toContainText('line 39');
+  await expect(preview).not.toContainText('line 36');
   const card = page.locator('[data-shell-command-card]');
+  await expect(card).toHaveCount(0);
+  await preview.getByRole('button').press('Space');
   await expect(card).toBeVisible();
   await expect(card).toContainText('运行中');
   const output = card.locator('[class*="shellDetails"] > pre');

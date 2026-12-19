@@ -16,15 +16,20 @@ function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-export function parseShellLiveOutput(value: unknown): ShellLiveOutput | null {
-  if (!record(value)) return null;
-  if (
-    Object.keys(value).some(
-      (key) =>
-        !['ansiOutput', 'timeoutMs', 'totalLines', 'totalBytes'].includes(key),
+export function isShellFrame(
+  value: unknown,
+): value is Record<string, unknown> & { ansiOutput: unknown[] } {
+  return (
+    record(value) &&
+    Array.isArray(value.ansiOutput) &&
+    Object.keys(value).every((key) =>
+      ['ansiOutput', 'timeoutMs', 'totalLines', 'totalBytes'].includes(key),
     )
-  )
-    return null;
+  );
+}
+
+export function parseShellLiveOutput(value: unknown): ShellLiveOutput | null {
+  if (!isShellFrame(value)) return null;
   const number = (key: string) =>
     typeof value[key] === 'number' &&
     Number.isFinite(value[key]) &&
@@ -36,7 +41,6 @@ export function parseShellLiveOutput(value: unknown): ShellLiveOutput | null {
     totalLines: number('totalLines'),
     totalBytes: number('totalBytes'),
   };
-  if (!Array.isArray(value.ansiOutput)) return null;
   const segments: ShellSegment[] = [];
   for (const [index, line] of value.ansiOutput.entries()) {
     if (!Array.isArray(line)) return null;

@@ -239,6 +239,13 @@ it('preserves mixed tools, pending approval and background launchers', () => {
     ),
   );
   expect(container.querySelector('time')).toBeNull();
+  const preview = container.querySelector<HTMLElement>('[data-shell-preview]')!;
+  expect(preview).not.toBeNull();
+  expect(preview.querySelector('button')).not.toBeNull();
+  expect(container.textContent).toContain('Allow sync');
+  expect(container.textContent).not.toContain('sleep 6');
+  act(() => preview.querySelector<HTMLButtonElement>('button')!.click());
+  expect(container.querySelector('[data-shell-command-card]')).not.toBeNull();
   expect(container.textContent).toContain('sleep 6');
 });
 
@@ -259,6 +266,11 @@ it('defers to a host header override instead of live rows', () => {
   expect(button.textContent).not.toContain('Waiting');
   expect(button.querySelector('time')).toBeNull();
   act(() => button.click());
+  const preview = container.querySelector<HTMLElement>('[data-shell-preview]')!;
+  expect(preview).not.toBeNull();
+  expect(container.textContent).not.toContain('sleep 6');
+  act(() => preview.querySelector<HTMLButtonElement>('button')!.click());
+  expect(container.querySelector('[data-shell-command-card]')).not.toBeNull();
   expect(container.textContent).toContain('sleep 6');
 });
 

@@ -422,6 +422,9 @@ test('Managed tool details load only after expansion and remain readable after r
     { sessionId: SESSION_ID, itemId: 'item-saved-read' },
   ]);
   await shell.getByRole('button').first().click();
+  await expect(shell).toContainText('saved shell output');
+  await expect(shell).not.toContainText("printf 'saved shell output'");
+  await shell.getByRole('button', { name: 'View command and output' }).click();
   await expect(shell).toContainText("printf 'saved shell output'");
   await expect(shell).toContainText('saved shell output\nExit Code: 0');
   expect(fixture.detailRequests).toEqual([
@@ -643,11 +646,15 @@ for (const scenario of [
     await expect(
       shell.getByText('structured stdout', { exact: true }),
     ).toBeVisible();
+    await expect(shell).toContainText('Output preview truncated');
+    await expect(shell).not.toContainText('legacy display text');
+    await expect(shell).not.toContainText('saved notice');
+    await shell
+      .getByRole('button', { name: 'View command and output' })
+      .click();
     await expect(
       shell.getByText('saved notice', { exact: true }),
     ).toBeVisible();
-    await expect(shell).toContainText('Output preview truncated');
-    await expect(shell).not.toContainText('legacy display text');
     await shell.getByText('Execution details', { exact: true }).click();
     await expect(
       shell.getByText('/workspace/project', { exact: true }),
@@ -704,8 +711,10 @@ test('Managed details distinguish saved empty output from unavailable output @sm
     '[data-transcript-tool-call-id="p1:item-empty-shell"]',
   );
   await expect(shell).toContainText('No output');
-  await expect(shell).toContainText('true');
+  await expect(shell).not.toContainText('true');
   await expect(shell).not.toContainText('Output is unavailable');
+  await shell.getByRole('button', { name: 'View command and output' }).click();
+  await expect(shell).toContainText('true');
   await expect(shell.locator('dl:empty')).toHaveCount(0);
   expect(fixture.detailRequests).toEqual([
     { sessionId: SESSION_ID, itemId: 'item-empty-shell' },

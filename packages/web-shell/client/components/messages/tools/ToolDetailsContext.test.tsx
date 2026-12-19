@@ -92,6 +92,11 @@ it('renders a recorded empty Shell result as No output and restores its command'
     );
   });
   expect(container.textContent).toContain('No output');
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[data-shell-preview] button')!
+      .click(),
+  );
   expect(container.textContent).toContain('true');
   expect(container.textContent).not.toContain('Output is unavailable');
 });
@@ -291,6 +296,11 @@ it('reloads an opened Shell card when its result arrives after the completed rec
   expect(container.textContent).toContain('Output is unavailable');
   await act(async () => show(12));
   expect(load).toHaveBeenCalledTimes(2);
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[data-shell-preview] button')!
+      .click(),
+  );
   expect(
     container.querySelector('[class*="shellDetails"] > pre')?.textContent,
   ).toBe('late-saved-output');
@@ -331,6 +341,11 @@ it('uses a loaded structured Shell result when a legacy preview was already pres
   );
   expect(load).toHaveBeenCalledTimes(1);
   expect(container.textContent).toContain('structured stdout');
+  act(() =>
+    container
+      .querySelector<HTMLButtonElement>('[data-shell-preview] button')!
+      .click(),
+  );
   expect(container.textContent).toContain('/workspace/project');
   expect(container.textContent).toContain('Exited with code 7');
   expect(container.textContent).not.toContain('legacy preview');

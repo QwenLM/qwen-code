@@ -32,6 +32,7 @@ import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
+import { ShellOutputPreview } from './tools/ShellOutputPreview';
 import { projectShellHistory, ShellHistory } from './ShellHistory';
 import { ToolDetails, type ToolDetailsNote } from './tools/ToolDetailsContext';
 import {
@@ -2127,7 +2128,13 @@ export const ToolLine = memo(function ToolLine({
                   </>
                 ) : isShell ? (
                   <>
-                    <ShellToolOutput tool={tool} />
+                    {transcriptRenderMode === 'interactive' ? (
+                      detailsVisible && (
+                        <ShellOutputPreview key={tool.callId} tool={tool} />
+                      )
+                    ) : (
+                      <ShellToolOutput tool={tool} />
+                    )}
                     <ToolDetailsNotes notes={notes} result={false} />
                   </>
                 ) : isRead ? (

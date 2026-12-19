@@ -145,6 +145,17 @@ describe('shell result presentation', () => {
     // not add a second copy next to the one inside the fallback envelope.
     expect(container.textContent?.split(command)).toHaveLength(2);
   });
+  it('copies the legacy envelope command from its standalone copy button', async () => {
+    render(tool(envelope()));
+    const button = [...container.querySelectorAll('button')].find((candidate) =>
+      candidate.textContent?.includes('Copy command'),
+    );
+    expect(button).toBeDefined();
+    expect(button?.querySelector('.lucide-copy')).not.toBeNull();
+    await act(async () => button!.click());
+    expect(writeClipboardText).toHaveBeenCalledWith(command);
+    expect(button?.querySelector('.lucide-check')).not.toBeNull();
+  });
   it('labels an empty legacy result in documents', () => {
     render(tool(''), true);
     expect(container.textContent).toContain('No output');
