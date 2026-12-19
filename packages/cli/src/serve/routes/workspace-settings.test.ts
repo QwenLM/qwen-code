@@ -905,6 +905,34 @@ describe('POST /workspace/settings', () => {
     });
   });
 
+  it.each(['user', 'workspace'])(
+    'exposes model health as an opt-in and persists it at %s scope',
+    async (scope) => {
+      const { app, persistSetting } = makeApp();
+      const key = 'ui.showModelHealth';
+      const read = await request(app).get('/workspace/settings');
+      expect(read.body.settings).toContainEqual(
+        expect.objectContaining({
+          key,
+          type: 'boolean',
+          default: false,
+          requiresRestart: false,
+          values: expect.objectContaining({ effective: false }),
+        }),
+      );
+      const write = await request(app)
+        .post('/workspace/settings')
+        .send({ key, scope, value: true });
+      expect(write.status).toBe(200);
+      expect(persistSetting).toHaveBeenCalledWith(
+        '/workspace',
+        scope === 'user' ? SettingScope.User : SettingScope.Workspace,
+        key,
+        true,
+      );
+    },
+  );
+
   it('rejects a security-sensitive key even at user scope', async () => {
     // Enabling user-scope writes must not expose SECURITY_SENSITIVE_SETTINGS
     // (e.g. tools.approvalMode) — getAllowedKeys() filters them out regardless

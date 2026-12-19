@@ -1195,6 +1195,16 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      showModelHealth: {
+        type: 'boolean',
+        label: 'Show Model Health',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
+      },
       autoModeAcknowledged: {
         type: 'boolean',
         label: 'Auto Mode Acknowledged',
