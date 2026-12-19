@@ -11558,8 +11558,8 @@ export class Config {
    * Registers the `autofix_pr` tool on demand when the bundled `/autofix-pr`
    * skill activates, so ordinary sessions do not carry it in their tool list.
    */
-  async enableAutofixPrTool(): Promise<void> {
-    if (
+  private canEnableAutofixHelperTool(): boolean {
+    return !(
       this.sessionExecutionEngine === 'managed' ||
       this.getExecutionEnvironment() ||
       this.shellExecutionSandbox ||
@@ -11567,9 +11567,11 @@ export class Config {
       this.provisionalWorkspace ||
       this.isWorkspaceAgentSession() ||
       !isTopLevelSession()
-    ) {
-      return;
-    }
+    );
+  }
+
+  async enableAutofixPrTool(): Promise<void> {
+    if (!this.canEnableAutofixHelperTool()) return;
     const registry = this.getToolRegistry();
     if (!registry) return;
     if (await this.registerAutofixPrTool(registry)) {
@@ -11592,25 +11594,17 @@ export class Config {
     await this.enableAutofixPrTool();
   }
 
-  /**
-   * Lazily registers the `autofix_ci` tool when the bundled `/autofix-ci`
-   * skill activates, under the same safety boundaries as `enableAutofixPrTool`.
-   */
   async enableAutofixCiTool(): Promise<void> {
-    if (
-      this.sessionExecutionEngine === 'managed' ||
-      this.getExecutionEnvironment() ||
-      this.shellExecutionSandbox ||
-      this.getBareMode() ||
-      this.provisionalWorkspace ||
-      this.isWorkspaceAgentSession() ||
-      !isTopLevelSession()
-    ) {
-      return;
-    }
+    if (!this.canEnableAutofixHelperTool()) return;
     const registry = this.getToolRegistry();
     if (!registry) return;
-    if (await this.registerAutofixCiTool(registry)) {
+    if (!registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
+      await this.registerLazyTool(registry, ToolNames.AUTOFIX_CI, async () => {
+        const { AutofixCiTool } = await import('../tools/autofix-ci.js');
+        return new AutofixCiTool(this);
+      });
+    }
+    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
       await this.getLlmClient()?.setTools();
     }
   }
@@ -13922,17 +13916,6 @@ export class Config {
       return new AutofixPrTool(this);
     });
     return registry.getAllToolNames().includes(ToolNames.AUTOFIX_PR);
-  }
-
-  private async registerAutofixCiTool(
-    registry: ToolRegistry,
-  ): Promise<boolean> {
-    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) return true;
-    await this.registerLazyTool(registry, ToolNames.AUTOFIX_CI, async () => {
-      const { AutofixCiTool } = await import('../tools/autofix-ci.js');
-      return new AutofixCiTool(this);
-    });
-    return registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI);
   }
 
   private async registerImageGenerationTool(
