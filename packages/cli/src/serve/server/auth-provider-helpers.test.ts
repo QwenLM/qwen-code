@@ -127,6 +127,7 @@ describe('buildAuthProviderCatalog', () => {
         'moonshot',
         'idealab',
         'modelscope',
+        'amd-tokenlab',
         'openrouter',
         'requesty',
       ],
