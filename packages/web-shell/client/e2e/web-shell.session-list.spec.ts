@@ -166,9 +166,20 @@ async function expectDetailedBackgroundRowLayout(
   if (!rowBox || !metaBox || !bgTagBox || !secondaryBox) {
     throw new Error('Detailed background row is not laid out.');
   }
+  // The background tag must share the existing two tracks instead of pushing
+  // the meta slot into an implicit third row.
+  const gridTracks = await parentRow.evaluate((element) =>
+    getComputedStyle(element)
+      .gridTemplateRows.split(' ')
+      .filter((track) => track.length > 0),
+  );
+  expect(gridTracks).toHaveLength(2);
   expect(rowBox.height).toBeGreaterThan(minHeight);
   expect(rowBox.height).toBeLessThan(maxHeight);
-  expect(metaBox.y - rowBox.y).toBeLessThan(12);
+  // The meta slot may span both tracks and center vertically (action sheet),
+  // but it must start inside the first track rather than being demoted below
+  // the background tag's row.
+  expect(metaBox.y - rowBox.y).toBeLessThan(parseFloat(gridTracks[0]!));
   expect(secondaryBox.x + secondaryBox.width).toBeGreaterThanOrEqual(
     bgTagBox.x + bgTagBox.width - 1,
   );
@@ -209,7 +220,9 @@ test('Action-sheet detailed background-only row keeps its two-line height with a
     });
     await gotoSession(page, scenario, daemon, 'dark');
     await page.getByRole('button', { name: 'Toggle menu' }).click();
-    await expectDetailedBackgroundRowLayout(page, 54, 62);
+    // main grows the first track to --sidebar-touch-target (40px) plus the
+    // 28px secondary line, so the two-line row measures 68px here.
+    await expectDetailedBackgroundRowLayout(page, 60, 76);
   } finally {
     await context.close();
   }
