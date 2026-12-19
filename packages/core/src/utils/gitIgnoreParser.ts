@@ -27,7 +27,12 @@ export class GitIgnoreParser implements GitIgnoreFilter {
   private loadPatternsForFile(patternsFilePath: string): string[] {
     let content: string;
     try {
-      content = fs.readFileSync(patternsFilePath, 'utf-8');
+      // Git skips a UTF-8 BOM at the start of an ignore file. The `ignore`
+      // library does the same, but only at the start of a pattern, and the
+      // nested-file rewrite below puts the BOM after the directory prefix.
+      content = fs
+        .readFileSync(patternsFilePath, 'utf-8')
+        .replace(/^\uFEFF/, '');
     } catch (_error) {
       return [];
     }
