@@ -9,7 +9,14 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import type { ManagedAgentProvider } from './managed-agent-provider';
+import type {
+  ManagedAgentProvider,
+  ManagedAgentSessionSummary,
+} from './managed-agent-provider';
+
+const { messageListRenderSpy } = vi.hoisted(() => ({
+  messageListRenderSpy: vi.fn(),
+}));
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => ({ capabilities: { features: [] } }),
@@ -17,7 +24,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
 }));
 
 vi.mock('../MessageList', () => ({
-  MessageList: () => <div data-testid="mock-message-list" />,
+  MessageList: () => {
+    messageListRenderSpy();
+    return <div data-testid="mock-message-list" />;
+  },
 }));
 
 vi.mock('../ChatEditor', async () => {
@@ -52,6 +62,7 @@ describe('ManagedSessionsPage background session polling visibility gating', () 
 
   beforeEach(() => {
     vi.useFakeTimers();
+    messageListRenderSpy.mockClear();
     setDocumentHidden(false);
     window.localStorage.clear();
     stubMatchMedia(true);
@@ -131,5 +142,188 @@ describe('ManagedSessionsPage background session polling visibility gating', () 
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(backgroundCalls()).toBe(2);
+  });
+
+  function renderBackgroundPollFixture(
+    initialBackground: ManagedAgentSessionSummary,
+    nextBackground: () => ManagedAgentSessionSummary,
+  ) {
+    const selected = makeSummary('s1', { phase: 'completed', updatedAt: 100 });
+    const getSession = vi.fn(async (id: string) =>
+      id === 's1' ? selected : nextBackground(),
+    );
+    const openStream = (
+      _id: string,
+      options?: { signal?: AbortSignal; onEstablished?: () => void },
+    ): AsyncIterable<never> => ({
+      [Symbol.asyncIterator]: () => {
+        options?.onEstablished?.();
+        return {
+          next: () =>
+            new Promise<IteratorResult<never>>((resolve) => {
+              const finish = () => resolve({ value: undefined, done: true });
+              if (options?.signal?.aborted) {
+                finish();
+                return;
+              }
+              options?.signal?.addEventListener('abort', finish, {
+                once: true,
+              });
+            }),
+        };
+      },
+    });
+    const provider = {
+      storageKey: 'test-bg-poll-equality',
+      listSessions: vi.fn().mockResolvedValue({
+        sessions: [selected, initialBackground],
+        nextCursor: undefined,
+        hasMore: false,
+      }),
+      getSession,
+      getTranscript: vi.fn().mockResolvedValue(makeTranscript()),
+      subscribeEvents: vi.fn().mockImplementation(openStream),
+      createSession: vi.fn(),
+      submitPrompt: vi.fn(),
+      cancel: vi.fn(),
+    } as unknown as ManagedAgentProvider;
+
+    return {
+      provider,
+      backgroundCalls: () =>
+        getSession.mock.calls.filter(([id]) => id === 's2').length,
+      mount: async () => {
+        await act(async () => {
+          root.render(
+            <I18nProvider language="en">
+              <ManagedSessionsPage
+                sessionId="s1"
+                onSelectSession={vi.fn()}
+                managedAgentProvider={provider}
+              />
+            </I18nProvider>,
+          );
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      },
+    };
+  }
+
+  it('skips re-rendering when a background poll returns an equal updatedAt with identical fields', async () => {
+    const initial = makeSummary('s2', {
+      title: 'Background Task',
+      phase: 'agent_running',
+      updatedAt: 200,
+    });
+    const fixture = renderBackgroundPollFixture(initial, () => ({
+      ...makeSummary('s2', {
+        title: 'Background Task',
+        phase: 'agent_running',
+        updatedAt: 200,
+      }),
+      // Fresh cloned object with an extra explicit undefined optional key.
+      failure: undefined,
+    }));
+
+    await fixture.mount();
+    const rendersBeforePoll = messageListRenderSpy.mock.calls.length;
+    expect(rendersBeforePoll).toBeGreaterThan(0);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9_000);
+    });
+
+    expect(fixture.backgroundCalls()).toBe(3);
+    expect(messageListRenderSpy.mock.calls.length).toBe(rendersBeforePoll);
+    expect(container.textContent).toContain('Background Task');
+  });
+
+  it('updates and re-renders when a background poll returns an equal updatedAt with a changed field', async () => {
+    const initial = makeSummary('s2', {
+      title: 'Background Task',
+      phase: 'agent_running',
+      updatedAt: 200,
+    });
+    const fixture = renderBackgroundPollFixture(initial, () =>
+      makeSummary('s2', {
+        title: 'Background Task Renamed',
+        phase: 'completed',
+        updatedAt: 200,
+      }),
+    );
+
+    await fixture.mount();
+    const rendersBeforePoll = messageListRenderSpy.mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+
+    expect(fixture.backgroundCalls()).toBe(1);
+    expect(messageListRenderSpy.mock.calls.length).toBeGreaterThan(
+      rendersBeforePoll,
+    );
+    expect(container.textContent).toContain('Background Task Renamed');
+
+    // Once phase transitions to completed, background polling stops.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6_000);
+    });
+    expect(fixture.backgroundCalls()).toBe(1);
+  });
+
+  it('ignores stale background poll responses with an older updatedAt without re-rendering', async () => {
+    const initial = makeSummary('s2', {
+      title: 'Fresh Title',
+      phase: 'agent_running',
+      updatedAt: 300,
+    });
+    const fixture = renderBackgroundPollFixture(initial, () =>
+      makeSummary('s2', {
+        title: 'Stale Title',
+        phase: 'completed',
+        updatedAt: 250,
+      }),
+    );
+
+    await fixture.mount();
+    const rendersBeforePoll = messageListRenderSpy.mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+
+    expect(fixture.backgroundCalls()).toBe(1);
+    expect(messageListRenderSpy.mock.calls.length).toBe(rendersBeforePoll);
+    expect(container.textContent).toContain('Fresh Title');
+    expect(container.textContent).not.toContain('Stale Title');
+  });
+
+  it('updates and re-renders when a background poll returns a newer updatedAt', async () => {
+    const initial = makeSummary('s2', {
+      title: 'Initial Title',
+      phase: 'agent_running',
+      updatedAt: 200,
+    });
+    const fixture = renderBackgroundPollFixture(initial, () =>
+      makeSummary('s2', {
+        title: 'Updated Title',
+        phase: 'agent_running',
+        updatedAt: 250,
+      }),
+    );
+
+    await fixture.mount();
+    const rendersBeforePoll = messageListRenderSpy.mock.calls.length;
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+
+    expect(fixture.backgroundCalls()).toBe(1);
+    expect(messageListRenderSpy.mock.calls.length).toBeGreaterThan(
+      rendersBeforePoll,
+    );
+    expect(container.textContent).toContain('Updated Title');
   });
 });

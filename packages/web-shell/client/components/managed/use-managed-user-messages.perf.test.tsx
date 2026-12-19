@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import {
   useManagedUserMessages,
+  valuesEqual,
   type ManagedUserMessageSnapshot,
 } from './use-managed-user-messages';
 
@@ -272,5 +273,35 @@ describe('useManagedUserMessages polling and render bailout', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(latest.error).toBeUndefined();
+  });
+});
+
+describe('valuesEqual', () => {
+  it('treats explicit undefined optional fields and omitted keys as equal without leaking prototype keys', () => {
+    expect(valuesEqual({ a: 1, b: undefined }, { a: 1 })).toBe(true);
+    expect(valuesEqual({ a: 1 }, { a: 1, b: undefined })).toBe(true);
+    expect(valuesEqual({ toString: undefined }, {})).toBe(true);
+    expect(valuesEqual({}, { toString: undefined })).toBe(true);
+    expect(valuesEqual({ a: 1, b: null }, { a: 1 })).toBe(false);
+    expect(valuesEqual({ a: 1, b: 2 }, { a: 1 })).toBe(false);
+    expect(valuesEqual({ a: 1 }, { a: 1, b: 2 })).toBe(false);
+  });
+
+  it('compares nested objects, arrays, and special primitives accurately', () => {
+    expect(
+      valuesEqual(
+        { nested: { list: [1, { x: 'ok' }], flag: true } },
+        { nested: { list: [1, { x: 'ok' }], flag: true } },
+      ),
+    ).toBe(true);
+    expect(
+      valuesEqual(
+        { nested: { list: [1, { x: 'ok' }] } },
+        { nested: { list: [1, { x: 'changed' }] } },
+      ),
+    ).toBe(false);
+    expect(valuesEqual([1, undefined], [1])).toBe(false);
+    expect(valuesEqual(Number.NaN, Number.NaN)).toBe(true);
+    expect(valuesEqual([], {})).toBe(false);
   });
 });

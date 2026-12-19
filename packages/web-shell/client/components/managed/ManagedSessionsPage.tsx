@@ -1,5 +1,8 @@
 import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
-import { useManagedUserMessages } from './use-managed-user-messages';
+import {
+  useManagedUserMessages,
+  valuesEqual,
+} from './use-managed-user-messages';
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
@@ -1963,7 +1966,12 @@ function ManagedSessionsContent({
             let changed = false;
             const next = rows.map((row) => {
               const update = updates.get(row.sessionId);
-              if (update && update.updatedAt >= row.updatedAt) {
+              if (
+                update &&
+                (update.updatedAt > row.updatedAt ||
+                  (update.updatedAt === row.updatedAt &&
+                    !valuesEqual(row, update)))
+              ) {
                 changed = true;
                 return update;
               }

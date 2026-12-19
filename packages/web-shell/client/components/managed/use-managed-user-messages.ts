@@ -17,7 +17,7 @@ function isDocumentHidden(): boolean {
   );
 }
 
-function valuesEqual(left: unknown, right: unknown): boolean {
+export function valuesEqual(left: unknown, right: unknown): boolean {
   if (Object.is(left, right)) return true;
   if (
     typeof left !== 'object' ||
@@ -44,10 +44,19 @@ function valuesEqual(left: unknown, right: unknown): boolean {
   const rightRecord = right as Record<string, unknown>;
   const leftKeys = Object.keys(leftRecord);
   const rightKeys = Object.keys(rightRecord);
-  if (leftKeys.length !== rightKeys.length) return false;
   for (const key of leftKeys) {
-    if (!Object.prototype.hasOwnProperty.call(rightRecord, key)) return false;
-    if (!valuesEqual(leftRecord[key], rightRecord[key])) return false;
+    const rightValue = Object.prototype.hasOwnProperty.call(rightRecord, key)
+      ? rightRecord[key]
+      : undefined;
+    if (!valuesEqual(leftRecord[key], rightValue)) return false;
+  }
+  for (const key of rightKeys) {
+    if (
+      !Object.prototype.hasOwnProperty.call(leftRecord, key) &&
+      rightRecord[key] !== undefined
+    ) {
+      return false;
+    }
   }
   return true;
 }

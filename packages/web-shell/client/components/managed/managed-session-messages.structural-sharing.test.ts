@@ -320,4 +320,130 @@ describe('managed-session-messages structural sharing', () => {
     expect(snapshots[11]![0]).toBe(snapshots[0]![0]);
     expect(snapshots[11]![1]).toBe(snapshots[3]![1]);
   });
+
+  it('preserves sourceRecordIds immutability and identity across COW appends and tracks segmentId/textMessagePartMixed transitions', () => {
+    const projector = createManagedMessageProjector();
+    let events = mergeManagedEvents(
+      [],
+      [
+        event(1, 'accepted', {
+          itemId: 'user-item-1',
+          prompt: [{ type: 'text', text: 'Question' }],
+        }),
+        event(2, 'tool_requested', {
+          itemId: 'tool-item-1',
+          toolCallId: '  call-trimmed  ',
+          toolName: 'read_file',
+        }),
+        event(3, 'tool_completed', {
+          itemId: 'tool-item-1',
+          toolCallId: 'call-trimmed',
+          output: 'done',
+        }),
+        event(4, 'assistant_delta', {
+          itemId: 'asst-item-1',
+          contentPartId: 'part-1',
+          text: 'Hello',
+        }),
+      ],
+    );
+    const snap1 = projector(events, '[truncated]');
+    expect(snap1[0]?.sourceRecordIds).toEqual(['user-item-1']);
+    expect(snap1[1]?.role).toBe('tool_group');
+    if (snap1[1]?.role !== 'tool_group') throw new Error('expected tool_group');
+    expect(snap1[1].sourceRecordIds).toEqual(['tool-item-1']);
+    expect(snap1[1].tools[0]?.sourceRecordIds).toEqual(['tool-item-1']);
+    expect(snap1[1].tools[0]?.toolCallId).toBe('call-trimmed');
+    const snap1Asst = snap1[2]!;
+    expect(snap1Asst.sourceRecordIds).toEqual(['asst-item-1']);
+    expect(snap1Asst.segmentId).toBe('part-1');
+    const snap1AsstRecords = snap1Asst.sourceRecordIds;
+
+    // Same itemId + same contentPartId keeps sourceRecordIds array identity (===)
+    // and preserves untouched user/tool_group sourceRecordIds references.
+    events = mergeManagedEvents(events, [
+      event(5, 'assistant_delta', {
+        itemId: 'asst-item-1',
+        contentPartId: 'part-1',
+        text: ' world',
+      }),
+    ]);
+    const snap2 = projector(events, '[truncated]');
+    expect(snap2[0]).toBe(snap1[0]);
+    expect(snap2[0]?.sourceRecordIds).toBe(snap1[0]?.sourceRecordIds);
+    expect(snap2[1]).toBe(snap1[1]);
+    expect(snap2[2]).not.toBe(snap1Asst);
+    expect(snap2[2]?.sourceRecordIds).toBe(snap1AsstRecords);
+    expect(snap2[2]?.segmentId).toBe('part-1');
+
+    // Empty-text delta with a NEW itemId updates sourceRecordIds via copy-on-write
+    // without mutating earlier snapshots' sourceRecordIds arrays.
+    events = mergeManagedEvents(events, [
+      event(6, 'assistant_delta', {
+        itemId: 'asst-item-2',
+        contentPartId: 'part-1',
+        text: '',
+      }),
+    ]);
+    const snap3 = projector(events, '[truncated]');
+    expect(snap3[2]).not.toBe(snap2[2]);
+    expect(snap1Asst.sourceRecordIds).toEqual(['asst-item-1']);
+    expect(snap2[2]?.sourceRecordIds).toEqual(['asst-item-1']);
+    expect(snap3[2]?.sourceRecordIds).toEqual(['asst-item-1', 'asst-item-2']);
+    expect(snap3[2]?.segmentId).toBe('part-1');
+
+    // Empty-text delta with a DIFFERENT contentPartId clears segmentId and marks
+    // textMessagePartMixed without mutating snap3's segmentId.
+    events = mergeManagedEvents(events, [
+      event(7, 'assistant_delta', {
+        itemId: 'asst-item-2',
+        contentPartId: 'part-2',
+        text: '',
+      }),
+    ]);
+    const snap4 = projector(events, '[truncated]');
+    expect(snap4[2]).not.toBe(snap3[2]);
+    expect(snap3[2]?.segmentId).toBe('part-1');
+    expect(snap4[2]?.segmentId).toBeUndefined();
+    expect(snap4[2]?.sourceRecordIds).toBe(snap3[2]?.sourceRecordIds);
+
+    // Once mixed, a later empty-text delta with a third contentPartId must NOT
+    // re-populate segmentId and must bail out with exact array identity (===).
+    events = mergeManagedEvents(events, [
+      event(8, 'assistant_delta', {
+        itemId: 'asst-item-2',
+        contentPartId: 'part-3',
+        text: '',
+      }),
+    ]);
+    const snap5 = projector(events, '[truncated]');
+    expect(snap5).toBe(snap4);
+    expect(snap5[2]?.segmentId).toBeUndefined();
+
+    // Switching role resets textMessagePartMixed so a subsequent delta with a
+    // contentPartId on the new message (whose first delta had none) populates segmentId.
+    events = mergeManagedEvents(events, [
+      event(9, 'assistant_thought', {
+        itemId: 'thought-item-1',
+        text: 'Reason',
+      }),
+    ]);
+    const snap6 = projector(events, '[truncated]');
+    expect(snap6[3]?.segmentId).toBeUndefined();
+    events = mergeManagedEvents(events, [
+      event(10, 'assistant_thought', {
+        itemId: 'thought-item-1',
+        contentPartId: 'thought-part-1',
+        text: 'ing',
+      }),
+    ]);
+    const snap7 = projector(events, '[truncated]');
+    expect(snap7[3]).toMatchObject({
+      role: 'thinking',
+      content: 'Reasoning',
+      segmentId: 'thought-part-1',
+      sourceRecordIds: ['thought-item-1'],
+    });
+    expect(snap7).toEqual(managedEventsToMessages(events, '[truncated]'));
+  });
 });
