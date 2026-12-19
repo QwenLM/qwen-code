@@ -51,6 +51,8 @@ import type {
   PrWatchSubscription,
 } from './pr-watch-config.js';
 import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
+import { createCentralDriverPrecompressHook } from './autofix-round-precompress.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   AutofixCentralDriver,
   type CentralDriverPromptDeliveryResult,
@@ -670,6 +672,20 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
                 : runBridgeReadOnlyAuditSession(request)),
           listAuditAvailableModels: (runtime) =>
             listRuntimeAuditModels(runtime),
+          preCompressSession: createCentralDriverPrecompressHook({
+            readUserAutofixPrConfig: (workspaceCwd) =>
+              loadSettings(workspaceCwd).user.settings.autofixPr,
+            admitCompressPrompt: async ({ runtime, sessionId }) => {
+              const delivery = await admitPromptWithSettlement(
+                runtime as WorkspaceRuntime,
+                sessionId,
+                '/compress',
+                `autofix-precompress:${sessionId.slice(0, 48)}:${Date.now()}`,
+              );
+              await delivery.settled;
+            },
+            log,
+          }),
           persistAuditState: (identity, audit) =>
             locks.runExclusive(
               prWatchFilePath(watchDir, identity),

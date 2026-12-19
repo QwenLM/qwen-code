@@ -54,6 +54,7 @@ export const AUTOFIX_AUDIT_REASONING_EFFORT_VALUES = [
   'low',
   'medium',
   'high',
+  'max',
   'xhigh',
 ] as const;
 export type AutofixAuditReasoningEffort =

@@ -12,6 +12,7 @@ import {
   AUTOFIX_PRECOMPRESS_MIN_RATIO,
   clampAutofixPrecompressRatio,
   createAutofixRoundPrecompressor,
+  createCentralDriverPrecompressHook,
   maybePreCompressAutofixSession,
   resolveAutofixRoundPrecompressConfig,
   validateAutofixPrSettingValue,
@@ -578,5 +579,92 @@ describe('validateAutofixPrSettingValue', () => {
         autoCompressContextRatio: 0.99,
       }),
     ).toContain('between 0.2 and 0.95');
+
+    expect(
+      validateAutofixPrSettingValue('serve.autofixPr', {
+        repair: { cooldownMs: 120_000 },
+        audit: { reasoningEffort: 'max', auditTimeoutMs: 3_600_000 },
+      }),
+    ).toBeUndefined();
+
+    expect(
+      validateAutofixPrSettingValue('serve.autofixPr', {
+        repair: { cooldownMs: 1_000 },
+      }),
+    ).toContain('between 5000 and 3600000');
+  });
+});
+
+describe('createCentralDriverPrecompressHook', () => {
+  it('skips when disabled or busy and triggers /compress when idle above threshold', async () => {
+    const admitted: string[] = [];
+    let enabled = false;
+    let busy = false;
+    let totalTokens = 160_000;
+
+    const hook = createCentralDriverPrecompressHook({
+      readUserAutofixPrConfig: () => ({
+        autoCompressBeforeRound: enabled,
+        autoCompressContextRatio: 0.65,
+      }),
+      admitCompressPrompt: async ({ sessionId, prKey }) => {
+        admitted.push(`${prKey}:${sessionId}`);
+      },
+    });
+
+    const runtime = {
+      bridge: {
+        getSessionSummary: () => ({
+          hasActivePrompt: busy,
+          pendingPromptCount: 0,
+        }),
+        getSessionContextUsageStatus: async () => ({
+          usage: { totalTokens, contextWindowSize: 200_000 },
+        }),
+      },
+    };
+
+    expect(
+      await hook({
+        runtime,
+        sessionId: 'sess-1',
+        workspaceCwd: '/ws',
+        prKey: 'github.com/org/repo#1',
+      }),
+    ).toMatchObject({ action: 'skipped', reason: 'disabled' });
+
+    enabled = true;
+    busy = true;
+    expect(
+      await hook({
+        runtime,
+        sessionId: 'sess-1',
+        workspaceCwd: '/ws',
+        prKey: 'github.com/org/repo#1',
+      }),
+    ).toMatchObject({ action: 'skipped', reason: 'session_busy' });
+
+    busy = false;
+    const compressed = await hook({
+      runtime,
+      sessionId: 'sess-1',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#1',
+    });
+    expect(compressed).toMatchObject({
+      action: 'compressed',
+      ratioBefore: 0.8,
+    });
+    expect(admitted).toEqual(['github.com/org/repo#1:sess-1']);
+
+    totalTokens = 190_000;
+    expect(
+      await hook({
+        runtime,
+        sessionId: 'sess-1',
+        workspaceCwd: '/ws',
+        prKey: 'github.com/org/repo#1',
+      }),
+    ).toMatchObject({ action: 'skipped', reason: 'cooldown' });
   });
 });

@@ -32,6 +32,8 @@ const MIN_CONCURRENT_ROUNDS = 1;
 const MAX_CONCURRENT_ROUNDS = 16;
 const MIN_ESCALATE_FAILURES = 1;
 const MAX_ESCALATE_FAILURES = 10;
+const MIN_REPAIR_COOLDOWN_MS = 5_000;
+const MAX_REPAIR_COOLDOWN_MS = 3_600_000;
 const MIN_MAX_PUSHES = 1;
 const MAX_MAX_PUSHES = 100;
 const MIN_AUDIT_CLEAN_ROUNDS = 0;
@@ -41,13 +43,21 @@ const MAX_AUDIT_ROUNDS = 10;
 const MIN_CONCURRENT_AUDITS = 1;
 const MAX_CONCURRENT_AUDITS = 8;
 const MIN_AUDIT_TIMEOUT_MS = 30_000;
-const MAX_AUDIT_TIMEOUT_MS = 1_800_000;
+const MAX_AUDIT_TIMEOUT_MS = 3_600_000;
 const MIN_TRUSTED_MARKER_CHARS = 4;
 const MAX_TRUSTED_MARKER_CHARS = 200;
 const MAX_TRUSTED_MARKERS = 32;
 
 const ON_MERGED_VALUES = new Set(['notify_only', 'safe_closeout']);
-const AUDIT_EFFORT_VALUES = new Set(['low', 'medium', 'high', 'xhigh']);
+const AUDIT_EFFORT_VALUES = new Set([
+  'default',
+  'none',
+  'low',
+  'medium',
+  'high',
+  'max',
+  'xhigh',
+]);
 const KNOWN_SERVE_KEYS = new Set([
   'centralDriver',
   'maxConcurrentRounds',
@@ -61,6 +71,7 @@ const KNOWN_REPAIR_KEYS = new Set([
   'fallbackModelServiceIds',
   'escalationModelServiceId',
   'escalateAfterConsecutiveFailures',
+  'cooldownMs',
 ]);
 const KNOWN_AUDIT_KEYS = new Set([
   'enabled',
@@ -390,6 +401,15 @@ function validateServeAutofixPrObject(value: unknown): string | undefined {
       );
       if (err) return err;
     }
+    if (repair['cooldownMs'] !== undefined) {
+      const err = validateBoundedInt(
+        repair['cooldownMs'],
+        'serve.autofixPr.repair.cooldownMs',
+        MIN_REPAIR_COOLDOWN_MS,
+        MAX_REPAIR_COOLDOWN_MS,
+      );
+      if (err) return err;
+    }
   }
 
   if (value['audit'] !== undefined) {
@@ -429,7 +449,7 @@ function validateServeAutofixPrObject(value: unknown): string | undefined {
       (typeof audit['reasoningEffort'] !== 'string' ||
         !AUDIT_EFFORT_VALUES.has(audit['reasoningEffort']))
     ) {
-      return 'serve.autofixPr.audit.reasoningEffort must be one of: low, medium, high, xhigh';
+      return 'serve.autofixPr.audit.reasoningEffort must be one of: default, none, low, medium, high, max, xhigh';
     }
     if (audit['openEndedCleanRounds'] !== undefined) {
       const err = validateBoundedInt(
@@ -964,4 +984,124 @@ export async function maybePreCompressAutofixSession(
     options.cooldownMap ?? new Map<string, number>(),
   );
   return precompressor.maybePreCompress(options);
+}
+
+export interface CentralDriverPrecompressRuntime {
+  bridge: {
+    getSessionSummary?: (sessionId: string) =>
+      | {
+          hasActivePrompt?: boolean;
+          pendingPromptCount?: number;
+        }
+      | undefined;
+    getSessionContextUsageStatus?: (sessionId: string) => Promise<
+      | {
+          usage?: {
+            totalTokens?: number;
+            contextWindowSize?: number;
+          };
+        }
+      | undefined
+    >;
+  };
+  generationGuard?: { assertOpen: () => void };
+}
+
+export interface CentralDriverPrecompressHookDeps {
+  readUserAutofixPrConfig: (workspaceCwd: string) => unknown | Promise<unknown>;
+  admitCompressPrompt: (input: {
+    runtime: CentralDriverPrecompressRuntime;
+    sessionId: string;
+    prKey: string;
+    signal: AbortSignal;
+  }) => Promise<void>;
+  log?: (message: string) => void;
+  minCooldownMs?: number;
+  timeoutMs?: number;
+  now?: () => number;
+}
+
+export function createCentralDriverPrecompressHook(
+  deps: CentralDriverPrecompressHookDeps,
+): (input: {
+  runtime: CentralDriverPrecompressRuntime;
+  sessionId: string;
+  workspaceCwd: string;
+  prKey: string;
+}) => Promise<AutofixRoundPrecompressResult> {
+  const runtimeBySession = new Map<string, CentralDriverPrecompressRuntime>();
+  const prKeyBySession = new Map<string, string>();
+  const precompressor = createAutofixRoundPrecompressor({
+    compactSession: async (sessionId, { signal }) => {
+      const runtime = runtimeBySession.get(sessionId);
+      const prKey = prKeyBySession.get(sessionId) ?? '';
+      if (!runtime) return;
+      runtime.generationGuard?.assertOpen();
+      await deps.admitCompressPrompt({ runtime, sessionId, prKey, signal });
+    },
+    ...(deps.log ? { log: deps.log } : {}),
+    ...(deps.minCooldownMs !== undefined
+      ? { minCooldownMs: deps.minCooldownMs }
+      : {}),
+    ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+    ...(deps.now ? { now: deps.now } : {}),
+  });
+
+  return async ({ runtime, sessionId, workspaceCwd, prKey }) => {
+    let rawConfig: unknown;
+    try {
+      rawConfig = await deps.readUserAutofixPrConfig(workspaceCwd);
+    } catch {
+      return { action: 'skipped', reason: 'disabled' };
+    }
+    const config = resolveAutofixRoundPrecompressConfig(rawConfig);
+    if (!config.autoCompressBeforeRound) {
+      return { action: 'skipped', reason: 'disabled' };
+    }
+    const summary =
+      typeof runtime.bridge.getSessionSummary === 'function'
+        ? runtime.bridge.getSessionSummary(sessionId)
+        : undefined;
+    const isIdle =
+      summary !== undefined &&
+      !summary.hasActivePrompt &&
+      (summary.pendingPromptCount ?? 0) === 0;
+    if (!isIdle) {
+      return { action: 'skipped', reason: 'session_busy' };
+    }
+    let contextUsageRatio: number | undefined;
+    if (typeof runtime.bridge.getSessionContextUsageStatus === 'function') {
+      try {
+        const status =
+          await runtime.bridge.getSessionContextUsageStatus(sessionId);
+        const total = status?.usage?.totalTokens;
+        const windowSize = status?.usage?.contextWindowSize;
+        if (
+          typeof total === 'number' &&
+          Number.isFinite(total) &&
+          typeof windowSize === 'number' &&
+          Number.isFinite(windowSize) &&
+          windowSize > 0
+        ) {
+          contextUsageRatio = total / windowSize;
+        }
+      } catch {
+        contextUsageRatio = undefined;
+      }
+    }
+    runtimeBySession.set(sessionId, runtime);
+    prKeyBySession.set(sessionId, prKey);
+    try {
+      return await precompressor.maybePreCompress({
+        sessionId,
+        workspaceCwd,
+        isIdle,
+        contextUsageRatio,
+        config,
+      });
+    } finally {
+      runtimeBySession.delete(sessionId);
+      prKeyBySession.delete(sessionId);
+    }
+  };
 }
