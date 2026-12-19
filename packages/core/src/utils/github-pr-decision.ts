@@ -334,6 +334,7 @@ const DECISION_CONTEXTS_PAGE_MAX = 10;
 const DECISION_EARLY_COMMENTS_QUERY = `query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
+      number
       earlyComments: comments(first: ${DECISION_COMMENTS_WINDOW}) {
         nodes { id author { login } createdAt updatedAt body url }
       }
@@ -376,9 +377,11 @@ function commentsExceedWindow(rawJson: string): boolean {
 function mergeEarlyComments(
   rawJson: string,
   earlyJson: string,
+  prNumber: number,
 ): string | undefined {
-  const earlyComments =
-    decisionPullRequestRecord(earlyJson)?.pullRequest['earlyComments'];
+  const earlyPullRequest = decisionPullRequestRecord(earlyJson)?.pullRequest;
+  if (earlyPullRequest?.['number'] !== prNumber) return undefined;
+  const earlyComments = earlyPullRequest['earlyComments'];
   if (!isRecord(earlyComments) || !Array.isArray(earlyComments['nodes'])) {
     return undefined;
   }
@@ -1961,7 +1964,11 @@ export async function fetchGitHubPullRequestDecision(
       options?.signal,
     );
     if (!early.error && early.stdout.trim().length > 0) {
-      const merged = mergeEarlyComments(decisionStdout, early.stdout);
+      const merged = mergeEarlyComments(
+        decisionStdout,
+        early.stdout,
+        target.number,
+      );
       if (merged) decisionStdout = merged;
     }
   }

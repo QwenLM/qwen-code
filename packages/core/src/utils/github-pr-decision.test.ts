@@ -1664,6 +1664,7 @@ describe('github-pr-decision', () => {
           data: {
             repository: {
               pullRequest: {
+                number: 42,
                 earlyComments: { nodes: [earlyVerify] },
               },
             },
@@ -1682,6 +1683,46 @@ describe('github-pr-decision', () => {
       expect(mockArgsQuery(lastExecCall().args)).toContain(
         'earlyComments: comments(first: 100)',
       );
+    });
+
+    it('refuses to merge an early page that answers for a different PR', async () => {
+      mockExecOnce({
+        stdout: decisionPayload({
+          pullRequest: { comments: { totalCount: 250, nodes: [] } },
+        }),
+      });
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: {
+            repository: {
+              pullRequest: {
+                number: 43,
+                earlyComments: {
+                  nodes: [
+                    {
+                      id: 'IC_wrong_pr',
+                      author: { login: 'qwen-code-review-bot' },
+                      createdAt: '2026-12-17T01:00:00Z',
+                      body: [
+                        '<!-- qwen-triage:verify -->',
+                        `<!-- qwen-triage:verify-head=${HEAD_SHA} -->`,
+                        '<!-- qwen-triage:verify-verdict=passed:merge_ready -->',
+                      ].join('\n'),
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        }),
+      });
+      const result = await fetchGitHubPullRequestDecision(PR_URL, tmpDir, {
+        env: { PATH: process.env['PATH'] },
+      });
+      expect(result.kind).toBe('ok');
+      if (result.kind === 'ok') {
+        expect(result.decision.verification).toBeUndefined();
+      }
     });
 
     it('keeps the single query when the comment count is within the window', async () => {
