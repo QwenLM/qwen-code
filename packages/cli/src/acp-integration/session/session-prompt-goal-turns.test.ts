@@ -21,7 +21,6 @@ import {
   mockGoalRuntime,
   boundGoalHost,
   setTestSession,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -2614,121 +2613,6 @@ describe('Session', () => {
                 }),
               );
             }
-          },
-        );
-
-        it.each([
-          ['before the Stop hook', false],
-          ['after the Stop hook', true],
-        ])(
-          'ends a Goal turn from mid-turn input drained %s',
-          async (_route, armAfterStopHook) => {
-            pinLegacyLoop();
-            session.dispose();
-            (
-              mockSettings as unknown as {
-                merged: Record<string, unknown>;
-              }
-            ).merged = {
-              experimental: { todoStopGuard: true },
-              tools: { todoWrite: { enabled: true } },
-            };
-            mockConfig.getBareMode = vi.fn().mockReturnValue(false);
-            mockConfig.isSafeMode = vi.fn().mockReturnValue(false);
-            setTestSession(
-              new Session(
-                'test-session-id',
-                mockConfig,
-                mockClient,
-                mockSettings,
-              ),
-            );
-
-            const permit: core.GoalTurnPermit = {
-              goalId: 'goal-1',
-              revision: 1,
-              turnId: `turn-mid-turn-drain-${armAfterStopHook ? 'after' : 'before'}`,
-            };
-            const turnKey = `goal-runtime:${permit.turnId}`;
-            mockGoalRuntime.getSnapshot.mockReturnValue(activeGoalSnapshot);
-            mockGoalRuntime.permitForTurn.mockImplementation((key: string) =>
-              key === turnKey ? permit : undefined,
-            );
-            mockToolsWithTerminatingUpdateGoal();
-
-            const internals = session as unknown as {
-              todoStopGuard: {
-                observeTodoWrite(
-                  resultDisplay: unknown,
-                  allowArm: boolean,
-                ): boolean;
-              };
-            };
-            const armGuard = () =>
-              internals.todoStopGuard.observeTodoWrite(
-                {
-                  type: 'todo_list',
-                  todos: [
-                    {
-                      id: 'task-1',
-                      content: 'finish task',
-                      status: 'pending',
-                    },
-                  ],
-                },
-                true,
-              );
-
-            if (armAfterStopHook) {
-              mockConfig.getMessageBus = vi.fn().mockReturnValue({
-                request: vi.fn().mockImplementation(async (request) => {
-                  if (request.eventName === 'Stop') armGuard();
-                  return { success: true, output: {} };
-                }),
-              });
-              mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-              mockConfig.hasHooksForEvent = vi
-                .fn()
-                .mockImplementation((name: string) => name === 'Stop');
-            } else {
-              mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
-            }
-
-            mockClient.extMethod = vi.fn().mockImplementation(async () => ({
-              messages: ['finish the goal'],
-              hasQueuedPrompt: false,
-            }));
-            const firstStream = armAfterStopHook
-              ? async () => createEmptyStream()
-              : async () => {
-                  armGuard();
-                  return createEmptyStream();
-                };
-            mockChat.sendMessageStream = vi
-              .fn()
-              .mockImplementationOnce(firstStream)
-              .mockResolvedValueOnce(
-                streamCalling({ id: 'call-update', name: 'update_goal' }),
-              )
-              .mockRejectedValue(new Error('unexpected extra model request'));
-
-            expect(boundGoalHost).toBeDefined();
-            await boundGoalHost!.startGoalTurn({
-              permit,
-              continuationContext: 'write a poem',
-            });
-
-            await vi.waitFor(() => {
-              expect(mockGoalRuntime.finishTurn).toHaveBeenCalledWith(permit);
-            });
-            expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-            expect(mockClient.extMethod).toHaveBeenCalledWith(
-              'craft/drainMidTurnQueue',
-              {
-                sessionId: 'test-session-id',
-                todoStopGuardWatchQueuedPrompt: true,
-              },
-            );
           },
         );
 

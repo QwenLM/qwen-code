@@ -28,7 +28,6 @@ import {
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
   setTestSession,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -1453,11 +1452,7 @@ describe('Session', () => {
       );
     });
 
-    describe.each([
-      [false, false],
-      [true, false],
-      [true, true],
-    ])('unified loop: %s, event bus: %s', (unified, eventBus) => {
+    describe.each([false, true])('event bus: %s', (eventBus) => {
       it.each([
         ['live interrupt', false, 'qwen:prompt-interrupted', true, false],
         ['restored interrupt', true, 'qwen:prompt-interrupted', true, false],
@@ -1588,7 +1583,6 @@ describe('Session', () => {
             name,
             args: auqArgs,
           }));
-          if (!unified) pinLegacyLoop();
           mockConfig.isEventBusAgentLoopEnabled = vi
             .fn()
             .mockReturnValue(eventBus);
@@ -1612,29 +1606,27 @@ describe('Session', () => {
             };
           });
           send.mockImplementation(() => createEmptyStream());
-          if (unified) {
-            mockConfig.getMessageBus = vi.fn().mockReturnValue(undefined);
-            mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
-            mockConfig.isInteractive = vi.fn().mockReturnValue(false);
-            mockConfig.getExperimentalZedIntegration = vi
-              .fn()
-              .mockReturnValue(true);
-            mockConfig.getTruncateToolOutputThreshold = vi
-              .fn()
-              .mockReturnValue(Number.POSITIVE_INFINITY);
-            mockConfig.getConditionalRulesRegistry = vi
-              .fn()
-              .mockReturnValue(undefined);
-            mockConfig.getSkillManager = vi.fn().mockReturnValue(null);
-            Object.assign(mockLlmClient, {
-              sendMessageStream: send,
-              admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
-            });
-            const actual = await vi.importActual<
-              typeof import('./acp-tool-batch.js')
-            >('./acp-tool-batch.js');
-            runAcpToolBatchSpy.mockImplementation(actual.runAcpToolBatch);
-          }
+          mockConfig.getMessageBus = vi.fn().mockReturnValue(undefined);
+          mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+          mockConfig.isInteractive = vi.fn().mockReturnValue(false);
+          mockConfig.getExperimentalZedIntegration = vi
+            .fn()
+            .mockReturnValue(true);
+          mockConfig.getTruncateToolOutputThreshold = vi
+            .fn()
+            .mockReturnValue(Number.POSITIVE_INFINITY);
+          mockConfig.getConditionalRulesRegistry = vi
+            .fn()
+            .mockReturnValue(undefined);
+          mockConfig.getSkillManager = vi.fn().mockReturnValue(null);
+          Object.assign(mockLlmClient, {
+            sendMessageStream: send,
+            admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
+          });
+          const actual = await vi.importActual<
+            typeof import('./acp-tool-batch.js')
+          >('./acp-tool-batch.js');
+          runAcpToolBatchSpy.mockImplementation(actual.runAcpToolBatch);
           vi.mocked(mockConfig.getRestoreAskUserQuestion).mockReturnValue(
             enabled,
           );
@@ -1702,10 +1694,8 @@ describe('Session', () => {
           expect(recordedIds).toEqual(
             recordsDecline ? functionCalls.map((call) => call.id) : [],
           );
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(
-            restored || unified ? 0 : 1,
-          );
-          expect(send).toHaveBeenCalledTimes(unified && !restored ? 1 : 0);
+          expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+          expect(send).toHaveBeenCalledTimes(restored ? 0 : 1);
         },
       );
     });
