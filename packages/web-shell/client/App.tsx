@@ -914,6 +914,7 @@ import {
   type FloatingTodosState,
 } from './utils/todos';
 import { ThemeProvider, type ThemePresetOptions } from './themeContext';
+import { createSettingsResetHandler } from './settings-reset-effects';
 import { resolvePreset, editStyle, syncPortalPreset } from './themes/presets';
 import { BrowserAppearanceContext } from './themes/useBrowserAppearance';
 import {
@@ -4789,6 +4790,7 @@ export function App({
     setValue: setWorkspaceSetting,
     unsetValue: unsetWorkspaceSetting,
     reload: reloadWorkspaceSettings,
+    reloadWithOutcome: reloadWorkspaceSettingsWithOutcome,
   } = workspaceSettingsState;
   const workspaceSettings = useMemo(
     () => (projectFeaturesAvailable ? loadedWorkspaceSettings : []),
@@ -17357,6 +17359,23 @@ export function App({
     ],
   );
 
+  const handleSettingsSettingReset = createSettingsResetHandler({
+    localAppearance: hasBrowserAppearance,
+    providedTheme,
+    providedLanguage,
+    handleThemeChange,
+    handleLanguageChange,
+    setSelectedTheme,
+    setSelectedLanguage,
+    onThemeResolvedRef,
+    onLanguageResolvedRef,
+    connectionRef,
+    sessionActions,
+    reloadWorkspaceSettings: reloadWorkspaceSettingsWithOutcome,
+    reportError,
+    sessionOwnerGuard,
+  });
+
   const handleSettingsOutputLanguageChange = useCallback(
     async (language: string): Promise<boolean> => {
       if (sessionWriteBlocked) return false;
@@ -27742,6 +27761,9 @@ export function App({
             onOutputLanguageChange={handleSettingsOutputLanguageChange}
             workspaceSettingsWritable={!sessionIsStandalone}
             onThemeChange={handleThemeChange}
+            onSettingReset={handleSettingsSettingReset}
+            captureResetOwner={sessionOwnerGuard.capture}
+            isSecondaryWorkspace={Boolean(secondarySettingsWorkspaceCwd)}
             chatWidthMode={chatWidthMode}
             onChatWidthModeChange={handleChatWidthModeChange}
             connections={

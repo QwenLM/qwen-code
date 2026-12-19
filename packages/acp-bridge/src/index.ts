@@ -40,3 +40,12 @@ export {
   mergeSessionPrsFromSidecar,
   type MergeSessionPrsFromSidecarOptions,
 } from './session-pr-merge.js';
+export {
+  DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
+  MAX_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  MAX_DETACHED_RETAINED_SESSIONS,
+  MIN_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  deriveAdaptiveMaxDetachedRetainedSessions,
+  resolveGeneratedUiRefreshCacheTtlMs,
+  resolveMaxDetachedRetainedSessions,
+} from './session-attach-tuning.js';
