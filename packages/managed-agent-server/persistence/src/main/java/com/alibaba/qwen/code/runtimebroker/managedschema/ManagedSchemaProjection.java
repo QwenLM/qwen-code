@@ -196,7 +196,8 @@ public enum ManagedSchemaProjection {
                     + "execution_state, execution_status, result_json, last_sequence, is_cancel_requested, "
                     + "dispatch_owner, dispatch_lease_until, dispatch_generation, record_version, "
                     + "settled_at, abandoned_at, loss_evidence_id, authorized_dispatch_generation, "
-                    + "authorized_binding_version, traceparent, tracestate, shared_dispatch_class"),
+                    + "authorized_binding_version, traceparent, tracestate, shared_dispatch_class, "
+                    + "phase_timings_json"),
     TURN(
             "tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status, "
                     + "is_submission_attempted, harness_event_epoch, harness_last_event_id, "
@@ -205,7 +206,7 @@ public enum ManagedSchemaProjection {
                     + "completed_at, version, retry_count, consecutive_failures, "
                     + "budget_exempt_failures, retry_after, model_id, model_revision, "
                     + "approval_mode, approval_revision, is_plan_enabled, permission_rules_json, "
-                    + "traceparent, tracestate");
+                    + "traceparent, tracestate, phase_timings_json");
 
     private final String columns;
 

@@ -28,6 +28,7 @@ import { SHELL_MODE_MESSAGES_ZH_TW } from './components/composer/shell-mode-mess
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW } from './components/context-compression-ux-messages.js';
 import { COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW } from './components/composer/context-compression-modes-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH_TW } from './components/sidebar/workspace-pagination-messages.js';
@@ -7578,6 +7579,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...CHANNELS_HUB_MESSAGES_ZH_TW,
   ...SESSION_STACK_MESSAGES_ZH_TW,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_ZH_TW,
   ...COMPOSER_COMPRESSION_STRIP_MESSAGES_ZH_TW,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_ZH_TW,
   ...FONT_SCALE_MESSAGES_ZH_TW,

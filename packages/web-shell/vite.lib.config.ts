@@ -466,6 +466,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/context-compression-ux-messages.ts',
+      './client/components/context-compression-ux-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/managed/managed-deliverables-messages.ts',
       './client/components/managed/managed-deliverables-messages.transcript-stub.ts',
     ],
