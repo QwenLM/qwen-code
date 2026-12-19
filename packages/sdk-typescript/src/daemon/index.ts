@@ -36,6 +36,16 @@ export type {
   DaemonLogsUnavailableReason,
 } from './logs-types.js';
 export type {
+  DaemonModelHealthResponse,
+  DaemonModelRouteHealth,
+  DaemonModelRouteHealthError,
+  DaemonModelRouteHealthMetrics,
+  DaemonModelRouteHealthSource,
+  DaemonModelRouteHealthStatus,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
+} from './model-health-types.js';
+export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,

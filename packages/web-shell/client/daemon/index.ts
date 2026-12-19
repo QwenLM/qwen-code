@@ -113,6 +113,8 @@ export {
   useDaemonTools,
   useDaemonSettings,
   useDaemonProviders,
+  useDaemonModelHealth,
+  mapDaemonModelHealthById,
 } from './workspace/index.js';
 export type {
   DaemonDirectoryEntry,
