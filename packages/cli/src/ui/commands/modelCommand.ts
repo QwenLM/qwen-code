@@ -33,6 +33,10 @@ import {
 } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
 import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
+import {
+  RUNTIME_SNAPSHOT_PREFIX,
+  stripRuntimeSnapshotPrefix,
+} from '@qwen-code/qwen-code-core/utils/runtimeModelPrefix.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import {
   ACP_ROUTE_ID_PREFIX,
@@ -224,11 +228,13 @@ async function switchMainModel(
   scopeOverride?: SettingScope,
   persistSelection = true,
 ): Promise<string> {
+  // A snapshot ID is only valid in this process, so settings get the bare ID.
+  const bareModelId = stripRuntimeSnapshotPrefix(parsed.modelId);
   if (persistSelection)
     prepareSubscriptionModelPersistence(
       settings,
       config,
-      `${parsed.authType ?? currentAuthType}:${parsed.modelId}`,
+      `${parsed.authType ?? currentAuthType}:${bareModelId}`,
       resolveScope(settings, scopeOverride),
     );
   if (parsed.authType) {
@@ -247,7 +253,7 @@ async function switchMainModel(
       persistSubscriptionModel(
         settings,
         config,
-        `${parsed.authType}:${parsed.modelId}`,
+        `${parsed.authType}:${bareModelId}`,
         resolveScope(settings, scopeOverride),
       );
       persistSetting(
@@ -256,7 +262,7 @@ async function switchMainModel(
         parsed.authType,
         scopeOverride,
       );
-      persistSetting(settings, 'model.name', parsed.modelId, scopeOverride);
+      persistSetting(settings, 'model.name', bareModelId, scopeOverride);
       // `/model <id>` selects by id only, so clear any baseUrl disambiguator left
       // by a previous model-picker selection — otherwise next launch would
       // resolve to a different provider than this switch just chose. Use an
@@ -264,7 +270,7 @@ async function switchMainModel(
       // undefined write is dropped from JSON and would not override on merge).
       persistSetting(settings, 'model.baseUrl', '', scopeOverride);
     }
-    return parsed.modelId;
+    return bareModelId;
   }
 
   await switchPrimaryModel(config, settings, currentAuthType, parsed.modelId);
@@ -1390,6 +1396,10 @@ export const modelCommand: SlashCommand = {
     const inlinePrompt =
       firstSpace === -1 ? '' : trimmedArgs.slice(firstSpace + 1).trim();
     const parsed = parseAcpModelOption(modelName);
+    const runtimeSnapshot = parsed.modelId.startsWith(RUNTIME_SNAPSHOT_PREFIX)
+      ? config.getModelsConfig().getRuntimeModelSnapshot(parsed.modelId)
+      : undefined;
+    if (runtimeSnapshot) parsed.authType = runtimeSnapshot.authType;
     const contentGeneratorConfig = config.getContentGeneratorConfig();
     const authType =
       contentGeneratorConfig?.authType ??
@@ -1477,7 +1487,11 @@ export const modelCommand: SlashCommand = {
             !m.voiceOnly &&
             !m.imageOnly,
         );
-      if (!availableModels.some((model) => model.id === parsed.modelId)) {
+      // An inactive runtime model is not listed, but it can still be selected.
+      if (
+        !runtimeSnapshot &&
+        !availableModels.some((model) => model.id === parsed.modelId)
+      ) {
         return {
           type: 'message',
           messageType: 'error',

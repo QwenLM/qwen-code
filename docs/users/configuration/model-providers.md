@@ -1132,8 +1132,8 @@ The snapshot:
 
 - Captures model ID, API key, base URL, and generation config
 - Persists across sessions (stored in memory during runtime)
-- Appears in the `/model` command list as a runtime option
-- Can be switched to using `/model $runtime|openai|my-custom-model`
+- Appears in the `/model` command list as a runtime option while it is active
+- Can be switched back to in the same session using `/model $runtime|openai|my-custom-model`
 
 ### Key differences
 
