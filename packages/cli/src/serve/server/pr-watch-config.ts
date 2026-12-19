@@ -33,7 +33,10 @@ export type PrTransitionType =
   | 'checks_passed'
   | 'checks_awaiting_approval'
   | 'no_checks'
-  | 'merge_queue_removed';
+  | 'merge_queue_removed'
+  | 'review_changes_requested'
+  | 'unresolved_review_threads'
+  | 'new_comment';
 
 /**
  * The closed transition vocabulary. Exported so the operator setting's
@@ -49,6 +52,9 @@ export const PR_TRANSITION_TYPES: ReadonlySet<PrTransitionType> =
     'checks_awaiting_approval',
     'no_checks',
     'merge_queue_removed',
+    'review_changes_requested',
+    'unresolved_review_threads',
+    'new_comment',
   ]);
 
 export const SESSION_PR_WATCH_EVENTS_ENV = 'QWEN_SESSION_PR_WATCH_EVENTS';

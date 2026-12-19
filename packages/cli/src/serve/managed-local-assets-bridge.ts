@@ -718,6 +718,23 @@ function readExistingHookManifest(filePath: string): ManagedHookManifest {
   }
 }
 
+/**
+ * Ensured manifests always exist as files, so path presence says nothing about
+ * whether a bridge actually carries entries. Report content-based activation as
+ * a snapshot; later bridge syncs are reflected on the next serve start.
+ */
+export function readManagedLocalAssetManifestActivity(paths: {
+  mcpManifestPath: string;
+  hookManifestPath: string;
+}): { mcpManifestActive: boolean; hookManifestActive: boolean } {
+  return {
+    mcpManifestActive:
+      readExistingMcpManifest(paths.mcpManifestPath).servers.length > 0,
+    hookManifestActive:
+      readExistingHookManifest(paths.hookManifestPath).catalogs.length > 0,
+  };
+}
+
 export async function inspectManagedLocalAssets(
   options: ManagedLocalAssetsBridgeOptions,
   query: {

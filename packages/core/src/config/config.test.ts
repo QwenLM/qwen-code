@@ -4340,7 +4340,7 @@ describe('Server Config (config.ts)', () => {
       expect(refresh).toHaveBeenCalledTimes(2);
     });
 
-    it('releases the bundled tool connection when disabled during startup discovery', async () => {
+    it('releases the bundled tool connection when disabled during lazy first-use acquisition', async () => {
       const config = create();
       const startup = deferred();
       const release = vi.fn();
@@ -4348,7 +4348,13 @@ describe('Server Config (config.ts)', () => {
         getBudget: () => undefined,
         acquire: vi.fn(async (_name: string) => {
           await startup.promise;
-          return { on: vi.fn(), release };
+          return {
+            on: vi.fn(),
+            release,
+            client: {
+              readResource: vi.fn(async () => ({ contents: [] })),
+            },
+          };
         }),
       };
       let manager: McpClientManager | undefined;
@@ -4362,9 +4368,20 @@ describe('Server Config (config.ts)', () => {
 
       try {
         await config.initialize();
-        expect(pool.acquire.mock.calls.map(([name]) => name)).toEqual([
-          'generated-ui',
-        ]);
+        await config.waitForMcpReady();
+        expect(pool.acquire).not.toHaveBeenCalled();
+
+        const lazyAcquire = manager!
+          .readResource(
+            'generated-ui',
+            'ui://qwen-code-generated-ui/view-v1.html',
+          )
+          .catch(() => undefined);
+        await vi.waitFor(() => {
+          expect(pool.acquire.mock.calls.map(([name]) => name)).toEqual([
+            'generated-ui',
+          ]);
+        });
 
         const disable = config.applyGeneratedUiSetting(false);
         startup.resolve();
@@ -4372,6 +4389,7 @@ describe('Server Config (config.ts)', () => {
           changed: true,
           restartRequired: false,
         });
+        await lazyAcquire;
         expect(release).toHaveBeenCalledOnce();
       } finally {
         startup.resolve();
@@ -12376,6 +12394,13 @@ describe('Server Config (config.ts)', () => {
       eagerTools: string[],
       extra: Partial<ConfigParameters> = {},
     ) => ({ useRipgrep: false, coreTools: undefined, ...extra, eagerTools });
+
+    it('registers no local tool for a host that supplies every tool', async () => {
+      await makeConfig({ localToolsDisabled: true }).createToolRegistry();
+      expect([...registeredToolNames(), ...deferredToolNames()]).toEqual([]);
+      await makeConfig().createToolRegistry();
+      expect(registeredToolNames()).toContain(ToolNames.READ_FILE);
+    });
 
     it('uses a main-session execution environment and disposes it once', async () => {
       const environment = sshEnvironment();

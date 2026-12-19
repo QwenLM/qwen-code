@@ -19,7 +19,12 @@ const MAX_PR_CMD_LINE_BYTES: usize = 4 * 1024 * 1024;
 const PR_COMMAND_MAX_UTF16_LEN: usize = 16 * 1024;
 const PR_REVIEW_MARKER: &[u8] = b"/review";
 const PR_VERIFY_MARKER: &[u8] = b"/verify-pr";
-const PR_CMD_TAIL_OVERLAP: usize = if PR_REVIEW_MARKER.len() > PR_VERIFY_MARKER.len() {
+const PR_AUTOFIX_MARKER: &[u8] = b"/autofix-pr";
+const PR_CMD_TAIL_OVERLAP: usize = if PR_AUTOFIX_MARKER.len() > PR_REVIEW_MARKER.len()
+    && PR_AUTOFIX_MARKER.len() > PR_VERIFY_MARKER.len()
+{
+    PR_AUTOFIX_MARKER.len()
+} else if PR_REVIEW_MARKER.len() > PR_VERIFY_MARKER.len() {
     PR_REVIEW_MARKER.len()
 } else {
     PR_VERIFY_MARKER.len()
@@ -35,6 +40,7 @@ enum PrCommandFileResult {
 fn contains_pr_command_marker(haystack: &[u8]) -> bool {
     contains_bytes_anchored(haystack, PR_REVIEW_MARKER, 1)
         || contains_bytes_anchored(haystack, PR_VERIFY_MARKER, 1)
+        || contains_bytes_anchored(haystack, PR_AUTOFIX_MARKER, 1)
 }
 
 fn parse_json_is_js_truthy(p: &mut JsonParser<'_>, depth: usize) -> Result<bool, ()> {
@@ -377,7 +383,10 @@ fn extract_pr_command_prompt(line: &[u8]) -> Result<Option<String>, ()> {
             let trimmed = prompt.trim_start_matches(|c: char| {
                 (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
             });
-            if trimmed.starts_with("/review") || trimmed.starts_with("/verify-pr") {
+            if trimmed.starts_with("/review")
+                || trimmed.starts_with("/verify-pr")
+                || trimmed.starts_with("/autofix-pr")
+            {
                 Ok(Some(prompt))
             } else {
                 Ok(None)
@@ -442,9 +451,9 @@ fn scan_one_pr_command_file(
             Err(_) => return PrCommandFileResult::Fallback { idx },
         };
         let chunk = &read_buf[..n];
-        // Fast skip: if neither this 64 KiB chunk nor the 10-byte boundary
-        // spanning from the pending line prefix contains `/review` or
-        // `/verify-pr` (and `line_has_marker` is false), no line ending
+        // Fast skip: if neither this 64 KiB chunk nor the boundary spanning
+        // from the pending line prefix contains `/review`, `/verify-pr`, or
+        // `/autofix-pr` (and `line_has_marker` is false), no line ending
         // inside `chunk` can match — jump directly past its last `\n` in O(1)
         // with respect to `line_buf.len()`.
         let prefix_src: &[u8] = if discarding_long_line {
@@ -893,6 +902,37 @@ mod tests {
     }
 
     #[test]
+    fn extract_pr_command_prompt_accepts_autofix_commands() {
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"system","subtype":"slash_command","systemPayload":{"phase":"invocation","rawCommand":"/autofix-pr 77"}}"#
+            ),
+            Ok(Some("/autofix-pr 77".to_string()))
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"user","message":{"parts":[{"text":"  /autofix-pr resume 88"}]}}"#
+            ),
+            Ok(Some("  /autofix-pr resume 88".to_string()))
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"assistant","message":{"parts":[{"text":"/autofix-pr 99"}]}}"#
+            ),
+            Ok(None)
+        );
+        assert_eq!(
+            extract_pr_command_prompt(
+                br#"{"type":"user","message":{"parts":[{"text":"run /autofix-pr 99 now"}]}}"#
+            ),
+            Ok(None)
+        );
+        assert!(contains_pr_command_marker(b"prefix /autofix-pr 77"));
+        assert!(boundary_has_pr_marker(b"prefix /auto", b"fix-pr 77"));
+        assert!(!boundary_has_pr_marker(b"prefix /auto", b"xfix-pr 77"));
+    }
+
+    #[test]
     fn scan_one_pr_command_file_flushes_unterminated_eof_record() {
         let tmp = std::env::temp_dir().join(format!(
             "qwen-pr-cmd-eof-test-{}.jsonl",
@@ -900,7 +940,8 @@ mod tests {
         ));
         let content = concat!(
             "{\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"/review 4001\"}]}}\n",
-            "{\"type\":\"system\",\"subtype\":\"slash_command\",\"systemPayload\":{\"phase\":\"invocation\",\"rawCommand\":\"/verify-pr 4002\"}}"
+            "{\"type\":\"system\",\"subtype\":\"slash_command\",\"systemPayload\":{\"phase\":\"invocation\",\"rawCommand\":\"/verify-pr 4002\"}}\n",
+            "{\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"/autofix-pr resume 4003\"}]}}"
         );
         fs::write(&tmp, content).unwrap();
         let stop = AtomicBool::new(false);
@@ -913,7 +954,11 @@ mod tests {
                 assert_eq!(idx, 0);
                 assert_eq!(
                     prompts,
-                    vec!["/review 4001".to_string(), "/verify-pr 4002".to_string()]
+                    vec![
+                        "/review 4001".to_string(),
+                        "/verify-pr 4002".to_string(),
+                        "/autofix-pr resume 4003".to_string()
+                    ]
                 );
             }
             _ => panic!("expected Ok with unterminated EOF record"),

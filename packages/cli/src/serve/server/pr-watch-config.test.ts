@@ -841,6 +841,9 @@ describe('PR_TRANSITION_TYPES vocabulary', () => {
     'checks_awaiting_approval',
     'no_checks',
     'merge_queue_removed',
+    'review_changes_requested',
+    'unresolved_review_threads',
+    'new_comment',
   ];
 
   it('pins the literal transition vocabulary and accepts each event name individually', () => {
