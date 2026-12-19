@@ -419,6 +419,121 @@ describe('runAcpToolBatch', () => {
     },
   );
 
+  it('uses form elicitation for ask_user_question in shared-loop batches and falls back on non-abort error', async () => {
+    const question: ToolCallRequestInfo = {
+      ...read,
+      callId: 'call-batch-elicit',
+      name: 'ask_user_question',
+      args: {
+        questions: [
+          {
+            header: 'Approach',
+            question: 'Which approaches?',
+            options: [
+              { label: 'Polling', description: 'Poll the API' },
+              { label: 'Webhook', description: 'Use a webhook' },
+            ],
+            multiSelect: true,
+          },
+        ],
+      },
+    };
+    const requestElicitation = vi.fn().mockResolvedValueOnce({
+      action: 'accept',
+      content: { q0: ['Polling', 'Webhook'] },
+    });
+    const elicitationHost: AcpToolBatchHost = {
+      ...host,
+      ctx: {
+        ...host.ctx,
+        clientCapabilities: { elicitation: { form: {} } },
+      },
+      requestElicitation,
+    };
+    const confirmed = deferred<void>();
+    const onConfirm = vi.fn(async () => {
+      confirmed.resolve();
+    });
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: question,
+          tool: { kind: 'think' },
+          invocation,
+          confirmationDetails: {
+            type: 'ask_user_question',
+            title: 'Choose approaches',
+            questions: question.args['questions'],
+            onConfirm,
+          },
+        },
+      ]);
+      await confirmed.promise;
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(elicitationHost, {
+      requests: [question],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    expect(requestElicitation).toHaveBeenCalledOnce();
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(onConfirm).toHaveBeenCalledWith(
+      ToolConfirmationOutcome.ProceedOnce,
+      { answers: { '0': 'Polling, Webhook' } },
+    );
+
+    // Non-abort elicitation error falls back to requestPermission.
+    requestElicitation.mockRejectedValueOnce(new Error('Method not found'));
+    requestPermission.mockResolvedValueOnce({
+      outcome: {
+        outcome: 'selected',
+        optionId: ToolConfirmationOutcome.ProceedOnce,
+      },
+      answers: { '0': 'Polling' },
+    });
+    const fallbackConfirmed = deferred<void>();
+    const fallbackOnConfirm = vi.fn(async () => {
+      fallbackConfirmed.resolve();
+    });
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request: question,
+          tool: { kind: 'think' },
+          invocation,
+          confirmationDetails: {
+            type: 'ask_user_question',
+            title: 'Choose approaches',
+            questions: question.args['questions'],
+            onConfirm: fallbackOnConfirm,
+          },
+        },
+      ]);
+      await fallbackConfirmed.promise;
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(elicitationHost, {
+      requests: [question],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+
+    expect(requestElicitation).toHaveBeenCalledTimes(2);
+    expect(requestPermission).toHaveBeenCalledOnce();
+    expect(fallbackOnConfirm).toHaveBeenCalledWith(
+      ToolConfirmationOutcome.ProceedOnce,
+      { answers: { '0': 'Polling' } },
+    );
+  });
+
   beforeEach(() => {
     batch.execute = undefined;
     recordToolResult.mockClear();
