@@ -5708,6 +5708,114 @@
         }
       }
     },
+    "ciGuard": {
+      "description": "Generic branch CI guard that detects settled CI failures on a target branch, filters infrastructure and superseded noise, verifies local reproduction, and opens controlled Draft fix PRs.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Opt-in switch enabling branch CI guard probing and remediation for this repository.",
+          "type": "boolean",
+          "default": false
+        },
+        "branch": {
+          "description": "Target branch to watch (leave empty to auto-detect the repository default branch).",
+          "type": "string",
+          "default": ""
+        },
+        "workflows": {
+          "description": "Optional allowlist of workflow names to monitor. Empty monitors all push workflows on the guarded branch.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ignoreWorkflows": {
+          "description": "Workflow names excluded from branch CI guard monitoring.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pollIntervalMinutes": {
+          "description": "Minimum interval in minutes between automated CI guard probes (5-1440, default 10).",
+          "type": "integer",
+          "default": 10,
+          "minimum": 5,
+          "maximum": 1440
+        },
+        "mode": {
+          "description": "Action mode on reproducible failures: triage_only (report only), draft_pr (open Draft PR), or draft_pr_and_watch (open Draft PR and hand off to /autofix-pr). Options: triage_only, draft_pr, draft_pr_and_watch",
+          "enum": [
+            "triage_only",
+            "draft_pr",
+            "draft_pr_and_watch"
+          ],
+          "default": "draft_pr"
+        },
+        "fixStrategy": {
+          "description": "Remediation strategy: fix_or_revert (minimal forward fix or clean single-commit revert), fix_only, or revert_only. Options: fix_or_revert, fix_only, revert_only",
+          "enum": [
+            "fix_or_revert",
+            "fix_only",
+            "revert_only"
+          ],
+          "default": "fix_or_revert"
+        },
+        "maxOpenFixPrs": {
+          "description": "Maximum concurrent open autofix-ci PRs allowed for the guarded branch (1-3, default 1).",
+          "type": "integer",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 3
+        },
+        "maxChangedFiles": {
+          "description": "Maximum number of changed files permitted in an automated fix PR (1-50, default 10).",
+          "type": "integer",
+          "default": 10,
+          "minimum": 1,
+          "maximum": 50
+        },
+        "maxNetLines": {
+          "description": "Maximum total added + deleted lines permitted in an automated fix PR (20-2000, default 300).",
+          "type": "integer",
+          "default": 300,
+          "minimum": 20,
+          "maximum": 2000
+        },
+        "protectedPaths": {
+          "description": "Glob patterns that an automated fix PR is refused from modifying.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            ".github/workflows/**"
+          ]
+        },
+        "autoRerunInfra": {
+          "description": "Automatically re-run failed jobs once on attempt 1 when all failed jobs match infrastructure failure patterns.",
+          "type": "boolean",
+          "default": true
+        },
+        "infraFailurePatterns": {
+          "description": "Additional case-insensitive regex patterns classified as transient CI infrastructure failures.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "pushRemote": {
+          "description": "Git remote receiving autofix-ci branches: auto, origin, fork, or an explicit remote name.",
+          "type": "string",
+          "default": "auto"
+        },
+        "closeStaleDraftOnGreen": {
+          "description": "Automatically comment on and close unmerged autofix-ci Draft PRs once the guarded branch returns to green.",
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
     "omni": {
       "description": "Omni multimodal experiment (omni-experiment branch): upload-based media delivery via the DashScope temporary upload channel. Requires ffmpeg/ffprobe on PATH when enabled.",
       "type": "object",

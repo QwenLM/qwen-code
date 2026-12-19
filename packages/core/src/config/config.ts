@@ -6437,6 +6437,7 @@ export class Config {
       forgetAutofixPrSession(previousSessionId);
       forgetAutofixPrSession(nextSessionId);
       this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
+      this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_CI);
       // Its scheduled watch tasks stay here: this rotation may be the
       // rollback of a failed switch. The caller drops them through
       // `dropSessionWatchTasks` once the switch commits, or on `/clear`.
@@ -11592,6 +11593,29 @@ export class Config {
   }
 
   /**
+   * Lazily registers the `autofix_ci` tool when the bundled `/autofix-ci`
+   * skill activates, under the same safety boundaries as `enableAutofixPrTool`.
+   */
+  async enableAutofixCiTool(): Promise<void> {
+    if (
+      this.sessionExecutionEngine === 'managed' ||
+      this.getExecutionEnvironment() ||
+      this.shellExecutionSandbox ||
+      this.getBareMode() ||
+      this.provisionalWorkspace ||
+      this.isWorkspaceAgentSession() ||
+      !isTopLevelSession()
+    ) {
+      return;
+    }
+    const registry = this.getToolRegistry();
+    if (!registry) return;
+    if (await this.registerAutofixCiTool(registry)) {
+      await this.getLlmClient()?.setTools();
+    }
+  }
+
+  /**
    * Pure gate check — MUST stay a read. This method is reached
    * unconditionally by every revision read path
    * (`getSessionWorkflowPlanRevision`, `isSessionWorkflowTodoContextActive`),
@@ -13898,6 +13922,17 @@ export class Config {
       return new AutofixPrTool(this);
     });
     return registry.getAllToolNames().includes(ToolNames.AUTOFIX_PR);
+  }
+
+  private async registerAutofixCiTool(
+    registry: ToolRegistry,
+  ): Promise<boolean> {
+    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) return true;
+    await this.registerLazyTool(registry, ToolNames.AUTOFIX_CI, async () => {
+      const { AutofixCiTool } = await import('../tools/autofix-ci.js');
+      return new AutofixCiTool(this);
+    });
+    return registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI);
   }
 
   private async registerImageGenerationTool(

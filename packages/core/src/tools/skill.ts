@@ -45,6 +45,7 @@ export { buildSkillLlmContent } from './skill-utils.js';
 import {
   buildSkillLlmContent,
   applySkillSideEffects,
+  AutofixCiActivationError,
   AutofixPrActivationError,
   ReviewWorkflowActivationError,
   collectAvailableSkillEntries,
@@ -908,6 +909,13 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         );
         return;
       }
+      if (error instanceof AutofixCiActivationError) {
+        debugLogger.warn(
+          `autofix_ci tool activation failed while restoring skill "${skill.name}" on resume:`,
+          error,
+        );
+        return;
+      }
       throw error;
     }
   }
@@ -1402,6 +1410,11 @@ class SkillToolInvocation extends BaseToolInvocation<SkillParams, ToolResult> {
           this.isSkillLoaded(this.skillName)
         ) {
           activationWarning = ` Warning: autofix_pr tool activation failed (${error.message}); autofix_pr tool may be unavailable.`;
+        } else if (
+          error instanceof AutofixCiActivationError &&
+          this.isSkillLoaded(this.skillName)
+        ) {
+          activationWarning = ` Warning: autofix_ci tool activation failed (${error.message}); autofix_ci tool may be unavailable.`;
         } else {
           throw error;
         }
