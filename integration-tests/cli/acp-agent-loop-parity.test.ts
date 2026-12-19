@@ -367,7 +367,7 @@ const allowOnce = () => ({
           // each run's request snapshot encodes, so give each run its own
           // scratch runtime outside the workspace.
           QWEN_RUNTIME_DIR: qwenHome,
-          // The debug log records the rounds each loop ran.
+          // The debug log records the model rounds the session ran.
           QWEN_DEBUG_LOG_FILE: '1',
         };
         delete env[PRIVATE_ACP_CAPABILITY_ENV];
@@ -577,8 +577,7 @@ const allowOnce = () => ({
         }
         // The scratch runtime keeps the session runtime's `tmp/<hash>` and
         // `usage/` out of the workspace. Comparing against the pre-run listing
-        // avoids copying TestRig's seeded names, and a leak fails here directly
-        // rather than only when the request equality loses a race.
+        // avoids copying TestRig's seeded names, and a leak fails here.
         expect(readdirSync(join(dir, '.qwen-home')).sort()).toEqual(homeBefore);
         return {
           requests: modelRequests(server, dir),

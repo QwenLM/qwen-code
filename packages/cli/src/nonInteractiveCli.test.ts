@@ -8697,7 +8697,7 @@ describe('runNonInteractive', () => {
 
     it('runs the shared loop on the event bus', async () => {
       setupMetricsMock();
-      // Execution marker: the bus path publishes loop events.
+      // Execution marker: the loop publishes its events on the bus.
       const publishSpy = vi.spyOn(LoopEventBus.prototype, 'publish');
       mockLlmClient.sendMessageStream.mockReturnValueOnce(answerStream());
 
