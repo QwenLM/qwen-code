@@ -10,7 +10,7 @@ import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.j
 import commandExists from 'command-exists';
 import { spawnSync } from 'node:child_process';
 import * as os from 'node:os';
-import { getPackageJson } from '../utils/package.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
 import type { Settings } from './settings.js';
 import { validateExecutionSandboxSelection } from './execution-sandbox-settings.js';
 
@@ -237,12 +237,12 @@ export async function loadSandboxConfig(
   const sandboxOption = argv.sandbox ?? settings.tools?.sandbox;
   const command = getSandboxCommand(sandboxOption);
 
-  const packageJson = await getPackageJson();
+  const defaultImage = await getServeHost().getDefaultSandboxImage?.();
   const image =
     argv.sandboxImage ??
     process.env['QWEN_SANDBOX_IMAGE'] ??
     settings.tools?.sandboxImage ??
-    packageJson?.config?.sandboxImageUri;
+    defaultImage;
 
   if (!command) {
     return undefined;

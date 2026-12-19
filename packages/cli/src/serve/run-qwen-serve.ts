@@ -67,11 +67,7 @@ import {
 } from './serve-option-validation.js';
 import { isWithinRoot } from '@qwen-code/settings/config/path-comparison.js';
 import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
-import {
-  acquireSessionScannerWorkerMode,
-  hasActiveSessionScannerWorkerOwners,
-  shutdownSessionScannerWorkers,
-} from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
+import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import {
   acquireInheritedLoaderEnvScrub,
   clearLoaderKeyRejectionReporterIfCurrent,
@@ -97,6 +93,10 @@ import {
   deriveShardRssHighWaterBytes,
   resolveMaxSessionsPerChild,
 } from '@qwen-code/acp-bridge/channelSharding';
+import {
+  DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
+  resolveMaxDetachedRetainedSessions,
+} from '@qwen-code/acp-bridge/sessionAttachTuning';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
 import {
@@ -662,7 +662,7 @@ const RUNTIME_STARTUP_TIMEOUT_ENV = 'QWEN_SERVE_RUNTIME_STARTUP_TIMEOUT_MS';
 const DEFAULT_MAX_SESSIONS = 128;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
-const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 90_000;
+const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 5 * 60_000;
 const WORKSPACE_SETTING_SCOPE = 'Workspace' as SettingScope;
 
 type RunQwenServeOptions = Omit<ServeOptions, 'token' | 'workspace'> & {
@@ -4507,7 +4507,7 @@ async function runQwenServeImpl(
   const hostResources = createManagedHostResourceLimitsSource(
     deps.getHostResourceLimitsSnapshot,
   );
-  const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
+  const releaseScannerWorkerMode = acquireSessionScannerWorkerLifecycle();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
     hostMemory.dispose();
@@ -4515,12 +4515,7 @@ async function runQwenServeImpl(
     autofixConcurrencyGate.dispose();
     await stopPrWatchOnShutdown?.();
   });
-  serveAppLifecycle.addAppDrain(async () => {
-    releaseScannerWorkerMode();
-    if (!hasActiveSessionScannerWorkerOwners()) {
-      await shutdownSessionScannerWorkers();
-    }
-  });
+  serveAppLifecycle.addAppDrain(releaseScannerWorkerMode);
   let runtimeStartupError: string | undefined;
   let runtimeStarting: Promise<void> | undefined;
   let sharedSessionReaper: SharedSessionReaper | undefined;
@@ -5662,15 +5657,25 @@ async function runQwenServeImpl(
     // `mcp_register`). Inert unless `opts.clientMcpOverWs` is on.
     const clientMcpSenderRegistry = new ClientMcpSenderRegistry();
     const resolvedMaxPerChild = resolvedServeMaxSessionsPerChild(opts);
-    const shardingBridgeOpts =
-      resolvedMaxPerChild !== undefined
+    const attachBridgeOpts = {
+      ...(resolvedMaxPerChild !== undefined
         ? {
             maxSessionsPerChild: resolvedMaxPerChild,
             shardMemoryHighWaterBytes: deriveShardRssHighWaterBytes(
               childHeapPolicy?.snapshot().perChildCeilingMb,
             ),
           }
-        : {};
+        : {}),
+      maxDetachedRetainedSessions: resolveMaxDetachedRetainedSessions(
+        opts.maxDetachedRetainedSessions,
+        {
+          maxSessions: opts.maxSessions ?? DEFAULT_MAX_SESSIONS,
+          adaptiveWhenUnset: true,
+        },
+      ),
+      generatedUiRefreshCacheTtlMs:
+        DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS,
+    };
     const runtimeBridges: AcpSessionBridge[] = [];
     // Epoch sources are deliberately never evicted: a removed workspace
     // that is re-registered under the same cwd must continue from its
@@ -6446,7 +6451,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
-        ...shardingBridgeOpts,
+        ...attachBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -7102,7 +7107,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
-        ...shardingBridgeOpts,
+        ...attachBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -7882,7 +7887,7 @@ async function runQwenServeImpl(
           sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
             opts.sessionPromptSettledCloseGraceMs,
           ),
-          ...shardingBridgeOpts,
+          ...attachBridgeOpts,
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
             : {}),
@@ -8786,11 +8791,22 @@ async function runQwenServeImpl(
     let autofixFleetAuditHooks:
       | import('./routes/autofix-pr-fleet.js').AutofixPrFleetAuditRouteHooks
       | undefined;
+    let getPrWatchDiagnosticsSnapshot:
+      | (() =>
+          | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
+          | Promise<
+              | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
+              | undefined
+            >
+          | undefined)
+      | undefined;
+
     const app = runtime.createServeApp(opts, () => actualPort, {
       readWatchEvidence: reconciler.evidence,
       ...getHostCapabilities(),
       autofixFleet: autofixConcurrencyGate,
       getAutofixFleetAuditHooks: () => autofixFleetAuditHooks,
+      getPrWatchDiagnostics: () => getPrWatchDiagnosticsSnapshot?.(),
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
       ...(runtime.mountHostedHarnessSubsystem
@@ -9137,6 +9153,12 @@ async function runQwenServeImpl(
                 });
               createPrWatchDeps = depsMod.createPrWatchDeps;
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
+              const listPrWatchDiagnostics = storeMod.listPrWatchDiagnostics;
+              getPrWatchDiagnosticsSnapshot = () => {
+                const watchDir = resolvePrWatchDeps()?.watch.watchDir;
+                if (!watchDir) return undefined;
+                return listPrWatchDiagnostics(watchDir);
+              };
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
               prWatchChannelsSignature = configMod.prWatchChannelsSignature;
               prWatchConfigReloader =
