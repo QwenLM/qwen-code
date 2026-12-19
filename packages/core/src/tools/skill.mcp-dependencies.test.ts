@@ -326,9 +326,9 @@ describe('SkillTool MCP dependencies (#17323)', () => {
     const text = await execText('mcp-gates');
     expect(text).toContain('configured but currently unusable: awaiting, gone');
     expect(text).toContain(
-      'approve them via /mcp / re-add them to your MCP configuration',
+      'To use them, approve them via /mcp / re-add them to your MCP ' +
+        'configuration; until then, skill tool calls that need them will fail',
     );
-    expect(text).toContain('skill tool calls that need them will fail');
   });
 
   it('adds no MCP warning when all declared servers are registered (#17317)', async () => {

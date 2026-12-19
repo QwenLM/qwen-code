@@ -184,8 +184,8 @@ export function buildMcpDependencyWarning(
     warning +=
       ` Warning: this skill declares MCP dependencies that are configured ` +
       `but currently unusable: ${unusable.map((u) => u.name).join(', ')}. ` +
-      `They are already in your MCP configuration — ${guidance}, or skill ` +
-      `tool calls that need them will fail.`;
+      `To use them, ${guidance}; until then, skill tool calls that need ` +
+      `them will fail.`;
   }
   return warning;
 }
