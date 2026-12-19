@@ -5854,6 +5854,36 @@ describe('background execution ownership', () => {
     ).resolves.toEqual({ accepted: false });
   });
 
+  it('admits a teammate turn and publishes its background execution identity', async () => {
+    const publish = vi.fn().mockReturnValue(true);
+    const entry = { sessionId: 'session', events: { publish } };
+    const client = makeClient(undefined, {
+      resolveEntry: (id) => (id === entry.sessionId ? entry : undefined),
+      handler: vi.fn(),
+    });
+    const backgroundTurn = {
+      turnId: 'notification-1',
+      taskId: 'team-report',
+      kind: 'teammate',
+      startedAt: 1000,
+    };
+
+    await expect(
+      client.extMethod('_qwencode/start_turn', {
+        ...backgroundTurn,
+        sessionId: entry.sessionId,
+        source: 'background_notification',
+      }),
+    ).resolves.toEqual({ accepted: true });
+    expect(publish).toHaveBeenCalledOnce();
+    const event = publish.mock.calls[0]?.[0];
+    expect(event).toMatchObject({
+      type: 'session_update',
+      promptId: backgroundTurn.turnId,
+    });
+    expect(event.data.update._meta.backgroundTurn).toEqual(backgroundTurn);
+  });
+
   it('keeps explicit updates and permission requests off a preadmitted user prompt', async () => {
     const backgroundTurn = {
       turnId: 'notification-1',

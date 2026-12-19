@@ -1294,6 +1294,8 @@ export function setupSessionTests() {
             `${core.Storage.getRuntimeBaseDir()}/workflows/runs/${runId}/journal.jsonl`,
         ),
       },
+      getTeamManager: vi.fn().mockReturnValue(null),
+      onTeamManagerChange: vi.fn(),
       setApprovalMode: vi.fn(),
       // #buildInitialSystemReminders branches on ApprovalMode.PLAN on every
       // session.prompt(), so the default must be defined. Individual tests

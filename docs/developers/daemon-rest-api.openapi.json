@@ -3327,7 +3327,14 @@
               },
               "kind": {
                 "type": "string",
-                "enum": ["agent", "monitor", "shell", "workflow", "peer"]
+                "enum": [
+                  "agent",
+                  "monitor",
+                  "shell",
+                  "workflow",
+                  "peer",
+                  "teammate"
+                ]
               },
               "toolUseId": {
                 "type": "string"
