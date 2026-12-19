@@ -273,16 +273,6 @@ export async function executeDirectPrCommand(
     if (!features.includes('session_pr_unbind')) {
       return { message: t('prCommand.unbindUnsupported') };
     }
-    let status;
-    try {
-      status = await client.sessionStatus(sessionId, clientId);
-    } catch {
-      return { message: t('prCommand.readFailed') };
-    }
-    if (status.prsUnreadable) {
-      return { message: t('prCommand.readFailed') };
-    }
-    const beforePrs = status.prs ?? [];
     const targetCanonical =
       parsed.kind === 'unbind-url'
         ? canonicalSessionPrUrl(parsed.url)
@@ -291,15 +281,15 @@ export async function executeDirectPrCommand(
       entry.number === parsed.number &&
       (targetCanonical === undefined ||
         canonicalSessionPrUrl(entry.url) === targetCanonical);
-    const matched = beforePrs.find(matchesTarget);
-    if (!matched) {
-      return { message: t('prCommand.notBound', { number: parsed.number }) };
-    }
     const unbindPr =
       parsed.kind === 'unbind-url'
         ? { number: parsed.number, url: parsed.url }
         : { number: parsed.number };
     try {
+      // Do not gate on `GET /session/:id/status`: live bridge `prs` can lag
+      // out-of-band sidecar bindings (`gh pr create`, child CLI `/pr`). Let
+      // the metadata PATCH perform the authoritative sidecar removal and
+      // report the removed PR via `unboundPr`.
       const updated = supportsWorkspaceQualified
         ? await client
             .workspaceByCwd(workspaceCwd)
@@ -307,26 +297,41 @@ export async function executeDirectPrCommand(
         : await client.updateSessionMetadata(sessionId, { unbindPr }, clientId);
       if (!Array.isArray(updated.prs) || updated.prs.some(matchesTarget)) {
         return {
-          message: t('prCommand.unbindFailed', { number: matched.number }),
+          message: t('prCommand.unbindFailed', { number: parsed.number }),
         };
       }
-      return {
-        message: t('prCommand.unbound', {
-          number: matched.number,
-          url: matched.url,
-        }),
-        boundPrs: updated.prs,
-      };
+      if (updated.unboundPr) {
+        return {
+          message: t('prCommand.unbound', {
+            number: updated.unboundPr.number,
+            url: updated.unboundPr.url,
+          }),
+          boundPrs: updated.prs,
+        };
+      }
+      const boundSameNumber =
+        parsed.kind === 'unbind-url'
+          ? updated.prs.find((entry) => entry.number === parsed.number)
+          : undefined;
+      if (boundSameNumber) {
+        return {
+          message: t('prCommand.urlMismatch', {
+            number: parsed.number,
+            url: boundSameNumber.url,
+          }),
+        };
+      }
+      return { message: t('prCommand.notBound', { number: parsed.number }) };
     } catch (err) {
       const detail =
         err instanceof Error && err.message.trim() ? err.message.trim() : '';
       return {
         message: detail
           ? t('prCommand.unbindFailedWithMessage', {
-              number: matched.number,
+              number: parsed.number,
               message: detail,
             })
-          : t('prCommand.unbindFailed', { number: matched.number }),
+          : t('prCommand.unbindFailed', { number: parsed.number }),
       };
     }
   }

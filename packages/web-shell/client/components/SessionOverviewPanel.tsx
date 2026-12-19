@@ -88,9 +88,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import {
   BindSessionPrDialog,
   SESSION_PR_UNBIND_FEATURE,
-  runSessionPrMetadataUpdate,
-  type BindSessionPrPayload,
-  type UnbindSessionPrPayload,
+  useSessionPrBindController,
 } from './dialogs/BindSessionPrDialog';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import { resolveParentNavigationWorkspaceFacts } from './sidebar/SessionTreeControls';
@@ -650,11 +648,6 @@ function SessionOverviewPanelInner({
     mutation: OverviewControlMutation;
     cards: SessionCard[];
   } | null>(null);
-  const [bindPrTarget, setBindPrTarget] = useState<SessionCard | null>(null);
-  const [unbindingPrNumber, setUnbindingPrNumber] = useState<number | null>(
-    null,
-  );
-  const [bindPrError, setBindPrError] = useState<string | undefined>();
   const [batchBusy, setBatchBusy] = useState(false);
   const [footerSticky, setFooterSticky] = useState(false);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -1554,101 +1547,50 @@ function SessionOverviewPanelInner({
     workspace.client,
   ]);
 
-  const bindPrRequestRef = useRef(0);
-  const startBindPr = useCallback((card: SessionCard) => {
-    bindPrRequestRef.current++;
-    setActionError(null);
-    setBindPrError(undefined);
-    setUnbindingPrNumber(null);
-    setBindPrTarget(card);
-  }, []);
-
-  // Supplementary PR registration and removal — mirrors saveRename's workspace
-  // routing (current session → own session actions; other sessions → the owning
-  // workspace's metadata route; cwd-less cards → the global route).
-  const runBindPrMutation = useCallback(
-    (
-      mutation:
-        | { kind: 'bind'; pr: BindSessionPrPayload }
-        | { kind: 'unbind'; pr: UnbindSessionPrPayload },
-    ) => {
-      const card = bindPrTarget;
-      if (!card || batchBusy || unbindingPrNumber !== null) return;
-      const request = ++bindPrRequestRef.current;
-      const ownerCwd = card.workspaceCwd || primaryCwd;
-      void runBusy(card, async () => {
-        setBindPrError(undefined);
-        if (mutation.kind === 'unbind') {
-          setUnbindingPrNumber(mutation.pr.number);
-        }
-        try {
-          const result = await runSessionPrMetadataUpdate({
-            isCurrentSession: isCurrentCard(card),
-            sessionId: card.sessionId,
-            workspaceCwd: card.workspaceCwd,
-            client: workspace.client,
-            actions,
-            mutation,
-          });
-          // A late completion must not mutate a dismissed or reopened dialog.
-          if (bindPrRequestRef.current === request) {
-            if (mutation.kind === 'bind') {
-              setBindPrTarget(null);
-            } else {
-              if (Array.isArray(result.prs)) {
-                setBindPrTarget((prev) =>
-                  prev ? { ...prev, prs: result.prs } : null,
-                );
-              } else {
-                setBindPrError(t('sessionsOverview.unbindPrFailed'));
-              }
-              setUnbindingPrNumber(null);
-            }
-          }
-          if (ownerCwd) {
-            sessionCatalogController.refreshWorkspace(ownerCwd);
-          }
-          await reloadData();
-        } catch (err) {
-          if (ownerCwd) {
-            sessionCatalogController.refreshWorkspace(ownerCwd);
-          }
-          const base =
-            mutation.kind === 'bind'
-              ? t('sessionsOverview.bindPrFailed')
-              : t('sessionsOverview.unbindPrFailed');
-          const message =
-            err instanceof Error ? `${base}: ${err.message}` : base;
-          if (bindPrRequestRef.current === request) {
-            setBindPrError(message);
-            setUnbindingPrNumber(null);
-          } else {
-            setActionError(message);
-          }
-        }
-      });
+  const getCardWorkspaceCwd = useCallback(
+    (card: SessionCard) => card.workspaceCwd,
+    [],
+  );
+  const onBindPrSuccessRefresh = useCallback(
+    async (workspaceCwd?: string) => {
+      const ownerCwd = workspaceCwd || primaryCwd;
+      if (ownerCwd) sessionCatalogController.refreshWorkspace(ownerCwd);
+      await reloadData();
     },
-    [
-      actions,
-      batchBusy,
-      bindPrTarget,
-      isCurrentCard,
-      primaryCwd,
-      reloadData,
-      runBusy,
-      sessionCatalogController,
-      t,
-      unbindingPrNumber,
-      workspace.client,
-    ],
+    [primaryCwd, reloadData, sessionCatalogController],
   );
-  const submitBindPr = useCallback(
-    (pr: BindSessionPrPayload) => runBindPrMutation({ kind: 'bind', pr }),
-    [runBindPrMutation],
+  const onBindPrErrorRefresh = useCallback(
+    (workspaceCwd?: string) => {
+      const ownerCwd = workspaceCwd || primaryCwd;
+      if (ownerCwd) sessionCatalogController.refreshWorkspace(ownerCwd);
+    },
+    [primaryCwd, sessionCatalogController],
   );
-  const submitUnbindPr = useCallback(
-    (pr: UnbindSessionPrPayload) => runBindPrMutation({ kind: 'unbind', pr }),
-    [runBindPrMutation],
+  const wrapBindPrMutation = useCallback(
+    (card: SessionCard, run: () => Promise<void>) => {
+      void runBusy(card, run);
+    },
+    [runBusy],
+  );
+  const bindPrController = useSessionPrBindController<SessionCard>({
+    isCurrentSession: isCurrentCard,
+    getWorkspaceCwd: getCardWorkspaceCwd,
+    client: workspace.client,
+    actions,
+    canMutate: !batchBusy,
+    wrapMutation: wrapBindPrMutation,
+    onSuccessRefresh: onBindPrSuccessRefresh,
+    onErrorRefresh: onBindPrErrorRefresh,
+    onSupersededError: setActionError,
+    t,
+  });
+  const openBindPr = bindPrController.open;
+  const startBindPr = useCallback(
+    (card: SessionCard) => {
+      setActionError(null);
+      openBindPr(card);
+    },
+    [openBindPr],
   );
 
   const editingNameRef = useRef(editingName);
@@ -3611,21 +3553,21 @@ function SessionOverviewPanelInner({
         </AlertDialogContent>
       </AlertDialog>
 
-      {bindPrTarget && (
+      {bindPrController.candidate && (
         <BindSessionPrDialog
-          workspaceCwd={bindPrTarget.workspaceCwd ?? ''}
-          busy={busyIds.has(getSessionIdentity(bindPrTarget))}
-          error={bindPrError}
-          boundPrs={bindPrTarget.prs}
-          unbindingPrNumber={unbindingPrNumber}
-          onSubmit={submitBindPr}
-          onUnbind={sessionPrUnbindEnabled ? submitUnbindPr : undefined}
-          onClose={() => {
-            bindPrRequestRef.current++;
-            setBindPrTarget(null);
-            setUnbindingPrNumber(null);
-            setBindPrError(undefined);
-          }}
+          workspaceCwd={bindPrController.candidate.workspaceCwd ?? ''}
+          busy={
+            bindPrController.submitting ||
+            busyIds.has(getSessionIdentity(bindPrController.candidate))
+          }
+          error={bindPrController.error}
+          boundPrs={bindPrController.candidate.prs}
+          unbindingPrNumber={bindPrController.unbindingPrNumber}
+          onSubmit={bindPrController.submitBind}
+          onUnbind={
+            sessionPrUnbindEnabled ? bindPrController.submitUnbind : undefined
+          }
+          onClose={bindPrController.close}
         />
       )}
     </div>

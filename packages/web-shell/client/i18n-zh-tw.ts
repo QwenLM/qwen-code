@@ -3503,6 +3503,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'prCommand.unbound': (v) =>
     `已取消綁定本會話的 PR #${v?.number ?? ''}：${v?.url ?? ''}`,
   'prCommand.notBound': (v) => `PR #${v?.number ?? ''} 未綁定到本會話。`,
+  'prCommand.urlMismatch': (v) =>
+    `本會話上的 PR #${v?.number ?? ''} 綁定的是其他 URL：${v?.url ?? ''}`,
   'prCommand.unbindFailed': (v) => `取消綁定 PR #${v?.number ?? ''} 失敗。`,
   'prCommand.unbindFailedWithMessage': (v) =>
     `取消綁定 PR #${v?.number ?? ''} 失敗：${v?.message ?? ''}`,

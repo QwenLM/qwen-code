@@ -3507,6 +3507,9 @@ export class BridgeClient implements Client {
         return;
       const entry = this.resolveEntry(sessionId);
       if (!entry) return;
+      if (params['titleSource'] !== 'auto' || entry.displayName === undefined) {
+        entry.displayName = title;
+      }
       // The child appends the automatic title as a `custom_title` record to
       // the session's JSONL — the same file the persisted catalog scan reads
       // — before notifying, so this is a daemon-observed catalog change. The

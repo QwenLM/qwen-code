@@ -25,7 +25,7 @@ Web Shell 与 CLI 允许用户通过 `BindSessionPrDialog` 和 `/pr <number | ur
 
 ## 范围边界
 
-- **不引入持久化黑名单 / 屏蔽表**：手动绑定的 PR 移除后永久生效；来自 worktree 命名约定（`pr-<N>`）或 transcript `/review <N>` 指令的绑定，若运维主动触发按需接口 `POST /sessions/backfill-prs` 仍可能被重新扫描，这是可接受的边界，不为此扩展 sidecar schema。
+- **不引入持久化黑名单 / 屏蔽表**：手动绑定的 PR 移除后永久生效，且实时提示准入（`/review <其他>` / `/verify-pr <其他>`）会跳过 worktree 命名约定（`pr-<N>`）重发现，不会把用户刚解绑的约定 PR 静默加回；来自 worktree 命名约定（`pr-<N>`）或 transcript `/review <N>` 指令的绑定，仅在运维主动触发按需接口 `POST /sessions/backfill-prs` 时才会被重新扫描，这是可接受的边界，不为此扩展 sidecar schema。
 - **不在 hover 悬浮卡片放删除按钮**：`SessionDetailsTooltip` 保持只读，避免悬浮预览时误触。
 - **无 Managed Agent 对等能力**：`session_pr_unbind` 属于 daemon 本地能力（`NO_MANAGED_EQUIVALENT`），与 `workspace_session_metadata`、`session_pr_refresh` 保持一致。
 
@@ -48,16 +48,17 @@ Web Shell 与 CLI 允许用户通过 `BindSessionPrDialog` 和 `/pr <number | ur
 - **Capability**：在 `SERVE_CAPABILITY_REGISTRY` 注册 `session_pr_unbind: { since: 'v1' }`，作为本地 daemon 默认常开能力（不纳入 hosted persona，在 `capability-parity.ts` 标记 `NO_MANAGED_EQUIVALENT`，在 `chat-capabilities.ts` 映射为 `[]`）。
 - **元数据输入**：新增 `SessionPrUnbindInput = { number: number; url?: string }`，并在 `SessionMetadataInput` 与 `SessionMetadataUpdate` 增加可选 `unbindPr?: SessionPrUnbindInput`。
 - **互斥校验**：同一请求同时传 `pr` 与 `unbindPr` 时返回 `400 invalid_metadata`（`field: 'unbindPr'`）。
-- **保留空 `prs` 数组**：更新 `DaemonClient.updateSessionMetadata`，当响应显式返回空数组 `body.prs: []` 时保留 `result.prs = []`（若响应为非空数组但条目全被 `isDaemonSessionPrInfo` 拒绝，则依然不设置 `result.prs`）。
+- **保留空 `prs` 数组与 `unboundPr`**：更新 `DaemonClient.updateSessionMetadata`，当响应显式返回空数组 `body.prs: []` 时保留 `result.prs = []`（若响应为非空数组但条目全被 `isDaemonSessionPrInfo` 拒绝，则依然不设置 `result.prs`），并保留经校验的 `unboundPr` 字段。
 - **Bridge**：
-  - `updateSessionMetadata` 在任何变更前先校验 `unbindPr`，命中后从 `entry.prs` 移除对应项、标记 catalog 变更、写 stderr 审计日志，并广播 `session_metadata_updated`（携带剩余 `prs` 含 `[]`，并回显当前 `displayName`）。
-  - `bridgeClient` 处理 `qwen/notify/session/pr-binding` 的 `action: 'unbind'`，从 `entry.prs` 移除匹配项、标记 catalog 变更并广播 `session_metadata_updated`。
+  - `updateSessionMetadata` 在任何变更前先校验 `unbindPr`，命中后从 `entry.prs` 移除对应项、标记 catalog 变更、写 stderr 审计日志、广播 `session_metadata_updated`（携带剩余 `prs` 含 `[]`，并回显当前 `displayName`），并在命中时返回 `unboundPr`。
+  - `bridgeClient` 在处理 `qwen/notify/session/title-update`（以及 `initializeSessionTitle`）时同步写入 `entry.displayName`，避免自动标题会话在解绑广播中缺失标题；同时处理 `qwen/notify/session/pr-binding` 的 `action: 'unbind'`，从 `entry.prs` 移除匹配项、标记 catalog 变更并广播 `session_metadata_updated`。
 
 ### Daemon 路由（`packages/cli`）
 
-- `PATCH /session/:id/metadata`（live-session-owner 作用域）：解析 `unbindPr`、拒绝 `pr` + `unbindPr` 组合、不走 `initialDisplayName` 短路、先水合持久化 `prs`、调用 `bridge.updateSessionMetadata`、通过 `removeSessionPr` 写 active sidecar、经 `bridge.setSessionPrs` 对齐内存、失效 active 会话列表并返回 `{ sessionId, ...effective, prs: persistedPrs }`。
-- `PATCH /workspaces/:workspace/session/:id/metadata`（selected-runtime / persisted-workspace 作用域）：校验与活会话路径同上；非活会话 fallback 按 `getSessionLocation` 定位 active 或 archived sidecar 执行 `removeSessionPr`，推进 catalog revision 并失效 active 与 archived 会话列表。该路由走 `archiveCoordinator.runSharedMany`（而非 `runExclusiveMany`），因为元数据/PR 变更不搬移会话文件，既避免与并发活会话读路径发生误报 409，又与 archive/unarchive/delete 保持互斥。
-- ACP `_qwen/session/update_metadata`（`acp-http/dispatch.ts`）：调用 `removeSessionPr` 落盘，经 `bridge.setSessionPrs` 对齐并返回权威 `prs`。
+- `PATCH /session/:id/metadata`（live-session-owner 作用域）：解析 `unbindPr`、拒绝 `pr` + `unbindPr` 组合、不走 `initialDisplayName` 短路、先只读预检查 PR sidecar（损坏时在改动 bridge 前直接返回 `400 invalid_metadata`）、水合持久化 `prs`、调用 `bridge.updateSessionMetadata`、通过 `removeSessionPr` 写 active sidecar、经 `bridge.setSessionPrs` 对齐内存（依据本会话 live 是否移除了目标而非全局 catalog revision 决定是否 `forceNotify`）、失效 active 会话列表并返回 `{ sessionId, ...effective, prs: persistedPrs, unboundPr? }`。
+- `PATCH /workspaces/:workspace/session/:id/metadata`（selected-runtime / persisted-workspace 作用域）：校验、损坏 sidecar 拒绝与活会话路径同上；非活会话 fallback 按 `getSessionLocation` 定位 active 或 archived sidecar 执行 `removeSessionPr`，推进 catalog revision 并失效 active 与 archived 会话列表。该路由走 `archiveCoordinator.runSharedMany`（而非 `runExclusiveMany`），因为元数据/PR 变更不搬移会话文件，既避免与并发活会话读路径发生误报 409，又与 archive/unarchive/delete 保持互斥。
+- `GET /session/:id/status`：将持久化 sidecar 绑定与 live-only 绑定按编号合并返回，使外部写入的绑定（`gh pr create`、子 CLI `/pr`）即时可见，同时不覆盖刚绑定的 live 条目。
+- ACP `_qwen/session/update_metadata`（`acp-http/dispatch.ts`）：执行同样的损坏 sidecar 预检查，调用 `removeSessionPr` 落盘，经 `bridge.setSessionPrs` 对齐并返回权威 `prs` 与 `unboundPr`。
 
 ### Web Shell 界面（`packages/web-shell`）
 
@@ -73,8 +74,8 @@ Web Shell 与 CLI 允许用户通过 `BindSessionPrDialog` 和 `/pr <number | ur
   - 简写：`/pr ~123`、`/pr ~#123`、`/pr ~ 123`、`/pr ~https://...`
   - 动词形式：`/pr unbind 123`、`/pr unbind #123`、`/pr unbind https://...`，以及 `remove` 别名。
 - 解绑完全不调用 `gh`：裸编号直接与会话当前绑定列表比对（离线与已合入/已关闭 PR 均可直接解绑）；URL 形式额外校验规范化 URL 一致。
-- Web Shell 在发起解绑前检查 `session_pr_unbind`，面对旧 daemon 返回明确的不支持提示。
-- Web Shell 与 CLI 均区分解绑成功、目标未绑定、sidecar 不可读、语法无效与写入失败提示。
+- Web Shell 在发起解绑前检查 `session_pr_unbind`，直接发送 `unbindPr` 而不以可能陈旧的 live status 列表作为门禁，依据响应的 `unboundPr`/`prs` 判定权威结果，面对旧 daemon 返回明确的不支持提示。
+- Web Shell 与 CLI 均区分解绑成功、同号 URL 不匹配（指明当前实际绑定 URL）、目标未绑定、sidecar 不可读、语法无效与写入失败提示。
 
 ## 验证计划与验收标准
 

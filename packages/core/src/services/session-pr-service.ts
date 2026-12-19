@@ -1583,19 +1583,6 @@ export function moveSessionPrSidecar(
   );
 }
 
-/**
- * Replace the sidecar with a precomputed list atomically with respect to
- * concurrent mutations: the planner runs inside the mutation queue against
- * the freshest list, so a plan-then-write cycle cannot clobber a binding
- * that lands between the caller's read and write. The planner returns the
- * replacement list, or null to leave the file untouched. Entries that fail the
- * strict write validator are declined (dropped from the write) the way the
- * upserts decline them: identity/routing violations fail the whole list closed
- * on read (so persisting one would erase every other binding), while malformed
- * non-routing fields (`state`/`source`/`activity`/`issues`) are dropped per
- * entry on read and declined on write so poisoned data is never persisted.
- * Resolves with the persisted list, or null when nothing changed.
- */
 export interface SessionPrUnbindTarget {
   number: number;
   url?: string;
@@ -1649,6 +1636,19 @@ export function removeSessionPr(
   });
 }
 
+/**
+ * Replace the sidecar with a precomputed list atomically with respect to
+ * concurrent mutations: the planner runs inside the mutation queue against
+ * the freshest list, so a plan-then-write cycle cannot clobber a binding
+ * that lands between the caller's read and write. The planner returns the
+ * replacement list, or null to leave the file untouched. Entries that fail the
+ * strict write validator are declined (dropped from the write) the way the
+ * upserts decline them: identity/routing violations fail the whole list closed
+ * on read (so persisting one would erase every other binding), while malformed
+ * non-routing fields (`state`/`source`/`activity`/`issues`) are dropped per
+ * entry on read and declined on write so poisoned data is never persisted.
+ * Resolves with the persisted list, or null when nothing changed.
+ */
 export function replaceSessionPrs(
   filePath: string,
   plan: (existing: SessionPr[]) => SessionPr[] | null,

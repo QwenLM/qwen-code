@@ -660,6 +660,53 @@ describe('prCommand', () => {
     expect(sessionService.emitSessionPrBound).not.toHaveBeenCalled();
   });
 
+  it('names the bound URL when URL-qualified unbind fails due to a repository mismatch (R1-17)', async () => {
+    mocks.removeSessionPr.mockResolvedValueOnce({
+      status: 'ok',
+      prs: [
+        {
+          number: 16865,
+          url: 'https://github.com/acme/api/pull/16865',
+          createdAt: '2026-11-11T00:00:00.000Z',
+        },
+      ],
+      removed: false,
+    });
+    const { context, sessionService } = createContext();
+    const result = await prCommand.action?.(
+      context,
+      '~https://github.com/acme/web/pull/16865',
+    );
+    expect(result).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content:
+        'PR #16865 is bound to a different URL on this session: https://github.com/acme/api/pull/16865',
+    });
+    expect(sessionService.emitSessionPrBound).not.toHaveBeenCalled();
+  });
+
+  it('reports unbind success when catalog notification throws and surfaces persistence errors (R1-18)', async () => {
+    const { context, sessionService } = createContext();
+    sessionService.emitSessionPrBound.mockImplementationOnce(() => {
+      throw new Error('catalog disposed');
+    });
+    const notifiedErr = await prCommand.action?.(context, '~16865');
+    expect(notifiedErr).toEqual({
+      type: 'message',
+      messageType: 'info',
+      content: `Unbound PR #16865 from this session: ${RESOLVED.url}`,
+    });
+
+    mocks.removeSessionPr.mockRejectedValueOnce(new Error('EACCES'));
+    const persistErr = await prCommand.action?.(context, '~16865');
+    expect(persistErr).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content: 'Failed to unbind PR #16865: EACCES',
+    });
+  });
+
   it('reports unreadable instead of not bound when sidecar is corrupt or archive state is unresolved', async () => {
     const { context, sessionService } = createContext();
     mocks.removeSessionPr.mockResolvedValueOnce({

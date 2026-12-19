@@ -1085,6 +1085,8 @@ export default {
     'Bindung von PR #{{number}} an diese Sitzung gelöst: {{url}}',
   'PR #{{number}} is not bound to this session.':
     'PR #{{number}} ist nicht an diese Sitzung gebunden.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} ist in dieser Sitzung an eine andere URL gebunden: {{url}}',
   'Failed to unbind PR #{{number}}: {{message}}':
     'Bindung von PR #{{number}} konnte nicht gelöst werden: {{message}}',
   'Could not read the PR bindings for this session.':

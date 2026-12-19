@@ -67,7 +67,6 @@ import { readArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/a
 import { BTW_MAX_INPUT_LENGTH } from '@qwen-code/qwen-code-core/utils/btwUtils.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type {
-  SessionPrRole,
   SessionSourceInput,
   ApprovalMode,
   SessionGroupColor,
@@ -181,9 +180,11 @@ import {
 import { isClientDisconnected } from '../server/client-disconnect.js';
 import { serializeWorkspaceTranscriptResponse } from './agent-transcript.js';
 import {
-  hydrateSessionPrsForStatus,
+  assertSessionPrSidecarReadableForUnbind,
+  mergeStatusSummaryPrs,
   parseSessionPrMetadataBody,
   persistSessionPrMetadataMutation,
+  readSessionPrsForStatus,
   reconcileLiveSessionPrs,
 } from './session-pr-bindings.js';
 import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
@@ -5160,13 +5161,15 @@ export function registerSessionRoutes(
         // so hydrate the persisted binding history before reading the summary;
         // seedSessionPrs no-ops when bindings already exist, so live state is
         // never clobbered. Best-effort: an unreadable sidecar omits bindings.
-        const prsUnreadable = await hydrateSessionPrsForStatus(
+        const { prsUnreadable, sidecarPrs } = await readSessionPrsForStatus(
           service.getPrSessionPathForArchiveState(sessionId, 'active'),
           sessionId,
           runtime.bridge,
           daemonLog,
         );
         const summary = { ...runtime.bridge.getSessionSummary(sessionId) };
+        const mergedPrs = mergeStatusSummaryPrs(summary.prs, sidecarPrs);
+        if (mergedPrs !== undefined) summary.prs = mergedPrs;
         if (!summary.displayName?.trim()) {
           const persistedDisplayName = await hydrateSessionDisplayName({
             storageSessionId: sessionId,
@@ -7910,8 +7913,13 @@ export function registerSessionRoutes(
           // Bridge first: it resolves session liveness, client trust, and
           // metadata content. Persisting the sidecar only after it succeeds
           // keeps a rejected request from leaving a durable binding behind.
-          const revBeforeBridge =
-            runtime.bridge.getSessionCatalogVersion?.().revision;
+          const prSidecarPath = service.getPrSessionPathForArchiveState(
+            sessionId,
+            'active',
+          );
+          if (unbindPr) {
+            await assertSessionPrSidecarReadableForUnbind(prSidecarPath);
+          }
           effective = runtime.bridge.updateSessionMetadata(
             sessionId,
             {
@@ -7922,7 +7930,7 @@ export function registerSessionRoutes(
             clientId !== undefined ? { clientId } : undefined,
           );
           const persisted = await persistSessionPrMetadataMutation(
-            service.getPrSessionPathForArchiveState(sessionId, 'active'),
+            prSidecarPath,
             prMutation,
           );
           if (persisted !== undefined) {
@@ -7930,9 +7938,14 @@ export function registerSessionRoutes(
               runtime.bridge,
               sessionId,
               persisted,
-              revBeforeBridge,
+              Boolean(effective.unboundPr),
             );
-            effective = { ...effective, prs: persisted.prs };
+            const unboundPr = persisted.removedPr ?? effective.unboundPr;
+            effective = {
+              ...effective,
+              prs: persisted.prs,
+              ...(unboundPr ? { unboundPr } : {}),
+            };
           }
         } finally {
           invalidateSessionLists(runtime, ['active'], {
@@ -8073,15 +8086,9 @@ export function registerSessionRoutes(
             return;
           }
           await runWithWorkspaceRuntimeStorage(runtime, async () => {
-            let effective: {
-              displayName?: string;
-              prs?: Array<{
-                number: number;
-                url: string;
-                state?: 'open' | 'merged' | 'closed';
-                role?: SessionPrRole;
-              }>;
-            };
+            let effective: ReturnType<
+              AcpSessionBridge['updateSessionMetadata']
+            >;
             const service = createWorkspaceRuntimeSessionService(runtime);
             try {
               // Bridge entries are re-created without prs on daemon
@@ -8112,8 +8119,13 @@ export function registerSessionRoutes(
               // 'active' is known-correct here. Non-live sessions are
               // handled by the fallback below, which persists at the
               // located archive state.
-              const revBeforeBridge =
-                runtime.bridge.getSessionCatalogVersion?.().revision;
+              const prSidecarPath = service.getPrSessionPathForArchiveState(
+                sessionId,
+                'active',
+              );
+              if (unbindPr) {
+                await assertSessionPrSidecarReadableForUnbind(prSidecarPath);
+              }
               effective = runtime.bridge.updateSessionMetadata(
                 sessionId,
                 {
@@ -8125,7 +8137,7 @@ export function registerSessionRoutes(
               );
               assertRuntimeGenerationOpen?.();
               const persisted = await persistSessionPrMetadataMutation(
-                service.getPrSessionPathForArchiveState(sessionId, 'active'),
+                prSidecarPath,
                 prMutation,
               );
               if (persisted !== undefined) {
@@ -8134,9 +8146,14 @@ export function registerSessionRoutes(
                   runtime.bridge,
                   sessionId,
                   persisted,
-                  revBeforeBridge,
+                  Boolean(effective.unboundPr),
                 );
-                effective = { ...effective, prs: persisted.prs };
+                const unboundPr = persisted.removedPr ?? effective.unboundPr;
+                effective = {
+                  ...effective,
+                  prs: persisted.prs,
+                  ...(unboundPr ? { unboundPr } : {}),
+                };
               }
             } catch (err) {
               if (!(err instanceof SessionNotFoundError)) throw err;
@@ -8162,6 +8179,9 @@ export function registerSessionRoutes(
               if (persisted !== undefined) {
                 assertRuntimeGenerationOpen?.();
                 effective.prs = persisted.prs;
+                if (persisted.removedPr) {
+                  effective.unboundPr = persisted.removedPr;
+                }
               }
               if (displayName !== undefined) {
                 const renamed = await service.renameSession(

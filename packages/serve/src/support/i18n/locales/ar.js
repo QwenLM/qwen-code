@@ -1522,6 +1522,8 @@ export default {
     'تم إلغاء ربط طلب السحب #{{number}} بهذه الجلسة: {{url}}',
   'PR #{{number}} is not bound to this session.':
     'طلب السحب #{{number}} غير مرتبط بهذه الجلسة.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'طلب السحب #{{number}} مرتبط برابط مختلف في هذه الجلسة: {{url}}',
   'Failed to unbind PR #{{number}}: {{message}}':
     'فشل إلغاء ربط طلب السحب #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':

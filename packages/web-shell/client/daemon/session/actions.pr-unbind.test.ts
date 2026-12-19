@@ -47,4 +47,17 @@ describe('unbindSessionPr', () => {
       }),
     );
   });
+
+  it('dispatches an unbind_session_pr notice and rejects when no session is connected (R1-25)', async () => {
+    const addNotice = vi.fn();
+    const { actions } = createActionsHarness({ session: null, addNotice });
+    await expect(actions.unbindSessionPr(target)).rejects.toThrow();
+    expect(addNotice).toHaveBeenCalledWith(
+      expect.objectContaining({
+        severity: 'error',
+        operation: 'unbind_session_pr',
+        code: 'daemon.unbind_session_pr.failed',
+      }),
+    );
+  });
 });

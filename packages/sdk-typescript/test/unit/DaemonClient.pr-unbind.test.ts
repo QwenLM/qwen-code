@@ -15,9 +15,14 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 describe('DaemonClient.updateSessionMetadata — unbindPr', () => {
-  it('sends unbindPr and preserves an explicit empty prs array while rejecting all-invalid arrays', async () => {
+  it('sends unbindPr, preserves explicit empty prs and valid unboundPr, and rejects invalid payloads', async () => {
+    const removedPr = {
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open' as const,
+    };
     const emptyFetch = vi.fn(async () =>
-      jsonResponse(200, { sessionId: 's-1', prs: [] }),
+      jsonResponse(200, { sessionId: 's-1', prs: [], unboundPr: removedPr }),
     );
     const client = new DaemonClient({
       baseUrl: 'http://daemon',
@@ -40,12 +45,13 @@ describe('DaemonClient.updateSessionMetadata — unbindPr', () => {
         url: 'https://github.com/o/r/pull/42',
       },
     });
-    expect(unbound).toEqual({ prs: [] });
+    expect(unbound).toEqual({ prs: [], unboundPr: removedPr });
 
     const invalidFetch = vi.fn(async () =>
       jsonResponse(200, {
         sessionId: 's-1',
         prs: [{ number: 42, url: 'javascript:alert(1)' }],
+        unboundPr: { number: 42, url: 'javascript:alert(1)' },
       }),
     );
     const hostileClient = new DaemonClient({
@@ -57,5 +63,6 @@ describe('DaemonClient.updateSessionMetadata — unbindPr', () => {
     });
     expect(hostile).toEqual({});
     expect(hostile.prs).toBeUndefined();
+    expect(hostile.unboundPr).toBeUndefined();
   });
 });

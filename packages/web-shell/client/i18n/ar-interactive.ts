@@ -3045,6 +3045,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     `تم إلغاء ربط طلب السحب #${v?.number ?? ''} بهذه الجلسة: ${v?.url ?? ''}`,
   'prCommand.notBound': (v) =>
     `طلب السحب #${v?.number ?? ''} غير مرتبط بهذه الجلسة.`,
+  'prCommand.urlMismatch': (v) =>
+    `طلب السحب #${v?.number ?? ''} مرتبط برابط مختلف في هذه الجلسة: ${v?.url ?? ''}`,
   'prCommand.unbindFailed': (v) =>
     `فشل إلغاء ربط طلب السحب #${v?.number ?? ''}.`,
   'prCommand.unbindFailedWithMessage': (v) =>

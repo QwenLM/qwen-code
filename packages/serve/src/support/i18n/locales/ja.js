@@ -820,6 +820,8 @@ export default {
     'このセッションから PR #{{number}} のバインドを解除しました：{{url}}',
   'PR #{{number}} is not bound to this session.':
     'PR #{{number}} はこのセッションにバインドされていません。',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} はこのセッションで別の URL にバインドされています：{{url}}',
   'Failed to unbind PR #{{number}}: {{message}}':
     'PR #{{number}} のバインド解除に失敗しました: {{message}}',
   'Could not read the PR bindings for this session.':

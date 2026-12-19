@@ -2117,6 +2117,8 @@ export default {
     'PR #{{number}} dissociée de cette session : {{url}}',
   'PR #{{number}} is not bound to this session.':
     'La PR #{{number}} n’est pas liée à cette session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'La PR #{{number}} est liée à une autre URL dans cette session : {{url}}',
   'Failed to unbind PR #{{number}}: {{message}}':
     'Échec de la dissociation de la PR #{{number}} : {{message}}',
   'Could not read the PR bindings for this session.':

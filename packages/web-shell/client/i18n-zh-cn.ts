@@ -3398,6 +3398,8 @@ export const ZH: Messages = {
         'prCommand.unbound': (v) =>
           `已取消绑定本会话的 PR #${v?.number ?? ''}：${v?.url ?? ''}`,
         'prCommand.notBound': (v) => `PR #${v?.number ?? ''} 未绑定到本会话。`,
+        'prCommand.urlMismatch': (v) =>
+          `本会话上的 PR #${v?.number ?? ''} 绑定的是其他 URL：${v?.url ?? ''}`,
         'prCommand.unbindFailed': (v) =>
           `取消绑定 PR #${v?.number ?? ''} 失败。`,
         'prCommand.unbindFailedWithMessage': (v) =>

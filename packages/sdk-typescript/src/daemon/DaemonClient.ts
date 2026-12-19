@@ -8972,6 +8972,7 @@ export class DaemonClient {
           const body = (await res.json()) as {
             displayName?: unknown;
             prs?: unknown;
+            unboundPr?: unknown;
           };
           const result: SessionMetadataResult = {};
           if (typeof body.displayName === 'string') {
@@ -8984,6 +8985,9 @@ export class DaemonClient {
             // explicit empty array (last binding removed) is preserved.
             const valid = body.prs.filter(isDaemonSessionPrInfo);
             if (valid.length > 0 || body.prs.length === 0) result.prs = valid;
+          }
+          if (isDaemonSessionPrInfo(body.unboundPr)) {
+            result.unboundPr = body.unboundPr;
           }
           return result;
         }

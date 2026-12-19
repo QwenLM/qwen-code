@@ -31,7 +31,11 @@ import {
 import { readVerifyLinks, safePrLink } from './pr-links.js';
 import { applyReadHeaders } from './workspace-file-read.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
+import { InvalidSessionMetadataError } from '@qwen-code/acp-bridge/bridgeErrors';
+import type {
+  BridgeSessionSummary,
+  SessionPrInfo,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import type { SendBridgeError } from '../server/error-response.js';
@@ -493,6 +497,27 @@ export async function hydrateSessionPrsForStatus(
   bridge: { seedSessionPrs?: (sessionId: string, prs: SessionPr[]) => void },
   daemonLog?: DaemonLogger,
 ): Promise<boolean> {
+  const { prsUnreadable } = await readSessionPrsForStatus(
+    sidecarPath,
+    sessionId,
+    bridge,
+    daemonLog,
+  );
+  return prsUnreadable;
+}
+
+/**
+ * Read persisted PR bindings for `GET /session/:id/status`, seeding an empty
+ * live entry and returning the persisted list so the status route can merge
+ * out-of-band sidecar bindings (`gh pr create`, child CLI `/pr`) with live
+ * entries without clobbering any just-bound live PR.
+ */
+export async function readSessionPrsForStatus(
+  sidecarPath: string,
+  sessionId: string,
+  bridge: { seedSessionPrs?: (sessionId: string, prs: SessionPr[]) => void },
+  daemonLog?: DaemonLogger,
+): Promise<{ prsUnreadable: boolean; sidecarPrs?: SessionPrInfo[] }> {
   try {
     const sidecar = await readSessionPrsDetailed(sidecarPath);
     if (sidecar.status === 'ok') {
@@ -505,12 +530,33 @@ export async function hydrateSessionPrsForStatus(
         sidecar.droppedSnapshots,
         `active:${sessionId}`,
       );
-      return false;
+      return {
+        prsUnreadable: false,
+        sidecarPrs: sidecar.prs.map(toSessionPrInfo),
+      };
     }
-    return sidecar.status === 'invalid';
+    return { prsUnreadable: sidecar.status === 'invalid' };
   } catch {
-    return true;
+    return { prsUnreadable: true };
   }
+}
+
+export function mergeStatusSummaryPrs(
+  livePrs: readonly SessionPrInfo[] | undefined,
+  sidecarPrs: readonly SessionPrInfo[] | undefined,
+): SessionPrInfo[] | undefined {
+  if (!sidecarPrs || sidecarPrs.length === 0) {
+    return livePrs ? [...livePrs] : undefined;
+  }
+  if (!livePrs || livePrs.length === 0) {
+    return [...sidecarPrs];
+  }
+  const byNumber = new Map<number, SessionPrInfo>();
+  for (const pr of sidecarPrs) byNumber.set(pr.number, pr);
+  for (const pr of livePrs) {
+    if (!byNumber.has(pr.number)) byNumber.set(pr.number, pr);
+  }
+  return Array.from(byNumber.values()).slice(-SESSION_PR_LIST_LIMIT);
 }
 
 export function registerSessionPrBindingsRoutes(
@@ -749,6 +795,42 @@ export function parseSessionPrMetadataBody(
 export interface PersistedSessionPrMutation {
   prs: Array<ReturnType<typeof toSessionPrInfo>>;
   removed?: boolean;
+  removedPr?: ReturnType<typeof toSessionPrInfo>;
+}
+
+const UNREADABLE_PR_SIDECAR_MESSAGE =
+  'cannot unbind PR: session PR bindings file is unreadable';
+
+/**
+ * Read-only pre-check for `unbindPr` mutations so a corrupt sidecar rejects
+ * consistently before any live bridge state is mutated, preserving the
+ * bridge-first write constraint (no disk writes occur before bridge validation).
+ */
+export async function assertSessionPrSidecarReadableForUnbind(
+  filePath: string,
+): Promise<void> {
+  const detailed = await readSessionPrsDetailed(filePath);
+  if (detailed.status === 'invalid') {
+    throw new InvalidSessionMetadataError(
+      'unbindPr',
+      UNREADABLE_PR_SIDECAR_MESSAGE,
+    );
+  }
+}
+
+export async function assertAcpSessionPrSidecarReadableForUnbind(
+  filePath: string,
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  const unbindPr = metadata['unbindPr'];
+  if (
+    unbindPr !== null &&
+    typeof unbindPr === 'object' &&
+    !Array.isArray(unbindPr) &&
+    typeof (unbindPr as Record<string, unknown>)['number'] === 'number'
+  ) {
+    await assertSessionPrSidecarReadableForUnbind(filePath);
+  }
 }
 
 export async function persistSessionPrMetadataMutation(
@@ -765,10 +847,19 @@ export async function persistSessionPrMetadataMutation(
   }
   if (parsed.unbindPr) {
     const result = await removeSessionPr(filePath, parsed.unbindPr);
+    if (result.status === 'invalid') {
+      throw new InvalidSessionMetadataError(
+        'unbindPr',
+        UNREADABLE_PR_SIDECAR_MESSAGE,
+      );
+    }
     if (result.status === 'ok') {
       return {
         prs: result.prs.map(toSessionPrInfo),
         removed: result.removed,
+        ...(result.removedPr
+          ? { removedPr: toSessionPrInfo(result.removedPr) }
+          : {}),
       };
     }
     if (result.status === 'absent' && options?.fallbackEmptyOnAbsent) {
@@ -781,7 +872,6 @@ export async function persistSessionPrMetadataMutation(
 
 export function reconcileLiveSessionPrs(
   bridge: {
-    getSessionCatalogVersion?: () => { revision: number };
     setSessionPrs?: (
       sessionId: string,
       prs: Array<ReturnType<typeof toSessionPrInfo>>,
@@ -790,15 +880,13 @@ export function reconcileLiveSessionPrs(
   },
   sessionId: string,
   persisted: PersistedSessionPrMutation,
-  revBeforeBridge: number | undefined,
+  liveRemoved: boolean,
 ): void {
   // If an out-of-band disk binding (e.g. from `gh pr create` or CLI `/pr`) was
-  // removed while live `entry.prs` stayed unchanged, force catalog bump and
-  // metadata broadcast so other subscribers converge immediately.
-  const forceNotify =
-    persisted.removed === true &&
-    revBeforeBridge !== undefined &&
-    bridge.getSessionCatalogVersion?.().revision === revBeforeBridge;
+  // removed while this session's live `entry.prs` did not remove it, force a
+  // catalog bump and metadata broadcast even when a concurrent rename or
+  // unrelated session already advanced the global catalog revision.
+  const forceNotify = persisted.removed === true && !liveRemoved;
   if (forceNotify) {
     bridge.setSessionPrs?.(sessionId, persisted.prs, { forceNotify: true });
   } else {
@@ -809,7 +897,6 @@ export function reconcileLiveSessionPrs(
 export async function persistAcpSessionPrMetadata(
   prFilePath: string,
   bridge: {
-    getSessionCatalogVersion?: () => { revision: number };
     setSessionPrs?: (
       sessionId: string,
       prs: Array<ReturnType<typeof toSessionPrInfo>>,
@@ -818,8 +905,14 @@ export async function persistAcpSessionPrMetadata(
   },
   sessionId: string,
   metadata: Record<string, unknown>,
-  revBeforeBridge: number | undefined,
-): Promise<Array<ReturnType<typeof toSessionPrInfo>> | undefined> {
+  liveRemoved: boolean,
+): Promise<
+  | {
+      prs: Array<ReturnType<typeof toSessionPrInfo>>;
+      unboundPr?: ReturnType<typeof toSessionPrInfo>;
+    }
+  | undefined
+> {
   const boundPr = metadata['pr'];
   if (
     boundPr !== null &&
@@ -842,8 +935,8 @@ export async function persistAcpSessionPrMetadata(
       },
     });
     if (persisted !== undefined) {
-      reconcileLiveSessionPrs(bridge, sessionId, persisted, revBeforeBridge);
-      return persisted.prs;
+      reconcileLiveSessionPrs(bridge, sessionId, persisted, liveRemoved);
+      return { prs: persisted.prs };
     }
     return undefined;
   }
@@ -863,8 +956,11 @@ export async function persistAcpSessionPrMetadata(
       },
     });
     if (persisted !== undefined) {
-      reconcileLiveSessionPrs(bridge, sessionId, persisted, revBeforeBridge);
-      return persisted.prs;
+      reconcileLiveSessionPrs(bridge, sessionId, persisted, liveRemoved);
+      return {
+        prs: persisted.prs,
+        ...(persisted.removedPr ? { unboundPr: persisted.removedPr } : {}),
+      };
     }
   }
   return undefined;

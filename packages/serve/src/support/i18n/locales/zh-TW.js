@@ -1391,6 +1391,8 @@ export default {
     '已取消綁定本會話的 PR #{{number}}：{{url}}',
   'PR #{{number}} is not bound to this session.':
     'PR #{{number}} 未綁定到本會話。',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    '本會話上的 PR #{{number}} 綁定的是其他 URL：{{url}}',
   'Failed to unbind PR #{{number}}: {{message}}':
     '取消綁定 PR #{{number}} 失敗：{{message}}',
   'Could not read the PR bindings for this session.':

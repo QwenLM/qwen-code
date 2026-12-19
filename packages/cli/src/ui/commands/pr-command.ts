@@ -185,12 +185,24 @@ export const prCommand: SlashCommand = {
           };
         }
         if (!result.removed || !result.removedPr) {
+          const boundSameNumber =
+            target.url !== undefined
+              ? result.prs.find((entry) => entry.number === target.number)
+              : undefined;
           return {
             type: 'message',
             messageType: 'error',
-            content: t('PR #{{number}} is not bound to this session.', {
-              number: String(target.number),
-            }),
+            content: boundSameNumber
+              ? t(
+                  'PR #{{number}} is bound to a different URL on this session: {{url}}',
+                  {
+                    number: String(target.number),
+                    url: boundSameNumber.url,
+                  },
+                )
+              : t('PR #{{number}} is not bound to this session.', {
+                  number: String(target.number),
+                }),
           };
         }
         try {

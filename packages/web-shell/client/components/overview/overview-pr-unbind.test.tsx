@@ -233,4 +233,85 @@ describe('SessionOverviewPanel PR unbind', () => {
       document.querySelector('button[aria-label="Remove PR #100"]'),
     ).not.toBeNull();
   });
+
+  it('hides remove controls without session_pr_unbind and surfaces error when response omits prs (R1-22)', async () => {
+    const pr1 = {
+      number: 100,
+      url: 'https://github.com/QwenLM/qwen-code/pull/100',
+      state: 'open' as const,
+    };
+    connectionState.capabilities = {
+      qwenCodeVersion: '0.30.1',
+      features: ['workspace_session_metadata'],
+      workspaces: [{ id: 'w0', cwd: '/w', primary: true, trusted: true }],
+    };
+    sessionsState.sessions = [
+      {
+        sessionId: 's1',
+        workspaceCwd: '/w',
+        displayName: 'One',
+        updatedAt: '2026-12-15T10:00:00.000Z',
+        prs: [pr1],
+      },
+    ];
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <SessionOverviewPanel onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+
+    const row = container.querySelector('tbody tr')!;
+    const bindBtn = Array.from(row.querySelectorAll('button')).find(
+      (btn) => btn.getAttribute('aria-label') === 'Bind PR',
+    )!;
+    act(() => click(bindBtn));
+    expect(
+      document.querySelector('button[aria-label="Remove PR #100"]'),
+    ).toBeNull();
+    act(() => root!.unmount());
+
+    // Re-render with capability enabled and daemon returning `{}` (missing prs).
+    connectionState.capabilities = {
+      qwenCodeVersion: '0.30.1',
+      features: ['workspace_session_metadata', 'session_pr_unbind'],
+      workspaces: [{ id: 'w0', cwd: '/w', primary: true, trusted: true }],
+    };
+    workspaceActions.unbindSessionPr.mockResolvedValueOnce({});
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <SessionOverviewPanel onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+    await flushAsync();
+    const row2 = container.querySelector('tbody tr')!;
+    const bindBtn2 = Array.from(row2.querySelectorAll('button')).find(
+      (btn) => btn.getAttribute('aria-label') === 'Bind PR',
+    )!;
+    act(() => click(bindBtn2));
+    act(() =>
+      click(
+        document.querySelector<HTMLButtonElement>(
+          'button[aria-label="Remove PR #100"]',
+        )!,
+      ),
+    );
+    await flushAsync();
+
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'Unbind PR failed',
+    );
+    expect(
+      document.querySelector('button[aria-label="Remove PR #100"]'),
+    ).not.toBeNull();
+  });
 });

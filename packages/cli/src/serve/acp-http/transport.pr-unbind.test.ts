@@ -78,14 +78,17 @@ describe('ACP _qwen/session/update_metadata PR unbind', () => {
       setSessionPrs,
       updateSessionMetadata: (_id: string, metadata: SessionMetadataUpdate) => {
         if (metadata.unbindPr) {
+          const removed = livePrs.find(
+            (p) => p.number === metadata.unbindPr!.number,
+          );
           const next = livePrs.filter(
             (p) => p.number !== metadata.unbindPr!.number,
           );
-          if (next.length !== livePrs.length) {
+          if (removed) {
             livePrs = next;
             catalogRevision += 1;
           }
-          return { prs: next };
+          return { prs: next, ...(removed ? { unboundPr: removed } : {}) };
         }
         return { prs: livePrs };
       },
@@ -211,12 +214,39 @@ describe('ACP _qwen/session/update_metadata PR unbind', () => {
     });
     await waitUntil(() => frames.some((f) => f['id'] === 3));
     expect(
-      (
-        frames.find((f) => f['id'] === 3)?.['result'] as {
-          prs?: SessionPrInfo[];
-        }
-      )?.prs,
-    ).toEqual([]);
+      frames.find((f) => f['id'] === 3)?.['result'] as {
+        prs?: SessionPrInfo[];
+        unboundPr?: SessionPrInfo;
+      },
+    ).toMatchObject({
+      prs: [],
+      unboundPr: { number: 9100, url: 'https://github.com/o/r/pull/9100' },
+    });
     expect(await readSessionPrs(sidecarPath)).toEqual([]);
+
+    // R1-15: corrupt sidecar rejects ACP unbind without dropping live bindings.
+    livePrs = [{ number: 9200, url: 'https://github.com/o/r/pull/9200' }];
+    await fs.writeFile(sidecarPath, '{corrupt', 'utf8');
+    await dispatcher.handle(conn, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: '_qwen/session/update_metadata',
+      params: {
+        sessionId,
+        metadata: { unbindPr: { number: 9200 } },
+      },
+    });
+    await waitUntil(() => frames.some((f) => f['id'] === 4));
+    expect(frames.find((f) => f['id'] === 4)?.['error']).toMatchObject({
+      data: {
+        httpStatus: 400,
+        errorKind: 'invalid_metadata',
+        field: 'unbindPr',
+      },
+    });
+    expect(livePrs).toEqual([
+      { number: 9200, url: 'https://github.com/o/r/pull/9200' },
+    ]);
+    expect(await fs.readFile(sidecarPath, 'utf8')).toBe('{corrupt');
   });
 });

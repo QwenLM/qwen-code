@@ -1550,6 +1550,8 @@ export default {
     'Unbound PR #{{number}} from this session: {{url}}',
   'PR #{{number}} is not bound to this session.':
     'PR #{{number}} is not bound to this session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} is bound to a different URL on this session: {{url}}',
   'Failed to unbind PR #{{number}}: {{message}}':
     'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':

@@ -149,6 +149,7 @@ export const MUST_TRANSLATE_KEYS = [
   'Failed to bind PR #{{number}}: {{message}}',
   'Unbound PR #{{number}} from this session: {{url}}',
   'PR #{{number}} is not bound to this session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}',
   'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',

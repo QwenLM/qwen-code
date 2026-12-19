@@ -1636,6 +1636,8 @@ export interface SessionMetadataUpdate {
   unbindPr?: SessionPrUnbindTarget;
   /** Full binding list after the update (return value only; ignored on input). */
   prs?: SessionPrInfo[];
+  /** Removed PR binding when `unbindPr` matched a live entry (return value only). */
+  unboundPr?: SessionPrInfo;
 }
 
 export type {

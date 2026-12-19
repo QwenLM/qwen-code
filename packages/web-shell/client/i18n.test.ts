@@ -2036,6 +2036,7 @@ const PR_COMMAND_MESSAGE_KEYS = [
   'prCommand.bindFailedWithMessage',
   'prCommand.unbound',
   'prCommand.notBound',
+  'prCommand.urlMismatch',
   'prCommand.unbindFailed',
   'prCommand.unbindFailedWithMessage',
   'prCommand.unbindUnsupported',

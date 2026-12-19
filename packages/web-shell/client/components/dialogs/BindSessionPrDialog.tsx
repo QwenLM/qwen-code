@@ -75,8 +75,14 @@ export function useSessionPrBindController<
   getWorkspaceCwd: (session: TSession) => string | undefined;
   client: Pick<DaemonClient, 'workspaceByCwd' | 'updateSessionMetadata'>;
   actions: Pick<DaemonSessionActions, 'bindSessionPr' | 'unbindSessionPr'>;
-  onSuccessRefresh: (workspaceCwd?: string) => void;
+  onSuccessRefresh: (workspaceCwd?: string) => void | Promise<void>;
   onErrorRefresh: (workspaceCwd?: string) => void;
+  /** Optional guard (e.g. batch operation busy) preventing new mutations. */
+  canMutate?: boolean;
+  /** Optional wrapper around the async mutation (e.g. panel row `runBusy`). */
+  wrapMutation?: (session: TSession, run: () => Promise<void>) => void;
+  /** Optional callback when a mutation fails after the dialog was dismissed/reopened. */
+  onSupersededError?: (message: string) => void;
   t: (key: string) => string;
 }) {
   const {
@@ -86,6 +92,9 @@ export function useSessionPrBindController<
     actions,
     onSuccessRefresh,
     onErrorRefresh,
+    canMutate = true,
+    wrapMutation,
+    onSupersededError,
     t,
   } = params;
   const [candidate, setCandidate] = useState<TSession | null>(null);
@@ -118,60 +127,83 @@ export function useSessionPrBindController<
         | { kind: 'bind'; pr: BindSessionPrPayload }
         | { kind: 'unbind'; pr: UnbindSessionPrPayload },
     ) => {
-      if (!candidate || submitting || unbindingPrNumber !== null) return;
+      if (
+        !candidate ||
+        !canMutate ||
+        submitting ||
+        unbindingPrNumber !== null
+      ) {
+        return;
+      }
+      const target = candidate;
       const request = ++requestRef.current;
-      const workspaceCwd = getWorkspaceCwd(candidate);
-      if (mutation.kind === 'bind') setSubmitting(true);
-      else setUnbindingPrNumber(mutation.pr.number);
-      setError(undefined);
-      runSessionPrMetadataUpdate({
-        isCurrentSession: isCurrentSession(candidate),
-        sessionId: candidate.sessionId,
-        workspaceCwd,
-        client,
-        actions,
-        mutation,
-      })
-        .then((result) => {
-          onSuccessRefresh(workspaceCwd);
-          if (requestRef.current !== request) return;
-          if (mutation.kind === 'bind') {
-            setCandidate(null);
-            setSubmitting(false);
-          } else {
-            if (Array.isArray(result.prs)) {
-              setCandidate((prev) =>
-                prev ? { ...prev, prs: result.prs } : null,
-              );
+      const workspaceCwd = getWorkspaceCwd(target);
+      const execute = async () => {
+        if (mutation.kind === 'bind') setSubmitting(true);
+        else setUnbindingPrNumber(mutation.pr.number);
+        setError(undefined);
+        try {
+          const result = await runSessionPrMetadataUpdate({
+            isCurrentSession: isCurrentSession(target),
+            sessionId: target.sessionId,
+            workspaceCwd,
+            client,
+            actions,
+            mutation,
+          });
+          if (requestRef.current === request) {
+            if (mutation.kind === 'bind') {
+              setCandidate(null);
+              setSubmitting(false);
             } else {
-              setError(t('sessionsOverview.unbindPrFailed'));
+              if (Array.isArray(result.prs)) {
+                setCandidate((prev) =>
+                  prev ? { ...prev, prs: result.prs } : null,
+                );
+              } else {
+                setError(t('sessionsOverview.unbindPrFailed'));
+              }
+              setUnbindingPrNumber(null);
             }
-            setUnbindingPrNumber(null);
           }
-        })
-        .catch((err: unknown) => {
+          await onSuccessRefresh(workspaceCwd);
+        } catch (err: unknown) {
           onErrorRefresh(workspaceCwd);
-          if (requestRef.current !== request) return;
           const base =
             mutation.kind === 'bind'
               ? t('sessionsOverview.bindPrFailed')
               : t('sessionsOverview.unbindPrFailed');
-          setError(err instanceof Error ? `${base}: ${err.message}` : base);
-          setSubmitting(false);
-          setUnbindingPrNumber(null);
-        });
+          const message =
+            err instanceof Error ? `${base}: ${err.message}` : base;
+          if (requestRef.current === request) {
+            setError(message);
+            setSubmitting(false);
+            setUnbindingPrNumber(null);
+          } else {
+            onSupersededError?.(message);
+          }
+        }
+      };
+      if (wrapMutation) {
+        wrapMutation(target, execute);
+      } else {
+        void execute();
+      }
     },
     [
       actions,
+      canMutate,
       candidate,
       client,
       getWorkspaceCwd,
       isCurrentSession,
       onErrorRefresh,
       onSuccessRefresh,
+      onSupersededError,
       submitting,
       t,
       unbindingPrNumber,
+      wrapMutation,
     ],
   );
 
@@ -184,16 +216,28 @@ export function useSessionPrBindController<
     [runMutation],
   );
 
-  return {
-    candidate,
-    submitting,
-    unbindingPrNumber,
-    error,
-    open,
-    close,
-    submitBind,
-    submitUnbind,
-  };
+  return useMemo(
+    () => ({
+      candidate,
+      submitting,
+      unbindingPrNumber,
+      error,
+      open,
+      close,
+      submitBind,
+      submitUnbind,
+    }),
+    [
+      candidate,
+      close,
+      error,
+      open,
+      submitBind,
+      submitUnbind,
+      submitting,
+      unbindingPrNumber,
+    ],
+  );
 }
 
 function prRepoLabel(url: string): string | undefined {

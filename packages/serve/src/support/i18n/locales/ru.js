@@ -1111,6 +1111,8 @@ export default {
     'PR #{{number}} отвязан от этой сессии: {{url}}',
   'PR #{{number}} is not bound to this session.':
     'PR #{{number}} не привязан к этой сессии.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} привязан к другому URL в этой сессии: {{url}}',
   'Failed to unbind PR #{{number}}: {{message}}':
     'Не удалось отвязать PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':

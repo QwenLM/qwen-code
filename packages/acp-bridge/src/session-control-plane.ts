@@ -14068,6 +14068,7 @@ export function createSessionControlPlane(
             ) {
               return;
             }
+            entry.displayName = displayName;
             entry.events.publish({
               type: 'session_metadata_updated',
               data: { sessionId, displayName, titleSource: 'auto' },
@@ -14253,12 +14254,14 @@ export function createSessionControlPlane(
           }
         }
       }
+      let removedLivePr: SessionPrInfo | undefined;
       if (metadata.unbindPr !== undefined) {
         const { next, removed } = applySessionPrUnbind(
           entry.prs ?? [],
           metadata.unbindPr,
         );
         if (removed) {
+          removedLivePr = removed;
           entry.prs = next;
           markSessionCatalogChanged();
           writeStderrLine(
@@ -14295,6 +14298,7 @@ export function createSessionControlPlane(
           : metadata.unbindPr !== undefined
             ? { prs: [] }
             : {}),
+        ...(removedLivePr ? { unboundPr: removedLivePr } : {}),
       };
     },
 

@@ -450,6 +450,8 @@ export const RU_PART4: Record<
     `PR #${v?.number ?? ''} отвязан от этой сессии: ${v?.url ?? ''}`,
   'prCommand.notBound': (v) =>
     `PR #${v?.number ?? ''} не привязан к этой сессии.`,
+  'prCommand.urlMismatch': (v) =>
+    `PR #${v?.number ?? ''} привязан к другому URL в этой сессии: ${v?.url ?? ''}`,
   'prCommand.unbindFailed': (v) =>
     `Не удалось отвязать PR #${v?.number ?? ''}.`,
   'prCommand.unbindFailedWithMessage': (v) =>

@@ -25,7 +25,7 @@ A mistaken PR binding creates real downstream side effects beyond a cluttered si
 
 ## Scope Boundaries
 
-- **No permanent blocklist / suppression schema**: Manually bound PRs stay removed permanently. Bindings inferred from a worktree convention (`pr-<N>`) or `/review <N>` transcript mentions can still be re-discovered if an operator explicitly triggers the on-demand `POST /sessions/backfill-prs` route. Adding a separate suppression table is out of scope.
+- **No permanent blocklist / suppression schema**: Manually bound PRs stay removed permanently, and live prompt admission (`/review <other>` / `/verify-pr <other>`) skips worktree-convention (`pr-<N>`) re-discovery so an explicitly unbound convention PR is not silently resurrected. Bindings inferred from a worktree convention (`pr-<N>`) or `/review <N>` transcript mentions can still be re-discovered if an operator explicitly triggers the on-demand `POST /sessions/backfill-prs` route. Adding a separate suppression table is out of scope.
 - **No hover-tooltip delete button**: `SessionDetailsTooltip` remains read-only to avoid accidental clicks during hover preview.
 - **No Managed Agent equivalent**: `session_pr_unbind` is a daemon-local capability (`NO_MANAGED_EQUIVALENT`), matching `workspace_session_metadata` and `session_pr_refresh`.
 
@@ -48,16 +48,17 @@ Extend `SessionService.emitSessionPrBound` to accept an optional `action?: 'bind
 - **Capability**: Register `session_pr_unbind: { since: 'v1' }` in `SERVE_CAPABILITY_REGISTRY` as an always-on local daemon baseline capability (omitted from hosted persona, marked `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`, mapped to `[]` in `chat-capabilities.ts`).
 - **Metadata input**: Add `SessionPrUnbindInput = { number: number; url?: string }` and optional `unbindPr?: SessionPrUnbindInput` to `SessionMetadataInput` and `SessionMetadataUpdate`.
 - **Mutual exclusion**: Combining `pr` and `unbindPr` in the same request is rejected with `400 invalid_metadata` (`field: 'unbindPr'`).
-- **Empty `prs` preservation**: Update `DaemonClient.updateSessionMetadata` so an explicit empty `body.prs: []` returns `result.prs = []` (while still omitting `result.prs` if a non-empty array had every entry rejected by `isDaemonSessionPrInfo`).
+- **Empty `prs` and `unboundPr` preservation**: Update `DaemonClient.updateSessionMetadata` so an explicit empty `body.prs: []` returns `result.prs = []` (while still omitting `result.prs` if a non-empty array had every entry rejected by `isDaemonSessionPrInfo`), and preserve a validated `unboundPr` entry when a binding was removed.
 - **Bridge**:
-  - `updateSessionMetadata` validates `unbindPr` upfront before any mutation, removes the matching entry from `entry.prs`, marks the session catalog changed, writes a stderr audit line, and publishes `session_metadata_updated` with the remaining `prs` array (including `[]`) while echoing the current `displayName`.
-  - `bridgeClient` handles `action: 'unbind'` on `qwen/notify/session/pr-binding` by removing the matching entry from `entry.prs`, marking the catalog changed, and publishing `session_metadata_updated`.
+  - `updateSessionMetadata` validates `unbindPr` upfront before any mutation, removes the matching entry from `entry.prs`, marks the session catalog changed, writes a stderr audit line, publishes `session_metadata_updated` with the remaining `prs` array (including `[]`) while echoing the current `displayName`, and returns `unboundPr` when a live entry was removed.
+  - `bridgeClient` keeps `entry.displayName` synchronized on `qwen/notify/session/title-update` (and `initializeSessionTitle`) so unbind events on auto-titled sessions never blank the title in SDK reducers, and handles `action: 'unbind'` on `qwen/notify/session/pr-binding` by removing the matching entry from `entry.prs`, marking the catalog changed, and publishing `session_metadata_updated`.
 
 ### Daemon Routes (`packages/cli`)
 
-- `PATCH /session/:id/metadata` (live-session-owner scoped): Parses `unbindPr`, rejects `pr` + `unbindPr`, does not short-circuit into `initialDisplayName`, hydrates persisted `prs`, calls `bridge.updateSessionMetadata`, persists via `removeSessionPr` on the active sidecar, reconciles `bridge.setSessionPrs`, invalidates active session lists, and returns `{ sessionId, ...effective, prs: persistedPrs }`.
-- `PATCH /workspaces/:workspace/session/:id/metadata` (selected-runtime / persisted-workspace scoped): Same validation and live handling, plus persisted fallback for non-live active and archived sessions (removes from the located archive state's sidecar, bumps catalog revision, and invalidates active + archived session lists). Acquires `archiveCoordinator.runSharedMany` (not `runExclusiveMany`) because metadata/PR mutations do not move session files, avoiding spurious 409 conflicts with concurrent live readers while remaining mutually excluded from archive/unarchive/delete.
-- ACP `_qwen/session/update_metadata` (`acp-http/dispatch.ts`): Persists `unbindPr` via `removeSessionPr`, reconciles `bridge.setSessionPrs`, and returns the authoritative `prs`.
+- `PATCH /session/:id/metadata` (live-session-owner scoped): Parses `unbindPr`, rejects `pr` + `unbindPr`, does not short-circuit into `initialDisplayName`, pre-checks that the PR sidecar is readable (rejecting corrupt sidecars with `400 invalid_metadata` before mutating bridge memory), hydrates persisted `prs`, calls `bridge.updateSessionMetadata`, persists via `removeSessionPr` on the active sidecar, reconciles `bridge.setSessionPrs` (forcing notification based on whether this session's live entry removed the target rather than global catalog revision), invalidates active session lists, and returns `{ sessionId, ...effective, prs: persistedPrs, unboundPr? }`.
+- `PATCH /workspaces/:workspace/session/:id/metadata` (selected-runtime / persisted-workspace scoped): Same validation, corrupt-sidecar rejection, and live handling, plus persisted fallback for non-live active and archived sessions (removes from the located archive state's sidecar, bumps catalog revision, and invalidates active + archived session lists). Acquires `archiveCoordinator.runSharedMany` (not `runExclusiveMany`) because metadata/PR mutations do not move session files, avoiding spurious 409 conflicts with concurrent live readers while remaining mutually excluded from archive/unarchive/delete.
+- `GET /session/:id/status`: Merges persisted sidecar PR bindings with live-only bindings so out-of-band bindings (`gh pr create`, child CLI `/pr`) appear immediately without clobbering just-bound live entries.
+- ACP `_qwen/session/update_metadata` (`acp-http/dispatch.ts`): Applies the same corrupt-sidecar pre-check, persists `unbindPr` via `removeSessionPr`, reconciles `bridge.setSessionPrs`, and returns the authoritative `prs` and `unboundPr`.
 
 ### Web Shell UI (`packages/web-shell`)
 
@@ -73,8 +74,8 @@ Extend `SessionService.emitSessionPrBound` to accept an optional `action?: 'bind
   - Shorthand: `/pr ~123`, `/pr ~#123`, `/pr ~ 123`, `/pr ~https://...`
   - Verb form: `/pr unbind 123`, `/pr unbind #123`, `/pr unbind https://...`, and `remove` alias.
 - Unbinding never invokes `gh` — bare numbers match directly against the session's bound PRs (working offline and for closed/merged PRs), while URL inputs additionally verify canonical URL equality.
-- Web Shell checks `session_pr_unbind` before calling the daemon and returns a clear unsupported message against older daemons.
-- Both Web Shell and CLI report distinct messages for unbound success, not-bound target, unreadable sidecar, invalid syntax, and write errors.
+- Web Shell checks `session_pr_unbind` before calling the daemon, sends `unbindPr` directly without gating on potentially stale live status lists, relies on the returned `unboundPr`/`prs` for authoritative outcome reporting, and returns a clear unsupported message against older daemons.
+- Both Web Shell and CLI report distinct messages for unbound success, same-number URL mismatch (naming the bound URL), not-bound target, unreadable sidecar, invalid syntax, and write errors.
 
 ## Validation Plan and Acceptance Criteria
 

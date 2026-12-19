@@ -3563,6 +3563,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
           `Unbound PR #${v?.number ?? ''} from this session: ${v?.url ?? ''}`,
         'prCommand.notBound': (v) =>
           `PR #${v?.number ?? ''} is not bound to this session.`,
+        'prCommand.urlMismatch': (v) =>
+          `PR #${v?.number ?? ''} is bound to a different URL on this session: ${v?.url ?? ''}`,
         'prCommand.unbindFailed': (v) =>
           `Failed to unbind PR #${v?.number ?? ''}.`,
         'prCommand.unbindFailedWithMessage': (v) =>

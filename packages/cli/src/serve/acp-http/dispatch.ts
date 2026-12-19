@@ -29,7 +29,10 @@ import {
   SessionOrganizationError,
 } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
-import { persistAcpSessionPrMetadata } from '../routes/session-pr-bindings.js';
+import {
+  assertAcpSessionPrSidecarReadableForUnbind,
+  persistAcpSessionPrMetadata,
+} from '../routes/session-pr-bindings.js';
 import { SESSION_WRITER_RPC_CODES } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { IMAGE_CAPABILITY } from '@qwen-code/qwen-code-core/services/visionBridge/image-capability.js';
@@ -3626,11 +3629,13 @@ export class AcpDispatcher {
             // is best-effort: readSessionPrs rethrows non-ENOENT I/O errors
             // (EISDIR/EACCES/EIO), and an unreadable sidecar must degrade the
             // event's history, not block a pr-less rename.
+            const prSidecarPath = service.getPrSessionPathForArchiveState(
+              sessionId,
+              'active',
+            );
             let hydratedPrs: Awaited<ReturnType<typeof readSessionPrs>>;
             try {
-              hydratedPrs = await readSessionPrs(
-                service.getPrSessionPathForArchiveState(sessionId, 'active'),
-              );
+              hydratedPrs = await readSessionPrs(prSidecarPath);
             } catch {
               hydratedPrs = null;
             }
@@ -3639,8 +3644,10 @@ export class AcpDispatcher {
             }
             let result: ReturnType<HttpAcpBridge['updateSessionMetadata']>;
             try {
-              const revBeforeBridge =
-                this.bridge.getSessionCatalogVersion?.().revision;
+              await assertAcpSessionPrSidecarReadableForUnbind(
+                prSidecarPath,
+                metadata,
+              );
               result = this.bridge.updateSessionMetadata(
                 sessionId,
                 metadata as unknown as Parameters<
@@ -3648,15 +3655,20 @@ export class AcpDispatcher {
                 >[1],
                 this.sessionCtx(conn, sessionId, loopback),
               );
-              const persistedPrs = await persistAcpSessionPrMetadata(
-                service.getPrSessionPathForArchiveState(sessionId, 'active'),
+              const persisted = await persistAcpSessionPrMetadata(
+                prSidecarPath,
                 this.bridge,
                 sessionId,
                 metadata,
-                revBeforeBridge,
+                Boolean(result.unboundPr),
               );
-              if (persistedPrs !== undefined) {
-                result = { ...result, prs: persistedPrs };
+              if (persisted !== undefined) {
+                const unboundPr = persisted.unboundPr ?? result.unboundPr;
+                result = {
+                  ...result,
+                  prs: persisted.prs,
+                  ...(unboundPr ? { unboundPr } : {}),
+                };
               }
             } finally {
               this.sessionListCache().reconcileActiveSession(sessionId);

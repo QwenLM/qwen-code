@@ -295,4 +295,114 @@ describe('WebShellSidebar unbind PR', () => {
       document.querySelector('button[aria-label="Remove PR #200"]'),
     ).toBeNull();
   });
+
+  it('routes non-current session unbinds through workspaceByCwd without calling actions.unbindSessionPr (R1-23)', async () => {
+    const caps = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+        'session_pr_unbind',
+      ],
+      workspaces: [
+        { id: 'w0', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
+    connection.sessionId = 'current-session';
+    connection.capabilities = caps;
+    workspace.capabilities = caps;
+    const pr2 = {
+      number: 200,
+      url: 'https://github.com/QwenLM/qwen-code/pull/200',
+      state: 'open' as const,
+    };
+    const scopedUpdate = vi
+      .fn()
+      .mockResolvedValueOnce({ sessionId: 's1', prs: [] });
+    const workspaceByCwdSpy = vi.fn(() => ({
+      updateSessionMetadata: scopedUpdate,
+    }));
+    workspace.client.workspaceByCwd = workspaceByCwdSpy as never;
+    active.sessions = [
+      makeSession('s1', { workspaceCwd: '/tmp/project', prs: [pr2] }),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    act(() => click(menuItem(menu, 'Bind PR')!));
+    await flushSidebar();
+    act(() =>
+      click(
+        document.querySelector<HTMLButtonElement>(
+          'button[aria-label="Remove PR #200"]',
+        )!,
+      ),
+    );
+    await flushSidebar();
+
+    expect(workspaceByCwdSpy).toHaveBeenCalledWith('/tmp/project');
+    expect(scopedUpdate).toHaveBeenCalledWith('s1', {
+      unbindPr: { number: 200, url: pr2.url },
+    });
+    expect(mocks.actions.unbindSessionPr).not.toHaveBeenCalled();
+    expect(
+      document.querySelector('button[aria-label="Remove PR #200"]'),
+    ).toBeNull();
+  });
+
+  it('surfaces error and re-enables dialog controls when unbind rejects (R1-24)', async () => {
+    const caps = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+        'session_pr_unbind',
+      ],
+      workspaces: [
+        { id: 'w0', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
+    connection.capabilities = caps;
+    workspace.capabilities = caps;
+    const pr2 = {
+      number: 200,
+      url: 'https://github.com/QwenLM/qwen-code/pull/200',
+      state: 'open' as const,
+    };
+    mocks.actions.unbindSessionPr.mockRejectedValueOnce(new Error('locked'));
+    active.sessions = [
+      makeSession('s1', { workspaceCwd: '/tmp/project', prs: [pr2] }),
+    ];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+
+    const menu = await openSessionMenu();
+    act(() => click(menuItem(menu, 'Bind PR')!));
+    await flushSidebar();
+    act(() =>
+      click(
+        document.querySelector<HTMLButtonElement>(
+          'button[aria-label="Remove PR #200"]',
+        )!,
+      ),
+    );
+    await flushSidebar();
+
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      'Unbind PR failed: locked',
+    );
+    expect(
+      document.querySelector<HTMLInputElement>('input[aria-label="Bind PR"]')!
+        .disabled,
+    ).toBe(false);
+    expect(
+      document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Remove PR #200"]',
+      )!.disabled,
+    ).toBe(false);
+    expect(refreshWorkspace).toHaveBeenCalledWith('/tmp/project');
+  });
 });

@@ -1059,6 +1059,8 @@ export default {
     'PR #{{number}} desvinculado desta sessão: {{url}}',
   'PR #{{number}} is not bound to this session.':
     'O PR #{{number}} não está vinculado a esta sessão.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'O PR #{{number}} está vinculado a uma URL diferente nesta sessão: {{url}}',
   'Failed to unbind PR #{{number}}: {{message}}':
     'Falha ao desvincular o PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':

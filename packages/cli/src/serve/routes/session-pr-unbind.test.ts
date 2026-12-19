@@ -17,6 +17,7 @@ import type {
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
+  canonicalSessionPrUrl,
   readSessionPrsDetailed,
   upsertSessionPr,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -86,6 +87,11 @@ describe('session PR unbind routes', () => {
         if (!liveIds.has(sessionId)) {
           throw new SessionNotFoundError(sessionId);
         }
+        let displayName: string | undefined;
+        if (metadata.displayName !== undefined) {
+          displayName = metadata.displayName;
+          catalogRevision += 1;
+        }
         const current = livePrs.get(sessionId) ?? [];
         if (metadata.pr) {
           const next = [
@@ -94,28 +100,44 @@ describe('session PR unbind routes', () => {
           ];
           livePrs.set(sessionId, next);
           catalogRevision += 1;
-          return { prs: next };
+          return {
+            ...(displayName !== undefined ? { displayName } : {}),
+            prs: next,
+          };
         }
         if (metadata.unbindPr) {
-          const next = current.filter(
-            (p) => p.number !== metadata.unbindPr!.number,
-          );
-          if (next.length !== current.length) {
+          const targetCanonical =
+            metadata.unbindPr.url !== undefined
+              ? canonicalSessionPrUrl(metadata.unbindPr.url)
+              : undefined;
+          const matches = (p: SessionPrInfo): boolean =>
+            p.number === metadata.unbindPr!.number &&
+            (targetCanonical === undefined ||
+              canonicalSessionPrUrl(p.url) === targetCanonical);
+          const removed = current.find(matches);
+          const next = current.filter((p) => !matches(p));
+          if (removed) {
             livePrs.set(sessionId, next);
             catalogRevision += 1;
           }
-          return { prs: next };
+          return {
+            ...(displayName !== undefined ? { displayName } : {}),
+            prs: next,
+            ...(removed ? { unboundPr: removed } : {}),
+          };
         }
-        return {};
+        return displayName !== undefined ? { displayName } : {};
       },
     );
     const bridge = {
       hasSession: (id: string) => liveIds.has(id),
       getSessionCatalogVersion: () => ({ revision: catalogRevision }),
-      getSessionSummary: (id: string) =>
-        liveIds.has(id)
-          ? { sessionId: id, workspaceCwd, prs: livePrs.get(id) }
-          : undefined,
+      getSessionSummary: (id: string) => {
+        if (!liveIds.has(id)) {
+          throw new SessionNotFoundError(id);
+        }
+        return { sessionId: id, workspaceCwd, prs: livePrs.get(id) };
+      },
       listSessions: () =>
         Array.from(liveIds).map((sessionId) => ({
           sessionId,
@@ -175,6 +197,7 @@ describe('session PR unbind routes', () => {
     const service = new SessionService(workspaceCwd, { runtimeBaseDir });
     return {
       app,
+      registry,
       archiveCoordinator,
       service,
       livePrs,
@@ -216,7 +239,14 @@ describe('session PR unbind routes', () => {
         },
       });
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ sessionId: SESSION_LIVE, prs: [] });
+    expect(res.body).toEqual({
+      sessionId: SESSION_LIVE,
+      prs: [],
+      unboundPr: expect.objectContaining({
+        number: 42,
+        url: 'https://github.com/QwenLM/qwen-code/pull/42',
+      }),
+    });
     expect(f.setSessionPrs).toHaveBeenCalledWith(SESSION_LIVE, []);
     expect(await readSessionPrsDetailed(sidecarPath)).toEqual({
       status: 'ok',
@@ -337,6 +367,24 @@ describe('session PR unbind routes', () => {
       field: 'unbindPr',
     });
 
+    // R1-12: pin control-char, oversized, non-string URL, array, and non-integer guards.
+    for (const badPayload of [
+      { number: 10, url: 'https://github.com/o/r/pull/10\nforged' },
+      { number: 10, url: `https://github.com/o/r/pull/${'1'.repeat(2049)}` },
+      { number: 10, url: 42 },
+      [],
+      { number: 1.5 },
+    ]) {
+      const rejected = await request(f.app)
+        .patch(`/session/${SESSION_LIVE}/metadata`)
+        .send({ unbindPr: badPayload });
+      expect(rejected.status).toBe(400);
+      expect(rejected.body).toMatchObject({
+        code: 'invalid_metadata',
+        field: 'unbindPr',
+      });
+    }
+
     const withInit = await request(f.app)
       .patch(`/session/${SESSION_LIVE}/metadata`)
       .send({
@@ -348,12 +396,13 @@ describe('session PR unbind routes', () => {
     expect(f.updateSessionMetadata).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves a corrupt sidecar untouched and preserves surviving live bindings', async () => {
+  it('rejects corrupt-sidecar unbind with 400 invalid_metadata without dropping live bindings on both REST routes (R1-13, R1-14)', async () => {
     const f = makeFixture(new Set([SESSION_LIVE]));
-    f.livePrs.set(SESSION_LIVE, [
+    const initialLive = [
       { number: 10, url: 'https://github.com/o/r/pull/10' },
       { number: 20, url: 'https://github.com/o/r/pull/20' },
-    ]);
+    ];
+    f.livePrs.set(SESSION_LIVE, [...initialLive]);
     const sidecarPath = f.service.getPrSessionPathForArchiveState(
       SESSION_LIVE,
       'active',
@@ -361,14 +410,58 @@ describe('session PR unbind routes', () => {
     await fs.mkdir(path.dirname(sidecarPath), { recursive: true });
     await fs.writeFile(sidecarPath, '{corrupt', 'utf8');
 
-    const res = await request(f.app)
+    const primaryRes = await request(f.app)
       .patch(`/session/${SESSION_LIVE}/metadata`)
       .send({ unbindPr: { number: 10 } });
-    expect(res.status).toBe(200);
-    expect(res.body.prs).toEqual([
-      { number: 20, url: 'https://github.com/o/r/pull/20' },
-    ]);
+    expect(primaryRes.status).toBe(400);
+    expect(primaryRes.body).toMatchObject({
+      code: 'invalid_metadata',
+      field: 'unbindPr',
+    });
+    expect(f.livePrs.get(SESSION_LIVE)).toEqual(initialLive);
+    expect(f.updateSessionMetadata).not.toHaveBeenCalled();
+
+    const encodedWs = encodeURIComponent(workspaceCwd);
+    const workspaceRes = await request(f.app)
+      .patch(`/workspaces/${encodedWs}/session/${SESSION_LIVE}/metadata`)
+      .send({ unbindPr: { number: 10 } });
+    expect(workspaceRes.status).toBe(400);
+    expect(workspaceRes.body).toMatchObject({
+      code: 'invalid_metadata',
+      field: 'unbindPr',
+    });
+    expect(f.livePrs.get(SESSION_LIVE)).toEqual(initialLive);
     expect(await fs.readFile(sidecarPath, 'utf8')).toBe('{corrupt');
+
+    // Non-live persisted session with corrupt sidecar rejects identically.
+    const fOffline = makeFixture(new Set());
+    expect(
+      fOffline.registry.resolveLiveSessionOwner(SESSION_PERSISTED),
+    ).toEqual({ kind: 'not_found' });
+    const offlineSidecar = fOffline.service.getPrSessionPathForArchiveState(
+      SESSION_PERSISTED,
+      'active',
+    );
+    const offlineJsonl = path.join(
+      path.dirname(offlineSidecar),
+      `${SESSION_PERSISTED}.jsonl`,
+    );
+    await fs.mkdir(path.dirname(offlineJsonl), { recursive: true });
+    await fs.writeFile(
+      offlineJsonl,
+      makeChatLine(SESSION_PERSISTED, workspaceCwd),
+      'utf8',
+    );
+    await fs.writeFile(offlineSidecar, '{corrupt', 'utf8');
+    const offlineRes = await request(fOffline.app)
+      .patch(`/workspaces/${encodedWs}/session/${SESSION_PERSISTED}/metadata`)
+      .send({ unbindPr: { number: 10 } });
+    expect(offlineRes.status).toBe(400);
+    expect(offlineRes.body).toMatchObject({
+      code: 'invalid_metadata',
+      field: 'unbindPr',
+    });
+    expect(await fs.readFile(offlineSidecar, 'utf8')).toBe('{corrupt');
   });
 
   it('allows workspace metadata unbind concurrently with shared readers while still rejecting during an exclusive archive lease', async () => {
@@ -408,7 +501,11 @@ describe('session PR unbind routes', () => {
         .patch(`/workspaces/${encodedWs}/session/${SESSION_LIVE}/metadata`)
         .send({ unbindPr: { number: 42 } });
       expect(res.status).toBe(200);
-      expect(res.body).toEqual({ sessionId: SESSION_LIVE, prs: [] });
+      expect(res.body).toEqual({
+        sessionId: SESSION_LIVE,
+        prs: [],
+        unboundPr: expect.objectContaining({ number: 42 }),
+      });
     } finally {
       releaseShared();
       await sharedTask;
@@ -468,13 +565,89 @@ describe('session PR unbind routes', () => {
 
     const res = await request(f.app)
       .patch(`/session/${SESSION_LIVE}/metadata`)
-      .send({ unbindPr: { number: 200 } });
+      .send({ displayName: 'New title', unbindPr: { number: 200 } });
     expect(res.status).toBe(200);
+    expect(res.body.displayName).toBe('New title');
     expect(res.body.prs).toEqual([expect.objectContaining(pr1)]);
+    expect(res.body.unboundPr).toEqual(expect.objectContaining(pr2));
+    // R1-9: even though displayName bumped the global catalog revision, this
+    // session's live entry did not contain #200, so forceNotify must still fire.
     expect(f.setSessionPrs).toHaveBeenCalledWith(
       SESSION_LIVE,
       [expect.objectContaining(pr1)],
       { forceNotify: true },
     );
+
+    // R1-8: no-op unbind and repeated identical bind must NOT pass forceNotify.
+    f.setSessionPrs.mockClear();
+    const noopUnbind = await request(f.app)
+      .patch(`/session/${SESSION_LIVE}/metadata`)
+      .send({ unbindPr: { number: 999 } });
+    expect(noopUnbind.status).toBe(200);
+    expect(noopUnbind.body.unboundPr).toBeUndefined();
+    expect(f.setSessionPrs).toHaveBeenCalledWith(SESSION_LIVE, [
+      expect.objectContaining({ number: 100 }),
+    ]);
+    expect(f.setSessionPrs.mock.calls[0]).toHaveLength(2);
+
+    f.setSessionPrs.mockClear();
+    const repeatBind = await request(f.app)
+      .patch(`/session/${SESSION_LIVE}/metadata`)
+      .send({ pr: pr1 });
+    expect(repeatBind.status).toBe(200);
+    expect(f.setSessionPrs).toHaveBeenCalledWith(SESSION_LIVE, [
+      expect.objectContaining({ number: 100 }),
+    ]);
+    expect(f.setSessionPrs.mock.calls[0]).toHaveLength(2);
+  });
+
+  it('forwards unbindPr.url to preserve cross-repo bindings and merges out-of-band sidecar PRs into GET /session/:id/status (R1-2, R1-10)', async () => {
+    const f = makeFixture(new Set([SESSION_LIVE]));
+    const repoA = {
+      number: 42,
+      url: 'https://github.com/acme/api/pull/42',
+      state: 'open' as const,
+    };
+    const outOfBand = {
+      number: 77,
+      url: 'https://github.com/acme/api/pull/77',
+      state: 'open' as const,
+    };
+    f.livePrs.set(SESSION_LIVE, [repoA]);
+    const sidecarPath = f.service.getPrSessionPathForArchiveState(
+      SESSION_LIVE,
+      'active',
+    );
+    await upsertSessionPr(sidecarPath, { ...repoA, source: 'create' });
+    await upsertSessionPr(sidecarPath, { ...outOfBand, source: 'create' });
+
+    // R1-2: GET /session/:id/status merges out-of-band #77 even when live prs is non-empty.
+    const statusRes = await request(f.app).get(
+      `/session/${SESSION_LIVE}/status`,
+    );
+    expect(statusRes.status).toBe(200);
+    expect(
+      (statusRes.body.prs as Array<{ number: number }>).map((p) => p.number),
+    ).toEqual([42, 77]);
+
+    // R1-10: wrong repo URL for #42 preserves #42 in both live memory and sidecar.
+    f.setSessionPrs.mockClear();
+    const mismatchRes = await request(f.app)
+      .patch(`/session/${SESSION_LIVE}/metadata`)
+      .send({
+        unbindPr: {
+          number: 42,
+          url: 'https://github.com/acme/web/pull/42',
+        },
+      });
+    expect(mismatchRes.status).toBe(200);
+    expect(mismatchRes.body.unboundPr).toBeUndefined();
+    expect(
+      (mismatchRes.body.prs as Array<{ number: number }>).map((p) => p.number),
+    ).toEqual([42, 77]);
+    expect(f.setSessionPrs).toHaveBeenCalledWith(SESSION_LIVE, [
+      expect.objectContaining({ number: 42, url: repoA.url }),
+      expect.objectContaining({ number: 77, url: outOfBand.url }),
+    ]);
   });
 });
