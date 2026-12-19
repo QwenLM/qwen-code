@@ -5,6 +5,7 @@
  */
 
 import { EventEmitter } from 'node:events';
+import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -644,11 +645,9 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
     await put(sessionDir, 'real/sub/deep.ts', 'deep');
     await put(sessionDir, 'top/keep.ts', 'keep');
     await put(sessionDir, 'a/real2/x.ts', 'x');
-    await put(sessionDir, 'src/a.ts', 'a');
     await put(sessionDir, 'other/b.ts', 'b');
     await put(sessionDir, 'uni-real/index.ts', 'u');
     await put(sessionDir, 'uni-other/b.ts', 'ub');
-    await put(sessionDir, 'µdir/a.ts', 'm');
     await put(outsideDir, 'secret.txt', 'secret');
     await fs.symlink(
       path.join(sessionDir, 'uni-real'),
@@ -662,6 +661,10 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       path.join(sessionDir, 'uni-other'),
       path.join(sessionDir, 'μdir'),
     );
+    // Only case-sensitive volumes can hold both spellings of each pair.
+    if (!existsSync(path.join(sessionDir, 'µdir'))) {
+      await put(sessionDir, 'µdir/a.ts', 'm');
+    }
     await fs.symlink(
       path.join(sessionDir, 'real'),
       path.join(sessionDir, 'inlink'),
@@ -674,6 +677,9 @@ describe.skipIf(!binary)('searchGlobDirectoryContainedNative', () => {
       path.join(sessionDir, 'other'),
       path.join(sessionDir, 'SRC'),
     );
+    if (!existsSync(path.join(sessionDir, 'src'))) {
+      await put(sessionDir, 'src/a.ts', 'a');
+    }
     await fs.symlink(sessionDir, path.join(sessionDir, 'loop_self'));
     await fs.symlink(outsideDir, path.join(sessionDir, 'peek'));
 
