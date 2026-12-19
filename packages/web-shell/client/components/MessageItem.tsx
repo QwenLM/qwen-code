@@ -263,6 +263,7 @@ export const MessageItem = memo(function MessageItem({
             messageId={message.id}
             sessionKey={sessionKey}
             sourceRecordIds={message.sourceRecordIds}
+            segmentId={message.segmentId}
             hookTurn={hookTurn}
             content={message.content}
             author={message.author}

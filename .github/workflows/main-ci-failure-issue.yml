@@ -581,7 +581,8 @@ jobs:
     runs-on: 'ubuntu-latest'
     timeout-minutes: 5
     concurrency:
-      group: 'main-ci-failure-issue-${{ github.event.workflow.id }}'
+      # The Java nightly resolver can also close Managed Agent gate reports.
+      group: 'main-ci-failure-issue-${{ contains(fromJSON(''["SDK Java","Managed Agent gate"]''), github.event.workflow.name) && ''managed-java'' || github.event.workflow.id }}'
       cancel-in-progress: false
       queue: 'max'
     permissions:

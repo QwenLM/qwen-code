@@ -9,7 +9,6 @@ import {
   createStreamWithChunks,
   mockChat,
   mockClient,
-  pinLegacyLoop,
   session,
 } from './__tests__/session-test-fixture.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -31,7 +30,6 @@ describe('Session retry-status notifications', () => {
   });
 
   it('announces a retry with a cleaned error summary and clears once after content', async () => {
-    pinLegacyLoop();
     vi.mocked(mockClient.extNotification).mockClear();
     vi.mocked(mockChat.sendMessageStream).mockResolvedValueOnce(
       createStreamWithChunks([
@@ -83,7 +81,6 @@ describe('Session retry-status notifications', () => {
   });
 
   it('clears an active retry when the stream ends without output', async () => {
-    pinLegacyLoop();
     vi.mocked(mockClient.extNotification).mockClear();
     vi.mocked(mockChat.sendMessageStream).mockResolvedValueOnce(
       createStreamWithChunks([

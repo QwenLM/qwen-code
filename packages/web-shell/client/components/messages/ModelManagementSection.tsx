@@ -74,6 +74,12 @@ export interface ModelManagementProps extends WebShellModelManagementOptions {
   onSelectModel: (modelId: string) => void;
   onDeleteModel: (target: ModelDeleteTarget) => void;
   onAddModel: () => void;
+  /** Allow setting the active session model from this list. Defaults to true. */
+  allowSelect?: boolean;
+  /** Explain that the catalog belongs to another workspace. */
+  otherWorkspaceNotice?: boolean;
+  /** Do not mark any row as Current (secondary workspace views). */
+  suppressCurrent?: boolean;
   /** Per-model defaults, when the workspace can edit them. */
   defaults?: ModelDefaultsState;
 }
@@ -147,6 +153,7 @@ function buildEntries(
   configurations: DaemonModelConfiguration[],
   currentModelId: string | undefined,
   preferences: DaemonModelPreferenceRow[],
+  suppressCurrent = false,
 ): ModelEntry[] {
   const displayProviders = providers.map((provider) => ({
     ...provider,
@@ -197,7 +204,9 @@ function buildEntries(
       (model) => !isDiscontinuedSettingsModel(provider, model),
     );
   }
-  const currentRowKey = findCurrentRowKey(providers, currentModelId);
+  const currentRowKey = suppressCurrent
+    ? undefined
+    : findCurrentRowKey(providers, currentModelId);
   const byKey = new Map(preferences.map((row) => [row.key, row]));
   // Daemons that predate `preferenceKey` cannot be joined; leave defaults off
   // rather than list every model twice.
@@ -268,7 +277,8 @@ function buildEntries(
         name: row.name,
         modelId: row.modelId,
         host: host ?? row.authType,
-        current: row.isCurrent && currentRowKey === undefined,
+        current:
+          !suppressCurrent && row.isCurrent && currentRowKey === undefined,
         contextLimit: row.contextLimit,
         canSelect: false,
         preferences: row,
@@ -329,6 +339,9 @@ export function ModelManagementSection({
   onSelectModel,
   onDeleteModel,
   onAddModel,
+  allowSelect = true,
+  otherWorkspaceNotice = false,
+  suppressCurrent = false,
   defaults: defaultsState,
 }: ModelManagementProps) {
   const { t, language } = useI18n();
@@ -355,6 +368,7 @@ export function ModelManagementSection({
           isCurrent: model.isCurrent,
         }),
     ),
+    suppressCurrent,
   );
   const models = entries.flatMap((entry) => entry.preferences ?? []);
   const defaults = useModelDefaults(defaultsState, models);
@@ -410,6 +424,15 @@ export function ModelManagementSection({
           </Button>
         )}
       </div>
+
+      {otherWorkspaceNotice && (
+        <div
+          className={styles.hint}
+          data-testid="model-management-other-workspace"
+        >
+          <span role="note">{t('settings.models.otherWorkspaceNotice')}</span>
+        </div>
+      )}
 
       {showFilter && (
         <div className={styles.filter}>
@@ -489,6 +512,7 @@ export function ModelManagementSection({
                 defaults={showDefaults ? defaults : undefined}
                 busy={busy}
                 allowDelete={allowDelete}
+                allowSelect={allowSelect}
                 onUpdateContextWindow={onUpdateContextWindow}
                 onSelect={() =>
                   entry.model && onSelectModel(entry.model.modelId)
@@ -566,6 +590,7 @@ function ModelRow({
   defaults,
   busy,
   allowDelete,
+  allowSelect,
   onUpdateContextWindow,
   onSelect,
   onDelete,
@@ -576,6 +601,7 @@ function ModelRow({
   defaults: ModelDefaults | undefined;
   busy: boolean;
   allowDelete: boolean;
+  allowSelect: boolean;
   onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
   onSelect: () => void;
   onDelete: () => void;
@@ -665,7 +691,7 @@ function ModelRow({
             name={radioName}
             aria-label={`${entry.name} · ${defaultLabel}`}
             checked={entry.current}
-            disabled={busy || !entry.canSelect}
+            disabled={busy || !entry.canSelect || !allowSelect}
             onChange={onSelect}
           />
         </label>
