@@ -59,7 +59,6 @@ import {
   resolveBaseUrl,
   MCP_BUDGET_WARN_FRACTION,
   MCPServerConfig,
-  SessionIdCaseConflictError,
   SessionService,
   SESSION_WRITER_RPC_CODES,
   SessionWriterUnavailableError,
@@ -266,10 +265,15 @@ import {
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
 import {
-  createAcpSessionRestoreProfiler,
   createAcpSessionStartProfiler,
   type AcpSessionRestoreProfiler,
 } from './acp-session-start-profiler.js';
+import {
+  createSessionRestoreDiagnosticProfiler,
+  loadSessionSettingsForRestore,
+  resolvePersistedSessionIdForRestore,
+  resolvePersistedSessionIdForRestoreCached,
+} from './session-load-helpers.js';
 import {
   ACP_CHILD_INDEX_CACHE_MAX_BYTES,
   ACP_CHILD_INDEX_CACHE_OVERSIZED_MAX_BYTES,
@@ -1194,30 +1198,6 @@ function loadRestoreOptions(
 const RESUME_RESTORE_OPTIONS: SelectiveSessionRestoreOptions = {
   replay: { kind: 'none' },
 };
-
-async function resolvePersistedSessionIdForRestore(
-  sessionService: SessionService,
-  sessionId: string,
-): Promise<string | undefined> {
-  try {
-    return await sessionService.findSessionIdIgnoringCase(sessionId);
-  } catch (error) {
-    if (
-      error instanceof SessionIdCaseConflictError &&
-      error.reason === 'case_conflict' &&
-      error.candidateSessionId === sessionId
-    ) {
-      return sessionId;
-    }
-    if (error instanceof SessionIdCaseConflictError) {
-      throw RequestError.internalError(
-        { errorKind: 'session_conflict', sessionId },
-        error.message,
-      );
-    }
-    throw error;
-  }
-}
 
 /**
  * A paired Bridge names the engine it selected; a host executes only its own
@@ -6491,7 +6471,7 @@ class QwenAgent implements Agent {
           'session.id': sessionId,
         },
         async (span) => {
-          const profiler = createAcpSessionRestoreProfiler(span);
+          const profiler = createSessionRestoreDiagnosticProfiler(span, 'load');
           try {
             return await this.loadSessionWithProfiler(
               params,
@@ -6579,7 +6559,7 @@ class QwenAgent implements Agent {
     if (liveSession) {
       const liveConfig = liveSession.getConfig();
       const settings = profiler.timeSync('settings_load', () =>
-        loadSessionSettings(this.config.getTargetDir(), params.cwd),
+        loadSessionSettingsForRestore(this.config.getTargetDir(), params.cwd),
       );
       return profiler.time('live_restore', async () => {
         await this.assertLiveSessionScope(liveConfig, settings, params.cwd);
@@ -6767,7 +6747,7 @@ class QwenAgent implements Agent {
       // Load per-request settings only after reserving a non-live id. The check
       // must resolve `advanced.runtimeOutputDir` from this request's cwd.
       const settings = profiler.timeSync('settings_load', () =>
-        loadSessionSettings(this.config.getTargetDir(), params.cwd),
+        loadSessionSettingsForRestore(this.config.getTargetDir(), params.cwd),
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
@@ -6776,7 +6756,10 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestore(sessionService, sessionId);
+          return resolvePersistedSessionIdForRestoreCached(
+            sessionService,
+            sessionId,
+          );
         }),
       );
       if (!persistedSessionId) {
@@ -7137,13 +7120,22 @@ class QwenAgent implements Agent {
           'qwen-code.daemon.session_restore.action': 'resume',
           'session.id': sessionId,
         },
-        async (span) =>
-          this.resumeSessionWithProfiler(
-            params,
-            sessionId,
-            createAcpSessionRestoreProfiler(span),
-            executionEngine,
-          ),
+        async (span) => {
+          const profiler = createSessionRestoreDiagnosticProfiler(
+            span,
+            'resume',
+          );
+          try {
+            return await this.resumeSessionWithProfiler(
+              params,
+              sessionId,
+              profiler,
+              executionEngine,
+            );
+          } finally {
+            profiler.finish();
+          }
+        },
         parentContext ? { parentContext } : {},
       ),
       executionEngine,
@@ -7217,7 +7209,7 @@ class QwenAgent implements Agent {
     if (liveSession) {
       const liveConfig = liveSession.getConfig();
       const settings = profiler.timeSync('settings_load', () =>
-        loadSessionSettings(this.config.getTargetDir(), params.cwd),
+        loadSessionSettingsForRestore(this.config.getTargetDir(), params.cwd),
       );
       return profiler.time('live_restore', async () => {
         await this.assertLiveSessionScope(liveConfig, settings, params.cwd);
@@ -7251,7 +7243,7 @@ class QwenAgent implements Agent {
     try {
       // Same per-request settings discipline as `loadSession`.
       const settings = profiler.timeSync('settings_load', () =>
-        loadSessionSettings(this.config.getTargetDir(), params.cwd),
+        loadSessionSettingsForRestore(this.config.getTargetDir(), params.cwd),
       );
       const persistedSessionId = await profiler.time('existence_check', () =>
         this.runWithPinnedRuntimeBaseDir(settings, params.cwd, async () => {
@@ -7260,7 +7252,10 @@ class QwenAgent implements Agent {
             worktreeRoot !== undefined
               ? new SessionService(params.cwd, { worktreeRoot })
               : new SessionService(params.cwd);
-          return resolvePersistedSessionIdForRestore(sessionService, sessionId);
+          return resolvePersistedSessionIdForRestoreCached(
+            sessionService,
+            sessionId,
+          );
         }),
       );
       if (!persistedSessionId) {
