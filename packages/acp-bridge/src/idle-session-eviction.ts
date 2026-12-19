@@ -5,6 +5,10 @@
  */
 
 import { SessionLimitExceededError } from './bridgeErrors.js';
+import {
+  createBridgeSessionReaperController,
+  type SharedSessionReaper,
+} from './shared-session-reaper.js';
 import type {
   BridgeFreshSessionAdmissionContext,
   BridgeFreshSessionReservation,
@@ -159,41 +163,61 @@ export interface IdleSessionReaperDeps<
   readonly isAutoCloseCandidate: (entry: T) => boolean;
   readonly onReap: (entry: T) => void;
   readonly writeLog: (line: string) => void;
+  readonly sharedSessionReaper?: SharedSessionReaper;
 }
 
 export function createIdleSessionReaper<
   T extends IdleEvictionCandidateSnapshot,
 >(deps: IdleSessionReaperDeps<T>): { start(): void; stop(): void } {
   let timer: ReturnType<typeof setInterval> | undefined;
+  let stopped = false;
+
+  const reapIdleSessions = (): void => {
+    if (deps.isStopped()) return;
+    const now = Date.now();
+    for (const [id, entry] of deps.getEntries()) {
+      if (deps.sessionIdleTimeoutMs <= 0) break;
+      if (!deps.isAutoCloseCandidate(entry)) continue;
+      const lastActive = getIdleEvictionLastActiveAt(entry);
+      if (lastActive === undefined) continue;
+      const idle = now - lastActive;
+      if (idle < deps.sessionIdleTimeoutMs) continue;
+      deps.writeLog(
+        `qwen serve: reaping idle session ${JSON.stringify(id)} ` +
+          `(idle for ${Math.round(idle / 1000)}s, ` +
+          `threshold ${Math.round(deps.sessionIdleTimeoutMs / 1000)}s)`,
+      );
+      deps.onReap(entry);
+    }
+  };
+
+  if (deps.sharedSessionReaper) {
+    const controller = createBridgeSessionReaperController({
+      intervalMs: deps.sessionReapIntervalMs,
+      idleTimeoutMs: deps.sessionIdleTimeoutMs,
+      sharedReaper: deps.sharedSessionReaper,
+      hasSessions: () =>
+        deps.getEntries()[Symbol.iterator]().next().done === false,
+      reap: reapIdleSessions,
+    });
+    return { start: controller.sync, stop: controller.stop };
+  }
+
   return {
     start() {
-      if (deps.sessionReapIntervalMs <= 0) return;
+      if (stopped || timer !== undefined || deps.sessionReapIntervalMs <= 0) {
+        return;
+      }
       deps.writeLog(
         `qwen serve: session reaper started ` +
           `(interval ${deps.sessionReapIntervalMs}ms, ` +
           `idle threshold ${deps.sessionIdleTimeoutMs}ms)`,
       );
-      timer = setInterval(() => {
-        if (deps.isStopped()) return;
-        const now = Date.now();
-        for (const [id, entry] of deps.getEntries()) {
-          if (deps.sessionIdleTimeoutMs <= 0) break;
-          if (!deps.isAutoCloseCandidate(entry)) continue;
-          const lastActive = getIdleEvictionLastActiveAt(entry);
-          if (lastActive === undefined) continue;
-          const idle = now - lastActive;
-          if (idle < deps.sessionIdleTimeoutMs) continue;
-          deps.writeLog(
-            `qwen serve: reaping idle session ${JSON.stringify(id)} ` +
-              `(idle for ${Math.round(idle / 1000)}s, ` +
-              `threshold ${Math.round(deps.sessionIdleTimeoutMs / 1000)}s)`,
-          );
-          deps.onReap(entry);
-        }
-      }, deps.sessionReapIntervalMs);
+      timer = setInterval(reapIdleSessions, deps.sessionReapIntervalMs);
       timer.unref();
     },
     stop() {
+      stopped = true;
       if (timer !== undefined) {
         clearInterval(timer);
         timer = undefined;
@@ -580,6 +604,7 @@ export function createSessionIdleControls<
     beforeFirstClose?: () => void,
   ) => Promise<boolean>;
   readonly writeLog: (line: string) => void;
+  readonly sharedSessionReaper?: SharedSessionReaper;
 }): {
   sessionReaper: { start(): void; stop(): void };
   capacityEviction: CapacityEvictionController;
@@ -594,6 +619,7 @@ export function createSessionIdleControls<
       !deps.hasLocalBlocker(entry, true),
     onReap: (entry) => void deps.closeForReason(entry, 'idle_timeout'),
     writeLog: deps.writeLog,
+    sharedSessionReaper: deps.sharedSessionReaper,
   });
   const capacityEviction: CapacityEvictionController =
     createCapacityEvictionController<T>({

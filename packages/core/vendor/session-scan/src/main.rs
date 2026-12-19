@@ -29,6 +29,7 @@ mod transcript_select;
 mod turn_projection;
 mod usage;
 mod verify_prefix;
+mod walk_contained;
 mod worker;
 
 use std::env;
@@ -52,6 +53,7 @@ use crate::sha256::{hex_decode, is_valid_prefix_chunk_size, DEFAULT_PREFIX_CHUNK
 use crate::turn_projection::{cmd_collapse_turn_projection, CollapseTurnProjectionOptions};
 use crate::usage::cmd_summarize_usage;
 use crate::verify_prefix::cmd_verify_prefix;
+use crate::walk_contained::{cmd_walk_contained, parse_walk_contained_args};
 use crate::worker::cmd_worker;
 
 const SOURCE_SHA256: &str = match option_env!("QWEN_SESSION_SCAN_SOURCE_SHA256") {
@@ -70,7 +72,7 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|dir-fingerprint|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|scan-posted-comments|project-export|select-restore|select-transcript-page|worker|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|dir-fingerprint|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|scan-posted-comments|project-export|select-restore|select-transcript-page|walk-contained|worker|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
@@ -100,6 +102,23 @@ fn main() {
         if let Err(e) = cmd_worker(explicit_threads, SOURCE_SHA256) {
             eprintln!("qwen-session-scan: {}", e);
             std::process::exit(1);
+        }
+        return;
+    }
+    if subcmd == "walk-contained" {
+        let parsed = match parse_walk_contained_args(&args[2..]) {
+            Ok(p) => p,
+            Err(msg) => {
+                eprintln!("qwen-session-scan: {}", msg);
+                std::process::exit(2);
+            }
+        };
+        let threads = parsed.threads.unwrap_or_else(default_threads);
+        if let Err(e) = cmd_walk_contained(&parsed, threads) {
+            if e.kind() != std::io::ErrorKind::BrokenPipe {
+                eprintln!("qwen-session-scan: {}", e);
+                std::process::exit(1);
+            }
         }
         return;
     }

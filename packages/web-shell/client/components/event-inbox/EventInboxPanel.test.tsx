@@ -918,6 +918,10 @@ describe('EventInboxPanel', () => {
         hasTurnError: true,
       }),
     ];
+    // Collide the outer workspace session id with the standalone card so a
+    // misreported standalone live report would incorrectly suspend outer SSE.
+    mocks.outerConnection.sessionId = 'st-err-1';
+    mocks.outerConnection.sessionContext = undefined;
 
     render(
       <I18nProvider language="en">
@@ -935,6 +939,7 @@ describe('EventInboxPanel', () => {
     const lastMount = mocks.mountedProviders.at(-1);
     expect(lastMount?.workspaceCwd).toBeUndefined();
     expect(lastMount?.sessionContext).toEqual({ kind: 'standalone' });
+    expect(mocks.suspendOuterSseCalls.at(-1)).toBe(false);
 
     const splitter = screen.getByTestId('event-inbox-splitter');
     expect(splitter.getAttribute('aria-valuenow')).toBe('40');
