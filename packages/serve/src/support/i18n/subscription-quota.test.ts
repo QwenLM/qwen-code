@@ -33,6 +33,10 @@ describe('subscription quota i18n', () => {
       'ar',
       'لقد استنفدت رصيدك الأسبوعي ومن المتوقع إعادة تعيين رصيدك خلال يوم واحد وساعتين. يمكنك الانتظار أو تشغيل /upgrade للحصول على رصيد إضافي.',
     ],
+    [
+      'sv',
+      'Du har förbrukat dina veckokrediter. Dina krediter förväntas återställas om 1 dag och 2 timmar. Du kan vänta eller köra /upgrade för att få fler krediter.',
+    ],
   ])(
     'uses the %s catalog for the complete notice',
     async (language, expected) => {
@@ -65,6 +69,12 @@ describe('subscription quota i18n', () => {
       'ساعة واحدة',
       'يومين وساعة واحدة',
       'لقد استنفدت رصيدك. يُرجى المحاولة مرة أخرى بعد إعادة التعيين.',
+    ],
+    [
+      'sv',
+      '1 timme',
+      '2 dagar och 1 timme',
+      'Du har förbrukat dina krediter. Försök igen efter återställningen.',
     ],
   ])(
     'translates units and the no-upgrade fallback in %s',
