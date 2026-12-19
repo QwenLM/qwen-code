@@ -45,6 +45,7 @@ import {
   type SessionCreationMetadata,
 } from './session-creation-metadata.js';
 import {
+  readSessionRecencyHead,
   readSessionReferenceHead,
   readSessionReferencePageRecords,
 } from './session-reference-service.js';
@@ -3780,7 +3781,14 @@ export class SessionService {
       : undefined;
     const head =
       staged && observed
-        ? await this.readRecencyHead(transcript, sessionId, signal)
+        ? await readSessionRecencyHead(
+            transcript,
+            sessionId,
+            MAX_PROMPT_SCAN_LINES,
+            signal,
+            (cwd) =>
+              this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+          )
         : undefined;
     const item =
       head ?? (await this.getSessionListItem(sessionId, state, false));
@@ -3806,39 +3814,6 @@ export class SessionService {
             )
           : this.initializeSessionRecencyAt(sessionId, fallback, state),
     );
-  }
-
-  // A missing stamp needs the creation time, not the title, goals or tail
-  // metadata. Managed and unreadable heads still use the full list reader.
-  private async readRecencyHead(
-    transcript: string,
-    sessionId: string,
-    signal?: AbortSignal,
-  ): Promise<{ startTime: string } | undefined> {
-    try {
-      const first = await readSessionReferenceHead(
-        transcript,
-        MAX_PROMPT_SCAN_LINES,
-        signal ?? new AbortController().signal,
-        (records) => records[0],
-      );
-      if (
-        typeof first?.sessionId === 'string' &&
-        first.sessionId.toLowerCase() === sessionId.toLowerCase() &&
-        typeof first.timestamp === 'string' &&
-        typeof first.cwd === 'string' &&
-        (await this.sessionBelongsToCurrentProject(
-          sessionId,
-          first.cwd,
-          signal,
-        ))
-      ) {
-        return { startTime: first.timestamp };
-      }
-    } catch {
-      signal?.throwIfAborted();
-    }
-    return undefined;
   }
 
   getPromptTimeScanLimits(): PromptTimeScanLimits {
