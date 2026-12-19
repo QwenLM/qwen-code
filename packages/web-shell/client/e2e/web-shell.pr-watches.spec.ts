@@ -429,3 +429,55 @@ test("shows a watch's state on its scheduled task's card", async ({
     fullPage: true,
   });
 });
+
+test('shows observation diagnostics on the PR watches page only when abnormal', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const { scenario, daemon } = await setup(page, testInfo);
+  const now = Date.now();
+  await page.route('**/autofix-pr/watch-diagnostics', (route) =>
+    route.fulfill({
+      json: {
+        v: 1,
+        now: new Date(now).toISOString(),
+        watches: [
+          {
+            key: 'github.com/acme/widgets#12',
+            observedAt: new Date(now - 4 * 60_000).toISOString(),
+            detailObservedAt: new Date(now - 2 * 60_000).toISOString(),
+            state: 'open',
+            checks: 'pending',
+            eval: {
+              awaitingBaseline: 'checks',
+              checksPending: true,
+              checksAwaitedSince: new Date(now - 6 * 60_000).toISOString(),
+              conflicting: false,
+            },
+            ended: false,
+            pendingCount: 2,
+            pendingKinds: ['checks_passed', 'no_checks'],
+          },
+        ],
+        unreadableCount: 1,
+        invalidCount: 1,
+        truncated: false,
+      },
+    }),
+  );
+  await gotoSession(page, scenario, daemon);
+  await page
+    .getByRole('button', { name: /PR watches/ })
+    .first()
+    .click();
+  await expect(page.getByTestId('pr-watch-diagnostics-toggle')).toContainText(
+    '2 pending',
+  );
+  await page.getByTestId('pr-watch-diagnostics-toggle').click();
+  const details = page.getByTestId('pr-watch-diagnostics-details');
+  await expect(details).toContainText('github.com/acme/widgets#12');
+  await expect(details).toContainText('checks not confirmed');
+  await expect(
+    page.getByTestId('watch-diagnostic-badge').first(),
+  ).toBeVisible();
+});

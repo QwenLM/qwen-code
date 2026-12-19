@@ -60,6 +60,15 @@ export function isBunRuntime(): boolean {
   return typeof process.versions['bun'] === 'string';
 }
 
+/** Compiled Bun modules live in a virtual filesystem. Native helpers ship beside the executable. */
+export function resolveNativeHelperDir(importMetaUrl: string): string {
+  const bun = (globalThis as { Bun?: { isStandaloneExecutable?: boolean } })
+    .Bun;
+  return isBunRuntime() && bun?.isStandaloneExecutable === true
+    ? path.dirname(process.execPath)
+    : resolveBundleDir(importMetaUrl);
+}
+
 const STANDALONE_ENTRY_MARKER = 'lib/cli-entry.js';
 
 interface StandaloneManifest {
