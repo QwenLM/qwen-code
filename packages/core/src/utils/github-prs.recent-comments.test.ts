@@ -50,35 +50,61 @@ describe('GitHub PR comment activity recent comments', () => {
       { id: 'IC_1', createdAt: '2026-12-01T08:00:00Z', author: 'alice' },
       { id: 'IC_2', createdAt: '2026-12-01T09:00:00Z', author: 'bob' },
     ]);
-    expect(result.recentCommentsTruncated).toBeUndefined();
   });
 
-  it('flags recentCommentsTruncated only when the bounded page drops candidates', () => {
-    const makeComments = (count: number) =>
-      Array.from({ length: count }, (_, index) => {
-        const second = String(index % 60).padStart(2, '0');
-        const minute = String(Math.floor(index / 60)).padStart(2, '0');
-        return {
-          ...comment(
-            `IC_${index + 1}`,
-            `2026-12-01T08:${minute}:${second}Z`,
-            'noise-bot',
-          ),
-          body: 'noise',
-        };
-      });
-
-    const exact = parseGhPrCommentActivity(
-      JSON.stringify(envelope(makeComments(50))),
+  it('keeps every candidate of a full query window so older human comments stay selectable', () => {
+    const at = (index: number) =>
+      new Date(Date.UTC(2026, 11, 1, 8, 0, index)).toISOString();
+    let index = 0;
+    const issueComments = Array.from({ length: 15 }, () => {
+      index += 1;
+      return {
+        ...comment(
+          `IC_${index}`,
+          at(index),
+          index === 1 ? 'reviewer-ann' : 'noise-bot',
+        ),
+        body: 'issue comment',
+      };
+    });
+    const reviews = Array.from({ length: 20 }, (_, review) => {
+      index += 1;
+      const reviewAt = at(index);
+      return {
+        id: `PRR_${review}`,
+        state: 'COMMENTED',
+        submittedAt: reviewAt,
+        author: { login: 'review-bot' },
+        body: 'review body',
+        comments: {
+          nodes: Array.from({ length: 10 }, () => {
+            index += 1;
+            return {
+              ...comment(`PRRC_${index}`, at(index), 'review-bot'),
+              body: 'inline',
+            };
+          }),
+        },
+      };
+    });
+    const result = parseGhPrCommentActivity(
+      JSON.stringify({
+        data: {
+          repository: {
+            pullRequest: {
+              comments: { nodes: issueComments },
+              reviews: { nodes: reviews },
+            },
+          },
+        },
+      }),
     );
-    expect(exact.recentComments).toHaveLength(50);
-    expect(exact.recentCommentsTruncated).toBeUndefined();
-
-    const saturated = parseGhPrCommentActivity(
-      JSON.stringify(envelope(makeComments(51))),
-    );
-    expect(saturated.recentComments).toHaveLength(50);
-    expect(saturated.recentComments?.[0]?.id).toBe('IC_2');
-    expect(saturated.recentCommentsTruncated).toBe(true);
+    expect(result.recentComments).toHaveLength(15 + 20 * 11);
+    expect(result.recentComments?.[0]).toEqual({
+      id: 'IC_1',
+      createdAt: at(1),
+      author: 'reviewer-ann',
+    });
+    expect(result.latestComment?.id).toBe(`PRRC_${index}`);
   });
 });

@@ -139,7 +139,6 @@ export interface PrWatchState {
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: SessionPrMergeStateStatus;
   latestComment?: SessionPrCommentActivity;
-  recentCommentsTruncated?: true;
   verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
@@ -928,12 +927,6 @@ export function parsePrWatchState(
     return null;
   }
   if (
-    state.recentCommentsTruncated !== undefined &&
-    state.recentCommentsTruncated !== true
-  ) {
-    return null;
-  }
-  if (
     state.verification !== undefined &&
     !isValidSessionPrVerification(state.verification)
   ) {
@@ -1093,9 +1086,6 @@ export function parsePrWatchState(
               : {}),
           },
         }
-      : {}),
-    ...(state.recentCommentsTruncated === true
-      ? { recentCommentsTruncated: true }
       : {}),
     ...(state.verification !== undefined
       ? {

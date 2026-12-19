@@ -179,8 +179,6 @@ export interface PrWatchObservation {
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
   recentComments?: readonly SessionPrCommentActivity[];
-  /** True when the bounded recent comment page dropped older candidates. */
-  recentCommentsTruncated?: boolean;
   selfLogins?: readonly string[];
   selfCommentIds?: ReadonlySet<string>;
   /** Undefined means the comment query did not run or failed; null means none. */
@@ -969,21 +967,6 @@ export function detectPrTransitions(
           : undefined
         : previous?.unresolvedReviewThreadsTruncated
       : undefined;
-  const persistedRecentCommentsTruncated =
-    observation.latestComment !== undefined
-      ? observation.recentCommentsTruncated === true
-        ? true
-        : undefined
-      : previous?.recentCommentsTruncated;
-  // A saturated page keeps an established baseline so a hidden comment can
-  // still match later; without one, adopt the newest observed comment the same
-  // way a cold start does so the first clean sample never replays old history.
-  const persistedLatestComment =
-    observation.recentCommentsTruncated === true
-      ? (previous?.latestComment ?? observation.latestComment ?? undefined)
-      : observation.latestComment === null
-        ? undefined
-        : (observation.latestComment ?? previous?.latestComment);
 
   const state: PrWatchState = {
     pr: {
@@ -1070,12 +1053,13 @@ export function detectPrTransitions(
         : previous?.mergeStateStatus !== undefined
           ? { mergeStateStatus: previous.mergeStateStatus }
           : {}),
-    ...(persistedLatestComment !== undefined
-      ? { latestComment: { ...persistedLatestComment } }
-      : {}),
-    ...(persistedRecentCommentsTruncated === true
-      ? { recentCommentsTruncated: true }
-      : {}),
+    ...(observation.latestComment === null
+      ? {}
+      : observation.latestComment !== undefined
+        ? { latestComment: { ...observation.latestComment } }
+        : previous?.latestComment !== undefined
+          ? { latestComment: { ...previous.latestComment } }
+          : {}),
     ...(observation.verification === null
       ? {}
       : observation.verification !== undefined
@@ -1346,7 +1330,6 @@ interface ViewTarget {
 interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
   recentComments?: SessionPrCommentActivity[];
-  recentCommentsTruncated?: boolean;
   verification: SessionPrVerification | null;
   reviewDecision?: SessionPrReviewDecision | null;
   unresolvedReviewThreads?: number;
@@ -1389,9 +1372,6 @@ function observationFromView(
           latestComment: commentActivity.latestComment,
           ...(commentActivity.recentComments
             ? { recentComments: commentActivity.recentComments }
-            : {}),
-          ...(commentActivity.recentCommentsTruncated
-            ? { recentCommentsTruncated: true }
             : {}),
           verification: commentActivity.verification,
           ...(commentActivity.reviewDecision !== undefined
@@ -1699,9 +1679,6 @@ export async function observeWorkspacePrBindings(
         latestComment: commentResult.latestComment ?? null,
         ...(commentResult.recentComments
           ? { recentComments: commentResult.recentComments }
-          : {}),
-        ...(commentResult.recentCommentsTruncated
-          ? { recentCommentsTruncated: true }
           : {}),
         verification: commentResult.verification ?? null,
         ...(commentResult.reviewDecision !== undefined
@@ -2091,8 +2068,6 @@ export async function observeWorkspacePrBindings(
         const commentsStable =
           !!previous?.commentsObservedAt &&
           !previous.unresolvedReviewThreadsTruncated &&
-          !previous.recentCommentsTruncated &&
-          !commentActivity?.recentCommentsTruncated &&
           commentActivity?.unresolvedReviewThreads !== undefined &&
           !commentActivity.unresolvedReviewThreadsTruncated &&
           !commentActivity.reviewThreadsHasPreviousPage &&
@@ -2281,8 +2256,6 @@ export async function observeWorkspacePrBindings(
         const commentsStable =
           !!previous.commentsObservedAt &&
           !previous.unresolvedReviewThreadsTruncated &&
-          !previous.recentCommentsTruncated &&
-          !commentActivity.recentCommentsTruncated &&
           commentActivity.unresolvedReviewThreads !== undefined &&
           !commentActivity.unresolvedReviewThreadsTruncated &&
           !commentActivity.reviewThreadsHasPreviousPage &&
@@ -2373,21 +2346,10 @@ export async function observeWorkspacePrBindings(
         } else {
           nextState.verification = { ...commentActivity.verification };
         }
-        const nextLatestComment =
-          commentActivity.recentCommentsTruncated === true
-            ? (previous.latestComment ??
-              commentActivity.latestComment ??
-              undefined)
-            : commentActivity.latestComment;
-        if (nextLatestComment !== undefined && nextLatestComment !== null) {
-          nextState.latestComment = { ...nextLatestComment };
-        } else {
+        if (commentActivity.latestComment === null) {
           delete nextState.latestComment;
-        }
-        if (commentActivity.recentCommentsTruncated === true) {
-          nextState.recentCommentsTruncated = true;
         } else {
-          delete nextState.recentCommentsTruncated;
+          nextState.latestComment = { ...commentActivity.latestComment };
         }
         if (nextUnresolved !== undefined) {
           nextState.unresolvedReviewThreads = nextUnresolved;

@@ -853,7 +853,6 @@ describe('pr-watch-store', () => {
       mergeStateStatus: 'blocked',
       unresolvedReviewThreads: 5,
       unresolvedReviewThreadsTruncated: true,
-      recentCommentsTruncated: true,
     });
     expect(parsePrWatchState(valid)).toEqual(valid);
     const validUntruncated = minimalState({
@@ -886,13 +885,6 @@ describe('pr-watch-store', () => {
         minimalState({
           unresolvedReviewThreads: 2,
           unresolvedReviewThreadsTruncated: false as unknown as true,
-        }),
-      ),
-    ).toBeNull();
-    expect(
-      parsePrWatchState(
-        minimalState({
-          recentCommentsTruncated: false as unknown as true,
         }),
       ),
     ).toBeNull();
