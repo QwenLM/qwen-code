@@ -375,6 +375,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   createSubSession: 'qwen/control/create-sub-session',
   querySubSessions: 'qwen/control/query-sub-sessions',
   cancelSubSessionQuery: 'qwen/control/cancel-sub-session-query',
+  updateAutofixWatch: 'qwen/control/autofix-watch/update',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',
   liveCaptureScreenContext: 'qwen/control/live/capture-screen-context',
