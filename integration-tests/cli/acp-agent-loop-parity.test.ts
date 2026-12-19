@@ -59,6 +59,11 @@ interface Scenario {
   settings?: JsonObject;
   /** Answers each `session/request_permission`; allows once by default. */
   permission?: (request: JsonObject) => JsonObject;
+  /**
+   * How many `session/request_permission` calls the run receives; none by
+   * default.
+   */
+  permissionRequests?: number;
   /** The `_meta` each prompt is sent with, by index. */
   promptMeta?: Array<JsonObject | undefined>;
   /**
@@ -624,6 +629,7 @@ const allowOnce = () => ({
       expect(result.stopReasons).toEqual(
         scenario.stopReasons ?? scenario.prompts.map(() => 'end_turn'),
       );
+      expect(result.permissions).toHaveLength(scenario.permissionRequests ?? 0);
       // Each of the session's rounds runs in its own `runAgentLoop` call on
       // the kernel.
       expect(result.rounds).toBeGreaterThan(0);
@@ -718,6 +724,7 @@ const allowOnce = () => ({
         name: 'an approved write between reads',
         prompts: ['Read, write, read.'],
         requests: 2,
+        permissionRequests: 1,
         settings: { tools: { approvalMode: 'default' } },
         prepare: (r) => r.createFile('in.txt', 'input\n'),
         reply: (messages, dir) =>
@@ -735,6 +742,7 @@ const allowOnce = () => ({
         name: 'a denied write',
         prompts: ['Write the file.'],
         requests: 1,
+        permissionRequests: 1,
         settings: { tools: { approvalMode: 'default' } },
         permission: () => ({ outcome: { outcome: 'cancelled' } }),
         reply: (messages, dir) =>
@@ -848,6 +856,7 @@ const allowOnce = () => ({
         name: 'a background shell whose result starts a notification turn',
         prompts: ['Run the job in the background.'],
         requests: 3,
+        permissionRequests: 1,
         backgroundTurns: 1,
         // The job outlasts the prompt, so its result starts a turn of its
         // own.
@@ -988,6 +997,7 @@ const allowOnce = () => ({
         name: 'a background result during a Goal',
         prompts: ['/goal Run the job, then report it.'],
         requests: 4,
+        permissionRequests: 1,
         // The first two continuations; the result's turn completes the Goal.
         goalTurns: 2,
         backgroundTurns: 1,

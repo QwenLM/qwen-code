@@ -3595,6 +3595,22 @@ describe('subagent.ts', () => {
           ],
           terminateMode: AgentTerminateMode.GOAL,
         });
+        // Each round asks the agent's model under a prompt id of its own.
+        expect(
+          mockSendMessageStream.mock.calls.map(([model, , promptId]) => [
+            model,
+            promptId,
+          ]),
+        ).toEqual([
+          [
+            'qwen3-coder-plus',
+            expect.stringMatching(/#test-agent-[0-9a-f]+#0$/),
+          ],
+          [
+            'qwen3-coder-plus',
+            expect.stringMatching(/#test-agent-[0-9a-f]+#1$/),
+          ],
+        ]);
       });
 
       it('keeps the escalated output limit and drops a retried attempt', async () => {
