@@ -757,6 +757,7 @@ export interface CapabilityParityMatrix {
 export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Covered by a legacy tag the row maps at a different granularity.
   'SESSION_GET',
+  'SESSION_SEARCH',
   'SESSION_RENAME',
   'SESSION_DELETE',
   'SESSION_OPERATION_GET',

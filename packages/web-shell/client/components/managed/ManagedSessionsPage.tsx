@@ -103,6 +103,8 @@ import {
   type ManagedSessionListScope,
 } from './ManagedStandaloneSearchResults';
 import {
+  EMPTY_MANAGED_SEARCH_MATCHES,
+  fetchManagedSessionCatalogOrSearch,
   useManagedSidebarBridge,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
@@ -1784,11 +1786,16 @@ function ManagedSessionsContent({
     // disablement by delivering a new summary without touching the record.
   }, [pending, sessionId, detail.summary, interactive]);
 
-  const listTitleQuery = provider.titleSearch
-    ? (home ? navigationSearch : (titleQuery ?? '')).trim()
-    : '';
+  const listTitleQuery =
+    provider.titleSearch || typeof provider.searchSessions === 'function'
+      ? (home ? navigationSearch : (titleQuery ?? '')).trim()
+      : '';
   const searching = gateway && Boolean(listTitleQuery);
   const [settledListQuery, setSettledListQuery] = useState('');
+  const [searchMatches, setSearchMatches] = useState(
+    EMPTY_MANAGED_SEARCH_MATCHES,
+  );
+  const [searchTruncated, setSearchTruncated] = useState(false);
   const prevListScope = useRef<ManagedSessionListScope | undefined>(undefined);
   useEffect(() => {
     if (hostSessionOnly) {
@@ -1810,20 +1817,25 @@ function ManagedSessionsContent({
       setSessions([]);
       if (catalogChanged) setUnfilteredSessions([]);
       setSettledListQuery('');
+      setSearchMatches(EMPTY_MANAGED_SEARCH_MATCHES);
+      setSearchTruncated(false);
       setListLoaded(false);
+    } else if (!listTitleQuery) {
+      setSearchMatches(EMPTY_MANAGED_SEARCH_MATCHES);
+      setSearchTruncated(false);
     }
     setNextCursor(undefined);
     setListError(undefined);
     setListLoading(true);
     const runFetch = () => {
-      void provider
-        .listSessions({
-          clientId,
-          ...(provider.lifecycle ? { archiveState } : {}),
-          ...(listTitleQuery ? { titleQuery: listTitleQuery } : {}),
-          limit: 50,
-          signal: abort.signal,
-        })
+      void fetchManagedSessionCatalogOrSearch(provider, {
+        clientId,
+        archiveState,
+        query: listTitleQuery,
+        useContentSearch: home || gateway,
+        limit: 50,
+        signal: abort.signal,
+      })
         .then((page) => {
           if (abort.signal.aborted) return;
           setSessions((current) =>
@@ -1832,6 +1844,8 @@ function ManagedSessionsContent({
               : mergeManagedSessionCatalog(current, page.sessions),
           );
           if (!listTitleQuery) setUnfilteredSessions(page.sessions);
+          setSearchMatches(page.searchMatches);
+          setSearchTruncated(page.truncated);
           setSettledListQuery(listTitleQuery);
           setNextCursor(page.nextCursor);
           setListLoaded(true);
@@ -1841,6 +1855,8 @@ function ManagedSessionsContent({
             if (preserveSessions) {
               setSessions([]);
               setSettledListQuery('');
+              setSearchMatches(EMPTY_MANAGED_SEARCH_MATCHES);
+              setSearchTruncated(false);
             }
             setListError({
               ...(failure instanceof JavaManagedAgentHttpError
@@ -2713,6 +2729,8 @@ function ManagedSessionsContent({
     onSelectSession: openSession,
     searchLoading: listLoading,
     searchFailed: Boolean(listError),
+    searchTruncated,
+    searchMatches,
     onRetrySearch: retrySearch,
     activeWorkspaceId: activeManagedWorkspaceId,
   });
@@ -2873,7 +2891,10 @@ function ManagedSessionsContent({
         <ManagedWorkspaceNavigation
           provider={provider}
           clientId={clientId}
-          sessions={(gateway ? unfilteredSessions : navigationSessions).filter(
+          sessions={(gateway || onSidebarSnapshotChange
+            ? unfilteredSessions
+            : navigationSessions
+          ).filter(
             (session) =>
               !provider.lifecycle ||
               (archiveState === 'archived'
@@ -2885,7 +2906,7 @@ function ManagedSessionsContent({
           workspaceId={workspaceId}
           workspaceFilterId={home ? managedWorkspaceFilterId : undefined}
           active={navigationActive}
-          search={home ? navigationSearch : ''}
+          search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
           revision={workspaceRevision}
           onSelectWorkspace={onSelectWorkspace}
           onSelectSession={openSession}
@@ -4608,13 +4629,22 @@ function ManagedSessionsContent({
       onNew={newSession}
       onRefresh={refresh}
       query={titleQuery}
-      onSearch={provider.titleSearch ? setTitleQuery : undefined}
+      onSearch={
+        provider.titleSearch || typeof provider.searchSessions === 'function'
+          ? setTitleQuery
+          : undefined
+      }
       loading={listLoading}
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
       searchSessions={sessions}
       unfilteredSessions={unfilteredSessions}
       settledSearchQuery={settledListQuery}
+      searchMatches={searchMatches}
+      searchTruncated={searchTruncated}
+      contentSearch={Boolean(
+        provider.contentSearch || typeof provider.searchSessions === 'function',
+      )}
       workspaceLabelMap={workspaceLabelMap}
       archiveState={provider.lifecycle ? archiveState : undefined}
       onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}

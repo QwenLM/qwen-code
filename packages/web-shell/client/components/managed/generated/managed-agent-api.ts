@@ -17,6 +17,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/sessions/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["webShellSearchSessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/get": {
         parameters: {
             query?: never;
@@ -1835,6 +1851,43 @@ export interface components {
             archiveState?: "unarchived" | "archived" | "all";
             /** @description Case-insensitive literal title substring, with surrounding whitespace stripped. Empty means no title filter; %, _ and backslash are literal. Applied before pagination. Cursors are bound to the stripped query and archiveState; listing is not a snapshot across title or archive changes. */
             titleQuery?: string | null;
+        };
+        WebShellSessionSearchRequest: {
+            /** @description Case-insensitive literal search query matched against session titles and user/assistant message text. */
+            query: string;
+            /**
+             * @description Filter by session archive state. Omission defaults to all readable, undeleted sessions.
+             * @default all
+             * @enum {string|null}
+             */
+            archiveState?: "unarchived" | "archived" | "all" | null;
+            /** @description Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results. */
+            workspaceId?: string | null;
+            /** @default 20 */
+            limit?: number | null;
+        };
+        WebShellSessionSearchMatch: {
+            /** @enum {string} */
+            field: "title" | "content";
+            /** @description Plain-text excerpt around the content match, or null for title matches. */
+            snippet?: string | null;
+            /** @description Inclusive UTF-16 char offset of the match start within snippet, or null for title matches. */
+            matchStart?: number | null;
+            /** @description Exclusive UTF-16 char offset of the match end within snippet, or null for title matches. */
+            matchEnd?: number | null;
+            /**
+             * @description Message role for content matches, or null for title matches.
+             * @enum {string|null}
+             */
+            role?: "user" | "assistant" | null;
+        };
+        WebShellSessionSearchHit: {
+            session: components["schemas"]["WebShellSession"];
+            match: components["schemas"]["WebShellSessionSearchMatch"];
+        };
+        WebShellSessionSearchResponse: {
+            data: components["schemas"]["WebShellSessionSearchHit"][];
+            truncated: boolean;
         };
         WebShellSessionRequest: {
             /** Format: uuid */
@@ -4551,6 +4604,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebShellSessionPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellSearchSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Authorized WebShell sessions matching the query by title or message content. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionSearchResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

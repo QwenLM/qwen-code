@@ -42,6 +42,7 @@ interface SessionSearchDialogProps
   activeManagedWorkspaceId?: string;
   managedLoading?: boolean;
   managedFailed?: boolean;
+  managedTruncated?: boolean;
   onRetryManaged?: () => void;
   onQueryChange: (query: string) => void;
   /**
@@ -69,6 +70,37 @@ function Match({ text, query }: { text: string; query: string }) {
   );
 }
 
+function SnippetMatch({
+  snippet,
+  matchStart,
+  matchEnd,
+  query,
+}: {
+  snippet: string;
+  matchStart?: number;
+  matchEnd?: number;
+  query: string;
+}) {
+  if (
+    typeof matchStart === 'number' &&
+    typeof matchEnd === 'number' &&
+    matchStart >= 0 &&
+    matchEnd > matchStart &&
+    matchEnd <= snippet.length
+  ) {
+    return (
+      <>
+        {snippet.slice(0, matchStart)}
+        <mark className="bg-transparent font-semibold text-foreground">
+          {snippet.slice(matchStart, matchEnd)}
+        </mark>
+        {snippet.slice(matchEnd)}
+      </>
+    );
+  }
+  return <Match text={snippet} query={query} />;
+}
+
 export function SessionSearchDialog({
   onClose,
   onSelect,
@@ -80,6 +112,7 @@ export function SessionSearchDialog({
   activeManagedWorkspaceId,
   managedLoading = false,
   managedFailed = false,
+  managedTruncated = false,
   onRetryManaged,
   onQueryChange,
   capabilityFeatures,
@@ -365,7 +398,10 @@ export function SessionSearchDialog({
               </button>
             </div>
           )}
-          {Boolean(daemonProgress?.truncatedWorkspaces.length) && (
+          {Boolean(
+            daemonProgress?.truncatedWorkspaces.length ||
+              (includeManaged && Boolean(trimmed) && managedTruncated),
+          ) && (
             <div className="px-3 pb-2 text-[11px] text-muted-foreground">
               {t('sidebar.searchTruncated')}
             </div>
@@ -486,6 +522,19 @@ export function SessionSearchDialog({
                     <div className="truncate text-sm text-foreground">
                       <Match text={title} query={trimmed} />
                     </div>
+                    {candidate.snippet && (
+                      <div
+                        className="mt-1 truncate text-xs text-muted-foreground"
+                        data-managed-search-snippet
+                      >
+                        <SnippetMatch
+                          snippet={candidate.snippet}
+                          matchStart={candidate.matchStart}
+                          matchEnd={candidate.matchEnd}
+                          query={trimmed}
+                        />
+                      </div>
+                    )}
                   </div>
                   <span
                     title={wsLabel}
