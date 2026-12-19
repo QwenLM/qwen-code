@@ -127,24 +127,45 @@ const BOUNDARY_SETTLE_TYPES = new Set([
 
 interface ManagedMessageProjectionState {
   messages: Message[];
-  tools: Map<string, ACPToolCall>;
-  // Tools the non-fatal runtime_failed diagnostic failed, keyed to their
-  // Turn, so a later same-Turn cancellation can re-mark them: their status
-  // has already flipped to failed by then, which the terminal-event loop
-  // alone skips. An authoritative result or completion retires the booking.
-  runtimeFailed: Map<ACPToolCall, string>;
-  textMessage: Extract<Message, { role: 'assistant' | 'thinking' }> | undefined;
+  toolIndexByKey: Map<string, number>;
+  // Tools currently pending/in_progress or carrying a runtimeFailed booking,
+  // so terminal Turn events only touch tools that can actually change.
+  openToolKeys: Set<string>;
+  // Tools the non-fatal runtime_failed diagnostic failed, keyed by tool key
+  // to their Turn, so a later same-Turn cancellation can re-mark them: their
+  // status has already flipped to failed by then, which the terminal-event
+  // loop alone skips. An authoritative result or completion retires the
+  // booking.
+  runtimeFailed: Map<string, string>;
+  // Indices of assistant/thinking messages with isStreaming === true.
+  streamingIndices: Set<number>;
+  textMessageIndex: number | undefined;
   currentTurnId?: string;
 }
 
 function createManagedMessageProjectionState(): ManagedMessageProjectionState {
   return {
     messages: [],
-    tools: new Map(),
+    toolIndexByKey: new Map(),
+    openToolKeys: new Set(),
     runtimeFailed: new Map(),
-    textMessage: undefined,
+    streamingIndices: new Set(),
+    textMessageIndex: undefined,
     currentTurnId: undefined,
   };
+}
+
+function shiftIndicesFrom(indices: Set<number>, insertAt: number): void {
+  const shifted: number[] = [];
+  for (const index of indices) {
+    if (index >= insertAt) {
+      indices.delete(index);
+      shifted.push(index + 1);
+    }
+  }
+  for (const index of shifted) {
+    indices.add(index);
+  }
 }
 
 function appendManagedEvents(
@@ -152,18 +173,78 @@ function appendManagedEvents(
   events: readonly ManagedAgentSessionEvent[],
   truncatedLabel: string,
 ): void {
-  const { messages, tools, runtimeFailed } = state;
-  let { textMessage, currentTurnId } = state;
-  const stopStreaming = () => {
-    for (const message of messages) {
-      if (message.role === 'assistant' || message.role === 'thinking') {
-        message.isStreaming = false;
+  const { toolIndexByKey, openToolKeys, runtimeFailed, streamingIndices } =
+    state;
+  let { messages, textMessageIndex, currentTurnId } = state;
+  // Copy-on-write per batch: previously published Message / tools / ACPToolCall
+  // objects stay untouched (===) across appends, while messages created or
+  // cloned within this batch are mutated in place without repeated cloning.
+  let arrayCloned = false;
+  const dirtyMessageIndices = new Set<number>();
+
+  const ensureMutableArray = () => {
+    if (!arrayCloned) {
+      messages = messages.slice();
+      arrayCloned = true;
+    }
+  };
+  const ensureMutableMessage = (index: number): Message => {
+    if (dirtyMessageIndices.has(index)) {
+      return messages[index]!;
+    }
+    ensureMutableArray();
+    const existing = messages[index]!;
+    const cloned: Message =
+      existing.role === 'tool_group'
+        ? { ...existing, tools: existing.tools.map((tool) => ({ ...tool })) }
+        : { ...existing };
+    messages[index] = cloned;
+    dirtyMessageIndices.add(index);
+    return cloned;
+  };
+  const pushMessage = (message: Message): number => {
+    ensureMutableArray();
+    const index = messages.length;
+    messages.push(message);
+    dirtyMessageIndices.add(index);
+    return index;
+  };
+  const insertMessageAt = (insertAt: number, message: Message): void => {
+    ensureMutableArray();
+    messages.splice(insertAt, 0, message);
+    shiftIndicesFrom(dirtyMessageIndices, insertAt);
+    dirtyMessageIndices.add(insertAt);
+    shiftIndicesFrom(streamingIndices, insertAt);
+    if (textMessageIndex !== undefined && textMessageIndex >= insertAt) {
+      textMessageIndex += 1;
+    }
+    for (const [toolKey, index] of toolIndexByKey) {
+      if (index >= insertAt) {
+        toolIndexByKey.set(toolKey, index + 1);
       }
     }
   };
+  const stopStreaming = () => {
+    for (const index of streamingIndices) {
+      const current = messages[index];
+      if (
+        current &&
+        (current.role === 'assistant' || current.role === 'thinking') &&
+        current.isStreaming
+      ) {
+        (
+          ensureMutableMessage(index) as Extract<
+            Message,
+            { role: 'assistant' | 'thinking' }
+          >
+        ).isStreaming = false;
+      }
+    }
+    streamingIndices.clear();
+  };
   const settle = () => {
     stopStreaming();
-    textMessage = undefined;
+    textMessageIndex = undefined;
   };
   for (const event of events) {
     // Approval and deliverable updates carry no Turn transcript row, so they
@@ -199,7 +280,7 @@ function appendManagedEvents(
             : typeof data['id'] === 'string'
               ? data['id']
               : undefined;
-        messages.push({
+        pushMessage({
           id,
           role: 'user_shell',
           command: data['command'],
@@ -255,7 +336,7 @@ function appendManagedEvents(
           return [];
         }
       });
-      messages.push({
+      pushMessage({
         id,
         role: 'user',
         ...(event.turnId ? { promptId: event.turnId } : {}),
@@ -274,23 +355,42 @@ function appendManagedEvents(
     ) {
       const role = event.type === 'assistant_delta' ? 'assistant' : 'thinking';
       const text = typeof data['text'] === 'string' ? data['text'] : '';
-      if (!textMessage || textMessage.role !== role) {
-        if (textMessage) textMessage.isStreaming = false;
+      const currentText =
+        textMessageIndex !== undefined
+          ? (messages[textMessageIndex] as Extract<
+              Message,
+              { role: 'assistant' | 'thinking' }
+            >)
+          : undefined;
+      if (!currentText || currentText.role !== role) {
+        if (currentText && currentText.isStreaming) {
+          (
+            ensureMutableMessage(textMessageIndex!) as Extract<
+              Message,
+              { role: 'assistant' | 'thinking' }
+            >
+          ).isStreaming = false;
+          streamingIndices.delete(textMessageIndex!);
+        }
         const message: Extract<Message, { role: 'assistant' | 'thinking' }> = {
           id,
           role,
-          content: '',
+          content: text,
           isStreaming: true,
           timestamp: event.at,
         };
-        messages.push(message);
-        textMessage = message;
-      }
-      if (textMessage) {
-        textMessage.content += text;
+        textMessageIndex = pushMessage(message);
+        streamingIndices.add(textMessageIndex);
+      } else if (text.length > 0 || !currentText.isStreaming) {
+        const mutableText = ensureMutableMessage(textMessageIndex!) as Extract<
+          Message,
+          { role: 'assistant' | 'thinking' }
+        >;
+        mutableText.content += text;
         // A runtime_failed only stopped the spinner: a Turn that keeps
         // streaming after it must show as live again.
-        textMessage.isStreaming = true;
+        mutableText.isStreaming = true;
+        streamingIndices.add(textMessageIndex!);
       }
     } else if (event.type === 'agent_started') {
       settle();
@@ -305,9 +405,9 @@ function appendManagedEvents(
       const itemId = data['itemId'];
       if (typeof itemId !== 'string' || !itemId) continue;
       const key = `${event.turnId}:${itemId}`;
-      let tool = tools.get(key);
+      let toolMsgIndex = toolIndexByKey.get(key);
       const result = readResult(data['result'], event);
-      if (!tool) {
+      if (toolMsgIndex === undefined) {
         if (event.turnId === currentTurnId) settle();
         const toolName =
           typeof data['toolName'] === 'string'
@@ -315,7 +415,7 @@ function appendManagedEvents(
             : typeof data['title'] === 'string'
               ? data['title']
               : undefined;
-        tool = {
+        const tool: ACPToolCall = {
           callId: key,
           toolName: toolName ?? (result ? 'run_shell_command' : itemId),
           status: 'pending',
@@ -330,7 +430,7 @@ function appendManagedEvents(
         if (event.type === 'tool_result_updated') {
           for (let index = messages.length - 1; index >= 0; index--) {
             if (
-              messages[index].id.startsWith(
+              messages[index]!.id.startsWith(
                 `managed:${event.sessionId}:${event.turnId}:`,
               )
             ) {
@@ -339,45 +439,82 @@ function appendManagedEvents(
             }
           }
         }
-        if (previous >= 0) messages.splice(previous + 1, 0, message);
-        else messages.push(message);
+        if (previous >= 0) {
+          toolMsgIndex = previous + 1;
+          insertMessageAt(toolMsgIndex, message);
+        } else {
+          toolMsgIndex = pushMessage(message);
+        }
+        toolIndexByKey.set(key, toolMsgIndex);
+        openToolKeys.add(key);
       }
-      tools.set(key, tool);
-      if (typeof callId === 'string') tool.toolCallId = callId;
+      const msgIndex = toolMsgIndex;
+      const readTool = () =>
+        (messages[msgIndex] as Extract<Message, { role: 'tool_group' }>)
+          .tools[0]!;
+      const writeTool = () =>
+        (
+          ensureMutableMessage(msgIndex) as Extract<
+            Message,
+            { role: 'tool_group' }
+          >
+        ).tools[0]!;
+      if (typeof callId === 'string' && readTool().toolCallId !== callId) {
+        writeTool().toolCallId = callId;
+      }
       if (Number.isSafeInteger(data['sourceSequence'])) {
         const revision = Number(data['sourceSequence']);
+        const existing = readTool();
         if (
-          isTodoWriteToolName(tool.toolName) &&
-          tool.toolDetailsRevision !== undefined &&
-          revision <= tool.toolDetailsRevision
+          isTodoWriteToolName(existing.toolName) &&
+          existing.toolDetailsRevision !== undefined &&
+          revision <= existing.toolDetailsRevision
         )
           continue;
-        tool.toolDetailsRevision = revision;
+        if (existing.toolDetailsRevision !== revision) {
+          writeTool().toolDetailsRevision = revision;
+        }
       }
-      if (typeof data['toolName'] === 'string')
-        tool.toolName = data['toolName'];
+      if (
+        typeof data['toolName'] === 'string' &&
+        readTool().toolName !== data['toolName']
+      ) {
+        writeTool().toolName = data['toolName'];
+      }
       // The Harness titles each call itself; the approval card shows it as
       // the description, so keep it instead of dropping it on the floor.
-      if (typeof data['title'] === 'string') tool.title = data['title'];
-      if (typeof data['titleIsMachine'] === 'boolean')
-        tool.titleIsMachine = data['titleIsMachine'];
+      if (
+        typeof data['title'] === 'string' &&
+        readTool().title !== data['title']
+      ) {
+        writeTool().title = data['title'];
+      }
+      if (
+        typeof data['titleIsMachine'] === 'boolean' &&
+        readTool().titleIsMachine !== data['titleIsMachine']
+      ) {
+        writeTool().titleIsMachine = data['titleIsMachine'];
+      }
       if (data['input'] !== undefined) {
         const input =
           typeof data['input'] === 'string' && data['truncated'] === true
             ? `${data['input']}\n${truncatedLabel}`
             : data['input'];
-        tool.args = record(input);
-        if (Object.keys(tool.args).length === 0) tool.args = { input };
+        let args = record(input);
+        if (Object.keys(args).length === 0) args = { input };
+        writeTool().args = args;
       }
-      const structuredOutput = isTodoWriteToolName(tool.toolName)
+      const structuredOutput = isTodoWriteToolName(readTool().toolName)
         ? structuredToolOutput(data)
         : undefined;
       if (result) {
+        const existing = readTool();
         if (
-          tool.toolResult &&
-          result.projection_revision <= tool.toolResult.projection_revision
+          existing.toolResult &&
+          result.projection_revision <= existing.toolResult.projection_revision
         )
           continue;
+        const tool = writeTool();
         tool.toolResult = result;
         tool.status =
           result.execution_status === 'success' ? 'completed' : 'failed';
@@ -393,11 +530,12 @@ function appendManagedEvents(
         // An authoritative result stays authoritative: it supersedes the
         // diagnostic floor, and the booking retires so a later terminal
         // event can neither move the end nor re-mark the tool.
-        if (runtimeFailed.has(tool)) tool.endTime = event.at;
+        if (runtimeFailed.has(key)) tool.endTime = event.at;
         else tool.endTime ??= event.at;
-        runtimeFailed.delete(tool);
+        runtimeFailed.delete(key);
+        openToolKeys.delete(key);
       }
-      if (tool.toolResult) {
+      if (readTool().toolResult) {
         if (
           event.type === 'tool_completed' &&
           typeof data['output'] === 'string'
@@ -405,31 +543,48 @@ function appendManagedEvents(
           const output =
             data['output'] +
             (data['truncated'] === true ? `\n${truncatedLabel}` : '');
+          const existing = readTool();
           if (
-            !hasTodoSnapshot(tool.rawOutput) &&
+            !hasTodoSnapshot(existing.rawOutput) &&
             (data['truncated'] !== true ||
-              typeof tool.rawOutput !== 'string' ||
-              output.length > tool.rawOutput.length)
+              typeof existing.rawOutput !== 'string' ||
+              output.length > existing.rawOutput.length) &&
+            existing.rawOutput !== output
           ) {
-            tool.rawOutput = output;
+            writeTool().rawOutput = output;
           }
         }
-        if (structuredOutput !== undefined) tool.rawOutput = structuredOutput;
+        if (structuredOutput !== undefined) {
+          writeTool().rawOutput = structuredOutput;
+        }
         continue;
       }
       if (event.type === 'tool_started') {
-        tool.status = 'in_progress';
-        tool.startTime ??= event.at;
-        // A resumed tool outgrows the diagnostic's floor: the end is open
-        // again, while the booking survives so the Turn's terminal event
-        // can still re-stamp it.
-        if (runtimeFailed.has(tool)) tool.endTime = undefined;
+        const existing = readTool();
+        const clearEnd =
+          runtimeFailed.has(key) && existing.endTime !== undefined;
+        if (
+          existing.status !== 'in_progress' ||
+          existing.startTime === undefined ||
+          clearEnd
+        ) {
+          const tool = writeTool();
+          tool.status = 'in_progress';
+          tool.startTime ??= event.at;
+          // A resumed tool outgrows the diagnostic's floor: the end is open
+          // again, while the booking survives so the Turn's terminal event
+          // can still re-stamp it.
+          if (runtimeFailed.has(key)) tool.endTime = undefined;
+        }
+        openToolKeys.add(key);
       }
       if (event.type === 'tool_completed') {
+        const tool = writeTool();
         tool.status = data['failed'] === true ? 'failed' : 'completed';
         tool.wasCancelled = data['cancelled'] === true;
         tool.endTime = event.at;
-        runtimeFailed.delete(tool);
+        runtimeFailed.delete(key);
+        openToolKeys.delete(key);
         if (
           typeof data['output'] === 'string' &&
           !hasTodoSnapshot(tool.rawOutput)
@@ -450,21 +605,42 @@ function appendManagedEvents(
       // the live one.
       (event.type === 'runtime_failed' && event.turnId === currentTurnId)
     ) {
-      if (event.type === 'completed' && textMessage?.role === 'assistant') {
-        // Snapshot text parts share the Item's creation time; the shared
-        // transcript measures a settled Turn through its final assistant.
-        textMessage.timestamp = event.at;
+      if (event.type === 'completed' && textMessageIndex !== undefined) {
+        const currentText = messages[textMessageIndex]!;
+        if (
+          currentText.role === 'assistant' &&
+          currentText.timestamp !== event.at
+        ) {
+          // Snapshot text parts share the Item's creation time; the shared
+          // transcript measures a settled Turn through its final assistant.
+          ensureMutableMessage(textMessageIndex).timestamp = event.at;
+        }
       }
       // environment.failed is a non-fatal diagnostic and the Turn keeps
       // streaming: dropping the continuation handle would split one answer
       // into two bubbles, so only stop the spinner (and fail pending tools).
       if (event.type === 'runtime_failed') stopStreaming();
       else settle();
-      for (const tool of tools.values()) {
-        if (
+      for (const toolKey of openToolKeys) {
+        const index = toolIndexByKey.get(toolKey);
+        if (index === undefined) continue;
+        const currentTool = (
+          messages[index] as Extract<Message, { role: 'tool_group' }>
+        ).tools[0]!;
+        const updateDiagnostic =
           event.type !== 'runtime_failed' &&
-          runtimeFailed.get(tool) === event.turnId
-        ) {
+          runtimeFailed.get(toolKey) === event.turnId;
+        const failOpen =
+          currentTool.status === 'pending' ||
+          currentTool.status === 'in_progress';
+        if (!updateDiagnostic && !failOpen) continue;
+        const tool = (
+          ensureMutableMessage(index) as Extract<
+            Message,
+            { role: 'tool_group' }
+          >
+        ).tools[0]!;
+        if (updateDiagnostic) {
           if (event.type === 'cancelled' && tool.status === 'failed')
             tool.wasCancelled = true;
           // The Turn's terminal event ends a diagnostic-failed tool; a
@@ -472,18 +648,25 @@ function appendManagedEvents(
           // completion paths retire the booking when they land.
           tool.endTime = event.at;
         }
-        if (tool.status === 'pending' || tool.status === 'in_progress') {
+        if (failOpen) {
           tool.status = 'failed';
           // The diagnostic's Turn may still run the tool to completion:
           // the diagnostic only floors the end, which a result, a
           // completion or the Turn's terminal event otherwise moves.
           if (event.type === 'runtime_failed') {
-            runtimeFailed.set(tool, event.turnId);
+            runtimeFailed.set(toolKey, event.turnId);
             tool.endTime = event.at;
           } else {
             tool.wasCancelled = event.type === 'cancelled';
             tool.endTime = event.at;
           }
+        }
+        if (
+          tool.status !== 'pending' &&
+          tool.status !== 'in_progress' &&
+          !runtimeFailed.has(toolKey)
+        ) {
+          openToolKeys.delete(toolKey);
         }
       }
       if (event.type === 'failed' && typeof data['message'] === 'string') {
@@ -493,7 +676,7 @@ function appendManagedEvents(
             : typeof data['code'] === 'string'
               ? data['code']
               : undefined;
-        messages.push({
+        pushMessage({
           id,
           role: 'system',
           variant: 'error',
@@ -505,16 +688,9 @@ function appendManagedEvents(
       }
     }
   }
-  state.textMessage = textMessage;
+  state.messages = messages;
+  state.textMessageIndex = textMessageIndex;
   state.currentTurnId = currentTurnId;
-}
-
-function snapshotManagedMessages(messages: readonly Message[]): Message[] {
-  return messages.map((message) =>
-    message.role === 'tool_group'
-      ? { ...message, tools: message.tools.map((tool) => ({ ...tool })) }
-      : { ...message },
-  );
 }
 
 export function managedEventsToMessages(
@@ -523,7 +699,7 @@ export function managedEventsToMessages(
 ): Message[] {
   const state = createManagedMessageProjectionState();
   appendManagedEvents(state, events, truncatedLabel);
-  return snapshotManagedMessages(state.messages);
+  return state.messages;
 }
 
 export function createManagedMessageProjector(): (
@@ -534,7 +710,6 @@ export function createManagedMessageProjector(): (
   let processedLength = 0;
   let label: string | undefined;
   let state: ManagedMessageProjectionState | undefined;
-  let snapshot: Message[] = [];
 
   return (events, truncatedLabel) => {
     const nextEpoch = managedEventEpochs.get(events);
@@ -544,23 +719,17 @@ export function createManagedMessageProjector(): (
       nextEpoch === epoch &&
       events.length >= processedLength &&
       truncatedLabel === label;
-    if (!canAppend) {
+    if (!canAppend || state === undefined) {
       state = createManagedMessageProjectionState();
       appendManagedEvents(state, events, truncatedLabel);
       epoch = nextEpoch;
       processedLength = events.length;
       label = truncatedLabel;
-      snapshot = snapshotManagedMessages(state.messages);
     } else if (events.length > processedLength) {
-      appendManagedEvents(
-        state!,
-        events.slice(processedLength),
-        truncatedLabel,
-      );
+      appendManagedEvents(state, events.slice(processedLength), truncatedLabel);
       processedLength = events.length;
-      snapshot = snapshotManagedMessages(state!.messages);
     }
-    return snapshot;
+    return state.messages;
   };
 }
 
