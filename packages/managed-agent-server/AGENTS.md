@@ -101,6 +101,12 @@ changes.
    it. Report local passes, failures, skips, and pending CI gates separately,
    and keep acceptance pending until required CI gates pass.
 
+For Java changes in PRs targeting `main` or `feat/**`, the Managed Agent gate
+runs fast checks on PR updates. The first maintainer approval for each revision
+and target branch triggers the full suite. For other targets, include focused
+test results in the PR description. The reference distribution dry run builds
+with `-DskipTests`.
+
 ### Maven and MySQL checks
 
 Use JDK 21 and Maven 3.8.9+ from this directory (reactor parent). Checkstyle and
