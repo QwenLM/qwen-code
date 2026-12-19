@@ -66,7 +66,7 @@
   - 选中某会话组淘汰时，其 `.v4.json` 与 `.v4.proj.json` 一并移除，不留孤儿半成品。
   - 若某个文件 `unlink` 返回 `ENOENT`（并发清理者已先删除），仍按已释放扣减计数避免误淘汰多余条目；若遇其他瞬态错误，则不扣减计数并继续尝试下一候选组，确保硬上限仍被严格满足。
 - **限频命中刷新 `mtime`（Touch-on-Read）**：
-  - 在 `readAuthenticatedPersistedCacheBody` 完成信封 SHA-256 与堆预算校验后（涵盖精确命中与更长前缀命中），若 `Date.now() - st.mtimeMs >= 5 分钟`，通过已打开的 `O_NOFOLLOW` 句柄调用 `fh.utimes(nowSec, nowSec)` 刷新 `mtime`（best-effort，只读文件系统失败静默忽略）。
+  - 在 `readAuthenticatedPersistedCacheBody` 完成信封 SHA-256 与堆预算校验后（涵盖精确命中与更长前缀命中），若 `Date.now() - st.mtimeMs >= 5 分钟`，通过已打开的 `O_NOFOLLOW` 句柄调用 `fh.utimes(nowSec, nowSec)` 刷新 `mtime`（Windows 下 `O_RDONLY` 句柄缺 `FILE_WRITE_ATTRIBUTES` 时仅在 `win32` 回落 `fsp.lutimes`，仍不跟随符号链接；best-effort，只读文件系统失败静默忽略）。
   - 定期只读打开的历史大文件可维持新鲜度而不被误判为陈旧，真正长期不打开的大文件仍会正常老化淘汰。
 
 ### 2.3 `GET /transcript` 与 `GET /turn-index` 单飞引用计数断连取消

@@ -66,7 +66,7 @@ All pure retention scoring and eviction planning lives in `packages/core/src/ser
   - When a group is selected, **all files in that group** (`.v4.json` and `.v4.proj.json` if present) are evicted together, preventing orphaned halves.
   - If unlinking a file fails with `ENOENT` (concurrent pruner already removed it), counters are still decremented to prevent over-eviction; for non-`ENOENT` errors, counters are not decremented and the loop continues to the next eligible group so hard caps remain enforced.
 - **Throttled touch-on-read (`mtime` refresh)**:
-  - In `readAuthenticatedPersistedCacheBody`, after envelope SHA-256 verification and heap budget checks succeed (on any authenticated exact or better-prefix hit), if `Date.now() - st.mtimeMs >= 5 minutes`, `fh.utimes(nowSec, nowSec)` updates `mtime` on the already-open `O_NOFOLLOW` descriptor (best-effort, ignoring errors on read-only filesystems).
+  - In `readAuthenticatedPersistedCacheBody`, after envelope SHA-256 verification and heap budget checks succeed (on any authenticated exact or better-prefix hit), if `Date.now() - st.mtimeMs >= 5 minutes`, `fh.utimes(nowSec, nowSec)` updates `mtime` on the already-open `O_NOFOLLOW` descriptor (with a `win32`-only `fsp.lutimes` fallback where `O_RDONLY` handles lack `FILE_WRITE_ATTRIBUTES`; best-effort, ignoring errors on read-only filesystems).
   - Frequently re-opened read-only historical huge sessions stay warm without being misclassified as stale, while genuinely unused huge sessions still age out.
 
 ### 2.3 Single-Flight Refcounted Disconnect Cancellation (`GET /transcript` & `GET /turn-index`)

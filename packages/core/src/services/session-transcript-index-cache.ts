@@ -439,7 +439,7 @@ function getEffectiveLimits(): {
   });
 }
 
-export function getPersistedTranscriptIndexCacheLimits(): {
+export function getPersistedTranscriptIndexCacheLimitsForTest(): {
   maxFiles: number;
   maxTotalBytes: number;
   maxFileBytes: number;
@@ -2070,7 +2070,11 @@ export async function readAuthenticatedPersistedCacheBody(params: {
     const nowMs = Date.now();
     if (nowMs - st.mtimeMs >= PERSISTED_CACHE_HIT_TOUCH_INTERVAL_MS) {
       const touchSec = nowMs / 1000;
-      await fh.utimes?.(touchSec, touchSec).catch(() => {});
+      await fh.utimes?.(touchSec, touchSec).catch(async () => {
+        if (process.platform === 'win32') {
+          await fsp.lutimes(cachePath, touchSec, touchSec).catch(() => {});
+        }
+      });
     }
     return {
       kind: 'body',

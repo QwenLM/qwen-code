@@ -32,7 +32,7 @@ import {
   PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES,
   PERSISTED_INDEX_CACHE_VERSION,
   flushPersistedTranscriptIndexMaintenanceForTest,
-  getPersistedTranscriptIndexCacheLimits,
+  getPersistedTranscriptIndexCacheLimitsForTest,
   lookupPersistedTranscriptIndex,
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
@@ -519,7 +519,7 @@ describe('session-transcript-index-cache end-to-end disk eviction', () => {
 
     for (let i = 0; i < sessionCount; i++) {
       const fp = path.join(tmpDir, `sess-${i}.jsonl`);
-      const st = await createSparseBackingFile(fp, 2 * MIB);
+      const st = await createSparseBackingFile(fp, 4096);
       records.push({ fp, st });
       expect(
         await writePersistedTranscriptIndex({
@@ -562,7 +562,7 @@ describe('session-transcript-index-cache end-to-end disk eviction', () => {
     }
   });
 
-  it('protects a 2-day-old 799 MiB session pair from fresh 1 MiB sessions and evicts a 10-day-old 799 MiB session', async () => {
+  it('protects a 1-day-old 16 MiB session pair from fresh 1 MiB sessions via header sz peek and evicts a 6-day-old 16 MiB session', async () => {
     setPersistedTranscriptIndexCacheMinBytesForTest(0);
     setPersistedTranscriptIndexCacheLimitsForTest({
       maxFiles: 2,
@@ -576,8 +576,10 @@ describe('session-transcript-index-cache end-to-end disk eviction', () => {
     const fpSmallFresh = path.join(tmpDir, 'small-fresh.jsonl');
     const fpTrigger = path.join(tmpDir, 'trigger.jsonl');
 
-    const stBigActive = await createSparseBackingFile(fpBigActive, 799 * MIB);
-    const stBigStale = await createSparseBackingFile(fpBigStale, 799 * MIB);
+    // Keep physical sizes modest (16 MiB vs 1 MiB -> +2.0 day credit margin) so
+    // non-sparse NTFS runners never allocate gigabytes of zeroed blocks.
+    const stBigActive = await createSparseBackingFile(fpBigActive, 16 * MIB);
+    const stBigStale = await createSparseBackingFile(fpBigStale, 16 * MIB);
     const stSmallFresh = await createSparseBackingFile(fpSmallFresh, 1 * MIB);
     const stTrigger = await createSparseBackingFile(fpTrigger, 1 * MIB);
 
@@ -587,8 +589,8 @@ describe('session-transcript-index-cache end-to-end disk eviction', () => {
       maxTotalBytes: 64 * MIB,
     });
     for (const [fp, st, ageDays] of [
-      [fpBigActive, stBigActive, 2],
-      [fpBigStale, stBigStale, 10],
+      [fpBigActive, stBigActive, 1],
+      [fpBigStale, stBigStale, 6],
       [fpSmallFresh, stSmallFresh, 0],
     ] as const) {
       expect(
@@ -682,7 +684,7 @@ describe('session-transcript-index-cache end-to-end disk eviction', () => {
       maxTotalBytes: 64 * MIB,
     });
     const fp = path.join(tmpDir, 'readonly-huge.jsonl');
-    const st = await createSparseBackingFile(fp, 799 * MIB);
+    const st = await createSparseBackingFile(fp, 4096);
     expect(
       await writePersistedTranscriptIndex({
         runtimeBaseDir,
@@ -727,13 +729,13 @@ describe('session-transcript-index-cache end-to-end disk eviction', () => {
     expect(Math.abs(mtimeAfterSecond - mtimeBeforeSecond)).toBeLessThan(50);
   });
 
-  it('honors env var overrides through getPersistedTranscriptIndexCacheLimits and falls through unlink failures to enforce caps', async () => {
+  it('honors env var overrides through getPersistedTranscriptIndexCacheLimitsForTest and falls through unlink failures to enforce caps', async () => {
     vi.stubEnv(PERSISTED_INDEX_CACHE_MAX_FILES_ENV_VAR, '96');
     vi.stubEnv(
       PERSISTED_INDEX_CACHE_MAX_TOTAL_BYTES_ENV_VAR,
       String(200 * MIB),
     );
-    expect(getPersistedTranscriptIndexCacheLimits()).toEqual({
+    expect(getPersistedTranscriptIndexCacheLimitsForTest()).toEqual({
       maxFiles: 96,
       maxTotalBytes: 200 * MIB,
       maxFileBytes: PERSISTED_INDEX_CACHE_MAX_FILE_BYTES,
