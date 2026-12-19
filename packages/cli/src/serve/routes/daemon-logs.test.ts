@@ -668,6 +668,76 @@ describe('registerDaemonLogsRoutes', () => {
     );
   });
 
+  it('redacts composite prefixed sensitive keys and passphrase while keeping lookalike benign keys', async () => {
+    const dir = await makeTempDir();
+    const logPath = path.join(dir, 'composite-keys.log');
+    const longPrefix = 'supercalifragilisticexpialidocious';
+    const lines = [
+      '2026-12-19T00:00:30.000Z [WARN] [DAEMON] dbPassword=dbPassVal userPassword=userPassVal adminPassword=adminPassVal dbPwd=dbPwdVal',
+      '2026-12-19T00:00:31.000Z [WARN] [DAEMON] apiToken=apiTokenVal myToken=myTokenVal xAuthToken=xAuthTokenVal webhookSecret=webhookSecretVal signingSecret=signingSecretVal',
+      '2026-12-19T00:00:32.000Z [WARN] [DAEMON] jwtSecret=jwtSecretVal jwtSecretKey=jwtSecretKeyVal appSecretKey=appSecretKeyVal accessKeySecret=accessKeySecretVal authSecret=authSecretVal',
+      '2026-12-19T00:00:33.000Z [WARN] [DAEMON] passphrase=passphraseVal dbPassphrase=dbPassphraseVal privateKeyPassphrase=privateKeyPassphraseVal',
+      `2026-12-19T00:00:34.000Z [WARN] [DAEMON] ${longPrefix}Password=longPrefixPassVal`,
+      '2026-12-19T00:00:35.000Z [WARN] [DAEMON] payload={"dbPassword":"jsonDbPassVal","webhookSecret":"jsonWebhookVal","passphrase":"jsonPassphraseVal"}',
+      '2026-12-19T00:00:36.000Z [INFO] [DAEMON] maxTokens=4096 tokens=1500 token_type=opaque my_password_expiry=30 password_policy=strict passphrase_policy=strict secretSauce=recipe secretValue=plain secret_key_base_count=7 tokenizer=cl100k',
+    ];
+    await fs.writeFile(logPath, `${lines.join('\n')}\n`);
+
+    const { url } = await startApp({ daemonLog: makeLogger({ logPath }) });
+    const res = await fetch(`${url}/daemon/logs`);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as DaemonLogsResponse;
+    const combined = body.entries.map((e) => e.raw).join('\n');
+
+    const secrets = [
+      'dbPassVal',
+      'userPassVal',
+      'adminPassVal',
+      'dbPwdVal',
+      'apiTokenVal',
+      'myTokenVal',
+      'xAuthTokenVal',
+      'webhookSecretVal',
+      'signingSecretVal',
+      'jwtSecretVal',
+      'jwtSecretKeyVal',
+      'appSecretKeyVal',
+      'accessKeySecretVal',
+      'authSecretVal',
+      'passphraseVal',
+      'dbPassphraseVal',
+      'privateKeyPassphraseVal',
+      'longPrefixPassVal',
+      'jsonDbPassVal',
+      'jsonWebhookVal',
+      'jsonPassphraseVal',
+    ];
+    for (const secret of secrets) {
+      expect(combined).not.toContain(secret);
+      const probeRes = await fetch(
+        `${url}/daemon/logs?search=${encodeURIComponent(secret)}`,
+      );
+      expect(
+        ((await probeRes.json()) as DaemonLogsResponse).returnedCount,
+      ).toBe(0);
+    }
+
+    for (const benign of [
+      'maxTokens=4096',
+      'tokens=1500',
+      'token_type=opaque',
+      'my_password_expiry=30',
+      'password_policy=strict',
+      'passphrase_policy=strict',
+      'secretSauce=recipe',
+      'secretValue=plain',
+      'secret_key_base_count=7',
+      'tokenizer=cl100k',
+    ]) {
+      expect(combined).toContain(benign);
+    }
+  });
+
   it('runs redaction in linear time on adversarial inputs without ReDoS', () => {
     const adversarial = [
       `Authorization:${' '.repeat(50_000)}x`,

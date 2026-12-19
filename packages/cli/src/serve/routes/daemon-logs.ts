@@ -73,13 +73,17 @@ const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
   'gi',
 );
 const SENSITIVE_KEY_ALT =
-  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
+  '(?:(?:aws[_-]?)?secret[_-]?key(?:[_-]?base)?|aws[_-]?secret[_-]?access[_-]?key|secret[_-]?access[_-]?key|access[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|runtime[_-]?token|session[_-]?token|bearer[_-]?token|csrf[_-]?token|token|password|passphrase|passwd|pwd|secret|client[_-]?secret|private[_-]?key|cookie|set-cookie|x-api-key|x-auth-token)';
+// No left boundary guard: composite keys (`dbPassword`, `webhookSecret`,
+// `jwtSecretKey`) must match from their sensitive suffix, keeping the prefix in
+// the key name. Over-redacting a word that merely ends in a sensitive token is
+// the fail-safe direction; leaking the value is not.
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
-  `((?:["']|(?<![A-Za-z0-9]))${SENSITIVE_KEY_ALT}["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
+  `(["']?${SENSITIVE_KEY_ALT}["']?\\s*[:=]\\s*)${ESCAPED_QUOTED_VALUE}`,
   'gi',
 );
 const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
-  `((?<![A-Za-z0-9])${SENSITIVE_KEY_ALT}\\s*[:=]\\s*)(?!\\[REDACTED\\])([^\\s,;"'&}\\]]+)`,
+  `(${SENSITIVE_KEY_ALT}\\s*[:=]\\s*)(?!\\[REDACTED\\])([^\\s,;"'&}\\]]+)`,
   'gi',
 );
 const SK_TOKEN_RE = /\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
