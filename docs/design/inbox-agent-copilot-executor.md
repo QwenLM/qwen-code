@@ -21,7 +21,7 @@ Slice C3 delivers a pure, dependency-injected execution engine and audit/undo le
 `executor.ts` exports the shared wire types consumed by downstream HTTP and SDK layers:
 
 - `InboxExecutableActionKind`: `'archive_session' | 'dispatch_playbook'`
-- `InboxActionCandidate`: server-issued executable candidate carrying `actionId`, `kind`, `workspaceId`, `sessionId`, `eventId`, `eventVersion`, optional `playbookId` / `promptText` / PR-scoped `watchKey`, `title`, `reason`, and `issuedAt`
+- `InboxActionCandidate`: server-issued executable candidate carrying `actionId`, `kind`, `workspaceId`, `sessionId`, `eventId`, `eventVersion`, optional `mergedEvents` (up to 16 consolidated sibling `{ eventId, eventVersion }` pairs), optional `playbookId` / `promptText` / PR-scoped `watchKey`, `title`, `reason`, and `issuedAt`
 - `InboxAuditStatus`: `'succeeded' | 'skipped_stale' | 'skipped_busy' | 'skipped_watching' | 'failed' | 'undone'`
 - `InboxAuditEntry`: recorded outcome carrying `executionId`, `actionId`, `kind`, `workspaceId`, `sessionId`, `eventId`, `eventVersion`, `title`, `status`, optional sanitized `detail`, `executedAt`, optional `undoneAt`, and `canUndo`
 - `InboxExecutorDeps<TRuntime>`: injected runtime resolution, per-event version validation, live idle probe, PR watch probe, archive/unarchive/dispatch callbacks, optional `auditFilePath`, clock `now`, and bounds (`candidateTtlMs`, `maxCandidates`, `maxAuditEntries`)
@@ -33,7 +33,7 @@ Slice C3 delivers a pure, dependency-injected execution engine and audit/undo le
 
 - Candidates are registered exclusively on the server and stored in a bounded in-memory `Map` (default `maxCandidates = 500`, `candidateTtlMs = 30 * 60 * 1000`).
 - Validation is atomic across the input batch: `actionId`, `workspaceId`, `sessionId`, `eventId`, `eventVersion`, `issuedAt`, `title`, `reason`, and `kind` are verified before mutating internal state. `workspaceId` and `sessionId` disallow NUL (`\0`) so composite lock keys cannot collide. `dispatch_playbook` requires a non-empty `promptText`.
-- Validated candidates are defensively cloned so subsequent caller mutations cannot alter stored fields. Expired candidates are pruned first; beyond `maxCandidates`, the candidate with the oldest `issuedAt` is evicted.
+- Validated candidates (including `mergedEvents` arrays) are defensively cloned so subsequent caller mutations cannot alter stored fields. Expired candidates are pruned first; beyond `maxCandidates`, candidates from strictly older analyses (`issuedAt < newestIssuedAt`) are evicted oldest-first so a large single planning batch never self-evicts its own candidates, subject to a hard safety ceiling of `Math.max(maxCandidates * 4, 2000)` entries.
 - `execute()` accepts only `{ actionIds, confirmed }` — clients can never supply `promptText`, `workspaceId`, `sessionId`, or `kind`.
 
 ### 2. Explicit Confirmation, Deduplication, and Atomic Consumption (`execute`)
@@ -48,10 +48,10 @@ Slice C3 delivers a pure, dependency-injected execution engine and audit/undo le
 - Active executions and undos hold a per-target lock keyed by `${workspaceId}\0${sessionId}`. Overlapping operations targeting the same `(workspaceId, sessionId)` immediately yield `skipped_busy` (for `execute`) or `InboxExecutionError(409)` (for `undo`) without blocking unrelated sessions or workspaces.
 - Inside the lock, every action re-verifies live state in strict order:
   1. **Trusted workspace check**: `getTrustedRuntime(workspaceId)` must return a runtime; never falls back to a primary runtime. Missing/untrusted workspace records `status: 'failed'`, `detail: 'Workspace unavailable or untrusted'`.
-  2. **Per-event optimistic lock**: `isEventVersionCurrent(eventId, eventVersion)` must return `true`. A changed event records `status: 'skipped_stale'`, `detail: 'Event changed since planning'` without impacting sibling actions in the batch.
+  2. **Per-event optimistic lock**: `isEventVersionCurrent(ref.eventId, ref.eventVersion)` must return `true` for both the primary `(eventId, eventVersion)` and every entry in `mergedEvents`. Any changed event records `status: 'skipped_stale'`, `detail: 'Event changed since planning'` without impacting sibling actions in the batch.
   3. **Live idle check**: `await isSessionIdle(runtime, sessionId)` must return `true`; non-idle records `status: 'skipped_busy'`, `detail: 'Session is no longer idle'`; probe throws fail closed as `status: 'failed'`.
   4. **PR watch collision check (`dispatch_playbook` only)**: `await hasActivePrWatch(runtime, sessionId, candidate.watchKey)` must strictly return `false` (checking the target PR watch key when provided for PR-attention playbooks, or any active watch on the session otherwise). Both `true` (`'Active PR watch owns this session'`) and `undefined` / thrown errors (`'PR watch status unavailable'`) fail closed with `status: 'skipped_watching'`.
-  5. **Action dispatch & deterministic idempotency**: `dispatch_playbook` passes `idempotencyKey = 'inbox:' + sha256(JSON.stringify([workspaceId, sessionId, eventId, eventVersion, playbookId ?? '']))` to `dispatchPrompt`; `archive_session` calls `archiveSession`.
+  5. **Action dispatch & deterministic idempotency**: `dispatch_playbook` passes `idempotencyKey = 'inbox:' + sha256(JSON.stringify([workspaceId, sessionId, eventId, eventVersion, playbookId ?? '', promptText]))` to `dispatchPrompt`; `archive_session` calls `archiveSession`.
   6. **Sanitized audit recording**: `detail` strips stack frames and control characters and is capped at 200 characters; thrown dependency errors never echo raw provider messages or stack traces. `canUndo` is `true` exclusively when `kind === 'archive_session' && status === 'succeeded'`.
 
 ### 4. Guarded Undo (`undo`) and Immutable Audit Ledger (`listAudit`)

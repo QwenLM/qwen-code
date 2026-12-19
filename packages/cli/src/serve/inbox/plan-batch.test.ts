@@ -6,7 +6,11 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import * as fx from './inbox-fixtures.test-helper.js';
-import { planInboxActions, type InboxPlaybookId } from './plan.js';
+import {
+  computeActionId,
+  planInboxActions,
+  type InboxPlaybookId,
+} from './plan.js';
 import type { TriageEvent } from './triage.js';
 
 const { deferred, gh, mkEv, mkEvent, mkPr, prEv, sig } = fx;
@@ -280,6 +284,102 @@ describe('planInboxActions multi-batch & consolidation', () => {
     });
     expect(twoBatch.answer).toBe(`${'B'.repeat(1500)}\n\n${'C'.repeat(1500)}`);
 
+    // Joined multi-batch answers above 4000 chars truncate to 4000 ending with explicit ellipsis marker
+    const longTwoBatch = await planInboxActions({
+      events: events25,
+      signal: sig(),
+      trustedWorkspaceIds: new Set(['w1']),
+      inspect: async ({ sessionId }) => {
+        const idx = Number(sessionId.slice(3));
+        return prEv(sessionId, `ans-${idx}`, {
+          number: 1000 + idx,
+          url: gh(1000 + idx),
+          role: 'create',
+          signal: 'failingCi',
+        });
+      },
+      run: async (prompt) => {
+        const payload = lastJson(prompt) as {
+          batch?: { index: number };
+          events: Array<{ id: string }>;
+        };
+        const ids = payload.events.map((e) => e.id);
+        const text =
+          payload.batch?.index === 1 ? 'D'.repeat(2500) : 'E'.repeat(2500);
+        return reply(
+          text,
+          [
+            {
+              title: 'CI',
+              reason: 'Failing',
+              disposition: 'watch',
+              eventIds: ids,
+            },
+          ],
+          ids.map((id) => pbProp(id, 'investigate_pr_ci')),
+        );
+      },
+    });
+    expect(longTwoBatch.answer.length).toBe(4000);
+    expect(longTwoBatch.answer.endsWith('…')).toBe(true);
+
+    // Unsorted merged PR numbers produce the same actionId as sorted PR numbers
+    const revPrs = await planInboxActions({
+      events: [
+        ev('rev-1', 'pr_attention', 's-rev', { occurredAt: 200 }),
+        ev('rev-2', 'pr_attention', 's-rev', { occurredAt: 100 }),
+      ],
+      signal: sig(),
+      trustedWorkspaceIds: new Set(['w1']),
+      inspect: async () =>
+        mkEv({
+          sessionId: 's-rev',
+          prs: [
+            mkPr('rev-1', {
+              number: 500,
+              url: gh(500),
+              role: 'create',
+              signal: 'failingCi',
+            }),
+            mkPr('rev-2', {
+              number: 100,
+              url: gh(100),
+              role: 'create',
+              signal: 'failingCi',
+            }),
+          ],
+        }),
+      run: async () =>
+        reply(
+          'Reverse PRs.',
+          [
+            {
+              title: 'CI',
+              reason: 'Failing',
+              disposition: 'watch',
+              eventIds: ['rev-1', 'rev-2'],
+            },
+          ],
+          [
+            pbProp('rev-1', 'investigate_pr_ci'),
+            pbProp('rev-2', 'investigate_pr_ci'),
+          ],
+        ),
+    });
+    const revPrimary = revPrs.actions.find((a) => a.eventId === 'rev-1');
+    expect(revPrimary?.prNumbers).toEqual([500, 100]);
+    expect(revPrimary?.actionId).toBe(
+      computeActionId({
+        kind: 'dispatch_playbook',
+        workspaceId: 'w1',
+        sessionId: 's-rev',
+        eventId: 'rev-1',
+        eventVersion: 'v1',
+        playbookId: 'investigate_pr_ci',
+        prNumbers: [100, 500],
+      }),
+    );
+
     // No-model duplicate L0 archive summary reflects surviving executable archives (1, not 2)
     const dupArchive = await planInboxActions({
       events: [
@@ -319,6 +419,13 @@ describe('planInboxActions multi-batch & consolidation', () => {
         (g) => g.title === 'Ready to archive merged sessions',
       )?.eventIds,
     ).toEqual(['dup-1']);
+    expect(
+      dupArchive.groups.find(
+        (g) =>
+          g.disposition === 'watch' &&
+          g.reason === 'Session already has a queued archive action',
+      )?.eventIds,
+    ).toEqual(['dup-2']);
 
     // Primary PR action lacking pr.number never merges a numbered sibling into a length-1 prNumbers array
     const noNumPrimary = await planInboxActions({

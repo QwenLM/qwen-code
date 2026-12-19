@@ -223,6 +223,7 @@ describe('inboxRoutes', () => {
           pm('sambert-zhichu-v1', k, api),
           pm('gummy-chat-v1', k, api),
           pm('text-embedding-3-small', k, api),
+          pm('text-embeddings-3-large', k, api),
           pm('bge-rerank-v2', k, api),
           pm('omni-moderation-latest', k, api),
           pm('whisper-1', k, api),

@@ -216,6 +216,20 @@ describe('createInboxActionExecutor', () => {
       (await run(cEx, ['old-1', 'old-2', 'newer-1'])).map((r) => r.status),
       ['skipped_stale', 'succeeded', 'succeeded'],
     );
+    // Hard safety cap clamps single same-issuedAt cohort above max(maxCandidates * 4, 2000)
+    cohortClock = 20_200;
+    reg(
+      cEx,
+      ...Array.from({ length: 2005 }, (_, i) =>
+        c(`hc-${i}`, `shc-${i}`, { issuedAt: 20_200 }),
+      ),
+    );
+    eq(
+      (await run(cEx, ['hc-0', 'hc-4', 'hc-5', 'hc-2004'])).map(
+        (r) => r.status,
+      ),
+      ['skipped_stale', 'skipped_stale', 'succeeded', 'succeeded'],
+    );
   });
 
   it('enforces per-event optimistic lock across primary and merged sibling events without blocking sibling actions', async () => {
@@ -234,6 +248,17 @@ describe('createInboxActionExecutor', () => {
         ex,
         pb('bad-merged', 's1', {
           mergedEvents: [{ eventId: '', eventVersion: 'v1' }],
+        }),
+      ),
+    ).toThrow(InboxExecutionError);
+    expect(() =>
+      reg(
+        ex,
+        pb('too-many-merged', 's1', {
+          mergedEvents: Array.from({ length: 17 }, (_, i) => ({
+            eventId: `e-${i}`,
+            eventVersion: 'v1',
+          })),
         }),
       ),
     ).toThrow(InboxExecutionError);

@@ -582,7 +582,12 @@ describe('InboxAgent Copilot UI', () => {
           title: 'Merged batch',
           reason: 'Ready',
           disposition: 'info',
-          eventIds: exec45.slice(0, 25).map((a) => a.eventId),
+          eventIds: [
+            ...exec45.slice(0, 25).map((a) => a.eventId),
+            'ghost-missing-1',
+            'ghost-missing-2',
+            'ghost-missing-3',
+          ],
         },
       ],
     });
