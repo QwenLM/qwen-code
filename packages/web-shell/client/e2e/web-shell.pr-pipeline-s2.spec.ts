@@ -194,17 +194,15 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
     pr: number;
     method: string;
     expectedHeadSha: string;
+    repo: string | null;
   }> = [];
   let pr902Attempts = 0;
   await page.route(
     /\/workspaces\/[^/]+\/github\/prs\/(\d+)\/merge-info(?:\?.*)?$/,
     (route) => {
-      const pr = Number(
-        route
-          .request()
-          .url()
-          .match(/\/prs\/(\d+)\//)?.[1] ?? 0,
-      );
+      const reqUrl = new URL(route.request().url());
+      expect(reqUrl.searchParams.get('repo')).toBeTruthy();
+      const pr = Number(reqUrl.pathname.match(/\/prs\/(\d+)\//)?.[1] ?? 0);
       if (pr === 902) pr902Attempts += 1;
       const headSha =
         pr === 901
@@ -235,12 +233,8 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
   await page.route(
     /\/workspaces\/[^/]+\/github\/prs\/(\d+)\/merge(?:\?.*)?$/,
     (route) => {
-      const pr = Number(
-        route
-          .request()
-          .url()
-          .match(/\/prs\/(\d+)\//)?.[1] ?? 0,
-      );
+      const reqUrl = new URL(route.request().url());
+      const pr = Number(reqUrl.pathname.match(/\/prs\/(\d+)\//)?.[1] ?? 0);
       const body = (route.request().postDataJSON() ?? {}) as Record<
         string,
         string
@@ -249,6 +243,7 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
         pr,
         method: body['method'] ?? '',
         expectedHeadSha: body['expectedHeadSha'] ?? '',
+        repo: reqUrl.searchParams.get('repo'),
       });
       return route.fulfill({
         json: {
@@ -307,7 +302,12 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
     'HEAD SHA changed',
   );
   expect(mergePosts).toEqual([
-    { pr: 901, method: 'merge', expectedHeadSha: HEAD_1 },
+    {
+      pr: 901,
+      method: 'merge',
+      expectedHeadSha: HEAD_1,
+      repo: 'github.com/acme/widgets',
+    },
   ]);
 
   // Retry failed retries only #902 and succeeds once HEAD matches.
@@ -317,8 +317,18 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
     'merged',
   );
   expect(mergePosts).toEqual([
-    { pr: 901, method: 'merge', expectedHeadSha: HEAD_1 },
-    { pr: 902, method: 'merge', expectedHeadSha: HEAD_2 },
+    {
+      pr: 901,
+      method: 'merge',
+      expectedHeadSha: HEAD_1,
+      repo: 'github.com/acme/widgets',
+    },
+    {
+      pr: 902,
+      method: 'merge',
+      expectedHeadSha: HEAD_2,
+      repo: 'github.com/acme/widgets',
+    },
   ]);
 
   const getsBeforeClose = fleetGets;

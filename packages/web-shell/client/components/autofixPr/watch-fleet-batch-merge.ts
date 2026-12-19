@@ -173,6 +173,47 @@ function isAutoMergeFallbackEligibleError(error: unknown): boolean {
   );
 }
 
+function isLikelyRepoSlug(value: string | undefined): value is string {
+  if (!value) return false;
+  const parts = value.split('/');
+  return (
+    (parts.length === 2 || parts.length === 3) &&
+    parts.every((part) => part.length > 0 && !/\s/.test(part))
+  );
+}
+
+function resolveTargetRepoSelector(
+  target: BatchMergeTarget,
+): string | undefined {
+  const repo = target.repo?.trim();
+  const prKeyRepo = target.prKey.split('#')[0]?.trim();
+  if (repo && repo.split('/').length === 2 && isLikelyRepoSlug(prKeyRepo)) {
+    const keyParts = prKeyRepo.split('/');
+    if (
+      keyParts.length === 3 &&
+      keyParts[0]?.toLowerCase() !== 'github.com' &&
+      `${keyParts[1]}/${keyParts[2]}`.toLowerCase() === repo.toLowerCase()
+    ) {
+      return prKeyRepo;
+    }
+  }
+  if (isLikelyRepoSlug(repo)) return repo;
+  if (isLikelyRepoSlug(prKeyRepo)) return prKeyRepo;
+  return undefined;
+}
+
+function buildMergeSelector(
+  target: BatchMergeTarget,
+  signal?: AbortSignal,
+): { repo?: string; signal?: AbortSignal } | undefined {
+  const repo = resolveTargetRepoSelector(target);
+  if (!repo && !signal) return undefined;
+  return {
+    ...(repo ? { repo } : {}),
+    ...(signal ? { signal } : {}),
+  };
+}
+
 export function createWorkspaceBatchMergeClient(
   client: Pick<DaemonClient, 'workspaceJsonRequest'>,
 ): BatchMergeClient {
@@ -182,24 +223,28 @@ export function createWorkspaceBatchMergeClient(
         client,
         target.workspaceCwd,
         target.prNumber,
-        signal ? { signal } : undefined,
+        buildMergeSelector(target, signal),
       ),
-    merge: (target, options, signal) =>
-      mergeWorkspaceGitHubPr(
+    merge: (target, options, signal) => {
+      const repo = resolveTargetRepoSelector(target);
+      return mergeWorkspaceGitHubPr(
         client,
         target.workspaceCwd,
         target.prNumber,
-        options,
-        signal ? { signal } : undefined,
-      ),
-    enableAutoMerge: (target, options, signal) =>
-      enableWorkspaceGitHubPrAutoMerge(
+        repo ? { ...options, repo } : options,
+        buildMergeSelector(target, signal),
+      );
+    },
+    enableAutoMerge: (target, options, signal) => {
+      const repo = resolveTargetRepoSelector(target);
+      return enableWorkspaceGitHubPrAutoMerge(
         client,
         target.workspaceCwd,
         target.prNumber,
-        options,
-        signal ? { signal } : undefined,
-      ),
+        repo ? { ...options, repo } : options,
+        buildMergeSelector(target, signal),
+      );
+    },
   };
 }
 
@@ -518,6 +563,7 @@ export function useWatchFleetBatchMerge({
   const [readySelectedKeys, setReadySelectedKeys] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  const [readySelectionTouched, setReadySelectionTouched] = useState(false);
 
   const visibleReadyTargets = useMemo(
     () => selectBatchMergeTargets(visibleClassified),
@@ -527,10 +573,24 @@ export function useWatchFleetBatchMerge({
     .map((item) => item.prKey)
     .join('\n');
 
+  const selectedReadyWatchCount = useMemo(
+    () => selectBatchMergeTargets(watchSelectedTargets).length,
+    [watchSelectedTargets],
+  );
+
+  useEffect(() => {
+    if (decisionFilter === 'ready_to_merge' && selectedReadyWatchCount > 0) {
+      setReadySelectionTouched(true);
+    }
+  }, [decisionFilter, selectedReadyWatchCount]);
+
   useEffect(() => {
     const allowed = new Set(
       visibleReadyKeySignature ? visibleReadyKeySignature.split('\n') : [],
     );
+    if (decisionFilter !== 'ready_to_merge') {
+      setReadySelectionTouched(false);
+    }
     setReadySelectedKeys((prev) => {
       if (prev.size === 0) return prev;
       if (decisionFilter !== 'ready_to_merge') return new Set();
@@ -545,6 +605,7 @@ export function useWatchFleetBatchMerge({
   }, [decisionFilter, visibleReadyKeySignature]);
 
   const toggleReadyKey = useCallback((prKey: string) => {
+    setReadySelectionTouched(true);
     setReadySelectedKeys((prev) => {
       const next = new Set(prev);
       if (next.has(prKey)) next.delete(prKey);
@@ -568,13 +629,14 @@ export function useWatchFleetBatchMerge({
           combined.push(target);
         }
       }
-      if (combined.length > 0) return combined;
+      if (combined.length > 0 || readySelectionTouched) return combined;
       return visibleReadyTargets;
     }
     return combined;
   }, [
     decisionFilter,
     readySelectedKeys,
+    readySelectionTouched,
     visibleReadyTargets,
     watchSelectedTargets,
   ]);
@@ -593,6 +655,7 @@ export function useWatchFleetBatchMerge({
       setDialogTargets(null);
       if (didMutate) {
         setReadySelectedKeys(new Set());
+        setReadySelectionTouched(false);
         onRefreshAfterMerge();
       }
     },
@@ -620,7 +683,15 @@ export function useWatchFleetBatchMerge({
           checked: watchSelection.isSelected(classified),
           label,
           disabled: rowDisabled,
-          onCheckedChange: () => watchSelection.toggle(classified),
+          onCheckedChange: () => {
+            if (
+              decisionFilter === 'ready_to_merge' &&
+              isMergeableFleetPr(classified)
+            ) {
+              setReadySelectionTouched(true);
+            }
+            watchSelection.toggle(classified);
+          },
         };
       }
       if (

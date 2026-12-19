@@ -370,6 +370,41 @@ describe('github-prs-filter-model', () => {
     });
     expect(isPrNeedsAttention(missingVerifyHead)).toBe(false);
     expect(isPrReadyToMerge(missingVerifyHead)).toBe(true);
+
+    // attentionFirst ranks verification-failed + review issues above single severe, review-only, and clean PRs.
+    const cleanLatest = makePr({
+      number: 401,
+      updatedAt: 900,
+      checks: 'passing',
+      reviewDecision: 'approved',
+    });
+    const reviewOnly = makePr({
+      number: 402,
+      updatedAt: 800,
+      checks: 'passing',
+      unresolvedReviewThreads: 1,
+    });
+    const verifyOnly = makePr({
+      number: 403,
+      updatedAt: 700,
+      headSha: HEAD_A,
+      checks: 'passing',
+      verification: { status: 'failed', headSha: HEAD_A },
+    });
+    const verifyAndReview = makePr({
+      number: 404,
+      updatedAt: 600,
+      headSha: HEAD_A,
+      checks: 'passing',
+      unresolvedReviewThreads: 2,
+      verification: { status: 'failed', headSha: HEAD_A },
+    });
+    expect(
+      filterAndSortPullRequests(
+        [cleanLatest, reviewOnly, verifyOnly, verifyAndReview],
+        { search: '', quickFilter: 'all', sortOrder: 'attentionFirst' },
+      ).map((p) => p.number),
+    ).toEqual([404, 403, 402, 401]);
   });
 
   it('breaks attentionFirst ties by PR number descending while updated stays pure updatedAt order', () => {

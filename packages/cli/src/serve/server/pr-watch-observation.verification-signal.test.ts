@@ -150,5 +150,21 @@ describe('detectPrTransitions verification-failed end-to-end wiring', () => {
     const persisted = parsePrWatchState(serialized, IDENTITY);
     expect(persisted?.evalState?.verification?.status).toBe('failed');
     expect(persisted?.evalState?.verification?.summary).toBe(evalSummary);
+
+    // Store bounds: 256-char summary accepted, 257-char summary and 65-char status rejected.
+    const atLimit = JSON.parse(JSON.stringify(serialized));
+    atLimit.evalState.verification.summary = 's'.repeat(256);
+    expect(
+      parsePrWatchState(atLimit, IDENTITY)?.evalState?.verification?.summary
+        ?.length,
+    ).toBe(256);
+
+    const overSummary = JSON.parse(JSON.stringify(serialized));
+    overSummary.evalState.verification.summary = 's'.repeat(257);
+    expect(parsePrWatchState(overSummary, IDENTITY)).toBeNull();
+
+    const overStatus = JSON.parse(JSON.stringify(serialized));
+    overStatus.evalState.verification.status = 'f'.repeat(65);
+    expect(parsePrWatchState(overStatus, IDENTITY)).toBeNull();
   });
 });

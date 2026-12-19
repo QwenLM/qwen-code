@@ -254,4 +254,80 @@ describe('WatchFleetBatchMergeDialog', () => {
     });
     expect(onClose).toHaveBeenCalledWith(true);
   });
+
+  it('disables confirmation when client is absent and prevents closing while running', async () => {
+    const onClose = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    // Without client or mergeClient, confirm button is disabled and alert is visible.
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <WatchFleetBatchMergeDialog
+            targets={[makeTarget(40, HEAD_1)]}
+            client={null}
+            onClose={onClose}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="batch-merge-confirm"]',
+      )?.disabled,
+    ).toBe(true);
+    expect(document.body.querySelector('[role="alert"]')).not.toBeNull();
+
+    // While running, Escape / backdrop cannot invoke onClose.
+    let resolveInfo!: (info: DaemonSessionPrMergeInfo) => void;
+    const pendingClient: BatchMergeClient = {
+      getMergeInfo: vi.fn(
+        () =>
+          new Promise<DaemonSessionPrMergeInfo>((resolve) => {
+            resolveInfo = resolve;
+          }),
+      ),
+      merge: vi.fn(async (_t, opts) => ({
+        merged: true,
+        method: opts.method,
+        sha: 'sha-40',
+        message: 'Merged',
+      })),
+      enableAutoMerge: vi.fn(),
+    };
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <WatchFleetBatchMergeDialog
+            targets={[makeTarget(40, HEAD_1)]}
+            mergeClient={pendingClient}
+            onClose={onClose}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="batch-merge-confirm"]',
+        )!
+        .click();
+    });
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Once resolved, closing reports didMutate=true.
+    resolveInfo(makeInfo(40, HEAD_1));
+    await flush();
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="batch-merge-close"]')!
+        .click();
+    });
+    expect(onClose).toHaveBeenCalledWith(true);
+  });
 });

@@ -483,4 +483,24 @@ describe('WatchCompactRow', () => {
     expect(onQuick).toHaveBeenCalledTimes(1);
     expect(details()).toBeNull();
   });
+
+  it('includes Verification failed text in catalog-only activity summary when hasFailingVerification is set', async () => {
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        defaultExpanded
+        item={makeCatalogItem({
+          bucket: 'needs_human',
+          hasFailingVerification: true,
+          activity: {
+            observedAt: '2026-12-19T00:00:00Z',
+            checks: 'passing',
+            reviewDecision: 'approved',
+          },
+        })}
+      />,
+    );
+    expect(row()?.textContent).toContain('Verification failed');
+    expect(details()?.textContent).toContain('Verification failed');
+  });
 });

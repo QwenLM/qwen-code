@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrMergeInfo } from '@qwen-code/sdk/daemon';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
 import {
+  createWorkspaceBatchMergeClient,
   isMergeableFleetPr,
   runWatchFleetBatchMerge,
   selectBatchMergeTargets,
@@ -385,5 +386,150 @@ describe('watch-fleet-batch-merge', () => {
     expect(summary.failed).toBe(2);
     expect(summary.results[0]?.reason).toContain('not mergeable');
     expect(summary.results[1]?.reason).toContain('Auto-Merge was not enabled');
+  });
+
+  it('forwards target.repo selector in createWorkspaceBatchMergeClient for getMergeInfo, merge, and enableAutoMerge', async () => {
+    const workspaceJsonRequest = vi.fn(
+      async (
+        _ws: string,
+        path: string,
+        _route: string,
+        _opts?: { method?: string; body?: unknown },
+      ) => {
+        if (path.includes('/merge-info')) {
+          return makeMergeInfo({ prNumber: 77, headSha: HEAD_1 });
+        }
+        if (path.includes('/auto-merge')) {
+          return { autoMergeEnabled: true, method: 'squash' };
+        }
+        return {
+          merged: true,
+          method: 'squash',
+          sha: 'merged-77',
+          message: 'Merged',
+        };
+      },
+    );
+    const batchClient = createWorkspaceBatchMergeClient({
+      workspaceJsonRequest,
+    });
+    const crossRepoTarget: BatchMergeTarget = {
+      prKey: 'github.com/fork/widgets#77',
+      prNumber: 77,
+      prUrl: 'https://github.com/fork/widgets/pull/77',
+      repo: 'fork/widgets',
+      workspaceCwd: '/repo',
+      expectedHeadSha: HEAD_1,
+    };
+
+    await batchClient.getMergeInfo(crossRepoTarget);
+    await batchClient.merge(crossRepoTarget, {
+      method: 'squash',
+      expectedHeadSha: HEAD_1,
+    });
+    await batchClient.enableAutoMerge(crossRepoTarget, {
+      method: 'squash',
+      expectedHeadSha: HEAD_1,
+    });
+
+    expect(workspaceJsonRequest).toHaveBeenNthCalledWith(
+      1,
+      encodeURIComponent('/repo'),
+      '/github/prs/77/merge-info?repo=fork%2Fwidgets',
+      'GET /workspaces/:workspace/github/prs/:number/merge-info',
+      expect.objectContaining({ mode: 'rest' }),
+    );
+    expect(workspaceJsonRequest).toHaveBeenNthCalledWith(
+      2,
+      encodeURIComponent('/repo'),
+      '/github/prs/77/merge?repo=fork%2Fwidgets',
+      'POST /workspaces/:workspace/github/prs/:number/merge',
+      expect.objectContaining({
+        method: 'POST',
+        body: {
+          method: 'squash',
+          expectedHeadSha: HEAD_1,
+          repo: 'fork/widgets',
+        },
+      }),
+    );
+    expect(workspaceJsonRequest).toHaveBeenNthCalledWith(
+      3,
+      encodeURIComponent('/repo'),
+      '/github/prs/77/auto-merge?repo=fork%2Fwidgets',
+      'POST /workspaces/:workspace/github/prs/:number/auto-merge',
+      expect.objectContaining({
+        method: 'POST',
+        body: {
+          method: 'squash',
+          expectedHeadSha: HEAD_1,
+          repo: 'fork/widgets',
+        },
+      }),
+    );
+
+    // GHES target preserves non-github.com host from prKey even when target.repo is owner/repo.
+    await batchClient.getMergeInfo({
+      prKey: 'ghe.example/fork/widgets#78',
+      prNumber: 78,
+      prUrl: 'https://ghe.example/fork/widgets/pull/78',
+      repo: 'fork/widgets',
+      workspaceCwd: '/repo',
+      expectedHeadSha: HEAD_1,
+    });
+    expect(workspaceJsonRequest).toHaveBeenNthCalledWith(
+      4,
+      encodeURIComponent('/repo'),
+      '/github/prs/78/merge-info?repo=ghe.example%2Ffork%2Fwidgets',
+      'GET /workspaces/:workspace/github/prs/:number/merge-info',
+      expect.objectContaining({ mode: 'rest' }),
+    );
+  });
+
+  it('refuses Auto-Merge fallback when repo disallows it or merge error is non-fallback-eligible', async () => {
+    const nonEligibleErrors = [
+      'Merge conflict in src/app.ts',
+      'Head branch was modified since review',
+      'Expected head SHA mismatch',
+      'Pull request is still draft',
+      'Pull request is not open',
+      '500 Internal server error',
+    ];
+    const client: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) => {
+        if (target.prNumber === 600) {
+          return makeMergeInfo({
+            prNumber: 600,
+            headSha: HEAD_1,
+            mergeStateStatus: 'blocked',
+            autoMergeAllowed: false,
+          });
+        }
+        return makeMergeInfo({
+          prNumber: target.prNumber,
+          headSha: HEAD_1,
+          mergeStateStatus: 'clean',
+          autoMergeAllowed: true,
+        });
+      }),
+      merge: vi.fn(async (target) => {
+        const msg = nonEligibleErrors[target.prNumber - 601]!;
+        throw new Error(msg);
+      }),
+      enableAutoMerge: vi.fn(),
+    };
+
+    const targets = [
+      makeTarget(600, HEAD_1),
+      ...nonEligibleErrors.map((_, i) => makeTarget(601 + i, HEAD_1)),
+    ];
+    const summary = await runWatchFleetBatchMerge(targets, client, {
+      allowAutoMergeFallback: true,
+    });
+
+    expect(summary.failed).toBe(targets.length);
+    expect(summary.autoMerged).toBe(0);
+    expect(client.enableAutoMerge).not.toHaveBeenCalled();
+    expect(summary.results[0]?.reason).toContain('does not allow Auto-Merge');
   });
 });

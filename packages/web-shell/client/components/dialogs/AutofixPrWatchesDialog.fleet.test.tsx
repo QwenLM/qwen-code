@@ -719,7 +719,7 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     });
     workspaceClient.workspaceJsonRequest.mockImplementation(
       async (_ws: string, route: string) => {
-        if (route.endsWith('/merge-info')) {
+        if (route.includes('/merge-info')) {
           const num = Number(route.match(/\/prs\/(\d+)\//)?.[1] ?? 0);
           return {
             prNumber: num,
@@ -807,13 +807,40 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     });
     await flush();
 
-    // Switching to Ready to Merge shows Batch merge (2).
+    // Switching to Ready to Merge shows Batch merge (2), and unchecking the last checked row clears targets instead of re-selecting all.
     act(() => {
       container!
         .querySelector<HTMLButtonElement>(
           '[data-testid="watch-fleet-filter-ready_to_merge"]',
         )!
         .click();
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="watch-fleet-batch-merge"]')
+        ?.textContent,
+    ).toContain('Batch merge (2)');
+
+    const readyCheckboxes = container.querySelectorAll<HTMLInputElement>(
+      '[data-testid="watch-compact-row"] input[type="checkbox"]',
+    );
+    expect(readyCheckboxes.length).toBe(2);
+    act(() => readyCheckboxes[0]!.click());
+    await flush();
+    expect(
+      container.querySelector('[data-testid="watch-fleet-batch-merge"]')
+        ?.textContent,
+    ).toContain('Batch merge (1)');
+    act(() => readyCheckboxes[0]!.click());
+    await flush();
+    expect(
+      container.querySelector('[data-testid="watch-fleet-batch-merge"]'),
+    ).toBeNull();
+
+    // Explicitly selecting both rows enables Batch merge (2) and merges both with repo selector forwarded.
+    act(() => {
+      readyCheckboxes[0]!.click();
+      readyCheckboxes[1]!.click();
     });
     await flush();
     const batchMergeBtn = container.querySelector<HTMLButtonElement>(
@@ -823,7 +850,7 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
     act(() => batchMergeBtn!.click());
     await flush();
 
-    // Explicit confirmation merges both PRs sequentially.
+    // Explicit confirmation merges both PRs sequentially with repo selector forwarded.
     act(() => {
       document.body
         .querySelector<HTMLButtonElement>(
@@ -832,6 +859,13 @@ describe('AutofixPrWatchesDialog fleet UX integration', () => {
         .click();
     });
     await flush();
+    expect(
+      workspaceClient.workspaceJsonRequest.mock.calls.some(
+        (call) =>
+          typeof call[1] === 'string' &&
+          call[1].includes('/github/prs/801/merge?repo='),
+      ),
+    ).toBe(true);
     expect(
       document.body
         .querySelector('[data-testid="batch-merge-item-801"]')
