@@ -5,7 +5,10 @@
  */
 
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import type { AuthenticatedBrowserSession } from '../remote-oauth/types.js';
+import type {
+  AuthenticatedBrowserSession,
+  OAuthSessionRevokeListener,
+} from '../remote-oauth/types.js';
 import type { ListenerIdentity } from './listener-identity.js';
 
 export interface DesktopRelayCredentialClaim {
@@ -23,6 +26,10 @@ export interface BrowserSessionAuthenticator {
   verifyCookieHeader(
     cookieHeader: string | undefined,
   ): AuthenticatedBrowserSession | undefined;
+  registerSessionConnection?(
+    sessionId: string,
+    onRevoke: OAuthSessionRevokeListener,
+  ): (() => void) | undefined;
 }
 
 /** A paired Web Shell device, as listed to the operator. */
@@ -47,6 +54,11 @@ export interface ListenerScopedCredentials {
     cookieHeader: string | undefined,
     listener: ListenerIdentity,
   ): AuthenticatedBrowserSession | undefined;
+  registerBrowserSessionConnection?(
+    sessionId: string,
+    onRevoke: OAuthSessionRevokeListener,
+    listener: ListenerIdentity,
+  ): (() => void) | undefined;
   consumeDesktopRelayCredential?(
     credential: string,
     acpPath: string,
@@ -196,6 +208,18 @@ export class CredentialStore implements ListenerScopedCredentials {
   ): AuthenticatedBrowserSession | undefined {
     if (listener.kind !== 'primary') return undefined;
     return this.#browserSessionAuth?.verifyCookieHeader(cookieHeader);
+  }
+
+  registerBrowserSessionConnection(
+    sessionId: string,
+    onRevoke: OAuthSessionRevokeListener,
+    listener: ListenerIdentity,
+  ): (() => void) | undefined {
+    if (listener.kind !== 'primary') return undefined;
+    return this.#browserSessionAuth?.registerSessionConnection?.(
+      sessionId,
+      onRevoke,
+    );
   }
 
   /**

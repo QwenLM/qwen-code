@@ -47,6 +47,7 @@ vi.mock('./managed-local-runtime.js', () => ({
     java: '/package/jre/bin/java',
     serverJar: '/package/server.jar',
     cliEntry: '/package/cli.js',
+    serverSha256: 'f'.repeat(64),
   }),
 }));
 vi.mock('./managed-local-state.js', () => ({
@@ -217,6 +218,31 @@ describe('Managed local service environment', () => {
     );
   });
 
+  it('preserves an empty GIT_CEILING_DIRECTORIES entry that disables symlink resolution', () => {
+    vi.stubEnv('GIT_CEILING_DIRECTORIES', `${path.delimiter}/slow/nfs/mount`);
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: 'local-id',
+      publicToken: 'public',
+      harnessToken: 'harness',
+      brokerToken: 'broker',
+      signingKey: 'signing',
+      writerBindingKey: 'writer',
+      runtimeCredentialKey: 'runtime-key',
+      capabilityDigest: 'sha256:digest',
+      javaPort: 5011,
+      harnessPort: 5012,
+    };
+    const environment = managedLocalJavaEnvironment(state, '/private/data', {
+      java: '/package/jre/bin/java',
+      serverJar: '/package/server.jar',
+      cliEntry: '/package/cli.js',
+    });
+    expect(environment['GIT_CEILING_DIRECTORIES']).toBe(
+      `${path.delimiter}/slow/nfs/mount${path.delimiter}/private/data`,
+    );
+  });
+
   it('preserves trailing spaces in the managed data directory ceiling entry', () => {
     vi.stubEnv('GIT_CEILING_DIRECTORIES', '');
     const state: ManagedLocalState = {
@@ -293,6 +319,7 @@ describe('Managed local startup supervision', () => {
       const release = vi.fn(async () => {});
       const close = vi.fn(async () => {});
       const children: ChildProcess[] = [];
+      const killOrder: number[] = [];
       const state = {
         installationId: 'installation',
         publicToken: 'public',
@@ -332,12 +359,14 @@ describe('Managed local startup supervision', () => {
         release,
       });
       mocks.spawn.mockImplementation((_command, _args, options) => {
-        const pid = 123_456 + children.length;
+        const index = children.length;
+        const pid = 123_456 + index;
         const child = Object.assign(new EventEmitter(), {
           pid,
           exitCode: null as number | null,
           signalCode: null as NodeJS.Signals | null,
           kill: vi.fn(() => {
+            killOrder.push(index);
             Object.assign(child, { signalCode: 'SIGTERM' });
             child.emit('exit', null, 'SIGTERM');
             return true;
@@ -396,6 +425,7 @@ describe('Managed local startup supervision', () => {
         expect(release).toHaveBeenCalledOnce();
         expect(mocks.openState).toHaveBeenCalledWith(undefined, {
           serverJarPath: '/package/server.jar',
+          runtimeFingerprint: `sha256:${'f'.repeat(64)}`,
         });
         expect(markStartupReady).toHaveBeenCalledTimes(1);
         expect(mocks.stdout.mock.calls.flat().join('\n')).toContain(
@@ -478,6 +508,9 @@ describe('Managed local startup supervision', () => {
           ],
         ).toEqual(models);
         expect(children[0].kill).toHaveBeenCalledWith('SIGTERM');
+        if (interruption === 'termination signal') {
+          expect(killOrder).toEqual([0, 1]);
+        }
         expect(mocks.stdout.mock.calls.flat().join('\n')).not.toContain(
           'WebShell:',
         );

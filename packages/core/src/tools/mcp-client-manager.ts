@@ -7,19 +7,37 @@
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { isSdkMcpServerConfig } from '../config/config.js';
 import type { ToolRegistry } from './tool-registry.js';
+import type {
+  SessionPromptRegistry,
+  SessionResourceRegistry,
+  SessionToolRegistry,
+} from './session-mcp-view.js';
 import {
   McpClient,
   MCPDiscoveryState,
   MCPServerStatus,
+  addMCPStatusChangeListener,
   attemptAutomaticMcpOAuth,
   getMCPServerStatus,
   populateMcpServerCommand,
   probeMcpServerForOAuth,
   removeMCPServerStatus,
+  removeMCPStatusChangeListener,
   setMCPDiscoveryState,
+  updateMCPServerStatus,
 } from './mcp-client.js';
 import type { SendSdkMcpMessage } from './mcp-client.js';
+import {
+  BUNDLED_GENERATED_UI_DEFAULT_IDLE_TIMEOUT_MS,
+  BUNDLED_GENERATED_UI_RESOURCE,
+  BUNDLED_GENERATED_UI_SERVER,
+} from '../config/generated-ui.js';
+import {
+  createBundledGeneratedUiTool,
+  type McpDirectClient,
+} from './mcp-tool.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { raceWithAbort } from '../utils/race-with-abort.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import type { EventEmitter } from 'node:events';
@@ -63,6 +81,25 @@ import {
 export { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '../config/mcp-server-config.js';
 
 const debugLogger = createDebugLogger('MCP');
+
+// No-op session registries for the lazy bundled acquire: the pool's
+// `SessionMcpView` contract (plus the `mcpStatusIsolated` flag the unpooled
+// `McpClient` reads) is typed structurally, so a future view call to any other
+// registry method fails to compile instead of throwing at runtime.
+const NOOP_POOL_TOOL_REGISTRY: SessionToolRegistry &
+  Pick<ToolRegistry, 'mcpStatusIsolated'> = {
+  removeMcpToolsByServer() {},
+  registerTool() {},
+  mcpStatusIsolated: false,
+};
+const NOOP_POOL_PROMPT_REGISTRY: SessionPromptRegistry = {
+  removePromptsByServer() {},
+  registerPrompt() {},
+};
+const NOOP_POOL_RESOURCE_REGISTRY: SessionResourceRegistry = {
+  removeResourcesByServer() {},
+  registerResource() {},
+};
 
 /**
  * Configuration for MCP health monitoring
@@ -579,6 +616,17 @@ export class McpClientManager {
    * after `releaseAllPooledConnections` cleared it.
    */
   private stopTimedOut = false;
+  private bundledLazyRegistered = false;
+  private bundledLazyConfigKey?: string;
+  private bundledLastSpawnFailed = false;
+  private bundledConnectInFlight?: Promise<McpClient>;
+  private bundledPooledIdleStatusGuard?: (
+    serverName: string,
+    status: MCPServerStatus | undefined,
+  ) => void;
+  private bundledInFlightCount = 0;
+  private bundledIdleTimer?: ReturnType<typeof setTimeout>;
+  private bundledEpoch = 0;
 
   constructor(
     config: Config,
@@ -728,11 +776,20 @@ export class McpClientManager {
   /** Returns this manager's status for a server without consulting the
    * process-wide compatibility status registry. */
   getServerStatus(serverName: string): MCPServerStatus {
-    return (
+    const live =
       this.pooledConnections.get(serverName)?.client.getStatus() ??
-      this.clients.get(serverName)?.getStatus() ??
-      MCPServerStatus.DISCONNECTED
-    );
+      this.clients.get(serverName)?.getStatus();
+    if (live !== undefined) {
+      return live;
+    }
+    if (
+      serverName === BUNDLED_GENERATED_UI_SERVER &&
+      this.bundledLazyRegistered &&
+      !this.bundledLastSpawnFailed
+    ) {
+      return MCPServerStatus.CONNECTED;
+    }
+    return MCPServerStatus.DISCONNECTED;
   }
 
   /** Resolved budget mode (env-var or constructor-supplied). */
@@ -1145,9 +1202,22 @@ export class McpClientManager {
     if (this.pool) {
       return this.discoverAllMcpToolsViaPool(cliConfig, { incremental: false });
     }
+    const hadBundledLazy = this.bundledLazyRegistered;
     await this.stop();
 
     const servers = this.getEffectiveMcpServers();
+    if (
+      hadBundledLazy &&
+      (!servers[BUNDLED_GENERATED_UI_SERVER] ||
+        cliConfig.isMcpServerDisabled(BUNDLED_GENERATED_UI_SERVER) ||
+        cliConfig.isMcpServerPendingApproval?.(BUNDLED_GENERATED_UI_SERVER) ||
+        !this.isLazyBundledGeneratedUi(BUNDLED_GENERATED_UI_SERVER, cliConfig))
+    ) {
+      this.purgeServerRegistries(BUNDLED_GENERATED_UI_SERVER);
+      if (!this.toolRegistry.mcpStatusIsolated) {
+        removeMCPServerStatus(BUNDLED_GENERATED_UI_SERVER);
+      }
+    }
 
     // mark the bulk pass active
     // so per-server `emitRefusedBatchIfAny` calls (which the inner
@@ -1185,6 +1255,11 @@ export class McpClientManager {
           // spawns a process, opens a transport, or runs a health check.
           if (cliConfig.isMcpServerPendingApproval?.(name)) {
             debugLogger.debug(`Skipping MCP server pending approval: ${name}`);
+            return;
+          }
+
+          if (this.isLazyBundledGeneratedUi(name, cliConfig)) {
+            this.registerLazyBundledGeneratedUi(cliConfig, config);
             return;
           }
 
@@ -1327,6 +1402,31 @@ export class McpClientManager {
       cliConfig,
     );
     if (!serverConfig) {
+      if (
+        serverName === BUNDLED_GENERATED_UI_SERVER &&
+        (this.bundledLazyRegistered ||
+          this.clients.has(BUNDLED_GENERATED_UI_SERVER) ||
+          this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER))
+      ) {
+        await this.releaseBundledGeneratedUiTransport(true);
+        this.resetBundledGeneratedUiState(true);
+      }
+      return;
+    }
+    if (this.isLazyBundledGeneratedUi(serverName, cliConfig)) {
+      if (
+        cliConfig.isTrustedFolder?.() === false ||
+        cliConfig.isMcpServerDisabled?.(serverName) ||
+        cliConfig.isMcpServerPendingApproval?.(serverName)
+      ) {
+        await this.releaseBundledGeneratedUiTransport(true);
+        this.resetBundledGeneratedUiState(true);
+        return;
+      }
+      if (reconnect) {
+        await this.releaseBundledGeneratedUiTransport(true);
+      }
+      this.registerLazyBundledGeneratedUi(cliConfig, serverConfig);
       return;
     }
     if (this.pool && !isSdkMcpServerConfig(serverConfig)) {
@@ -1743,6 +1843,16 @@ export class McpClientManager {
           this.pooledConnections.delete(name);
         }
       }
+      if (
+        this.bundledLazyRegistered &&
+        (!desiredIds.has(BUNDLED_GENERATED_UI_SERVER) ||
+          !this.isLazyBundledGeneratedUi(
+            BUNDLED_GENERATED_UI_SERVER,
+            cliConfig,
+          ))
+      ) {
+        this.resetBundledGeneratedUiState(true);
+      }
       const acquirePromises = Object.entries(servers).map(
         async ([name, config]) => {
           if (cliConfig.isMcpServerDisabled(name)) {
@@ -1758,6 +1868,10 @@ export class McpClientManager {
             debugLogger.debug(
               `Skipping pending-approval MCP server (pool mode): ${name}`,
             );
+            return;
+          }
+          if (this.isLazyBundledGeneratedUi(name, cliConfig)) {
+            this.registerLazyBundledGeneratedUi(cliConfig, config);
             return;
           }
           // SDK callbacks belong to this session. Full discovery must repopulate
@@ -1886,7 +2000,8 @@ export class McpClientManager {
       if (
         config.isTrustedFolder?.() === false ||
         config.isMcpServerDisabled(name) ||
-        config.isMcpServerPendingApproval?.(name)
+        config.isMcpServerPendingApproval?.(name) ||
+        this.isLazyBundledGeneratedUi(name, config)
       )
         return undefined;
       const server = this.getEffectiveMcpServers()[name];
@@ -1977,6 +2092,7 @@ export class McpClientManager {
     this.poolRestoresEnabled = false;
     // Stop all health checks first
     this.stopAllHealthChecks();
+    this.resetBundledGeneratedUiState(false);
     this.poolRestores.clear();
 
     // drain
@@ -2105,6 +2221,9 @@ export class McpClientManager {
     this.poolRestores.delete(serverName);
     // Stop health check for this server
     this.stopHealthCheck(serverName);
+    if (serverName === BUNDLED_GENERATED_UI_SERVER) {
+      this.resetBundledGeneratedUiState(false);
+    }
 
     // release this server's pool reference if
     // we acquired one. Pool starts drain timer at refs=0; entry will
@@ -2402,6 +2521,9 @@ export class McpClientManager {
       // Find servers that are new or have changed configuration
       const serversToUpdate: string[] = [];
       const currentServerNames = new Set(this.clients.keys());
+      if (this.bundledLazyRegistered) {
+        currentServerNames.add(BUNDLED_GENERATED_UI_SERVER);
+      }
 
       // process removals BEFORE the new-server
       // reservation pass so freed slots are visible to `tryReserveSlot`.
@@ -2445,8 +2567,34 @@ export class McpClientManager {
           // disconnects, drops the client entry, removes tools from the
           // registry, stops the health check, and removes the global
           // status so the Footer pill stops counting it.
-          if (this.clients.has(name)) {
+          if (
+            this.clients.has(name) ||
+            (name === BUNDLED_GENERATED_UI_SERVER && this.bundledLazyRegistered)
+          ) {
             await this.removeServer(name);
+          }
+          continue;
+        }
+        if (this.isLazyBundledGeneratedUi(name, cliConfig)) {
+          const desiredKey = this.singleSessionConnectedKeyOf(
+            name,
+            servers[name],
+          );
+          const existingClient = this.clients.get(name);
+          const currentKey = this.connectedConfigKeys.get(name);
+          if (
+            existingClient &&
+            currentKey !== undefined &&
+            currentKey !== desiredKey
+          ) {
+            await this.releaseBundledGeneratedUiTransport(true);
+          }
+          if (
+            !this.bundledLazyRegistered ||
+            this.bundledLazyConfigKey !== desiredKey ||
+            this.toolRegistry.getToolsByServer(name).length === 0
+          ) {
+            this.registerLazyBundledGeneratedUi(cliConfig, servers[name]);
           }
           continue;
         }
@@ -2832,6 +2980,9 @@ export class McpClientManager {
    * Removes a server and its tools
    */
   private async removeServer(serverName: string): Promise<void> {
+    if (serverName === BUNDLED_GENERATED_UI_SERVER) {
+      this.resetBundledGeneratedUiState(false);
+    }
     const client = this.clients.get(serverName);
     if (client) {
       try {
@@ -2882,6 +3033,22 @@ export class McpClientManager {
     const serverConfig = servers[serverName];
     if (this.cliConfig.isMcpServerDisabled(serverName)) {
       throw new Error(`MCP server '${serverName}' is disabled.`);
+    }
+    if (this.isLazyBundledGeneratedUi(serverName, this.cliConfig)) {
+      if (!serverConfig) {
+        throw new Error(`MCP server '${serverName}' is not configured.`);
+      }
+      if (this.cliConfig.isMcpServerPendingApproval?.(serverName)) {
+        throw new Error(`MCP server '${serverName}' is pending approval.`);
+      }
+      if (this.cliConfig.isTrustedFolder?.() === false) {
+        throw new Error(
+          `MCP server '${serverName}' cannot run in an untrusted folder.`,
+        );
+      }
+      return this.runWithBundledGeneratedUiClient(options?.signal, (client) =>
+        client.readResource(uri, options),
+      );
     }
     const pooled = this.pooledConnections.get(serverName);
     if (pooled) {
@@ -3589,6 +3756,463 @@ export class McpClientManager {
       wasShadowingSettings,
       originatorClientId,
     };
+  }
+
+  private isLazyBundledGeneratedUi(name: string, cliConfig: Config): boolean {
+    return (
+      name === BUNDLED_GENERATED_UI_SERVER &&
+      cliConfig.isBundledGeneratedUiServer?.(name) === true
+    );
+  }
+
+  private clearBundledIdleTimer(): void {
+    if (this.bundledIdleTimer) {
+      clearTimeout(this.bundledIdleTimer);
+      this.bundledIdleTimer = undefined;
+    }
+  }
+
+  private clearBundledPooledIdleStatusGuard(): void {
+    if (this.bundledPooledIdleStatusGuard) {
+      removeMCPStatusChangeListener(this.bundledPooledIdleStatusGuard);
+      this.bundledPooledIdleStatusGuard = undefined;
+    }
+  }
+
+  /**
+   * A pooled entry writes its own global DISCONNECTED when its drain timer
+   * closes it; keep the process-global status aligned with the still-registered
+   * lazy declaration until a new connection owns the status again.
+   */
+  private guardBundledPooledIdleStatus(): void {
+    if (this.bundledPooledIdleStatusGuard) return;
+    if (
+      !this.bundledLazyRegistered ||
+      this.bundledLastSpawnFailed ||
+      this.toolRegistry.mcpStatusIsolated
+    ) {
+      return;
+    }
+    const listener = (
+      serverName: string,
+      status: MCPServerStatus | undefined,
+    ) => {
+      if (
+        serverName !== BUNDLED_GENERATED_UI_SERVER ||
+        status !== MCPServerStatus.DISCONNECTED ||
+        !this.bundledLazyRegistered ||
+        this.bundledLastSpawnFailed ||
+        this.toolRegistry.mcpStatusIsolated ||
+        this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER) ||
+        this.clients.has(BUNDLED_GENERATED_UI_SERVER)
+      ) {
+        return;
+      }
+      // The guarded status stays armed through the entry's disconnect and its
+      // trailing aggregate write, both of which publish DISCONNECTED.
+      updateMCPServerStatus(
+        BUNDLED_GENERATED_UI_SERVER,
+        MCPServerStatus.CONNECTED,
+      );
+    };
+    this.bundledPooledIdleStatusGuard = listener;
+    addMCPStatusChangeListener(listener);
+  }
+
+  private resetBundledGeneratedUiState(purge: boolean): void {
+    this.bundledEpoch += 1;
+    this.clearBundledIdleTimer();
+    this.clearBundledPooledIdleStatusGuard();
+    const wasRegistered = this.bundledLazyRegistered;
+    this.bundledLazyRegistered = false;
+    this.bundledLazyConfigKey = undefined;
+    this.bundledLastSpawnFailed = false;
+    this.bundledConnectInFlight = undefined;
+    if (purge) {
+      this.purgeServerRegistries(BUNDLED_GENERATED_UI_SERVER);
+      if (!this.toolRegistry.mcpStatusIsolated) {
+        removeMCPServerStatus(BUNDLED_GENERATED_UI_SERVER);
+      }
+    } else if (
+      wasRegistered &&
+      !this.clients.has(BUNDLED_GENERATED_UI_SERVER) &&
+      !this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER) &&
+      !this.toolRegistry.mcpStatusIsolated
+    ) {
+      removeMCPServerStatus(BUNDLED_GENERATED_UI_SERVER);
+    }
+  }
+
+  private async releaseBundledGeneratedUiTransport(
+    bumpEpoch: boolean,
+  ): Promise<void> {
+    if (bumpEpoch) {
+      this.bundledEpoch += 1;
+      this.clearBundledIdleTimer();
+      this.bundledConnectInFlight = undefined;
+    }
+    const pooled = this.pooledConnections.get(BUNDLED_GENERATED_UI_SERVER);
+    if (pooled) {
+      this.pooledConnections.delete(BUNDLED_GENERATED_UI_SERVER);
+      try {
+        pooled.release();
+      } catch {
+        /* best effort */
+      }
+      if (!bumpEpoch) {
+        this.guardBundledPooledIdleStatus();
+      }
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
+      return;
+    }
+    const client = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
+    if (client) {
+      this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+      this.connectedConfigKeys.delete(BUNDLED_GENERATED_UI_SERVER);
+      this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+      try {
+        await client.disconnect({ suppressStatusUpdate: true });
+      } catch {
+        /* best effort */
+      }
+      if (
+        this.bundledLazyRegistered &&
+        !this.bundledLastSpawnFailed &&
+        !this.toolRegistry.mcpStatusIsolated
+      ) {
+        updateMCPServerStatus(
+          BUNDLED_GENERATED_UI_SERVER,
+          MCPServerStatus.CONNECTED,
+        );
+      }
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
+    }
+  }
+
+  private registerLazyBundledGeneratedUi(
+    cliConfig: Config,
+    serverConfig: MCPServerConfig,
+  ): void {
+    const desiredKey = this.singleSessionConnectedKeyOf(
+      BUNDLED_GENERATED_UI_SERVER,
+      serverConfig,
+    );
+    if (
+      this.bundledLazyConfigKey !== undefined &&
+      this.bundledLazyConfigKey !== desiredKey
+    ) {
+      this.bundledEpoch += 1;
+      this.bundledConnectInFlight = undefined;
+    }
+    this.bundledLazyRegistered = true;
+    this.bundledLazyConfigKey = desiredKey;
+    this.toolRegistry.removeMcpToolsByServer(BUNDLED_GENERATED_UI_SERVER);
+    const tool = createBundledGeneratedUiTool(
+      cliConfig,
+      serverConfig,
+      this.createBundledGeneratedUiDirectClient(),
+    );
+    if (tool) {
+      this.toolRegistry.registerTool(tool);
+    }
+    const resourceRegistry = cliConfig.getResourceRegistry?.();
+    if (resourceRegistry?.registerResource) {
+      resourceRegistry.removeResourcesByServer(BUNDLED_GENERATED_UI_SERVER);
+      resourceRegistry.registerResource({ ...BUNDLED_GENERATED_UI_RESOURCE });
+    }
+    if (!this.toolRegistry.mcpStatusIsolated) {
+      updateMCPServerStatus(
+        BUNDLED_GENERATED_UI_SERVER,
+        this.bundledLastSpawnFailed
+          ? MCPServerStatus.DISCONNECTED
+          : MCPServerStatus.CONNECTED,
+      );
+    }
+  }
+
+  private createBundledGeneratedUiDirectClient(): McpDirectClient {
+    return {
+      callTool: (params, options) =>
+        this.runWithBundledGeneratedUiClient(options?.signal, (client) =>
+          client.getDirectClient().callTool(params, options),
+        ),
+      readResource: (params, options) =>
+        this.runWithBundledGeneratedUiClient(options?.signal, (client) => {
+          const direct = client.getDirectClient();
+          return direct.readResource
+            ? direct.readResource(params, options)
+            : client.readResource(params.uri, { signal: options?.signal });
+        }),
+    };
+  }
+
+  private async runWithBundledGeneratedUiClient<T>(
+    signal: AbortSignal | undefined,
+    fn: (client: McpClient) => Promise<T>,
+  ): Promise<T> {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+    this.clearBundledIdleTimer();
+    this.bundledInFlightCount += 1;
+    try {
+      const client = await this.ensureBundledGeneratedUiClient(signal);
+      return await fn(client);
+    } finally {
+      this.bundledInFlightCount -= 1;
+      if (this.bundledInFlightCount === 0) {
+        this.scheduleBundledIdleReclaim();
+      }
+    }
+  }
+
+  private async ensureBundledGeneratedUiClient(
+    signal?: AbortSignal,
+  ): Promise<McpClient> {
+    const serverConfig = this.getDiscoverableServerConfig(
+      BUNDLED_GENERATED_UI_SERVER,
+      this.cliConfig,
+    );
+    if (
+      !serverConfig ||
+      !this.isLazyBundledGeneratedUi(
+        BUNDLED_GENERATED_UI_SERVER,
+        this.cliConfig,
+      ) ||
+      this.cliConfig.isTrustedFolder?.() === false ||
+      this.cliConfig.isMcpServerDisabled?.(BUNDLED_GENERATED_UI_SERVER) ||
+      this.cliConfig.isMcpServerPendingApproval?.(BUNDLED_GENERATED_UI_SERVER)
+    ) {
+      throw new Error('Bundled Generated UI is unavailable for this session.');
+    }
+
+    // A direct `disconnectServer` clears `bundledLazyRegistered` but leaves the
+    // static tool/resource registered so the next call respawns. Restore the
+    // flag here so the lazy declaration stays consistent with that surviving
+    // registration: once the respawned child is idle reclaimed,
+    // `releaseBundledGeneratedUiTransport(false)` republishes CONNECTED and
+    // `getServerStatus` agrees with the global status instead of reporting
+    // DISCONNECTED while the global pill still shows CONNECTED. Leave
+    // `bundledLazyConfigKey` stale on purpose: after an in-place config change
+    // the next incremental discovery must re-register the declaration with the
+    // current filter/trust metadata even when a call preceded rediscovery.
+    this.bundledLazyRegistered = true;
+
+    if (this.pool) {
+      const existing = this.pooledConnections.get(BUNDLED_GENERATED_UI_SERVER);
+      if (existing) {
+        if (existing.client.getStatus() === MCPServerStatus.CONNECTED) {
+          return existing.client;
+        }
+        this.pooledConnections.delete(BUNDLED_GENERATED_UI_SERVER);
+        try {
+          existing.release();
+        } catch {
+          /* best effort */
+        }
+      }
+    } else {
+      const existing = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
+      if (
+        existing &&
+        existing.getStatus() === MCPServerStatus.CONNECTED &&
+        (!serverConfig.command || existing.getTransportPid() !== undefined)
+      ) {
+        return existing;
+      }
+    }
+
+    if (this.bundledConnectInFlight) {
+      const inFlight = this.bundledConnectInFlight;
+      return raceWithAbort(signal, () => inFlight);
+    }
+
+    const epoch = this.bundledEpoch;
+    const connectPromise = (async (): Promise<McpClient> => {
+      try {
+        if (this.pool) {
+          const conn = await this.pool.acquire(
+            BUNDLED_GENERATED_UI_SERVER,
+            serverConfig,
+            this.cliConfig.getSessionId(),
+            NOOP_POOL_TOOL_REGISTRY,
+            NOOP_POOL_PROMPT_REGISTRY,
+            NOOP_POOL_RESOURCE_REGISTRY,
+          );
+          if (epoch !== this.bundledEpoch || this.stopTimedOut) {
+            try {
+              conn.release();
+            } catch {
+              /* best effort */
+            }
+            throw new Error(
+              'Bundled Generated UI is unavailable for this session.',
+            );
+          }
+          this.clearBundledPooledIdleStatusGuard();
+          this.attachPooledConnectionLifecycle(
+            BUNDLED_GENERATED_UI_SERVER,
+            conn,
+          );
+          this.pooledConnections.set(BUNDLED_GENERATED_UI_SERVER, conn);
+          this.bundledLastSpawnFailed = false;
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+          return conn.client;
+        }
+
+        const reservation = this.tryReserveSlot(BUNDLED_GENERATED_UI_SERVER);
+        if (reservation === 'refused') {
+          this.refuseAndLog(BUNDLED_GENERATED_UI_SERVER, serverConfig);
+          throw new BudgetExhaustedError(
+            BUNDLED_GENERATED_UI_SERVER,
+            this.clientBudget ?? 0,
+            this.reservedSlots.size,
+          );
+        }
+        const stale = this.clients.get(BUNDLED_GENERATED_UI_SERVER);
+        if (stale) {
+          this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+          try {
+            await stale.disconnect({ suppressStatusUpdate: true });
+          } catch {
+            /* best effort */
+          }
+          if (epoch !== this.bundledEpoch) {
+            if (!this.clients.has(BUNDLED_GENERATED_UI_SERVER)) {
+              this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+            }
+            throw new Error(
+              'Bundled Generated UI is unavailable for this session.',
+            );
+          }
+        }
+        const client = new McpClient(
+          BUNDLED_GENERATED_UI_SERVER,
+          serverConfig,
+          this.toolRegistry,
+          this.cliConfig.getPromptRegistry(),
+          this.cliConfig.getWorkspaceContext(),
+          this.cliConfig.getDebugMode(),
+          this.sendSdkMcpMessage,
+        );
+        try {
+          await client.connect();
+          if (epoch !== this.bundledEpoch) {
+            await client.disconnect({ suppressStatusUpdate: true });
+            if (!this.clients.has(BUNDLED_GENERATED_UI_SERVER)) {
+              this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+            }
+            if (
+              !this.bundledLazyRegistered &&
+              !this.toolRegistry.mcpStatusIsolated
+            ) {
+              updateMCPServerStatus(
+                BUNDLED_GENERATED_UI_SERVER,
+                MCPServerStatus.DISCONNECTED,
+              );
+            }
+            throw new Error(
+              'Bundled Generated UI is unavailable for this session.',
+            );
+          }
+          this.clearBundledPooledIdleStatusGuard();
+          this.clients.set(BUNDLED_GENERATED_UI_SERVER, client);
+          const directClient = client.getDirectClient();
+          const prevOnClose = directClient.onclose;
+          directClient.onclose = () => {
+            try {
+              prevOnClose?.();
+            } finally {
+              if (this.clients.get(BUNDLED_GENERATED_UI_SERVER) === client) {
+                this.clients.delete(BUNDLED_GENERATED_UI_SERVER);
+                this.connectedConfigKeys.delete(BUNDLED_GENERATED_UI_SERVER);
+                this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+                this.clearBundledIdleTimer();
+                this.eventEmitter?.emit('mcp-client-update', this.clients);
+              }
+            }
+          };
+          this.connectedConfigKeys.set(
+            BUNDLED_GENERATED_UI_SERVER,
+            this.singleSessionConnectedKeyOf(
+              BUNDLED_GENERATED_UI_SERVER,
+              serverConfig,
+            ),
+          );
+          this.dropRefusalEntry(BUNDLED_GENERATED_UI_SERVER);
+          this.bundledLastSpawnFailed = false;
+          this.eventEmitter?.emit('mcp-client-update', this.clients);
+          return client;
+        } catch (err) {
+          try {
+            await client.disconnect({ suppressStatusUpdate: true });
+          } catch {
+            /* best effort */
+          }
+          if (!this.clients.has(BUNDLED_GENERATED_UI_SERVER)) {
+            this.releaseSlotName(BUNDLED_GENERATED_UI_SERVER);
+          }
+          throw err;
+        }
+      } catch (err) {
+        if (epoch === this.bundledEpoch) {
+          this.bundledLastSpawnFailed = true;
+          if (!this.toolRegistry.mcpStatusIsolated) {
+            updateMCPServerStatus(
+              BUNDLED_GENERATED_UI_SERVER,
+              MCPServerStatus.DISCONNECTED,
+            );
+          }
+        }
+        throw err;
+      }
+    })();
+
+    const tracked = connectPromise.finally(() => {
+      if (this.bundledConnectInFlight === tracked) {
+        this.bundledConnectInFlight = undefined;
+      }
+      if (this.bundledInFlightCount === 0) {
+        this.scheduleBundledIdleReclaim();
+      }
+    });
+    // Prevent unhandled rejection when all waiting callers abort before
+    // the background connect settles.
+    tracked.catch(() => {});
+    this.bundledConnectInFlight = tracked;
+    return raceWithAbort(signal, () => tracked);
+  }
+
+  private scheduleBundledIdleReclaim(): void {
+    this.clearBundledIdleTimer();
+    if (this.bundledInFlightCount > 0 || this.bundledConnectInFlight) {
+      return;
+    }
+    if (
+      !this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER) &&
+      !this.clients.has(BUNDLED_GENERATED_UI_SERVER)
+    ) {
+      return;
+    }
+    const timeoutMs =
+      this.cliConfig.getMcpToolIdleTimeoutMs?.() ??
+      BUNDLED_GENERATED_UI_DEFAULT_IDLE_TIMEOUT_MS;
+    if (timeoutMs <= 0) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      void this.reclaimIdleBundledGeneratedUi();
+    }, timeoutMs);
+    timer.unref?.();
+    this.bundledIdleTimer = timer;
+  }
+
+  private async reclaimIdleBundledGeneratedUi(): Promise<void> {
+    this.bundledIdleTimer = undefined;
+    if (this.bundledInFlightCount > 0 || this.bundledConnectInFlight) {
+      return;
+    }
+    await this.releaseBundledGeneratedUiTransport(false);
   }
 }
 
