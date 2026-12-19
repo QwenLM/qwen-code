@@ -51,7 +51,10 @@ describe('Web Shell auto-compaction threshold setting', () => {
         category: 'Context',
         default: 0.85,
         requiresRestart: true,
-        values: expect.objectContaining({ effective: 0.85 }),
+        values: expect.objectContaining({
+          effective: 0.85,
+          userEffective: 0.85,
+        }),
       }),
     );
   });

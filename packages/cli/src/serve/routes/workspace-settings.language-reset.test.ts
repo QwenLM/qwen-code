@@ -239,6 +239,8 @@ describe('DELETE /workspace/settings language resets', () => {
       workspace: { settings: { general: { language: 'zh' } } },
       forScope: vi.fn().mockReturnValue({ settings: {} }),
     })) as never);
+    vi.mocked(getCurrentLanguage).mockReturnValue('auto');
+    vi.mocked(loadSettings).mockClear();
 
     const res = await request(app).delete(
       '/workspace/settings?scope=user&key=general.language',
@@ -246,17 +248,20 @@ describe('DELETE /workspace/settings language resets', () => {
 
     expect(res.status).toBe(200);
     expect(setLanguageAsync).toHaveBeenCalledWith('auto');
-    expect(vi.mocked(loadSettings)).toHaveBeenCalledWith(
-      '/workspace',
-      expect.objectContaining({
-        workspaceTrusted: false,
-        skipWorkspaceSettings: true,
-      }),
-    );
+    expect(vi.mocked(loadSettings)).toHaveBeenCalled();
+    for (const [, options] of vi.mocked(loadSettings).mock.calls) {
+      expect(options).toEqual(
+        expect.objectContaining({
+          workspaceTrusted: false,
+          skipWorkspaceSettings: true,
+        }),
+      );
+    }
     expect(setUserLanguage).not.toHaveBeenCalled();
-    expect(publishWorkspaceEvent).toHaveBeenCalledWith(
-      expect.objectContaining({ type: 'language_changed' }),
-    );
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'language_changed',
+      data: { language: 'auto', outputLanguage: null, userLevel: true },
+    });
   });
 
   it('skips language_changed for an unreadable sibling runtime instead of guessing the daemon language', async () => {
@@ -558,10 +563,10 @@ describe('GET /workspace/settings operator-scope userEffective', () => {
     expect(lang.values.workspace).toBeUndefined();
   });
 
-  it('keeps the System-scope userEffective when a workspace override shadows it', async () => {
+  it('serves the System-scope userEffective at the real precedence even with a workspace override', async () => {
     const { app } = makeApp();
     vi.mocked(loadSettings).mockReturnValue({
-      merged: { general: { language: 'en' } },
+      merged: { general: { language: 'zh' } },
       user: { settings: {} },
       workspace: { settings: { general: { language: 'en' } } },
       forScope: (scope: string) => ({
@@ -575,8 +580,31 @@ describe('GET /workspace/settings operator-scope userEffective', () => {
     const lang = res.body.settings.find(
       (s: { key: string }) => s.key === 'general.language',
     );
-    expect(lang.values.effective).toBe('en');
+    expect(lang.values.effective).toBe('zh');
     expect(lang.values.workspace).toBe('en');
     expect(lang.values.userEffective).toBe('zh');
+  });
+
+  it('serves the User-scope userEffective when a workspace override shadows it', async () => {
+    const { app } = makeApp();
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: { general: { language: 'en' } },
+      user: { settings: { general: { language: 'ko' } } },
+      workspace: { settings: { general: { language: 'en' } } },
+      forScope: (scope: string) => ({
+        settings: scope === 'User' ? { general: { language: 'ko' } } : {},
+      }),
+    } as never);
+
+    const res = await request(app).get('/workspace/settings');
+
+    expect(res.status).toBe(200);
+    const lang = res.body.settings.find(
+      (s: { key: string }) => s.key === 'general.language',
+    );
+    expect(lang.values.effective).toBe('en');
+    expect(lang.values.user).toBe('ko');
+    expect(lang.values.workspace).toBe('en');
+    expect(lang.values.userEffective).toBe('ko');
   });
 });

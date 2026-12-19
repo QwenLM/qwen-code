@@ -530,7 +530,12 @@ describe('POST /workspace/settings', () => {
           experimental: { liveVoice: { shortcut: 'Command+W' } },
         },
       },
-      forScope: vi.fn().mockReturnValue({ settings: {} }),
+      forScope: vi.fn((scope: string) => ({
+        settings:
+          scope === 'System'
+            ? { experimental: { liveVoice: { shortcut: 'Alt+X' } } }
+            : {},
+      })),
     } as never);
     const { app, persistSetting } = makeApp();
 
@@ -542,7 +547,11 @@ describe('POST /workspace/settings', () => {
     expect(shortcut).toMatchObject({
       requiresRestart: false,
       default: 'Command+E',
-      values: { effective: 'Command+E', user: 'Command+E' },
+      values: {
+        effective: 'Command+E',
+        user: 'Command+E',
+        userEffective: 'Command+E',
+      },
     });
     expect(shortcut.values.workspace).toBeUndefined();
 

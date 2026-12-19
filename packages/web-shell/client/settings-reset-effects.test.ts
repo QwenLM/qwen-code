@@ -448,6 +448,15 @@ describe('userLevelEffective', () => {
       }),
     ).toBe('auto');
   });
+
+  it('keeps the user value as host opinion for an older daemon with user and workspace values', () => {
+    expect(
+      userLevelEffective({
+        default: 'auto',
+        values: { effective: 'en', user: 'ru', workspace: 'en' },
+      }),
+    ).toBe('ru');
+  });
 });
 
 describe('applySettingsResetEffects operator-scope host opinion', () => {
@@ -502,5 +511,60 @@ describe('applySettingsResetEffects operator-scope host opinion', () => {
 
     expect(params.handleLanguageChange).toHaveBeenCalledWith('zh-CN');
     expect(params.setSelectedLanguage).toHaveBeenCalledWith('zh-CN');
+  });
+
+  it('keeps the user value as host opinion on a secondary reload for an older daemon', async () => {
+    const params = resetParams({
+      key: 'general.language',
+      scope: 'user',
+      isSecondaryPanel: true,
+      reloadWorkspaceSettings: vi.fn(async () => ({
+        data: {
+          settings: [
+            {
+              key: 'general.language',
+              default: 'auto',
+              values: { effective: 'en', user: 'ru', workspace: 'en' },
+            },
+          ],
+        },
+        superseded: false,
+      })),
+    });
+
+    applySettingsResetEffects(params);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(params.handleLanguageChange).toHaveBeenCalledWith('ru');
+    expect(params.setSelectedLanguage).toHaveBeenCalledWith('en');
+  });
+
+  it('honors System scope on a secondary user theme reset reload', async () => {
+    const params = resetParams({
+      key: 'ui.theme',
+      scope: 'user',
+      isSecondaryPanel: true,
+      reloadWorkspaceSettings: vi.fn(async () => ({
+        data: {
+          settings: [
+            {
+              key: 'ui.theme',
+              default: 'Qwen Dark',
+              values: {
+                effective: 'Qwen Dark',
+                userEffective: 'Qwen Light',
+              },
+            },
+          ],
+        },
+        superseded: false,
+      })),
+    });
+
+    applySettingsResetEffects(params);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(params.handleThemeChange).toHaveBeenCalledWith('light');
+    expect(params.setSelectedTheme).toHaveBeenCalledWith('dark');
   });
 });
