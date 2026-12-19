@@ -32,6 +32,9 @@ describe('formatBytesShort', () => {
     [2 * 1024 ** 3, '2GB'],
     [180 * 1024 ** 2, '180MB'],
     [1024, '1KB'],
+    [1023, '1023B'],
+    [1024 ** 2 - 1, '1MB'],
+    [1024 ** 3 - 1, '1GB'],
   ])('%d → %s', (bytes, expected) => {
     expect(formatBytesShort(bytes)).toBe(expected);
   });
