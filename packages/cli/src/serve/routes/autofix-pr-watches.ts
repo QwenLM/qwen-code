@@ -5,6 +5,7 @@
  */
 
 import type { Application, Request, Response } from 'express';
+import type { DaemonAutofixPrWatch } from '@qwen-code/sdk/daemon';
 import { execFile } from 'node:child_process';
 import { constants as fsConstants } from 'node:fs';
 import { access, lstat, open, realpath, stat } from 'node:fs/promises';
@@ -702,7 +703,103 @@ function storeCachedCloneWatches(params: {
 export type AutofixPrWatchView = Omit<
   WatchStatus,
   'thisSession' | 'worktreePath' | 'gitTrusted' | 'worktreeWork' | 'pushTarget'
->;
+> & { health?: WatchHealth; nativeWorkspaceId?: string };
+
+type WatchHealth = NonNullable<DaemonAutofixPrWatch['health']>;
+export type WatchEvidence =
+  | Exclude<WatchHealth, 'watching' | 'stalled' | 'degraded'>
+  | 'present'
+  | 'missing'
+  | 'unknown';
+export type ReadWatchEvidence = (
+  watch: AutofixPrWatchView,
+  root: string,
+) =>
+  | WatchEvidence
+  | {
+      status: WatchEvidence;
+      nativeWorkspaceId?: string;
+      lastCheck: string | null;
+      boundAt?: string;
+      intervalMs?: number;
+    };
+
+export function watchHealth(
+  w: AutofixPrWatchView,
+  evidence: WatchEvidence,
+  now: number,
+  options?: { intervalMs?: number; boundAt?: string },
+): WatchHealth {
+  if (w.ended || w.stopped || evidence === 'completed') return 'completed';
+  if (evidence === 'paused') return 'paused';
+  if (
+    evidence === 'needs_human' ||
+    w.needsHuman.some((n) => n.sha === w.headSha)
+  )
+    return 'needs_human';
+  if (w.fix?.fresh || evidence === 'fixing') return 'fixing';
+  if (evidence === 'initializing') return 'initializing';
+  const anchor =
+    options?.boundAt &&
+    (!w.preparedAt || Date.parse(options.boundAt) > Date.parse(w.preparedAt))
+      ? options.boundAt
+      : w.preparedAt;
+  const time = w.lastCheck ?? anchor;
+  if (!time) return 'degraded';
+  const age = now - Date.parse(time);
+  if (!(age >= 0)) return 'degraded';
+  if (!w.watch) return 'degraded';
+  const cadenceMs = options?.intervalMs ?? w.watch.every * 60_000;
+  if (age >= 2 * cadenceMs) return 'stalled';
+  if (!w.lastCheck) return 'initializing';
+  return evidence === 'present' && w.worktreeExists ? 'watching' : 'degraded';
+}
+
+function withHealth(
+  view: AutofixPrWatchesView,
+  read?: ReadWatchEvidence,
+): AutofixPrWatchesView {
+  const now = Date.now();
+  return {
+    ...view,
+    watches: view.watches.map((w) => {
+      const evidence = view.root && read ? read(w, view.root) : 'unknown';
+      const status = typeof evidence === 'string' ? evidence : evidence.status;
+      // Legacy watches written before task ids cannot be linked to a
+      // reconciler observation; keep their historical phase semantics rather
+      // than projecting a synthetic degraded health state.
+      if (w.watch && !w.watch.task) return w;
+      // One-shot (`--once`) / unscheduled entries have no standing watch to
+      // degrade; leave `health` omitted so clients keep unscheduled clean-up
+      // and restart actions.
+      if (
+        !w.watch &&
+        !w.fix?.fresh &&
+        !w.ended &&
+        !w.stopped &&
+        status !== 'fixing' &&
+        status !== 'completed'
+      ) {
+        return w;
+      }
+      if (typeof evidence === 'string')
+        return { ...w, health: watchHealth(w, evidence, now) };
+      const { lastCheck, nativeWorkspaceId, intervalMs, boundAt } = evidence;
+      const age = lastCheck ? now - Date.parse(lastCheck) : NaN;
+      const cadenceMs = intervalMs ?? (w.watch?.every ?? 0) * 60_000;
+      const watch = {
+        ...w,
+        ...(nativeWorkspaceId ? { nativeWorkspaceId } : {}),
+        lastCheck,
+        checkedRecently: cadenceMs > 0 && age >= 0 && age < 2 * cadenceMs,
+      };
+      return {
+        ...watch,
+        health: watchHealth(watch, status, now, { intervalMs, boundAt }),
+      };
+    }),
+  };
+}
 
 export interface AutofixPrWatchesView {
   v: 1;
@@ -1013,6 +1110,29 @@ export async function cloneWorktreesOf(cwd: string): Promise<string[]> {
   }
 }
 
+/** Status picks one root per PR. Recovery must not guess between siblings. */
+export async function scanReconciliationWatches(
+  cwd: string,
+): Promise<AutofixPrWatchesView> {
+  const worktrees = await cloneWorktreesOf(cwd);
+  if (!worktrees.length) return { v: 1, available: false, watches: [] };
+  const { snapshot, worktreeRecords } = await coalesceCloneScan(worktrees);
+  if (!worktreeRecords || !snapshot.cacheable)
+    return { v: 1, available: false, watches: [] };
+  const counts = new Map<string, number>();
+  for (const { tmp } of worktreeRecords) {
+    if (!hasObservedWatchNames(tmp)) continue;
+    for (const name of tmp.names.split('\0')) {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+    }
+  }
+  const view = buildWatchesView(worktrees, snapshot.outcome);
+  view.watches = view.watches.filter(
+    (w) => counts.get(`autofix-pr-${w.pr}-state.json`) === 1,
+  );
+  return view;
+}
+
 /**
  * What `qwen autofix-pr status` lists for the clone of `cwd`, read from the
  * files alone: no lock is taken, GitHub is not asked, and no git command
@@ -1107,17 +1227,20 @@ async function respond(
   res: Response,
   cwd: string,
   assertGenerationOpen?: () => void,
+  read?: ReadWatchEvidence,
 ): Promise<void> {
   applyReadHeaders(res);
   try {
     const view = await listAutofixPrWatches(cwd, assertGenerationOpen);
-    const etag = computeWatchesViewEtag(view);
+    assertGenerationOpen?.();
+    const projected = withHealth(view, read);
+    const etag = computeWatchesViewEtag(projected);
     res.setHeader('ETag', etag);
     if (matchesIfNoneMatch(req.header('if-none-match'), etag)) {
       res.status(304).end();
       return;
     }
-    res.status(200).json(view);
+    res.status(200).json(projected);
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return;
     // The reason goes to the daemon's log; the answer names none of its
@@ -1137,6 +1260,7 @@ export function registerAutofixPrWatchesRoutes(
   app: Application,
   deps: {
     boundWorkspace: string;
+    readWatchEvidence?: ReadWatchEvidence;
     isWorkspaceTrusted?: () => boolean;
     /** The primary runtime's generation, captured as a request starts. */
     captureGenerationAssertion?: () => (() => void) | undefined;
@@ -1152,6 +1276,7 @@ export function registerAutofixPrWatchesRoutes(
       res,
       deps.boundWorkspace,
       deps.captureGenerationAssertion?.(),
+      deps.readWatchEvidence,
     );
   });
 }
@@ -1171,7 +1296,10 @@ interface BatchActiveTarget {
  */
 export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
   app: Application,
-  deps: { workspaceRegistry: WorkspaceRegistry },
+  deps: {
+    workspaceRegistry: WorkspaceRegistry;
+    readWatchEvidence?: ReadWatchEvidence;
+  },
 ): void {
   app.get('/workspaces/:workspace/autofix-pr/watches', async (req, res) => {
     const runtime = resolveWorkspaceRuntimeFromParam(
@@ -1181,8 +1309,12 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
     );
     if (!runtime) return;
     if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-    await respond(req, res, runtime.workspaceCwd, () =>
-      runtime.generationGuard?.assertOpen(),
+    await respond(
+      req,
+      res,
+      runtime.workspaceCwd,
+      () => runtime.generationGuard?.assertOpen(),
+      deps.readWatchEvidence,
     );
   });
 
@@ -1581,7 +1713,10 @@ export function registerWorkspaceQualifiedAutofixPrWatchesRoutes(
           Object.hasOwn(clones, member.cloneKey) &&
           !Object.hasOwn(referencedClones, member.cloneKey)
         ) {
-          referencedClones[member.cloneKey] = clones[member.cloneKey]!;
+          referencedClones[member.cloneKey] = withHealth(
+            clones[member.cloneKey]!,
+            deps.readWatchEvidence,
+          );
         }
       }
 
