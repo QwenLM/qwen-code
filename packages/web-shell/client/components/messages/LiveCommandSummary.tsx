@@ -19,72 +19,179 @@ const MAX_VISIBLE_COMMANDS = 3;
 const MAX_DESCRIPTION_CHARS = 120;
 const MAX_TAIL_CHARS = 80;
 
-// A credential identifier must contain a core credential word AND end on a
-// credential word, so `secret_key`/`sessionToken` mask while `token_count`,
-// `secret_name` and `secretKeyName` stay intact. Bare `key`/`hash` may only
-// terminate a name, never qualify one on their own (`sort_key` stays intact).
-const CRED_CORE =
-  'token|secret|password|passwd|passphrase|credential|api[-_]?key|apikey|private[-_]?key|access[-_]?key|signing[-_]?key';
-const CRED_END = `${CRED_CORE}|key|hash`;
-const CRED_CORE_CAMEL = 'Token|Secret|Password|Passphrase|Credential';
-const CRED_END_CAMEL = `${CRED_CORE_CAMEL}|Key|Hash`;
-// A camelCase name qualifies either by a capitalized core word anywhere, or by
-// a lowercase core word at the start followed by a case transition. The
-// transition itself may be camelCase (`sessionToken`) or PascalCase
-// (`AccessToken`); a single capitalized word is left to the segment rule.
-// Authorization keys are excluded here because their values run to end of line
-// and are handled by the dedicated rules below.
-const CAMEL_CORE_LOOKAHEAD = `(?:[\\w-]*(?:${CRED_CORE_CAMEL})|(?:token|secret|password|passwd|passphrase|credential)[a-z0-9]*[A-Z])`;
-const CAMEL_TRANSITION = '(?:[a-z0-9]+[A-Z]|[A-Z][a-z0-9]+[A-Z])';
-const REDACT_VALUE =
-  '("(?:[^"\\\\]|\\\\.)*(?:"|$)|\'(?:[^\'\\\\]|\\\\.)*(?:\'|$)|[^\\s,;]+)';
-const REDACT_FLAG_VALUE =
-  '("(?:[^"\\\\]|\\\\.)*(?:"|$)|\'(?:[^\'\\\\]|\\\\.)*(?:\'|$)|[^\\s,;"]+)';
+// A credential name must contain a core credential word (or a known
+// compound such as `accessToken`/`SECRETKEY`) and not end on a benign
+// diagnostic suffix (`token_count`, `secret_name`, `secretKeyName`, ...).
+const CREDENTIAL_WORD =
+  /^(?:\w*(?:token|secret|password|passwd|passphrase|credential)|(?:api|private|access|signing|secret)key|passwordhash)$/;
+const BENIGN_SUFFIX =
+  /^(?:count|limit|type|expiry|policy|name|helper|required|algorithm|status|version)$/;
+const SHORT_CREDENTIAL_FLAG = /^(?:pass|pwd|pat|auth)$/;
+const SCHEME =
+  /(?:Basic|Bearer|Digest|Negotiate|Token|AWS4-HMAC-SHA256)[ \t]+/iy;
+const UNQUOTED_VALUE = /[^\s,;]+/y;
+const ASSIGNMENT_CANDIDATE = /(?<![\w-])([\w-]+)(?![\w-])(["']?\s*[=:]+\s*)/g;
+const FLAG_CANDIDATE = /(^|[\s"'=(,:;|&])(--?[\w-]+)(?![\w-])([ \t]+)(?![=:])/g;
 
-const SEGMENT_KV = new RegExp(
-  `(?<![\\w-])(?=(?:[\\w-]*[_-])?(?:${CRED_CORE})(?:[_-][\\w-]*)?(?![\\w-]))(?=(?:[\\w-]*[_-])?(?:${CRED_END})(?![\\w-]))([\\w-]+)(?![\\w-])(["']?\\s*[=:]\\s*)${REDACT_VALUE}`,
-  'gi',
-);
-const SEGMENT_FLAG = new RegExp(
-  `(^|[\\s"'=(,:;|&])(?=--?(?:[\\w-]*[_-])?(?:${CRED_CORE}|authorization)(?:[_-][\\w-]*)?(?![\\w-]))(?=--?(?:[\\w-]*[_-])?(?:${CRED_END}|authorization)(?![\\w-]))(--?[\\w-]+)(?![\\w-])([ \\t]+)${REDACT_FLAG_VALUE}`,
-  'gi',
-);
-const CAMEL_KV = new RegExp(
-  `(?<![\\w-])(?=${CAMEL_TRANSITION})(?=${CAMEL_CORE_LOOKAHEAD})(?=[\\w-]*(?:${CRED_END_CAMEL})(?![\\w-]))([\\w-]+)(?![\\w-])(["']?\\s*[=:]\\s*)${REDACT_VALUE}`,
-  'g',
-);
-const CAMEL_FLAG = new RegExp(
-  `(^|[\\s"'=(,:;|&])(?=--?${CAMEL_TRANSITION})(?=--?${CAMEL_CORE_LOOKAHEAD})(?=--?[\\w-]*(?:${CRED_END_CAMEL})(?![\\w-]))(--?[\\w-]+)(?![\\w-])([ \\t]+)${REDACT_FLAG_VALUE}`,
-  'g',
-);
-// Authorization values run to end of line, so a prefixed camelCase/PascalCase
-// Authorization key needs its own whole-value rule. A bare `Authorization` or
-// `*_AUTHORIZATION` key is already handled by the rule above, so requiring a
-// non-empty prefix word here keeps the two from masking each other's output.
-const CAMEL_AUTHORIZATION =
-  /(?<![\w-])(?=(?:[a-z0-9]+|[A-Z][a-z0-9]+)Authorization)([\w-]+)(?![\w-])(["']?\s*[:=]\s*["']?(?:[A-Za-z][\w-]*\s+)?)[^"\r\n]+/g;
+function identifierWords(identifier: string) {
+  return identifier
+    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[_\-\s]+/)
+    .filter(Boolean)
+    .map((word) => word.toLowerCase());
+}
+
+function isAuthorizationIdentifier(identifier: string) {
+  const words = identifierWords(identifier);
+  return (
+    words.includes('authorization') && !BENIGN_SUFFIX.test(words.at(-1) ?? '')
+  );
+}
+
+function isCredentialIdentifier(identifier: string, isFlag: boolean) {
+  const words = identifierWords(identifier);
+  const last = words.at(-1) ?? '';
+  if (!last || BENIGN_SUFFIX.test(last)) return false;
+  if (
+    isFlag &&
+    SHORT_CREDENTIAL_FLAG.test(identifier.replace(/^-+/, '').toLowerCase())
+  ) {
+    return true;
+  }
+  return words.some(
+    (word, index) =>
+      CREDENTIAL_WORD.test(word) ||
+      (index > 0 && CREDENTIAL_WORD.test((words[index - 1] ?? '') + word)),
+  );
+}
+
+function stickyMatch(pattern: RegExp, line: string, index: number) {
+  pattern.lastIndex = index;
+  const match = pattern.exec(line);
+  return match && match.index === index ? match[0] : undefined;
+}
+
+function closingQuoteIndex(line: string, start: number, quote: string) {
+  let index = start;
+  while (index < line.length) {
+    if (line[index] === '\\') {
+      index += 2;
+      continue;
+    }
+    if (line[index] === quote) return index;
+    index += 1;
+  }
+  return line.length;
+}
+
+function authorizationValueMask(line: string, start: number) {
+  if (start >= line.length) return undefined;
+  let index = start;
+  const quote = line[index] === '"' || line[index] === "'" ? line[index] : '';
+  if (quote) index += 1;
+  const scheme = stickyMatch(SCHEME, line, index) ?? '';
+  index += scheme.length;
+  const end = quote
+    ? closingQuoteIndex(line, index, quote)
+    : (() => {
+        const nextQuote = line.indexOf('"', index);
+        return nextQuote < 0 ? line.length : nextQuote;
+      })();
+  if (end <= start) return undefined;
+  return { text: `${quote}${scheme}…`, end };
+}
+
+function credentialValueMask(line: string, start: number) {
+  if (start >= line.length) return undefined;
+  const first = line[start];
+  if (first === '"' || first === "'") {
+    const end = closingQuoteIndex(line, start + 1, first);
+    return {
+      text: '…',
+      end: end < line.length ? end + 1 : line.length,
+    };
+  }
+  const scheme = stickyMatch(SCHEME, line, start);
+  if (scheme) return { text: `${scheme}…`, end: line.length };
+  const value = stickyMatch(UNQUOTED_VALUE, line, start);
+  if (!value) return undefined;
+  return { text: '…', end: start + value.length };
+}
+
+function redactAssignments(line: string) {
+  let out = '';
+  let copied = 0;
+  let match: RegExpExecArray | null;
+  ASSIGNMENT_CANDIDATE.lastIndex = 0;
+  while ((match = ASSIGNMENT_CANDIDATE.exec(line))) {
+    const key = match[1];
+    if (!key) continue;
+    const valueStart = ASSIGNMENT_CANDIDATE.lastIndex;
+    const authorization = isAuthorizationIdentifier(key);
+    if (!authorization && !isCredentialIdentifier(key, key.startsWith('-'))) {
+      continue;
+    }
+    const masked = authorization
+      ? authorizationValueMask(line, valueStart)
+      : credentialValueMask(line, valueStart);
+    if (!masked) continue;
+    out += line.slice(copied, valueStart);
+    out += masked.text;
+    copied = masked.end;
+    ASSIGNMENT_CANDIDATE.lastIndex = masked.end;
+  }
+  return copied === 0 ? line : out + line.slice(copied);
+}
+
+function redactFlags(line: string) {
+  let out = '';
+  let copied = 0;
+  let match: RegExpExecArray | null;
+  FLAG_CANDIDATE.lastIndex = 0;
+  while ((match = FLAG_CANDIDATE.exec(line))) {
+    const boundary = match[1] ?? '';
+    const flag = match[2];
+    if (!flag) continue;
+    const flagEnd = match.index + boundary.length + flag.length;
+    if (!isCredentialIdentifier(flag, true)) {
+      FLAG_CANDIDATE.lastIndex = flagEnd;
+      continue;
+    }
+    const valueStart = FLAG_CANDIDATE.lastIndex;
+    const masked = credentialValueMask(line, valueStart);
+    if (!masked) continue;
+    out += line.slice(copied, valueStart);
+    out += masked.text;
+    copied = masked.end;
+    FLAG_CANDIDATE.lastIndex = masked.end;
+  }
+  return copied === 0 ? line : out + line.slice(copied);
+}
 
 function redactLiveTail(line: string) {
-  return line
+  return redactFlags(
+    redactAssignments(
+      line
+        .replace(/\b((?:set-)?cookie\s*[:=]\s*)[^"\r\n]+/gi, '$1…')
+        .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
+        .replace(
+          /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/\s:?#]*):[^/\s?#]+@/gi,
+          '$1:…@',
+        )
+        .replace(
+          /(^|[\s"'=(])(-u[ \t]*|--user(?:[ \t]+|=))(?!\d+(?::\d+)+(?:[\s,;]|$))("(?:[^"\\:]|\\.)*:(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\:]|\\.)*:(?:[^'\\]|\\.)*(?:'|$)|[^\s:]*:[^\s,;"]+|[^\s:]+:)/gi,
+          '$1$2…',
+        ),
+    ),
+  )
     .replace(
-      /(?<![\w-])(?=[\w-]*authorization)(?=(?:[\w-]*[_-])?(?:authorization|token|secret|password|passwd|passphrase|credential|key|hash)(?![\w-]))([\w-]+)(?![\w-])(["']?\s*[:=]\s*["']?(?:[a-z][\w-]*\s+)?)[^"\r\n]+/gi,
-      '$1$2…',
+      /(^|[\s"'=(,:;|&])(-p)(?![\s-])(?:"(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\]|\\.)*(?:'|$)|[^\s"']+)/g,
+      (match, boundary: string, flag: string, offset: number) =>
+        /\b(?:mysql|mariadb)\b/i.test(line.slice(0, offset))
+          ? `${boundary}${flag}…`
+          : match,
     )
-    .replace(CAMEL_AUTHORIZATION, '$1$2…')
-    .replace(/\b((?:set-)?cookie\s*[:=]\s*)[^"\r\n]+/gi, '$1…')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer …')
-    .replace(
-      /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/[^/\s:?#]*):[^/\s?#]+@/gi,
-      '$1:…@',
-    )
-    .replace(SEGMENT_FLAG, '$1$2$3…')
-    .replace(CAMEL_FLAG, '$1$2$3…')
-    .replace(
-      /(^|[\s"'=(])(-u[ \t]*|--user(?:[ \t]+|=))(?!\d+(?::\d+)+(?:[\s,;]|$))("(?:[^"\\:]|\\.)*:(?:[^"\\]|\\.)*(?:"|$)|'(?:[^'\\:]|\\.)*:(?:[^'\\]|\\.)*(?:'|$)|[^\s:]*:[^\s,;"]+|[^\s:]+:)/gi,
-      '$1$2…',
-    )
-    .replace(SEGMENT_KV, '$1$2…')
-    .replace(CAMEL_KV, '$1$2…')
     .replace(
       /\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?![A-Za-z0-9_-])/g,
       '…',
