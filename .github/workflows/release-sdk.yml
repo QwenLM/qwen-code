@@ -385,7 +385,15 @@ jobs:
           if [[ -f .github/scripts/apt-mirror-probe.sh ]]; then
             # shellcheck source=.github/scripts/apt-mirror-probe.sh
             source .github/scripts/apt-mirror-probe.sh
+            # The Dockerfile substitutes a host, and build:sandbox evaluates
+            # its build flags in a shell. Do not pass arbitrary runner text.
+            if [[ -n "${APT_MIRROR:-}" && ! "$APT_MIRROR" =~ ^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ ]]; then
+              echo '::warning::Ignoring invalid APT_MIRROR; probing for a mirror instead.'
+              unset APT_MIRROR
+            fi
             apply_apt_mirror
+          else
+            echo '::notice::Selected release ref has no apt mirror helper; using its existing build settings.'
           fi
           QWEN_SANDBOX=docker npm run build:sandbox -- --no-prune -i "$sandbox_image"
           export QWEN_SANDBOX_IMAGE="$(docker image inspect --format '{{.Id}}' "$sandbox_image")"

@@ -169,9 +169,24 @@ describe.skipIf(process.platform === 'win32')(
   },
 );
 
-it.skipIf(process.platform === 'win32').each(['current', 'older'])(
-  'preserves the isolated SDK image and handles the apt helper on a %s ref',
-  (source) => {
+it.skipIf(process.platform === 'win32').each([
+  ['current', '', 'mirrors.aliyun.com', 'selected by probe'],
+  [
+    'pinned',
+    'mirror.example:8080',
+    'mirror.example:8080',
+    'configured by runner',
+  ],
+  [
+    'invalid',
+    'mirror.example unexpected',
+    'mirrors.aliyun.com',
+    'Ignoring invalid APT_MIRROR',
+  ],
+  ['older', '', '', 'Selected release ref has no apt mirror helper'],
+])(
+  'preserves the isolated SDK image and handles apt configuration (%s)',
+  (source, aptMirror, expectedMirror, diagnostic) => {
     const root = mkdtempSync(join(tmpdir(), 'sdk-image-'));
     directories.push(root);
     const step = parse(
@@ -202,7 +217,7 @@ it.skipIf(process.platform === 'win32').each(['current', 'older'])(
       chmodSync(join(root, 'bin', name), 0o755);
     }
     const mirrorHelper = '.github/scripts/apt-mirror-probe.sh';
-    if (source === 'current') {
+    if (source !== 'older') {
       write(root, mirrorHelper, readFileSync(mirrorHelper));
     }
     const trace = join(root, 'trace');
@@ -212,17 +227,21 @@ it.skipIf(process.platform === 'win32').each(['current', 'older'])(
         ...process.env,
         PATH: `${root}/bin:${process.env.PATH}`,
         TRACE: trace,
-        APT_MIRROR: '',
+        APT_MIRROR: aptMirror,
         BUILD_SANDBOX_FLAGS: '--build-arg EXISTING=1',
+        ...(step.env?.APT_MIRROR !== undefined
+          ? { APT_MIRROR: step.env.APT_MIRROR }
+          : {}),
         RELEASE_CONTAINER_OWNER: '123-1-build-sdk',
       },
       encoding: 'utf8',
     });
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toContain(diagnostic);
     expect(readFileSync(trace, 'utf8').trim().split('\n')).toEqual([
       'run test:integration:sdk:sandbox:none',
       'run build:sandbox -- --no-prune -i qwen-sdk-release:123-1-build-sdk',
-      `build flags: --build-arg EXISTING=1${source === 'current' ? ' --build-arg APT_MIRROR=mirrors.aliyun.com' : ''}`,
+      `build flags: --build-arg EXISTING=1${expectedMirror ? ` --build-arg APT_MIRROR=${expectedMirror}` : ''}`,
       'image inspect --format {{.Id}} qwen-sdk-release:123-1-build-sdk',
       'docker sha256:tested-image',
     ]);
