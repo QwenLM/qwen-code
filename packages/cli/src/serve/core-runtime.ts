@@ -78,6 +78,7 @@ export function loadProviderInstallRuntime() {
         baseUrl,
         apiKey: req.apiKey.trim(),
         modelIds,
+        ...(req.modelSpecs ? { modelSpecs: req.modelSpecs } : {}),
         ...(req.advancedConfig ? { advancedConfig: req.advancedConfig } : {}),
       };
     },

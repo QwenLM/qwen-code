@@ -30,6 +30,7 @@ import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
+import { MODEL_SELECTION_MESSAGES_EN } from './components/messages/model-selection-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_EN } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_EN } from './typography/font-scale-messages.js';
@@ -3738,6 +3739,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Select at least one input type or turn off modality.',
   'auth.advanced.defaults': 'Use model defaults',
   'auth.apiKeySet': 'Set (hidden)',
+  ...MODEL_SELECTION_MESSAGES_EN,
   'local.btw':
     'Ask a quick side question without affecting the main conversation. Usage: /btw <your question>',
   'btw.empty': 'Please provide a question. Usage: /btw <your question>',

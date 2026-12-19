@@ -35,6 +35,7 @@ import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-mess
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
+import { MODEL_SELECTION_MESSAGES_ZH } from './components/messages/model-selection-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH } from './components/dialogs/daemon-cleanup-messages.js';
@@ -3562,6 +3563,7 @@ export const ZH: Messages = {
     '请至少选择一种输入类型，或关闭多模态选项。',
   'auth.advanced.defaults': '使用模型默认值',
   'auth.apiKeySet': '已设置（隐藏）',
+  ...MODEL_SELECTION_MESSAGES_ZH,
   'local.btw': '快速问一个不影响主对话的侧边问题。用法：/btw <your question>',
   'btw.empty': '请提供一个问题。用法：/btw <你的问题>',
   'btw.side.empty': '请提供一个问题。用法：/btw side <你的问题>',
