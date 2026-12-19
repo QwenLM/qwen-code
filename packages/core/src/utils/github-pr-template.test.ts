@@ -319,9 +319,10 @@ describe('readGitHubPullRequestTemplate', () => {
     fs.writeFileSync(target, '## Not A File');
     fs.writeFileSync(path.join(dir, 'pull_request_template.md'), '## Fallback');
 
-    const targetStat = fs.statSync(target);
+    // BigInt stats: inodes above 2^53 alias when rounded to Number.
+    const targetStat = fs.statSync(target, { bigint: true });
     fsControl.afterOpen = async (_, fh) => {
-      const opened = await fh.stat();
+      const opened = await fh.stat({ bigint: true });
       if (opened.dev === targetStat.dev && opened.ino === targetStat.ino) {
         fh.stat = (async () => ({
           isFile: () => false,
