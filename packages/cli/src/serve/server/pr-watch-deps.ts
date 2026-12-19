@@ -5,10 +5,40 @@
  */
 
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
-import { fetchGitHubPullRequestCommentActivity } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import {
+  fetchGitHubPullRequestCommentActivity,
+  fetchGitHubPullRequestWatchFingerprintsBatch,
+  fetchGitHubWorkflowRunSupplements,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  changeLink,
+  lifecyclePrKey,
+  linkedTasks,
+} from '../routes/pr-link-lifecycle.js';
+import { resolvePrRecipients } from './pr-watch-drain.js';
+import {
+  createActiveAutofixWatchChecker,
+  createAutofixWatchLookupCache,
+  createSelfCommentContextResolver,
+} from './pr-watch-autofix-mutex.js';
+import {
+  observeAutofixWatch,
+  listAutofixWatchIntents,
+  readAutofixWatch,
+} from './autofix-watch-ownership.js';
+import { strictWatchCheckout } from './strict-watch-owner.js';
+import { runStrictVerifier } from './strict-verification-runner.js';
 import { resolveGithubWebOrigin } from '@qwen-code/channel-github/web-origin';
-import { defaultPrWatchDir, defaultPrWatchUiDir } from './pr-watch-store.js';
+import {
+  defaultPrWatchDir,
+  defaultPrWatchUiDir,
+  prWatchFilePath,
+  updatePrWatchAuditState,
+  type PrTransitionType,
+  type PrWatchUiDirOptions,
+} from './pr-watch-store.js';
 import { readGhConfiguredHosts } from './pr-watch-gh-hosts.js';
 import {
   normalizeWatchHost,
@@ -21,9 +51,26 @@ import type {
   PrWatchWakeOutcome,
 } from './pr-watch-drain.js';
 import type {
+  AutofixPrConfig,
   HostedGithubChannel,
   PrWatchSubscription,
 } from './pr-watch-config.js';
+import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
+import {
+  AutofixCentralDriver,
+  type CentralDriverPromptDeliveryResult,
+  resolveStrictWorkspaceRuntime,
+} from './autofix-central-driver.js';
+import {
+  formatPostMergeCloseoutDetails,
+  resolvePersistedSessionWorktreePath,
+} from './autofix-post-merge-closeout.js';
+import {
+  listRuntimeAuditModels,
+  runBridgeReadOnlyAuditSession,
+  type AuditSessionRunner,
+  type AutofixAuditEvent,
+} from './autofix-post-fix-audit.js';
 import {
   scanWorkspaceBindings,
   type SessionPrBindingSummary,
@@ -32,6 +79,10 @@ import {
   admitSessionPrompt,
   type SessionPromptAdmissionDeps,
 } from '../routes/session-prompt-admission.js';
+import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
 import { cloneWorktreesOf } from '../routes/autofix-pr-watches.js';
 import {
   autofixPrPaths,
@@ -119,6 +170,25 @@ export interface PrWatchDepsSources {
    * reads (master §2).
    */
   locks?: PathMutexRegistry;
+  /** Operator-only `serve.autofixPr` policy (concurrency gate, central driver, post-merge closeout). */
+  autofixPr?: AutofixPrConfig;
+  /** Shared daemon process-global concurrency gate exposed by `/autofix-pr/fleet`. */
+  autofixGate?: AutofixConcurrencyGate;
+  /** Optional prebuilt central driver instance preserved across channel rebuilds. */
+  autofixCentralDriver?: AutofixCentralDriver;
+  /** Optional custom read-only audit session runner (defaults to bridge Plan-mode session). */
+  strictVerifier?: string;
+  strictVerifierEnv?: Readonly<NodeJS.ProcessEnv>;
+  runReadOnlyAuditSession?: AuditSessionRunner;
+  /** Optional audit telemetry hook. */
+  onAuditEvent?: (event: AutofixAuditEvent) => void;
+  /**
+   * Optional root directory and namespace for the observation-only
+   * `pr-watch-ui/` directory. Used by `qwen serve --managed` so its front door
+   * does not collide on `owner.pid` with a regular `qwen serve` daemon sharing
+   * the same primary workspace. Ignored when drain is enabled.
+   */
+  uiWatchDirOptions?: PrWatchUiDirOptions;
 }
 
 export interface PrWatchDeps {
@@ -126,6 +196,8 @@ export interface PrWatchDeps {
   drain: PrWatchDrainDeps;
   /** UI observation is always on; prompt drain still requires a subscription. */
   drainEnabled: boolean;
+  /** Daemon central PR watch driver (when `autofixPr` config was supplied). */
+  autofixCentralDriver?: AutofixCentralDriver;
 }
 
 /**
@@ -166,6 +238,35 @@ export function resolveGithubChannelWatchHost(
 }
 
 /**
+ * Computes isolated observation-only `pr-watch-ui/` options for a Managed Local
+ * front door so it does not contend on `owner.pid` with a standalone `qwen serve`
+ * daemon sharing the same primary workspace.
+ */
+export function resolveManagedLocalPrWatchUiDirOptions(managedLocalWeb: {
+  dataDirectory?: string;
+  productScope?: string;
+}): PrWatchUiDirOptions {
+  const baseDir = managedLocalWeb.dataDirectory?.trim();
+  if (baseDir) {
+    return { baseDir, scopeKey: 'managed-local' };
+  }
+  const productScope = managedLocalWeb.productScope?.trim();
+  return {
+    scopeKey: productScope ? `managed-local:${productScope}` : 'managed-local',
+  };
+}
+
+let warnedSharedAutofixWatchDir = false;
+
+function warnSharedAutofixWatchDirOnce(log: (message: string) => void): void {
+  if (warnedSharedAutofixWatchDir) return;
+  warnedSharedAutofixWatchDir = true;
+  log(
+    'PR watch: central autofix driver or safe closeout is enabled; observation/drain uses the shared global pr-watch directory, so only one owning daemon per $HOME can observe and drain PR state transitions.',
+  );
+}
+
+/**
  * Builds both seams over one watch directory and one lock registry, so the
  * owner's in-process locks are authoritative for every file (master §2).
  *
@@ -180,12 +281,52 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     allWorkspaces.find((runtime) => runtime.primary)?.workspaceCwd ??
     allWorkspaces[0]?.workspaceCwd ??
     'default';
-  const watchDir = sources.subscription.anyEvents
+  const autofixPr =
+    sources.autofixPr && sources.autofixPr.configured !== false
+      ? sources.autofixPr
+      : undefined;
+  const autofixCentralEnabled = autofixPr?.centralDriver === true;
+  const autofixSafeCloseoutEnabled = autofixPr?.onMerged === 'safe_closeout';
+  if (autofixCentralEnabled || autofixSafeCloseoutEnabled) {
+    warnSharedAutofixWatchDirOnce(log);
+  }
+  const effectiveDrainEnabled =
+    sources.subscription.anyEvents ||
+    autofixCentralEnabled ||
+    autofixSafeCloseoutEnabled;
+  const autofixCentralRequiredEvents: readonly PrTransitionType[] = [
+    'ci_failure',
+    'merge_conflict',
+    'head_change',
+    'state_change',
+    'merge_queue_removed',
+  ];
+
+  const effectiveEventsForHost = (
+    host: string,
+  ): ReadonlySet<PrTransitionType> => {
+    const base = sources.subscription.eventsForHost(host);
+    if (!autofixCentralEnabled && !autofixSafeCloseoutEnabled) {
+      return base;
+    }
+    const merged = new Set<PrTransitionType>(base);
+    if (autofixCentralEnabled) {
+      for (const type of autofixCentralRequiredEvents) {
+        merged.add(type);
+      }
+    } else if (autofixSafeCloseoutEnabled) {
+      merged.add('state_change');
+    }
+    return merged;
+  };
+  const watchDir = effectiveDrainEnabled
     ? defaultPrWatchDir()
-    : defaultPrWatchUiDir(primaryWorkspaceKey);
+    : defaultPrWatchUiDir(primaryWorkspaceKey, sources.uiWatchDirOptions);
   const locks = sources.locks ?? new PathMutexRegistry();
+  const autofixWatchLookupCache = createAutofixWatchLookupCache();
+  const daemonGhEnv = process.env;
   const allowedHosts = new Set<string>(['github.com']);
-  for (const host of readGhConfiguredHosts(process.env, log)) {
+  for (const host of readGhConfiguredHosts(daemonGhEnv, log)) {
     allowedHosts.add(host);
   }
   for (const channel of sources.hostedGithubChannels()) {
@@ -246,21 +387,370 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
     watchDir,
     locks,
     allowedHosts,
-    drainEnabled: sources.subscription.anyEvents,
-    eventsForHost: sources.subscription.eventsForHost,
+    drainEnabled: effectiveDrainEnabled,
+    autofixLookupCache: autofixWatchLookupCache,
+    lifecycle: async (runtime, bindings, coveragePartial) => {
+      const links = await linkedTasks(runtime);
+      if (!links.length) return;
+      const rows = new Map(bindings.map((row) => [row.sessionId, row]));
+      return {
+        urls: new Set(links.map((link) => link.url)),
+        keys: new Set(
+          links
+            .map((link) => lifecyclePrKey(link.url))
+            .filter((key): key is string => key !== undefined),
+        ),
+        async apply(
+          view,
+          startedAt,
+          commentsStable,
+          pending,
+          commentsChangedAt,
+        ) {
+          const identity = prWatchIdentityFromUrl(view.url);
+          if (!identity) return;
+          const bound = new Map(
+            bindings
+              .filter(
+                (row) =>
+                  row.workspaceCwd === runtime.workspaceCwd &&
+                  row.sourceType !== 'channel',
+              )
+              .map((row) => [
+                row.sessionId,
+                row.prs.find(
+                  (pr) =>
+                    pr.number === identity.number &&
+                    pr.url.toLowerCase() === view.url.toLowerCase(),
+                ),
+              ]),
+          );
+          const { subscription, workspaceRegistry } = sources;
+          const events = subscription.eventsForHost(identity.host);
+          await Storage.runWithResolvedRuntimeBaseDir(
+            runtime.sessionRuntimeBaseDir,
+            () =>
+              changeLink(
+                runtime,
+                (id) => workspaceRegistry.resolveLiveSessionOwner(id),
+                {
+                  view,
+                  startedAt,
+                  commentsStable,
+                  commentsChangedAt,
+                  bound: (sessionId, role) => {
+                    const pr = bound.get(sessionId);
+                    return Boolean(
+                      pr &&
+                        (role === 'fix'
+                          ? pr.role === undefined || pr.role === 'fix'
+                          : pr.role === role),
+                    );
+                  },
+                  covered(sessionId, role) {
+                    const pr = bound.get(sessionId);
+                    if (
+                      !pr ||
+                      (role === 'fix'
+                        ? pr.role !== undefined && pr.role !== 'fix'
+                        : pr.role !== role) ||
+                      coveragePartial ||
+                      pending ||
+                      !subscription.anyEvents ||
+                      !sources.archiveCoordinator() ||
+                      workspaceRegistry.listAll().length !== 1
+                    )
+                      return false;
+                    const required =
+                      role === 'fix'
+                        ? ([
+                            'head_change',
+                            'state_change',
+                            'ci_failure',
+                            'merge_conflict',
+                          ] as const)
+                        : (['head_change', 'state_change'] as const);
+                    return required.every((type) => {
+                      if (!events.has(type)) return false;
+                      const actions = subscription.actionsForEvent(
+                        type,
+                        identity.host,
+                      );
+                      const { recipients } = resolvePrRecipients(
+                        rows,
+                        identity,
+                        actions,
+                        type,
+                      );
+                      const winner = recipients.find(
+                        (r) => !actions || r.role === pr.role,
+                      );
+                      return (
+                        winner?.sessionId === sessionId &&
+                        winner.workspaceCwd === runtime.workspaceCwd
+                      );
+                    });
+                  },
+                },
+              ),
+          );
+        },
+      };
+    },
+    eventsForHost: effectiveEventsForHost,
     viewCommentActivity: fetchGitHubPullRequestCommentActivity,
+    viewWatchFingerprintsBatch: fetchGitHubPullRequestWatchFingerprintsBatch,
+    viewWorkflowRunSupplements: fetchGitHubWorkflowRunSupplements,
+    resolveSelfComments: createSelfCommentContextResolver({
+      workspaceRegistry: sources.workspaceRegistry,
+      env: daemonGhEnv,
+      log,
+      cache: autofixWatchLookupCache,
+    }),
     ...(sources.language ? { language: sources.language } : {}),
     log,
   };
 
+  const wakeSessionForRuntime = async (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+  ): Promise<PrWatchWakeOutcome> => {
+    const archiveCoordinator = sources.archiveCoordinator();
+    if (!archiveCoordinator) return { kind: 'unavailable' };
+    let result: SessionRestoreResult;
+    try {
+      result = await sources.restore({
+        runtime,
+        workspaceCwd: runtime.workspaceCwd,
+        sessionId,
+        archiveCoordinator,
+      });
+    } catch (error) {
+      if (isGone(error)) return { kind: 'gone' };
+      log(`PR watch: wake unavailable for ${sessionId}: ${String(error)}`);
+      return { kind: 'unavailable' };
+    }
+    if (result.kind !== 'restored') return { kind: 'unavailable' };
+    const restored = result.session;
+    return {
+      kind: 'restored',
+      release: async () => {
+        // The core leaves the client it minted attached on success — its own
+        // cleanup only runs on failure. The route has a real client to
+        // detach it later; an in-process wake has none, so without this the
+        // session keeps a phantom attachment and never idle-closes.
+        // Detach only: killing would drop the turn the drain just admitted.
+        await runtime.bridge
+          .detachClient(restored.sessionId, restored.clientId)
+          .catch(() => {});
+      },
+    };
+  };
+
+  const admitPromptWithSettlement = async (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    promptText: string,
+    idempotencyKey: string,
+    assertCurrent?: () => void,
+    guard?: () => Promise<void>,
+  ): Promise<CentralDriverPromptDeliveryResult> => {
+    const deps = admissionDeps();
+    if (!deps) throw new Error('PR watch: no archive coordinator');
+    // The caller obligations admitSessionPrompt documents, in the route's
+    // order. Without the shared hold a concurrent archive takes its
+    // exclusive lane, kills the session and drops the turn this admission
+    // enqueues — while the drain records the entry delivered. The seal also
+    // reaches the drain only through runSharedMany.
+    return runRuntimeActivity(runtime, () =>
+      deps.archiveCoordinator.runSharedMany([sessionId], async () => {
+        const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+          runtime.bridge,
+          sessionId,
+        );
+        if (guard) await guard();
+        runtime.generationGuard?.assertOpen();
+        if (assertCurrent || guard) {
+          assertCurrent?.();
+          const summary = runtime.bridge.getSessionSummary(sessionId);
+          if (
+            summary.hasActivePrompt ||
+            (summary.pendingPromptCount ?? 0) > 0
+          ) {
+            throw new Error('Autofix deferred: session busy');
+          }
+        }
+        // Synchronous, so no await separates the assert from the call.
+        let failed = false;
+        let cancelled = false;
+        const admission = withPrimedTranscriptTailUuid(
+          runtime.bridge,
+          sessionId,
+          primedTailUuid,
+          () =>
+            admitSessionPrompt(deps, {
+              runtime,
+              sessionId,
+              prompt: [{ type: 'text', text: promptText }],
+              request: {},
+              // Both flags: relayed text is an external sender's message, so no
+              // PR-binding backfill may run on it (master §4).
+              classification: {
+                channelPrompt: true,
+                requestedChannelPrompt: true,
+              },
+              idempotencyKey,
+              onTurnFailed:
+                assertCurrent || guard
+                  ? (outcome) => {
+                      failed = true;
+                      cancelled = outcome === 'cancelled';
+                    }
+                  : undefined,
+            }),
+        );
+        return {
+          deduplicated: admission.deduplicated,
+          failed: () => failed,
+          cancelled: () => cancelled,
+          ...(!admission.deduplicated ? { settled: admission.settled } : {}),
+        };
+      }),
+    );
+  };
+
+  if (sources.autofixCentralDriver) {
+    sources.autofixCentralDriver.setWakeDormant?.(sources.wakeDormant);
+  }
+  const centralDriver =
+    sources.autofixCentralDriver ??
+    (autofixPr
+      ? new AutofixCentralDriver({
+          config: autofixPr,
+          gate: sources.autofixGate,
+          resolveWorkspaceRuntime: (workspaceCwd) =>
+            resolveStrictWorkspaceRuntime(
+              sources.workspaceRegistry,
+              workspaceCwd,
+            ),
+          isSessionLive: (runtime, sessionId) =>
+            liveSummary(runtime, sessionId) !== undefined,
+          wakeDormant: sources.wakeDormant,
+          wakeSession: (runtime, sessionId) =>
+            wakeSessionForRuntime(runtime, sessionId),
+          deliverPrompt: ({
+            runtime,
+            sessionId,
+            promptText,
+            idempotencyKey,
+            assertCurrent,
+            prUrl,
+          }) =>
+            admitPromptWithSettlement(
+              runtime,
+              sessionId,
+              promptText,
+              idempotencyKey,
+              assertCurrent,
+              prUrl
+                ? async () => {
+                    const pr = prWatchIdentityFromUrl(prUrl);
+                    if (!pr) return;
+                    const native = await readAutofixWatch(pr);
+                    if (native && !native.disabled) {
+                      throw new Error(
+                        'Autofix deferred: PR is owned by a native watch',
+                      );
+                    }
+                  }
+                : undefined,
+            ),
+          archiveCoordinator: sources.archiveCoordinator,
+          ghCwd: watchDir,
+          onCloseoutComplete: (report) => {
+            log(formatPostMergeCloseoutDetails(report));
+          },
+          onSessionGone: (sessionId, prKey) => {
+            log(
+              `PR watch drain: session ${sessionId} reported gone for ${prKey}; next tick will re-resolve binder`,
+            );
+          },
+          runReadOnlyAuditSession:
+            sources.runReadOnlyAuditSession ??
+            ((request) =>
+              request.stage === 'real_verification' && sources.strictVerifier
+                ? runStrictVerifier(
+                    sources.strictVerifier,
+                    request,
+                    sources.strictVerifierEnv,
+                  )
+                : runBridgeReadOnlyAuditSession(request)),
+          listAuditAvailableModels: (runtime) =>
+            listRuntimeAuditModels(runtime),
+          persistAuditState: (identity, audit) =>
+            locks.runExclusive(
+              prWatchFilePath(watchDir, identity),
+              async () => {
+                await updatePrWatchAuditState(watchDir, identity, audit);
+              },
+            ),
+          onAuditEvent: (event) => {
+            sources.onAuditEvent?.(event);
+            if (event.type === 'audit_clean') {
+              log(
+                `Autofix post-fix audit: CLEAN ${event.prKey}@${event.headSha.slice(0, 12)} after ${event.totalRounds} round(s)`,
+              );
+            } else if (event.type === 'audit_needs_human') {
+              log(
+                `Autofix post-fix audit: escalated ${event.prKey}@${event.headSha.slice(0, 12)} to needs_human (${event.reason})`,
+              );
+            }
+          },
+          log,
+        })
+      : undefined);
+
+  const gate = centralDriver?.gate ?? sources.autofixGate;
+  if (gate) {
+    watch.nativeIntents = listAutofixWatchIntents;
+    watch.observeAutofix = (runtime, url, observation, startedAt) =>
+      observeAutofixWatch(
+        {
+          registry: sources.workspaceRegistry,
+          gate,
+          wake: wakeSessionForRuntime,
+          admit: (target, id, prompt, key, guard) =>
+            admitPromptWithSettlement(
+              target,
+              id,
+              prompt,
+              key,
+              undefined,
+              guard,
+            ),
+        },
+        runtime,
+        url,
+        observation,
+        startedAt,
+      );
+  }
+
   const drain: PrWatchDrainDeps = {
+    hasAutofixOwner: async (pr) => {
+      const owner = await readAutofixWatch(pr);
+      return owner !== undefined && !owner.disabled;
+    },
     watchDir,
     locks,
+    autofixLookupCache: autofixWatchLookupCache,
     // The explicit setting keeps the legacy single winner when it carries no
     // template; the alias returns a per-type map, possibly empty, to stay
     // role-aware. Both were declared-and-read seams with no setter until the
     // operator setting existed.
     actionsForEvent: sources.subscription.actionsForEvent,
+    isEventSubscribed: (type, host) =>
+      sources.subscription.eventsForHost(host).has(type),
     wakeDormant: sources.wakeDormant,
     ...(sources.language ? { language: sources.language } : {}),
     scanBindings: async (runtime) => {
@@ -276,66 +766,54 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
       workspaceCwd,
     ): Promise<PrWatchWakeOutcome> => {
       const runtime = resolveRuntime(workspaceCwd);
-      const archiveCoordinator = sources.archiveCoordinator();
-      if (!runtime || !archiveCoordinator) return { kind: 'unavailable' };
-      let result: SessionRestoreResult;
-      try {
-        result = await sources.restore({
-          runtime,
-          workspaceCwd,
-          sessionId,
-          archiveCoordinator,
-        });
-      } catch (error) {
-        if (isGone(error)) return { kind: 'gone' };
-        log(`PR watch: wake unavailable for ${sessionId}: ${String(error)}`);
-        return { kind: 'unavailable' };
-      }
-      if (result.kind !== 'restored') return { kind: 'unavailable' };
-      const restored = result.session;
-      return {
-        kind: 'restored',
-        release: async () => {
-          // The core leaves the client it minted attached on success — its own
-          // cleanup only runs on failure. The route has a real client to
-          // detach it later; an in-process wake has none, so without this the
-          // session keeps a phantom attachment and never idle-closes.
-          // Detach only: killing would drop the turn the drain just admitted.
-          await runtime.bridge
-            .detachClient(restored.sessionId, restored.clientId)
-            .catch(() => {});
-        },
-      };
+      if (!runtime) return { kind: 'unavailable' };
+      return wakeSessionForRuntime(runtime, sessionId);
     },
     admitPrompt: async (runtime, sessionId, promptText, idempotencyKey) => {
-      const deps = admissionDeps();
-      if (!deps) throw new Error('PR watch: no archive coordinator');
-      // The caller obligations admitSessionPrompt documents, in the route's
-      // order. Without the shared hold a concurrent archive takes its
-      // exclusive lane, kills the session and drops the turn this admission
-      // enqueues — while the drain records the entry delivered. The seal also
-      // reaches the drain only through runSharedMany.
-      return runRuntimeActivity(runtime, () =>
-        deps.archiveCoordinator.runSharedMany([sessionId], async () => {
-          runtime.generationGuard?.assertOpen();
-          // Synchronous, so no await separates the assert from the call.
-          const admission = admitSessionPrompt(deps, {
-            runtime,
-            sessionId,
-            prompt: [{ type: 'text', text: promptText }],
-            request: {},
-            // Both flags: relayed text is an external sender's message, so no
-            // PR-binding backfill may run on it (master §4).
-            classification: {
-              channelPrompt: true,
-              requestedChannelPrompt: true,
-            },
-            idempotencyKey,
-          });
-          return { deduplicated: admission.deduplicated };
-        }),
+      const result = await admitPromptWithSettlement(
+        runtime,
+        sessionId,
+        promptText,
+        idempotencyKey,
       );
+      return { deduplicated: result.deduplicated };
     },
+    ...(centralDriver
+      ? {
+          autofixCentralDriver: centralDriver,
+          resolveSessionWorktreePath: async (recipient: PrWatchRecipient) => {
+            const runtime = resolveRuntime(recipient.workspaceCwd);
+            if (!runtime) return undefined;
+            const live = liveSummary(runtime, recipient.sessionId)?.worktree
+              ?.path;
+            if (live) return live;
+            return resolvePersistedSessionWorktreePath(
+              runtime,
+              recipient.sessionId,
+            );
+          },
+        }
+      : {}),
+    ...(autofixCentralEnabled && autofixPr?.audit?.enabled
+      ? {
+          strictCheckout: async (recipient: PrWatchRecipient) => {
+            const runtime = resolveRuntime(recipient.workspaceCwd);
+            if (!runtime?.trusted) return undefined;
+            const session = liveSummary(runtime, recipient.sessionId);
+            const root = session
+              ? session.worktree?.path
+              : await resolvePersistedSessionWorktreePath(
+                  runtime,
+                  recipient.sessionId,
+                );
+            return strictWatchCheckout(
+              runtime,
+              recipient,
+              root ?? runtime.workspaceCwd,
+            );
+          },
+        }
+      : {}),
     readPushedHeads: async (
       recipient: PrWatchRecipient,
     ): Promise<ReadonlySet<string> | undefined> => {
@@ -406,12 +884,18 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
       }
       return undefined;
     },
+    isAutofixWatchActive: createActiveAutofixWatchChecker({
+      workspaceRegistry: sources.workspaceRegistry,
+      log,
+      cache: autofixWatchLookupCache,
+    }),
     log,
   };
 
   return {
     watch,
     drain,
-    drainEnabled: sources.subscription.anyEvents,
+    drainEnabled: effectiveDrainEnabled,
+    ...(centralDriver ? { autofixCentralDriver: centralDriver } : {}),
   };
 }

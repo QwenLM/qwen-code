@@ -15,6 +15,11 @@
   cursor: default;
 }
 
+.searchPanel[data-open-below] {
+  top: calc(100% + 8px);
+  bottom: auto;
+}
+
 .searchBar {
   display: flex;
   align-items: center;
@@ -197,8 +202,7 @@
 .searchResultRow:hover .rowActionBtn:not(:disabled),
 .searchResultRow:focus-within .rowActionBtn:not(:disabled),
 .searchResultRowActive .rowActionBtn:not(:disabled),
-.rowActionBtnPinned:not(:disabled),
-.searchPanelMobile .rowActionBtn:not(:disabled) {
+.rowActionBtnPinned:not(:disabled) {
   opacity: 1;
 }
 
@@ -237,18 +241,113 @@
   font-size: 16px;
 }
 
+.searchPanelMobile .closeBtn {
+  width: 44px;
+  height: 44px;
+}
+
 .searchPanelMobile .searchResultRow {
   min-height: 44px;
 }
 
 .searchPanelMobile .searchResult {
   min-height: 44px;
-  padding: 8px 4px 8px 8px;
+  padding: 6px 2px 6px 6px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
 }
 
-.searchPanelMobile .rowActionBtn {
-  width: 28px;
-  height: 28px;
+.searchPanelMobile .searchResultMarker {
+  display: none;
+}
+
+.searchPanelMobile .searchResultText {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.mobileRowBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-editor-text-dimmed);
+  cursor: pointer;
+}
+
+.mobileRowBtn svg {
+  width: 16px;
+  height: 16px;
+}
+
+.mobileRowBtn[aria-expanded='true'] {
+  background: var(--chat-editor-bg-tertiary);
+  color: var(--chat-editor-text-primary);
+}
+
+.mobileActionBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 6px 8px;
+}
+
+.mobileActionBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1 1 auto;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--chat-editor-bg-tertiary);
+  color: var(--chat-editor-text-secondary);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.mobileActionPrompt {
+  flex: 1 0 100%;
+  padding: 2px 2px 0;
+  color: var(--chat-editor-text-primary);
+  font-size: 13px;
+  line-height: 1.35;
+}
+
+.mobileActionSend {
+  color: var(--chat-editor-accent-color);
+}
+
+.mobileActionSend:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.mobileActionDelete {
+  color: var(--destructive, #dc2626);
+}
+
+.mobileActionConfirm {
+  color: var(--destructive, #dc2626);
+  font-weight: 500;
 }
 
 .searchEmpty {
