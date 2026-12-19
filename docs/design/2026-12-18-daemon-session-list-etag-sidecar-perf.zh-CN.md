@@ -53,7 +53,7 @@
 
 ## 验证计划与验收标准
 
-- 单元测试（`packages/cli`）：9 个 session-list 套件（含 `session-list.test.ts` 与新增 `session-list-etag.s1-perf.test.ts`，10 用例）覆盖 `scheduled_task` fast-304 命中、cron 变更/读失败失效、worktree 祖先 `lstat` 去重及 symlink 替换失效、15s 后 mask 重建与竞态围栏及 JS 回退资格隔离。六个承重守卫全部由已提交的单点变异见证钉死（变异后套件必红）：50ms 沉降围栏、no-follow `lstat`、`onReadFailed` 围栏、WORKTREE fail-safe 位、请求级祖先缓存的**两个**调用点（fast-304 校验路径在 `size=100` 返回 64 行的确认 fast 304 上测量；record 路径另测），以及 cron 印记相等围栏——后者用直接 record 边界裁决夹具模拟粗粒度时钟情形（印记读于已沉降 inode 替换之前、沉降参照置于其后）。
+- 单元测试（`packages/cli`）：聚焦 `session-list` 集共 29 个测试文件 / 374 用例（含 `session-list.test.ts` 与新增 `session-list-etag.s1-perf.test.ts` + `session-list-etag.s1-perf.sidecar-mask.test.ts`，12 用例）覆盖 `scheduled_task` fast-304 命中、cron 变更/读失败失效、worktree 祖先 `lstat` 去重及 symlink 替换失效、15s 后 mask 重建与竞态围栏及 JS 回退资格隔离。六个承重守卫全部由已提交的单点变异见证钉死（变异后套件必红）：50ms 沉降围栏、no-follow `lstat`、`onReadFailed` 围栏、WORKTREE fail-safe 位、请求级祖先缓存的**两个**调用点（fast-304 校验路径在 `size=100` 返回 64 行的确认 fast 304 上测量；record 路径在 `clearSessionListEtagCache()` 后的慢路径 304 上以 64 个 worktree 目标测量，其 record 步骤运行祖先缓存），以及 cron 印记相等围栏——后者用直接 record 边界裁决夹具模拟粗粒度时钟情形（印记读于已沉降 inode 替换之前、沉降参照置于其后）。GOAL/ARTIFACTS 的 `onObservedFile` 存在位观察另由直接 enrichment 调用见证钉死：重建 mask 的 GOAL/ARTIFACTS 位不被列表探测消费（仅 WORKTREE 位门控 warm-hit worktree 重校验），故在观察点处断言。
 - Build、typecheck、ESLint、Prettier 与 `scripts/ts-file-size-ratchet.mjs` 全部通过。
 - 打包 Daemon 真机 A/B headline `12.7ms` → `3.6ms`（3.5×）测自六片合流 bundle `05ab03514824` vs 基线 `812d5fc9092e`（首页含 4 条 `scheduled_task`）；该 bundle 不是本仓库中的对象，故此数字不得归因于本切片单独效果。本切片自身编译路由实测（4 任务 + 40 worktree 页）：304 中位延迟 `20.265ms` → `8.626ms`（2.35×），机制证据为快路径 lookup 0 次对 5 次。
 
