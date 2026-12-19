@@ -47,6 +47,24 @@ describe('MCPManagementDialog', () => {
     expect(lastFrame()).toContain('╮');
   });
 
+  it('opens the details of a configured server with an empty name', async () => {
+    const { lastFrame, stdin } = renderWithProviders(
+      <MCPManagementDialog onClose={vi.fn()} />,
+      { config: createConfig({ '': { command: 'node' } }) },
+    );
+
+    await vi.waitFor(() => expect(lastFrame()).toContain('User MCPs'));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    act(() => {
+      stdin.write('\r');
+    });
+
+    await vi.waitFor(() => expect(lastFrame()).toContain('Command:'));
+    expect(lastFrame()).toContain('node');
+  });
+
   it('surfaces recorded lastError when selecting a disconnected server', async () => {
     recordMCPServerLastError(
       'dialog-broken-server',
