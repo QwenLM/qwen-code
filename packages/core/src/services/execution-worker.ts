@@ -25,6 +25,7 @@ export function createExecutionWorkerEnvironment(
     sessionId: options.sessionId,
     debugMode: false,
     fileReadCacheDisabled: options.fileReadCacheDisabled,
+    dedupUnchangedReads: options.dedupUnchangedReads,
     truncateToolOutputLines: options.truncateToolOutputLines,
     truncateToolOutputThreshold: options.truncateToolOutputThreshold,
     fileFiltering: options.fileFiltering,

@@ -19,6 +19,7 @@ import {
   createExecutionWorkerEnvironment,
   runExecutionWorker,
 } from './execution-worker.js';
+import { ToolErrorType } from '../tools/tool-error.js';
 import { ToolNames } from '../tools/tool-names.js';
 
 /** Prepares one tool call and executes it under the same signal. */
@@ -34,6 +35,95 @@ async function run(
 }
 
 describe('execution worker protocol', () => {
+  it.each([{}, { dedupUnchangedReads: true }])(
+    'returns placeholders for repeated full and ranged reads with %j',
+    async (options) => {
+      const workspace = await mkdtemp(join(tmpdir(), 'execution-reads-'));
+      const environment = createExecutionWorkerEnvironment({
+        workspace,
+        sessionId: 'read-test',
+        truncateToolOutputLines: 100,
+        fileReadCacheDisabled: false,
+        ...options,
+      });
+      try {
+        for (const [name, range] of [
+          ['full', {}],
+          ['range', { offset: 1, limit: 1 }],
+        ] as const) {
+          const file = join(workspace, `${name}.txt`);
+          await writeFile(file, 'first\nsecond\nthird');
+          const params = { file_path: file, ...range };
+          const first = await run(
+            environment,
+            'first',
+            ToolNames.READ_FILE,
+            params,
+          );
+          expect(first.llmContent).toContain('second');
+          const repeat = await run(
+            environment,
+            'repeat',
+            ToolNames.READ_FILE,
+            params,
+          );
+          expect(repeat.llmContent).toContain(
+            'unchanged since it was last read',
+          );
+          expect(repeat.llmContent).not.toContain('second');
+        }
+      } finally {
+        await environment.dispose();
+        await rm(workspace, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('can repeat full and ranged reads without bypassing write checks', async () => {
+    const workspace = await mkdtemp(join(tmpdir(), 'execution-reads-'));
+    const environment = createExecutionWorkerEnvironment({
+      workspace,
+      sessionId: 'read-test',
+      truncateToolOutputLines: 100,
+      fileReadCacheDisabled: false,
+      dedupUnchangedReads: false,
+    });
+    const file = join(workspace, 'data.txt');
+    const write = (id: string) =>
+      run(environment, id, ToolNames.WRITE_FILE, {
+        file_path: file,
+        content: 'replacement',
+      });
+    try {
+      await writeFile(file, 'first\nsecond\nthird');
+      expect((await write('unread')).error?.type).toBe(
+        ToolErrorType.EDIT_REQUIRES_PRIOR_READ,
+      );
+      for (const range of [{}, { offset: 1, limit: 1 }]) {
+        for (let i = 0; i < 2; i++) {
+          const result = await run(environment, 'read', ToolNames.READ_FILE, {
+            file_path: file,
+            ...range,
+          });
+          expect(result.llmContent).toContain('second');
+        }
+      }
+      await writeFile(file, 'externally changed text');
+      expect((await write('stale')).error?.type).toBe(
+        ToolErrorType.FILE_CHANGED_SINCE_READ,
+      );
+      expect(await readFile(file, 'utf8')).toBe('externally changed text');
+      await run(environment, 'refresh', ToolNames.READ_FILE, {
+        file_path: file,
+      });
+      expect((await write('fresh')).error).toBeUndefined();
+      expect(await readFile(file, 'utf8')).toBe('replacement');
+    } finally {
+      await environment.dispose();
+      await rm(workspace, { recursive: true, force: true });
+    }
+  });
+
   it.each([undefined, '1'])(
     'does not claim artifact registration with legacy enable override %s',
     async (enableOverride) => {

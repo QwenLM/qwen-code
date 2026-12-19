@@ -223,7 +223,11 @@ class ReadFileToolInvocation extends BaseToolInvocation<
     // on every read.
     const cacheEnabled = !this.config.getFileReadCacheDisabled();
     const nestedRead = getCurrentToolCallSource()?.kind === 'code_mode';
-    const useFastPath = cacheEnabled && !isAutoMem && !nestedRead;
+    const useFastPath =
+      cacheEnabled &&
+      this.config.dedupUnchangedReads !== false &&
+      !isAutoMem &&
+      !nestedRead;
     const cache = this.config.getFileReadCache();
     // A request-level "full" Read asks for the whole file: no offset,
     // no limit, no PDF page range. The cache entry is only marked as

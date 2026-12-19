@@ -181,6 +181,7 @@ export interface ExecutionWorkerOptions {
   truncateToolOutputLines: number;
   truncateToolOutputThreshold?: number;
   fileReadCacheDisabled: boolean;
+  dedupUnchangedReads?: boolean;
   fileFiltering?: ReturnType<Config['getFileFilteringOptions']>;
   defaultFileEncoding?: ReturnType<Config['getDefaultFileEncoding']>;
   shellDefaultTimeoutMs?: number;

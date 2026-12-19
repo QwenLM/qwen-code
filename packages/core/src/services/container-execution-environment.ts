@@ -540,6 +540,7 @@ export class ContainerExecutionEnvironment implements ExecutionEnvironment {
             : 0
           : undefined,
       fileReadCacheDisabled: config.getFileReadCacheDisabled(),
+      dedupUnchangedReads: config.dedupUnchangedReads,
       fileFiltering: config.getFileFilteringOptions(),
       defaultFileEncoding: config.getDefaultFileEncoding(),
       shellDefaultTimeoutMs: config.getShellDefaultTimeoutMs(),

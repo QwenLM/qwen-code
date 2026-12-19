@@ -1252,6 +1252,8 @@ export interface ConfigParameters {
    * from prior tool results. Defaults to false (cache active).
    */
   fileReadCacheDisabled?: boolean;
+  /** Controls the read_file placeholder without disabling prior-read checks. */
+  dedupUnchangedReads?: boolean;
   fileFiltering?: {
     respectGitIgnore?: boolean;
     respectQwenIgnore?: boolean;
@@ -2959,6 +2961,7 @@ export class Config {
   private readonly usageStatisticsEnabled: boolean;
   private readonly modelCatalogRefreshEnabled: boolean;
   private readonly fileReadCacheDisabled: boolean;
+  readonly dedupUnchangedReads: boolean;
   private activeTodoReminders = new Map<string, string>();
   private activeTodoWorkChainOwners = new Map<string, string>();
   private activeTodoReminderTurns = new Map<string, number>();
@@ -3484,6 +3487,7 @@ export class Config {
     };
     this.usageStatisticsEnabled = params.usageStatisticsEnabled ?? true;
     this.modelCatalogRefreshEnabled = params.modelCatalogRefreshEnabled ?? true;
+    this.dedupUnchangedReads = params.dedupUnchangedReads !== false;
     // A Managed session reads in its Runtime worker, so this process could
     // neither elide a repeated read nor prove the read an edit requires.
     this.fileReadCacheDisabled =

@@ -3367,6 +3367,27 @@ const SETTINGS_SCHEMA = {
           },
         },
       },
+      readFile: {
+        type: 'object',
+        label: 'Read File',
+        category: 'Tools',
+        requiresRestart: true,
+        default: {},
+        description: 'Settings for the built-in read_file tool.',
+        showInDialog: false,
+        properties: {
+          dedupUnchangedReads: {
+            type: 'boolean',
+            label: 'Deduplicate Unchanged Reads',
+            category: 'Tools',
+            requiresRestart: true,
+            default: true,
+            description:
+              'Return a placeholder for repeated reads of unchanged files or identical line ranges. Disable to return the text again, which may increase token usage.',
+            showInDialog: false,
+          },
+        },
+      },
       listDirectory: {
         type: 'object',
         label: 'List Directory',
