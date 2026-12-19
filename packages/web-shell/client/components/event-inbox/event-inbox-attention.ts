@@ -85,7 +85,9 @@ function attentionSession(
 ): EventInboxAttentionSession {
   return {
     sessionId: summary.sessionId,
-    workspaceCwd: summary.workspaceCwd || fallbackWorkspaceCwd,
+    // An explicitly empty cwd is the standalone identity (`\0<sessionId>`);
+    // only an absent cwd falls back to the workspace scope.
+    workspaceCwd: summary.workspaceCwd ?? fallbackWorkspaceCwd,
     isWaitingForPermission: summary.isWaitingForPermission === true,
     isWaitingForUserQuestion: summary.isWaitingForUserQuestion === true,
     hasTurnError: summary.hasTurnError === true,
@@ -99,6 +101,7 @@ export function useEventInboxAttentionCount({
   enabled,
   workspaceCwds,
   sessions,
+  standaloneSessions = [],
   daemonIssues,
   prWatchNeedsHumanCount,
 }: {
@@ -106,6 +109,9 @@ export function useEventInboxAttentionCount({
   enabled: boolean;
   workspaceCwds: readonly string[];
   sessions: readonly DaemonSessionSummary[];
+  /** Standalone summaries already fetched by the sidebar's Recent list;
+   * reusing them adds no fetch or poll of its own. */
+  standaloneSessions?: readonly DaemonSessionSummary[];
   daemonIssues: readonly DaemonStatusReportIssue[];
   prWatchNeedsHumanCount: number;
 }): number {
@@ -152,6 +158,12 @@ export function useEventInboxAttentionCount({
       const item = attentionSession(summary, cwds[0] ?? '');
       byIdentity.set(getSessionIdentity(item), item);
     }
+    // Standalone rows mirror the inbox normalization (`workspaceCwd: ''`), so
+    // their identity and turn-error ack key match the inbox's `\0<sessionId>`.
+    for (const summary of standaloneSessions) {
+      const item = attentionSession({ ...summary, workspaceCwd: '' }, '');
+      byIdentity.set(getSessionIdentity(item), item);
+    }
     // Live state only refreshes sessions the inbox can render from loaded
     // catalog pages; live-only rows would point the badge at an empty inbox.
     for (const cwd of cwds) {
@@ -186,6 +198,7 @@ export function useEventInboxAttentionCount({
     version,
     cwds,
     sessions,
+    standaloneSessions,
     stableDaemonIssues,
     prWatchNeedsHumanCount,
   ]);

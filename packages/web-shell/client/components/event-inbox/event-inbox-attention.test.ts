@@ -238,4 +238,61 @@ describe('deriveEventInboxAttentionCount', () => {
       }),
     ).toBe(0);
   });
+
+  it('keys a standalone turn error on the empty-cwd identity, not a workspace cwd', () => {
+    const standalone = session({
+      sessionId: 'standalone-1',
+      workspaceCwd: '',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    });
+    const standaloneIdentity = getSessionIdentity(standalone);
+    expect(standaloneIdentity).toBe('\0standalone-1');
+    const fingerprint = `err:${standalone.updatedAt}`;
+    expect(
+      deriveEventInboxAttentionCount({ sessions: [standalone], ackMap: {} }),
+    ).toBe(1);
+    // Acknowledging under the inbox's `\0<sessionId>` identity clears it.
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [standalone],
+        ackMap: {
+          [makeEventInboxId(standaloneIdentity, 'turn_errored')]: {
+            fingerprint,
+            ackedAt: 1,
+          },
+        },
+      }),
+    ).toBe(0);
+    // An ack written under a workspace cwd must NOT clear the standalone row.
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [standalone],
+        ackMap: {
+          [makeEventInboxId(
+            getSessionIdentity({
+              sessionId: standalone.sessionId,
+              workspaceCwd: '/tmp/project',
+            }),
+            'turn_errored',
+          )]: { fingerprint, ackedAt: 1 },
+        },
+      }),
+    ).toBe(1);
+  });
+
+  it('counts a standalone session waiting for permission', () => {
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [
+          session({
+            sessionId: 'standalone-1',
+            workspaceCwd: '',
+            isWaitingForPermission: true,
+          }),
+        ],
+        ackMap: {},
+      }),
+    ).toBe(1);
+  });
 });

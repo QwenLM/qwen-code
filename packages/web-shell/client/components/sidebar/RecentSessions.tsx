@@ -545,6 +545,13 @@ interface RecentSessionsProps {
   newSessionDisabled: boolean;
   renderSession: (entry: RecentSessionEntry, ambiguousId: boolean) => ReactNode;
   onVisibleRowsChange?: (keys: string) => void;
+  /** Reports the standalone summaries this list already fetches, so the
+   * sidebar can count them for the Event Inbox badge without a new fetch.
+   * Emits the last-known set on each completed load, and an empty set when
+   * the list resets or unmounts. */
+  onStandaloneSessionsChange?: (
+    sessions: readonly DaemonSessionSummary[],
+  ) => void;
 }
 
 export function RecentSessions({
@@ -565,6 +572,7 @@ export function RecentSessions({
   refreshPaused = false,
   renderSession,
   onVisibleRowsChange,
+  onStandaloneSessionsChange,
   onNewSession,
   newSessionDisabled,
 }: RecentSessionsProps) {
@@ -592,6 +600,10 @@ export function RecentSessions({
     ((dirtyWorkspaces?: ReadonlySet<string>) => void) | undefined
   >(undefined);
   const lastLiveStateTokenRef = useRef(liveStateChangeToken);
+  // Read through a ref so a changing callback identity never tears down and
+  // restarts the load/poll effect.
+  const onStandaloneSessionsChangeRef = useRef(onStandaloneSessionsChange);
+  onStandaloneSessionsChangeRef.current = onStandaloneSessionsChange;
   if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
     batchUnsupportedClientRef.current = undefined;
   }
@@ -617,6 +629,7 @@ export function RecentSessions({
     setAmbiguousScopes(new Map());
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
+    onStandaloneSessionsChangeRef.current?.([]);
   }, [
     client,
     workspaceKey,
@@ -626,6 +639,13 @@ export function RecentSessions({
     sortBy,
     groupByParent,
   ]);
+
+  useEffect(
+    () => () => {
+      onStandaloneSessionsChangeRef.current?.([]);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -895,6 +915,9 @@ export function RecentSessions({
         setEntries(sortRecentSessions(allEntries, sortBy));
         setFailed(anyFailed);
         setLoading(false);
+        onStandaloneSessionsChangeRef.current?.(
+          standaloneEntriesCache.map((entry) => entry.session),
+        );
       } finally {
         inFlight = undefined;
         lastLoadCompletedAt = Date.now();

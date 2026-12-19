@@ -2224,6 +2224,20 @@ export function WebShellSidebar({
   const [standaloneSessionIds, setStandaloneSessionIds] = useState<
     ReadonlySet<string>
   >(() => new Set());
+  // Standalone summaries reported upward by the Recent list's existing fetch,
+  // fed to the Event Inbox attention badge so standalone blockers count too.
+  const [standaloneAttentionSessions, setStandaloneAttentionSessions] =
+    useState<readonly DaemonSessionSummary[]>([]);
+  const standaloneAttentionKeyRef = useRef('[]');
+  const handleStandaloneAttentionSessions = useCallback(
+    (sessions: readonly DaemonSessionSummary[]) => {
+      const key = JSON.stringify(sessions);
+      if (key === standaloneAttentionKeyRef.current) return;
+      standaloneAttentionKeyRef.current = key;
+      setStandaloneAttentionSessions(sessions);
+    },
+    [],
+  );
   const [creatingSession, setCreatingSession] = useState(false);
   const creatingSessionRef = useRef(false);
   // The workspace whose header menu is open: its action wrapper must stay
@@ -4039,6 +4053,7 @@ export function WebShellSidebar({
     enabled: eventInboxNavigationEnabled,
     workspaceCwds: eventInboxWorkspaceCwds,
     sessions: statusSessions,
+    standaloneSessions: standaloneAttentionSessions,
     daemonIssues: daemonIssues ?? [],
     prWatchNeedsHumanCount: prWatchSummary?.needsHumanCount ?? 0,
   });
@@ -8358,6 +8373,7 @@ export function WebShellSidebar({
         groupByParent={groupByParent}
         client={workspace.client}
         onVisibleRowsChange={setVisibleRecentRows}
+        onStandaloneSessionsChange={handleStandaloneAttentionSessions}
         onNewSession={() => handleNewSession(undefined, true)}
         newSessionDisabled={newSessionDisabled}
         refreshPaused={sessionTransitioning}

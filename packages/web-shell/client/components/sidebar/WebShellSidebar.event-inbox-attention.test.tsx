@@ -45,6 +45,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useWorkspace: () => mocks.workspace,
   useWorkspaceActions: () => mocks.workspaceActions,
   useChannels: () => mocks.channels,
+  useStreamingState: () => 'idle',
   useSessions: (options?: { archiveState?: string; group?: string }) =>
     sidebarSessionPage(mocks, options),
 }));
@@ -167,7 +168,66 @@ afterEach(() => {
   window.localStorage.clear();
   mocks.active.sessions = [];
   mocks.active.data = [];
+  mocks.connection.capabilities = {
+    qwenCodeVersion: '1.2.3',
+    features: ['session_organization'],
+  };
+  mocks.workspace.capabilities = undefined;
+  mocks.workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+    sessions: [],
+  });
 });
+
+// The Recent list's standalone fetch resolves through a chain of microtasks.
+// Mount and drain them inside a single async act so the reported summaries
+// reach the badge without state updates escaping act(...).
+async function mountStandaloneSidebar(
+  overrides: Partial<ComponentProps<typeof WebShellSidebar>> = {},
+) {
+  mocks.connection.capabilities = {
+    qwenCodeVersion: '1.2.3',
+    features: ['session_organization', 'workspace_qualified_rest_core'],
+  };
+  mocks.workspace.capabilities = {
+    qwenCodeVersion: '1.2.3',
+    features: ['standalone_sessions_v1'],
+  };
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const props: ComponentProps<typeof WebShellSidebar> = {
+    collapsed: false,
+    layout: 'single',
+    activePage: 'home',
+    onOpenHome: vi.fn(),
+    onCollapsedChange: vi.fn(),
+    onOpenSettings: vi.fn(),
+    onOpenPlugins: vi.fn(),
+    onOpenChannels: vi.fn(),
+    onOpenDaemonStatus: vi.fn(),
+    onOpenScheduledTasks: vi.fn(),
+    onOpenWorkflows: vi.fn(),
+    onOpenGoals: vi.fn(),
+    onOpenSessions: vi.fn(),
+    onOpenSplitView: vi.fn(),
+    onNewSession: vi.fn(() => false),
+    onLoadSession: vi.fn(),
+    onError: vi.fn(),
+    theme: 'dark',
+    onThemeChange: vi.fn(),
+    primaryNav: { items: ['newTask', 'eventInbox'] },
+    onOpenEventInbox: vi.fn(),
+    onLoadStandaloneSession: vi.fn(),
+    onStandaloneNotice: vi.fn(),
+    ...overrides,
+  };
+  await act(async () => {
+    root.render(sidebarElement(props));
+    for (let i = 0; i < 30; i += 1) await Promise.resolve();
+  });
+  mounted.push({ root, container });
+  return { container };
+}
 
 describe('WebShellSidebar Event Inbox attention badge', () => {
   it('shows the actionable count, dot overlay, and accessible label, and clears at zero', () => {
@@ -434,6 +494,83 @@ describe('WebShellSidebar Event Inbox attention badge', () => {
     });
     expect(
       container.querySelector('[data-event-inbox-attention-dot]'),
+    ).toBeNull();
+  });
+
+  it('counts a standalone turn error reported by the Recent list and clears it on ack', async () => {
+    setSessions([]);
+    const standalone = makeSidebarSession('standalone-error', {
+      // The wire summary carries a real working directory; the badge must
+      // still key it on the inbox's empty-cwd `\0<sessionId>` identity.
+      workspaceCwd: '/home/user/.qwen/standalone/standalone-error',
+      sourceType: 'standalone',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    });
+    mocks.workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [standalone],
+    });
+    const { container } = await mountStandaloneSidebar();
+    const badge = container.querySelector('[data-event-inbox-attention-badge]');
+    expect(badge).not.toBeNull();
+    expect(badge!.textContent).toBe('1');
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Event Inbox · 1 needing attention"]',
+      ),
+    ).not.toBeNull();
+
+    act(() => {
+      writeInboxAckMap({
+        [makeEventInboxId('\0standalone-error', 'turn_errored')]: {
+          fingerprint: `err:${standalone.updatedAt}`,
+          ackedAt: 1,
+        },
+      });
+    });
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-event-inbox-attention-badge]'),
+    ).toBeNull();
+  });
+
+  it('counts a standalone session waiting for permission', async () => {
+    setSessions([]);
+    mocks.workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        makeSidebarSession('standalone-blocked', {
+          workspaceCwd: '/home/user/.qwen/standalone/standalone-blocked',
+          sourceType: 'standalone',
+          isWaitingForPermission: true,
+        }),
+      ],
+    });
+    const { container } = await mountStandaloneSidebar();
+    expect(
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Event Inbox · 1 needing attention"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('does not count a standalone session with no actionable signal', async () => {
+    setSessions([]);
+    mocks.workspace.client.listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        makeSidebarSession('standalone-idle', {
+          workspaceCwd: '/home/user/.qwen/standalone/standalone-idle',
+          sourceType: 'standalone',
+        }),
+      ],
+    });
+    const { container } = await mountStandaloneSidebar();
+    expect(
+      container.querySelector('[data-event-inbox-attention-dot]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-event-inbox-attention-badge]'),
     ).toBeNull();
   });
 });
