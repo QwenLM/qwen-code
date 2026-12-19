@@ -2955,14 +2955,14 @@ describe('PermissionManager', () => {
       expect(sessionAllowRules(pm)).toHaveLength(1);
     });
 
-    it('malformed session allow rule is silently ignored', async () => {
+    it('malformed session allow rule does not match', async () => {
       pm.addSessionAllowRule('Bash(git commit');
       // 'git commit' is not readonly, so default is 'ask'.
       // The malformed rule must not act as catch-all allow.
       expect(await pm.evaluate(sh('git commit'))).toBe('ask');
     });
 
-    it('malformed session deny rule is silently ignored', async () => {
+    it('malformed session deny rule does not match', async () => {
       pm.addSessionDenyRule('Bash(rm -rf /)*');
       // Should NOT deny — the malformed rule must not act as catch-all
       expect(await pm.evaluate(sh('git status'))).not.toBe('deny');
@@ -3018,15 +3018,26 @@ describe('PermissionManager', () => {
       expect(sessionAllow?.rule.toolName).toBe('run_shell_command');
     });
 
-    it('excludes malformed rules from listing', async () => {
+    it('includes malformed rules in listing as not applied', async () => {
       pm = makePm({
         permissionsAllow: ['ReadFileTool'],
         permissionsDeny: ['Bash(rm -rf /)*'],
       });
 
       const rules = pm.listRules();
-      expect(rules.length).toBe(1);
-      expect(rules[0]!.rule.toolName).toBe('read_file');
+      expect(rules.length).toBe(2);
+      expect(rules[0]!.rule.toolName).toBe('run_shell_command');
+      expect(rules[0]!.rule.invalid).toBe(true);
+      expect(rules[1]!.rule.toolName).toBe('read_file');
+    });
+
+    it('removes a malformed persistent rule by its raw value', async () => {
+      const raw = 'Bash(rm -rf /)*';
+      pm = makePm({ permissionsDeny: [raw] });
+      expect(pm.listRules()).toHaveLength(1);
+
+      expect(pm.removePersistentRule(raw, 'deny')).toBe(true);
+      expect(pm.listRules()).toEqual([]);
     });
   });
 
