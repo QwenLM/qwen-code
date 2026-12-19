@@ -3064,6 +3064,7 @@
   display: block;
   height: 100%;
   background: var(--agent-blue-500);
+  transition: width 0.25s ease;
 }
 
 .contextTooltipMeter > span[data-level='warning'] {
@@ -3095,6 +3096,12 @@
 .contextTooltipHint {
   padding-top: 8px;
   border-top: 1px solid var(--border);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .contextTooltipMeter > span {
+    transition: none;
+  }
 }
 
 .widthModeBtn .toolBtnIcon svg {
