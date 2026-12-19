@@ -38,6 +38,11 @@ import {
 } from '../utils/sessionStorageUtils.js';
 import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
 import {
+  hasSessionTelemetrySidecar,
+  probeSessionTelemetrySidecar,
+  sessionTelemetrySidecarPathForTranscript,
+} from './session-telemetry-sidecar.js';
+import {
   buildTranscriptSummaryFromRustData,
   computeExcludedRequestIdsKey,
   discoverAndSummarizeUsageWithRust,
@@ -61,6 +66,10 @@ import {
   type PersistedUsageSummaryCacheEntry,
   type UsageFileStamp,
 } from './usage-summary-cache.js';
+import {
+  appendUsageRecordsLockedSync,
+  pruneZombieSummaryCacheEntries,
+} from './usage-record-incremental-cache.js';
 
 const debugLogger = createDebugLogger('USAGE_HISTORY');
 
@@ -252,7 +261,7 @@ export function persistSessionUsage(params: {
     endTime.getTime(),
     metrics,
   );
-  jsonl.writeLineSync(getUsageHistoryPath(), record);
+  appendUsageRecordsLockedSync(getUsageHistoryPath(), [record]);
 }
 
 export function metricsToUsageRecord(
@@ -609,8 +618,46 @@ async function summarizeTranscriptFile(
       input: fileStream,
       crlfDelay: Infinity,
     });
-    try {
+    async function* readRows(): AsyncGenerator<{
+      rawLine: string;
+      sidecar: boolean;
+    }> {
       for await (const rawLine of rl) {
+        yield { rawLine, sidecar: false };
+      }
+      let sideHandle: Awaited<ReturnType<typeof openNoFollow>> | undefined;
+      let sideStream: fs.ReadStream | undefined;
+      let sideRl: readline.Interface | undefined;
+      try {
+        sideHandle = await openNoFollow(
+          sessionTelemetrySidecarPathForTranscript(filePath),
+          { nonBlocking: true },
+        );
+        if (!(await sideHandle.stat()).isFile()) return;
+        sideStream = sideHandle.createReadStream({ autoClose: false });
+        sideRl = readline.createInterface({
+          input: sideStream,
+          crlfDelay: Infinity,
+        });
+        for await (const rawLine of sideRl) {
+          yield { rawLine, sidecar: true };
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR' && code !== 'ELOOP') {
+          debugLogger.debug(
+            `summarizeTranscriptFile: cannot read telemetry sidecar ${sessionTelemetrySidecarPathForTranscript(filePath)}: ${error}`,
+          );
+        }
+      } finally {
+        sideRl?.close();
+        sideStream?.destroy();
+        await sideHandle?.close().catch(() => undefined);
+      }
+    }
+    try {
+      let lastLineRowTime = NaN;
+      for await (const { rawLine, sidecar } of readRows()) {
         for (const line of retainTranscriptRows(rawLine, filePath)) {
           if (line.trim().length === 0) continue;
           // Skip inherited parent records, but keep later branch-native input,
@@ -703,8 +750,14 @@ async function summarizeTranscriptFile(
             effectiveFutureWindows === undefined
           )
             continue;
-          if (included) {
+          const canAdvanceLastLine =
+            !sidecar ||
+            !Number.isFinite(lastLineRowTime) ||
+            !Number.isFinite(rowTime) ||
+            rowTime >= lastLineRowTime;
+          if (included && canAdvanceLastLine) {
             lastLine = line;
+            lastLineRowTime = rowTime;
             if (ts !== undefined && Number.isFinite(rowTime)) {
               lastTsFallback = ts;
             }
@@ -818,9 +871,12 @@ async function summarizeTranscriptFile(
                 continue;
               }
               if (eventIncluded && usageEvent && !isPostRunTool) {
-                lastLine = line;
-                if (ts !== undefined && Number.isFinite(rowTime)) {
-                  lastTsFallback = ts;
+                if (canAdvanceLastLine) {
+                  lastLine = line;
+                  lastLineRowTime = rowTime;
+                  if (ts !== undefined && Number.isFinite(rowTime)) {
+                    lastTsFallback = ts;
+                  }
                 }
                 telemetry.addEvent(event);
                 hasEvents = true;
@@ -1082,7 +1138,7 @@ export function commitUsageBeforeTranscriptDeletion(
         });
       if (alreadyPersisted) return false;
     }
-    jsonl.writeLineSync(prepared.usagePath, prepared.record);
+    appendUsageRecordsLockedSync(prepared.usagePath, [prepared.record]);
     return true;
   } catch (e) {
     debugLogger.debug(`commitUsageBeforeTranscriptDeletion: ${e}`);
@@ -2090,7 +2146,27 @@ async function rebuildFromSessionJsonl(
   };
 
   const discoveredExistingPaths = new Set<string>();
-  let hadDiscoveryDirErrors = false;
+  // Scoped to a single synchronous segment: cleared after every await so
+  // sidecars created mid-pass are never hidden by a pre-await memo.
+  const sidecarProbeByPath = new Map<
+    string,
+    { exists: boolean; mtimeMs: number | undefined }
+  >();
+  const probeSidecarInPass = (
+    filePath: string,
+  ): { exists: boolean; mtimeMs: number | undefined } => {
+    let cached = sidecarProbeByPath.get(filePath);
+    if (cached === undefined) {
+      cached = probeSessionTelemetrySidecar(filePath);
+      sidecarProbeByPath.set(filePath, cached);
+    }
+    return cached;
+  };
+  const hasSidecarInPass = (filePath: string): boolean =>
+    probeSidecarInPass(filePath).exists;
+  const getSidecarMtimeInPass = (filePath: string): number | undefined =>
+    probeSidecarInPass(filePath).mtimeMs;
+  const failedDiscoveryDirs = new Set<string>();
   let usedNativeDiscovery = false;
   if (
     !projectChatsDirs &&
@@ -2119,6 +2195,7 @@ async function rebuildFromSessionJsonl(
     }
     if (rootCache) {
       for (const [filePath, entry] of rootCache) {
+        if (hasSidecarInPass(filePath)) continue;
         const sessionId = path.basename(filePath, '.jsonl');
         if (hardBoundedSessionIds.has(sessionId)) continue;
         const authorizedKeys = coveredTranscriptPathsBySession
@@ -2240,11 +2317,12 @@ async function rebuildFromSessionJsonl(
       incrementalBases:
         incrementalBases.size > 0 ? incrementalBases : undefined,
     });
+    sidecarProbeByPath.clear();
     if (nativeDiscovery !== null) {
       usedNativeDiscovery = true;
       precomputedRustOutcomes = new Map();
       for (const dirErr of nativeDiscovery.dirErrors) {
-        hadDiscoveryDirErrors = true;
+        failedDiscoveryDirs.add(path.resolve(dirErr.dir));
         debugLogger.debug(
           `rebuildFromSessionJsonl: cannot read chatsDir ${dirErr.dir}: ${dirErr.error}`,
         );
@@ -2300,11 +2378,13 @@ async function rebuildFromSessionJsonl(
           },
         });
         if (entry.kind === 'scanned') {
-          precomputedRustOutcomes.set(meta.path, entry.outcome);
-          rustSentAfterMsByPath.set(
-            meta.path,
-            nativeAfterMsByPath.get(meta.path),
-          );
+          if (!hasSidecarInPass(meta.path)) {
+            precomputedRustOutcomes.set(meta.path, entry.outcome);
+            rustSentAfterMsByPath.set(
+              meta.path,
+              nativeAfterMsByPath.get(meta.path),
+            );
+          }
         }
       }
     }
@@ -2415,7 +2495,10 @@ async function rebuildFromSessionJsonl(
       const chatsDir = chatsDirs[dirIdx]!;
       const disc = discovered[dirIdx]!;
       if ('readError' in disc) {
-        hadDiscoveryDirErrors = true;
+        const errCode = (disc.readError as NodeJS.ErrnoException)?.code;
+        if (errCode !== 'ENOENT' && errCode !== 'ENOTDIR') {
+          failedDiscoveryDirs.add(path.resolve(chatsDir));
+        }
         debugLogger.debug(
           `rebuildFromSessionJsonl: cannot read chatsDir ${chatsDir}: ${disc.readError}`,
         );
@@ -2485,6 +2568,7 @@ async function rebuildFromSessionJsonl(
       ? selectedSessionIds
       : undefined,
   );
+  sidecarProbeByPath.clear();
 
   if (omitExecutionIds) {
     for (const [sid, paths] of pathsBySessionId) {
@@ -2525,6 +2609,7 @@ async function rebuildFromSessionJsonl(
       if (
         authorizedKey !== undefined &&
         cached?.projectKey === authorizedKey &&
+        !hasSidecarInPass(filePath) &&
         replayEntryStampMatches(cached, stats) &&
         cached.beforeMs === undefined &&
         cached.afterMs === undefined &&
@@ -2547,8 +2632,13 @@ async function rebuildFromSessionJsonl(
     }
     // An explicitly requested run may need an older boundary supplement;
     // unrelated unrecorded transcripts still honor the trailing window.
+    const sidecarMtimeMs = getSidecarMtimeInPass(filePath);
+    const effectiveMtimeMs =
+      sidecarMtimeMs !== undefined
+        ? Math.max(stats.mtimeMs, sidecarMtimeMs)
+        : stats.mtimeMs;
     const outsideTrailingWindow =
-      sinceMs !== undefined && stats.mtimeMs < sinceMs;
+      sinceMs !== undefined && effectiveMtimeMs < sinceMs;
     const usedSupplementalExemption =
       outsideTrailingWindow &&
       (supplementalTranscriptPaths?.has(filePath) ?? false);
@@ -2577,6 +2667,7 @@ async function rebuildFromSessionJsonl(
   ): boolean =>
     Boolean(
       cached &&
+        !hasSidecarInPass(filePath) &&
         (cached.summarized !== undefined || cached.rawRustData !== undefined) &&
         cached.projectKey === projectKey &&
         replayEntryStampMatches(cached, stats) &&
@@ -2645,6 +2736,7 @@ async function rebuildFromSessionJsonl(
       usedSupplementalExemption,
     } of replayCandidates) {
       if (precomputedRustOutcomes?.has(filePath)) continue;
+      if (hasSidecarInPass(filePath)) continue;
       const sessionId = path.basename(filePath, '.jsonl');
       if (hardBoundedSessionIds.has(sessionId)) continue;
       const expectedSupplementalKey = usedSupplementalExemption
@@ -2759,6 +2851,7 @@ async function rebuildFromSessionJsonl(
         rustBatchCandidates,
         { omitExecutionIds, completingDiscovery: usedNativeDiscovery },
       );
+      sidecarProbeByPath.clear();
       if (rustOutcomes && batch) {
         for (const [key, outcome] of batch) rustOutcomes.set(key, outcome);
       } else {
@@ -2864,10 +2957,16 @@ async function rebuildFromSessionJsonl(
           entryNativeMtimeNanos =
             entryNativeMtimeNanos ?? cached!.nativeMtimeNanos;
         } else {
-          const rustOutcome = rustOutcomes?.get(filePath);
-          if (rustOutcome?.status === 'skip') {
+          const candidateRustOutcome = rustOutcomes?.get(filePath);
+          if (candidateRustOutcome?.status === 'skip') {
             continue;
           }
+          const rustOutcome =
+            candidateRustOutcome !== undefined &&
+            candidateRustOutcome.status !== 'fallback' &&
+            !hasSidecarInPass(filePath)
+              ? candidateRustOutcome
+              : undefined;
           let handledByRust = false;
           let resolvedRustData: RustUsageTranscriptData | null = null;
           if (rustOutcome?.status === 'empty') {
@@ -2960,6 +3059,8 @@ async function rebuildFromSessionJsonl(
                     );
                   } catch {
                     // Keep the discovery observation; the fingerprint is stripped.
+                  } finally {
+                    sidecarProbeByPath.clear();
                   }
                 }
                 const sanitized = sanitizeRawRustDataForStats(data, entryStats);
@@ -2992,17 +3093,21 @@ async function rebuildFromSessionJsonl(
                 : undefined,
               rejectedSupplemental: false,
             };
-            summarized = await summarizeTranscriptFile(
-              filePath,
-              beforeMs,
-              afterMs,
-              excludedRequestIds,
-              scopeArgs,
-            );
+            try {
+              summarized = await summarizeTranscriptFile(
+                filePath,
+                beforeMs,
+                afterMs,
+                excludedRequestIds,
+                scopeArgs,
+              );
+            } finally {
+              sidecarProbeByPath.clear();
+            }
             rejectedSupplemental = scopeArgs.rejectedSupplemental === true;
           }
         }
-        if (nextCache && !rejectedSupplemental) {
+        if (nextCache && !rejectedSupplemental && !hasSidecarInPass(filePath)) {
           nextCache.set(filePath, {
             mtimeMs: entryStats.mtimeMs,
             ctime: entryStats.nativeCtimeNs,
@@ -3115,7 +3220,10 @@ async function rebuildFromSessionJsonl(
         );
         omittedPaths.delete(filePath);
         if (nextCache) {
-          if (scopeArgs.rejectedSupplemental) {
+          if (
+            scopeArgs.rejectedSupplemental ||
+            hasSessionTelemetrySidecar(filePath)
+          ) {
             nextCache.delete(filePath);
           } else {
             const hydratedId = statsDevIno(stats);
@@ -3204,13 +3312,13 @@ async function rebuildFromSessionJsonl(
     const prevDisk = lastPersistedSnapshotByRoot.get(replayCacheRoot);
     const mergedDisk = new Map<string, ReplayCacheEntry>(prevDisk ?? []);
     let diskDirty = false;
-    if (isUnscopedDiscovery && !hadDiscoveryDirErrors) {
-      for (const existingPath of [...mergedDisk.keys()]) {
-        if (!discoveredExistingPaths.has(existingPath)) {
-          mergedDisk.delete(existingPath);
-          diskDirty = true;
-        }
-      }
+    if (isUnscopedDiscovery) {
+      diskDirty =
+        (await pruneZombieSummaryCacheEntries(
+          mergedDisk,
+          discoveredExistingPaths,
+          failedDiscoveryDirs,
+        )) || diskDirty;
     }
     const nowMs = Date.now();
     for (const [filePath, entry] of nextCache) {
@@ -3262,6 +3370,7 @@ async function rebuildFromSessionJsonl(
   if (persist && results.length > 0) {
     const usagePath = getUsageHistoryPath();
     const persistedCoverage = [...knownRecords];
+    const recordsToPersist: UsageSummaryRecord[] = [];
     for (const record of results) {
       // Skip the in-progress current session: persistSessionUsage() will write
       // its authoritative record on /clear or exit. Writing here would create
@@ -3286,9 +3395,10 @@ async function rebuildFromSessionJsonl(
         )
       )
         continue;
-      jsonl.writeLineSync(usagePath, record);
+      recordsToPersist.push(record);
       persistedCoverage.push(record);
     }
+    appendUsageRecordsLockedSync(usagePath, recordsToPersist);
   }
 
   return withTranscriptScope(results, scope);

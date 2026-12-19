@@ -66,11 +66,11 @@
           "maximum": 1024
         },
         "sessionPrWatch": {
-          "description": "PR-state transitions delivered to the sessions bound to a pull request. Off until events are subscribed. Honored from user, system, and system-defaults settings only — a workspace settings file must not spend daemon-wide gh budget or inject prompts across workspaces; a hosted GitHub channel's prWatchEvents is the trust-gated per-workspace path.",
+          "description": "PR-state transitions delivered to the sessions bound to a pull request. Off until events are subscribed. Honored from user, system, and system-defaults settings only — a workspace settings file must not spend daemon-wide gh budget or inject prompts across workspaces; a hosted GitHub channel's prWatchEvents is the trust-gated per-workspace path. Re-read on each refresh tick when settings change, so updates take effect without restarting the daemon.",
           "type": "object",
           "properties": {
             "events": {
-              "description": "Transition types to deliver: ci_failure, merge_conflict, head_change, state_change, checks_passed, checks_awaiting_approval, no_checks, merge_queue_removed. Empty (the default) delivers nothing (UI observation still runs with the refresh timer). QWEN_SESSION_PR_WATCH_EVENTS overrides this as a comma-separated list; an unrecognized entry is dropped with a warning and the recognized members still apply. Files under a served project may not set either this key or its environment override.",
+              "description": "Transition types to deliver: ci_failure, merge_conflict, head_change, state_change, checks_passed, checks_awaiting_approval, no_checks, merge_queue_removed, review_changes_requested, unresolved_review_threads, new_comment. Empty (the default) delivers nothing (UI observation still runs with the refresh timer). QWEN_SESSION_PR_WATCH_EVENTS overrides this as a comma-separated list; an unrecognized entry is dropped with a warning and the recognized members still apply. Files under a served project may not set either this key or its environment override.",
               "type": "array",
               "items": {
                 "type": "string"
@@ -82,7 +82,7 @@
               "default": true
             },
             "actions": {
-              "description": "Operator instruction templates keyed by event type, optionally prefixed with a role (review, verify, fix). Without it, delivery is the single most recently active binder and the generic prompt. An unrecognized key, an empty template or one over 2000 code points refuses the boot. Settings-only: no environment override.",
+              "description": "Operator instruction templates keyed by event type, optionally prefixed with a role (review, verify, fix). Without it, delivery is the single most recently active binder and the generic prompt. An unrecognized key, an empty template or one over 2000 code points refuses the boot; during runtime hot reload an invalid edit logs a warning and keeps the last valid configuration. Settings-only: no environment override.",
               "type": "object",
               "additionalProperties": true
             }
@@ -601,6 +601,11 @@
               "default": false
             }
           }
+        },
+        "showModelHealth": {
+          "description": "Show recent model health metrics in the Web Shell model picker.",
+          "type": "boolean",
+          "default": false
         },
         "autoModeAcknowledged": {
           "description": "True once the user has seen the first-time information message about the AUTO approval mode. Set automatically; not intended for manual configuration.",
@@ -1426,6 +1431,11 @@
             }
           }
         },
+        "autoCompactTokenLimit": {
+          "description": "Optional token limit for automatic context compaction. The percentage threshold and summary reserve can trigger compaction earlier.",
+          "type": "integer",
+          "minimum": 1
+        },
         "autoCompactThreshold": {
           "type": "number",
           "minimum": 0.01,
@@ -2084,7 +2094,7 @@
           }
         },
         "toolIdleTimeoutMs": {
-          "description": "Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable.",
+          "description": "Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable. Also controls idle reclaim of the bundled generated-ui MCP child (how long it stays resident after its last call); 0 disables both per-call abort and idle reclaim.",
           "type": "number",
           "default": 300000,
           "minimum": 10000,
@@ -5658,6 +5668,11 @@
           "default": 15,
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "cleanArchived": {
+          "description": "When true and `worktree.maxRetained` is 0, retention sweeps still evict eligible archived session worktrees. Pinned, cron-bound, and sessions owning an open non-review PR stay protected. Active session worktrees remain untouched while `worktree.maxRetained` is 0. Has no effect when `worktree.maxRetained` is greater than 0, where archived worktrees are already reclaimed.",
+          "type": "boolean",
+          "default": false
         }
       }
     },

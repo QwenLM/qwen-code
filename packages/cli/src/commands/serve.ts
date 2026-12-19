@@ -45,13 +45,13 @@ import {
   memoryBudgetRangeError,
   MIN_MEMORY_BUDGET_MB,
 } from '@qwen-code/acp-bridge/daemonMemoryBudget';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { MEMORY_PROJECT_SCOPES } from '@qwen-code/qwen-code-core/memory/scopes.js';
+import { MCP_BUDGET_WARN_FRACTION } from '@qwen-code/qwen-code-core/tools/mcp-client-manager.js';
 import {
-  ApprovalMode,
-  MCP_BUDGET_WARN_FRACTION,
-  MEMORY_PROJECT_SCOPES,
   openBrowserSecurely,
   shouldLaunchBrowser,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
 import { loadSettings } from '../config/settings.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
 
@@ -795,6 +795,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Private Broker credential for --profile hosted-harness; required together with URL for Workspace tool turns. Falls back to QWEN_MANAGED_RUNTIME_BROKER_TOKEN; prefer the variable, since this option puts the credential in the process list.',
       })
+      .option('managed-runtime-broker-require-tls', {
+        type: 'string',
+        choices: ['true', 'false'] as const,
+        default: 'true' as const,
+        requiresArg: true,
+        description:
+          'Require HTTPS for a non-loopback Hosted Harness Broker URL. Set to false to allow HTTP on a trusted network.',
+      })
       .option('writer-idle-timeout-ms', {
         type: 'number',
         description:
@@ -808,6 +816,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Compatibility auto-reap delay for an idle workspace ACP child. ' +
           '0 or unset = reap after work drains; keepalive windows may extend it (default).',
+      })
+      .option('idle-acp-reclaim-after-ms', {
+        type: 'number',
+        description:
+          'Minimum idle time (ms) of a zero-session ACP child before the ' +
+          'periodic idle sweep reclaims it. 0 = disabled. Default: 300000 ' +
+          '(5 min); an explicit positive channel-idle-timeout-ms raises the ' +
+          'threshold, and hard/critical tree memory pressure lowers it to 0.',
       })
       .option('initialize-timeout-ms', {
         type: 'number',
@@ -1179,6 +1195,8 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         port: argv.port,
         hostname: argv.hostname,
         profile: argv.profile,
+        managedRuntimeBrokerRequireTls:
+          argv['managed-runtime-broker-require-tls'] !== 'false',
         token: argv.token,
         openaiLoggingDir:
           typeof lastOpenAILoggingDir === 'string' &&
@@ -1287,6 +1305,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           : {}),
         ...(argv['channel-idle-timeout-ms'] !== undefined
           ? { channelIdleTimeoutMs: argv['channel-idle-timeout-ms'] }
+          : {}),
+        ...(argv['idle-acp-reclaim-after-ms'] !== undefined
+          ? { idleAcpReclaimAfterMs: argv['idle-acp-reclaim-after-ms'] }
           : {}),
         ...(argv['initialize-timeout-ms'] !== undefined
           ? { initializeTimeoutMs: argv['initialize-timeout-ms'] }

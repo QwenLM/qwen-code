@@ -861,6 +861,46 @@ describe('POST /workspace/settings', () => {
       }
     });
 
+    it('publishes a credential-free fastModelDiagnostic on GET /workspace/settings', async () => {
+      const { app } = makeApp({
+        userSettings: {
+          fastModel: 'openai:missing\0https://user:sk-secret@host.example/v1',
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain('sk-secret');
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+    });
+
+    it('does not echo a URL-shaped unpinned fastModel in the diagnostic', async () => {
+      const secretUrl =
+        'https://user:sk-url-secret@stale.example/v1?token=tok999';
+      const { app } = makeApp({
+        userSettings: {
+          security: { auth: { selectedType: 'openai' } },
+          fastModel: secretUrl,
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+      const diagnostic = JSON.stringify(res.body.fastModelDiagnostic);
+      expect(diagnostic).not.toContain('sk-url-secret');
+      expect(diagnostic).not.toContain('stale.example');
+      expect(diagnostic).not.toContain('tok999');
+    });
+
     it('persists the raw selector but answers and broadcasts the scrubbed value', async () => {
       const { app, persistSetting, broadcastSettingsChanged } = makeApp();
 
@@ -903,6 +943,34 @@ describe('POST /workspace/settings', () => {
       expect(descriptor?.values.effective).toBe(SCRUBBED);
     });
   });
+
+  it.each(['user', 'workspace'])(
+    'exposes model health as an opt-in and persists it at %s scope',
+    async (scope) => {
+      const { app, persistSetting } = makeApp();
+      const key = 'ui.showModelHealth';
+      const read = await request(app).get('/workspace/settings');
+      expect(read.body.settings).toContainEqual(
+        expect.objectContaining({
+          key,
+          type: 'boolean',
+          default: false,
+          requiresRestart: false,
+          values: expect.objectContaining({ effective: false }),
+        }),
+      );
+      const write = await request(app)
+        .post('/workspace/settings')
+        .send({ key, scope, value: true });
+      expect(write.status).toBe(200);
+      expect(persistSetting).toHaveBeenCalledWith(
+        '/workspace',
+        scope === 'user' ? SettingScope.User : SettingScope.Workspace,
+        key,
+        true,
+      );
+    },
+  );
 
   it('rejects a security-sensitive key even at user scope', async () => {
     // Enabling user-scope writes must not expose SECURITY_SENSITIVE_SETTINGS
@@ -1566,9 +1634,12 @@ describe('web-shell settings alias drift', () => {
     );
 
     // The panel drops HIDDEN/LIVE keys before rendering; parse both sets from
-    // the component so a change on either side is caught here.
+    // the formatting module so a change on either side is caught here.
     const panelSource = readFileSync(
-      join(webShellClientDir, 'components/messages/SettingsMessage.tsx'),
+      join(
+        webShellClientDir,
+        'components/messages/settings/settings-formatting.ts',
+      ),
       'utf8',
     );
     const hidden = parseKeySet(panelSource, 'HIDDEN_SETTING_KEYS');

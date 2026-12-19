@@ -70,6 +70,7 @@ export interface CreateRemoteOAuthRuntimeOptions {
   stateFilePath?: string;
   fetchImpl?: typeof globalThis.fetch;
   now?: () => number;
+  env?: Readonly<NodeJS.ProcessEnv>;
   daemonLog?: DaemonLogger;
 }
 
@@ -129,6 +130,7 @@ export function createRemoteOAuthRuntime(
   const providerClient = new RemoteOAuthProviderClient({
     fetchImpl: options.fetchImpl,
     now: options.now,
+    env: options.env,
   });
 
   const authenticator: BrowserSessionAuthenticator = {
@@ -136,6 +138,8 @@ export function createRemoteOAuthRuntime(
     trustedBrowserOrigin: options.config.publicOrigin,
     verifyCookieHeader: (cookieHeader) =>
       sessionStore.verifyCookieHeader(cookieHeader),
+    registerSessionConnection: (sessionId, onRevoke) =>
+      sessionStore.registerSessionConnection(sessionId, onRevoke),
   };
 
   const runtime: RemoteOAuthRuntime = {

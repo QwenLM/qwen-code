@@ -14,19 +14,20 @@ import { SessionNotFoundError } from '../acp-session-bridge.js';
 import type {
   ExportConfig,
   ExportSessionData,
-} from '../../ui/utils/export/index.js';
+} from '@qwen-code/serve/support/ui/utils/export/index.js';
 
-type ExportModule = typeof import('../../ui/utils/export/index.js');
+type ExportModule =
+  typeof import('@qwen-code/serve/support/ui/utils/export/index.js');
 
 let exportModulePromise: Promise<ExportModule> | undefined;
 function loadExportModule(): Promise<ExportModule> {
   if (!exportModulePromise) {
-    exportModulePromise = import('../../ui/utils/export/index.js').catch(
-      (err) => {
-        exportModulePromise = undefined;
-        throw err;
-      },
-    );
+    exportModulePromise = import(
+      '@qwen-code/serve/support/ui/utils/export/index.js'
+    ).catch((err) => {
+      exportModulePromise = undefined;
+      throw err;
+    });
   }
   return exportModulePromise;
 }

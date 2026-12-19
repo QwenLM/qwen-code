@@ -14,7 +14,9 @@ import {
 } from '@qwen-code/channel-github/pr-ci-failure';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  isValidSessionPrCommentActivity,
   isValidSessionPrMergeStateStatus,
+  isValidSessionPrVerification,
   SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
   SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
@@ -23,6 +25,7 @@ import {
   type SessionPrCommentActivity,
   type SessionPrMergeStateStatus,
   type SessionPrReviewDecision,
+  type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
@@ -73,20 +76,43 @@ export interface PrWatchPendingEntry {
   detectedAt: string;
   served?: PrWatchRoleGroup[];
   /**
-   * The head a `head_change` was detected for. Delivery judges self-push
-   * against this, not the file's current head, which a later observation may
-   * have moved on. Absent on entries written before the field existed.
+   * The head a `head_change` (or review transition) was detected for. Delivery
+   * judges self-push against this, not the file's current head, which a later
+   * observation may have moved on. Absent on entries written before the field
+   * existed.
    */
   headSha?: string;
+  /** Sanitized actor login for `%sender%` rendering (e.g. `new_comment`). */
+  sender?: string;
+  /** Stable comment node ID for comment-triggered transitions. */
+  commentId?: string;
+  /** ISO-8601 creation timestamp of the comment that triggered the transition. */
+  commentCreatedAt?: string;
+}
+
+export interface AutofixWatchOwner {
+  workspaceId: string;
+  sessionId: string;
+  boundAt: string;
+  task: string;
+  autonomous: boolean;
+  disabled: boolean;
+  promptDigest: string;
+  watchRoot?: string;
+  retiredTasks?: string[];
 }
 
 export interface PrWatchState {
   pr: PrWatchIdentity;
+  autofix?: AutofixWatchOwner;
   lastBoundAt?: string;
   observedAt?: string;
   detailObservedAt?: string;
   commentsObservedAt?: string;
   commentsChangedAt?: string;
+  commentSignalKeys?: string[];
+  autofixRetry?: { digest: string; attempts: number; nextAt: string };
+  autofixBlockedDigest?: string;
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
@@ -113,6 +139,7 @@ export interface PrWatchState {
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: SessionPrMergeStateStatus;
   latestComment?: SessionPrCommentActivity;
+  verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
   evalState?: PrWatchEvalState;
@@ -198,18 +225,37 @@ export function defaultPrWatchDir(): string {
   return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch');
 }
 
+export interface PrWatchUiDirOptions {
+  /** Optional root directory under which `pr-watch-ui/<hash>` is created. */
+  baseDir?: string;
+  /** Optional namespace mixed into the hash so scoped daemons never collide. */
+  scopeKey?: string;
+}
+
 /**
  * Isolated observation-only watch directory scoped to one daemon's primary
  * workspace. Used when no prompt transition events are subscribed so two
  * observation-only daemons sharing HOME never contend on the global
  * `pr-watch/owner.pid` or advance a drain-enabled daemon's baselines.
  */
-export function defaultPrWatchUiDir(workspaceKey: string): string {
+export function defaultPrWatchUiDir(
+  workspaceKey: string,
+  options?: PrWatchUiDirOptions,
+): string {
+  const normalizedWorkspace = workspaceKey || 'default';
+  const scopeKey = options?.scopeKey?.trim();
+  const hashInput = scopeKey
+    ? `${scopeKey}\0${normalizedWorkspace}`
+    : normalizedWorkspace;
   const digest = createHash('sha256')
-    .update(workspaceKey || 'default')
+    .update(hashInput)
     .digest('hex')
     .slice(0, 16);
-  return path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch-ui', digest);
+  const baseDir = options?.baseDir?.trim();
+  const rootDir = baseDir
+    ? path.join(path.resolve(baseDir), 'pr-watch-ui')
+    : path.join(Storage.getGlobalQwenDir(), 'serve', 'pr-watch-ui');
+  return path.join(rootDir, digest);
 }
 
 /**
@@ -411,15 +457,7 @@ export function parsePrWatchAuditState(
 }
 
 function isCommentActivity(value: unknown): value is SessionPrCommentActivity {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const comment = value as Partial<SessionPrCommentActivity>;
-  return (
-    isSafeText(comment.id, 256) &&
-    isTimestamp(comment.createdAt) &&
-    (comment.author === undefined || isSafeText(comment.author, 100))
-  );
+  return isValidSessionPrCommentActivity(value);
 }
 
 function isIdentity(value: unknown): value is PrWatchIdentity {
@@ -471,6 +509,18 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
   if (entry.headSha !== undefined && !isNonEmptyString(entry.headSha)) {
     return null;
   }
+  if (entry.sender !== undefined && !isSafeText(entry.sender, 100)) {
+    return null;
+  }
+  if (entry.commentId !== undefined && !isSafeText(entry.commentId, 256)) {
+    return null;
+  }
+  if (
+    entry.commentCreatedAt !== undefined &&
+    !isTimestamp(entry.commentCreatedAt)
+  ) {
+    return null;
+  }
   return {
     type: entry.type as PrTransitionType,
     ...(entry.type === 'ci_failure' &&
@@ -495,6 +545,11 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
     detectedAt: entry.detectedAt,
     ...(entry.served !== undefined ? { served: [...entry.served] } : {}),
     ...(entry.headSha !== undefined ? { headSha: entry.headSha } : {}),
+    ...(entry.sender !== undefined ? { sender: entry.sender } : {}),
+    ...(entry.commentId !== undefined ? { commentId: entry.commentId } : {}),
+    ...(entry.commentCreatedAt !== undefined
+      ? { commentCreatedAt: entry.commentCreatedAt }
+      : {}),
   };
 }
 
@@ -651,6 +706,30 @@ export function parsePrWatchState(
   const state = value as Partial<PrWatchState>;
   if (!isIdentity(state.pr)) return null;
   if (expected && !sameIdentity(state.pr, expected)) return null;
+  const owner = state.autofix;
+  if (
+    owner !== undefined &&
+    (!owner ||
+      !isTimestamp(state.lastBoundAt) ||
+      !isSafeText(owner.workspaceId, 512) ||
+      !isSafeText(owner.sessionId, 128) ||
+      !isTimestamp(owner.boundAt) ||
+      typeof owner.task !== 'string' ||
+      !/^[0-9a-f]{12}$/.test(owner.task) ||
+      typeof owner.promptDigest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(owner.promptDigest) ||
+      typeof owner.autonomous !== 'boolean' ||
+      typeof owner.disabled !== 'boolean' ||
+      (owner.watchRoot !== undefined && !isSafeText(owner.watchRoot, 2048)) ||
+      (owner.retiredTasks !== undefined &&
+        (!Array.isArray(owner.retiredTasks) ||
+          owner.retiredTasks.length > 32 ||
+          !owner.retiredTasks.every(
+            (entry) =>
+              typeof entry === 'string' && /^[0-9a-f]{12}$/.test(entry),
+          ))))
+  )
+    return null;
   if (state.lastBoundAt !== undefined && !isTimestamp(state.lastBoundAt)) {
     return null;
   }
@@ -668,6 +747,34 @@ export function parsePrWatchState(
       !isTimestamp(state.commentsObservedAt)) ||
     (state.commentsChangedAt !== undefined &&
       !isTimestamp(state.commentsChangedAt))
+  ) {
+    return null;
+  }
+  if (
+    state.commentSignalKeys !== undefined &&
+    (!Array.isArray(state.commentSignalKeys) ||
+      state.commentSignalKeys.length > 32 ||
+      !state.commentSignalKeys.every((entry) => isSafeText(entry, 512)))
+  ) {
+    return null;
+  }
+  if (
+    state.autofixBlockedDigest !== undefined &&
+    (typeof state.autofixBlockedDigest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(state.autofixBlockedDigest))
+  ) {
+    return null;
+  }
+  if (
+    state.autofixRetry !== undefined &&
+    (typeof state.autofixRetry !== 'object' ||
+      state.autofixRetry === null ||
+      typeof state.autofixRetry.digest !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(state.autofixRetry.digest) ||
+      !Number.isInteger(state.autofixRetry.attempts) ||
+      state.autofixRetry.attempts < 1 ||
+      state.autofixRetry.attempts > 10 ||
+      !isTimestamp(state.autofixRetry.nextAt))
   ) {
     return null;
   }
@@ -820,6 +927,12 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.verification !== undefined &&
+    !isValidSessionPrVerification(state.verification)
+  ) {
+    return null;
+  }
+  if (
     state.unresolvedReviewThreads !== undefined &&
     (typeof state.unresolvedReviewThreads !== 'number' ||
       !Number.isInteger(state.unresolvedReviewThreads) ||
@@ -892,6 +1005,7 @@ export function parsePrWatchState(
       repo: state.pr.repo,
       number: state.pr.number,
     },
+    ...(owner ? { autofix: owner } : {}),
     ...(state.lastBoundAt !== undefined
       ? { lastBoundAt: state.lastBoundAt }
       : {}),
@@ -904,6 +1018,15 @@ export function parsePrWatchState(
       : {}),
     ...(state.commentsChangedAt !== undefined
       ? { commentsChangedAt: state.commentsChangedAt }
+      : {}),
+    ...(state.commentSignalKeys !== undefined
+      ? { commentSignalKeys: [...state.commentSignalKeys] }
+      : {}),
+    ...(state.autofixRetry !== undefined
+      ? { autofixRetry: { ...state.autofixRetry } }
+      : {}),
+    ...(state.autofixBlockedDigest !== undefined
+      ? { autofixBlockedDigest: state.autofixBlockedDigest }
       : {}),
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
@@ -951,7 +1074,44 @@ export function parsePrWatchState(
       ? { mergeStateStatus: state.mergeStateStatus }
       : {}),
     ...(state.latestComment !== undefined
-      ? { latestComment: { ...state.latestComment } }
+      ? {
+          latestComment: {
+            id: state.latestComment.id,
+            createdAt: state.latestComment.createdAt,
+            ...(state.latestComment.author !== undefined
+              ? { author: state.latestComment.author }
+              : {}),
+            ...(state.latestComment.excerpt !== undefined
+              ? { excerpt: state.latestComment.excerpt }
+              : {}),
+          },
+        }
+      : {}),
+    ...(state.verification !== undefined
+      ? {
+          verification: {
+            status: state.verification.status,
+            ...(state.verification.reason !== undefined
+              ? { reason: state.verification.reason }
+              : {}),
+            ...(state.verification.headSha !== undefined
+              ? { headSha: state.verification.headSha }
+              : {}),
+            ...(state.verification.assertionsPassed !== undefined
+              ? { assertionsPassed: state.verification.assertionsPassed }
+              : {}),
+            ...(state.verification.assertionsFailed !== undefined
+              ? { assertionsFailed: state.verification.assertionsFailed }
+              : {}),
+            ...(state.verification.assertionsTotal !== undefined
+              ? { assertionsTotal: state.verification.assertionsTotal }
+              : {}),
+            updatedAt: state.verification.updatedAt,
+            ...(state.verification.commentId !== undefined
+              ? { commentId: state.verification.commentId }
+              : {}),
+          },
+        }
       : {}),
     ...(state.unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads: state.unresolvedReviewThreads }
@@ -1012,7 +1172,13 @@ export async function readPrWatchState(
   watchDir: string,
   identity: PrWatchIdentity,
 ): Promise<PrWatchReadResult> {
-  const filePath = prWatchFilePath(watchDir, identity);
+  return readPrWatchFile(prWatchFilePath(watchDir, identity), identity);
+}
+
+export async function readPrWatchFile(
+  filePath: string,
+  identity?: PrWatchIdentity,
+): Promise<PrWatchReadResult> {
   let stats;
   try {
     stats = await fsPromises.lstat(filePath);
@@ -1524,7 +1690,12 @@ async function readOwnerFileGuarded(ownerPath: string): Promise<OwnerFileRead> {
 export type PrWatchClaimResult =
   | { kind: 'claimed'; record: PrWatchOwnerRecord }
   | { kind: 'retained'; record: PrWatchOwnerRecord }
-  | { kind: 'blocked'; reason: string };
+  | {
+      kind: 'blocked';
+      reason: string;
+      ownerPid?: number;
+      unverifiedOwner?: boolean;
+    };
 
 function defaultLog(message: string): void {
   process.stderr.write(`[pr-watch] ${message}\n`);
@@ -1648,6 +1819,7 @@ async function attemptPrWatchClaim(
             return {
               kind: 'blocked',
               reason: `${ownerPath} holds a record this machine cannot verify, written before a reboot or by another machine or PID namespace sharing this home. Confirm no PR watch owner is running, then delete that file to claim again.`,
+              unverifiedOwner: true,
             };
           }
           if (existing && isSameProcess(existing.pid, existing.procStart)) {
@@ -1657,6 +1829,7 @@ async function attemptPrWatchClaim(
             return {
               kind: 'blocked',
               reason: `${ownerPath} is held by live pid ${existing.pid}`,
+              ownerPid: existing.pid,
             };
           }
           // A dead or invalid local record is transient. Build the replacement

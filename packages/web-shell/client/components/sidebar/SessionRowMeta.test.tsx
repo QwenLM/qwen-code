@@ -104,3 +104,93 @@ describe('SessionRowMeta stack marker placement', () => {
     expect(time?.getAttribute('aria-label')).toBe('3 min ago');
   });
 });
+
+describe('SessionRowMeta mobile single-line status badges', () => {
+  it.each([
+    [
+      'approval',
+      { attention: { short: 'Approval', full: 'Waiting for approval' } },
+      '[class*="sessionAttention"]',
+      'Approval',
+    ],
+    [
+      'retrying',
+      { retryingBadge: { short: '2/5', full: 'Retrying (2/5 · 429)' } },
+      '[data-web-shell-session-retrying-badge]',
+      '2/5',
+    ],
+    [
+      'error',
+      {
+        secondaryStatusBadge: {
+          kind: 'error' as const,
+          short: 'Error',
+          full: 'Error',
+        },
+      },
+      '[data-web-shell-session-secondary-status="error"]',
+      'Error',
+    ],
+    [
+      'continuation',
+      { needsContinuation: true },
+      '[data-web-shell-session-continuation]',
+      'Cont.',
+    ],
+  ])(
+    'keeps status-only touch rows single-line with inline %s micro-badge in meta slot',
+    (_label, patch, selector, expectedText) => {
+      render({ useActionSheet: true, ...patch });
+
+      expect(secondary()).toBeNull();
+      const metaSlot = container.querySelector<HTMLElement>(
+        '[class*="sessionMetaSlot"]',
+      );
+      const badge = metaSlot?.querySelector<HTMLElement>(selector);
+      expect(badge).not.toBeNull();
+      expect(badge?.textContent).toBe(expectedText);
+    },
+  );
+
+  it('keeps background-only touch rows single-line without duplicating an inline text pill', () => {
+    render({
+      useActionSheet: true,
+      secondaryStatusBadge: {
+        kind: 'background',
+        short: 'Bg',
+        full: 'Running in background',
+      },
+    });
+
+    expect(secondary()).toBeNull();
+    expect(
+      container.querySelector('[data-web-shell-session-secondary-status]'),
+    ).toBeNull();
+  });
+
+  it('moves status micro-badges to the secondary line when structural metadata opens it and abbreviates detailed time', () => {
+    render({
+      useActionSheet: true,
+      worktreeLabel: 'feat/polish',
+      attention: { short: 'Approval', full: 'Waiting for approval' },
+    });
+
+    expect(secondary()).not.toBeNull();
+    const metaSlot = container.querySelector<HTMLElement>(
+      '[class*="sessionMetaSlot"]',
+    );
+    expect(metaSlot?.querySelector('[class*="sessionAttention"]')).toBeNull();
+    expect(
+      secondary()?.querySelector('[class*="sessionAttention"]')?.textContent,
+    ).toBe('Approval');
+
+    render({
+      details: { activity: { full: '50 min ago', short: '50m' } },
+      needsContinuation: true,
+    });
+    expect(secondary()?.querySelector('time')?.textContent).toBe('50m');
+    expect(
+      secondary()?.querySelector('[data-web-shell-session-continuation]'),
+    ).not.toBeNull();
+  });
+});

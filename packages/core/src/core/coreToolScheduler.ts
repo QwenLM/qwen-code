@@ -159,7 +159,7 @@ import {
 } from '../tools/skill-utils.js';
 import { escapeSystemReminderTags } from '../utils/xml.js';
 import {
-  promptIdContext,
+  runInToolCallContext,
   todoWorkChainContext,
 } from '../utils/promptIdContext.js';
 import {
@@ -197,6 +197,7 @@ import {
   discardPreDispatchedToolExecution,
   type ClaimedPreDispatchedToolExecution,
 } from '../event-bus/streaming-tool-dispatch.js';
+import { SchedulerTurnTimingAdapter } from './turn-timing-tool-hooks.js';
 import {
   getToolConcurrencyLimit,
   partitionByConcurrencySafety,
@@ -1958,6 +1959,7 @@ export class CoreToolScheduler {
     CodeModeTiming
   >();
   private readonly toolApiTimings = new Map<string, ToolApiTiming>();
+  private readonly turnTiming = new SchedulerTurnTimingAdapter();
   private toolTimingSink?: (
     event: ToolCallEvent,
     apiRanges: readonly ToolTimeRange[],
@@ -2184,6 +2186,7 @@ export class CoreToolScheduler {
     });
     if (timing) {
       timing.pending++;
+      this.turnTiming.markCodeModePending(parent.callId, timing.pending);
       const remove = () => timing.pending--;
       void settled.then(remove, remove);
     }
@@ -2526,6 +2529,7 @@ export class CoreToolScheduler {
         }
       }
     });
+    this.turnTiming.onStatusTransition(targetCallId, newStatus);
     this.notifyToolCallsUpdate();
     void this.checkAndNotifyCompletion().catch((error: unknown) => {
       debugLogger.warn(
@@ -2686,6 +2690,7 @@ export class CoreToolScheduler {
     decision: ToolBlockedDecision,
     source: ToolBlockedSource,
   ): void {
+    this.turnTiming.leaveUserWait(callId);
     const span = this.blockedSpans.get(callId);
     if (!span) return;
     this.blockedSpans.delete(callId);
@@ -2882,7 +2887,15 @@ export class CoreToolScheduler {
     opts: StartHookSpanOptions,
     fn: () => Promise<T>,
     toEndMeta: (result: T) => HookSpanMetadata,
+    toolCallContext?: { promptId: string; callId: string },
   ): Promise<T> {
+    if (toolCallContext) {
+      return runInToolCallContext(
+        toolCallContext.promptId,
+        toolCallContext.callId,
+        () => this.withHookSpan(opts, fn, toEndMeta),
+      );
+    }
     const hookSpan = startHookSpan(opts);
     // Default endMeta carries an `error` so OTel maps the span to ERROR
     // status if `fn()` ever throws (today unreachable — hook helpers
@@ -3269,6 +3282,7 @@ export class CoreToolScheduler {
     );
     this.retired = true;
     this.activeRequest = undefined;
+    this.turnTiming.abortBatch();
     replacement.requestQueue = this.requestQueue;
     replacement.validationRetryCounts = new Map(this.validationRetryCounts);
     replacement.drainRequestQueueIfIdle();
@@ -3288,6 +3302,7 @@ export class CoreToolScheduler {
     return runWithHookExecutionOwner(owner, () =>
       this._schedule(request, signal, runtimeView),
     ).catch((error: unknown) => {
+      this.turnTiming.abortBatch();
       for (const item of items) {
         this.hookOwners.delete(item.callId);
         this.toolApiTimings.delete(item.callId);
@@ -3396,6 +3411,7 @@ export class CoreToolScheduler {
           ),
         ),
       );
+      this.turnTiming.beginBatch(requestsToProcess);
       // args are cloned at intake: callers pass args that may alias the
       // model-emitted functionCall part stored in chat history, and
       // _executeToolCallBody later rewrites PATH_ARG_KEYS on request.args in
@@ -4021,6 +4037,7 @@ export class CoreToolScheduler {
           this.openToolSpan(toolCall.request, toolCall.tool, batchState);
         if (toolCall.status === 'cancelled' || toolCall.status === 'error') {
           applyEarlyTerminalToolSpanStatus(span, toolCall);
+          this.turnTiming.finishCall(toolCall.request.callId);
         }
         this.finalizeToolSpan(toolCall.request.callId);
       }
@@ -4451,19 +4468,21 @@ export class CoreToolScheduler {
             );
             const decision = await this.withToolApiTiming(reqInfo, () =>
               runInRequestGoalContext(reqInfo, () =>
-                evaluateAutoMode({
-                  ctx: pmCtx,
-                  pmForcedAsk,
-                  forceReview:
-                    invocation.requiresAutoReviewOnAllow?.() === true,
-                  toolParams,
-                  ...classifierCtx,
-                  config: this.config,
-                  signal,
-                  skipClassifierReason: fallback.fallback
-                    ? fallback.reason
-                    : undefined,
-                }),
+                this.turnTiming.wrapAutoReview(reqInfo.callId, () =>
+                  evaluateAutoMode({
+                    ctx: pmCtx,
+                    pmForcedAsk,
+                    forceReview:
+                      invocation.requiresAutoReviewOnAllow?.() === true,
+                    toolParams,
+                    ...classifierCtx,
+                    config: this.config,
+                    signal,
+                    skipClassifierReason: fallback.fallback
+                      ? fallback.reason
+                      : undefined,
+                  }),
+                ),
               ),
             );
             if (
@@ -4899,18 +4918,23 @@ export class CoreToolScheduler {
                       shouldAllow: true,
                       updatedPermissions: permissionRequestGrant,
                     }
-                  : await this.withToolApiTiming(reqInfo, () =>
-                      runInRequestGoalContext(reqInfo, () =>
-                        firePermissionRequestHook(
-                          messageBus,
-                          canonicalName,
-                          (reqInfo.args as Record<string, unknown>) || {},
-                          permissionMode,
-                          undefined,
-                          signal,
-                          this.hookOwners.get(reqInfo.callId),
+                  : await runInToolCallContext(
+                      reqInfo.prompt_id,
+                      reqInfo.callId,
+                      () =>
+                        this.withToolApiTiming(reqInfo, () =>
+                          runInRequestGoalContext(reqInfo, () =>
+                            firePermissionRequestHook(
+                              messageBus,
+                              canonicalName,
+                              (reqInfo.args as Record<string, unknown>) || {},
+                              permissionMode,
+                              undefined,
+                              signal,
+                              this.hookOwners.get(reqInfo.callId),
+                            ),
+                          ),
                         ),
-                      ),
                     );
               if (
                 this.cancelPreExecutionIfAborted(
@@ -6025,24 +6049,29 @@ export class CoreToolScheduler {
       );
 
       for (const batch of batches) {
-        if (batch.concurrent && batch.calls.length > 1) {
-          await this.runConcurrently(batch.calls, signal);
-          if (this.hasExecutingOrAwaitingApprovalCall()) {
-            return;
-          }
-        } else {
-          for (const call of batch.calls) {
-            if (
-              this.schedulerOptions.beforeToolLaunch &&
-              (await this.launchRefused(call))
-            ) {
-              continue;
-            }
-            await this.executeSingleToolCall(call, signal);
+        this.turnTiming.onSubBatchStart();
+        try {
+          if (batch.concurrent && batch.calls.length > 1) {
+            await this.runConcurrently(batch.calls, signal);
             if (this.hasExecutingOrAwaitingApprovalCall()) {
               return;
             }
+          } else {
+            for (const call of batch.calls) {
+              if (
+                this.schedulerOptions.beforeToolLaunch &&
+                (await this.launchRefused(call))
+              ) {
+                continue;
+              }
+              await this.executeSingleToolCall(call, signal);
+              if (this.hasExecutingOrAwaitingApprovalCall()) {
+                return;
+              }
+            }
           }
+        } finally {
+          this.turnTiming.onSubBatchEnd();
         }
       }
     }
@@ -6333,6 +6362,7 @@ export class CoreToolScheduler {
                   blockType: r.shouldProceed ? undefined : r.blockType,
                   hasAdditionalContext: !!r.additionalContext,
                 },
+          { promptId: reqInfo.prompt_id, callId },
         ),
       ),
     );
@@ -6910,11 +6940,12 @@ export class CoreToolScheduler {
         };
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
+          runInToolCallContext(scheduledCall.request.prompt_id, callId, () => {
             // Keep this transition and execution span at the invocation
             // boundary so setup failures remain not_started.
             executionStartedAt = performance.now();
             this.setStatusInternal(callId, 'executing');
+            this.turnTiming.onExecutionStart(callId, executionStartedAt);
             execSpan = startToolExecutionSpan({
               toolName: canonicalName,
               callId,
@@ -6960,11 +6991,12 @@ export class CoreToolScheduler {
       } else {
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
+          runInToolCallContext(scheduledCall.request.prompt_id, callId, () => {
             // Keep this transition and execution span at the invocation
             // boundary so setup failures remain not_started.
             executionStartedAt = performance.now();
             this.setStatusInternal(callId, 'executing');
+            this.turnTiming.onExecutionStart(callId, executionStartedAt);
             execSpan = startToolExecutionSpan({
               toolName: canonicalName,
               callId,
@@ -6984,6 +7016,7 @@ export class CoreToolScheduler {
                     )
                   : undefined;
               if (claimed) {
+                this.turnTiming.markPreDispatchedClaimed(callId);
                 preDispatched = claimed;
                 return claimed.awaitResult(execSignal);
               }
@@ -7308,6 +7341,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished(cancelMessage)) return;
 
@@ -7437,6 +7471,7 @@ export class CoreToolScheduler {
                   ),
               ),
             postToolUseEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished()) return;
           if (postHookResult.endsTurn) {
@@ -8012,6 +8047,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished()) return;
           if (failureHookResult.endsTurn) {
@@ -8447,6 +8483,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished(cancelMessage)) return;
 
@@ -8499,6 +8536,7 @@ export class CoreToolScheduler {
                 this.hookOwners.get(callId),
               ),
             this.postToolUseFailureEndMeta,
+            { promptId: scheduledCall.request.prompt_id, callId },
           );
           if (cancelIfFinished(cancelMessage)) return;
           if (failureHookResult.endsTurn) {
@@ -8968,12 +9006,14 @@ export class CoreToolScheduler {
         // next tool call arrived (#9420). Placed immediately before the
         // callback (no await in between) so the clear and the history commit
         // land in the same React render.
+        this.turnTiming.completeBatch(completedCalls);
         this.notifyToolCallsUpdate();
         if (this.onAllToolCallsComplete) {
           await this.onAllToolCallsComplete(completedCalls);
         }
       } finally {
         try {
+          this.turnTiming.abortBatch();
           // Completion callbacks and output-budget transforms are external
           // failure points. Never leave the one span deliberately deferred
           // for PostToolBatch open when one of them throws.
@@ -9353,20 +9393,22 @@ export class CoreToolScheduler {
             pendingTool.request,
             () =>
               runInRequestGoalContext(pendingTool.request, () =>
-                evaluateAutoMode({
-                  ctx: pmCtx,
-                  pmForcedAsk,
-                  forceReview:
-                    pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
-                    true,
-                  toolParams,
-                  ...classifierCtx,
-                  config: this.config,
-                  signal,
-                  skipClassifierReason: fallback.fallback
-                    ? fallback.reason
-                    : undefined,
-                }),
+                this.turnTiming.wrapAutoReview(pendingTool.request.callId, () =>
+                  evaluateAutoMode({
+                    ctx: pmCtx,
+                    pmForcedAsk,
+                    forceReview:
+                      pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
+                      true,
+                    toolParams,
+                    ...classifierCtx,
+                    config: this.config,
+                    signal,
+                    skipClassifierReason: fallback.fallback
+                      ? fallback.reason
+                      : undefined,
+                  }),
+                ),
               ),
           );
           if (!isActive()) return;

@@ -1503,11 +1503,12 @@ export default {
     'لم تطابق أي إدخالات ذاكرة تلقائية مدارة: {{query}}',
   'Bind a GitHub pull request to this session':
     'ربط طلب سحب GitHub (PR) بهذه الجلسة',
-  'Usage: /pr <number | url>': 'الاستخدام: /pr <number | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
   'No PRs bound to this session.': 'لا توجد طلبات سحب (PR) مرتبطة بهذه الجلسة.',
   'Bound PRs: {{list}}': 'طلبات السحب المرتبطة: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'مرجع طلب سحب غير صالح. الاستخدام: /pr <number | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'مرجع طلب سحب غير صالح. الاستخدام: /pr [number | url | ~number | unbind <number | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'تعذّر تحليل طلب السحب #{{number}} عبر gh. مرّر رابط طلب السحب الكامل بدلاً من ذلك.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1517,6 +1518,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'فشل ربط طلب السحب #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'فشل ربط طلب السحب #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'تم إلغاء ربط طلب السحب #{{number}} بهذه الجلسة: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'طلب السحب #{{number}} غير مرتبط بهذه الجلسة.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'طلب السحب #{{number}} مرتبط برابط مختلف في هذه الجلسة: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'فشل إلغاء ربط طلب السحب #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'تعذّرت قراءة ارتباطات طلبات السحب لهذه الجلسة.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -2736,6 +2745,8 @@ export default {
   // ============================================================================
 
   // statsCommand non-interactive output
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    'رموز السياق (الموجه / الضغط التلقائي / الحد الأقصى): {{prompt}} / {{auto}} / {{hard}}',
   'Session duration: {{duration}}': 'مدة الجلسة: {{duration}}',
   'Prompts: {{count}}': 'الموجهات: {{count}}',
   'API requests: {{count}}': 'طلبات API: {{count}}',

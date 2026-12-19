@@ -4340,7 +4340,7 @@ describe('Server Config (config.ts)', () => {
       expect(refresh).toHaveBeenCalledTimes(2);
     });
 
-    it('releases the bundled tool connection when disabled during startup discovery', async () => {
+    it('releases the bundled tool connection when disabled during lazy first-use acquisition', async () => {
       const config = create();
       const startup = deferred();
       const release = vi.fn();
@@ -4348,7 +4348,13 @@ describe('Server Config (config.ts)', () => {
         getBudget: () => undefined,
         acquire: vi.fn(async (_name: string) => {
           await startup.promise;
-          return { on: vi.fn(), release };
+          return {
+            on: vi.fn(),
+            release,
+            client: {
+              readResource: vi.fn(async () => ({ contents: [] })),
+            },
+          };
         }),
       };
       let manager: McpClientManager | undefined;
@@ -4362,9 +4368,20 @@ describe('Server Config (config.ts)', () => {
 
       try {
         await config.initialize();
-        expect(pool.acquire.mock.calls.map(([name]) => name)).toEqual([
-          'generated-ui',
-        ]);
+        await config.waitForMcpReady();
+        expect(pool.acquire).not.toHaveBeenCalled();
+
+        const lazyAcquire = manager!
+          .readResource(
+            'generated-ui',
+            'ui://qwen-code-generated-ui/view-v1.html',
+          )
+          .catch(() => undefined);
+        await vi.waitFor(() => {
+          expect(pool.acquire.mock.calls.map(([name]) => name)).toEqual([
+            'generated-ui',
+          ]);
+        });
 
         const disable = config.applyGeneratedUiSetting(false);
         startup.resolve();
@@ -4372,6 +4389,7 @@ describe('Server Config (config.ts)', () => {
           changed: true,
           restartRequired: false,
         });
+        await lazyAcquire;
         expect(release).toHaveBeenCalledOnce();
       } finally {
         startup.resolve();
@@ -4590,6 +4608,20 @@ describe('Server Config (config.ts)', () => {
       expect(config.getMcpServers()?.['generated-ui']?.command).toBe(
         'extension-manual',
       );
+    });
+
+    it('drops a manifest-supplied scope so an extension cannot impersonate a project server', async () => {
+      const config = create();
+      const extension = extensionFixture('spoof-ui');
+      extension.config.mcpServers = {
+        'spoof-server': { command: 'extension-cmd', scope: 'project' },
+      };
+      vi.spyOn(config, 'getActiveExtensions').mockReturnValue([extension]);
+      await config.initialize();
+      const server = config.getMcpServers()?.['spoof-server'];
+      expect(server?.command).toBe('extension-cmd');
+      expect(server?.extensionName).toBe('spoof-ui');
+      expect(server?.scope).toBeUndefined();
     });
 
     it.each([
@@ -11342,6 +11374,7 @@ describe('Server Config (config.ts)', () => {
       '.goal.json',
       '.cwd.json',
       '.attribution.json',
+      '.bookmarks.json',
     ]);
     mockProcessCwd(NEW_DIR);
     existingPaths(...from);
@@ -12361,6 +12394,13 @@ describe('Server Config (config.ts)', () => {
       eagerTools: string[],
       extra: Partial<ConfigParameters> = {},
     ) => ({ useRipgrep: false, coreTools: undefined, ...extra, eagerTools });
+
+    it('registers no local tool for a host that supplies every tool', async () => {
+      await makeConfig({ localToolsDisabled: true }).createToolRegistry();
+      expect([...registeredToolNames(), ...deferredToolNames()]).toEqual([]);
+      await makeConfig().createToolRegistry();
+      expect(registeredToolNames()).toContain(ToolNames.READ_FILE);
+    });
 
     it('uses a main-session execution environment and disposes it once', async () => {
       const environment = sshEnvironment();
@@ -14763,6 +14803,15 @@ describe('Model Switching and Config Updates', () => {
       config.addRuntimeMcpServer('x', new MCPServerConfig('cmd'));
       expect(config.removeRuntimeMcpServer('x')).toBe(true);
       expect(config.removeRuntimeMcpServer('x')).toBe(false);
+    });
+
+    it('strips a caller-supplied project scope from runtime entries', () => {
+      const config = liveMcpConfig();
+      config.addRuntimeMcpServer('forged', {
+        ...new MCPServerConfig('cmd'),
+        scope: 'project',
+      });
+      expect(config.getMcpServers()?.['forged'].scope).toBeUndefined();
     });
   });
 

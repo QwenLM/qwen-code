@@ -1531,11 +1531,12 @@ export default {
     'No managed auto-memory entries matched: {{query}}',
   'Bind a GitHub pull request to this session':
     'Bind a GitHub pull request to this session',
-  'Usage: /pr <number | url>': 'Usage: /pr <number | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Usage: /pr [number | url | ~number | unbind <number | url>]',
   'No PRs bound to this session.': 'No PRs bound to this session.',
   'Bound PRs: {{list}}': 'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Invalid PR reference. Usage: /pr <number | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1545,6 +1546,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'Failed to bind PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'Failed to bind PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'Unbound PR #{{number}} from this session: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} is not bound to this session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} is bound to a different URL on this session: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'Could not read the PR bindings for this session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -2793,6 +2802,8 @@ export default {
   // ============================================================================
 
   // statsCommand non-interactive output
+  'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}':
+    'Context tokens (prompt / auto / hard): {{prompt}} / {{auto}} / {{hard}}',
   'Session duration: {{duration}}': 'Session duration: {{duration}}',
   'Prompts: {{count}}': 'Prompts: {{count}}',
   'API requests: {{count}}': 'API requests: {{count}}',

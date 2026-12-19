@@ -1057,6 +1057,14 @@ minutes cannot have its payload pulled out from under it.
 Clicking the button in the ready state explicitly restarts the entire daemon
 and interrupts its active sessions.
 
+### `GET /daemon/inbox`
+
+Process-global, primary listener only, regular daemon (not hosted harness). Uses the daemon authentication policy and primary runtime credential (`401` for missing/invalid authentication when required, `403 inbox_connection_unsupported` for unsupported connections). No parameters. Raw REST only, no capability tag.
+
+`200 { events: InboxEvent[] }` returns at most 1000 current events, newest observation first, with `Cache-Control: no-store`. Each event has opaque string `id` and `version`, string `kind` and bounded redacted `summary`, Unix millisecond `occurredAt`, and, for session events, `workspaceId` and `sessionId`. Kinds: `permission_requested`, `question_asked`, `turn_errored`, `sub_session_failed`, `turn_completed`, `sub_session_completed`, `pr_attention`, `pr_ready_to_merge`, `pr_merged_cleanup`, `daemon_issue`.
+
+Only active trusted public workspaces are visible. This sampled snapshot can miss short turns and retain last-known signals for unloaded sessions or unavailable sources. PR observations follow existing refreshes. At capacity a new identity is omitted until a slot opens or the oldest event reaches 24 hours. Storage is best effort; absence is not proof of resolution. Revalidate before acting.
+
 ### `GET /daemon/cleanup` and `POST /daemon/cleanup`
 
 Authenticated operator control of the daemon's background disk reclaim,
@@ -1125,6 +1133,47 @@ sidecar runtime token. It exits `1` when the report carries errors or when every
 requested category was skipped, and prints `Daemon cleanup incomplete (every
 category was skipped)` in that case rather than claiming a completed reclaim.
 
+### `GET /daemon/storage/inventory`
+
+Read-only, bounded inventory of daemon-managed storage and reclaimable space
+under global `~/.qwen` and every registered workspace. Ownership is
+process-global; like `/daemon/cleanup`, it carries no capability tag and is
+restricted to the primary listener and its daemon runtime credential (any other
+listener or credential returns `403 storage_inventory_connection_unsupported`).
+Not registered under the `hosted-harness` profile.
+
+Query parameters:
+
+- `topN` (optional integer `1`–`100`, default `10`): maximum entries returned per
+  ranked list (`worktrees`, `largeTranscripts`, `backups`).
+- `maxDurationMs` (optional integer `1`–`60000`, default `3000`): time budget
+  for the walk; when the time, entry, or depth budget is hit (or the client
+  disconnects), the scan stops early and sets `truncated: true`.
+
+Unknown query keys or out-of-range values return
+`400 invalid_storage_inventory_query`. An unexpected failure returns
+`500 daemon_storage_inventory_failed`. Responses set `Cache-Control: no-store`
+and return `{ generatedAt, truncated, qwenHome, topLevelDirs, worktrees,
+largeTranscripts, backups, reclaimableSummary }`. Each `worktrees[]` entry
+separates total bytes from `reclaimableBytes` (`node_modules` and `dist`) and
+marks `inUse` (`registered-workspace` / `active-session`).
+
+### `POST /workspaces/:workspaceId/session-supervisor/triage` and `POST /workspaces/:workspaceId/session-supervisor/follow-up`
+
+Both require strict mutation authorization and the primary daemon credential on the primary listener (or open primary mode). They operate only on the selected trusted runtime, never on a fallback. Responses are `no-store`.
+
+Triage accepts `{ modelServiceId: string, registryRouteKey: string, sessionIds: string[], roundId?: string }` (1–24 distinct IDs). Pin the registered endpoint with the `registryRouteKey` shown by the selected workspace's providers response; a changed endpoint requires a new selection. Only on explicit request, complete idle evidence can be sent to the selected compatible model without tools or Inbox history. Returns `{ items: { workspaceId: string, sessionId: string, version: string, category: 'decision' | 'followup' | 'waiting' | 'running' | 'completed' | 'unknown', reason: string, diagnostic?: 'insufficient' | 'uncertain' | 'rateLimited' | 'timeout' | 'unavailable' | 'invalid', excerpted?: true, canFollowUp?: true, followUpIntent?: 'clarify_blocker' | 'check_delivery' }[], roundId?: string }`. Reasons are display data only. Omit `roundId` for a single request; for multi-batch rounds pass `roundId: 'new'` and echo the returned UUID on later batches (15-minute expiry, up to 100 distinct IDs, only retryable failures reopen). Invalid input: 400; unavailable selection: 403; changed evidence or round: 409; overlapping analysis: 429; analysis failure: 502; timeout: 504.
+
+Follow-up accepts `{ sessionId: string, version: string, prompt: string, confirmed: true }` only after explicit human confirmation of the target and user-entered text (1–4000 trimmed UTF-16 units). Require `canFollowUp` and the latest single-use version. A new analysis or daemon restart invalidates it. The target must still be uniquely live, idle, unwatched and unchanged. `{ status: 'sent' }` means ordinary prompt admission, not completion or read-only execution. Existing session permissions apply. Stale, duplicate or ineligible attempts return 409 `stale`; unavailable admission returns 503 `unavailable`. Do not automatically retry.
+
+### `GET /daemon/inbox/agent` and `POST /daemon/inbox/agent`
+
+Process-global, primary daemon operator only. Both methods require the runtime credential (or trusted primary loopback in open mode). Responses are `no-store`. GET returns `{ models: { id: string, label: string }[], messages: { role: 'user' | 'assistant', text: string }[] }` without contacting a model. Dialogue is volatile and shared by clients of this operator, not workspace session history.
+
+POST only on explicit user request. Send JSON `{ modelServiceId: string, question?: string }` (configured ID up to 256 UTF-16 units, question up to 2000). The daemon supplies current authorized events; clients cannot supply events, history or actions. Analysis sends event summaries and follow-up context to the selected model without tools. Changing model or losing evidence invalidates context. Success returns `{ answer: string, groups: { title: string, reason: string, disposition: 'human' | 'watch' | 'info', eventIds: string[] }[], events: InboxEvent[], reset: boolean }`. `reset` is true when the answer started a fresh dialogue (first turn, model switch, expiry or evidence change), so clients replace their local turns instead of appending. Each event has string `id`, `version`, `kind`, `summary`, optional string `workspaceId`, `sessionId`, and numeric `occurredAt` (Unix milliseconds). Treat groups as advice, not commands.
+
+Only explicitly configured OpenAI-compatible chat models with a dedicated environment credential and HTTPS or loopback HTTP endpoint are listed. At most 24 events are sent per request. Overflow remains manual. A failed provider or malformed reply can return 200 with conservative local groups and an incomplete answer, not saved in the six-turn, 30-minute context; a failed or timed-out follow-up keeps the last validated dialogue. Invalid input or model returns 400, stale evidence 409, concurrent analysis 429, analysis failure 502, unavailable state 503 and deadline expiry (60 seconds) 504. Retry manually with a fresh snapshot; the ordinary inbox remains available independently.
+
 ### `GET /daemon/status`
 
 Read-only operator diagnostics. Unlike `/health`, this is a normal daemon API:
@@ -1141,6 +1190,17 @@ binds. Query parameters:
 - `detail=summary` (default) reads only in-memory daemon state.
 - `detail=full` also includes live session diagnostics, ACP connection
   diagnostics, auth device-flow counts, and workspace status sections.
+- `workspace=<id|path>` (only with `detail=full`; other detail levels return
+  `400` with `{ "code": "workspace_requires_full_detail" }`, and empty or
+  repeated non-string selectors return `400` with
+  `{ "code": "invalid_workspace" }`) selects an active, trusted registered
+  workspace and builds the eight `full.workspace` sections from that runtime.
+  A successful response carries `full.workspaceTarget`; unknown, removed, and
+  internal workspaces return `404 workspace_not_found`, untrusted workspaces
+  return `403 untrusted_workspace`, non-active entries return
+  `409 workspace_not_active`, and the bootstrap app returns
+  `503 workspace_runtime_unavailable` with `Retry-After`. Omitting `workspace`
+  keeps the primary-workspace behavior.
 - any other `detail` returns `400 { "code": "invalid_detail" }`.
 - `metrics=0` or `metrics=false` omits `runtime.metrics` entirely (both the
   sampled `series` ring and the `slowRoutes` aggregate) and skips collecting
@@ -1320,6 +1380,8 @@ runtime routes return `503`.
 `limits.maxTotalSessions` is additive. `null` means the effective daemon-wide fresh-session cap is disabled. When the resolved registration capacity (default 256, configurable through `QWEN_SERVE_MAX_WORKSPACES` or embedded `maxRegisteredWorkspaces`) exceeds 25 and `--max-total-sessions` is omitted, the standard daemon uses a fixed total of 800, even with one startup workspace. At registration capacities of 25 or less, several startup/restored workspaces with a finite `maxSessionsPerWorkspace` derive the effective total once as `maxSessionsPerWorkspace * workspaceCount` over that same startup-plus-restored count; one startup or restored workspace retains an unlimited default. Explicit total limits, including disabled values, take precedence. Later dynamic registration does not recompute the total. Direct `createServeApp` embeds must supply their own shared admission policy. When set, it limits fresh session creation across the daemon and reports total-limit failures with the existing `session_limit_exceeded` error shape plus `scope: "total"`.
 
 `runtime.cleanup` is additive and reports the background disk-reclaim controller: `enabled` (the resolved `serve.cleanup.enabled`), `running` (a pass is in flight), `intervalMs` (the resolved scheduled interval), and `lastRun` — `null` until a pass that did work finishes, then `reason` (`scheduled`, `manual`, or `pressure`), `startedAt`, `finishedAt`, `durationMs`, `totalRemoved`, `totalReclaimedBytes`, and `totalErrors`. A pass whose every category was skipped leaves `lastRun` unchanged, so a stale `lastRun` never reads as a fresh reclaim. The block is present on ready responses when the controller is wired; the bootstrap projection and the hosted-harness profile omit it, so its absence is not "cleanup disabled" — read `enabled` when the block is present. The same projection is returned as `cleanupStatus` by [`GET /daemon/cleanup`](#get-daemoncleanup-and-post-daemoncleanup), which also documents the categories, scheduling, and throttle contract. The SDK mirror carries it as an additive optional member.
+
+`runtime.hostResources` is additive and reports the asynchronous host resource-limit monitor (default 30s background sampling with a 1s `/proc` scan budget; user-inotify and process-tree scans alternate first position across ticks; gracefully degrades to `null` fields on non-Linux hosts): `fd` (open file descriptors vs. soft limit), `inotify` (daemon and same-UID inotify watches vs. `max_user_watches`), `processTree` (daemon process-tree count and RSS vs. total memory capacity, i.e. host `MemTotal` capped by cgroup v2 `memory.max` or cgroup v1 `memory/memory.limit_in_bytes`), and `acpControlRpc` (60s sliding-window timeout rate over ACP control-plane RPCs, minimum 5 samples). Crossing hysteresis thresholds emits `issues[]` entries with codes `daemon_fd_high`, `daemon_fd_critical`, `daemon_inotify_high`, `daemon_inotify_critical`, `daemon_process_tree_memory_high`, `daemon_process_tree_memory_critical`, and `daemon_acp_rpc_timeouts_high`. Both `detail=health` and full/summary responses include `runtime.hostResources` when the monitor is enabled. The SDK mirror carries it as `DaemonHostResourceLimitsSnapshot`.
 
 `runtime.channel.live` reports the ACP bridge channel inside the daemon. When
 one or more managed workspace runtimes (including draining, transitioning, and
@@ -3732,7 +3794,7 @@ Pre-flight `caps.features.session_status`.
 
 The response is the `DaemonSessionSummary` wire shape. Optional fields include
 display and source metadata, `activeWorkState`, `updatedAt`, `recencyAt`, `lastUserPromptAt`, `turnError`,
-worktree or branch metadata, and PR bindings. `404` means
+`retryStatus` (the live model-retry backoff state emitted as `retry_status`, omitted outside an active retry wait), worktree or branch metadata, and PR bindings. `404` means
 no live owner exists; a bootstrapping, draining, or unavailable owner returns
 `503` instead of falling back. An untrusted non-primary owner returns
 `403 untrusted_workspace`, and an id live in more than one workspace returns
@@ -4216,7 +4278,7 @@ Additional fields may appear on each session when `view=organized`:
 }
 ```
 
-Trusted active lists include live daemon overlay fields such as `clientCount`, `hasActivePrompt`, and `activeWorkState`. Untrusted-secondary and archived lists are storage-only: live overlay fields remain absent or false, and archived entries set `isArchived` to `true`. Empty array (not 404) when no sessions exist — a session-picker UI shouldn't error just because the workspace is idle.
+Trusted active lists include live daemon overlay fields such as `clientCount`, `hasActivePrompt`, `activeWorkState`, and `retryStatus` (the ephemeral model-retry backoff state emitted as `retry_status`, omitted when no retry wait is active). Untrusted-secondary and archived lists are storage-only: live overlay fields remain absent or false, and archived entries set `isArchived` to `true`. Empty array (not 404) when no sessions exist — a session-picker UI shouldn't error just because the workspace is idle.
 
 ### `POST /sessions/catalog`
 
@@ -4337,13 +4399,21 @@ Response:
       "activeWorkState": "active",
       "isWaitingForPermission": false,
       "isWaitingForUserQuestion": false,
-      "updatedAt": "2026-08-18T08:12:30.123Z"
+      "updatedAt": "2026-08-18T08:12:30.123Z",
+      "retryStatus": {
+        "attempt": 1,
+        "maxRetries": 7,
+        "delayMs": 15000,
+        "retryAt": 1797486960000,
+        "statusCode": 503,
+        "phase": "http"
+      }
     }
   ]
 }
 ```
 
-`v` is the response schema version. Every successful response includes `Cache-Control: no-store`. `sessions` is the complete, unpaginated, unordered set of sessions currently live in the selected runtime; an empty live runtime returns `200` with `sessions: []`. `clientCount`, `hasActivePrompt`, `isWaitingForPermission`, and `isWaitingForUserQuestion` are required wire fields, and missing optional bridge values project to `0` or `false`. `activeWorkState` is wire-additive and absent on older daemons: `active` means the daemon owns unsettled work or the child sent a fresh non-empty hold snapshot; `idle` is emitted only for a fresh empty snapshot covering every required category; `unknown` means negotiated reporting is stale or incomplete; and `unsupported` means the child did not negotiate reporting. It does not change `hasActivePrompt`: a background shell, cron turn, or pending terminal notification is active work without becoming a foreground prompt. Static catalog fields such as display name, creation time, organization, and source metadata are deliberately excluded and remain owned by the full catalog. An absent live-state row only clears a known catalog row's volatile fields; it never deletes a persisted catalog row.
+`v` is the response schema version. Every successful response includes `Cache-Control: no-store`. `sessions` is the complete, unpaginated, unordered set of sessions currently live in the selected runtime; an empty live runtime returns `200` with `sessions: []`. `clientCount`, `hasActivePrompt`, `isWaitingForPermission`, and `isWaitingForUserQuestion` are required wire fields, and missing optional bridge values project to `0` or `false`. `retryStatus` is an optional live-only model-retry backoff object (same shape as the `retry_status` SSE event and `GET /session/:id/status`); it is omitted outside an active retry wait, never persisted, and changes to it do not advance `catalogVersion` because the live snapshot already carries it. `activeWorkState` is wire-additive and absent on older daemons: `active` means the daemon owns unsettled work or the child sent a fresh non-empty hold snapshot; `idle` is emitted only for a fresh empty snapshot covering every required category; `unknown` means negotiated reporting is stale or incomplete; and `unsupported` means the child did not negotiate reporting. It does not change `hasActivePrompt`: a background shell, cron turn, or pending terminal notification is active work without becoming a foreground prompt. Static catalog fields such as display name, creation time, organization, and source metadata are deliberately excluded and remain owned by the full catalog. An absent live-state row only clears a known catalog row's volatile fields; it never deletes a persisted catalog row.
 
 `updatedAt` is an optional daemon-observed activity watermark, present when a prompt that reached the running state has published a formal terminal in the current bridge. Except for unanswered question-restoration turns described below, it advances exactly once per such terminal — success, error, cancellation, and deadline alike — is written before the terminal event is published, and is strictly increasing per live session even when two terminals land in one wall-clock millisecond or the wall clock moves backward; a forward clock jump therefore persists until wall time catches up. It is never earlier than the session's `createdAt`: the first advance floors at creation time, so a wall-clock rollback between creation and the first terminal cannot key a row behind the `createdAt` it was already listed at. Prompt admission, queue waits, streamed updates, queue-only cancellation, heartbeats, and interaction waits never advance it. Re-presenting a persisted `ask_user_question` is also excluded: its restored prompt does not advance the watermark on completion, failure, cancellation, or timeout unless an explicit user answer or decline has resolved the restored question. Automatic abandonment on disconnect, delivery failure, or session-agent shutdown is not a user decline and preserves any existing watermark. After an explicit response, the continuing execution uses the ordinary terminal rule. Clients using the default/`updatedAt` ordering can use it to refresh the activity time of a catalog row they already hold instead of reloading the full catalog after a completed turn. Clients using `sortBy=recencyAt` must preserve the separate `recencyAt` sort key described in the session recency section; this activity watermark never advances that key. It is not a persistence acknowledgement: the recorder writes turn results asynchronously, so the value proves only that the daemon observed a running attempt settle. It is absent before the first eligible running terminal in a bridge generation — including for a session restored from disk — so absence is not a support probe, and it disappears when a daemon restart or workspace runtime replacement installs a new bridge. When both a live and a persisted summary exist for one session, full catalog responses report the later valid timestamp, so `GET /session/:id/status`, which does not perform that activity merge, may report an earlier value than a list response.
 
@@ -4919,6 +4989,23 @@ whether callers are sharing a default `sessionScope: "single"` session. For
 independent per-thread conversations, create sessions with
 `sessionScope: "thread"` so prompts serialize only within that thread.
 
+### `POST /session/:id/retry-now`
+
+Skip the active model-retry backoff wait on the live session so its next attempt runs immediately. Idempotent: an idle session, or a runtime whose child does not support the extension, returns `{ "skipped": false }` instead of failing.
+
+```bash
+curl -X POST http://127.0.0.1:4170/session/$SID/retry-now
+# → 200 {"skipped":true}
+```
+
+Response (200):
+
+```json
+{ "skipped": true }
+```
+
+Errors: `404` when the live session does not exist. The route is scoped to the owning live session runtime and never falls back to the primary workspace.
+
 ### `POST /session/:id/sub-sessions`
 
 A person sends a prompt from the page of session `:id` using `session_sub_session_send`. A send queues a turn and reports its result to the open session. On the same daemon, a person can select any other active session in a trusted workspace or start a new session. Choosing the workspace approves that local send, the target keeps its own approval mode and the delegation depth limit does not apply.
@@ -4994,10 +5081,11 @@ Request:
 }
 ```
 
-| Field         | Required | Notes                                                                                                                                                                                                                                                                                                   |
-| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `displayName` | no       | String. Values longer than 256 UTF-16 code units are truncated, and the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. An empty or whitespace-only value is rejected with `400 invalid_metadata`; omit the field to leave the name unchanged. |
-| `pr`          | no       | Bind one pull request. Requires a positive integer `number`, an HTTP(S) `url` of at most 2,048 characters without control characters, and optional `state`: `open`, `merged`, or `closed`.                                                                                                              |
+| Field         | Required | Notes                                                                                                                                                                                                                                                                                                                                                                                 |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `displayName` | no       | String. Values longer than 256 UTF-16 code units are truncated, and the cut is not surrogate-pair aware, so a name ending in a non-BMP character can lose a lone surrogate half. An empty or whitespace-only value is rejected with `400 invalid_metadata`; omit the field to leave the name unchanged.                                                                               |
+| `pr`          | no       | Bind one pull request. Requires a positive integer `number`, an HTTP(S) `url` of at most 2,048 characters without control characters, and optional `state`: `open`, `merged`, or `closed`. Mutually exclusive with `unbindPr`.                                                                                                                                                        |
+| `unbindPr`    | no       | Remove one bound pull request (pre-flight `caps.features.includes('session_pr_unbind')`). Requires a positive integer `number` and optional HTTP(S) `url` (at most 2,048 characters, no control characters; matches canonically when supplied). Mutually exclusive with `pr` (`400 invalid_metadata`). Rejects with `400 invalid_metadata` when the PR sidecar is corrupt/unreadable. |
 
 Response:
 
@@ -5015,11 +5103,16 @@ Response:
 }
 ```
 
-`prs` is the effective bounded binding history and may include refreshed issue
-links. Publishes a `session_metadata_updated` event on the session's SSE stream
-carrying only the field group that changed: a rename emits `displayName` (plus
-`titleSource` when the name is set) and leaves `prs` absent, while a PR binding
-change emits `prs` and echoes the current `displayName` when one is set. Treat a
+`prs` is the effective bounded binding history (including an explicit empty array
+`[]` after removing the final binding) and may include refreshed issue links.
+When `unbindPr` matched and removed a binding, the response also includes
+`unboundPr` carrying that removed entry; when nothing matched, `unboundPr` is
+omitted. Removing the final binding writes an explicit `{"prs": []}` tombstone on
+disk so downstream PR Watch and channel scans observe the unbind. Publishes a
+`session_metadata_updated` event on the session's SSE stream carrying only the
+field group that changed: a rename emits `displayName` (plus `titleSource` when
+the name is set) and leaves `prs` absent, while a PR bind or unbind emits `prs`
+(including `[]`) and echoes the current `displayName` when one is set. Treat a
 field absent from the event as unchanged, not cleared, and re-read the `200` body
 or the session list when you need the full metadata.
 
@@ -5927,19 +6020,20 @@ data: {"v":1,"type":"client_evicted","data":{"reason":"queue_bytes_overflow","dr
 
 The SSE-level `id:` / `event:` lines duplicate `envelope.id` / `envelope.type` for EventSource compatibility. Raw-`fetch` consumers (the SDK's `parseSseStream`) read everything off the JSON envelope and ignore the SSE preamble lines.
 
-| Event type                | Trigger                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `session_update`          | Any ACP `sessionUpdate` notification (LLM chunks, tool calls, usage)                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| `permission_request`      | Agent asked for tool approval                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| `permission_resolved`     | Some client voted on a permission via `POST /permission/:requestId`                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `permission_partial_vote` | (consensus only) A vote was recorded but quorum not yet reached. Carries `{requestId, sessionId, votesReceived, votesNeeded, quorum, optionTallies}`. Pre-flight `caps.features.permission_mediation`.                                                                                                                                                                                                                                                                                |
-| `permission_forbidden`    | A vote was rejected by the active policy (`designated` mismatch, `local-only` non-loopback, or `consensus` voter not in snapshot). Carries `{requestId, sessionId, clientId?, reason}`. Pre-flight `caps.features.permission_mediation`.                                                                                                                                                                                                                                              |
-| `model_switched`          | `POST /session/:id/model` succeeded                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| `model_switch_failed`     | `POST /session/:id/model` rejected                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `session_died`            | Agent child crashed unexpectedly. **Terminal: SSE stream closes after this frame; the session is gone from `byId`.** Subscribers should reconnect via `POST /session` to spawn a fresh one.                                                                                                                                                                                                                                                                                           |
-| `slow_client_warning`     | Subscriber-local: live frame backlog or live serialized-byte backlog ≥ 75% full. **Non-terminal** — the stream continues; the warning is a heads-up before eviction. Carries `{queueSize, maxQueued, lastEventId, queuedBytes?, maxQueuedBytes?, threshold?}` where `threshold` is `frames`, `bytes`, or `frames_and_bytes`. Fires ONCE per overflow episode; re-arms after both measurements drain below 37.5%. No `id` (synthetic). Pre-flight `caps.features.slow_client_warning`. |
-| `client_evicted`          | Subscriber-local: queue overflow. `reason` is `queue_overflow` for the live frame cap and `queue_bytes_overflow` for the live serialized-byte cap. **Terminal: SSE stream closes after this frame** (no `id` — synthetic). Other subscribers on the same session continue.                                                                                                                                                                                                            |
-| `stream_error`            | Daemon-side error during fan-out. **Terminal: SSE stream closes after this frame** (no `id` — synthetic).                                                                                                                                                                                                                                                                                                                                                                             |
+| Event type                | Trigger                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `session_update`          | Any ACP `sessionUpdate` notification (LLM chunks, tool calls, usage)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `permission_request`      | Agent asked for tool approval                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `permission_resolved`     | Some client voted on a permission via `POST /permission/:requestId`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `permission_partial_vote` | (consensus only) A vote was recorded but quorum not yet reached. Carries `{requestId, sessionId, votesReceived, votesNeeded, quorum, optionTallies}`. Pre-flight `caps.features.permission_mediation`.                                                                                                                                                                                                                                                                                                                                                                      |
+| `permission_forbidden`    | A vote was rejected by the active policy (`designated` mismatch, `local-only` non-loopback, or `consensus` voter not in snapshot). Carries `{requestId, sessionId, clientId?, reason}`. Pre-flight `caps.features.permission_mediation`.                                                                                                                                                                                                                                                                                                                                    |
+| `model_switched`          | `POST /session/:id/model` succeeded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `model_switch_failed`     | `POST /session/:id/model` rejected                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| `retry_status`            | Live model-retry backoff state changed. Active frame data: `{sessionId, active: true, attempt, maxRetries, delayMs, retryAt, statusCode?, phase?, errorMessage?}` (`phase` is `http` or `rate_limit`). Clear frame data: `{sessionId, active: false}`. Ephemeral in-memory state only — never written to session transcripts and dropped when the session or daemon restarts. The same optional `retryStatus` object appears on `GET /session/:id/status`, active workspace session rows, and the live-state snapshot; `POST /session/:id/retry-now` skips the active wait. |
+| `session_died`            | Agent child crashed unexpectedly. **Terminal: SSE stream closes after this frame; the session is gone from `byId`.** Subscribers should reconnect via `POST /session` to spawn a fresh one.                                                                                                                                                                                                                                                                                                                                                                                 |
+| `slow_client_warning`     | Subscriber-local: live frame backlog or live serialized-byte backlog ≥ 75% full. **Non-terminal** — the stream continues; the warning is a heads-up before eviction. Carries `{queueSize, maxQueued, lastEventId, queuedBytes?, maxQueuedBytes?, threshold?}` where `threshold` is `frames`, `bytes`, or `frames_and_bytes`. Fires ONCE per overflow episode; re-arms after both measurements drain below 37.5%. No `id` (synthetic). Pre-flight `caps.features.slow_client_warning`.                                                                                       |
+| `client_evicted`          | Subscriber-local: queue overflow. `reason` is `queue_overflow` for the live frame cap and `queue_bytes_overflow` for the live serialized-byte cap. **Terminal: SSE stream closes after this frame** (no `id` — synthetic). Other subscribers on the same session continue.                                                                                                                                                                                                                                                                                                  |
+| `stream_error`            | Daemon-side error during fan-out. **Terminal: SSE stream closes after this frame** (no `id` — synthetic).                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 
 Reconnect semantics:
 
