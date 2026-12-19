@@ -4,6 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type {
+  DaemonCreatePromptLinkRequest,
+  DaemonPromptLinkActor,
+  DaemonPromptLinkActorKind,
+  DaemonPromptLinkEvent,
+  DaemonPromptLinkEventKind,
+  DaemonPromptLinkEventRequest,
+  DaemonPromptLinkRecipientView,
+  DaemonPromptLinkRecord,
+  DaemonPromptLinksClient,
+  DaemonPromptLinksListResponse,
+  DaemonPromptLinkStatus,
+  DaemonPromptLinkUsageStage,
+} from './prompt-links.js';
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
 export {
   SESSION_SUPERVISOR_CATEGORIES,

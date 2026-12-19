@@ -195,6 +195,8 @@ export function classifyPromptRequest(
   delete forwardedBody['delivery'];
   delete forwardedBody['idempotencyKey'];
   delete forwardedBody['suppressInputHistory'];
+  delete forwardedBody['promptLinkId'];
+  delete forwardedBody['promptLinkEdited'];
   const forwardedMeta =
     typeof forwardedBody['_meta'] === 'object' &&
     forwardedBody['_meta'] !== null &&

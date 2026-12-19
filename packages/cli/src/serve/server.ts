@@ -215,6 +215,8 @@ import {
   registerGoalsRoutes,
   registerWorkspaceQualifiedGoalsRoutes,
 } from './routes/goals.js';
+import { PromptLinkStore } from './prompt-link-store.js';
+import { registerPromptLinksRoutes } from './routes/prompt-links.js';
 import { registerWorkspaceAgentRoutes } from './routes/workspace-agents.js';
 import { registerSessionAgentSquadRoutes } from './routes/session-agent-squads.js';
 import {
@@ -4084,6 +4086,9 @@ export function createServeApp(
     daemonLog,
     promptDeadlineMs: opts.promptDeadlineMs,
   });
+  const promptLinkStore = new PromptLinkStore({
+    onWarn: (msg, detail) => daemonLog?.warn(msg, detail),
+  });
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
     sessionArtifactsPersistenceAvailable:
       deps.sessionArtifactsPersistenceAvailable !== false,
@@ -4109,6 +4114,7 @@ export function createServeApp(
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
+    promptLinkStore,
     promptDeadlineMs: opts.promptDeadlineMs,
     sessionShellCommandEnabled,
     languageCodes,
@@ -4412,6 +4418,7 @@ export function createServeApp(
     workspaceRegistry,
     conversationRuntimeActivity,
   });
+  registerPromptLinksRoutes(app, { store: promptLinkStore, mutate, safeBody });
 
   // The primary workspace's /autofix-pr watches, read from the clone's files
   // (as `qwen autofix-pr status` lists them). Read-only.

@@ -5,13 +5,14 @@
  */
 
 import { readNavigationUrl } from './navigationUrl';
-import { inferStandaloneBasePath } from './sessionPath';
+import { buildSessionPathname, inferStandaloneBasePath } from './sessionPath';
 
 const HIDDEN_CHARACTER =
   /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u{E0000}-\u{E0FFF}]/u;
 const HIDDEN_CHARACTERS =
   /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u{E0000}-\u{E0FFF}]/gu;
-const MAX_PROMPT_LINK_LENGTH = 8000;
+export const MAX_PROMPT_LINK_LENGTH = 8000;
+export const PROMPT_LINK_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const TAG_END = 0xe007f;
 const RGI_TAG_SEQUENCES = ['🏴󠁧󠁢󠁥󠁮󠁧󠁿', '🏴󠁧󠁢󠁳󠁣󠁴󠁿', '🏴󠁧󠁢󠁷󠁬󠁳󠁿'];
 const MAX_RGI_TAG_SEQUENCE_LENGTH = Math.max(
@@ -23,6 +24,7 @@ export interface ParsedPromptLink {
   readonly workspaceId?: string;
   readonly text: string;
   readonly removed: number;
+  readonly linkId?: string;
 }
 
 export function promptLinkWorkspaceId(
@@ -122,19 +124,13 @@ function hasMalformedSessionPath(pathname: string): boolean {
   return sessionIndex !== segments.length - 2;
 }
 
-export function parsePromptLink(url: URL): ParsedPromptLink | undefined {
-  const values = new URLSearchParams(url.hash.slice(1)).getAll('prompt');
-  if (!values.length) return undefined;
-  const basePath = inferStandaloneBasePath(url.pathname);
-  const route = readNavigationUrl(url, basePath);
-  if (route?.page !== 'chat' || route.context) return undefined;
-  if (!route.sessionId && hasMalformedSessionPath(url.pathname)) {
-    return undefined;
-  }
-  const raw = values[0];
+export function sanitizePromptLinkText(raw: string): {
+  text: string;
+  removed: number;
+} {
   let removed = 0;
-  const text =
-    values.length !== 1 || raw.length > MAX_PROMPT_LINK_LENGTH
+  const cleaned =
+    raw.length > MAX_PROMPT_LINK_LENGTH
       ? ''
       : raw
           .replace(/\r\n?|[\u2028\u2029]/g, '\n')
@@ -166,19 +162,87 @@ export function parsePromptLink(url: URL): ParsedPromptLink | undefined {
           )
           .trim();
   return {
+    text: /^[!/]/u.test(cleaned) ? '' : cleaned,
+    removed,
+  };
+}
+
+export function buildTrackedPromptLinkUrl(
+  page: URL,
+  link: { id: string; workspaceId?: string; sessionId?: string },
+): string {
+  const url = new URL(page.origin);
+  url.pathname = buildSessionPathname(page.pathname, link.sessionId);
+  if (link.workspaceId) {
+    url.searchParams.set('workspace', link.workspaceId);
+  }
+  const hash = new URLSearchParams();
+  hash.set('promptLink', link.id);
+  url.hash = hash.toString();
+  return url.toString();
+}
+
+export function parsePromptLink(url: URL): ParsedPromptLink | undefined {
+  const hashParams = new URLSearchParams(url.hash.slice(1));
+  const inlineValues = hashParams.getAll('prompt');
+  const trackedValues = hashParams.getAll('promptLink');
+  if (!inlineValues.length && !trackedValues.length) return undefined;
+  const basePath = inferStandaloneBasePath(url.pathname);
+  const route = readNavigationUrl(url, basePath);
+  if (route?.page !== 'chat' || route.context) return undefined;
+  if (!route.sessionId && hasMalformedSessionPath(url.pathname)) {
+    return undefined;
+  }
+  if (inlineValues.length > 0 && trackedValues.length > 0) {
+    return {
+      sessionId: route.sessionId,
+      workspaceId: route.workspaceId,
+      text: '',
+      removed: 0,
+    };
+  }
+  if (trackedValues.length > 0) {
+    const id = trackedValues[0];
+    if (trackedValues.length !== 1 || !PROMPT_LINK_ID_RE.test(id)) {
+      return {
+        sessionId: route.sessionId,
+        workspaceId: route.workspaceId,
+        text: '',
+        removed: 0,
+      };
+    }
+    return {
+      sessionId: route.sessionId,
+      workspaceId: route.workspaceId,
+      text: '',
+      removed: 0,
+      linkId: id,
+    };
+  }
+  if (inlineValues.length !== 1) {
+    return {
+      sessionId: route.sessionId,
+      workspaceId: route.workspaceId,
+      text: '',
+      removed: 0,
+    };
+  }
+  const sanitized = sanitizePromptLinkText(inlineValues[0]);
+  return {
     sessionId: route.sessionId,
     workspaceId: route.workspaceId,
-    text: /^[!/]/u.test(text) ? '' : text,
-    removed,
+    text: sanitized.text,
+    removed: sanitized.removed,
   };
 }
 
 export function takePromptLink(): ParsedPromptLink | undefined {
   const url = new URL(window.location.href);
   const params = new URLSearchParams(url.hash.slice(1));
-  if (!params.has('prompt')) return undefined;
+  if (!params.has('prompt') && !params.has('promptLink')) return undefined;
   const link = parsePromptLink(url);
   params.delete('prompt');
+  params.delete('promptLink');
   url.hash = params.toString();
   window.history.replaceState(window.history.state, '', url);
   return link;

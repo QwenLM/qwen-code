@@ -1747,6 +1747,12 @@ export function createDaemonSessionActions({
         if (options?.suppressInputHistory) {
           promptRequest['suppressInputHistory'] = true;
         }
+        if (options?.promptLinkId) {
+          promptRequest['promptLinkId'] = options.promptLinkId;
+          if (options.promptLinkEdited !== undefined) {
+            promptRequest['promptLinkEdited'] = options.promptLinkEdited;
+          }
+        }
         let accepted: PromptAdmission;
         const guardedBeforeDispatch = options?.beforeDispatch
           ? (clientId: string | undefined): void | Promise<void> => {
@@ -2462,6 +2468,12 @@ export function createDaemonSessionActions({
         }
         if (options?.suppressInputHistory) {
           promptRequest['suppressInputHistory'] = true;
+        }
+        if (options?.promptLinkId) {
+          promptRequest['promptLinkId'] = options.promptLinkId;
+          if (options.promptLinkEdited !== undefined) {
+            promptRequest['promptLinkEdited'] = options.promptLinkEdited;
+          }
         }
         options?.onAdmissionStarted?.();
         let accepted: PromptAdmission;

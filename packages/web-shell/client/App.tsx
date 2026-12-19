@@ -660,7 +660,8 @@ import { AddWorkspaceDialog } from './components/dialogs/AddWorkspaceDialog';
 import { WorkspaceExecutionSelect } from './components/workspaces/WorkspaceExecutionSelect';
 import { WorkspaceAddStatusDialog } from './components/dialogs/WorkspaceAddStatusDialog';
 import { StandaloneContext } from './config/standalone';
-import { PromptLinkDialog } from './components/PromptLinkDialog';
+import { PromptLinkFeature } from './components/PromptLinkFeature';
+import { usePromptLinkAttribution } from './hooks/use-prompt-link-attribution';
 import { promptLinkWorkspaceId } from './utils/prompt-link';
 import {
   WorkspaceHostsEnabled,
@@ -4718,6 +4719,7 @@ export function App({
   const workspaceSwitchTokenRef = useRef<symbol | null>(null);
   // Changes before async session clearing updates connection state.
   const composerSourceVersionRef = useRef(0);
+  const promptLinkAttribution = usePromptLinkAttribution();
   const explicitWelcomeSelection = useRef<string | undefined>(undefined);
   type ScratchOutcomeState = 'clear' | 'refreshing' | 'awaiting-ack';
   const scratchOutcomeUnknownRef = useRef<ScratchOutcomeState>('clear');
@@ -14450,6 +14452,17 @@ export function App({
         sourceVersion: composerSourceVersionRef.current,
         writeBlockGeneration: sessionWriteBlockGenerationRef.current,
       };
+      const promptLinkMeta =
+        !opts?.suppressInputHistory && !opts?.source
+          ? promptLinkAttribution.resolveForSubmit(
+              opts?.submittedPrompt ?? text,
+              {
+                sourceVersion: admissionSource.sourceVersion,
+                sessionId: admissionSource.sessionId,
+                cwd: admissionSource.workspaceCwd,
+              },
+            )
+          : undefined;
       const admissionOwnerIsCurrent = (allocatedSessionId?: string) => {
         if (!appMountedRef.current) return false;
         const currentSessionId = connectionRef.current.sessionId;
@@ -14743,6 +14756,7 @@ export function App({
                 ...(opts?.idempotencyKey
                   ? { idempotencyKey: opts.idempotencyKey }
                   : {}),
+                ...(promptLinkMeta ?? {}),
                 ...(wrappedBeforeDetachedDispatch
                   ? {
                       beforeDetachedDispatch: wrappedBeforeDetachedDispatch,
@@ -14752,6 +14766,9 @@ export function App({
                   opts?.onAdmissionStarted?.(detachedSessionId);
                 },
                 onAdmitted: (admission) => {
+                  promptLinkAttribution.clearIfMatches(
+                    promptLinkMeta?.promptLinkId,
+                  );
                   if (detachedWorkspaceCwd) {
                     sessionCatalogController.promptAdmitted(
                       detachedWorkspaceCwd,
@@ -14961,6 +14978,7 @@ export function App({
           ...(opts?.idempotencyKey
             ? { idempotencyKey: opts.idempotencyKey }
             : {}),
+          ...(promptLinkMeta ?? {}),
           ...(wrappedBeforeDispatch
             ? { beforeDispatch: wrappedBeforeDispatch }
             : {}),
@@ -14972,6 +14990,7 @@ export function App({
           },
           onAdmitted: (admission) => {
             admitted = true;
+            promptLinkAttribution.clearIfMatches(promptLinkMeta?.promptLinkId);
             if (preserveComposer && admissionOwnerIsCurrent()) {
               disarmSubmittedPromptRetry();
               setShowRetryHint(false);
@@ -15079,6 +15098,7 @@ export function App({
       ensureSessionForPrompt,
       finishPromptPreparation,
       getComposerWorkspaceCwd,
+      promptLinkAttribution,
       reportError,
       refuseModelSetup,
       sessionCatalogController,
@@ -28141,34 +28161,40 @@ export function App({
           dir={languageDirection(selectedLanguage)}
         >
           <GeneratedUiRuntimeProvider>
+          <PromptLinkFeature
+            enabled={standalone && !managedMode}
+            sameOrigin={
+              !workspace.baseUrl || workspace.baseUrl === window.location.origin
+            }
+            client={workspace.client}
+            editor={editorRef}
+            sessionId={connection.sessionId}
+            cwd={composerWorkspaceCwd}
+            workspaceId={promptLinkWorkspaceId(
+              ordinaryWorkspaces,
+              composerWorkspaceCwd,
+            )}
+            version={composerSourceVersionRef.current}
+            getCurrentSourceVersion={() => composerSourceVersionRef.current}
+            ready={
+              connected &&
+              mainView === 'chat' &&
+              !activePanel &&
+              !isDisabled &&
+              !interactionBlocked &&
+              !approvalOverlayActive &&
+              !sessionWriteBlocked &&
+              hasComposerAttachments === false &&
+              !hasQueuedPrompts &&
+              (!workspace.baseUrl ||
+                workspace.baseUrl === window.location.origin) &&
+              (Boolean(connection.sessionId) || isChatEmptyState)
+            }
+            onAppliedTrackedLink={promptLinkAttribution.arm}
+            onClearTrackedAttribution={promptLinkAttribution.clear}
+            onOpenSession={(sid, scwd) => void loadSidebarSession(sid, scwd)}
+          >
           {mcpAppMessages.review}
-          {standalone && !managedMode && (
-            <PromptLinkDialog
-              editor={editorRef}
-              sessionId={connection.sessionId}
-              cwd={composerWorkspaceCwd}
-              workspaceId={promptLinkWorkspaceId(
-                ordinaryWorkspaces,
-                composerWorkspaceCwd,
-              )}
-              version={composerSourceVersionRef.current}
-              getCurrentSourceVersion={() => composerSourceVersionRef.current}
-              ready={
-                connected &&
-                mainView === 'chat' &&
-                !activePanel &&
-                !isDisabled &&
-                !interactionBlocked &&
-                !approvalOverlayActive &&
-                !sessionWriteBlocked &&
-                hasComposerAttachments === false &&
-                !hasQueuedPrompts &&
-                (!workspace.baseUrl ||
-                  workspace.baseUrl === window.location.origin) &&
-                (Boolean(connection.sessionId) || isChatEmptyState)
-              }
-            />
-          )}
           {capacityRecovery && <CapacityRecoveryDialog intent={capacityRecovery} onClose={capacityRecoveryDraft.onClose} onCancel={capacityRecoveryDraft.onCancel} />}
           {!onToast && (
             <ToastHost
@@ -31768,6 +31794,7 @@ export function App({
                 artifactPanelSlotEl,
               )}
           </div>
+          </PromptLinkFeature>
           </GeneratedUiRuntimeProvider>
         </div>
         <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />
