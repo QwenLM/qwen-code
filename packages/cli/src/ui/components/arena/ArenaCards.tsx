@@ -9,6 +9,7 @@ import { Box, Text } from 'ink';
 import { theme } from '../../semantic-colors.js';
 import { formatDuration } from '../../utils/formatters.js';
 import { getArenaStatusLabel } from '../../utils/displayUtils.js';
+import { sanitizeFilenameForDisplay } from '../../utils/textUtils.js';
 import type { ArenaAgentCardData } from '../../types.js';
 import type { ArenaDiffSummary } from '@qwen-code/qwen-code-core';
 
@@ -129,7 +130,7 @@ function formatFileList(files: string[] | undefined): string {
     files.length > MAX_FILE_LIST_ITEMS
       ? `, +${files.length - MAX_FILE_LIST_ITEMS} more`
       : '';
-  return `${visible.join(', ')}${suffix}`;
+  return `${visible.map(sanitizeFilenameForDisplay).join(', ')}${suffix}`;
 }
 
 function getAgentFiles(agent: ArenaAgentCardData): string[] {

@@ -10,6 +10,9 @@ import type {
   ArenaFileChangeSummary,
 } from './types.js';
 import { isSuccessStatus } from '../runtime/agent-types.js';
+import { unquoteCStylePath } from '../../utils/gitDiff.js';
+
+const DIFF_GIT_PREFIX = 'diff --git ';
 
 /**
  * Parse a unified git diff into file-level and aggregate line-change stats.
@@ -23,6 +26,7 @@ export function summarizeUnifiedDiff(
 
   const files: ArenaFileChangeSummary[] = [];
   let current: ArenaFileChangeSummary | undefined;
+  let inHunk = false;
 
   const finishFile = () => {
     if (!current) return;
@@ -39,18 +43,25 @@ export function summarizeUnifiedDiff(
   };
 
   for (const line of diff.split('\n')) {
-    const gitPath = parseDiffGitPath(line);
-    if (gitPath) {
+    // Hunk content is always prefixed, so this is a file boundary everywhere.
+    if (line.startsWith(DIFF_GIT_PREFIX)) {
       finishFile();
+      inHunk = false;
       current = {
-        path: gitPath,
+        path: parseDiffGitPath(line),
         additions: 0,
         deletions: 0,
       };
       continue;
     }
 
-    if (line.startsWith('+++ ')) {
+    if (line.startsWith('@@ ')) {
+      inHunk = true;
+      continue;
+    }
+
+    // Inside a hunk, `--- x` is a removed `-- x` line, not a file header.
+    if (!inHunk && line.startsWith('+++ ')) {
       const path = normalizeDiffPath(line.slice(4));
       if (path !== '/dev/null') {
         ensureFile(path);
@@ -58,7 +69,7 @@ export function summarizeUnifiedDiff(
       continue;
     }
 
-    if (line.startsWith('--- ')) {
+    if (!inHunk && line.startsWith('--- ')) {
       const path = normalizeDiffPath(line.slice(4));
       if (!current && path !== '/dev/null') {
         ensureFile(path);
@@ -117,25 +128,14 @@ function normalizeDiffPath(path: string): string {
   if (trimmed === '/dev/null') {
     return trimmed;
   }
-  return trimmed.replace(/^[ab]\//, '');
+  return unquoteCStylePath(trimmed).replace(/^[ab]\//, '');
 }
 
-function parseDiffGitPath(line: string): string | undefined {
-  const prefix = 'diff --git a/';
-  const separator = ' b/';
-  if (!line.startsWith(prefix)) {
-    return undefined;
-  }
-
+function parseDiffGitPath(line: string): string {
+  // Git quotes each path separately, so check how the new path is written.
+  const separator = line.endsWith('"') ? ' "b/' : ' b/';
   const separatorIndex = line.lastIndexOf(separator);
-  if (separatorIndex < prefix.length) {
-    return undefined;
-  }
-
-  const pathStart = separatorIndex + separator.length;
-  if (pathStart >= line.length) {
-    return undefined;
-  }
-
-  return line.slice(pathStart);
+  const pathStart =
+    separatorIndex < 0 ? DIFF_GIT_PREFIX.length : separatorIndex + 1;
+  return normalizeDiffPath(line.slice(pathStart));
 }

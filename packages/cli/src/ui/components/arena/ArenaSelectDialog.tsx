@@ -17,6 +17,7 @@ import { MessageType, type HistoryItemWithoutId } from '../../types.js';
 import type { UseHistoryManagerReturn } from '../../hooks/useHistoryManager.js';
 import { formatDuration } from '../../utils/formatters.js';
 import { getArenaStatusLabel } from '../../utils/displayUtils.js';
+import { sanitizeFilenameForDisplay } from '../../utils/textUtils.js';
 import { DescriptiveRadioButtonSelect } from '../shared/DescriptiveRadioButtonSelect.js';
 import type { DescriptiveRadioSelectItem } from '../shared/DescriptiveRadioButtonSelect.js';
 
@@ -371,7 +372,7 @@ function formatFileList(files: string[]): string {
     files.length > visible.length
       ? `, +${files.length - visible.length} more`
       : '';
-  return `${visible.join(', ')}${suffix}`;
+  return `${visible.map(sanitizeFilenameForDisplay).join(', ')}${suffix}`;
 }
 
 function getVisibleDiffLines(diff: string | undefined): string[] {
