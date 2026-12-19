@@ -1665,6 +1665,11 @@ export async function loadCliConfig(
     ...(bareMode || safeMode ? [] : (settings.tools?.exclude ?? [])),
   ];
 
+  // The deny entries the non-interactive step below adds itself, as opposed
+  // to the ones the user configured. A memory agent may write inside its own
+  // roots despite these (#15597).
+  const implicitExcludeTools: string[] = [];
+
   // argv.allowedTools adds allow rules (auto-approve).
   for (const t of argv.allowedTools ?? []) {
     if (t && !mergedAllow.includes(t)) mergedAllow.push(t);
@@ -1783,7 +1788,10 @@ export async function loadCliConfig(
     const denyUnlessAllowed = (toolName: ToolName): void => {
       if (!isExplicitlyAllowed(toolName)) {
         const name = toolName as string;
-        if (!mergedDeny.includes(name)) mergedDeny.push(name);
+        if (!mergedDeny.includes(name)) {
+          mergedDeny.push(name);
+          implicitExcludeTools.push(name);
+        }
       }
     };
 
@@ -2334,6 +2342,7 @@ export async function loadCliConfig(
         ? argv.allowedTools || undefined
         : argv.allowedTools || settings.tools?.allowed || undefined,
     excludeTools: mergedDeny,
+    implicitExcludeTools,
     disabledSlashCommands:
       disabledSlashCommands.length > 0 ? disabledSlashCommands : undefined,
     disabledSkillNamesProvider:

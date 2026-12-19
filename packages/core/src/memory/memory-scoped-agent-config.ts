@@ -69,6 +69,18 @@ function isScopedTool(
   );
 }
 
+function hasSessionDenyRule(
+  basePm: PermissionManager,
+  rawRule: string,
+): boolean {
+  return basePm
+    .listRules()
+    .some(
+      ({ rule, type, scope }) =>
+        type === 'deny' && scope === 'session' && rule.raw === rawRule,
+    );
+}
+
 function mergePermissionDecision(
   scopedDecision: PermissionDecision,
   baseDecision: PermissionDecision,
@@ -512,6 +524,9 @@ export function createMemoryScopedAgentConfig(
     owner,
   );
   const basePm = config.getPermissionManager?.();
+  const implicitExcludeTools = new Set(
+    config.getImplicitExcludeTools?.() ?? [],
+  );
   const scopedPm: MemoryScopedPermissionManager = {
     hasRelevantRules(ctx: PermissionCheckContext): boolean {
       return (
@@ -550,7 +565,31 @@ export function createMemoryScopedAgentConfig(
       const baseDecision = basePm.hasRelevantRules(ctx)
         ? await basePm.evaluate(ctx)
         : 'default';
-      return mergePermissionDecision(scopedDecision, baseDecision, opts);
+      // A one-shot run denies the write tools because it cannot prompt. That
+      // deny stands in for a prompt a write inside the memory roots never
+      // raises, so for such a write it is as good as absent. A deny the user
+      // configured sits ahead of it in the rule list and is the one matched.
+      const matchingDenyRule =
+        baseDecision === 'deny' &&
+        (ctx.toolName === ToolNames.EDIT ||
+          ctx.toolName === ToolNames.WRITE_FILE)
+          ? basePm.findMatchingDenyRule(ctx)
+          : undefined;
+      const hostDenyOnly =
+        matchingDenyRule !== undefined &&
+        implicitExcludeTools.has(matchingDenyRule) &&
+        // A PermissionRequest hook can deny a tool for this session in the
+        // same words; its rule is matched first and is not the host's.
+        !hasSessionDenyRule(basePm, matchingDenyRule);
+      if (!hostDenyOnly) {
+        return mergePermissionDecision(scopedDecision, baseDecision, opts);
+      }
+      // Without the host's deny, a rule the user configured that asks decides.
+      return mergePermissionDecision(
+        scopedDecision,
+        basePm.hasMatchingAskRule(ctx) ? 'ask' : 'default',
+        opts,
+      );
     },
     async isToolEnabled(
       toolName: string,

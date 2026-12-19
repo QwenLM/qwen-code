@@ -5544,6 +5544,35 @@ describe('Approval mode tool exclusion logic', () => {
     expect(excludedTools).toContain(ToolNames.WRITE_FILE);
   });
 
+  it('should record only the exclusions it added itself', async () => {
+    const implicit = async (settings: Settings, ...args: string[]) => {
+      process.argv = ['node', 'script.js', ...args];
+      const config = await loadCliConfig(
+        settings,
+        await parseArguments(),
+        undefined,
+        [],
+      );
+      return config.getImplicitExcludeTools();
+    };
+    const { SHELL, MONITOR, EDIT, WRITE_FILE } = ToolNames;
+    expect(await implicit({}, '-p', 'test')).toEqual([
+      SHELL,
+      MONITOR,
+      EDIT,
+      WRITE_FILE,
+    ]);
+    expect(
+      await implicit({}, '--approval-mode', 'auto-edit', '-p', 'test'),
+    ).toEqual([SHELL, MONITOR]);
+    expect(
+      await implicit({}, '--allowed-tools', 'write_file', '-p', 'test'),
+    ).toEqual([SHELL, MONITOR, EDIT]);
+    expect(
+      await implicit({ permissions: { deny: ['edit'] } }, '-p', 'test'),
+    ).toEqual([SHELL, MONITOR, WRITE_FILE]);
+  });
+
   it('should exclude all interactive tools in non-interactive mode with plan approval mode', async () => {
     process.argv = [
       'node',

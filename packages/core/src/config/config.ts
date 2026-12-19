@@ -1093,6 +1093,13 @@ export interface ConfigParameters {
   allowedTools?: string[];
   excludeTools?: string[];
   /**
+   * The entries of `excludeTools` the host added on its own, not from user
+   * configuration: a one-shot CLI run denies the write tools because it
+   * cannot prompt. A scoped permission manager may treat a deny that rests
+   * on nothing else as absent. Never includes a name the user denied.
+   */
+  implicitExcludeTools?: readonly string[];
+  /**
    * Pre-merged list of slash command names that should be hidden from the
    * CLI surface. Matched case-insensitively on the final (post-rename)
    * command name. Sourced from settings (`slashCommands.disabled`, UNION
@@ -2831,6 +2838,7 @@ export class Config {
   private readonly coreTools: string[] | undefined;
   private readonly allowedTools: string[] | undefined;
   private readonly excludeTools: string[] | undefined;
+  private readonly implicitExcludeTools: readonly string[];
   private readonly disabledSlashCommands: readonly string[];
   private readonly disabledSkillNamesProvider:
     | (() => ReadonlySet<string>)
@@ -3375,6 +3383,9 @@ export class Config {
     this.coreTools = params.coreTools;
     this.allowedTools = params.allowedTools;
     this.excludeTools = params.excludeTools;
+    this.implicitExcludeTools = Object.freeze([
+      ...(params.implicitExcludeTools ?? []),
+    ]);
     this.disabledSlashCommands = Object.freeze([
       ...(params.disabledSlashCommands ?? []),
     ]);
@@ -8748,6 +8759,10 @@ export class Config {
    */
   getEagerTools(): readonly string[] | undefined {
     return this.eagerTools;
+  }
+
+  getImplicitExcludeTools(): readonly string[] {
+    return this.implicitExcludeTools;
   }
 
   /**
