@@ -6071,33 +6071,14 @@ export const useLlmStream = (
                 : ``),
           );
         }
-        // Even though the wire-side submission is dropped, the tool DID
-        // run locally — `toolCallCount` and `skillsModifiedInSession`
-        // must reflect that. Without this, deduped skill-write tools
-        // (e.g. write_file under a project SKILLS path) would silently
-        // skip the `skillsModifiedInSession` flip that gates the
-        // skills-reload prompt at end-of-turn. Mirrors the
-        // `recordCompletedToolCall` loop below over `llmTools` —
-        // filter to the same shape (non-client-initiated) so client
-        // tools (which the original loop also skipped) stay skipped.
-        //
-        // Cancelled tools are also skipped: `dedupedTools` includes
-        // anything in a terminal state (success | error | cancelled),
-        // but cancelled means the tool never actually ran end-to-end —
-        // the `allToolsCancelled` branch below would have surfaced
-        // them via `addHistory + reportCancelled` rather than the
-        // completed-call metric, and the metric should match. Without
-        // this filter, a deduped + cancelled tool would inflate
-        // `toolCallCount` for a call that never produced a result
-        // (and could also flip `skillsModifiedInSession` for a
-        // never-executed skill-write).
+        // Dropped results can still represent a local skill write.
         for (const tc of dedupedTools) {
           if (tc.request.isClientInitiated) continue;
-          if (tc.status === 'cancelled' || tc.nativeAttemptsObserved) continue;
           if (countedByBatch(tc)) continue;
           llmClient?.recordCompletedToolCall(
             tc.request.name,
             tc.request.args as Record<string, unknown>,
+            { ...tc.response, status: tc.status, modelFacing: false },
           );
         }
         markToolsAsSubmitted(dedupedCallIds);
@@ -6568,12 +6549,14 @@ export const useLlmStream = (
       );
       if (shared && !promptId && shared.promptId) promptId = shared.promptId;
       for (const toolCall of llmTools) {
-        if (toolCall.nativeAttemptsObserved || countedByBatch(toolCall)) {
+        // The shared executor skips Mod calls: only their final result counts.
+        if (!toolCall.nativeAttemptsObserved && countedByBatch(toolCall)) {
           continue;
         }
         llmClient?.recordCompletedToolCall(
           toolCall.request.name,
           toolCall.request.args as Record<string, unknown>,
+          { ...toolCall.response, status: toolCall.status },
         );
       }
 

@@ -170,6 +170,11 @@ const reviewParams = (
   sessionId: 'sess',
   history: [userText('hi')],
   toolCallCount: 25,
+  experienceSignals: {
+    retryArc: false,
+    userSteer: false,
+    hasSubstantiveWork: true,
+  },
   threshold: 2,
   skillsModified: false,
   config: makeMockConfig(),
@@ -3689,6 +3694,30 @@ describe('MemoryManager', () => {
   });
 
   describe('scheduleSkillReview()', () => {
+    it.each([
+      [21, false, false, 'skipped'],
+      [4, true, false, 'skipped'],
+      [5, true, false, 'scheduled'],
+      [4, false, true, 'skipped'],
+      [5, false, true, 'scheduled'],
+    ] as const)(
+      'gates count=%i retry=%s steer=%s as %s',
+      async (toolCallCount, retryArc, userSteer, status) => {
+        const hasSubstantiveWork = false;
+        const result = new MemoryManager().scheduleSkillReview(
+          reviewParams('/project', {
+            toolCallCount,
+            threshold: 20,
+            experienceSignals: { retryArc, userSteer, hasSubstantiveWork },
+          }),
+        );
+        expect(result.status).toBe(status);
+        if (status === 'skipped') {
+          expect(result.skippedReason).toBe('below_threshold');
+        }
+        await result.promise;
+      },
+    );
     beforeEach(() => {
       vi.resetAllMocks();
       vi.mocked(runSkillReviewByAgent).mockResolvedValue({

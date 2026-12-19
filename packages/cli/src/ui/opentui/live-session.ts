@@ -1989,6 +1989,17 @@ async function* runLivePromptEvents(
               ? 'error'
               : 'ok',
       };
+      if (
+        !initialTool &&
+        call.nativeAttemptsObserved &&
+        finalResponses[index].responseParts.length &&
+        isCurrentSession()
+      ) {
+        client.recordCompletedToolCall(call.request.name, call.request.args, {
+          ...resp,
+          status: call.status,
+        });
+      }
       if (resp) responseParts.push(...finalResponses[index].responseParts);
     }
     // The batch's results: in request order and finalized, with the answers

@@ -57,9 +57,8 @@ export function createInkToolExecutor(
                     status: call.status,
                     request: call.request,
                     response: call.response,
-                    // The Mod tool middleware counts each native attempt,
-                    // and the TUI counts a cancelled call only where the
-                    // current path does (not when history answered it).
+                    // Ink records final Mod and cancelled results after
+                    // checking whether history already answered them.
                     recorded:
                       call.nativeAttemptsObserved === true ||
                       call.status === 'cancelled',

@@ -482,6 +482,7 @@ describe('useLlmStream', () => {
         () =>
           ({
             getToolSchemaList: vi.fn(() => []),
+            getTool: vi.fn(),
             getAllToolNames: vi.fn(() => []),
           }) as any,
       ),
@@ -11750,14 +11751,12 @@ describe('useLlmStream', () => {
       expect(mockMarkToolsAsSubmitted).toHaveBeenCalledWith(['call_race_A']);
     });
 
-    // The deduped tool DID run locally — `recordCompletedToolCall` must
-    // still fire so toolCallCount / skillsModifiedInSession reflect it,
-    // even though the wire-side submission is dropped. Regression guard:
-    // an earlier version filtered deduped tools out of `llmTools`
-    // without recording, skipping the metric increment.
-    expect(client.recordCompletedToolCall).toHaveBeenCalledWith('read_file', {
-      path: '/tmp/x.txt',
-    });
+    // Preserve local write protection without counting the dropped result.
+    expect(client.recordCompletedToolCall).toHaveBeenCalledWith(
+      'read_file',
+      { path: '/tmp/x.txt' },
+      expect.objectContaining({ modelFacing: false }),
+    );
 
     // Widening `replaceableTools` to every deduped tool -- i.e. dropping
     // the `synthesizedRepairCallIds.has(...)` filter -- turns this red:
@@ -11919,9 +11918,11 @@ describe('useLlmStream', () => {
     );
     // …and the scheduler bookkeeping still reflects the executed tool.
     expect(mockMarkToolsAsSubmitted).toHaveBeenCalledWith(['call_15297']);
-    expect(client.recordCompletedToolCall).toHaveBeenCalledWith('edit', {
-      path: '/tmp/x.txt',
-    });
+    expect(client.recordCompletedToolCall).toHaveBeenCalledWith(
+      'edit',
+      { path: '/tmp/x.txt' },
+      expect.objectContaining({ modelFacing: false }),
+    );
     // Replacement keeps the pair closed in place — no extra send.
     expect(mockSendMessageStream).not.toHaveBeenCalled();
   });
@@ -12007,11 +12008,13 @@ describe('useLlmStream', () => {
     expect(client.replaceSynthesizedToolResponse).not.toHaveBeenCalled();
     expect(recordToolResult).not.toHaveBeenCalled();
     // The dedup bookkeeping still runs, so the scheduler unblocks and the
-    // locally executed tool is still counted.
+    // local write is still protected.
     expect(mockMarkToolsAsSubmitted).toHaveBeenCalledWith(['call_15297']);
-    expect(client.recordCompletedToolCall).toHaveBeenCalledWith('edit', {
-      path: '/tmp/x.txt',
-    });
+    expect(client.recordCompletedToolCall).toHaveBeenCalledWith(
+      'edit',
+      { path: '/tmp/x.txt' },
+      expect.objectContaining({ modelFacing: false }),
+    );
     expect(mockSendMessageStream).not.toHaveBeenCalled();
   });
 
@@ -12097,15 +12100,7 @@ describe('useLlmStream', () => {
     expect(mockSendMessageStream).not.toHaveBeenCalled();
   });
 
-  it('skips recordCompletedToolCall for deduped CANCELLED tools (telemetry parity)', async () => {
-    // A deduped tool with status='cancelled' never actually produced
-    // model-visible output — counting it via `recordCompletedToolCall`
-    // (which increments toolCallCount and can flip
-    // skillsModifiedInSession on a skill-write path) would inflate the
-    // metric for a call that never ran end-to-end. Dedup must skip
-    // BOTH client-initiated (already skipped) AND cancelled tools,
-    // while still calling `markToolsAsSubmitted` so the scheduler
-    // unblocks.
+  it('forwards cancelled local writes without model-facing evidence', async () => {
     const cancelledDedupedTool = {
       request: {
         callId: 'call_dedup_cancelled',
@@ -12223,8 +12218,11 @@ describe('useLlmStream', () => {
       ]);
     });
 
-    // Telemetry NOT incremented — the cancelled filter held.
-    expect(client.recordCompletedToolCall).not.toHaveBeenCalled();
+    expect(client.recordCompletedToolCall).toHaveBeenCalledWith(
+      'write_file',
+      cancelledDedupedTool.request.args,
+      expect.objectContaining({ status: 'cancelled', modelFacing: false }),
+    );
   });
 
   it('runs Race A dedup BEFORE the active-stream early-return (regression guard)', async () => {
@@ -25641,6 +25639,7 @@ describe('useLlmStream', () => {
             },
           ],
           resultDisplay: `${request.callId} done`,
+          executionStatus: 'success' as const,
           error: undefined,
           errorType: undefined,
         },
@@ -25799,13 +25798,20 @@ describe('useLlmStream', () => {
         ]);
       });
 
-      it('does not count a call the Mod tool middleware already counted', async () => {
+      it('counts the final accepted Mod result exactly once', async () => {
+        const { LlmClient } = await import(
+          '@qwen-code/qwen-code-core/core/client.js'
+        );
+        const realClient = new LlmClient(mockConfig);
         completeBatches(true);
         rounds(
           [toolRequest('read_a')],
           [{ type: ServerLlmEventType.Content, value: 'Read.' }],
         );
         const { result, client } = renderTestHook();
+        vi.mocked(client.recordCompletedToolCall).mockImplementation(
+          realClient.recordCompletedToolCall.bind(realClient),
+        );
 
         await act(async () => {
           await result.current.submitQuery('Read the file.');
@@ -25814,7 +25820,16 @@ describe('useLlmStream', () => {
         await waitFor(() => {
           expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
         });
-        expect(client.recordCompletedToolCall).not.toHaveBeenCalled();
+        expect(client.recordCompletedToolCall).toHaveBeenCalledExactlyOnceWith(
+          'read_file',
+          expect.anything(),
+          expect.objectContaining({ callId: 'read_a', status: 'success' }),
+        );
+        expect(realClient['toolCallCount']).toBe(0);
+        realClient.acceptCompletedToolResults(
+          mockSendMessageStream.mock.calls[1][0],
+        );
+        expect(realClient['toolCallCount']).toBe(1);
       });
 
       const completeBatchesWith = (
@@ -26813,7 +26828,7 @@ describe('useLlmStream', () => {
           },
         );
 
-      it('does not count a cancelled call that history already answered', async () => {
+      it('marks a cancelled call that history already answered as local', async () => {
         cancelBatches();
         rounds([toolRequest('read_a'), toolRequest('read_b')]);
         const client = mockConfig.getLlmClient();
@@ -26827,13 +26842,23 @@ describe('useLlmStream', () => {
         });
 
         await waitFor(() => {
-          expect(client.recordCompletedToolCall).toHaveBeenCalledTimes(1);
+          expect(client.recordCompletedToolCall).toHaveBeenCalledTimes(2);
         });
+        expect(client.recordCompletedToolCall).toHaveBeenCalledWith(
+          'read_file',
+          expect.anything(),
+          expect.objectContaining({
+            callId: 'read_a',
+            status: 'cancelled',
+            modelFacing: false,
+          }),
+        );
         expect(client.recordCompletedToolCall).toHaveBeenCalledWith(
           'read_file',
           {
             file_path: '/test/dir/read_b.txt',
           },
+          expect.objectContaining({ callId: 'read_b' }),
         );
       });
 
@@ -27287,6 +27312,7 @@ describe('useLlmStream', () => {
           ).toHaveBeenCalledExactlyOnceWith(
             (planEntry ? entry : read).value.name,
             (planEntry ? entry : read).value.args,
+            expect.objectContaining({ status: 'success' }),
           );
           expect(mockSendMessageStream).toHaveBeenCalledTimes(2);
         },

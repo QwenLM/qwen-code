@@ -430,6 +430,7 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
                   ? 'cancelled'
                   : 'success',
               response: {
+                callId: c.callId,
                 responseParts: [
                   {
                     functionResponse: {
@@ -877,6 +878,17 @@ describe('livePromptEvents', () => {
     const [parts, metadata] = recordToolResult.mock.calls[0];
     expect(metadata.responseParts).toBeUndefined();
     expect(metadata.executionStatus).toBe('not_started');
+    expect(
+      config.getGeminiClient().recordCompletedToolCall,
+    ).toHaveBeenCalledWith(
+      request.name,
+      request.args,
+      expect.objectContaining({
+        callId: request.callId,
+        executionStatus: 'not_started',
+        status: 'success',
+      }),
+    );
     expect(JSON.stringify(parts)).not.toContain(output);
     expect(JSON.stringify(parts).length).toBeLessThan(1500);
     expect(stream.mock.calls[1][0]).toEqual(parts);

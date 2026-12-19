@@ -4973,6 +4973,7 @@ describe('runNonInteractive', () => {
     expect(mockLlmClient.recordCompletedToolCall).toHaveBeenCalledWith(
       'testTool',
       { arg1: 'value1' },
+      expect.objectContaining({ status: 'success' }),
     );
     // Verify getPendingMemoryTaskPromises is called at the end of the session.
     expect(mockLlmClient.getPendingMemoryTaskPromises).toHaveBeenCalled();

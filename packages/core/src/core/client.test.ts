@@ -57,7 +57,11 @@ import { BaseLlmClient } from './baseLlmClient.js';
 import { MemoryManager } from '../memory/manager.js';
 import { getAutoMemorySnapshot } from '../memory/request-context.js';
 import { buildAgentContentGeneratorConfig } from '../models/content-generator-config.js';
-import { LlmChat, userContentPushSnapshotKey } from './llm-chat.js';
+import {
+  LlmChat,
+  userContentPushSnapshotKey,
+  userContentPushAcceptedKey,
+} from './llm-chat.js';
 import { WorkflowModeContext } from './workflow-mode.js';
 import { DEFAULT_TOKEN_LIMIT } from './tokenLimits.js';
 import type { Config } from '../config/config.js';
@@ -620,6 +624,14 @@ const publishPushSnapshot = (request: unknown, pushCount: number) => {
   (request as Record<PropertyKey, unknown>)[userContentPushSnapshotKey] =
     pushCount;
 };
+
+const completed = (callId: string) => ({
+  callId,
+  executionStatus: 'success' as const,
+  error: undefined,
+  errorType: undefined,
+  resultDisplay: undefined,
+});
 
 /** A Stop-hook bus request that blocks once with `reason`, then allows. */
 const blockStopOnce = (reason = 'Keep working') =>
@@ -5496,7 +5508,7 @@ describe('Gemini Client (client.ts)', () => {
     });
 
     it('clears recently completed tools', async () => {
-      client.recordCompletedToolCall('read_file');
+      client.recordCompletedToolCall('read_file', undefined, completed('read'));
 
       await client.resetChat();
 
@@ -8760,7 +8772,11 @@ Other open files:
         strategy: 'semantic',
       });
 
-      client.recordCompletedToolCall('mcp__ata__article-list-query');
+      client.recordCompletedToolCall(
+        'mcp__ata__article-list-query',
+        undefined,
+        completed('mcp'),
+      );
 
       await helloTurn('Please answer tersely', 'prompt-id-memory');
 
@@ -11648,8 +11664,8 @@ Other open files:
           taskId: 'task-1',
           promise,
         });
-        // Bump toolCallCount above 0 to verify it resets.
         client['toolCallCount'] = 5;
+        client['experienceSignals'].userSteer = true;
 
         await run(
           [{ text: 'trigger review' }],
@@ -11657,16 +11673,16 @@ Other open files:
         );
 
         expect(client['toolCallCount']).toBe(0);
+        expect(client['experienceSignals'].userSteer).toBe(false);
         expect(client['pendingMemoryTaskPromises'].length).toBeGreaterThan(0);
 
         // Resolve promise so there are no dangling promises.
         resolveFn({ metadata: { touchedSkillFiles: ['skill.md'] } });
       });
 
-      it('should reset toolCallCount when review is already_running and count exceeds threshold', async () => {
+      it('retains new evidence while a previous review runs', async () => {
         skipReview('already_running', 'task-inflight');
-        // Counter above the threshold (20) must reset to prevent an
-        // immediate cascade.
+        client['experienceSignals'].retryArc = true;
         client['toolCallCount'] = 20 + 5;
 
         await run(
@@ -11674,7 +11690,8 @@ Other open files:
           'prompt-id-autoskill-inflight',
         );
 
-        expect(client['toolCallCount']).toBe(0);
+        expect(client['toolCallCount']).toBe(25);
+        expect(client['experienceSignals'].retryArc).toBe(true);
       });
 
       it('should always reset skillsModifiedInSession after scheduleSkillReview check', async () => {
@@ -11705,12 +11722,15 @@ Other open files:
     });
 
     describe('recordCompletedToolCall', () => {
-      it('should increment toolCallCount on each call', () => {
+      it('counts each accepted result once', async () => {
+        client.recordCompletedToolCall('read_file', undefined, completed('a'));
         expect(client['toolCallCount']).toBe(0);
-        client.recordCompletedToolCall('read_file');
+        const result = content('user', fnResponse('read_file', {}, 'a'));
+        await client.addHistory(result);
+        await client.addHistory(result);
         expect(client['toolCallCount']).toBe(1);
-        client.recordCompletedToolCall('write_file');
-        expect(client['toolCallCount']).toBe(2);
+        await client.resetChat();
+        expect(client['recordedExperienceCallIds'].size).toBe(0);
       });
 
       it.each([
@@ -11744,7 +11764,7 @@ Other open files:
         );
         expect(client['skillsModifiedInSession']).toBe(false);
 
-        client.recordCompletedToolCall(tool, args);
+        client.recordCompletedToolCall(tool, args, completed('write'));
 
         expect(client['skillsModifiedInSession']).toBe(modified);
       });
@@ -15410,6 +15430,9 @@ Other open files:
         mockTurnRunFn.mockImplementation(
           (_model, request, _signal, _prepared, runOptions: TurnRunOptions) => {
             publishPushSnapshot(request, pushes.n);
+            Object.defineProperty(request, userContentPushAcceptedKey, {
+              value: request,
+            });
             pushes.n = 1;
             runOptions?.onStreamReady?.();
             expect(onAdmitted).toHaveBeenCalledOnce();
@@ -15425,6 +15448,7 @@ Other open files:
 
         expect(steer.accept).toHaveBeenCalledOnce();
         expect(steer.restore).not.toHaveBeenCalled();
+        expect(client['experienceSignals'].userSteer).toBe(true);
       });
 
       it('settles an attached steer before content events reach the consumer', async () => {
@@ -15584,6 +15608,7 @@ Other open files:
         ).rejects.toThrow('setup failed after push rollback');
 
         expectRestored(steer);
+        expect(client['experienceSignals'].userSteer).toBe(false);
       });
 
       it('restores an attached steer when a concurrent push lands in the pre-push window and this send exits before pushing', async () => {

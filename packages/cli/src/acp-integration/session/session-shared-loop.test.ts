@@ -719,6 +719,7 @@ describe('Session', () => {
       expect(send).toHaveBeenCalledTimes(2);
       const [parts, , , options] = send.mock.calls[1];
       expect(options).toMatchObject({ type: core.SendMessageType.ToolResult });
+      expect(options).not.toHaveProperty('hasMidTurnUserInput', true);
       expect(
         (parts as Part[]).map((part) => part.functionResponse?.id),
       ).toContain('call-read');
@@ -1435,6 +1436,10 @@ describe('Session', () => {
       expect(JSON.stringify(send.mock.calls[1][0])).not.toContain(
         'block this message',
       );
+      expect(send.mock.calls[1][3]).toMatchObject({
+        type: core.SendMessageType.ToolResult,
+        hasMidTurnUserInput: true,
+      });
       expect(agentText()).toContain(
         '✗ **UserPromptSubmit blocked**: steering declined',
       );

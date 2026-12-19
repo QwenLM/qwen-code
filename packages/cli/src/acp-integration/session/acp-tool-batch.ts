@@ -820,7 +820,10 @@ export async function runAcpToolBatch(
           }
           if (result && result.response.executionStatus !== 'not_started') {
             const { name, args } = result.executionRequest;
-            config.getLlmClient().recordCompletedToolCall(name, args);
+            config.getLlmClient().recordCompletedToolCall(name, args, {
+              ...result.response,
+              status: result.status,
+            });
           }
         }
         seen.add(request.callId);

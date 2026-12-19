@@ -26,6 +26,7 @@ import type {
   GenerateContentResponse,
   Part,
   PartListUnion,
+  PartUnion,
   Tool,
 } from '@google/genai';
 import { ImageGenerationReminder } from './image-generation-reminder.js';
@@ -98,6 +99,7 @@ import {
   type ChatCompressionObserverOptions,
   type RepairOrphanedToolUseOptions,
   userContentPushSnapshotKey,
+  userContentPushAcceptedKey,
 } from './llm-chat.js';
 import {
   findRestorableAskUserQuestion,
@@ -142,6 +144,14 @@ import type {
 // Tools
 import type { RelevantAutoMemoryPromptResult } from '../memory/manager.js';
 import { AUTO_SKILL_THRESHOLD } from '../memory/manager.js';
+import {
+  accumulateRetryBatch,
+  classifyToolExperience,
+  didToolCallProduceWork,
+  isSubstantiveToolCall,
+  type CompletedToolOutcome,
+  type ExperienceSignals,
+} from '../memory/experience-signals.js';
 import {
   renderAutoMemoryFocusedSubtree,
   toAutoMemoryRef,
@@ -533,6 +543,8 @@ export interface SendMessageOptions {
   getSteerInput?: (signal: AbortSignal) => Promise<SteerInput | undefined>;
   /** Steer lease already appended to this request, settled after history push. */
   steerInput?: SteerInput;
+  /** ACP can deliver user input with tool results without a steer lease. */
+  hasMidTurnUserInput?: boolean;
   /** Display text for notification messages (persisted for session resume). */
   notificationDisplayText?: string;
   /** Todo work chain that owns this automatic turn, when it is related. */
@@ -792,6 +804,24 @@ export class LlmClient {
   private readonly stopHookChains = new Map<string, StopHookChain>();
   private toolCallCount = 0;
   private skillsModifiedInSession = false;
+  private experienceSignals: ExperienceSignals = {
+    retryArc: false,
+    userSteer: false,
+    hasSubstantiveWork: false,
+  };
+  private readonly failedExperienceToolNames = new Set<string>();
+  private readonly recordedExperienceCallIds = new Map<
+    string,
+    'local-write' | 'final'
+  >();
+  private readonly pendingExperienceOutcomes = new Map<
+    string,
+    {
+      toolName: string;
+      outcome: 'success' | 'failure' | null;
+      substantive: boolean;
+    }
+  >();
   private readonly gitStatusState = new ClientGitStatusState();
   private readonly surfacedRelevantAutoMemoryPaths = new Set<string>();
   private shutdownRequested = false;
@@ -997,6 +1027,7 @@ export class LlmClient {
       return;
     }
     this.interactionStartTypes.clear();
+    this.resetToolExperience();
 
     // Check if we're resuming from a previous session
     if (restoreRuntime) {
@@ -1121,6 +1152,7 @@ export class LlmClient {
 
   async addHistory(content: Content) {
     this.getChat().addHistory(content);
+    this.acceptCompletedToolResults(content.parts ?? []);
   }
 
   /**
@@ -2331,11 +2363,11 @@ export class LlmClient {
     }
 
     this.initializedSessionId = undefined;
+    this.resetToolExperience();
     this.surfacedRelevantAutoMemoryPaths.clear();
     this.gitStatusState.invalidate();
     this.lastApiCompletionTimestamp = null;
     this.lastHookMicrocompactionTimestamp = null;
-    this.recentCompletedToolNames = [];
     this.interactionStartTypes.clear();
     // startChat() rewrites the chat to its initial state. Any prior
     // read_file tool results the FileReadCache still tracks are no
@@ -3269,6 +3301,7 @@ export class LlmClient {
             history,
             this.config.getChatRecordingService(),
             uiTelemetryService,
+            this.recordedExperienceCallIds,
           ),
       );
       chat.setSystemInstructionResolver(
@@ -3562,11 +3595,11 @@ export class LlmClient {
       return;
     }
 
-    // autoSkill counts tool calls and can trigger on both UserQuery and
-    // ToolResult turns so the threshold can fire mid-session.
+    // Retry can finish a window accepted before the previous provider failed.
     if (
       messageType === SendMessageType.UserQuery ||
-      messageType === SendMessageType.ToolResult
+      messageType === SendMessageType.ToolResult ||
+      messageType === SendMessageType.Retry
     ) {
       const projectRoot = this.config.getProjectRoot();
       const sessionId = this.config.getSessionId();
@@ -3581,15 +3614,15 @@ export class LlmClient {
           history,
           config: this.config,
           toolCallCount: this.toolCallCount,
+          experienceSignals: { ...this.experienceSignals },
           skillsModified: this.skillsModifiedInSession,
           enabled: autoSkillEnabled,
           threshold: AUTO_SKILL_THRESHOLD,
           confirmBeforePersist: this.config.getAutoSkillConfirmEnabled(),
         });
         if (skillReviewResult.status === 'scheduled') {
-          // Reset tool-call counter when a review is dispatched so the next
-          // review only fires after a full new threshold worth of tool calls.
-          this.toolCallCount = 0;
+          // Each dispatch consumes its window; later work needs fresh evidence.
+          this.resetSkillReviewWindow();
           if (skillReviewResult.promise) {
             this.pendingMemoryTaskPromises.push(
               skillReviewResult.promise
@@ -3606,16 +3639,8 @@ export class LlmClient {
                 }),
             );
           }
-        } else if (
-          skillReviewResult.status === 'skipped' &&
-          skillReviewResult.skippedReason === 'already_running' &&
-          this.toolCallCount >= AUTO_SKILL_THRESHOLD
-        ) {
-          // A review is already in-flight; reset the counter so that when the
-          // current review completes the next call doesn't immediately trigger
-          // another review without accumulating a fresh threshold of tool calls.
-          this.toolCallCount = 0;
         }
+        // In-flight reviews snapshot older history; keep newly accumulated work.
         // Always reset the skills-modified flag after the scheduleSkillReview
         // check, regardless of whether a review was dispatched. This prevents
         // a deadlock where skillsModifiedInSession stays true forever: when
@@ -3750,22 +3775,96 @@ export class LlmClient {
     );
   }
 
+  private resetToolExperience(): void {
+    this.resetSkillReviewWindow();
+    this.pendingExperienceOutcomes.clear();
+    this.recordedExperienceCallIds.clear();
+    this.skillsModifiedInSession = false;
+    this.recentCompletedToolNames = [];
+  }
+
+  private resetSkillReviewWindow(): void {
+    // Pending results and dedup IDs outlive the consumed review window.
+    this.toolCallCount = 0;
+    this.experienceSignals = {
+      retryArc: false,
+      userSteer: false,
+      hasSubstantiveWork: false,
+    };
+    this.failedExperienceToolNames.clear();
+  }
+
+  acceptCompletedToolResults(
+    parts: readonly PartUnion[],
+    userSteer = false,
+  ): void {
+    this.experienceSignals.userSteer ||= userSteer;
+    if (!this.pendingExperienceOutcomes.size) return;
+    const accepted = [];
+    for (const part of parts) {
+      const id =
+        typeof part === 'string' ? undefined : part.functionResponse?.id;
+      if (!id) continue;
+      const entry = this.pendingExperienceOutcomes.get(id);
+      if (!entry) continue;
+      this.pendingExperienceOutcomes.delete(id);
+      this.toolCallCount += 1;
+      this.experienceSignals.hasSubstantiveWork ||= entry.substantive;
+      accepted.push(entry);
+    }
+    this.experienceSignals.retryArc =
+      accumulateRetryBatch(this.failedExperienceToolNames, accepted) ||
+      this.experienceSignals.retryArc;
+  }
+
   recordCompletedToolCall(
     toolName: string,
-    args?: Record<string, unknown>,
+    args: Record<string, unknown> | undefined,
+    response: CompletedToolOutcome,
   ): void {
-    this.rememberCompletedToolName(toolName);
-
-    if (args && SKILL_WRITE_TOOL_NAMES.has(toolName)) {
-      const filePath = args['file_path'] ?? args['path'] ?? args['target_file'];
-      if (
-        typeof filePath === 'string' &&
-        isProjectSkillPath(filePath, this.config.getProjectRoot())
-      ) {
-        this.skillsModifiedInSession = true;
+    // A native Mod write and the final result share an ID.
+    const previous = this.recordedExperienceCallIds.get(response.callId);
+    if (previous === 'final' || (previous && response.modelFacing === false))
+      return;
+    if (
+      response.executionStatus === 'success' ||
+      response.executionStatus === 'error' ||
+      response.executionStatus === 'cancelled'
+    ) {
+      if (response.modelFacing !== false) {
+        this.recordedExperienceCallIds.set(response.callId, 'final');
+      }
+      // Cancellation cannot undo a skill write that already reached disk.
+      if (!previous && args && SKILL_WRITE_TOOL_NAMES.has(toolName)) {
+        const filePath =
+          args['file_path'] ?? args['path'] ?? args['target_file'];
+        if (
+          typeof filePath === 'string' &&
+          isProjectSkillPath(filePath, this.config.getProjectRoot())
+        ) {
+          this.skillsModifiedInSession = true;
+          if (response.modelFacing === false) {
+            this.recordedExperienceCallIds.set(response.callId, 'local-write');
+          }
+        }
       }
     }
-    this.toolCallCount += 1;
+    if (
+      response.modelFacing === false ||
+      response.status === 'cancelled' ||
+      response.executionStatus === 'cancelled'
+    )
+      return;
+    this.rememberCompletedToolName(toolName);
+    if (!didToolCallProduceWork(response)) return;
+    this.pendingExperienceOutcomes.set(response.callId, {
+      toolName,
+      outcome: classifyToolExperience(toolName, response),
+      substantive: isSubstantiveToolCall(
+        toolName,
+        this.config.getToolRegistry().getTool(toolName)?.kind,
+      ),
+    });
   }
 
   private rememberCompletedToolName(toolName: string): void {
@@ -4368,16 +4467,33 @@ export class LlmClient {
     // that exits before the publish never pushed, so it settles by
     // unconditional restore. `pushInitiated` tracks whether the send ever
     // reached `turn.run`; exits before it settle the same way.
-    let attachedSnapshotSource: readonly unknown[] | undefined;
-    const attachedPushSnapshot = (): number | undefined => {
-      const published = attachedSnapshotSource
-        ? (attachedSnapshotSource as unknown as Record<PropertyKey, unknown>)[
-            userContentPushSnapshotKey
-          ]
-        : undefined;
+    let attachedSnapshotSource:
+      | (readonly PartUnion[] & {
+          [userContentPushSnapshotKey]?: number;
+          [userContentPushAcceptedKey]?: Part[];
+        })
+      | undefined;
+    const attachedPushSnapshot = () => {
+      const published = attachedSnapshotSource?.[userContentPushSnapshotKey];
       return typeof published === 'number' ? published : undefined;
     };
     let pushInitiated = false;
+    let experienceInputRecorded = false;
+    const experienceSessionId = this.config.getSessionId();
+    const recordAcceptedExperienceInput = () => {
+      if (experienceInputRecorded) return;
+      const acceptedParts =
+        attachedSnapshotSource?.[userContentPushAcceptedKey];
+      if (acceptedParts && this.config.getSessionId() === experienceSessionId) {
+        experienceInputRecorded = true;
+        this.acceptCompletedToolResults(
+          acceptedParts,
+          messageType === SendMessageType.Steer ||
+            options?.hasMidTurnUserInput ||
+            (attachedSteerInput?.parts.length ?? 0) > 0,
+        );
+      }
+    };
     // Async hook blocks attached to this send's request; settled in the finally
     // by the push snapshot (retained for the next send if the push never landed).
     const attachedAsyncHookParts: Array<{ text: string }> = [];
@@ -5841,6 +5957,7 @@ export class LlmClient {
       const capCountedCallIds = new Set<string>();
       try {
         for await (const event of resultStream) {
+          recordAcceptedExperienceInput();
           const acceptsModelInput =
             event.type === LlmEventType.Content ||
             event.type === LlmEventType.Thought ||
@@ -6041,6 +6158,7 @@ export class LlmClient {
       agentOutput.commitResponse(
         hasToolCalls || turn.pendingToolCalls.length > 0,
       );
+      recordAcceptedExperienceInput();
       for (const goalEvent of signal.aborted
         ? await finalizeInterruptedGoalTurn()
         : takePendingGoalEvents()) {
@@ -6625,6 +6743,7 @@ export class LlmClient {
         );
       }
       closeGoalStateEvents();
+      recordAcceptedExperienceInput();
       if (pushInitiated) {
         // Snapshot published by the chat ⇒ compare against it; no snapshot
         // ⇒ the send exited before its push site (no await between the

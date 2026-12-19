@@ -603,6 +603,7 @@ import {
   unsentMessageToKeep,
 } from './unsent-message.js';
 import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js';
+import { userContentPushAcceptedKey } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import {
   buildContinuationPromptId,
   deriveLedgerTurnKey,
@@ -2253,6 +2254,7 @@ export class Session implements SessionContext {
   // batch so a transient stall can't silently lose them. See
   // `#drainMidTurnUserMessages`.
   private midTurnRecoveredMessages: DrainedMidTurnMessage[] = [];
+  private readonly midTurnInputParts = new WeakSet<Part>();
   // The turn the user asked to send queued input now for. Cleared whenever a
   // drain request goes out, since that request takes everything queued before
   // it; a request left over from an earlier turn never matches a later one.
@@ -9221,6 +9223,11 @@ export class Session implements SessionContext {
           promptId,
           options: {
             type: roundType,
+            ...(message.parts?.some((part) =>
+              this.midTurnInputParts.has(part),
+            ) && {
+              hasMidTurnUserInput: true,
+            }),
             modelOverride: round.modelOverride,
             stopPolicies: round.stopPolicies,
             toolCallPreparations: true,
@@ -11704,6 +11711,7 @@ export class Session implements SessionContext {
       },
     };
     const goalPermit = goalTurnContext.getStore();
+    const experienceSessionId = this.config.getSessionId();
     // Mid-turn automatic continuations rewrite the prompt id with a
     // guard/stop-hook/background-result/mid-turn suffix; the ledger must keep
     // the turn's base key so a continuation does not reset the turn's consumed
@@ -11755,6 +11763,17 @@ export class Session implements SessionContext {
     } catch (error) {
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
       throw error;
+    } finally {
+      // LlmChat publishes the receipt during setup, before returning the iterator.
+      const accepted = (
+        message as Part[] & { [userContentPushAcceptedKey]?: Part[] }
+      )[userContentPushAcceptedKey];
+      if (accepted && this.config.getSessionId() === experienceSessionId) {
+        llmClient.acceptCompletedToolResults(
+          accepted,
+          message.some((part) => this.midTurnInputParts.has(part)),
+        );
+      }
     }
     if (!sourceStream) {
       llmClient.discardManagedAutoMemoryRecallDelivery(memoryDelivery);
@@ -12902,6 +12921,8 @@ export class Session implements SessionContext {
           if (references.length > 0) built.push(...references);
         }
       }
+      // Track the admitted input across foreground and background sends.
+      this.midTurnInputParts.add(built[0]);
       recordMidTurnMessage(
         this.config.getChatRecordingService(),
         message,
@@ -17850,6 +17871,8 @@ export class Session implements SessionContext {
     };
     let producerObserved = false;
     let terminalStatus: 'success' | 'error' | 'cancelled' | undefined;
+    let completedResultDisplay: ToolResultDisplay | undefined;
+    let terminalErrorType: ToolErrorType | undefined;
     // Released when the call ends, however it ends, as the core scheduler does.
     let builtInvocation:
       | Pick<
@@ -18051,6 +18074,7 @@ export class Session implements SessionContext {
     ) => {
       executionStatus = opts.executionStatus;
       terminalStatus = opts.status;
+      terminalErrorType = opts.errorType;
       finishToolLifecycle(opts.status);
       spanError = opts.status === 'error' ? error.message : undefined;
       toolSpanState.recordEarlyError({
@@ -20504,6 +20528,7 @@ export class Session implements SessionContext {
                 }
               }
               executeReturned = true;
+              completedResultDisplay = toolResult.returnDisplay;
               try {
                 settledArtifacts = toolResult.artifacts;
               } catch {
@@ -21164,8 +21189,19 @@ export class Session implements SessionContext {
             debugLogger.warn('Tool invocation resource cleanup failed:', error);
           });
       }
-      if (terminalStatus && terminalStatus !== 'cancelled') {
-        this.config.getLlmClient().recordCompletedToolCall(toolName, args);
+      if (terminalStatus) {
+        this.config.getLlmClient().recordCompletedToolCall(toolName, args, {
+          callId,
+          executionStatus,
+          error:
+            terminalStatus === 'error'
+              ? new Error(spanError ?? 'Tool execution failed')
+              : undefined,
+          status: terminalStatus,
+          modelFacing: !codeModeContext && !appExecution,
+          errorType: terminalErrorType ?? executionErrorType,
+          resultDisplay: completedResultDisplay,
+        });
       }
       toolSpanState.end(activeToolSpan, terminalStatus, spanError);
     }

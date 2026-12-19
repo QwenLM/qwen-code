@@ -1989,6 +1989,9 @@ describe('Session', () => {
           expect(mockLlmClient.recordCompletedToolCall).toHaveBeenCalledWith(
             target.name,
             { title: 'Cache-safe tools' },
+            expect.objectContaining({
+              status: outcome === 'success' ? 'success' : 'error',
+            }),
           );
         },
       );
