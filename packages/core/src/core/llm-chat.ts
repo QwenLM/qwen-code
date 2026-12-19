@@ -2325,9 +2325,11 @@ export class LlmChat {
   private lastPromptTokenCount = 0;
   private lastPromptTokenCountIsEstimated = false;
   /**
-   * This chat's last successful usage report, kept only to size the next
-   * send's tool results (#2566): the route it came from, its prompt+output
-   * tokens and the exact history it covered, and consumed by every dispatch.
+   * This chat's last successful usage report, kept to size the next send's
+   * tool results (#2566): the route it came from, its prompt+output tokens and
+   * the exact history it covered, and consumed by every dispatch. So it is set
+   * only while the latest reply is one that reported usage, which a recovery
+   * send checks before it relaxes its output floor (#15486).
    * The route key and the history length/identity-prefix predicate reject an
    * anchor whose history moved out from under it; the clears at
    * `setLastPromptTokenCount` and at dispatch are load-bearing instead, because
@@ -5879,11 +5881,17 @@ export class LlmChat {
               countBasedRecoveryEstimate,
               unpaddedWalkRecoveryEstimate + ESTIMATE_CLAMP_OVERHEAD_PAD,
             );
-            // As on the first send: a count that already covers the walk
-            // carries the overhead the pad stands for, so the pad must not
-            // also cap the floor (#15486). Without such a count, the padded
-            // walk still does.
+            // Usage reported by the reply that was just cut covers everything
+            // sent and that reply, so the pad must not also cap the floor
+            // (#15486). Any other count can miss the reply, or the system
+            // instruction and tools, and still exceed the walk. Nothing here
+            // recovers an overflow as the first send does, so the padded walk
+            // then keeps capping the floor, as it does for a count below the
+            // walk.
+            const cutReplyReportedUsage =
+              self.toolBudgetUsageAnchor !== undefined;
             const floorRecoveryPromptEstimate =
+              cutReplyReportedUsage &&
               countBasedRecoveryEstimate >= unpaddedWalkRecoveryEstimate
                 ? countBasedRecoveryEstimate
                 : undefined;

@@ -1483,6 +1483,105 @@ describe('LlmChat post-compaction prompt count (#15486)', async () => {
       );
     });
 
+    it.each([
+      // The count was compacted from a history walk, so it misses the
+      // instructions and tools as well as the reply.
+      ['compacted from a walk', 4_805, 'summary'],
+      // The count carries them, as one compacted from provider usage does,
+      // and misses only the reply.
+      ['compacted from provider usage', 9_500, 'z'.repeat(4_000)],
+    ] as const)(
+      'keeps capping a recovery floor by the padded walk when the cut reply reports no usage and the count was %s (#15486)',
+      async (_case, count, summary) => {
+        // 16K window, about 8,500 tokens of instructions and tools. The count
+        // still exceeds the walk, so comparing the two does not show that it
+        // misses the ~3,900-token reply. The loop has no overflow recovery, so
+        // a 4,000 floor here would overflow the window and end the reply.
+        mockGeneratorConfig({
+          model: 'claude-sonnet-4-6',
+          contextWindowSize: 16_000,
+        });
+        mockCompressOnce(
+          compressed(25_668, count, [userText(summary), modelText('ok')]),
+          noop(count),
+        );
+        serveStreams(
+          streamOf(textChunk('p'.repeat(15_600), 'MAX_TOKENS')),
+          textStream(' …and done.'),
+        );
+        const tools: Tool[] = [
+          {
+            functionDeclarations: [
+              { name: 'lookup', description: 'd'.repeat(2_500 * 4) },
+            ],
+          },
+        ];
+        const target = newChat({
+          history: [userText('history'), modelText('response')],
+          chatConfig: { systemInstruction: 's'.repeat(6_000 * 4), tools },
+        });
+        await target.tryCompress('prompt-recovery-no-usage-setup', true);
+
+        await drain(
+          await sendOn(
+            'claude-sonnet-4-6',
+            'hi',
+            'prompt-recovery-no-usage',
+            target,
+          ),
+        );
+
+        expectStreamCalls(2);
+        // The first send may relax its floor: an overflow there is recovered.
+        expect(requestAt(0).config?.maxOutputTokens).toBe(
+          MIN_CLAMPED_OUTPUT_TOKENS,
+        );
+        const recovery = requestAt(1) as {
+          contents: Content[];
+          config: GenerateContentConfig & { maxOutputTokens: number };
+        };
+        expect(recovery.config.maxOutputTokens).toBe(1);
+        expect(
+          estimateContentTokens(recovery.contents) +
+            estimateSystemInstructionTokens(recovery.config.systemInstruction) +
+            estimateToolTokens(recovery.config.tools) +
+            recovery.config.maxOutputTokens,
+        ).toBeLessThanOrEqual(16_000);
+      },
+    );
+
+    it('stops relaxing the recovery floor once a continuation reports no usage (#15486)', async () => {
+      // The first reply reports usage, so the first continuation is sized from
+      // it. That continuation is cut too and reports none: the count is still a
+      // provider count, but it no longer covers the latest reply.
+      mockGeneratorConfig({
+        model: 'claude-sonnet-4-6',
+        contextWindowSize: 16_000,
+      });
+      mockCompress(noop(5_000));
+      serveStreams(
+        streamOf(
+          textChunk('partial essay…', 'MAX_TOKENS', {
+            promptTokenCount: 5_000,
+            totalTokenCount: 9_000,
+          }),
+        ),
+        streamOf(textChunk('q'.repeat(16_000), 'MAX_TOKENS')),
+        textStream(' …and done.'),
+      );
+
+      chat.setLastPromptTokenCount(5_000);
+      await drain(
+        await sendOn('claude-sonnet-4-6', 'hi', 'prompt-recovery-stale-loop'),
+      );
+
+      expectStreamCalls(3);
+      expect(requestAt(1).config?.maxOutputTokens).toBe(
+        MIN_CLAMPED_OUTPUT_TOKENS,
+      );
+      expect(requestAt(2).config?.maxOutputTokens).toBe(1);
+    });
+
     it('caps a recovery floor by the count when the count-based estimate equals the walk (#15486)', async () => {
       // The guard is inclusive. A first run measures the walk the recovery
       // sees and its recovery message; a second run reports usage that makes

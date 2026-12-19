@@ -111,9 +111,10 @@ export function outputClampMargin(contextWindowSize: number): TokenCount {
  * count already carries. If such a count still misses overhead, a real
  * prompt above `window − MIN_CLAMPED_OUTPUT_TOKENS` gets a context-overflow
  * 400 instead of a max_tokens 1 reply that ends the turn. On a first send
- * reactive overflow recovery handles it; a recovery send after a truncated
- * reply ends the reply with the text written so far. A fresh history walk
- * (count 0) passes no `floorPromptTokens` and keeps the strict invariant.
+ * reactive overflow recovery handles it. A recovery send after a truncated
+ * reply has no such recovery, so it passes `floorPromptTokens` only when that
+ * reply reported usage. A fresh history walk (count 0) passes none and keeps
+ * the strict invariant.
  *
  * @param outputCeiling - Upper bound on the request: the user's explicit
  *   max_tokens when set, else `min(tokenLimit(model,'output'),
