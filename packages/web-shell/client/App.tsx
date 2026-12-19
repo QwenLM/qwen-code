@@ -584,6 +584,7 @@ import {
 import { ScheduledTasksDialog } from './components/dialogs/ScheduledTasksDialog';
 import { GoalsDialog } from './components/dialogs/GoalsDialog';
 import { AutofixPrWatchesDialog } from './components/dialogs/AutofixPrWatchesDialog';
+import * as prPanel from './components/pr-panel/use-pr-panel-integration';
 import {
   AutofixPrContext,
   type AutofixPrContextValue,
@@ -2190,6 +2191,7 @@ type PersistedArtifactPanelTab =
       Extract<ArtifactPanelTab, { kind: 'change_overview' }>,
       'id' | 'kind' | 'title' | 'workspaceCwd' | 'workspaceId' | 'sessionId'
     >
+  | prPanel.PrPanelTabData
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'token_usage' }>,
       'id' | 'kind' | 'title' | 'sessionId' | 'closeWithPane'
@@ -2547,6 +2549,8 @@ function parsePersistedArtifactPanelTab(
           : {}),
         sessionId: tab['sessionId'],
       } as PersistedArtifactPanelTab;
+    case 'pr':
+      return prPanel.parsePersistedPrTab(tab, common);
     case 'token_usage':
     case 'context_usage':
       if (typeof tab['sessionId'] !== 'string') return;
@@ -2754,6 +2758,8 @@ function serializeArtifactPanelTabs(
             sessionId: tab.sessionId,
           },
         ];
+      case 'pr':
+        return [prPanel.serializePersistedPrTab(tab)];
       case 'pending': {
         const common = {
           id,
@@ -8641,6 +8647,12 @@ export function App({
                   // tab saved without a session picks up the live one via the
                   // session-id reconciliation effect.
                   return tab;
+                case 'pr':
+                  return prPanel.restorePrPanelTab(
+                    tab,
+                    workspaceCapabilitiesRef.current?.features,
+                    managedModeRef.current,
+                  );
               }
             },
           ),
@@ -24611,6 +24623,21 @@ export function App({
     },
     [expandMobileComposerIfCollapsed],
   );
+  const prPanelIntegration = prPanel.usePrPanelIntegration({
+    managedMode,
+    activeWorkspaceCwd,
+    activeSessionId: connection.sessionId,
+    artifactPanelOpenRef,
+    useFloatingArtifactPanel,
+    getDefaultPanelWidth: getDefaultReviewPanelWidth,
+    setArtifactPanelTabs,
+    setActiveArtifactPanelTabId,
+    setArtifactPanelWidth,
+    setArtifactPanelOpen,
+    setArtifactPanelFullscreen,
+    closeArtifactPanel,
+    onReturnToEditor: handleReturnToEditor,
+  });
   const handleCanScrollToBottomChange = useCallback(
     (canScrollToBottom: boolean) => {
       setCanScrollMessageListToBottom(canScrollToBottom);
@@ -28142,6 +28169,7 @@ export function App({
               split panes, subagent detail, drawer) — no toggle remains. */}
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
+          <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
@@ -31804,6 +31832,7 @@ export function App({
         </UsageNavigation.Provider>
         </ModelHealthEnabledContext.Provider>
         </WorkspaceRuntimeContext.Provider>
+        </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>
         </WebShellPortalRootContext.Provider>
