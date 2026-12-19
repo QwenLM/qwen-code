@@ -1,0 +1,558 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
+import {
+  HOSTNAME_RE,
+  isOwnerRepo,
+  normalizeGhHostForUrl,
+} from '../review/lib/gh.js';
+import { gitOpt } from '../review/lib/git.js';
+import { AutofixCiRefusal } from './refusal.js';
+import {
+  CI_GUARD_LIMITS,
+  DEFAULT_CI_GUARD_CONFIG,
+  DEFAULT_PROTECTED_PATHS,
+  type AutofixCiState,
+  type CiGuardConfig,
+  type CiGuardFixStrategy,
+  type CiGuardMode,
+} from './types.js';
+
+const NO_FOLLOW =
+  typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+const MAX_STATE_BYTES = 1024 * 1024;
+const STALE_LOCK_MS = 30 * 60 * 1000;
+
+export interface AutofixCiPaths {
+  root: string;
+  tmpDir: string;
+  slug: string;
+  statePath: string;
+  lockPath: string;
+  briefPath: string;
+  logPath: string;
+}
+
+export function branchSlug(branch: string): string {
+  const cleaned = branch
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+  const hash = createHash('sha256')
+    .update(branch.trim())
+    .digest('hex')
+    .slice(0, 6);
+  return `${cleaned || 'branch'}-${hash}`;
+}
+
+export function autofixCiPaths(root: string, branch: string): AutofixCiPaths {
+  const realRoot = realpathSync.native(root);
+  const tmpDir = join(realRoot, '.qwen', 'tmp');
+  const slug = branchSlug(branch);
+  return {
+    root: realRoot,
+    tmpDir,
+    slug,
+    statePath: join(tmpDir, `autofix-ci-${slug}-state.json`),
+    lockPath: join(tmpDir, `autofix-ci-${slug}.lock`),
+    briefPath: join(tmpDir, `autofix-ci-${slug}-brief.md`),
+    logPath: join(tmpDir, `autofix-ci-${slug}-ci.log`),
+  };
+}
+
+export function worktreePathForSignature(
+  paths: AutofixCiPaths,
+  sig12: string,
+): string {
+  const safeSig = sig12.replace(/[^a-f0-9]/gi, '').slice(0, 8) || 'unknown';
+  return join(paths.tmpDir, `autofix-ci-${paths.slug}-${safeSig}`);
+}
+
+export function resolveCloneRoot(cwd?: string): string {
+  const target = cwd ? resolve(cwd) : process.cwd();
+  const common = gitOpt('-C', target, 'rev-parse', '--git-common-dir');
+  if (common) {
+    const commonAbs = resolve(target, common);
+    const parent = dirname(commonAbs);
+    try {
+      if (lstatSync(join(parent, '.git')).isDirectory()) {
+        return realpathSync.native(parent);
+      }
+    } catch {
+      // Bare or non-standard layout: fall through to --show-toplevel.
+    }
+  }
+  const top = gitOpt('-C', target, 'rev-parse', '--show-toplevel');
+  if (top) return realpathSync.native(top);
+  throw new AutofixCiRefusal(
+    'not_git_repo',
+    `Directory is not inside a Git repository: ${target}`,
+  );
+}
+
+export function readRegularJsonFile(filePath: string): unknown | null {
+  let fd: number;
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | NO_FOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_STATE_BYTES) return null;
+    const raw = readFileSync(fd, 'utf8');
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function clampInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.trunc(value)));
+}
+
+function stringList(value: unknown, fallback: readonly string[]): string[] {
+  if (!Array.isArray(value)) return [...fallback];
+  return value
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+function parseMode(value: unknown, fallback: CiGuardMode): CiGuardMode {
+  if (
+    value === 'triage_only' ||
+    value === 'draft_pr' ||
+    value === 'draft_pr_and_watch'
+  ) {
+    return value;
+  }
+  return fallback;
+}
+
+function parseFixStrategy(
+  value: unknown,
+  fallback: CiGuardFixStrategy,
+): CiGuardFixStrategy {
+  if (
+    value === 'fix_or_revert' ||
+    value === 'fix_only' ||
+    value === 'revert_only'
+  ) {
+    return value;
+  }
+  return fallback;
+}
+
+function readSettingsCiGuardBlock(
+  settingsPath: string,
+): Record<string, unknown> | null {
+  const parsed = readRegularJsonFile(settingsPath);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const block = (parsed as Record<string, unknown>)['ciGuard'];
+  if (!block || typeof block !== 'object' || Array.isArray(block)) {
+    return null;
+  }
+  return block as Record<string, unknown>;
+}
+
+/**
+ * Loads effective `ciGuard` configuration from user settings (`~/.qwen/settings.json`),
+ * workspace settings (`<root>/.qwen/settings.json`), and explicit CLI/runtime overrides.
+ * Applies hard safety clamps so untrusted workspace config cannot silently weaken core limits.
+ */
+export function loadCiGuardConfig(
+  root: string,
+  overrides: Partial<CiGuardConfig> = {},
+): CiGuardConfig {
+  const qwenHome = process.env['QWEN_HOME']?.trim()
+    ? resolve(process.env['QWEN_HOME']!.trim())
+    : join(homedir(), '.qwen');
+  const userBlock = readSettingsCiGuardBlock(join(qwenHome, 'settings.json'));
+  const workspaceBlock = readSettingsCiGuardBlock(
+    join(root, '.qwen', 'settings.json'),
+  );
+
+  const merged: Record<string, unknown> = {
+    ...(userBlock ?? {}),
+    ...(workspaceBlock ?? {}),
+    ...overrides,
+  };
+
+  // Security: workspace config may tighten or append protectedPaths, never remove
+  // the user/default protected paths unless explicitly set at operator/user scope
+  // or via explicit CLI override.
+  const userProtected =
+    userBlock && Array.isArray(userBlock['protectedPaths'])
+      ? stringList(userBlock['protectedPaths'], DEFAULT_PROTECTED_PATHS)
+      : [...DEFAULT_PROTECTED_PATHS];
+  const workspaceProtected =
+    workspaceBlock && Array.isArray(workspaceBlock['protectedPaths'])
+      ? stringList(workspaceBlock['protectedPaths'], [])
+      : [];
+  const effectiveProtected =
+    overrides.protectedPaths !== undefined
+      ? stringList(overrides.protectedPaths, [])
+      : [...new Set([...userProtected, ...workspaceProtected])];
+
+  return {
+    enabled:
+      typeof merged['enabled'] === 'boolean'
+        ? merged['enabled']
+        : DEFAULT_CI_GUARD_CONFIG.enabled,
+    branch:
+      typeof merged['branch'] === 'string'
+        ? merged['branch'].trim()
+        : DEFAULT_CI_GUARD_CONFIG.branch,
+    workflows: stringList(
+      merged['workflows'],
+      DEFAULT_CI_GUARD_CONFIG.workflows,
+    ),
+    ignoreWorkflows: stringList(
+      merged['ignoreWorkflows'],
+      DEFAULT_CI_GUARD_CONFIG.ignoreWorkflows,
+    ),
+    pollIntervalMinutes: clampInt(
+      merged['pollIntervalMinutes'],
+      DEFAULT_CI_GUARD_CONFIG.pollIntervalMinutes,
+      CI_GUARD_LIMITS.minPollIntervalMinutes,
+      CI_GUARD_LIMITS.maxPollIntervalMinutes,
+    ),
+    mode: parseMode(merged['mode'], DEFAULT_CI_GUARD_CONFIG.mode),
+    fixStrategy: parseFixStrategy(
+      merged['fixStrategy'],
+      DEFAULT_CI_GUARD_CONFIG.fixStrategy,
+    ),
+    maxOpenFixPrs: clampInt(
+      merged['maxOpenFixPrs'],
+      DEFAULT_CI_GUARD_CONFIG.maxOpenFixPrs,
+      CI_GUARD_LIMITS.minMaxOpenFixPrs,
+      CI_GUARD_LIMITS.maxMaxOpenFixPrs,
+    ),
+    maxChangedFiles: clampInt(
+      merged['maxChangedFiles'],
+      DEFAULT_CI_GUARD_CONFIG.maxChangedFiles,
+      CI_GUARD_LIMITS.minMaxChangedFiles,
+      CI_GUARD_LIMITS.maxMaxChangedFiles,
+    ),
+    maxNetLines: clampInt(
+      merged['maxNetLines'],
+      DEFAULT_CI_GUARD_CONFIG.maxNetLines,
+      CI_GUARD_LIMITS.minMaxNetLines,
+      CI_GUARD_LIMITS.maxMaxNetLines,
+    ),
+    protectedPaths: effectiveProtected,
+    autoRerunInfra:
+      typeof merged['autoRerunInfra'] === 'boolean'
+        ? merged['autoRerunInfra']
+        : DEFAULT_CI_GUARD_CONFIG.autoRerunInfra,
+    infraFailurePatterns: stringList(
+      merged['infraFailurePatterns'],
+      DEFAULT_CI_GUARD_CONFIG.infraFailurePatterns,
+    ),
+    pushRemote:
+      typeof merged['pushRemote'] === 'string' && merged['pushRemote'].trim()
+        ? merged['pushRemote'].trim()
+        : DEFAULT_CI_GUARD_CONFIG.pushRemote,
+    closeStaleDraftOnGreen:
+      typeof merged['closeStaleDraftOnGreen'] === 'boolean'
+        ? merged['closeStaleDraftOnGreen']
+        : DEFAULT_CI_GUARD_CONFIG.closeStaleDraftOnGreen,
+  };
+}
+
+export function readCiState(statePath: string): AutofixCiState | null {
+  const raw = readRegularJsonFile(statePath);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj['version'] !== 1) return null;
+  if (
+    typeof obj['host'] !== 'string' ||
+    typeof obj['owner'] !== 'string' ||
+    typeof obj['repo'] !== 'string' ||
+    typeof obj['branch'] !== 'string'
+  ) {
+    return null;
+  }
+  return {
+    version: 1,
+    host: obj['host'],
+    owner: obj['owner'],
+    repo: obj['repo'],
+    branch: obj['branch'],
+    remote: typeof obj['remote'] === 'string' ? obj['remote'] : 'origin',
+    lastProbe: obj['lastProbe'] as AutofixCiState['lastProbe'],
+    activeWorktree: obj['activeWorktree'] as AutofixCiState['activeWorktree'],
+    rerunRunIds: Array.isArray(obj['rerunRunIds'])
+      ? (obj['rerunRunIds'] as number[]).filter(
+          (id) => typeof id === 'number' && Number.isSafeInteger(id),
+        )
+      : [],
+    attempts: Array.isArray(obj['attempts'])
+      ? (obj['attempts'] as AutofixCiState['attempts'])
+      : [],
+    openFixPrs: Array.isArray(obj['openFixPrs'])
+      ? (obj['openFixPrs'] as AutofixCiState['openFixPrs'])
+      : [],
+  };
+}
+
+export function writeCiState(statePath: string, state: AutofixCiState): void {
+  mkdirSync(dirname(statePath), { recursive: true });
+  const capped: AutofixCiState = {
+    ...state,
+    rerunRunIds: state.rerunRunIds.slice(-100),
+    attempts: state.attempts.slice(-50),
+    openFixPrs: state.openFixPrs.slice(-20),
+  };
+  atomicWriteFileSync(statePath, `${JSON.stringify(capped, null, 2)}\n`);
+}
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM';
+  }
+}
+
+export async function withCiGuardLock<T>(
+  paths: AutofixCiPaths,
+  fn: () => T | Promise<T>,
+): Promise<T> {
+  mkdirSync(paths.tmpDir, { recursive: true });
+  let acquired = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(
+        paths.lockPath,
+        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NO_FOLLOW,
+        0o600,
+      );
+      try {
+        writeFileSync(
+          fd,
+          JSON.stringify({ pid: process.pid, at: new Date().toISOString() }),
+        );
+      } finally {
+        closeSync(fd);
+      }
+      acquired = true;
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err;
+      // Check for stale lock from a dead process or past stale threshold.
+      let stale = false;
+      try {
+        const st = statSync(paths.lockPath);
+        if (Date.now() - st.mtimeMs > STALE_LOCK_MS) {
+          stale = true;
+        } else {
+          const content = readRegularJsonFile(paths.lockPath) as {
+            pid?: number;
+          } | null;
+          if (
+            content &&
+            typeof content.pid === 'number' &&
+            !isProcessAlive(content.pid)
+          ) {
+            stale = true;
+          }
+        }
+      } catch {
+        stale = true;
+      }
+      if (stale) {
+        try {
+          unlinkSync(paths.lockPath);
+        } catch {
+          // Another process raced to remove it.
+        }
+        continue;
+      }
+      throw new AutofixCiRefusal(
+        'busy',
+        `Another autofix-ci operation holds the lock at ${paths.lockPath}`,
+      );
+    }
+  }
+  if (!acquired) {
+    throw new AutofixCiRefusal(
+      'busy',
+      `Could not acquire autofix-ci lock at ${paths.lockPath}`,
+    );
+  }
+  try {
+    return await fn();
+  } finally {
+    try {
+      rmSync(paths.lockPath, { force: true });
+    } catch {
+      // Best-effort cleanup.
+    }
+  }
+}
+
+export interface ResolvedGitHubRepo {
+  host: string;
+  owner: string;
+  repo: string;
+  remote: string;
+}
+
+export function parseGitHubRemoteUrl(
+  remoteUrl: string,
+): { host: string; owner: string; repo: string } | null {
+  const trimmed = remoteUrl.trim();
+  // SSH SCP-like: git@github.com:owner/repo.git
+  const scp =
+    /^(?:[^@\s]+@)?([^:/\s]+):([^/\s]+)\/([^/\s]+?)(?:\.git)?\/?$/.exec(
+      trimmed,
+    );
+  if (scp) {
+    const host = normalizeGhHostForUrl(scp[1]!);
+    const ownerRepo = `${scp[2]!}/${scp[3]!}`;
+    if (HOSTNAME_RE.test(host) && isOwnerRepo(ownerRepo)) {
+      return { host, owner: scp[2]!, repo: scp[3]! };
+    }
+  }
+  // HTTPS / SSH URL: https://github.com/owner/repo.git
+  try {
+    const url = new URL(trimmed);
+    const host = normalizeGhHostForUrl(url.host);
+    const segments = url.pathname
+      .replace(/^\/+|\/+$/g, '')
+      .replace(/\.git$/i, '')
+      .split('/');
+    if (segments.length === 2) {
+      const ownerRepo = `${segments[0]!}/${segments[1]!}`;
+      if (HOSTNAME_RE.test(host) && isOwnerRepo(ownerRepo)) {
+        return { host, owner: segments[0]!, repo: segments[1]! };
+      }
+    }
+  } catch {
+    // Not a parseable URL.
+  }
+  return null;
+}
+
+export function resolveGitHubRepo(
+  root: string,
+  opts: { repo?: string; host?: string; remote?: string } = {},
+): ResolvedGitHubRepo {
+  const remoteCandidates = opts.remote ? [opts.remote] : ['upstream', 'origin'];
+  let matchedRemote = 'origin';
+  let fromRemote: { host: string; owner: string; repo: string } | null = null;
+  for (const name of remoteCandidates) {
+    const url = gitOpt('-C', root, 'remote', 'get-url', name);
+    if (!url) continue;
+    const parsed = parseGitHubRemoteUrl(url);
+    if (parsed) {
+      matchedRemote = name;
+      fromRemote = parsed;
+      break;
+    }
+  }
+
+  if (opts.repo) {
+    if (!isOwnerRepo(opts.repo)) {
+      throw new AutofixCiRefusal(
+        'invalid_config',
+        `Invalid --repo value "${opts.repo}"; expected owner/repo`,
+      );
+    }
+    const [owner, repo] = opts.repo.split('/') as [string, string];
+    const host = opts.host
+      ? normalizeGhHostForUrl(opts.host)
+      : (fromRemote?.host ?? 'github.com');
+    if (!HOSTNAME_RE.test(host)) {
+      throw new AutofixCiRefusal(
+        'invalid_config',
+        `Invalid --host "${opts.host}"`,
+      );
+    }
+    return { host, owner, repo, remote: matchedRemote };
+  }
+
+  if (!fromRemote) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      'Could not resolve GitHub owner/repo from git remotes; pass --repo owner/repo',
+    );
+  }
+  const host = opts.host ? normalizeGhHostForUrl(opts.host) : fromRemote.host;
+  if (!HOSTNAME_RE.test(host)) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      `Invalid --host "${opts.host}"`,
+    );
+  }
+  return {
+    host,
+    owner: fromRemote.owner,
+    repo: fromRemote.repo,
+    remote: matchedRemote,
+  };
+}
+
+export function detectLocalDefaultBranch(
+  root: string,
+  remote: string,
+): string | null {
+  const sym = gitOpt(
+    '-C',
+    root,
+    'symbolic-ref',
+    '--quiet',
+    '--short',
+    `refs/remotes/${remote}/HEAD`,
+  );
+  if (sym && sym.startsWith(`${remote}/`)) {
+    return sym.slice(remote.length + 1);
+  }
+  return null;
+}
+
+export function listGitRemotes(root: string): string[] {
+  const raw = gitOpt('-C', root, 'remote');
+  if (!raw) return [];
+  return raw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}

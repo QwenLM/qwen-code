@@ -1,0 +1,369 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CiGuardProvider } from './provider.js';
+import { runProbe } from './probe.js';
+import { formatAutofixCiMarker } from './signature.js';
+import type { CiOpenPr, CiRunJob, CiWorkflowRun } from './types.js';
+
+function createTempRepo(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'autofix-ci-probe-'));
+  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' });
+  execFileSync('git', ['config', 'core.hooksPath', '/dev/null'], { cwd: dir });
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
+    cwd: dir,
+  });
+  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir });
+  execFileSync(
+    'git',
+    ['remote', 'add', 'origin', 'https://github.com/acme/demo.git'],
+    { cwd: dir },
+  );
+  writeFileSync(join(dir, 'README.md'), 'hello\n');
+  execFileSync('git', ['add', 'README.md'], { cwd: dir });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' });
+  return dir;
+}
+
+function makeProvider(overrides: {
+  tipSha?: string;
+  runs?: CiWorkflowRun[];
+  jobs?: CiRunJob[];
+  log?: string;
+  openPrs?: CiOpenPr[];
+  rerunFn?: () => Promise<void>;
+}): CiGuardProvider {
+  return {
+    getDefaultBranch: async () => 'main',
+    getBranchTipSha: async () => overrides.tipSha ?? 'aaaa1111bbbb2222cccc3333',
+    listBranchRuns: async () => overrides.runs ?? [],
+    listRunJobs: async () => overrides.jobs ?? [],
+    fetchJobLog: async () => overrides.log ?? '',
+    listOpenPrs: async () => overrides.openPrs ?? [],
+    rerunFailedJobs: overrides.rerunFn ?? (async () => undefined),
+    createDraftPr: async () => ({
+      number: 99,
+      url: 'https://github.com/acme/demo/pull/99',
+    }),
+    commentAndClosePr: async () => undefined,
+  };
+}
+
+describe('autofix-ci probe funnel', () => {
+  let repoDir: string;
+
+  beforeEach(() => {
+    repoDir = createTempRepo();
+  });
+
+  afterEach(() => {
+    rmSync(repoDir, { recursive: true, force: true });
+    vi.restoreAllMocks();
+  });
+
+  it('returns healthy when all tip workflows succeeded and no stale draft PR exists', async () => {
+    const provider = makeProvider({
+      tipSha: '111111111111111111111111',
+      runs: [
+        {
+          id: 10,
+          name: 'CI',
+          headSha: '111111111111111111111111',
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/10',
+          createdAt: '2026-12-19T01:00:00Z',
+          updatedAt: '2026-12-19T01:05:00Z',
+        },
+      ],
+    });
+    const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
+    expect(res.action).toBe('healthy');
+    expect(res.actionable).toBe(false);
+    expect(res.lastGreenSha).toBe('111111111111111111111111');
+  });
+
+  it('returns reconcile when tip is green and an autofix-ci draft PR is still open', async () => {
+    const marker = formatAutofixCiMarker({
+      branch: 'main',
+      sig12: 'deadbeef1234',
+      runId: 9,
+    });
+    const provider = makeProvider({
+      tipSha: '222222222222222222222222',
+      runs: [
+        {
+          id: 12,
+          name: 'CI',
+          headSha: '222222222222222222222222',
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/12',
+          createdAt: '2026-12-19T02:00:00Z',
+          updatedAt: '2026-12-19T02:05:00Z',
+        },
+      ],
+      openPrs: [
+        {
+          number: 42,
+          title: 'fix(ci): restore main CI',
+          url: 'https://github.com/acme/demo/pull/42',
+          isDraft: true,
+          headRefName: 'autofix-ci/main-deadbeef-1111111',
+          baseRefName: 'main',
+          headRefOid: 'abc',
+          body: `body\n${marker}`,
+        },
+      ],
+    });
+    const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
+    expect(res.action).toBe('reconcile');
+    expect(res.actionable).toBe(true);
+    expect(res.staleDraftPrs).toHaveLength(1);
+    expect(res.staleDraftPrs?.[0]?.number).toBe(42);
+  });
+
+  it('returns waiting while another watched workflow on tip is still in progress', async () => {
+    const provider = makeProvider({
+      tipSha: '333333333333333333333333',
+      runs: [
+        {
+          id: 20,
+          name: 'Lint',
+          headSha: '333333333333333333333333',
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/20',
+          createdAt: '2026-12-19T02:00:00Z',
+          updatedAt: '2026-12-19T02:02:00Z',
+        },
+        {
+          id: 21,
+          name: 'Unit Tests',
+          headSha: '333333333333333333333333',
+          headBranch: 'main',
+          event: 'push',
+          status: 'in_progress',
+          conclusion: null,
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/21',
+          createdAt: '2026-12-19T02:00:00Z',
+          updatedAt: '2026-12-19T02:03:00Z',
+        },
+      ],
+    });
+    const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
+    expect(res.action).toBe('waiting');
+    expect(res.actionable).toBe(false);
+  });
+
+  it('suppresses older commit failures once branch tip has moved on', async () => {
+    const provider = makeProvider({
+      tipSha: '444444444444444444444444',
+      runs: [
+        {
+          id: 30,
+          name: 'CI',
+          headSha: '333333333333333333333333',
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'failure',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/30',
+          createdAt: '2026-12-19T01:00:00Z',
+          updatedAt: '2026-12-19T01:05:00Z',
+        },
+      ],
+    });
+    const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
+    expect(res.action).toBe('superseded');
+    expect(res.actionable).toBe(false);
+  });
+
+  it('classifies attempt-1 infrastructure failures as rerun_infra and executes rerun when --apply-rerun is set', async () => {
+    const rerunSpy = vi.fn(async () => undefined);
+    const provider = makeProvider({
+      tipSha: '555555555555555555555555',
+      runs: [
+        {
+          id: 40,
+          name: 'CI',
+          headSha: '555555555555555555555555',
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'failure',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/40',
+          createdAt: '2026-12-19T03:00:00Z',
+          updatedAt: '2026-12-19T03:02:00Z',
+        },
+      ],
+      jobs: [
+        {
+          id: 401,
+          name: 'Build',
+          status: 'completed',
+          conclusion: 'failure',
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/40/job/401',
+          steps: [
+            {
+              name: 'Checkout',
+              status: 'completed',
+              conclusion: 'failure',
+              number: 1,
+            },
+          ],
+        },
+      ],
+      log: 'Build\tfatal: RPC failed; curl 56 Connection reset by peer',
+      rerunFn: rerunSpy,
+    });
+
+    const first = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      applyRerun: true,
+      provider,
+    });
+    expect(first.action).toBe('rerun_infra');
+    expect(first.rerunApplied).toBe(true);
+    expect(first.actionable).toBe(false);
+    expect(rerunSpy).toHaveBeenCalledTimes(1);
+
+    // Same run failing again after already being re-run must escalate to `fix`, not loop reruns.
+    const second = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      applyRerun: true,
+      provider,
+    });
+    expect(second.action).toBe('fix');
+    expect(second.actionable).toBe(true);
+    expect(rerunSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates against remote open autofix-ci PR matching signature and enforces maxOpenFixPrs', async () => {
+    const failingRun: CiWorkflowRun = {
+      id: 50,
+      name: 'CI',
+      headSha: '666666666666666666666666',
+      headBranch: 'main',
+      event: 'push',
+      status: 'completed',
+      conclusion: 'failure',
+      runAttempt: 1,
+      htmlUrl: 'https://github.com/acme/demo/actions/runs/50',
+      createdAt: '2026-12-19T04:00:00Z',
+      updatedAt: '2026-12-19T04:05:00Z',
+    };
+    const failingJobs: CiRunJob[] = [
+      {
+        id: 501,
+        name: 'Unit',
+        status: 'completed',
+        conclusion: 'failure',
+        htmlUrl: 'https://github.com/acme/demo/actions/runs/50/job/501',
+        steps: [
+          {
+            name: 'vitest',
+            status: 'completed',
+            conclusion: 'failure',
+            number: 2,
+          },
+        ],
+      },
+    ];
+    const log = 'Unit\tFAIL src/calc.test.ts > adds two numbers';
+
+    // First probe with no open PRs -> actionable `fix` and reveals exact sig12.
+    const actionable = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider: makeProvider({
+        tipSha: failingRun.headSha,
+        runs: [failingRun],
+        jobs: failingJobs,
+        log,
+      }),
+    });
+    expect(actionable.action).toBe('fix');
+    expect(actionable.actionable).toBe(true);
+    const sig12 = actionable.failure!.sig12;
+
+    // Second probe with matching remote open PR -> deduped_remote_pr.
+    const dupRes = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider: makeProvider({
+        tipSha: failingRun.headSha,
+        runs: [failingRun],
+        jobs: failingJobs,
+        log,
+        openPrs: [
+          {
+            number: 77,
+            title: 'fix(ci): restore main CI',
+            url: 'https://github.com/acme/demo/pull/77',
+            isDraft: true,
+            headRefName: `autofix-ci/main-${sig12.slice(0, 8)}-6666666`,
+            baseRefName: 'main',
+            headRefOid: 'fff',
+            body: formatAutofixCiMarker({ branch: 'main', sig12, runId: 50 }),
+          },
+        ],
+      }),
+    });
+    expect(dupRes.action).toBe('deduped_remote_pr');
+    expect(dupRes.actionable).toBe(false);
+    expect(dupRes.existingPr?.number).toBe(77);
+
+    // Third probe with a DIFFERENT open autofix-ci PR hitting maxOpenFixPrs=1 -> deduped_max_open_prs.
+    const capRes = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider: makeProvider({
+        tipSha: failingRun.headSha,
+        runs: [failingRun],
+        jobs: failingJobs,
+        log,
+        openPrs: [
+          {
+            number: 88,
+            title: 'fix(ci): other failure',
+            url: 'https://github.com/acme/demo/pull/88',
+            isDraft: true,
+            headRefName: 'autofix-ci/main-00000000-6666666',
+            baseRefName: 'main',
+            headRefOid: 'eee',
+            body: formatAutofixCiMarker({
+              branch: 'main',
+              sig12: '000000000000',
+              runId: 49,
+            }),
+          },
+        ],
+      }),
+    });
+    expect(capRes.action).toBe('deduped_max_open_prs');
+    expect(capRes.actionable).toBe(false);
+  });
+});

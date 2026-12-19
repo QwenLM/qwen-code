@@ -1,0 +1,420 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import {
+  AUTOFIX_CI_BRANCH_PREFIX,
+  AUTOFIX_CI_MARKER_VERSION,
+  type CiOpenPr,
+} from './types.js';
+
+export interface InfraClassification {
+  isInfra: boolean;
+  matchedPatterns: string[];
+}
+
+export interface FailureSignature {
+  signatureKey: string;
+  sig12: string;
+  locus: string;
+}
+
+export interface ParsedAutofixCiMarker {
+  version: string;
+  branch: string;
+  sig12: string;
+  runId: number | null;
+}
+
+export interface DiffGuardrailInput {
+  files: string[];
+  additions: number;
+  deletions: number;
+  patch: string;
+  protectedPaths: readonly string[];
+  maxChangedFiles: number;
+  maxNetLines: number;
+  isRevert: boolean;
+}
+
+export type DiffGuardrailVerdict =
+  | { ok: true }
+  | {
+      ok: false;
+      code:
+        | 'diff_budget_exceeded'
+        | 'protected_path_touched'
+        | 'test_skip_detected';
+      message: string;
+    };
+
+/**
+ * Generic CI infrastructure failure patterns (repository- and language-agnostic).
+ * All patterns avoid nested quantifiers so adversarial logs remain linear-time.
+ */
+const BUILTIN_INFRA_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
+  {
+    label: 'runner_connection_lost',
+    re: /The runner has received a shutdown signal|lost communication with the server|runner(?:[^\n]{0,80})shutdown/i,
+  },
+  {
+    label: 'disk_space_exhausted',
+    re: /No space left on device|ENOSPC|System\.IO\.IOException: No space left/i,
+  },
+  {
+    label: 'git_transport_or_checkout_rpc',
+    re: /RPC failed; (?:curl|HTTP)|early EOF|index-pack failed|fatal: unable to access|Could not resolve host|Connection reset by peer|TLS handshake timeout/i,
+  },
+  {
+    label: 'container_or_service_init',
+    re: /Error response from daemon:|toomanyrequests: You have reached your pull rate limit|failed to initialize container|ImagePullBackOff/i,
+  },
+  {
+    label: 'artifact_or_cache_service',
+    re: /Failed to (?:upload|download) artifact|Unable to reserve cache|Service Unavailable \(503\)|502 Bad Gateway|504 Gateway Time-out/i,
+  },
+  {
+    label: 'package_registry_transient',
+    re: /ERR_PNPM_FETCH_5\d\d|ECONNRESET|ETIMEDOUT|EAI_AGAIN|socket hang up|HTTP 50[234]\b/i,
+  },
+];
+
+const MAX_CUSTOM_PATTERN_LENGTH = 200;
+const MAX_CUSTOM_PATTERNS = 20;
+
+export function classifyInfraFailure(
+  text: string,
+  extraPatterns: readonly string[] = [],
+): InfraClassification {
+  const sample = text.length > 200_000 ? text.slice(-200_000) : text;
+  const matched: string[] = [];
+  for (const { label, re } of BUILTIN_INFRA_PATTERNS) {
+    if (re.test(sample)) {
+      matched.push(label);
+    }
+  }
+  const limitedExtras = extraPatterns.slice(0, MAX_CUSTOM_PATTERNS);
+  for (const raw of limitedExtras) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > MAX_CUSTOM_PATTERN_LENGTH) continue;
+    try {
+      const re = new RegExp(trimmed, 'i');
+      if (re.test(sample)) {
+        matched.push(`custom:${trimmed}`);
+      }
+    } catch {
+      // Ignore malformed user regexes instead of breaking CI probing.
+    }
+  }
+  return {
+    isInfra: matched.length > 0,
+    matchedPatterns: matched,
+  };
+}
+
+/**
+ * Normalize a failure locus so ephemeral details (timestamps, line/column numbers,
+ * absolute runner checkout prefixes, temp paths) do not fragment identical failures.
+ */
+function normalizeLocus(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\/(?:home|Users|runner|workspace|github|tmp)\/[^\s:'"]+\//g, '')
+    .replace(/:\d+(?::\d+)?\b/g, '')
+    .replace(/\(\d+,\d+\)/g, '')
+    .replace(/\b0x[0-9a-f]{6,}\b/gi, '<hex>')
+    .replace(/\s+/g, ' ')
+    .slice(0, 180)
+    .toLowerCase();
+}
+
+const LOCUS_EXTRACTORS: ReadonlyArray<(line: string) => string | null> = [
+  // Vitest / Jest: "FAIL src/foo.test.ts > suite > test" or "FAIL src/foo.test.ts"
+  (line) => {
+    const m = /^\s*(?:FAIL|❯)\s+([^\s]+\.[a-zA-Z0-9]+(?:\s+>\s+[^\n]+)?)/.exec(
+      line,
+    );
+    return m ? `test:${m[1]}` : null;
+  },
+  // Pytest: "FAILED tests/test_foo.py::test_bar"
+  (line) => {
+    const m = /^\s*FAILED\s+([^\s]+::[^\s]+)/.exec(line);
+    return m ? `pytest:${m[1]}` : null;
+  },
+  // Go test: "--- FAIL: TestSomething (0.01s)"
+  (line) => {
+    const m = /^\s*---\s+FAIL:\s+([^\s(]+)/.exec(line);
+    return m ? `gotest:${m[1]}` : null;
+  },
+  // Rust / Cargo test: "test module::case ... FAILED"
+  (line) => {
+    const m = /^\s*test\s+([A-Za-z0-9_:]+)\s+\.\.\.\s+FAILED\b/.exec(line);
+    return m ? `cargo:${m[1]}` : null;
+  },
+  // Maven / JUnit: "[ERROR]   MyTest.testMethod:42 ..." or "[ERROR] Failures: MyTest"
+  (line) => {
+    const m =
+      /\[ERROR\]\s+([A-Za-z0-9_$.]+#[A-Za-z0-9_$]+|[A-Za-z0-9_$.]+\.[A-Za-z0-9_$]+:\d+)/.exec(
+        line,
+      );
+    return m ? `junit:${m[1]}` : null;
+  },
+  // TypeScript compiler: "src/file.ts(12,5): error TS2345: ..."
+  (line) => {
+    const m = /([^\s()]+\.[cm]?tsx?)\(\d+,\d+\):\s*error\s+(TS\d+)/.exec(line);
+    return m ? `tsc:${m[1]}:${m[2]}` : null;
+  },
+  // GitHub Actions annotation: "##[error]..."
+  (line) => {
+    const m = /##\[error\](.+)$/.exec(line);
+    return m ? `gh_error:${m[1]}` : null;
+  },
+];
+
+export function extractFailureLocus(
+  logText: string,
+  failedStepName: string,
+): string {
+  const lines = logText.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    // Strip optional job-name prefix from `tailJob` ("job name\tcontent")
+    const rawLine = lines[i]!;
+    const tabIdx = rawLine.indexOf('\t');
+    const content = tabIdx >= 0 ? rawLine.slice(tabIdx + 1) : rawLine;
+    // Strip leading ISO timestamp if present (e.g., "2026-12-19T00:00:00.000Z ")
+    const cleaned = content.replace(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/,
+      '',
+    );
+    for (const extract of LOCUS_EXTRACTORS) {
+      const hit = extract(cleaned);
+      if (hit) {
+        return normalizeLocus(hit);
+      }
+    }
+  }
+  const fallback = failedStepName.trim() || 'unknown_step';
+  return normalizeLocus(`step:${fallback}`);
+}
+
+export function computeFailureSignature(input: {
+  workflowName: string;
+  jobName: string;
+  locus: string;
+}): FailureSignature {
+  const wf = input.workflowName.trim().toLowerCase() || 'workflow';
+  const job = input.jobName.trim().toLowerCase() || 'job';
+  const locus = normalizeLocus(input.locus || 'unknown');
+  const signatureKey = `${wf}::${job}::${locus}`;
+  const sig12 = createHash('sha256')
+    .update(signatureKey)
+    .digest('hex')
+    .slice(0, 12);
+  return { signatureKey, sig12, locus };
+}
+
+export function formatAutofixCiMarker(input: {
+  branch: string;
+  sig12: string;
+  runId: number;
+}): string {
+  const safeBranch = input.branch.replace(/\s+/g, '_');
+  return `<!-- qwen-autofix-ci:${AUTOFIX_CI_MARKER_VERSION} branch=${safeBranch} sig=${input.sig12} run=${input.runId} -->`;
+}
+
+const MARKER_RE =
+  /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?\s*-->/i;
+
+export function parseAutofixCiMarker(
+  body: string,
+): ParsedAutofixCiMarker | null {
+  const match = MARKER_RE.exec(body);
+  if (!match) return null;
+  const runId = match[4] ? Number.parseInt(match[4], 10) : null;
+  return {
+    version: match[1]!,
+    branch: match[2]!,
+    sig12: match[3]!.toLowerCase(),
+    runId: runId !== null && Number.isSafeInteger(runId) ? runId : null,
+  };
+}
+
+export function isAutofixCiPr(
+  pr: Pick<CiOpenPr, 'headRefName' | 'body'>,
+): boolean {
+  if (parseAutofixCiMarker(pr.body) !== null) return true;
+  return pr.headRefName.startsWith(AUTOFIX_CI_BRANCH_PREFIX);
+}
+
+export function extractSigFromPr(
+  pr: Pick<CiOpenPr, 'headRefName' | 'body'>,
+): string | null {
+  const marker = parseAutofixCiMarker(pr.body);
+  if (marker) return marker.sig12;
+  if (pr.headRefName.startsWith(AUTOFIX_CI_BRANCH_PREFIX)) {
+    const m = /^autofix-ci\/[a-z0-9._-]+-([0-9a-f]{8,12})-[0-9a-f]{7,}$/i.exec(
+      pr.headRefName,
+    );
+    if (m) return m[1]!.toLowerCase();
+  }
+  return null;
+}
+
+export function prMatchesSignature(
+  pr: Pick<CiOpenPr, 'headRefName' | 'body'>,
+  sig12: string,
+): boolean {
+  const prSig = extractSigFromPr(pr);
+  if (!prSig) return false;
+  const target = sig12.toLowerCase();
+  return (
+    target === prSig || target.startsWith(prSig) || prSig.startsWith(target)
+  );
+}
+
+/**
+ * Simple linear-time glob matcher supporting `*`, `**`, and `?` over POSIX paths.
+ * Avoids RegExp backtracking on untrusted file paths.
+ */
+export function matchGlobPath(filePath: string, pattern: string): boolean {
+  const normFile = filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+  const normPattern = pattern.trim().replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!normPattern) return false;
+
+  const fileParts = normFile.split('/');
+  const patParts = normPattern.split('/');
+
+  const matchSegment = (seg: string, pat: string): boolean => {
+    let si = 0;
+    let pi = 0;
+    let starIdx = -1;
+    let matchIdx = 0;
+    while (si < seg.length) {
+      if (pi < pat.length && (pat[pi] === '?' || pat[pi] === seg[si])) {
+        si++;
+        pi++;
+      } else if (pi < pat.length && pat[pi] === '*') {
+        starIdx = pi;
+        matchIdx = si;
+        pi++;
+      } else if (starIdx !== -1) {
+        pi = starIdx + 1;
+        matchIdx++;
+        si = matchIdx;
+      } else {
+        return false;
+      }
+    }
+    while (pi < pat.length && pat[pi] === '*') pi++;
+    return pi === pat.length;
+  };
+
+  // Iterative DP over path segments to guarantee O(F * P) time.
+  const rows = patParts.length + 1;
+  const cols = fileParts.length + 1;
+  const dp = new Uint8Array(rows * cols);
+  dp[0] = 1;
+  for (let p = 1; p <= patParts.length; p++) {
+    if (patParts[p - 1] === '**') {
+      dp[p * cols] = dp[(p - 1) * cols]!;
+    }
+  }
+  for (let p = 1; p <= patParts.length; p++) {
+    const pat = patParts[p - 1]!;
+    for (let f = 1; f <= fileParts.length; f++) {
+      if (pat === '**') {
+        dp[p * cols + f] =
+          dp[(p - 1) * cols + f]! || dp[p * cols + (f - 1)]! ? 1 : 0;
+      } else if (matchSegment(fileParts[f - 1]!, pat)) {
+        dp[p * cols + f] = dp[(p - 1) * cols + (f - 1)]!;
+      }
+    }
+  }
+  return dp[patParts.length * cols + fileParts.length] === 1;
+}
+
+const ADDED_SKIP_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
+  {
+    label: 'js_ts_test_skip',
+    re: /\b(?:it|test|describe)\.(?:skip|todo)\s*\(/,
+  },
+  {
+    label: 'js_ts_xtest_skip',
+    re: /\b(?:xit|xtest|xdescribe)\s*\(/,
+  },
+  {
+    label: 'pytest_skip',
+    re: /@pytest\.mark\.skip(?:if)?\b|\bpytest\.skip\s*\(/,
+  },
+  {
+    label: 'junit_disabled',
+    re: /@(?:Disabled|Ignore)\b/,
+  },
+  {
+    label: 'rust_ignore',
+    re: /#\[ignore(?:\s*=|\])/,
+  },
+  {
+    label: 'go_t_skip',
+    re: /\bt\.Skip(?:f|Now)?\s*\(/,
+  },
+];
+
+export function detectAddedTestSkips(unifiedDiff: string): string[] {
+  const hits = new Set<string>();
+  for (const line of unifiedDiff.split('\n')) {
+    if (!line.startsWith('+') || line.startsWith('+++')) continue;
+    const added = line.slice(1);
+    for (const { label, re } of ADDED_SKIP_PATTERNS) {
+      if (re.test(added)) {
+        hits.add(label);
+      }
+    }
+  }
+  return [...hits];
+}
+
+export function evaluateDiffGuardrails(
+  input: DiffGuardrailInput,
+): DiffGuardrailVerdict {
+  const touchedProtected = input.files.filter((file) =>
+    input.protectedPaths.some((glob) => matchGlobPath(file, glob)),
+  );
+  if (touchedProtected.length > 0) {
+    return {
+      ok: false,
+      code: 'protected_path_touched',
+      message: `Diff modifies protected path(s): ${touchedProtected.join(', ')}`,
+    };
+  }
+  if (input.files.length > input.maxChangedFiles) {
+    return {
+      ok: false,
+      code: 'diff_budget_exceeded',
+      message: `Diff touches ${input.files.length} files, exceeding maxChangedFiles (${input.maxChangedFiles})`,
+    };
+  }
+  const totalLines = input.additions + input.deletions;
+  if (totalLines > input.maxNetLines) {
+    return {
+      ok: false,
+      code: 'diff_budget_exceeded',
+      message: `Diff changes ${totalLines} lines (+${input.additions}/-${input.deletions}), exceeding maxNetLines (${input.maxNetLines})`,
+    };
+  }
+  if (!input.isRevert) {
+    const skips = detectAddedTestSkips(input.patch);
+    if (skips.length > 0) {
+      return {
+        ok: false,
+        code: 'test_skip_detected',
+        message: `Refusing to publish fix that adds skipped/disabled tests (${skips.join(', ')})`,
+      };
+    }
+  }
+  return { ok: true };
+}
