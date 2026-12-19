@@ -1942,6 +1942,12 @@ export class LlmClient {
     delivery: MemoryDeliveryResult | null,
   ): void {
     delivery?.commitDeliveryState?.();
+    for (const doc of delivery?.selectedDocs ?? []) {
+      if (doc.scope !== 'team')
+        this.config
+          .getMemoryManager()
+          .usage?.record(this.config, doc.filePath, 'surfaced');
+    }
     if (delivery?.deliveredTreeRevision) {
       this.lastDeliveredMemoryTreeRevision = delivery.deliveredTreeRevision;
     }
@@ -5020,6 +5026,7 @@ export class LlmClient {
           await this.activatePreparedMemoryRecallTransition();
         }
         this.config.getMemoryManager().resetExhaustedBodyRefsForCurrentTurn();
+        this.config.getMemoryManager().usage?.beginTurn();
         this.beginManagedAutoMemoryRecall(
           options?.memoryRecallQuery ??
             preHookUserPromptText ??
