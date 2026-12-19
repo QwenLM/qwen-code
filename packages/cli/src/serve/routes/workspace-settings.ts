@@ -10,6 +10,7 @@ import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionS
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import {
+  getOperatorTrustSettings,
   loadSettings,
   readSettingsSnapshot,
   SettingScope,
@@ -191,6 +192,8 @@ interface SettingDescriptor {
     effective: unknown;
     user?: unknown;
     workspace?: unknown;
+    /** Operator-scope (System/SystemDefaults/User) effective, excluding workspace. */
+    userEffective?: unknown;
   };
 }
 
@@ -382,6 +385,13 @@ function buildSettingsResponse(
     workspaceTrusted,
     tolerateUnsupportedVersion: true,
   });
+  // Operator-scope merge (System/SystemDefaults/User) without the workspace
+  // layer, so a user-scope reset can honor System values even when a
+  // workspace override exists.
+  const operatorMerged = getOperatorTrustSettings(loaded) as Record<
+    string,
+    unknown
+  >;
   const settings: SettingDescriptor[] = [];
   for (const key of keys) {
     const def = getSettingDefinition(key);
@@ -449,8 +459,13 @@ function buildSettingsResponse(
     const effective = LIVE_MANAGED_SETTINGS.has(key)
       ? (userVal ?? defaultValue)
       : (mergedEffective ?? defaultValue);
+    const operatorVal = getNestedProperty(operatorMerged, key);
+    const userLevelEffective = LIVE_MANAGED_SETTINGS.has(key)
+      ? (userVal ?? defaultValue)
+      : (operatorVal ?? defaultValue);
     const values: SettingDescriptor['values'] = {
       effective: publicValue(effective),
+      userEffective: publicValue(userLevelEffective),
     };
     if (userVal !== undefined) values.user = publicValue(userVal);
     if (wsVal !== undefined && !LIVE_MANAGED_SETTINGS.has(key)) {

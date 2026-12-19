@@ -30,6 +30,7 @@ import {
   type WebShellTheme,
 } from '../../themeContext';
 import { BrowserAppearanceContext } from '../../themes/useBrowserAppearance';
+import { userLevelEffective } from '../../settings-reset-effects';
 import {
   ModelManagementSection,
   WorkspaceModelSettings,
@@ -554,7 +555,7 @@ export function SettingsMessage({
           );
           const effective = resetSetting?.values.effective;
           const userEffective = resetSetting
-            ? (resetSetting.values.user ?? resetSetting.default)
+            ? userLevelEffective(resetSetting)
             : undefined;
           onSettingReset?.(
             key,

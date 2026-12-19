@@ -529,3 +529,54 @@ describe('POST /workspaces/:workspace/settings language set path', () => {
     );
   });
 });
+
+describe('GET /workspace/settings operator-scope userEffective', () => {
+  const systemScope = (system: Record<string, unknown>) => ({
+    merged: { general: { language: 'zh' } },
+    user: { settings: {} },
+    workspace: { settings: {} },
+    forScope: (scope: string) => ({
+      settings: scope === 'System' ? system : {},
+    }),
+  });
+
+  it('serves the System-scope value as userEffective when no override exists', async () => {
+    const { app } = makeApp();
+    vi.mocked(loadSettings).mockReturnValue(
+      systemScope({ general: { language: 'zh' } }) as never,
+    );
+
+    const res = await request(app).get('/workspace/settings');
+
+    expect(res.status).toBe(200);
+    const lang = res.body.settings.find(
+      (s: { key: string }) => s.key === 'general.language',
+    );
+    expect(lang.values.effective).toBe('zh');
+    expect(lang.values.userEffective).toBe('zh');
+    expect(lang.values.user).toBeUndefined();
+    expect(lang.values.workspace).toBeUndefined();
+  });
+
+  it('keeps the System-scope userEffective when a workspace override shadows it', async () => {
+    const { app } = makeApp();
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: { general: { language: 'en' } },
+      user: { settings: {} },
+      workspace: { settings: { general: { language: 'en' } } },
+      forScope: (scope: string) => ({
+        settings: scope === 'System' ? { general: { language: 'zh' } } : {},
+      }),
+    } as never);
+
+    const res = await request(app).get('/workspace/settings');
+
+    expect(res.status).toBe(200);
+    const lang = res.body.settings.find(
+      (s: { key: string }) => s.key === 'general.language',
+    );
+    expect(lang.values.effective).toBe('en');
+    expect(lang.values.workspace).toBe('en');
+    expect(lang.values.userEffective).toBe('zh');
+  });
+});

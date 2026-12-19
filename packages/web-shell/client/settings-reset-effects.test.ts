@@ -5,7 +5,10 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { applySettingsResetEffects } from './settings-reset-effects';
+import {
+  applySettingsResetEffects,
+  userLevelEffective,
+} from './settings-reset-effects';
 
 function resetParams(
   overrides: Partial<Parameters<typeof applySettingsResetEffects>[0]> = {},
@@ -330,6 +333,7 @@ describe('applySettingsResetEffects guards', () => {
     const params = resetParams({
       key: 'general.language',
       scope: 'user',
+      effective: 'zh',
       isSecondaryPanel: true,
       reloadWorkspaceSettings: vi.fn(async () => {
         throw new Error('reload failed');
@@ -342,6 +346,32 @@ describe('applySettingsResetEffects guards', () => {
 
     expect(params.reportError).toHaveBeenCalledWith(
       expect.any(Error),
+      'Failed to refresh settings after language reset',
+    );
+    expect(params.handleLanguageChange).not.toHaveBeenCalled();
+    expect(params.setSelectedLanguage).not.toHaveBeenCalled();
+    expect(params.sessionActions.refreshCommands).not.toHaveBeenCalled();
+  });
+
+  it('reports outcome.error on secondary user language reset without applying the language', async () => {
+    const error = new Error('reload failed');
+    const params = resetParams({
+      key: 'general.language',
+      scope: 'user',
+      effective: 'zh',
+      isSecondaryPanel: true,
+      reloadWorkspaceSettings: vi.fn(async () => ({
+        data: undefined,
+        superseded: false,
+        error,
+      })),
+    });
+
+    applySettingsResetEffects(params);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(params.reportError).toHaveBeenCalledWith(
+      error,
       'Failed to refresh settings after language reset',
     );
     expect(params.handleLanguageChange).not.toHaveBeenCalled();
@@ -388,5 +418,90 @@ describe('applySettingsResetEffects guards', () => {
     expect(params.reloadWorkspaceSettings).not.toHaveBeenCalled();
     expect(params.sessionActions.refreshCommands).not.toHaveBeenCalled();
     expect(params.reportError).not.toHaveBeenCalled();
+  });
+});
+
+describe('userLevelEffective', () => {
+  it('prefers the daemon-served operator effective over user/default', () => {
+    expect(
+      userLevelEffective({
+        default: 'auto',
+        values: { effective: 'zh', userEffective: 'zh', user: 'en' },
+      }),
+    ).toBe('zh');
+  });
+
+  it('falls back to the merged effective when no workspace override exists (older daemon)', () => {
+    expect(
+      userLevelEffective({
+        default: 'auto',
+        values: { effective: 'zh' },
+      }),
+    ).toBe('zh');
+  });
+
+  it('uses the schema default only when a workspace override shadows the operator value (older daemon)', () => {
+    expect(
+      userLevelEffective({
+        default: 'auto',
+        values: { effective: 'en', workspace: 'en' },
+      }),
+    ).toBe('auto');
+  });
+});
+
+describe('applySettingsResetEffects operator-scope host opinion', () => {
+  it('honors a System-scope language value on user reset', () => {
+    const params = resetParams({
+      key: 'general.language',
+      scope: 'user',
+      effective: 'zh',
+      userEffective: 'zh',
+    });
+
+    applySettingsResetEffects(params);
+
+    expect(params.handleLanguageChange).toHaveBeenCalledWith('zh-CN');
+    expect(params.setSelectedLanguage).toHaveBeenCalledWith('zh-CN');
+  });
+
+  it('honors a System-scope theme value on user reset', () => {
+    const params = resetParams({
+      key: 'ui.theme',
+      scope: 'user',
+      effective: 'Qwen Light',
+      userEffective: 'Qwen Light',
+    });
+
+    applySettingsResetEffects(params);
+
+    expect(params.handleThemeChange).toHaveBeenCalledWith('light');
+    expect(params.setSelectedTheme).toHaveBeenCalledWith('light');
+  });
+
+  it('honors System scope on a secondary user language reset reload', async () => {
+    const params = resetParams({
+      key: 'general.language',
+      scope: 'user',
+      isSecondaryPanel: true,
+      reloadWorkspaceSettings: vi.fn(async () => ({
+        data: {
+          settings: [
+            {
+              key: 'general.language',
+              default: 'auto',
+              values: { effective: 'zh', workspace: 'en', userEffective: 'zh' },
+            },
+          ],
+        },
+        superseded: false,
+      })),
+    });
+
+    applySettingsResetEffects(params);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(params.handleLanguageChange).toHaveBeenCalledWith('zh-CN');
+    expect(params.setSelectedLanguage).toHaveBeenCalledWith('zh-CN');
   });
 });

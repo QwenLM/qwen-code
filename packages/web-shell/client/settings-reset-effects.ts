@@ -22,7 +22,35 @@ export interface SettingsResetOwnerSnapshot {
 interface ReloadedSetting {
   key: string;
   default?: unknown;
-  values: { effective: unknown; user?: unknown };
+  values: {
+    effective: unknown;
+    user?: unknown;
+    workspace?: unknown;
+    userEffective?: unknown;
+  };
+}
+
+/**
+ * The operator-scope (System/SystemDefaults/User) value a user-scope reset
+ * should hand the host as its opinion. Prefers the daemon-served
+ * `userEffective`; on older daemons falls back to the user value, then to the
+ * merged effective when no workspace override exists (which already equals
+ * the operator merge), and only then to the schema default.
+ */
+export function userLevelEffective(setting: {
+  default?: unknown;
+  values: {
+    effective: unknown;
+    user?: unknown;
+    workspace?: unknown;
+    userEffective?: unknown;
+  };
+}): unknown {
+  const { values } = setting;
+  if (values.userEffective !== undefined) return values.userEffective;
+  if (values.user !== undefined) return values.user;
+  if (values.workspace === undefined) return values.effective;
+  return setting.default;
 }
 
 interface SettingsResetEffectsParams {
@@ -186,10 +214,7 @@ export function applySettingsResetEffects({
             (candidate) => candidate.key === THEME_SETTING_KEY,
           );
           if (!setting) return;
-          applyUserTheme(
-            setting.values.effective,
-            setting.values.user ?? setting.default,
-          );
+          applyUserTheme(setting.values.effective, userLevelEffective(setting));
         })
         .catch((error: unknown) => {
           if (!isCurrent()) return;
@@ -248,7 +273,7 @@ export function applySettingsResetEffects({
         if (!setting) return;
         applyActiveLanguage(
           setting.values.effective,
-          setting.values.user ?? setting.default,
+          userLevelEffective(setting),
         );
       })
       .catch((error: unknown) => {
