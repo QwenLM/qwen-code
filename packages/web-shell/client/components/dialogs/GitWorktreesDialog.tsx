@@ -66,12 +66,12 @@ const NO_SESSIONS: DaemonSessionSummary[] = [];
 const SESSION_PAGE_SIZE = 100;
 // Refusals a second, explicit click can override. `worktree_remove_refused`
 // is git's own refusal of a removal that changed nothing, which is forceable
-// far more often than not — see the route. `worktree_in_use` is the exception:
-// a live session is a hard protection the route refuses at every force level,
-// so that second click re-reads the same refusal instead of overriding it.
+// far more often than not — see the route. `worktree_in_use` is deliberately
+// absent: a live session is a hard protection the route refuses at every
+// force level, so it is explained in place but never offered an override —
+// see the hard-block handling in `remove` and the row's confirm actions.
 const BLOCKING_CODES = new Set([
   'worktree_dirty',
-  'worktree_in_use',
   'worktree_locked',
   'worktree_nested_repository',
   'worktree_operation_in_progress',
@@ -357,10 +357,11 @@ const WorktreeRow = memo(function WorktreeRow({
     } else {
       text = t('gitWorktrees.confirm');
     }
-    // Whatever the daemon refused on, the second click overrides all of it at
-    // once, so everything else it would take is named here too. Each stays its
-    // own sentence: a lock reason is free-form text that need not end in
-    // punctuation.
+    // Everything else the removal would take is named here too, each its own
+    // sentence (a lock reason is free-form text that need not end in
+    // punctuation). For an overridable refusal the second click takes all of
+    // it at once; a hard block (a live session) only explains what is at
+    // stake, with no override offered.
     const blocked = removal.blocked;
     const also: string[] = [];
     if (blocked) {
@@ -422,25 +423,30 @@ const WorktreeRow = memo(function WorktreeRow({
           >
             {t('gitWorktrees.cancel')}
           </button>
-          {removal.error === undefined && (
-            <button
-              type="button"
-              className={`${styles.btn} ${styles.btnDanger}`}
-              disabled={removal.busy || busy}
-              onClick={() =>
-                onRemove(worktree.path, removal.blocked !== undefined)
-              }
-            >
-              {(removal.busy || busy) && (
-                <Loader2Icon size={12} className={styles.spin} />
-              )}
-              {removal.busy || busy
-                ? t('gitWorktrees.removing')
-                : removal.blocked
-                  ? t('gitWorktrees.removeAnyway')
-                  : t('gitWorktrees.remove')}
-            </button>
-          )}
+          {/* A live-session refusal is a hard block, like a workspace living
+              here: the route refuses it at every force level, so a second
+              click could only re-read the same refusal. Explain it, but offer
+              no dead-end "Remove anyway". */}
+          {removal.error === undefined &&
+            removal.blocked?.code !== 'worktree_in_use' && (
+              <button
+                type="button"
+                className={`${styles.btn} ${styles.btnDanger}`}
+                disabled={removal.busy || busy}
+                onClick={() =>
+                  onRemove(worktree.path, removal.blocked !== undefined)
+                }
+              >
+                {(removal.busy || busy) && (
+                  <Loader2Icon size={12} className={styles.spin} />
+                )}
+                {removal.busy || busy
+                  ? t('gitWorktrees.removing')
+                  : removal.blocked
+                    ? t('gitWorktrees.removeAnyway')
+                    : t('gitWorktrees.remove')}
+              </button>
+            )}
         </div>
       </div>
     );
@@ -1056,7 +1062,12 @@ export function GitWorktreesContent({
           // refusal it found afterwards — so re-read the list rather than
           // leaving rows on screen that git no longer has.
           setGeneration((g) => g + 1);
-          if (BLOCKING_CODES.has(code)) {
+          // `worktree_in_use` is explained here with the same counts and
+          // warnings, but it is a hard block: the route refuses a live-session
+          // removal at every force level, so the row offers no override for it
+          // (see the confirm actions). It is kept out of BLOCKING_CODES, which
+          // names only the refusals a second click can actually override.
+          if (BLOCKING_CODES.has(code) || code === 'worktree_in_use') {
             // Chosen by code, not by which field happens to be present:
             // an in-use refusal carries both, and reading `changes` there
             // would report uncommitted work as a number of sessions.

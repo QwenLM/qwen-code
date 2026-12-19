@@ -832,7 +832,8 @@ describe('GitWorktreesContent', () => {
     // Once: as the reason, not again as one more thing the click takes.
     expect(text.split(unknownLine(1)).length - 1).toBe(1);
     expect(text).not.toContain('running session(s) would lose their checkout');
-    expect(button('Remove anyway')).toBeTruthy();
+    // A live-session refusal is a hard block: no override is offered.
+    expect(() => button('Remove anyway')).toThrow();
 
     // Beside sessions it did place, the ones it could not are their own line.
     workspaceGitRemoveWorktree.mockRejectedValueOnce(
@@ -890,7 +891,7 @@ describe('GitWorktreesContent', () => {
     );
   });
 
-  it('names each kind of loss the one confirmation would cause', async () => {
+  it('names each kind of loss beside a live-session hard block', async () => {
     workspaceGitWorktrees.mockResolvedValue(listPayload([MAIN, FEATURE]));
     listWorkspaceSessions.mockResolvedValue([]);
     workspaceGitWorktreeStatus.mockResolvedValue(status('/x'));
@@ -922,7 +923,7 @@ describe('GitWorktreesContent', () => {
     expect(text).toContain('abcdef1');
   });
 
-  it('describes a nested repository that a force would take too', async () => {
+  it('describes a nested repository beside a live-session hard block', async () => {
     workspaceGitWorktrees.mockResolvedValue(listPayload([MAIN, FEATURE]));
     listWorkspaceSessions.mockResolvedValue([]);
     workspaceGitWorktreeStatus.mockResolvedValue(status('/x'));
@@ -948,6 +949,45 @@ describe('GitWorktreesContent', () => {
     const text = document.body.textContent ?? '';
     expect(text).toContain('3 running session(s) would lose their checkout.');
     expect(text).toContain('keeps a repository of its own');
+  });
+
+  it('offers no override for a live-session worktree: the refusal is a hard block', async () => {
+    workspaceGitWorktrees.mockResolvedValue(listPayload([MAIN, FEATURE]));
+    listWorkspaceSessions.mockResolvedValue([]);
+    workspaceGitWorktreeStatus.mockResolvedValue(status('/x'));
+    workspaceGitRemoveWorktree.mockRejectedValue(
+      rejection({
+        code: 'worktree_in_use',
+        error: 'Sessions are still running in this worktree',
+        sessions: 1,
+      }),
+    );
+    mount();
+    await flush();
+
+    await act(async () => {
+      button('Remove worktree swift-fox').click();
+    });
+    await act(async () => {
+      button('Remove').click();
+    });
+    await flush();
+
+    // The refusal is explained, but the route refuses a live-session removal
+    // at every force level, so a second click could only re-read the same
+    // refusal. No dead-end "Remove anyway" is offered.
+    const text = document.body.textContent ?? '';
+    expect(text).toContain('1 running session(s) would lose their checkout.');
+    expect(text).not.toContain('Remove anyway');
+    expect(() => button('Remove anyway')).toThrow();
+    // Only the first, non-forced attempt was ever sent — nothing forces past
+    // a live session.
+    expect(workspaceGitRemoveWorktree).toHaveBeenCalledTimes(1);
+    expect(workspaceGitRemoveWorktree).toHaveBeenCalledWith(FEATURE.path, {
+      force: false,
+    });
+    // Cancel is still offered so the panel can be dismissed.
+    expect(button('Cancel')).toBeTruthy();
   });
 
   it('names a nested repository once, and still offers the force', async () => {
@@ -2114,9 +2154,19 @@ describe('GitWorktreesContent', () => {
     expect(document.body.textContent).toContain(
       '2 running session(s) would lose their checkout.',
     );
+    // A live-session refusal is a hard block: no override is offered.
+    expect(document.body.textContent).not.toContain('Remove anyway');
 
+    // A fresh attempt that fails differently is shown verbatim. Cancel the
+    // hard-blocked panel and start over; the second request is the git one.
     await act(async () => {
-      button('Remove anyway').click();
+      button('Cancel').click();
+    });
+    await act(async () => {
+      button('Remove worktree swift-fox').click();
+    });
+    await act(async () => {
+      button('Remove').click();
     });
     await flush();
     expect(document.body.textContent).toContain('fatal: locked worktree');
