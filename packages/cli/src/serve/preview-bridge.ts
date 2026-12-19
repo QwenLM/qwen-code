@@ -12,12 +12,13 @@ import {
   type ClientRequest,
   type IncomingHttpHeaders,
   type IncomingMessage,
-  type Server,
   type ServerResponse,
 } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { connect as netConnect, type Socket } from 'node:net';
 import { connect as tlsConnect } from 'node:tls';
+
+import { isLoopbackBind } from './loopback-binds.js';
 
 export const PREVIEW_BRIDGE_CHANNEL = 'qwen-preview-bridge';
 const MAX_ACTIVE_BRIDGES = 16;
@@ -25,39 +26,15 @@ const IDLE_TTL_MS = 30 * 60 * 1000;
 const MAX_HTML_BUFFER_BYTES = 4 * 1024 * 1024;
 const CLEANUP_INTERVAL_MS = 60 * 1000;
 
-export interface ValidatedPreviewBridgeTarget {
+interface ValidatedPreviewBridgeTarget {
   url: URL;
-  targetOrigin: string;
   connectHost: string;
   connectPort: number;
 }
 
 interface PreviewBridgeEntry {
-  id: string;
-  nonce: string;
-  hostOrigin: string;
-  proxyOrigin: string;
-  target: ValidatedPreviewBridgeTarget;
-  server: Server;
-  sockets: Set<Socket>;
   lastActivity: number;
   close: () => void;
-}
-
-export function isLoopbackHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  if (lower === 'localhost' || lower === '[::1]') return true;
-  const octets = lower.split('.');
-  return (
-    octets.length === 4 &&
-    octets[0] === '127' &&
-    octets.slice(1).every((o) => /^\d+$/.test(o) && Number(o) <= 255)
-  );
-}
-
-export function effectivePort(url: URL): number {
-  if (url.port) return Number(url.port);
-  return url.protocol === 'https:' ? 443 : 80;
 }
 
 export function validatePreviewBridgeTarget(
@@ -82,7 +59,7 @@ export function validatePreviewBridgeTarget(
   if (url.hostname.endsWith('.')) {
     return { error: 'targetUrl hostname must not end with a dot.' };
   }
-  if (!isLoopbackHostname(url.hostname)) {
+  if (!isLoopbackBind(url.hostname)) {
     return {
       error: 'Preview bridge only supports loopback development servers.',
     };
@@ -92,20 +69,21 @@ export function validatePreviewBridgeTarget(
   if (url.port === '0') {
     return { error: 'targetUrl must not use port 0.' };
   }
-  const connectPort = effectivePort(url);
+  const connectPort = Number(
+    url.port || (url.protocol === 'https:' ? 443 : 80),
+  );
   if (daemonPort > 0 && connectPort === daemonPort) {
     return { error: 'Cannot proxy the daemon origin.' };
   }
   const connectHost = url.hostname === '[::1]' ? '::1' : url.hostname;
   return {
     url,
-    targetOrigin: url.origin,
     connectHost,
     connectPort,
   };
 }
 
-export function parseBridgeHostOrigin(raw: unknown): string | undefined {
+function parseBridgeHostOrigin(raw: unknown): string | undefined {
   if (typeof raw !== 'string' || !raw.trim()) return undefined;
   try {
     const parsed = new URL(raw.trim());
@@ -123,7 +101,7 @@ export function parseBridgeHostOrigin(raw: unknown): string | undefined {
 
 export function rewriteCspForPreviewBridge(
   csp: string,
-  scriptHash: string,
+  scriptHash?: string,
 ): string {
   const directives = csp
     .split(';')
@@ -132,6 +110,7 @@ export function rewriteCspForPreviewBridge(
   const filtered = directives.filter(
     (directive) => !/^frame-ancestors(?:\s|$)/i.test(directive),
   );
+  if (!scriptHash) return filtered.join('; ');
   const hashToken = `'${scriptHash}'`;
   let hasScriptPolicy = false;
   let defaultSrcValues: string | undefined;
@@ -168,14 +147,11 @@ export function buildPreviewBridgeScript(
   hostOrigin: string,
   nonce: string,
 ): string {
-  const safeHostOrigin = JSON.stringify(hostOrigin);
-  const safeNonce = JSON.stringify(nonce);
-  const safeChannel = JSON.stringify(PREVIEW_BRIDGE_CHANNEL);
   return `(() => {
   if (window.self === window.top) return;
-  const CHANNEL = ${safeChannel};
-  const HOST_ORIGIN = ${safeHostOrigin};
-  const NONCE = ${safeNonce};
+  const CHANNEL = ${JSON.stringify(PREVIEW_BRIDGE_CHANNEL)};
+  const HOST_ORIGIN = ${JSON.stringify(hostOrigin)};
+  const NONCE = ${JSON.stringify(nonce)};
   const OVERLAY_ATTR = 'data-qwen-preview-overlay';
   let inspecting = false;
   let overlay = null;
@@ -199,15 +175,13 @@ export function buildPreviewBridgeScript(
     try { return JSON.stringify(arg); } catch { return String(arg); }
   };
 
-  const emitDiagnostic = (kind, message, stack, sourceUrl) => {
+  const emitDiagnostic = (kind, message, stack) => {
     diagCount += 1;
     post('diagnostic-event', {
       id: 'd-' + Date.now().toString(36) + '-' + diagCount,
       kind,
-      timestamp: Date.now(),
       message: clip(message, 1000),
       stack: stack ? clip(stack, 2000) : undefined,
-      sourceUrl: sourceUrl ? clip(sourceUrl, 500) : undefined,
     });
   };
 
@@ -222,7 +196,6 @@ export function buildPreviewBridgeScript(
             level === 'error' ? 'console-error' : 'console-warn',
             text,
             errArg ? errArg.stack : undefined,
-            window.location.href,
           );
         } catch {}
         return orig.apply(this, args);
@@ -236,7 +209,6 @@ export function buildPreviewBridgeScript(
       'runtime-error',
       event.message || (err && err.message) || 'Runtime error',
       err && err.stack ? err.stack : undefined,
-      event.filename || window.location.href,
     );
   });
 
@@ -246,7 +218,6 @@ export function buildPreviewBridgeScript(
       'unhandled-rejection',
       reason instanceof Error ? reason.message : formatArg(reason),
       reason instanceof Error ? reason.stack : undefined,
-      window.location.href,
     );
   });
 
@@ -407,7 +378,6 @@ export function buildPreviewBridgeScript(
         width: Math.round(r.width),
         height: Math.round(r.height),
       },
-      viewport: { width: window.innerWidth, height: window.innerHeight },
       keepInspecting,
     });
   };
@@ -436,7 +406,7 @@ export function buildPreviewBridgeScript(
   });
 
   const emitNav = () => {
-    post('navigation-changed', { href: window.location.href, title: document.title || '' });
+    post('navigation-changed', { href: window.location.href });
   };
   for (const method of ['pushState', 'replaceState']) {
     const orig = history[method];
@@ -451,7 +421,7 @@ export function buildPreviewBridgeScript(
   window.addEventListener('popstate', emitNav);
   window.addEventListener('hashchange', emitNav);
 
-  post('bridge-ready', { href: window.location.href, title: document.title || '' });
+  post('bridge-ready', { href: window.location.href });
 })();`;
 }
 
@@ -466,36 +436,21 @@ export function injectPreviewBridgeScript(
   // Capture has to install before the page's own scripts run, so the script
   // goes first in <head>. Leading metas stay ahead of it: this script is ~10 kB,
   // and parsers only honour a charset meta in the first 1024 bytes.
-  const headStart = /<head\b[^>]*>(\s*<meta[^>]*>)*/i;
-  if (headStart.test(html)) {
-    return {
-      html: html.replace(headStart, (match) => `${match}${tag}`),
-      scriptHash,
-    };
-  }
-  const headClose = /<\/head>/i;
-  if (headClose.test(html)) {
-    return {
-      html: html.replace(headClose, () => `${tag}</head>`),
-      scriptHash,
-    };
-  }
-  const bodyOpen = /<body\b[^>]*>/i;
-  if (bodyOpen.test(html)) {
-    return {
-      html: html.replace(bodyOpen, (match) => `${match}${tag}`),
-      scriptHash,
-    };
-  }
-  return { html: `${html}${tag}`, scriptHash };
+  const insertion =
+    /<head\b[^>]*>(\s*<meta[^>]*>)*/i.exec(html) ??
+    /(?=<\/head>)/i.exec(html) ??
+    /<body\b[^>]*>/i.exec(html);
+  const offset = insertion
+    ? insertion.index + insertion[0].length
+    : html.length;
+  return { html: html.slice(0, offset) + tag + html.slice(offset), scriptHash };
 }
 
 function rewriteHeaderOrigin(
-  value: string | undefined,
+  value: string,
   fromOrigin: string,
   toOrigin: string,
-): string | undefined {
-  if (!value) return value;
+): string {
   if (value === fromOrigin) return toOrigin;
   if (value.startsWith(`${fromOrigin}/`)) {
     return `${toOrigin}${value.slice(fromOrigin.length)}`;
@@ -524,16 +479,11 @@ function buildUpstreamHeaders(
     }
     if (lower === 'host') continue;
     if (lower === 'accept-encoding' && forceIdentityEncoding) continue;
-    if (lower === 'origin' && typeof rawValue === 'string') {
-      out[key] =
-        rewriteHeaderOrigin(rawValue, proxyOrigin, target.targetOrigin) ??
-        rawValue;
-      continue;
-    }
-    if (lower === 'referer' && typeof rawValue === 'string') {
-      out[key] =
-        rewriteHeaderOrigin(rawValue, proxyOrigin, target.targetOrigin) ??
-        rawValue;
+    if (
+      (lower === 'origin' || lower === 'referer') &&
+      typeof rawValue === 'string'
+    ) {
+      out[key] = rewriteHeaderOrigin(rawValue, proxyOrigin, target.url.origin);
       continue;
     }
     out[key] = rawValue;
@@ -560,19 +510,12 @@ function buildClientResponseHeaders(
     if (lower === 'content-length' && scriptHash) continue;
     if (lower === 'content-encoding' && scriptHash) continue;
     if (lower === 'location' && typeof value === 'string') {
-      out[key] =
-        rewriteHeaderOrigin(value, target.targetOrigin, proxyOrigin) ?? value;
+      out[key] = rewriteHeaderOrigin(value, target.url.origin, proxyOrigin);
       continue;
     }
     if (lower === 'content-security-policy') {
       const joined = Array.isArray(value) ? value.join('; ') : value;
-      const rewritten = scriptHash
-        ? rewriteCspForPreviewBridge(joined, scriptHash)
-        : joined
-            .split(';')
-            .map((part) => part.trim())
-            .filter((part) => part && !/^frame-ancestors(?:\s|$)/i.test(part))
-            .join('; ');
+      const rewritten = rewriteCspForPreviewBridge(joined, scriptHash);
       if (rewritten) out[key] = rewritten;
       continue;
     }
@@ -590,10 +533,15 @@ function createBridgeProxyServer(
   target: ValidatedPreviewBridgeTarget,
   hostOrigin: string,
   nonce: string,
-  onActivity: () => void,
-  sockets: Set<Socket>,
-  requests: Set<ClientRequest>,
-): Promise<{ server: Server; proxyOrigin: string }> {
+): Promise<PreviewBridgeEntry & { proxyOrigin: string }> {
+  const isHttps = target.url.protocol === 'https:';
+  const requestFn = isHttps ? httpsRequest : httpRequest;
+  const sockets = new Set<Socket>();
+  const requests = new Set<ClientRequest>();
+  let lastActivity = Date.now();
+  const onActivity = () => {
+    lastActivity = Date.now();
+  };
   return new Promise((resolve, reject) => {
     let proxyOrigin = '';
     const server = createServer(
@@ -607,8 +555,6 @@ function createBridgeProxyServer(
           target,
           method === 'GET' || method === 'HEAD',
         );
-        const isHttps = target.url.protocol === 'https:';
-        const requestFn = isHttps ? httpsRequest : httpRequest;
         const upstreamReq = requestFn(
           {
             hostname: target.connectHost,
@@ -633,7 +579,7 @@ function createBridgeProxyServer(
               /\btext\/html\b/i.test(contentType) &&
               (!contentEncoding || contentEncoding === 'identity');
 
-            if (!canInjectHtml) {
+            const streamResponse = (prefix: Buffer[] = []) => {
               clientRes.writeHead(
                 status,
                 buildClientResponseHeaders(
@@ -642,43 +588,26 @@ function createBridgeProxyServer(
                   target,
                 ),
               );
+              for (const buffered of prefix) clientRes.write(buffered);
               upstreamRes.pipe(clientRes);
-              return;
-            }
+            };
+            if (!canInjectHtml) return streamResponse();
 
             const chunks: Buffer[] = [];
             let totalBytes = 0;
-            let overflowed = false;
-
-            upstreamRes.on('data', (chunk: Buffer) => {
-              if (overflowed) {
-                clientRes.write(chunk);
-                return;
-              }
+            const bufferHtml = (chunk: Buffer) => {
               totalBytes += chunk.length;
-              if (totalBytes > MAX_HTML_BUFFER_BYTES) {
-                overflowed = true;
-                clientRes.writeHead(
-                  status,
-                  buildClientResponseHeaders(
-                    upstreamRes.headers,
-                    proxyOrigin,
-                    target,
-                  ),
-                );
-                for (const buffered of chunks) clientRes.write(buffered);
-                chunks.length = 0;
-                clientRes.write(chunk);
-                return;
-              }
               chunks.push(chunk);
-            });
+              if (totalBytes <= MAX_HTML_BUFFER_BYTES) return;
 
+              // Once over budget, stream the rest with normal backpressure.
+              upstreamRes.off('data', bufferHtml);
+              streamResponse(chunks);
+              chunks.length = 0;
+            };
+            upstreamRes.on('data', bufferHtml);
             upstreamRes.on('end', () => {
-              if (overflowed) {
-                clientRes.end();
-                return;
-              }
+              if (clientRes.headersSent) return;
               const rawHtml = Buffer.concat(chunks).toString('utf8');
               const { html, scriptHash } = injectPreviewBridgeScript(
                 rawHtml,
@@ -732,10 +661,6 @@ function createBridgeProxyServer(
 
     server.on('upgrade', (req, clientSocket, head) => {
       onActivity();
-      sockets.add(clientSocket as Socket);
-      clientSocket.on('close', () => sockets.delete(clientSocket as Socket));
-
-      const isHttps = target.url.protocol === 'https:';
       const upstreamSocket = isHttps
         ? tlsConnect({
             host: target.connectHost,
@@ -798,18 +723,26 @@ function createBridgeProxyServer(
       server.unref();
       const port = (server.address() as { port: number }).port;
       proxyOrigin = `http://localhost:${port}`;
-      resolve({ server, proxyOrigin });
+      onActivity();
+      resolve({
+        proxyOrigin,
+        get lastActivity() {
+          return lastActivity;
+        },
+        close() {
+          server.close();
+          for (const socket of sockets) socket.destroy();
+          for (const request of requests) request.destroy();
+          server.closeAllConnections();
+        },
+      });
     });
   });
 }
 
-export interface MountPreviewBridgeOptions {
-  getDaemonPort: () => number;
-}
-
 export function mountPreviewBridge(
   app: Application,
-  options: MountPreviewBridgeOptions,
+  options: { getDaemonPort: () => number },
 ): () => void {
   const bridges = new Map<string, PreviewBridgeEntry>();
   let closed = false;
@@ -832,18 +765,11 @@ export function mountPreviewBridge(
 
   const enforceBridgeCapacity = () => {
     evictStale();
-    while (bridges.size >= MAX_ACTIVE_BRIDGES) {
-      let oldestId: string | undefined;
-      let oldestTime = Infinity;
-      for (const [id, entry] of bridges) {
-        if (entry.lastActivity < oldestTime) {
-          oldestTime = entry.lastActivity;
-          oldestId = id;
-        }
-      }
-      if (!oldestId) break;
-      disposeEntry(oldestId);
-    }
+    if (bridges.size < MAX_ACTIVE_BRIDGES) return;
+    const [oldest] = [...bridges].reduce((a, b) =>
+      a[1].lastActivity <= b[1].lastActivity ? a : b,
+    );
+    disposeEntry(oldest);
   };
 
   const cleanupTimer = setInterval(evictStale, CLEANUP_INTERVAL_MS);
@@ -878,76 +804,28 @@ export function mountPreviewBridge(
         return;
       }
 
-      enforceBridgeCapacity();
-
       const bridgeId = randomUUID();
       const nonce = randomBytes(16).toString('hex');
-      const sockets = new Set<Socket>();
-      const requests = new Set<ClientRequest>();
-      const entryRef: { current?: PreviewBridgeEntry } = {};
-      let clientGone = false;
-      res.on('close', () => {
-        clientGone = true;
-      });
-
       try {
-        const { server, proxyOrigin } = await createBridgeProxyServer(
+        const entry = await createBridgeProxyServer(
           validated,
           hostOrigin,
           nonce,
-          () => {
-            if (entryRef.current) entryRef.current.lastActivity = Date.now();
-          },
-          sockets,
-          requests,
         );
-        // Starting the proxy awaits, so the requester can disconnect (Stop
-        // capture, unmount, refresh) while it boots. Its aborted fetch never
-        // reads the bridgeId, so nothing else could delete this proxy.
-        if (closed || (clientGone && !res.writableEnded)) {
-          for (const s of sockets) s.destroy();
-          for (const r of requests) r.destroy();
-          server.close();
-          server.closeAllConnections?.();
-          if (closed) {
+        // A cancelled POST never receives the id needed to release this proxy.
+        if (closed || res.destroyed) {
+          entry.close();
+          if (!res.destroyed)
             res.status(503).json({ error: 'Preview bridge is closed.' });
-          }
           return;
         }
-        const close = () => {
-          for (const s of sockets) {
-            if (!s.destroyed) s.destroy();
-          }
-          sockets.clear();
-          for (const r of requests) {
-            if (!r.destroyed) r.destroy();
-          }
-          requests.clear();
-          server.close();
-          server.closeAllConnections?.();
-        };
-        const entry: PreviewBridgeEntry = {
-          id: bridgeId,
-          nonce,
-          hostOrigin,
-          proxyOrigin,
-          target: validated,
-          server,
-          sockets,
-          lastActivity: Date.now(),
-          close,
-        };
-        entryRef.current = entry;
-        // Starting the proxy awaits, so concurrent requests can all pass the
-        // pre-creation check; the cap only holds if it is enforced here, in the
-        // same synchronous step that registers the entry.
+        // Enforce the cap after the await so concurrent starts cannot race it.
         enforceBridgeCapacity();
         bridges.set(bridgeId, entry);
-
-        const proxyUrl = new URL(
-          `${validated.url.pathname}${validated.url.search}${validated.url.hash}`,
-          proxyOrigin,
-        ).href;
+        const { proxyOrigin } = entry;
+        const { pathname, search, hash } = validated.url;
+        // A path beginning with // must not replace the proxy authority.
+        const proxyUrl = proxyOrigin + pathname + search + hash;
 
         res.status(201).json({
           bridgeId,

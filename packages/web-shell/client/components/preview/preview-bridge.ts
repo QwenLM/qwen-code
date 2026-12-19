@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isLoopbackHostname } from '../../config/daemon';
+
 export const PREVIEW_BRIDGE_CHANNEL = 'qwen-preview-bridge';
 export const MAX_PREVIEW_DIAGNOSTICS = 50;
 
@@ -12,7 +14,6 @@ export interface PreviewBridgeSession {
   proxyUrl: string;
   proxyOrigin: string;
   nonce: string;
-  expiresAt: number;
 }
 
 export interface PickedElementPayload {
@@ -24,7 +25,6 @@ export interface PickedElementPayload {
   textPreview: string;
   outerHtmlSnippet: string;
   bounds: { x: number; y: number; width: number; height: number };
-  viewport: { width: number; height: number };
   keepInspecting?: boolean;
 }
 
@@ -35,44 +35,29 @@ export interface PreviewDiagnosticEvent {
     | 'console-warn'
     | 'runtime-error'
     | 'unhandled-rejection';
-  timestamp: number;
   message: string;
   stack?: string;
-  sourceUrl?: string;
 }
 
 export type PreviewBridgeMessage =
-  | { type: 'bridge-ready'; payload: { href: string; title: string } }
-  | { type: 'navigation-changed'; payload: { href: string; title: string } }
+  | { type: 'bridge-ready' | 'navigation-changed'; payload: { href: string } }
   | { type: 'inspect-mode-changed'; payload: { enabled: false } }
   | { type: 'element-picked'; payload: PickedElementPayload }
   | { type: 'diagnostic-event'; payload: PreviewDiagnosticEvent };
 
 export function isLoopbackPreviewUrl(url: URL): boolean {
-  const host = url.hostname.toLowerCase();
-  if (host === 'localhost' || host === '[::1]') return true;
-  const octets = host.split('.');
-  return (
-    octets.length === 4 &&
-    octets[0] === '127' &&
-    octets.slice(1).every((o) => /^\d+$/.test(o) && Number(o) <= 255)
-  );
+  return isLoopbackHostname(url.hostname);
 }
 
-function buildDaemonUrl(baseUrl: string, path: string): string {
-  const normalizedBase = baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`;
-  const normalizedPath = path.startsWith('/') ? path.slice(1) : path;
-  return new URL(normalizedPath, normalizedBase).href;
+function sessionsUrl(baseUrl: string) {
+  return new URL(
+    'api/preview-bridge/sessions',
+    baseUrl.endsWith('/') ? baseUrl : baseUrl + '/',
+  ).href;
 }
 
-function authHeaders(token: string | undefined): Record<string, string> {
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-  };
-  if (token) {
-    headers['authorization'] = `Bearer ${token}`;
-  }
-  return headers;
+function authHeaders(token?: string): Record<string, string> {
+  return token ? { authorization: `Bearer ${token}` } : {};
 }
 
 export async function createPreviewBridgeSession(
@@ -82,15 +67,12 @@ export async function createPreviewBridgeSession(
   hostOrigin: string,
   signal?: AbortSignal,
 ): Promise<PreviewBridgeSession> {
-  const response = await fetch(
-    buildDaemonUrl(baseUrl, '/api/preview-bridge/sessions'),
-    {
-      method: 'POST',
-      headers: authHeaders(token),
-      body: JSON.stringify({ targetUrl, hostOrigin }),
-      signal,
-    },
-  );
+  const response = await fetch(sessionsUrl(baseUrl), {
+    method: 'POST',
+    headers: { ...authHeaders(token), 'content-type': 'application/json' },
+    body: JSON.stringify({ targetUrl, hostOrigin }),
+    signal,
+  });
   if (!response.ok) {
     let message = `Failed to start preview bridge (${response.status})`;
     try {
@@ -109,18 +91,10 @@ export async function deletePreviewBridgeSession(
   token: string | undefined,
   bridgeId: string,
 ): Promise<void> {
-  const headers: Record<string, string> = {};
-  if (token) headers['authorization'] = `Bearer ${token}`;
-  await fetch(
-    buildDaemonUrl(
-      baseUrl,
-      `/api/preview-bridge/sessions/${encodeURIComponent(bridgeId)}`,
-    ),
-    {
-      method: 'DELETE',
-      headers,
-    },
-  );
+  await fetch(`${sessionsUrl(baseUrl)}/${encodeURIComponent(bridgeId)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
 }
 
 const MAX_FIELD_CHARS = 4000;
@@ -154,21 +128,16 @@ function isDiagnosticKind(
   );
 }
 
-function readSize(
-  record: Record<string, unknown>,
-): { width: number; height: number } | undefined {
-  const width = record['width'];
-  const height = record['height'];
-  return isNumber(width) && isNumber(height) ? { width, height } : undefined;
-}
-
 function readBounds(
-  record: Record<string, unknown>,
+  value: unknown,
 ): PickedElementPayload['bounds'] | undefined {
-  const size = readSize(record);
-  const x = record['x'];
-  const y = record['y'];
-  return size && isNumber(x) && isNumber(y) ? { x, y, ...size } : undefined;
+  const record = asRecord(value);
+  if (!record) return undefined;
+  const { x, y, width, height } = record;
+  if (isNumber(x) && isNumber(y) && isNumber(width) && isNumber(height)) {
+    return { x, y, width, height };
+  }
+  return undefined;
 }
 
 // The proxied page authors these messages, so every field the panel reads is
@@ -181,9 +150,7 @@ function parseBridgePayload(
     case 'bridge-ready':
     case 'navigation-changed': {
       const href = payload['href'];
-      const title = payload['title'];
-      if (!isText(href) || !isText(title)) return undefined;
-      return { type, payload: { href, title } };
+      return isText(href) ? { type, payload: { href } } : undefined;
     }
     case 'inspect-mode-changed': {
       // Only the toolbar turns inspection on; a proxied page may cancel it.
@@ -193,18 +160,17 @@ function parseBridgePayload(
       return { type, payload: { enabled: false } };
     }
     case 'element-picked': {
-      const url = payload['url'];
-      const selector = payload['selector'];
-      const tagName = payload['tagName'];
-      const role = payload['role'];
-      const accessibleName = payload['accessibleName'];
-      const textPreview = payload['textPreview'];
-      const outerHtmlSnippet = payload['outerHtmlSnippet'];
-      const keepInspecting = payload['keepInspecting'];
-      const bounds = asRecord(payload['bounds']);
-      const viewport = asRecord(payload['viewport']);
-      const box = bounds ? readBounds(bounds) : undefined;
-      const view = viewport ? readSize(viewport) : undefined;
+      const {
+        url,
+        selector,
+        tagName,
+        role,
+        accessibleName,
+        textPreview,
+        outerHtmlSnippet,
+        keepInspecting,
+      } = payload;
+      const bounds = readBounds(payload['bounds']);
       if (
         !isText(url) ||
         !isText(selector) ||
@@ -213,8 +179,7 @@ function parseBridgePayload(
         !isText(outerHtmlSnippet) ||
         !isOptionalText(role) ||
         !isOptionalText(accessibleName) ||
-        !box ||
-        !view ||
+        !bounds ||
         (keepInspecting !== undefined && typeof keepInspecting !== 'boolean')
       ) {
         return undefined;
@@ -229,32 +194,24 @@ function parseBridgePayload(
           accessibleName,
           textPreview,
           outerHtmlSnippet,
-          bounds: box,
-          viewport: view,
+          bounds,
           keepInspecting,
         },
       };
     }
     case 'diagnostic-event': {
-      const id = payload['id'];
-      const kind = payload['kind'];
-      const timestamp = payload['timestamp'];
-      const message = payload['message'];
-      const stack = payload['stack'];
-      const sourceUrl = payload['sourceUrl'];
+      const { id, kind, message, stack } = payload;
       if (
         !isText(id) ||
         !isDiagnosticKind(kind) ||
-        !isNumber(timestamp) ||
         !isText(message) ||
-        !isOptionalText(stack) ||
-        !isOptionalText(sourceUrl)
+        !isOptionalText(stack)
       ) {
         return undefined;
       }
       return {
         type,
-        payload: { id, kind, timestamp, message, stack, sourceUrl },
+        payload: { id, kind, message, stack },
       };
     }
     default:
@@ -288,10 +245,7 @@ export function appendPreviewDiagnostic(
   list: readonly PreviewDiagnosticEvent[],
   next: PreviewDiagnosticEvent,
 ): PreviewDiagnosticEvent[] {
-  const merged = [...list, next];
-  return merged.length > MAX_PREVIEW_DIAGNOSTICS
-    ? merged.slice(merged.length - MAX_PREVIEW_DIAGNOSTICS)
-    : merged;
+  return [...list.slice(1 - MAX_PREVIEW_DIAGNOSTICS), next];
 }
 
 export function formatPickedElementForComposer(

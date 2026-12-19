@@ -99,14 +99,9 @@ export function WebPreviewPanel({
   const [diagnostics, setDiagnostics] = useState<PreviewDiagnosticEvent[]>([]);
   const [currentRouteHref, setCurrentRouteHref] = useState<string>();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const activeBridgeRef = useRef<PreviewBridgeSession | undefined>(undefined);
-  const inspectingRef = useRef(inspecting);
-  inspectingRef.current = inspecting;
-  const onInsertContextRef = useRef(onInsertContext);
-  onInsertContextRef.current = onInsertContext;
-
   const url = parseWebPreviewUrl(state.url, window.location.href, baseUrl);
   const urlHref = url?.href;
+  const targetOrigin = url?.origin;
   const loopbackSupported = Boolean(url && isLoopbackPreviewUrl(url));
   const effectiveHref =
     bridgeEnabled && bridgeSession ? bridgeSession.proxyUrl : urlHref;
@@ -125,27 +120,13 @@ export function WebPreviewPanel({
     setCaptureTarget(undefined);
   }, [state.url]);
 
-  const stopBridgeSession = useCallback(
-    (session: PreviewBridgeSession | undefined) => {
-      if (!session) return;
-      void deletePreviewBridgeSession(baseUrl, token, session.bridgeId).catch(
-        () => {},
-      );
-    },
-    [baseUrl, token],
-  );
-
   useEffect(() => {
-    if (!bridgeEnabled || !urlHref || !loopbackSupported) {
-      if (activeBridgeRef.current) {
-        stopBridgeSession(activeBridgeRef.current);
-        activeBridgeRef.current = undefined;
-      }
-      setBridgeSession(undefined);
-      return undefined;
-    }
+    if (!bridgeEnabled || !urlHref || !loopbackSupported) return;
     const controller = new AbortController();
-    let cancelled = false;
+    let bridgeId: string | undefined;
+    const release = (id: string) => {
+      void deletePreviewBridgeSession(baseUrl, token, id).catch(() => {});
+    };
     setBridgeError(undefined);
 
     void createPreviewBridgeSession(
@@ -156,18 +137,12 @@ export function WebPreviewPanel({
       controller.signal,
     )
       .then((session) => {
-        if (cancelled) {
-          stopBridgeSession(session);
-          return;
-        }
-        if (activeBridgeRef.current) {
-          stopBridgeSession(activeBridgeRef.current);
-        }
-        activeBridgeRef.current = session;
+        if (controller.signal.aborted) return release(session.bridgeId);
+        bridgeId = session.bridgeId;
         setBridgeSession(session);
       })
       .catch((error: unknown) => {
-        if (cancelled || controller.signal.aborted) return;
+        if (controller.signal.aborted) return;
         setBridgeError(
           error instanceof Error ? error.message : t('webPreview.bridgeFailed'),
         );
@@ -176,12 +151,8 @@ export function WebPreviewPanel({
       });
 
     return () => {
-      cancelled = true;
       controller.abort();
-      if (activeBridgeRef.current) {
-        stopBridgeSession(activeBridgeRef.current);
-        activeBridgeRef.current = undefined;
-      }
+      if (bridgeId) release(bridgeId);
       setBridgeSession(undefined);
     };
   }, [
@@ -191,7 +162,6 @@ export function WebPreviewPanel({
     // Refresh must mint a new session: the daemon evicts idle bridges, and a
     // session whose proxy is already gone would otherwise be reloaded as-is.
     revision,
-    stopBridgeSession,
     t,
     token,
     urlHref,
@@ -267,8 +237,9 @@ export function WebPreviewPanel({
   }, [inspecting]);
 
   useEffect(() => {
-    if (!bridgeSession || !url) return undefined;
-    const targetOrigin = url.origin;
+    if (!bridgeSession || !targetOrigin) return;
+    const displayUrl = (href: string) =>
+      mapProxyHrefToTarget(href, bridgeSession.proxyOrigin, targetOrigin);
     const onMessage = (event: MessageEvent) => {
       const parsed = parsePreviewBridgeMessage(
         event,
@@ -277,25 +248,13 @@ export function WebPreviewPanel({
         iframeRef.current?.contentWindow ?? null,
       );
       if (!parsed) return;
-      if (parsed.type === 'bridge-ready') {
-        setCurrentRouteHref(
-          mapProxyHrefToTarget(
-            parsed.payload.href,
-            bridgeSession.proxyOrigin,
-            targetOrigin,
-          ),
-        );
-        postInspectState(bridgeSession, inspectingRef.current);
-        return;
-      }
-      if (parsed.type === 'navigation-changed') {
-        setCurrentRouteHref(
-          mapProxyHrefToTarget(
-            parsed.payload.href,
-            bridgeSession.proxyOrigin,
-            targetOrigin,
-          ),
-        );
+      if (
+        parsed.type === 'bridge-ready' ||
+        parsed.type === 'navigation-changed'
+      ) {
+        setCurrentRouteHref(displayUrl(parsed.payload.href));
+        if (parsed.type === 'bridge-ready')
+          postInspectState(bridgeSession, inspecting);
         return;
       }
       if (parsed.type === 'inspect-mode-changed') {
@@ -307,23 +266,27 @@ export function WebPreviewPanel({
         return;
       }
       if (parsed.type === 'element-picked') {
-        if (!inspectingRef.current) return;
+        if (!inspecting) return;
         if (!parsed.payload.keepInspecting) {
           setInspecting(false);
         }
-        const displayUrl = mapProxyHrefToTarget(
-          parsed.payload.url,
-          bridgeSession.proxyOrigin,
-          targetOrigin,
-        );
-        onInsertContextRef.current?.(
-          formatPickedElementForComposer(parsed.payload, displayUrl),
+        onInsertContext?.(
+          formatPickedElementForComposer(
+            parsed.payload,
+            displayUrl(parsed.payload.url),
+          ),
         );
       }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [bridgeSession, postInspectState, url]);
+  }, [
+    bridgeSession,
+    postInspectState,
+    targetOrigin,
+    inspecting,
+    onInsertContext,
+  ]);
 
   const errorCount = diagnostics.filter(
     (item) => item.kind !== 'console-warn',
@@ -547,30 +510,26 @@ export function WebPreviewPanel({
       ) : null}
       {url ? (
         <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-muted">
-          {iframeReady &&
-            (bridgeEnabled ? (
-              bridgeSession ? (
-                <iframe
-                  ref={iframeRef}
-                  key={`bridge:${bridgeSession.bridgeId}:${revision}`}
-                  title={t('webPreview.frame')}
-                  className="mx-auto block h-full border-0 bg-white"
-                  style={{ width: state.viewport === 'mobile' ? 390 : '100%' }}
-                  referrerPolicy="no-referrer"
-                  sandbox="allow-scripts allow-same-origin allow-forms"
-                  src={bridgeSession.proxyUrl}
-                />
-              ) : null
-            ) : (
-              <iframe
-                key={`${url.href}:${revision}`}
-                title={t('webPreview.frame')}
-                className="mx-auto block h-full border-0 bg-white"
-                style={{ width: state.viewport === 'mobile' ? 390 : '100%' }}
-                referrerPolicy="no-referrer"
-                srcDoc={webPreviewDocument(url, t('webPreview.page'))}
-              />
-            ))}
+          {iframeReady && (!bridgeEnabled || bridgeSession) && (
+            <iframe
+              key={
+                bridgeEnabled
+                  ? `bridge:${bridgeSession?.bridgeId}:${revision}`
+                  : `${url.href}:${revision}`
+              }
+              title={t('webPreview.frame')}
+              className="mx-auto block h-full border-0 bg-white"
+              style={{ width: state.viewport === 'mobile' ? 390 : '100%' }}
+              referrerPolicy="no-referrer"
+              {...(bridgeEnabled && bridgeSession
+                ? {
+                    ref: iframeRef,
+                    sandbox: 'allow-scripts allow-same-origin allow-forms',
+                    src: bridgeSession.proxyUrl,
+                  }
+                : { srcDoc: webPreviewDocument(url, t('webPreview.page')) })}
+            />
+          )}
         </div>
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-border p-6 text-center text-sm text-muted-foreground">

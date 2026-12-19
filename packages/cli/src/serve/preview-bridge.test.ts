@@ -30,27 +30,45 @@ function listenServer(server: Server): Promise<number> {
   });
 }
 
+async function startDaemon() {
+  const app = express();
+  app.use(express.json());
+  const port = await listenServer(createServer(app));
+  disposers.push(mountPreviewBridge(app, { getDaemonPort: () => port }));
+  return port;
+}
+
 interface BridgeSession {
+  nonce: string;
   bridgeId: string;
   proxyUrl: string;
   proxyOrigin: string;
 }
 
+function postSession(
+  daemonPort: number,
+  upstreamPort: number,
+  path = '/',
+  signal?: AbortSignal,
+) {
+  const hostOrigin = `http://127.0.0.1:${daemonPort}`;
+  return fetch(`${hostOrigin}/api/preview-bridge/sessions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      targetUrl: `http://localhost:${upstreamPort}${path}`,
+      hostOrigin,
+    }),
+    signal,
+  });
+}
+
 async function createSession(
   daemonPort: number,
   upstreamPort: number,
+  path?: string,
 ): Promise<BridgeSession> {
-  const response = await fetch(
-    `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        targetUrl: `http://localhost:${upstreamPort}/`,
-        hostOrigin: `http://127.0.0.1:${daemonPort}`,
-      }),
-    },
-  );
+  const response = await postSession(daemonPort, upstreamPort, path);
   expect(response.status).toBe(201);
   return (await response.json()) as BridgeSession;
 }
@@ -270,32 +288,9 @@ describe('mountPreviewBridge', () => {
     });
     const upstreamPort = await listenServer(upstream);
 
-    const app = express();
-    app.use(express.json());
-    const daemonServer = createServer(app);
-    const daemonPort = await listenServer(daemonServer);
-    disposers.push(
-      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
-    );
+    const daemonPort = await startDaemon();
 
-    const createRes = await fetch(
-      `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          targetUrl: `http://localhost:${upstreamPort}/dashboard`,
-          hostOrigin: `http://127.0.0.1:${daemonPort}`,
-        }),
-      },
-    );
-    expect(createRes.status).toBe(201);
-    const session = (await createRes.json()) as {
-      bridgeId: string;
-      proxyUrl: string;
-      proxyOrigin: string;
-      nonce: string;
-    };
+    const session = await createSession(daemonPort, upstreamPort, '/dashboard');
     expect(session.proxyOrigin).toMatch(/^http:\/\/localhost:\d+$/);
     expect(session.proxyUrl).toBe(`${session.proxyOrigin}/dashboard`);
 
@@ -363,26 +358,18 @@ describe('mountPreviewBridge', () => {
     await expect(fetch(session.proxyUrl)).rejects.toThrow();
   });
 
-  it('rejects requests targeting the daemon port itself', async () => {
-    const app = express();
-    app.use(express.json());
-    const daemonServer = createServer(app);
-    const daemonPort = await listenServer(daemonServer);
-    disposers.push(
-      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
-    );
+  it('keeps double-slash paths on the proxy origin', async () => {
+    const daemonPort = await startDaemon();
+    const path = '//example.com/app?q=1#section';
+    const session = await createSession(daemonPort, 80, path);
+    expect(new URL(session.proxyUrl).origin).toBe(session.proxyOrigin);
+    expect(session.proxyUrl).toBe(session.proxyOrigin + path);
+  });
 
-    const res = await fetch(
-      `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          targetUrl: `http://localhost:${daemonPort}/`,
-          hostOrigin: `http://127.0.0.1:${daemonPort}`,
-        }),
-      },
-    );
+  it('rejects requests targeting the daemon port itself', async () => {
+    const daemonPort = await startDaemon();
+
+    const res = await postSession(daemonPort, daemonPort);
     expect(res.status).toBe(400);
   });
 
@@ -403,13 +390,7 @@ describe('mountPreviewBridge', () => {
     });
     const upstreamPort = await listenServer(upstream);
 
-    const app = express();
-    app.use(express.json());
-    const daemonServer = createServer(app);
-    const daemonPort = await listenServer(daemonServer);
-    disposers.push(
-      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
-    );
+    const daemonPort = await startDaemon();
     const session = await createSession(daemonPort, upstreamPort);
     const proxyPort = proxyPortOf(session);
 
@@ -453,13 +434,7 @@ describe('mountPreviewBridge', () => {
       });
       const upstreamPort = await listenServer(upstream);
 
-      const app = express();
-      app.use(express.json());
-      const daemonServer = createServer(app);
-      const daemonPort = await listenServer(daemonServer);
-      disposers.push(
-        mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
-      );
+      const daemonPort = await startDaemon();
 
       const active = await createSession(daemonPort, upstreamPort);
       const idle = await createSession(daemonPort, upstreamPort);
@@ -516,40 +491,27 @@ describe('mountPreviewBridge', () => {
     });
     const upstreamPort = await listenServer(upstream);
 
-    const app = express();
-    app.use(express.json());
-    const daemonServer = createServer(app);
-    const daemonPort = await listenServer(daemonServer);
-    disposers.push(
-      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
-    );
+    const daemonPort = await startDaemon();
     const session = await createSession(daemonPort, upstreamPort);
     const slowUrl = `${session.proxyOrigin}/slow`;
-    const waitUntil = async (settled: () => boolean) => {
-      for (let i = 0; i < 200 && !settled(); i += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      expect(settled()).toBe(true);
-    };
-
     const controller = new AbortController();
     const clientGone = fetch(slowUrl, { signal: controller.signal }).catch(
       () => undefined,
     );
-    await waitUntil(() => started === 1);
+    await vi.waitFor(() => expect(started).toBe(1), { timeout: 2000 });
     controller.abort();
     await clientGone;
-    await waitUntil(() => aborted === 1);
+    await vi.waitFor(() => expect(aborted).toBe(1), { timeout: 2000 });
 
     const bridgeGone = fetch(slowUrl).catch(() => undefined);
-    await waitUntil(() => started === 2);
+    await vi.waitFor(() => expect(started).toBe(2), { timeout: 2000 });
     const deleteRes = await fetch(
       `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions/${session.bridgeId}`,
       { method: 'DELETE' },
     );
     expect(deleteRes.status).toBe(204);
     await bridgeGone;
-    await waitUntil(() => aborted === 2);
+    await vi.waitFor(() => expect(aborted).toBe(2), { timeout: 2000 });
   });
 
   it('holds the 16-bridge cap when sessions are created concurrently', async () => {
@@ -559,16 +521,9 @@ describe('mountPreviewBridge', () => {
     });
     const upstreamPort = await listenServer(upstream);
 
-    const app = express();
-    app.use(express.json());
-    const daemonServer = createServer(app);
-    const daemonPort = await listenServer(daemonServer);
-    disposers.push(
-      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
-    );
+    const daemonPort = await startDaemon();
 
-    // One slot short of the cap, so both racing requests pass the check that
-    // runs before the awaited proxy start.
+    // Leave a single slot for two simultaneous starts.
     const settled: BridgeSession[] = [];
     for (let i = 0; i < 15; i += 1) {
       settled.push(await createSession(daemonPort, upstreamPort));
@@ -608,30 +563,18 @@ describe('mountPreviewBridge', () => {
     });
     const upstreamPort = await listenServer(upstream);
 
-    const app = express();
-    app.use(express.json());
-    const daemonServer = createServer(app);
-    const daemonPort = await listenServer(daemonServer);
-    disposers.push(
-      mountPreviewBridge(app, { getDaemonPort: () => daemonPort }),
-    );
+    const daemonPort = await startDaemon();
 
     // Stop capture or unmount aborts the fetch while the proxy is still
     // starting, so the client never reads the bridgeId that could delete it.
     const controller = new AbortController();
     const gate = installListenGate();
     let proxyPort = 0;
-    const pending = fetch(
-      `http://127.0.0.1:${daemonPort}/api/preview-bridge/sessions`,
-      {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          targetUrl: `http://localhost:${upstreamPort}/`,
-          hostOrigin: `http://127.0.0.1:${daemonPort}`,
-        }),
-        signal: controller.signal,
-      },
+    const pending = postSession(
+      daemonPort,
+      upstreamPort,
+      '/',
+      controller.signal,
     ).then(
       () => 'resolved',
       () => 'aborted',
@@ -652,11 +595,8 @@ describe('mountPreviewBridge', () => {
       gate.release();
     }
 
-    let live = true;
-    for (let i = 0; i < 100 && live; i += 1) {
-      live = await proxyAcceptsConnections(proxyPort);
-      if (live) await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    expect(live).toBe(false);
+    await vi.waitFor(async () => {
+      expect(await proxyAcceptsConnections(proxyPort)).toBe(false);
+    });
   });
 });

@@ -31,45 +31,25 @@ describe('preview-bridge helpers', () => {
         channel: PREVIEW_BRIDGE_CHANNEL,
         nonce: 'abc123',
         type: 'bridge-ready',
-        payload: { href: 'http://localhost:54321/', title: 'App' },
+        payload: { href: 'http://localhost:54321/' },
       },
     };
 
-    expect(
-      parsePreviewBridgeMessage(
-        valid,
-        'http://localhost:54321',
-        'abc123',
-        source,
-      ),
-    ).toEqual({
+    const parse = (event: typeof valid) =>
+      parsePreviewBridgeMessage(event, valid.origin, 'abc123', source);
+    expect(parse(valid)).toEqual({
       type: 'bridge-ready',
-      payload: { href: 'http://localhost:54321/', title: 'App' },
+      payload: valid.data.payload,
     });
     expect(
-      parsePreviewBridgeMessage(
-        valid,
-        'http://localhost:9999',
-        'abc123',
-        source,
-      ),
+      parse({ ...valid, origin: 'http://localhost:9999' }),
     ).toBeUndefined();
-    expect(
-      parsePreviewBridgeMessage(
-        valid,
-        'http://localhost:54321',
-        'wrong-nonce',
-        source,
-      ),
-    ).toBeUndefined();
-    expect(
-      parsePreviewBridgeMessage(
-        valid,
-        'http://localhost:54321',
-        'abc123',
-        otherSource,
-      ),
-    ).toBeUndefined();
+    expect(parse({ ...valid, source: otherSource })).toBeUndefined();
+    for (const field of ['nonce', 'channel']) {
+      expect(
+        parse({ ...valid, data: { ...valid.data, [field]: 'wrong' } }),
+      ).toBeUndefined();
+    }
   });
 
   it('rejects payloads whose fields do not match the declared shape', () => {
@@ -97,7 +77,6 @@ describe('preview-bridge helpers', () => {
       textPreview: 'Save',
       outerHtmlSnippet: '<button id="save-btn">Save</button>',
       bounds: { x: 10, y: 20, width: 120, height: 36 },
-      viewport: { width: 1280, height: 800 },
     };
 
     expect(parse(picked)).toEqual({ type: 'element-picked', payload: picked });
@@ -109,12 +88,8 @@ describe('preview-bridge helpers', () => {
     expect(parse({ ...picked, textPreview: 'x'.repeat(5000) })).toBeUndefined();
     expect(parse(picked, 'not-a-bridge-type')).toBeUndefined();
     expect(parse(undefined)).toBeUndefined();
-    expect(
-      parse({ href: 'http://localhost:54321/' }, 'bridge-ready'),
-    ).toBeUndefined();
-    expect(
-      parse({ href: 7, title: 'App' }, 'navigation-changed'),
-    ).toBeUndefined();
+    expect(parse({}, 'bridge-ready')).toBeUndefined();
+    expect(parse({ href: 7 }, 'navigation-changed')).toBeUndefined();
     expect(parse({ enabled: 'yes' }, 'inspect-mode-changed')).toBeUndefined();
     expect(parse({ enabled: true }, 'inspect-mode-changed')).toBeUndefined();
     expect(parse({ enabled: false }, 'inspect-mode-changed')).toEqual({
@@ -123,13 +98,13 @@ describe('preview-bridge helpers', () => {
     });
     expect(
       parse(
-        { id: 'd-1', kind: 'console-log', timestamp: 1, message: 'x' },
+        { id: 'd-1', kind: 'console-log', message: 'x' },
         'diagnostic-event',
       ),
     ).toBeUndefined();
     expect(
       parse(
-        { id: 'd-1', kind: 'console-error', timestamp: 'now', message: 'x' },
+        { id: 'd-1', kind: 'console-error', stack: 42, message: 'x' },
         'diagnostic-event',
       ),
     ).toBeUndefined();
@@ -141,7 +116,6 @@ describe('preview-bridge helpers', () => {
       list = appendPreviewDiagnostic(list, {
         id: `d-${i}`,
         kind: 'console-error',
-        timestamp: i,
         message: `err ${i}`,
       });
     }
@@ -161,7 +135,6 @@ describe('preview-bridge helpers', () => {
         textPreview: 'Save',
         outerHtmlSnippet: '<button id="save-btn">Save</button>',
         bounds: { x: 10, y: 20, width: 120, height: 36 },
-        viewport: { width: 1280, height: 800 },
       },
       'http://localhost:3000/settings',
     );
@@ -175,7 +148,6 @@ describe('preview-bridge helpers', () => {
         {
           id: 'd-1',
           kind: 'runtime-error',
-          timestamp: 1,
           message: 'TypeError: cannot read properties of undefined',
           stack: 'TypeError\n  at App.tsx:42',
         },
