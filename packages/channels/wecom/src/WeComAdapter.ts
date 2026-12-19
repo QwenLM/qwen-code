@@ -14,7 +14,6 @@ import {
   sanitizeLogText,
   singleScopeRoutingKey,
 } from '@qwen-code/channel-base';
-import { splitMarkdown } from '@qwen-code/channel-base/markdown-chunks';
 import type {
   Attachment,
   ChannelAgentBridge,
@@ -22,6 +21,15 @@ import type {
   ChannelConfig,
   Envelope,
 } from '@qwen-code/channel-base';
+import {
+  WECOM_AUTHENTICATION_TIMEOUT_MS,
+  createWeComSdkLogger,
+  extractWeComInboundIdentity,
+  isSecureWeComWsUrl,
+  sendWeComMarkdownChunks,
+  splitWeComMarkdown,
+  type WeComSdkLogger,
+} from './wecom-protocol.js';
 
 type WeComMediaType = 'image' | 'file' | 'voice' | 'video';
 
@@ -35,7 +43,7 @@ interface WeComClientOptions {
   botId: string;
   secret: string;
   wsUrl?: string;
-  logger?: WeComLogger;
+  logger?: WeComSdkLogger;
 }
 
 interface WeComClient {
@@ -53,13 +61,6 @@ interface WeComClient {
     mediaType: WeComMediaType,
     mediaId: string,
   ): Promise<unknown>;
-}
-
-interface WeComLogger {
-  debug(message: string, ...args: unknown[]): void;
-  info(message: string, ...args: unknown[]): void;
-  warn(message: string, ...args: unknown[]): void;
-  error(message: string, ...args: unknown[]): void;
 }
 
 const ClientCtor = WSClient as unknown as new (
@@ -84,9 +85,7 @@ const SENSITIVE_ERROR_FIELDS = new Set([
 ]);
 const DEDUP_TTL_MS = 5 * 60 * 1000;
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
-const MARKDOWN_CHUNK_BYTES = 3800;
-const MARKDOWN_MAX_CHUNK_BYTES = 20_000;
-const AUTHENTICATION_TIMEOUT_MS = 30_000;
+const AUTHENTICATION_TIMEOUT_MS = WECOM_AUTHENTICATION_TIMEOUT_MS;
 const KICK_RECONNECT_MAX_ATTEMPTS = 3;
 const KICK_RECONNECT_MAX_RETRY_CYCLES = 3;
 const KICK_RECONNECT_BASE_DELAY_MS = 1_000;
@@ -334,7 +333,7 @@ export class WeComChannel extends ChannelBase {
       sourceLabel && (cleanedText.trim().length > 0 || media.length > 0)
         ? `${escapeWeComMarkdown(sourceLabel)}\n`
         : undefined;
-    const chunks = splitMarkdownChunks(cleanedText, prefix);
+    const chunks = splitWeComMarkdown(cleanedText, prefix);
     if (chunks.length === 0 && media.length > 0 && prefix) {
       chunks.push(prefix.trimEnd());
     }
@@ -348,12 +347,7 @@ export class WeComChannel extends ChannelBase {
       return;
     }
 
-    for (const chunk of chunks) {
-      await client.sendMessage(chatId, {
-        msgtype: 'markdown',
-        markdown: { content: chunk },
-      });
-    }
+    await sendWeComMarkdownChunks(client, chatId, chunks);
 
     const mediaErrors: string[] = [];
     for (const item of media) {
@@ -409,12 +403,8 @@ export class WeComChannel extends ChannelBase {
     const messageId = rawMessageId ?? `synthetic-${randomUUID()}`;
     const logMessageId = sanitizeLogText(rawMessageId || '(no id)', 100);
 
-    const from = getRecord(body, 'from');
-    const senderId = getString(from, 'userid') || '';
-    const senderName = getString(from, 'name') || senderId || 'Unknown';
-    const isGroup = getString(body, 'chattype') === 'group';
-    const rawChatId = getString(body, 'chatid');
-    const chatId = isGroup ? rawChatId : rawChatId || senderId;
+    const { senderId, senderName, isGroup, chatId } =
+      extractWeComInboundIdentity(body, { trim: false });
     if (!chatId || !senderId) {
       process.stderr.write(
         `[WeCom:${this.name}] dropping message ${logMessageId}: missing ${
@@ -1267,7 +1257,7 @@ function parseWeComConfig(
     throw new Error(`Channel "${name}" requires botId and secret for WeCom.`);
   }
   const wsUrl = readOptionalString(config, 'wsUrl');
-  if (wsUrl && !isSecureWebSocketUrl(wsUrl)) {
+  if (wsUrl && !isSecureWeComWsUrl(wsUrl)) {
     throw new Error(`Channel "${name}" requires wsUrl to use wss://.`);
   }
   return wsUrl ? { botId, secret, wsUrl } : { botId, secret };
@@ -1289,26 +1279,8 @@ function readOptionalString(
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
 }
 
-function isSecureWebSocketUrl(value: string): boolean {
-  try {
-    return new URL(value).protocol === 'wss:';
-  } catch {
-    return false;
-  }
-}
-
-function createWeComLogger(name: string): WeComLogger {
-  const write = (level: 'warn' | 'error', message: string): void => {
-    process.stderr.write(
-      `[WeCom:${name}] SDK ${level}: ${sanitizeLogText(message, 200)}\n`,
-    );
-  };
-  return {
-    debug: () => {},
-    info: () => {},
-    warn: (message: string) => write('warn', message),
-    error: (message: string) => write('error', message),
-  };
+function createWeComLogger(name: string): WeComSdkLogger {
+  return createWeComSdkLogger(`[WeCom:${name}]`);
 }
 
 function extractBody(payload: unknown): Record<string, unknown> | undefined {
@@ -1516,22 +1488,6 @@ function isWeComMediaType(value: string | undefined): value is WeComMediaType {
     value === 'voice' ||
     value === 'video'
   );
-}
-
-function splitMarkdownChunks(text: string, prefix = ''): string[] {
-  if (!text) return [];
-  const overhead = Buffer.byteLength(prefix, 'utf8');
-  const maxLength = MARKDOWN_MAX_CHUNK_BYTES - overhead;
-  const contentLimit = MARKDOWN_CHUNK_BYTES - overhead;
-  if (contentLimit <= 0) {
-    throw new Error('WeCom source label exceeds the markdown message limit.');
-  }
-  return splitMarkdown(text, {
-    targetLength: contentLimit,
-    reservedLength: overhead,
-    maxLength,
-    unit: 'utf8',
-  }).map((chunk) => prefix + chunk);
 }
 
 function escapeWeComMarkdown(value: string): string {
