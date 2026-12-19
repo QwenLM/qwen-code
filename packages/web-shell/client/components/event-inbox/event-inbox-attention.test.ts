@@ -1,0 +1,382 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act, cleanup, renderHook } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonStatusReportIssue,
+} from '@qwen-code/sdk/daemon';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
+import {
+  getSessionIdentity,
+  type SessionCard,
+} from '../overview/overview-model';
+import {
+  deriveEventInboxAttentionCount,
+  useEventInboxAttentionCount,
+  type EventInboxAttentionSession,
+} from './event-inbox-attention';
+import {
+  ACK_STORAGE_KEY,
+  applyAckToEngineState,
+  createInitialEventInboxEngineState,
+  makeEventInboxId,
+  reconcileEventInbox,
+  selectTabItems,
+  writeInboxAckMap,
+} from './event-inbox-model';
+
+function issue(
+  overrides: Partial<DaemonStatusReportIssue> = {},
+): DaemonStatusReportIssue {
+  return {
+    code: 'channel_restore_failed',
+    severity: 'error',
+    message: 'GitHub rate limit exceeded',
+    section: 'channels',
+    ...overrides,
+  };
+}
+
+function session(
+  overrides: Partial<EventInboxAttentionSession> = {},
+): EventInboxAttentionSession {
+  return {
+    sessionId: 'session-1',
+    workspaceCwd: '/tmp/project',
+    isWaitingForPermission: false,
+    isWaitingForUserQuestion: false,
+    ...overrides,
+  };
+}
+
+describe('deriveEventInboxAttentionCount', () => {
+  it('returns zero when there are no actionable signals', () => {
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [session(), session({ sessionId: 'session-2' })],
+        ackMap: {},
+      }),
+    ).toBe(0);
+  });
+
+  it('counts blocking sessions and dedupes repeated identities', () => {
+    const blocked = session({ isWaitingForPermission: true });
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [
+          blocked,
+          { ...blocked },
+          session({
+            sessionId: 'session-2',
+            isWaitingForUserQuestion: true,
+          }),
+        ],
+        ackMap: {},
+      }),
+    ).toBe(2);
+  });
+
+  it('counts unacknowledged turn errors and skips acknowledged fingerprints', () => {
+    const error = session({
+      sessionId: 'error-session',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    });
+    const ackId = makeEventInboxId(getSessionIdentity(error), 'turn_errored');
+    expect(
+      deriveEventInboxAttentionCount({ sessions: [error], ackMap: {} }),
+    ).toBe(1);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [error],
+        ackMap: {
+          [ackId]: {
+            fingerprint: `err:${error.updatedAt}`,
+            ackedAt: 1,
+          },
+        },
+      }),
+    ).toBe(0);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [error],
+        ackMap: {
+          [ackId]: { fingerprint: 'err:stale', ackedAt: 1 },
+        },
+      }),
+    ).toBe(1);
+  });
+
+  it('adds daemon issues and PR watches needing human decisions', () => {
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [session({ isWaitingForUserQuestion: true })],
+        daemonIssues: [
+          issue(),
+          issue({ code: 'disk_low', section: 'runtime' }),
+          issue(),
+        ],
+        prWatchNeedsHumanCount: 3,
+        ackMap: {},
+      }),
+    ).toBe(6);
+  });
+
+  it('drops a daemon issue once the Event Inbox acknowledges its card', () => {
+    const issues = [issue()];
+    const inbox = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [],
+      daemonIssues: issues,
+      ackMap: {},
+      now: 1,
+    });
+    const card = selectTabItems(inbox, 'inbox').find(
+      (item) => item.kind === 'daemon_issue',
+    )!;
+    const { ackPatch } = applyAckToEngineState(inbox, [card], 2);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [],
+        daemonIssues: issues,
+        ackMap: {},
+      }),
+    ).toBe(1);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [],
+        daemonIssues: issues,
+        ackMap: ackPatch,
+      }),
+    ).toBe(0);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [],
+        daemonIssues: [issue({ message: 'Rate limit again' })],
+        ackMap: ackPatch,
+      }),
+    ).toBe(1);
+  });
+
+  it('acknowledges a failed sub-session only under sub_session_failed', () => {
+    const child = session({
+      sessionId: 'child',
+      parentSessionId: 'parent',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    });
+    const identity = getSessionIdentity(child);
+    const fingerprint = `err:${child.updatedAt}`;
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [child],
+        ackMap: {
+          [makeEventInboxId(identity, 'turn_errored')]: {
+            fingerprint,
+            ackedAt: 1,
+          },
+        },
+      }),
+    ).toBe(1);
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [child],
+        ackMap: {
+          [makeEventInboxId(identity, 'sub_session_failed')]: {
+            fingerprint,
+            ackedAt: 1,
+          },
+        },
+      }),
+    ).toBe(0);
+  });
+
+  it('matches the inbox turn-error identity and fingerprint when acknowledging', () => {
+    const updatedAt = '2026-12-17T10:00:00.000Z';
+    const card: SessionCard = {
+      sessionId: 'error-session',
+      label: 'Errored',
+      status: 'error',
+      updatedAt,
+      isCurrent: false,
+      workspaceCwd: '/tmp/project',
+      hasActivePrompt: false,
+      hasRunningBackgroundTasks: false,
+      pendingPromptCount: 0,
+      isLive: true,
+      hasPrNeedsAction: false,
+      hasPrMergedPendingCleanup: false,
+    };
+    const inbox = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [card],
+      daemonIssues: [],
+      ackMap: {},
+      now: 1,
+    });
+    const item = selectTabItems(inbox, 'inbox').find(
+      (candidate) => candidate.kind === 'turn_errored',
+    )!;
+    const { ackPatch } = applyAckToEngineState(inbox, [item], 2);
+    const error = session({
+      sessionId: card.sessionId,
+      workspaceCwd: card.workspaceCwd,
+      hasTurnError: true,
+      updatedAt,
+    });
+    expect(
+      deriveEventInboxAttentionCount({ sessions: [error], ackMap: {} }),
+    ).toBe(1);
+    expect(
+      deriveEventInboxAttentionCount({ sessions: [error], ackMap: ackPatch }),
+    ).toBe(0);
+  });
+
+  it('ignores completed and running-only sessions', () => {
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [
+          session({ sessionId: 'done' }),
+          session({ sessionId: 'running' }),
+        ],
+        ackMap: {},
+      }),
+    ).toBe(0);
+  });
+
+  it('keys a standalone turn error on the empty-cwd identity, not a workspace cwd', () => {
+    const standalone = session({
+      sessionId: 'standalone-1',
+      workspaceCwd: '',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    });
+    const standaloneIdentity = getSessionIdentity(standalone);
+    expect(standaloneIdentity).toBe('\0standalone-1');
+    const fingerprint = `err:${standalone.updatedAt}`;
+    expect(
+      deriveEventInboxAttentionCount({ sessions: [standalone], ackMap: {} }),
+    ).toBe(1);
+    // Acknowledging under the inbox's `\0<sessionId>` identity clears it.
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [standalone],
+        ackMap: {
+          [makeEventInboxId(standaloneIdentity, 'turn_errored')]: {
+            fingerprint,
+            ackedAt: 1,
+          },
+        },
+      }),
+    ).toBe(0);
+    // An ack written under a workspace cwd must NOT clear the standalone row.
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [standalone],
+        ackMap: {
+          [makeEventInboxId(
+            getSessionIdentity({
+              sessionId: standalone.sessionId,
+              workspaceCwd: '/tmp/project',
+            }),
+            'turn_errored',
+          )]: { fingerprint, ackedAt: 1 },
+        },
+      }),
+    ).toBe(1);
+  });
+
+  it('counts a standalone session waiting for permission', () => {
+    expect(
+      deriveEventInboxAttentionCount({
+        sessions: [
+          session({
+            sessionId: 'standalone-1',
+            workspaceCwd: '',
+            isWaitingForPermission: true,
+          }),
+        ],
+        ackMap: {},
+      }),
+    ).toBe(1);
+  });
+});
+
+describe('useEventInboxAttentionCount storage event filtering', () => {
+  afterEach(() => {
+    cleanup();
+    writeInboxAckMap({});
+    window.localStorage.clear();
+  });
+
+  it('ignores unrelated storage keys, refreshes on ACK_STORAGE_KEY, and refreshes on a cross-tab clear', () => {
+    const client = {} as DaemonClient;
+    const failed = {
+      sessionId: 'cross-tab',
+      workspaceCwd: '/tmp/project',
+      hasTurnError: true,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+    } as DaemonSessionSummary;
+    const workspaceCwds = ['/tmp/project'];
+    const sessions = [failed];
+    const daemonIssues: readonly DaemonStatusReportIssue[] = [];
+    const { result } = renderHook(() =>
+      useEventInboxAttentionCount({
+        client,
+        enabled: true,
+        workspaceCwds,
+        sessions,
+        daemonIssues,
+        prWatchNeedsHumanCount: 0,
+      }),
+    );
+    expect(result.current).toBe(1);
+
+    const store = getSessionCatalogStore(client);
+    const peekSpy = vi.spyOn(store, 'peekWorkspaceSessions');
+    try {
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: 'unrelated-pref-key' }),
+        );
+      });
+      expect(peekSpy).not.toHaveBeenCalled();
+
+      window.localStorage.setItem(
+        ACK_STORAGE_KEY,
+        JSON.stringify({
+          [makeEventInboxId(
+            getSessionIdentity({
+              sessionId: failed.sessionId,
+              workspaceCwd: failed.workspaceCwd,
+            }),
+            'turn_errored',
+          )]: { fingerprint: `err:${failed.updatedAt}`, ackedAt: 1 },
+        }),
+      );
+      act(() => {
+        window.dispatchEvent(
+          new StorageEvent('storage', { key: ACK_STORAGE_KEY }),
+        );
+      });
+      expect(peekSpy).toHaveBeenCalledTimes(1);
+      expect(result.current).toBe(0);
+
+      // Another tab clearing storage reports `key: null`; the badge must
+      // re-read rather than keep advertising the acked state.
+      window.localStorage.removeItem(ACK_STORAGE_KEY);
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', { key: null }));
+      });
+      expect(peekSpy).toHaveBeenCalledTimes(2);
+      expect(result.current).toBe(1);
+    } finally {
+      peekSpy.mockRestore();
+    }
+  });
+});

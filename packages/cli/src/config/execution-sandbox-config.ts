@@ -4,27 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import path from 'node:path';
-import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { sandboxAsset } from '@qwen-code/qwen-code-core/sandbox/sandbox-execution.js';
-import type { ShellExecutionSandboxPolicy } from '@qwen-code/qwen-code-core/config/config.js';
-import type { ExecutionSandboxSettings } from './execution-sandbox-settings.js';
-
-export function createExecutionSandboxPolicy(
-  settings: ExecutionSandboxSettings,
-  workspace: string,
-): ShellExecutionSandboxPolicy {
-  if (process.platform !== 'linux') {
-    throw new Error(
-      'tools.executionSandbox requires Linux with a compatible bwrap or Landlock backend.',
-    );
-  }
-  return {
-    requestedBackend: settings.backend ?? 'auto',
-    filesystem: settings.filesystem,
-    network: settings.network,
-    workspace: path.resolve(workspace),
-    installation: path.dirname(sandboxAsset('bwrap-relay')),
-    state: path.join(Storage.getRuntimeBaseDir(), 'sandbox'),
-  };
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/config/execution-sandbox-config.js';
