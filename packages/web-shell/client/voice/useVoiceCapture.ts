@@ -663,10 +663,11 @@ export function useVoiceCapture({
     });
     const pending: PendingFlush = { promise, resolve };
     flushRef.current = pending;
-    // stop() while still connecting clears the start timeout, so a flush
-    // needs its own bound. Route the expiry through fail() like the regular
-    // transcribe timeout: the send proceeds without the dictation, but the
-    // user sees why instead of a silent abort that also clears the error.
+    // A deferred stop while connecting clears the start timeout once audio is
+    // ready, so a flush needs its own bound. Route the expiry through fail()
+    // like the regular transcribe timeout: the send proceeds without the
+    // dictation, but the user sees why instead of a silent abort that also
+    // clears the error.
     pending.timeout = setTimeout(() => {
       const snapshot = snapshotRef.current;
       if (snapshot) fail('Transcription timed out.', snapshot);

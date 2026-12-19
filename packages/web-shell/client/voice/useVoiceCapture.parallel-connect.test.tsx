@@ -781,6 +781,10 @@ describe('useVoiceCapture parallel connect', () => {
     if (!ws || !context) throw new Error('capture resources were not created');
     expect(resume).toHaveBeenCalledOnce();
     expect(track.stop).not.toHaveBeenCalled();
+    await act(async () => {
+      ws.onopen?.();
+    });
+    expect(ws.sent).toEqual([]);
 
     act(() => {
       result.stop();
@@ -842,6 +846,10 @@ describe('useVoiceCapture parallel connect', () => {
     if (!ws || !context) throw new Error('capture resources were not created');
     expect(resume).toHaveBeenCalledOnce();
     expect(track.stop).not.toHaveBeenCalled();
+    await act(async () => {
+      ws.onopen?.();
+    });
+    expect(ws.sent).toEqual([]);
 
     act(() => {
       result.stop();
