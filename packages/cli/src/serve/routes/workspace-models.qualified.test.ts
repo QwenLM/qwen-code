@@ -12,6 +12,7 @@ import express from 'express';
 import request from 'supertest';
 import { registerWorkspaceModelsRoutes } from './workspace-models.js';
 import { createSettingsBroadcaster } from '../settings-broadcast.js';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   readSettingsSnapshot,
   SETTINGS_VERSION,
@@ -488,6 +489,49 @@ describe('PATCH /workspaces/:workspace/models', () => {
       'PATCH',
       'PATCH /workspaces/:workspace/models',
     );
+  });
+
+  it('fans out the User-scoped writes a Workspace-owned model patch carries', async () => {
+    const oldUrl = 'https://old.example/v1';
+    writeSettings(path.join(homeDir, '.qwen'), {
+      model: {
+        preferences: {
+          [getModelPreferenceKey('openai', 'ws-model', oldUrl)]: {
+            contextWindow: 65536,
+          },
+        },
+      },
+    });
+    writeSettings(path.join(secondaryCwd, '.qwen'), {
+      modelProviders: {
+        openai: [{ id: 'ws-model', baseUrl: oldUrl }],
+      },
+    });
+    const h = makeQualifiedHarness();
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, baseUrl: 'https://new.example/v1' })
+      .expect(200);
+
+    const userEvents = h.primaryBridge.publishWorkspaceEvent.mock.calls.filter(
+      ([event]) =>
+        (event as { data?: { scope?: string } }).data?.scope === 'user',
+    );
+    expect(userEvents.length).toBeGreaterThan(0);
+    expect(
+      userEvents.some(
+        ([event]) =>
+          (event as { data?: { key?: string } }).data?.key ===
+          'model.preferences',
+      ),
+    ).toBe(true);
+    expect(h.siblingBridge.publishWorkspaceEvent).toHaveBeenCalled();
   });
 
   it('fails closed for unknown, untrusted, closed, and invalid-clientId requests without touching primary', async () => {

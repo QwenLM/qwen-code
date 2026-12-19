@@ -516,14 +516,20 @@ export async function probeModelConfigurationConnection(
           'Endpoint is reachable, but requests are rate limited (HTTP 429).',
       };
     }
-    if (response.status >= 300 && response.status < 400) {
+    // `redirect: 'manual'` yields an opaque-redirect filtered response whose
+    // status is 0, so the numeric range alone never sees a real redirect.
+    if (
+      response.type === 'opaqueredirect' ||
+      (response.status >= 300 && response.status < 400)
+    ) {
       return {
         ok: false,
         code: 'http_error',
         httpStatus: response.status,
         latencyMs,
         endpoint: probeTarget.endpoint,
-        message: `Endpoint responded with redirect HTTP ${response.status}, which is not followed during connection tests.`,
+        message:
+          'Endpoint responded with a redirect, which is not followed during connection tests. Point the base URL at the final endpoint.',
       };
     }
     return {

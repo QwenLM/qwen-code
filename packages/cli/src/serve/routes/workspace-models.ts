@@ -451,18 +451,22 @@ export function registerWorkspaceModelsRoutes(
         return;
       }
 
-      const scopeSnapshot = JSON.stringify(
-        loaded.forScope(plan.settingScope).originalSettings,
-      );
+      // A patch can carry writes for scopes other than the model's own (pref-
+      // erence migration and active-selection baseUrl follow), so every scope
+      // it touches must be compared, not just the owning one.
+      const writtenScopes = [
+        ...new Set(plan.writes.map((write) => write.scope)),
+      ];
+      const snapshotScopes = (source: typeof loaded) =>
+        JSON.stringify(
+          writtenScopes.map((scope) => source.forScope(scope).originalSettings),
+        );
+      const scopeSnapshot = snapshotScopes(loaded);
       let checked = false;
       const assertCanPersist = () => {
         target.assertGenerationOpen();
         if (checked) return;
-        const fresh = loadMutableSettings(target);
-        if (
-          JSON.stringify(fresh.forScope(plan.settingScope).originalSettings) !==
-          scopeSnapshot
-        ) {
+        if (snapshotScopes(loadMutableSettings(target)) !== scopeSnapshot) {
           throw conflict;
         }
         checked = true;
@@ -526,7 +530,7 @@ export function registerWorkspaceModelsRoutes(
             target,
             write.key,
             write.key === 'modelProviders' ? undefined : write.value,
-            plan.scope,
+            scopeToWire(write.scope),
             clientId,
           );
         } catch {
