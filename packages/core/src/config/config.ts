@@ -9890,6 +9890,17 @@ export class Config {
       : '';
   }
 
+  getLegacyMemoryCatalogRoots(): string[] {
+    const roots = [
+      getUserAutoMemoryRoot(),
+      getAutoMemoryRoot(this.getProjectRoot(), this.getProjectMemoryOwner()),
+    ];
+    if (this.getTeamMemoryEnabled() && this.isTrustedFolder()) {
+      roots.push(getTeamAutoMemoryRoot(this.getProjectRoot()));
+    }
+    return roots;
+  }
+
   getMemoryRecallMode(): MemoryRecallMode {
     return this.memoryRecallMode;
   }

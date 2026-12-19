@@ -384,6 +384,7 @@ import { activityKey, useActivityCatalog } from './use-activity-catalog';
 import { SidebarSectionHeader } from './SidebarSectionHeader';
 import { comparePinnedSectionSessions } from './pinned-session-order';
 import { orderSessionFamilies } from './session-family-time';
+import { useSidebarOrderFreeze } from './use-sidebar-order-freeze';
 import {
   ArchivedSessionsPanel,
   type ArchivedEmptyState,
@@ -6267,10 +6268,17 @@ export function WebShellSidebar({
     detailed,
     useActionSheet,
   );
-  const sourceScopedSessions = useMemo(
+  const rawSourceScopedSessions = useMemo(
     () => rows.map(applyOptimisticPin),
     [applyOptimisticPin, rows],
   );
+  const {
+    orderedSessions: sourceScopedSessions,
+    anchorRef: primarySessionListRef,
+  } = useSidebarOrderFreeze(rawSourceScopedSessions, {
+    resetKey: `${primaryWorkspaceCwd ?? ''}\0${selectedSessionSource}\0${sessionSort}\0${workspaceSessionsReloadToken}`,
+    disabled: sessionSort === 'createdAt',
+  });
   const { stackSessions, stacksById } = useMemo(
     () =>
       deriveSidebarStacks(
@@ -11379,6 +11387,7 @@ export function WebShellSidebar({
                           />
                           {ws.primary && projectExpanded ? (
                             <SessionList
+                              ref={primarySessionListRef}
                               scope={
                                 workspaceDrag
                                   ? null

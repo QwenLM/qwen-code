@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.InternalRec
 import com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.InternalUploadDeliverableContentResponse;
 import com.alibaba.qwen.code.managedagent.model.DeliverableApiModels.PublicDeliverableArtifact;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.ContentProvenance;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import org.springframework.http.MediaType;
@@ -60,11 +61,17 @@ public class ManagedDeliverableSessionController {
             @RequestParam(required = false) Long expectedRevision,
             @RequestParam(required = false) String sha256,
             @RequestParam(required = false) String mimeType,
+            @RequestParam(required = false) String turnId,
+            @RequestParam(required = false) String source,
+            @RequestParam(required = false) String toolName,
+            @RequestParam(required = false) String toolCallId,
+            @RequestParam(required = false) String hookEventName,
             HttpServletRequest request) throws IOException {
         PublicDeliverableArtifact updated = service.uploadContentInternal(
                 tenant.tenantId(), sessionId, deliverableId, writerToken,
                 workspaceId, writerId, writerGeneration, expectedRevision,
-                sha256, mimeType, request.getInputStream());
+                sha256, mimeType, new ContentProvenance(turnId, source, toolName,
+                        toolCallId, hookEventName), request.getInputStream());
         return new InternalUploadDeliverableContentResponse(updated);
     }
 }
