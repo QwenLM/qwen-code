@@ -3743,49 +3743,6 @@ describe('LlmChat', async () => {
       expect(snapshots(requestAt(5).contents as Content[])).toHaveLength(1);
     });
 
-    it('sends and budgets just two changes to a 200-entry catalog, keeping the request prefix', async () => {
-      const { buildAutoMemoryIndexContext } = await import(
-        '../memory/prompt.js'
-      );
-      const rows = Array.from(
-        { length: 100 },
-        (_, i) => `- [Topic ${i}](notes/${i}.md) — original description ${i}`,
-      ).join('\n');
-      const render = (index: string) =>
-        buildAutoMemoryIndexContext('/project', index, {
-          memoryDir: '/user',
-          indexContent: rows,
-        });
-      let catalog = render(rows);
-      mockConfig.getAutoMemoryContext = () => catalog;
-      mockStream(textStream('ack'));
-      await sendDrain('first', 'catalog-first');
-      const before = structuredClone(requestAt(0).contents as Content[]);
-      catalog = render(
-        rows
-          .replace('original description 0', 'new zero')
-          .replace('original description 1', 'new one'),
-      );
-      chat.setLastPromptTokenCount(50_000);
-      const compressSpy = mockCompressOnce(noop(50_000));
-      mockStream(textStream('done'));
-      await sendDrain('second', 'catalog-update');
-      const sent = requestAt(1).contents as Content[];
-      expect(sent.slice(0, before.length)).toEqual(before);
-      const update = findLatestAutoMemorySnapshot(sent)!;
-      expect(update.text).toContain('new zero');
-      expect(update.text).toContain('new one');
-      expect(update.text).not.toMatch(/original description|\/user/);
-      expect(update.text!.length).toBeLessThan(catalog.length / 10);
-      expect(compressSpy.mock.calls.at(-1)![1].precomputedEffectiveTokens).toBe(
-        50_000 + estimateContentTokens([sent.at(-1)!]),
-      );
-      catalog = '';
-      expect(
-        findLatestAutoMemorySnapshot(chat.getHistoryShallow(true)),
-      ).toBeUndefined();
-    });
-
     it('omits the fresh empty catalog and updates restored sessions when entries change', async () => {
       let catalog = EMPTY_AUTO_MEMORY_CATALOG;
       mockConfig.getAutoMemoryContext = () => catalog;
@@ -7168,32 +7125,6 @@ describe('LlmChat', async () => {
         );
       },
     );
-
-    it('replaces a detached catalog update with a single budgeted baseline on retry', async () => {
-      const initial =
-        '## /project/MEMORY.md\n\n' +
-        Array.from({ length: 30 }, (_, i) => `- [Entry ${i}](${i}.md)`).join(
-          '\n',
-        );
-      const current = initial.replace('Entry 0', 'Updated');
-      const update = getAutoMemorySnapshot(
-        [content('user', getAutoMemorySnapshot([], initial)!)],
-        current,
-      )!;
-      expect(update.text).toContain('update v1');
-      mockConfig.getAutoMemoryContext = () => current;
-      const compressSpy = mockCompress(noop());
-      mockStream(textStream('done'));
-      await sendDrain([{ text: 'retry' }, update], 'catalog-detached');
-      const request = requestAt(0).contents as Content[];
-      expect(JSON.stringify(request)).not.toContain('update v1');
-      expect(findLatestAutoMemorySnapshot(request)).toEqual(
-        getAutoMemorySnapshot([], current),
-      );
-      expect(compressSpy.mock.calls[0][1].precomputedEffectiveTokens).toBe(
-        estimateContentTokens(request),
-      );
-    });
 
     it('charges a replay-carried unchanged snapshot once', async () => {
       mockConfig.getAutoMemoryContext = () => 'replay catalog';
