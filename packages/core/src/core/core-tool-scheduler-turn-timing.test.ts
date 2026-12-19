@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ApprovalMode } from '../config/config.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import {
@@ -207,6 +207,10 @@ describe('CoreToolScheduler turn critical-path wiring', () => {
   });
 
   it('attributes cumulative human waits across two and three sequential approval calls without inflating toolsMs', async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const runMultiApprovalBatch = async (
       promptId: string,
       approvalDelaysMs: readonly number[],
@@ -272,7 +276,7 @@ describe('CoreToolScheduler turn critical-path wiring', () => {
         },
       });
 
-      await scheduler.schedule(
+      const scheduled = scheduler.schedule(
         approvalDelaysMs.map((_, idx) => ({
           callId: `multi-ask-${idx}`,
           name: 'unsafe_multi_ask',
@@ -282,7 +286,8 @@ describe('CoreToolScheduler turn critical-path wiring', () => {
         })),
         new AbortController().signal,
       );
-      await completionDone;
+      await vi.advanceTimersByTimeAsync(1000);
+      await Promise.all([scheduled, completionDone]);
       expect(scheduledConfirms.size).toBe(approvalDelaysMs.length);
       return finalSnapshot;
     };

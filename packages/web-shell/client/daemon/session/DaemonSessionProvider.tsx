@@ -260,6 +260,7 @@ import {
   type DaemonHistoryNavigationStore,
 } from './turn-navigation-store.js';
 import { createTurnNavigationClient } from './turn-navigation-client.js';
+import * as openScheduler from './session-open-scheduler.js';
 
 export type {
   DaemonCommandInfo,
@@ -1450,6 +1451,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       }),
     [maxBlocks, maxRetainedBytes, subagentTranscriptMode],
   );
+  const sessionOpenScheduler = useMemo(
+    () => openScheduler.createSessionOpenScheduler(),
+    [],
+  );
   const turnNavigationStore = useMemo(
     () =>
       createDaemonTurnNavigationStore({
@@ -1590,7 +1595,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     reconnectAbortRef,
     pendingSessionLoadRef,
     adapterOwnedSessions: adapterOwnedSessionsRef.current,
-    endpoint: { baseUrl: resolvedBaseUrl, token: resolvedToken },
+    endpoint: {
+      baseUrl: resolvedBaseUrl,
+      token: resolvedToken,
+      fetch: workspace?.restFetch,
+    },
   });
   const loadWarningsRef = useRef(loadWarnings);
   const historyPageSizeRef = useRef(historyPageSize);
@@ -2101,7 +2110,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     const inFlight = createInFlightSessionGuard(
       teardown,
       adapterOwnedSessions,
-      { baseUrl: resolvedBaseUrl, token: resolvedToken },
+      {
+        baseUrl: resolvedBaseUrl,
+        token: resolvedToken,
+        fetch: teardown.fetch,
+      },
     );
     let runnerSession = sessionRef.current;
     let generatedUiSubscriptionOwner: DaemonSessionClient | undefined;
@@ -3829,6 +3842,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             replayInjected,
             reconnectAttempt,
           });
+          sessionOpenScheduler.beginOpen(activeSession, {
+            waitForCoreTranscript:
+              transcriptHistoryRef.current.initialPage === 'pending',
+          });
           setConnectionSynchronous((current) => ({
             ...current,
             capabilities: capabilities ?? current.capabilities,
@@ -3935,18 +3952,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 eventStreamRef.current === eventStream));
           const atLoad = connectionRef.current;
           const goalStateAtLoadStart = atLoad.goalState;
-          const { providersPromise, gitPromise } =
-            freshState.resolveInitialWorkspaceMetadataPromises({
-              isFreshEmptySession,
-              activeWorkspaceScoped,
-              prefetchGitBranch,
-              skipMetadataRefreshThisIteration,
-              canReuseSessionMetadata,
-              activeSession,
-              activeProductSessionContext,
-              atLoad,
-              client,
-            });
           const readRecovery =
             !canReuseSessionMetadata || !!atLoad.context?.recovery;
           const recoveryGeneration = readRecovery
@@ -3955,24 +3960,24 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 activeSession,
               )
             : undefined;
-          const metadataPromise = Promise.allSettled([
-            providersPromise,
-            canReuseSessionMetadata
-              ? Promise.resolve(undefined)
-              : activeSession.supportedCommands(),
-            readRecovery ? activeSession.context() : Promise.resolve(undefined),
-            gitPromise,
-          ]);
-          // Hydrate Goal ownership independently so unrelated metadata cannot
-          // leave Slash commands blocked; skipped for freshly created empty
-          // sessions until a goal frame or explicit goal action arrives.
-          freshState.hydrateInitialSessionGoalState({
-            isFreshEmptySession,
+          const metadataPromise = openScheduler.scheduleInitialMetadata(
+            sessionOpenScheduler,
             activeSession,
-            goalStateAtLoadStart,
-            isConfigOwner,
-            setConnection,
-          });
+            {
+              readRecovery,
+              canReuseSessionMetadata,
+              isFreshEmptySession,
+              activeWorkspaceScoped,
+              prefetchGitBranch,
+              skipMetadataRefreshThisIteration,
+              activeProductSessionContext,
+              atLoad,
+              client,
+              goalStateAtLoadStart,
+              isConfigOwner,
+              setConnection,
+            },
+          );
 
           const liveUpdates = new Set<DaemonEvent['type']>();
           // Until context arrives, a live turn may already invalidate
@@ -3980,9 +3985,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           let recoverySupported = readRecovery;
           let freshInitialContextApplied = false;
           const applyMetadata = async () => {
+            const results = await metadataPromise;
+            if (!results || !isConfigOwner()) return;
             const [providerResult, commandResult, contextResult, gitResult] =
-              await metadataPromise;
-            if (!isConfigOwner()) return;
+              results;
             const providers =
               providerResult?.status === 'fulfilled'
                 ? providerResult.value
@@ -4420,7 +4426,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                   startedReplayingEvents,
                 )
               )
-                turnNavigationStore.handleSessionEvent(event.type);
+                turnNavigationStore.handleSessionEvent(
+                  event.type,
+                  activeSession,
+                );
               acceptedPermissions.observeEvent(activeSession.sessionId, event);
               if (event.type === 'session_messages_deleted') {
                 invalidateGeneratedUi(activeSession, 'deleted');
@@ -5677,6 +5686,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         ownsCurrentSession &&
         (session === skipNextCleanupDetachSessionRef.current ||
           sessionContextResolutionErrorRef.current !== undefined);
+      if (isUnmounting) sessionOpenScheduler.cancelAll();
+      else if (!keepSessionForNextEffect)
+        sessionOpenScheduler.cancelOwner(session);
       if (
         ownsCurrentSession &&
         sessionContextResolutionErrorRef.current !== undefined
@@ -5738,6 +5750,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           adapterOwnedSessions,
           baseUrl: resolvedBaseUrl,
           token: resolvedToken,
+          fetch: teardown.fetch,
           warnOnFailure: true,
         });
         sessionRef.current = undefined;
@@ -5766,6 +5779,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     maxBlocks,
     maxRetainedBytes,
     store,
+    sessionOpenScheduler,
     turnNavigationStore,
     trajectoryLiveStore,
     acceptedPermissions,
@@ -5982,7 +5996,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     [store, turnNotifications],
   );
 
-  const actions = useMemo<DaemonSessionActions>(
+  const baseActions = useMemo<DaemonSessionActions>(
     () =>
       createDaemonSessionActions({
         getSessionAdapter: () => sessionAdapterRef.current,
@@ -6219,6 +6233,16 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       freshSession,
     ],
   );
+  const actions = useMemo(
+    () =>
+      openScheduler.bindSessionActions(
+        baseActions,
+        sessionOpenScheduler,
+        sessionRef,
+        hasCurrentSessionActivePromptRef,
+      ),
+    [baseActions, sessionOpenScheduler],
+  );
   repairReloadRef.current = actions.reloadSession;
   refreshModelsRef.current = actions.refreshModels;
   useEffect(() => {
@@ -6291,6 +6315,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       });
       const fetchPaginationGeneration = paginationGenerationRef.current;
       let terminalFailure = false;
+      sessionOpenScheduler.beginCoreTranscript(activeSession);
       try {
         const page = await readHistoryPage(
           activeSession,
@@ -6507,10 +6532,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         }
         throw error;
       } finally {
+        sessionOpenScheduler.endCoreTranscript(activeSession);
         tryLiveJournalRepairRef.current?.();
       }
     },
-    [addNotice, dismissNotice, maxBlocks, store],
+    [addNotice, dismissNotice, maxBlocks, sessionOpenScheduler, store],
   );
   useEffect(() => {
     if (connection.status === 'connected' && awaitingInitialHistory) {

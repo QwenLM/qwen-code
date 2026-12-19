@@ -7,6 +7,8 @@
 import { createSessionArchiveMetaHelper } from './session-archive-metadata.js';
 import {
   finalizeSessionRecencyFallback,
+  stageTranscriptRecency,
+  captureTranscriptIdentity,
   initializeSessionRecency,
   readSessionRecency,
   readSessionRecencyOutcomeAsync,
@@ -94,6 +96,7 @@ import {
   validateWorktreeRoot,
 } from '../utils/worktree-root.js';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
+import { isBunRuntime } from '../utils/runtime-info.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
@@ -3783,6 +3786,12 @@ export class SessionService {
       options.onSidecarRead?.();
       return lookup.value;
     }
+    const transcript = this.getSessionFilePath(sessionId, state);
+    const staged = isBunRuntime() && lookup.kind === 'missing';
+    // Captured before the reads below; stageTranscriptRecency fences on it.
+    const observed = staged
+      ? await captureTranscriptIdentity(transcript)
+      : undefined;
     const item = await this.getSessionListItem(sessionId, state, false);
     signal?.throwIfAborted();
     if (!item) return undefined;
@@ -3794,7 +3803,17 @@ export class SessionService {
       item.startTime,
       prompt,
       options,
-      (fallback) => this.initializeSessionRecencyAt(sessionId, fallback, state),
+      (fallback) =>
+        staged
+          ? stageTranscriptRecency(
+              file,
+              fallback,
+              transcript,
+              this.getSessionFilePath(sessionId, 'active'),
+              observed,
+              signal,
+            )
+          : this.initializeSessionRecencyAt(sessionId, fallback, state),
     );
   }
 
