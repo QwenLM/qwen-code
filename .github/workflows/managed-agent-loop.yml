@@ -32,6 +32,7 @@ on:
       - '!packages/serve/src/support/utils/terminal-text.ts'
       - '!packages/serve/src/support/ui/utils/history-gap-notice.ts'
       - '!packages/serve/src/support/ui/voice/**'
+      - '!packages/serve/src/support/ui/utils/export/**'
   push:
     branches: ['main']
   schedule:

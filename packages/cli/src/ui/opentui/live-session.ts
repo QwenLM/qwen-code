@@ -52,6 +52,10 @@ import {
   endInteractionSpan,
   getActiveInteractionSpan,
 } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import {
+  finishTurnTiming,
+  getActiveTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import { canonicalToolName } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { clearLoadedSkillTracking } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import { FILE_PATH_TOOLS } from '@qwen-code/qwen-code-core/services/microcompaction/microcompact.js';
@@ -1303,10 +1307,20 @@ async function* runLivePromptEvents(
     const interactionOwner = sharedRound
       ? getActiveInteractionSpan(promptId)
       : undefined;
+    const turnTimingOwner = sharedRound
+      ? getActiveTurnTiming(promptId)
+      : undefined;
     const endBatchInteraction = (
       status: 'ok' | 'cancelled' | 'error',
       failure?: { errorMessage: string; errorType: string },
     ) => {
+      const resolvedStatus =
+        abort.aborted || !isCurrentSession() ? 'cancelled' : status;
+      if (turnTimingOwner) {
+        finishTurnTiming(promptId, resolvedStatus, {
+          expectedOwner: turnTimingOwner,
+        });
+      }
       if (
         !interactionOwner ||
         getActiveInteractionSpan(promptId) !== interactionOwner
