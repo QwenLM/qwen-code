@@ -40,6 +40,12 @@ interface ComposerUsageStatsProps {
   /** Active model ID in the composer; scopes the headline tok/s reading. */
   currentModel?: string;
   /**
+   * Session that reported `currentModel`. A model retained from another
+   * session (a same-workspace switch before the target configuration lands)
+   * is not attributed to this session.
+   */
+  currentModelSessionId?: string;
+  /**
    * False while this view is not live (hidden by a keep-alive host, or the
    * session connection is reconnecting); cached readings still paint but all
    * refreshes/polling stop.
@@ -128,6 +134,7 @@ export function ComposerUsageStats({
   refreshSignal,
   running,
   currentModel,
+  currentModelSessionId,
   active = true,
   onOpen,
 }: ComposerUsageStatsProps) {
@@ -137,25 +144,10 @@ export function ComposerUsageStats({
   sessionIdRef.current = sessionId;
   const loadStatsRef = useRef(loadStats);
   loadStatsRef.current = loadStats;
-  // A same-workspace session switch keeps the outgoing composer model until
-  // the target session's config lands, so a model that did not change with
-  // the session is not attributed to the new session.
-  const ownershipRef = useRef({
-    sessionId,
-    propModel: currentModel,
-    model: currentModel,
-  });
-  const ownership = ownershipRef.current;
-  if (ownership.sessionId !== sessionId) {
-    const changedWithSession = ownership.propModel !== currentModel;
-    ownership.sessionId = sessionId;
-    ownership.propModel = currentModel;
-    ownership.model = changedWithSession ? currentModel : undefined;
-  } else if (ownership.propModel !== currentModel) {
-    ownership.propModel = currentModel;
-    ownership.model = currentModel;
-  }
-  const ownedModel = ownership.model;
+  const ownedModel =
+    sessionId !== undefined && currentModelSessionId === sessionId
+      ? currentModel
+      : undefined;
   const activeRef = useRef(active);
   activeRef.current = active;
   const inFlightRef = useRef<symbol | undefined>(undefined);

@@ -393,15 +393,26 @@ describe('ComposerUsageStats', () => {
     const { container, update } = render({
       loadStats,
       currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
     });
     await flush();
     expect(container.textContent).toContain('200 tok/s');
 
-    update({ sessionId: 's-2', currentModel: 'qwen4-max' });
+    update({
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-2',
+    });
     await flush();
     expect(container.innerHTML).toBe('');
 
-    update({ sessionId: 's-1', active: false, currentModel: 'qwen4-max' });
+    // The attribution still names s-2 while s-1's cached reading paints.
+    update({
+      sessionId: 's-1',
+      active: false,
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-2',
+    });
     expect(container.textContent).toContain('200 tok/s');
     expect(container.textContent).not.toContain('50 tok/s');
   });
@@ -415,15 +426,20 @@ describe('ComposerUsageStats', () => {
     const { container, update } = render({
       loadStats,
       currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
     });
     await flush();
     expect(container.textContent).toContain('200 tok/s');
 
-    update({ currentModel: 'qwen4-max' });
+    update({ currentModel: 'qwen4-max', currentModelSessionId: 's-1' });
     expect(container.textContent).toContain('50 tok/s');
 
     // A same-session connecting resync hides nothing and keeps the model.
-    update({ active: false, currentModel: 'qwen4-max' });
+    update({
+      active: false,
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
     expect(container.textContent).toContain('50 tok/s');
     expect(container.textContent).not.toContain('200 tok/s');
 
@@ -432,6 +448,7 @@ describe('ComposerUsageStats', () => {
     const remounted = render({
       loadStats,
       currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
     });
     expect(remounted.container.textContent).toContain('50 tok/s');
     expect(remounted.container.textContent).not.toContain('200 tok/s');
@@ -448,11 +465,19 @@ describe('ComposerUsageStats', () => {
     // No composer model was recorded; falls back to the newest main model.
     expect(container.textContent).toContain('50 tok/s');
 
-    update({ sessionId: 's-2', currentModel: 'deepseek-flash' });
+    update({
+      sessionId: 's-2',
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-2',
+    });
     await flush();
     expect(container.innerHTML).toBe('');
 
-    update({ sessionId: 's-1', currentModel: 'deepseek-flash' });
+    update({
+      sessionId: 's-1',
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-2',
+    });
     expect(container.textContent).toContain('50 tok/s');
     expect(container.textContent).not.toContain('200 tok/s');
   });
@@ -477,12 +502,17 @@ describe('ComposerUsageStats', () => {
     const { container, update } = render({
       loadStats,
       currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
     });
     await flush();
     expect(container.textContent).toContain('50 tok/s');
 
     // The composer keeps reporting the outgoing model while s-2's stats land.
-    update({ sessionId: 's-2', currentModel: 'qwen4-max' });
+    update({
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
     await flush();
     expect(container.innerHTML).toBe('');
 
@@ -491,7 +521,11 @@ describe('ComposerUsageStats', () => {
     expect(container.textContent).toContain('200 tok/s');
     expect(container.textContent).not.toContain('50 tok/s');
 
-    update({ sessionId: 's-2', currentModel: undefined });
+    update({
+      sessionId: 's-2',
+      currentModel: undefined,
+      currentModelSessionId: 's-1',
+    });
     expect(container.textContent).toContain('200 tok/s');
     expect(container.textContent).not.toContain('50 tok/s');
     unmountLast();
@@ -499,6 +533,64 @@ describe('ComposerUsageStats', () => {
     const remounted = render({ loadStats, sessionId: 's-2' });
     expect(remounted.container.textContent).toContain('200 tok/s');
     expect(remounted.container.textContent).not.toContain('50 tok/s');
+  });
+
+  it('reads the target composer speed when a same-model switch lands on the target session', async () => {
+    const target = modelSpeedStats();
+    // Deepseek is newest in the target snapshot, so resolving without the
+    // owned composer model would show its 200 tok/s instead of qwen4-max 50.
+    target.models['qwen4-max']!.timingSamples = [
+      { at: 1_000, ttftMs: 500, generationMs: 500, outputTokens: 50 },
+    ];
+    target.models['deepseek-flash']!.timingSamples = [
+      { at: 5_000, ttftMs: 500, generationMs: 500, outputTokens: 200 },
+    ];
+    const pending = deferredStats();
+    const remountPending = deferredStats();
+    const loadStats = vi
+      .fn<(id: string) => Promise<DaemonSessionStatsStatus>>()
+      .mockResolvedValueOnce(modelSpeedStats())
+      .mockReturnValueOnce(pending.promise)
+      .mockReturnValueOnce(remountPending.promise);
+    const { container, update } = render({
+      loadStats,
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(container.textContent).toContain('50 tok/s');
+
+    // The model string is unchanged; attribution stays on the outgoing
+    // session until s-2's configuration reports the same model.
+    update({
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+    });
+    await flush();
+    expect(container.innerHTML).toBe('');
+    pending.resolve({ ...target, sessionId: 's-2' });
+    await flush();
+    expect(container.textContent).toContain('200 tok/s');
+    expect(container.textContent).not.toContain('50 tok/s');
+
+    update({
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-2',
+    });
+    expect(container.textContent).toContain('50 tok/s');
+    expect(container.textContent).not.toContain('200 tok/s');
+    unmountLast();
+
+    const remounted = render({
+      loadStats,
+      sessionId: 's-2',
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-2',
+    });
+    expect(remounted.container.textContent).toContain('50 tok/s');
+    expect(remounted.container.textContent).not.toContain('200 tok/s');
   });
 
   it('does not cache a mismatched snapshot under either session', async () => {
@@ -619,12 +711,20 @@ describe('ComposerUsageStats', () => {
       .mockResolvedValueOnce(modelSpeedStats())
       .mockReturnValueOnce(refresh.promise)
       .mockReturnValueOnce(stalled.promise);
-    const first = render({ loadStats, currentModel: 'deepseek-flash' });
+    const first = render({
+      loadStats,
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
+    });
     await flush();
     expect(first.container.textContent).toContain('2 turns');
     expect(first.container.textContent).toContain('200 tok/s');
 
-    first.update({ currentModel: 'qwen4-max', refreshSignal: 1 });
+    first.update({
+      currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
+      refreshSignal: 1,
+    });
     await act(async () => {
       vi.advanceTimersByTime(1_000);
     });
@@ -636,7 +736,11 @@ describe('ComposerUsageStats', () => {
     expect(first.container.textContent).toContain('50 tok/s');
     unmountLast();
 
-    const second = render({ loadStats, currentModel: 'deepseek-flash' });
+    const second = render({
+      loadStats,
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
+    });
     expect(second.container.textContent).toContain('6 turns');
     expect(second.container.textContent).toContain('50 tok/s');
     expect(second.container.textContent).not.toContain('200 tok/s');
@@ -654,11 +758,16 @@ describe('ComposerUsageStats', () => {
     const { container, update } = render({
       loadStats,
       currentModel: 'qwen4-max',
+      currentModelSessionId: 's-1',
     });
     await flush();
     expect(loadStats).toHaveBeenCalledTimes(1);
 
-    update({ currentModel: undefined, refreshSignal: 1 });
+    update({
+      currentModel: undefined,
+      currentModelSessionId: 's-1',
+      refreshSignal: 1,
+    });
     await act(async () => {
       vi.advanceTimersByTime(1_000);
     });
@@ -676,7 +785,11 @@ describe('ComposerUsageStats', () => {
     expect(container.textContent).not.toContain('200 tok/s');
     unmountLast();
 
-    const second = render({ loadStats, currentModel: 'deepseek-flash' });
+    const second = render({
+      loadStats,
+      currentModel: 'deepseek-flash',
+      currentModelSessionId: 's-1',
+    });
     expect(second.container.textContent).toContain('6 turns');
     expect(second.container.textContent).toContain('50 tok/s');
     expect(second.container.textContent).not.toContain('200 tok/s');
@@ -963,6 +1076,7 @@ describe('ComposerUsageStats', () => {
       {
         loadStats: vi.fn(async () => multiModel),
         currentModel: 'deepseek-flash(anthropic)',
+        currentModelSessionId: 's-1',
       },
       'zh-CN',
     );
@@ -977,7 +1091,7 @@ describe('ComposerUsageStats', () => {
     expect(title).toContain('会话均值 26 tok/s');
 
     // Switching currentModel immediately updates the headline reading without waiting for new stats.
-    update({ currentModel: 'qwen4-max' });
+    update({ currentModel: 'qwen4-max', currentModelSessionId: 's-1' });
     expect(button.textContent).toContain('50 tok/s');
     expect(button.getAttribute('title')).toContain(
       'qwen4-max · 最近 1 次主对话有效速度',
@@ -1000,6 +1114,7 @@ describe('ComposerUsageStats', () => {
         },
       })),
       currentModel: 'qwen-plus',
+      currentModelSessionId: 's-1',
     });
     await flush();
     const title = container.querySelector('button')?.getAttribute('title');

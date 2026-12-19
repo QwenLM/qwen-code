@@ -105,15 +105,39 @@ it.each([false, true])(
     );
     expect(after.models).toEqual(hasCatalog ? [] : current.models);
     expect(after.currentModel).toBe(current.currentModel);
+    expect(after.currentModelSessionId).toBe('observer');
     expect(after.contextWindow).toBe(current.contextWindow);
   },
 );
+
+it('keeps the model attribution when a session context omits the model', () => {
+  const current: DaemonConnectionState = {
+    status: 'connected',
+    sessionId: 'target',
+    currentModel: 'outgoing-model',
+    currentModelSessionId: 'outgoing',
+  };
+  const after = applySessionConfigContext(
+    current,
+    {
+      v: 1,
+      sessionId: 'target',
+      workspaceCwd: '/workspace',
+      state: {},
+    },
+    current.models,
+  );
+  expect(after.currentModel).toBe('outgoing-model');
+  expect(after.currentModelSessionId).toBe('outgoing');
+});
 
 it('clears an observer selection on an empty model switch after logout', () => {
   const after = applyEvent(
     {
       status: 'connected',
+      sessionId: 'observer',
       currentModel: 'qwen3.8-max',
+      currentModelSessionId: 'observer',
       contextWindow: 1234,
     },
     {
@@ -124,7 +148,27 @@ it('clears an observer selection on an empty model switch after logout', () => {
     } as DaemonEvent,
   );
   expect(after.currentModel).toBeUndefined();
+  expect(after.currentModelSessionId).toBeUndefined();
   expect(after.contextWindow).toBeUndefined();
+});
+
+it('attributes a live model switch to the active session', () => {
+  const after = applyEvent(
+    {
+      status: 'connected',
+      sessionId: 'observer',
+      currentModel: 'old-model',
+      currentModelSessionId: 'observer',
+    },
+    {
+      v: 1,
+      id: 1,
+      type: 'model_switched',
+      data: { sessionId: 'observer', modelId: 'new-model' },
+    } as DaemonEvent,
+  );
+  expect(after.currentModel).toBe('new-model');
+  expect(after.currentModelSessionId).toBe('observer');
 });
 
 function availableCommandsEvent(
@@ -2150,4 +2194,5 @@ it('preserves reasoningPreview and description when applySessionConfigContext up
       },
     }),
   ]);
+  expect(after.currentModelSessionId).toBe('session-1');
 });

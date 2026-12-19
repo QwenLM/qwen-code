@@ -158,6 +158,13 @@ export interface DaemonConnectionState {
   skills?: string[];
   models?: DaemonModelInfo[];
   currentModel?: string;
+  /**
+   * Session whose confirmed configuration or selection produced
+   * `currentModel`. Retained across a same-workspace switch until the target
+   * session's configuration lands, so consumers never attribute the outgoing
+   * model to the target.
+   */
+  currentModelSessionId?: string;
   reasoning?: DaemonReasoningControls;
   workflowMode?: DaemonWorkflowMode;
   workflowModeStatus?: DaemonWorkflowModeStatus;

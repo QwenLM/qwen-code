@@ -412,11 +412,15 @@ export function applySessionConfigContext(
       ? mergeModelMetadata(models.models, fallbackModels)
       : undefined;
   const mode = getCurrentMode(context);
+  const sessionCurrentModel = models?.currentModel;
   return applyConfigOptions(
     {
       ...current,
       ...(mergedModels ? { models: mergedModels } : {}),
-      currentModel: models?.currentModel ?? current.currentModel,
+      currentModel: sessionCurrentModel ?? current.currentModel,
+      ...(sessionCurrentModel !== undefined
+        ? { currentModelSessionId: context.sessionId }
+        : {}),
       currentMode: mode ?? current.currentMode,
       planExecutionMode:
         mode !== undefined
@@ -768,6 +772,9 @@ export function updateConnectionFromDaemonEvent(
         setConnection((current) => ({
           ...current,
           currentModel: modelId || undefined,
+          currentModelSessionId: modelId
+            ? (current.sessionId ?? current.currentModelSessionId)
+            : undefined,
           ...(modelId ? {} : { contextWindow: undefined }),
           reasoning:
             current.currentModel === modelId ? current.reasoning : undefined,

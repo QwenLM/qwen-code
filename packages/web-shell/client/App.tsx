@@ -31547,6 +31547,12 @@ export function App({
                             loadStats={loadComposerUsageStats}
                             refreshSignal={connection.tokenCount}
                             currentModel={currentModel || undefined}
+                            currentModelSessionId={
+                              currentModel &&
+                              currentModel === connection.currentModel
+                                ? connection.currentModelSessionId
+                                : undefined
+                            }
                             running={
                               streamingState !== 'idle' ||
                               sessionHasActivePrompt ||
