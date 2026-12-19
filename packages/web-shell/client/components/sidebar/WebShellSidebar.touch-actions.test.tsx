@@ -354,6 +354,47 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+async function openWorkspaceActions(
+  workspaces: React.ComponentProps<typeof WebShellSidebar>['workspaces'],
+  features: string[],
+  props: Partial<React.ComponentProps<typeof WebShellSidebar>> = {},
+): Promise<HTMLElement[]> {
+  connection.capabilities = {
+    ...fullCapabilities,
+    features,
+  } as typeof connection.capabilities;
+  workspace.capabilities = {
+    ...fullCapabilities,
+    workspaceCwd: workspaces?.[0]?.cwd ?? '/work/repo',
+    features,
+  } as typeof workspace.capabilities;
+  workspace.client.workspaceByCwd.mockImplementation(() => ({
+    workspaceGit: vi.fn().mockResolvedValue({ branch: 'main' }),
+    listWorkspaceSessions: vi.fn().mockResolvedValue([]),
+    listSessionGroups: workspaceActions.listSessionGroups,
+    updateSessionMetadata: updateSessionMetadataMock,
+    updateSessionOrganization: workspaceActions.updateSessionOrganization,
+    gitStatus: vi.fn().mockResolvedValue({ branch: 'main' }),
+  }));
+  renderSidebar({ workspaces, ...props });
+  await flushSidebar();
+  const trigger = container.querySelector<HTMLButtonElement>(
+    'button[aria-label="Workspace actions"]',
+  );
+  expect(trigger).not.toBeNull();
+  await act(async () => {
+    trigger!.dispatchEvent(
+      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+    );
+    trigger!.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+    trigger!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await Promise.resolve();
+  });
+  return Array.from(
+    document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  );
+}
+
 describe('WebShellSidebar touch actions (P0 + P1)', () => {
   it('collapses row actions to a single More button in touch mode and opens the bottom Action Sheet with details', async () => {
     setTouchMedia(true);
@@ -394,6 +435,43 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(sheet?.textContent).toContain('Group');
     expect(sheet?.textContent).toContain('Archive');
     expect(sheet?.textContent).toContain('Delete');
+  });
+
+  it('uses the host action list for branching on touch', async () => {
+    setTouchMedia(true);
+    workspace.capabilities = {
+      ...fullCapabilities,
+      workspaceCwd: '/tmp/project',
+      features: [...fullCapabilities.features, 'session_branch'],
+    };
+    const onBranchSession = vi.fn(async () => undefined);
+    const props = {
+      onBranchSession,
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    };
+    renderSidebar({ ...props, sessionActions: { items: ['rename'] } });
+    await flushSidebar();
+    const moreActions = () =>
+      sessionRow('Alpha touch session').querySelector<HTMLButtonElement>(
+        'button[aria-label="More actions"]',
+      )!;
+    const branchAction = () =>
+      Array.from(actionSheet().querySelectorAll('button')).find(
+        (button) => button.textContent?.trim() === 'Branch chat',
+      );
+    act(() => click(moreActions()));
+    expect(branchAction()).toBeUndefined();
+
+    renderSidebar({ ...props, sessionActions: { items: ['branch'] } });
+    expect(branchAction()).toBeDefined();
+    await act(async () => click(branchAction()!));
+    expect(onBranchSession).toHaveBeenCalledExactlyOnceWith(
+      'alpha',
+      '/tmp/project',
+    );
+    expect(loadSession).not.toHaveBeenCalled();
   });
 
   it('routes touch rename through SessionRenameDialog and ignores double-click inline rename', async () => {
@@ -701,6 +779,96 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(loadSession).not.toHaveBeenCalled();
   });
 
+  it('offers Pull requests from the workspace menu for a trusted local row and closes mobile drawer on click', async () => {
+    const onOpenGitPrs = vi.fn();
+    const onMobileClose = vi.fn();
+    const items = await openWorkspaceActions(
+      [
+        {
+          id: 'ws-1',
+          cwd: '/work/repo',
+          primary: true,
+          trusted: true,
+          removable: false,
+        },
+      ],
+      ['workspace_github_prs'],
+      { onOpenGitPrs, onMobileClose, mobileOpen: true },
+    );
+    const prsItem = items.find((item) =>
+      item.hasAttribute('data-web-shell-workspace-menu-prs'),
+    );
+    expect(prsItem?.textContent).toContain('Pull requests');
+    await act(async () => {
+      click(prsItem!, true);
+      await Promise.resolve();
+    });
+    expect(onOpenGitPrs).toHaveBeenCalledWith('/work/repo');
+    expect(onMobileClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides Pull requests from the workspace menu for SSH, untrusted, and no-capability rows', async () => {
+    const cases = [
+      {
+        workspace: {
+          id: 'ws-ssh',
+          cwd: '/work/repo',
+          primary: true,
+          trusted: true,
+          ssh: { host: 'dev', directory: '/repo' },
+        },
+        features: ['workspace_github_prs'],
+      },
+      {
+        workspace: {
+          id: 'ws-untrusted',
+          cwd: '/work/repo',
+          primary: true,
+          trusted: false,
+          removable: true,
+        },
+        features: ['workspace_github_prs', 'workspace_trust_grant'],
+      },
+      {
+        workspace: {
+          id: 'ws-no-cap',
+          cwd: '/work/repo',
+          primary: true,
+          trusted: true,
+        },
+        features: [],
+      },
+    ];
+    for (const entry of cases) {
+      const items = await openWorkspaceActions(
+        [entry.workspace],
+        entry.features,
+        {
+          onOpenGitPrs: vi.fn(),
+        },
+      );
+      expect(items.length).toBeGreaterThan(0);
+      expect(
+        items.some((item) =>
+          item.hasAttribute('data-web-shell-workspace-menu-prs'),
+        ),
+      ).toBe(false);
+      await act(async () => {
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      act(() => root?.unmount());
+      root = undefined;
+      container.remove();
+      portalRoot.remove();
+      container = document.createElement('div');
+      portalRoot = document.createElement('div');
+      document.body.append(container, portalRoot);
+      root = createRoot(container);
+    }
+  });
+
   it('keeps workspace header actions unhidden and converged to WorkspaceMenu on mobileOpen', async () => {
     const onNewSession = vi.fn(() => true);
     renderSidebar({
@@ -971,13 +1139,16 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(document.activeElement).toBe(moreBtn);
   });
 
-  it('aligns --session-actions-width with containerWidth <= 280px data-narrow', async () => {
+  it('aligns --session-actions-width with the <=280px ultra-narrow host', async () => {
     setTouchMedia(true);
     renderSidebar({ containerWidth: 260 });
     await flushSidebar();
 
     const aside = container.querySelector('aside')!;
-    expect(aside.hasAttribute('data-narrow')).toBe(true);
+    // This is a docked embedded host, so `data-ultra-narrow` is what drives the
+    // compact controls. `data-narrow` is drawer-scoped — every rule consuming it
+    // sits under `.sidebar.mobileOpen` — so it is not the attribute to pin here.
+    expect(aside.hasAttribute('data-ultra-narrow')).toBe(true);
     const metaSlot = container.querySelector<HTMLElement>(
       '[class*="sessionMetaSlot"]',
     )!;
@@ -1060,7 +1231,8 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     ).not.toBeNull();
     const autofixAction = Array.from(sheet.querySelectorAll('button')).find(
       (b) =>
-        b.textContent?.includes('#9501') && b.textContent?.includes('Autofix'),
+        b.textContent?.includes('#9501') &&
+        b.textContent?.includes('Watch and fix'),
     );
     expect(autofixAction).toBeDefined();
     act(() => {

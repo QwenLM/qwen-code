@@ -45,14 +45,15 @@ class WorkspaceCreationStoreTest {
     protected JdbcManagedWorkspaceRegistry registry;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:create-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         properties = new ManagedAgentProperties();
         properties.getRuntimeBroker().setWorkspaceCreationRoot(Files.createDirectory(temp.resolve("created")).toRealPath().toString());

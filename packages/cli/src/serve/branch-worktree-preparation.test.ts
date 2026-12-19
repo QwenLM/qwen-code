@@ -9,11 +9,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionService } from '@qwen-code/qwen-code-core';
 import {
   createWorktreeSessionMarker,
   GitWorktreeService,
-  type SessionService,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
   clearBranchWorktreeJournalDurable,
   createBranchWorktreeJournal,

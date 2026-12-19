@@ -15,13 +15,31 @@ import { isAbortError } from './errorDetail.js';
 
 const SESSION_CREATED_CALLBACK_TIMEOUT_MS = 30_000;
 
-type CreatedPromptSession = {
+export type CreatedPromptSession = {
   sessionId: string;
   worktree?: { slug: string; path: string; branch: string };
   branch?: { name: string; baseBranch: string };
   modelApplied?: boolean;
+  planModeApplied?: boolean;
+  displayName?: string;
   updateMetadata?: DaemonSessionClient['updateMetadata'];
 };
+
+const CREATE_DISPLAY_NAME_MAX_LENGTH = 200;
+
+function sanitizeCreateDisplayName(
+  value: string | undefined,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const sliced = value.slice(0, CREATE_DISPLAY_NAME_MAX_LENGTH);
+  const trimmed = sliced.trim();
+  if (!trimmed) return undefined;
+  for (const character of trimmed) {
+    const code = character.charCodeAt(0);
+    if (code <= 31 || code === 127) return undefined;
+  }
+  return trimmed;
+}
 
 type PromptSessionActions = {
   createSession: (options?: {
@@ -31,8 +49,11 @@ type PromptSessionActions = {
     modelServiceId?: string;
     startupConfig?: SessionStartupConfig;
     approvalMode?: DaemonApprovalMode;
+    planMode?: boolean;
     sourceType?: string;
-    worktree?: { slug?: string };
+    displayName?: string;
+    titleSource?: 'manual' | 'auto';
+    worktree?: { slug?: string; baseRef?: string; branch?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
@@ -78,8 +99,11 @@ export async function createAndAttachSessionForPrompt({
   worktree,
   branch,
   sessionSourceType = WEB_SHELL_SESSION_SOURCE_TYPE,
+  displayName,
+  titleSource,
   onSessionCreated,
   onSessionAllocated,
+  onSessionMetadataFallback,
   getCurrentSessionId,
   getCurrentWorkspaceCwd,
   sourceVersion,
@@ -96,13 +120,17 @@ export async function createAndAttachSessionForPrompt({
   planMode?: boolean;
   workspaceCwd?: string;
   sessionContext?: DaemonProductSessionContext;
-  worktree?: { slug?: string };
+  worktree?: { slug?: string; baseRef?: string; branch?: string };
   branch?: { name: string };
   /**
    * Creator attribution recorded on the session. Embedded hosts pass their own
    * value so their sessions stay distinguishable from browser Web Shell ones.
    */
   sessionSourceType?: string;
+  /** Optional initial title folded into workspace `POST /session` when valid. */
+  displayName?: string;
+  /** Provenance paired with `displayName` (`'auto'` by default on the daemon). */
+  titleSource?: 'manual' | 'auto';
   /**
    * `detachedSession` is set when navigation takes ownership of the view.
    * Session-targeted actions must then use the created client directly.
@@ -113,6 +141,18 @@ export async function createAndAttachSessionForPrompt({
     createdSession: CreatedPromptSession,
   ) => Promise<void> | void;
   onSessionAllocated?: (sessionId: string) => void;
+  /**
+   * Non-blocking hook invoked synchronously after `onSessionCreated` (if any)
+   * and before `attachSession()` so callers can inspect
+   * `createdSession.displayName` and kick off an unawaited fallback metadata
+   * write on older daemons without blocking `attachSession()` or the first
+   * prompt.
+   */
+  onSessionMetadataFallback?: (
+    sessionId: string,
+    detachedSession: DaemonSessionClient | undefined,
+    createdSession: CreatedPromptSession,
+  ) => void;
   getCurrentSessionId: () => string | undefined;
   getCurrentWorkspaceCwd?: () => string | undefined;
   sourceVersion?: number;
@@ -146,22 +186,54 @@ export async function createAndAttachSessionForPrompt({
       ? { sourceVersion, getCurrentSourceVersion }
       : {};
   // The SDK verifies that startupConfig was applied before returning. Older
-  // backends keep the existing post-create reasoning setter.
-  const standaloneStartupConfig =
-    sessionContext?.kind === 'standalone' &&
-    supportsSessionStartupConfig &&
-    modelId &&
-    reasoningEffort !== undefined
-      ? { modelServiceId: modelId, reasoningEffort }
+  // backends without `session_startup_config` keep the post-create model and
+  // reasoning setters as a fallback.
+  //
+  // For workspace sessions selecting only a model (no reasoning effort and no
+  // explicit non-persisting startupConfig), pass top-level `modelServiceId` on
+  // `POST /session` instead of `startupConfig`: the daemon applies it via
+  // `unstable_setSessionModel` in the same request, preserving workspace
+  // default persistence and best-effort fallback (`modelApplied`).
+  const isStandalone = sessionContext?.kind === 'standalone';
+  const normalizedModelId = modelId?.trim() || undefined;
+  const resolvedStartupConfig: SessionStartupConfig | undefined = startupConfig
+    ? {
+        ...startupConfig,
+        ...(supportsSessionStartupConfig &&
+        reasoningEffort !== undefined &&
+        startupConfig.reasoningEffort === undefined
+          ? { reasoningEffort }
+          : {}),
+      }
+    : supportsSessionStartupConfig &&
+        normalizedModelId &&
+        reasoningEffort !== undefined
+      ? {
+          modelServiceId: normalizedModelId,
+          reasoningEffort,
+        }
       : undefined;
+  const sendWorkspaceModelAtCreate =
+    !isStandalone &&
+    !resolvedStartupConfig &&
+    supportsSessionStartupConfig &&
+    normalizedModelId !== undefined;
+  const sendPlanModeAtCreate =
+    !isStandalone &&
+    planMode &&
+    approvalMode !== undefined &&
+    approvalMode !== 'plan';
+  const createDisplayName = !isStandalone
+    ? sanitizeCreateDisplayName(displayName)
+    : undefined;
   const created = await sessionActions.createSession(
-    sessionContext?.kind === 'standalone'
+    isStandalone
       ? {
           sessionContext,
-          ...(standaloneStartupConfig
-            ? { startupConfig: standaloneStartupConfig }
-            : modelId
-              ? { modelServiceId: modelId }
+          ...(resolvedStartupConfig
+            ? { startupConfig: resolvedStartupConfig }
+            : normalizedModelId
+              ? { modelServiceId: normalizedModelId }
               : {}),
           ...(approvalMode ? { approvalMode } : {}),
           keepOnNavigation: true,
@@ -173,8 +245,19 @@ export async function createAndAttachSessionForPrompt({
           getCurrentWorkspaceCwd,
           sessionContext,
           sourceType: sessionSourceType,
-          ...(startupConfig ? { startupConfig } : {}),
+          ...(createDisplayName !== undefined
+            ? {
+                displayName: createDisplayName,
+                ...(titleSource !== undefined ? { titleSource } : {}),
+              }
+            : {}),
+          ...(resolvedStartupConfig
+            ? { startupConfig: resolvedStartupConfig }
+            : sendWorkspaceModelAtCreate
+              ? { modelServiceId: normalizedModelId }
+              : {}),
           ...(approvalMode ? { approvalMode } : {}),
+          ...(sendPlanModeAtCreate ? { planMode: true } : {}),
           ...(worktree ? { worktree } : {}),
           ...(branch ? { branch } : {}),
           keepOnNavigation: true,
@@ -187,6 +270,7 @@ export async function createAndAttachSessionForPrompt({
     worktree: worktreeInfo,
     branch: branchInfo,
     modelApplied,
+    planModeApplied,
   } = created;
   onSessionAllocated?.(sessionId);
   const getDetachedSession = () =>
@@ -212,6 +296,7 @@ export async function createAndAttachSessionForPrompt({
         clearTimeout(timeout);
       }
     }
+    onSessionMetadataFallback?.(sessionId, getDetachedSession(), created);
     if (navigationOutcome.bound) {
       preparationStep = 'verify session identity';
       const sessionIdBeforeAttach = getCurrentSessionId();
@@ -254,32 +339,38 @@ export async function createAndAttachSessionForPrompt({
     // model (the outer catch releases the session); without one we warn and
     // keep the session on the agent default model.
     if (
-      modelId &&
-      sessionContext?.kind === 'standalone' &&
+      normalizedModelId &&
+      !resolvedStartupConfig &&
+      (isStandalone || sendWorkspaceModelAtCreate) &&
       modelApplied === false
     ) {
       if (reasoningEffort) {
         preparationStep = 'confirm the requested model was applied';
         throw new Error(
-          `The requested model ${modelId} was not applied to the standalone session; it is running on the agent default model.`,
+          `The requested model ${normalizedModelId} was not applied to the ${isStandalone ? 'standalone ' : ''}session; it is running on the agent default model.`,
         );
       }
       warn(
-        `[WebShell] standalone session is running on the agent default model: failed to apply ${modelId} at spawn.`,
+        `[WebShell] ${isStandalone ? 'standalone ' : ''}session is running on the agent default model: failed to apply ${normalizedModelId} at spawn.`,
       );
     }
-    if (modelId && sessionContext?.kind !== 'standalone') {
+    if (
+      normalizedModelId &&
+      !resolvedStartupConfig &&
+      !isStandalone &&
+      !(sendWorkspaceModelAtCreate && modelApplied !== undefined)
+    ) {
       preparationStep = 'set model for new session';
       const detachedSession = getDetachedSession();
       try {
-        if (detachedSession) await detachedSession.setModel(modelId);
-        else await sessionActions.setModel(modelId);
+        if (detachedSession) await detachedSession.setModel(normalizedModelId);
+        else await sessionActions.setModel(normalizedModelId);
       } catch (error) {
         if (reasoningEffort) throw error;
         warn('[WebShell] failed to set model for new session:', error);
       }
     }
-    if (planMode) {
+    if (planMode && !(sendPlanModeAtCreate && planModeApplied === true)) {
       preparationStep = 'enable Plan for new session';
       const detachedSession = getDetachedSession();
       if (
@@ -311,7 +402,10 @@ export async function createAndAttachSessionForPrompt({
         throw new Error('Daemon did not confirm Plan mode.');
       }
     }
-    if (reasoningEffort && !standaloneStartupConfig) {
+    if (
+      reasoningEffort &&
+      resolvedStartupConfig?.reasoningEffort === undefined
+    ) {
       preparationStep = 'set reasoning effort';
       const detachedSession = getDetachedSession();
       const reasoningOptions = {

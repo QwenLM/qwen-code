@@ -19,14 +19,15 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import nodeModule from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { FatalError } from '@qwen-code/qwen-code-core';
+import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { AlreadyReportedError } from './utils/errors.js';
 import { CHECKED_NODE_VERSION_ENV } from './utils/env-provenance.js';
+import { UPDATE_COMPLETE_EXIT_CODE } from './utils/processUtils.js';
 import { TOP_LEVEL_HELP_OPTIONS } from './config/top-level-options.js';
 import { commandMetadata } from './commands/command-metadata.js';
 import {
@@ -57,6 +58,7 @@ const mocks = vi.hoisted(() => ({
   mcpRemoveHandler: vi.fn(),
   getCliVersion: vi.fn(),
   installManagedNpmUpdate: vi.fn(),
+  ensureProcessManagedNpmVersionLease: vi.fn(async () => null),
   runWorkspaceRecoveryWorker: vi.fn(),
   runSessionSendMcp: vi.fn(),
   runManagedRuntimeAttestationWorker: vi.fn(),
@@ -110,6 +112,8 @@ vi.mock('./utils/version.js', () => ({
 
 vi.mock('./utils/managed-npm-update.js', () => ({
   installManagedNpmUpdate: mocks.installManagedNpmUpdate,
+  ensureProcessManagedNpmVersionLease:
+    mocks.ensureProcessManagedNpmVersionLease,
 }));
 
 vi.mock('./commands/mcp.js', () => ({
@@ -870,6 +874,23 @@ describe('runCliEntry', () => {
   it.each([
     ['managed-runtime-worker', '--help'],
     ['managed-runtime-worker', '--container-boot'],
+    ['managed-runtime-worker', '--port', '4096'],
+    ...['0', '-1', '65536', '4.5', '1e3', ''].map((port) => [
+      'managed-runtime-worker',
+      '--container-boot',
+      '/boot.json',
+      '--port',
+      port,
+    ]),
+    [
+      'managed-runtime-worker',
+      '--container-boot',
+      '/boot.json',
+      '--port',
+      '4096',
+      '--port',
+      '4097',
+    ],
     ['managed-runtime-worker', '--container-boot', '/boot.json', 'extra'],
     ['managed-runtime-worker', '/boot.json', '--container-boot'],
   ])('rejects invalid hidden Runtime worker arguments: %j', async (...argv) => {
@@ -891,9 +912,25 @@ describe('runCliEntry', () => {
     ]);
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       '/boot.json',
+      undefined,
     );
     expect(mocks.main).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['--container-boot', '/boot.json', '--port', '4096'],
+    ['--port=4096', '--container-boot', '/boot.json'],
+  ])(
+    'passes an explicit control port to the container worker',
+    async (...args) => {
+      await runCliEntry(['managed-runtime-worker', ...args]);
+      expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
+        '/boot.json',
+        4096,
+      );
+      expect(mocks.main).not.toHaveBeenCalled();
+    },
+  );
 
   it('runs a managed update worker without starting the CLI', async () => {
     process.env['QWEN_CODE_MANAGED_NPM_UPDATE_VERSION'] = '2.0.0';
@@ -971,7 +1008,10 @@ describe('runCliEntry', () => {
     expect(helpText).toContain('Launch Qwen Code CLI');
     expect(helpText).toContain('[default]');
     expect(helpText).toContain('Positional prompt.');
-    expect(helpText).toContain('Manage Qwen Code hooks');
+    expect(helpText).toContain('hooks <command>');
+    expect(helpText).toContain(
+      'List, diagnose, disable, enable and remove hooks.',
+    );
     expect(helpText).toContain('Manage MCP servers');
     expect(helpText).toContain('Run Qwen Code as a local HTTP daemon');
     expect(helpText).toContain('--model');
@@ -1529,15 +1569,18 @@ describe('bootstrap import boundaries', () => {
     expect(source).not.toContain("from './utils/acp-startup-profiler.js'");
   });
 
-  it('keeps the shared option definitions free of runtime imports', () => {
+  it('keeps the shared option definitions off the core package barrel', () => {
     // cli.ts evaluates top-level-options.js in-process on every fast path,
-    // so any runtime import it emits joins the bootstrap entry's static
-    // closure. A value import from @qwen-code/qwen-code-core there was
-    // measured at +10 MB and ~6x slower `qwen --help`/`qwen mcp`; only
-    // erased `import type` statements are allowed in this module.
+    // so only erased `import type` statements and pure leaf core subpaths
+    // are allowed here. The full static bundle closure is also guarded
+    // structurally by checkEntryBootstrapBoundary in
+    // scripts/check-serve-fast-path-bundle.js.
     const source = readFileSync('src/config/top-level-options.ts', 'utf8');
-    for (const line of source.match(/^import .*$/gm) ?? []) {
-      expect(line).toMatch(/^import type /);
+    for (const statement of source.match(/^import[\s\S]*?;/gm) ?? []) {
+      if (statement.startsWith('import type ')) continue;
+      expect(statement).toMatch(
+        /from '@qwen-code\/qwen-code-core\/(config\/approval-mode|utils\/auth-type)\.js';$/,
+      );
     }
   });
 
@@ -1576,7 +1619,9 @@ describe('bootstrap import boundaries', () => {
     expect(source).toContain("first === 'memory'");
     expect(source).toContain("hasFlag('--help', '-h')");
     expect(source).toContain("hasFlag('--version', '-v')");
-    expect(source).toContain('UPDATE_COMPLETE_EXIT_CODE = 44');
+    expect(source).toContain(
+      `UPDATE_COMPLETE_EXIT_CODE = ${UPDATE_COMPLETE_EXIT_CODE}`,
+    );
   });
 
   it('publishes the daemon compile cache without overriding user policy', () => {
@@ -1687,7 +1732,7 @@ describe('bootstrap import boundaries', () => {
         );
         writeFileSync(
           path.join(oldDir, 'cli.js'),
-          `import { chmodSync, rmSync, writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(binPath)}, ${JSON.stringify(`#!/bin/sh\nexec "${process.execPath}" "${path.join(newDir, 'entry.mjs')}" "$@"\n`)});\nchmodSync(${JSON.stringify(binPath)}, 0o755);\nrmSync(${JSON.stringify(oldDir)}, { recursive: true, force: true });\nprocess.exit(44);\n`,
+          `import { chmodSync, rmSync, writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(binPath)}, ${JSON.stringify(`#!/bin/sh\nexec "${process.execPath}" "${path.join(newDir, 'entry.mjs')}" "$@"\n`)});\nchmodSync(${JSON.stringify(binPath)}, 0o755);\nrmSync(${JSON.stringify(oldDir)}, { recursive: true, force: true });\nprocess.exit(${UPDATE_COMPLETE_EXIT_CODE});\n`,
         );
         writeFileSync(
           path.join(newDir, 'cli.js'),
@@ -1725,6 +1770,30 @@ describe('bootstrap import boundaries', () => {
       }
     },
   );
+
+  it('preserves FatalSandboxError exit code 44 without treating it as an update relaunch', () => {
+    const tempDir = mkdtempSync(path.join(tmpdir(), 'qwen-cli-sandbox-exit-'));
+    const entryPath = path.join(tempDir, 'cli-entry.mjs');
+    try {
+      copyFileSync('../../scripts/cli-entry.js', entryPath);
+      writeFileSync(
+        path.join(tempDir, 'cli.js'),
+        "process.stderr.write('Invalid sandbox command\\n');\nprocess.exit(44);\n",
+      );
+      const childEnv = { ...process.env };
+      delete childEnv['QWEN_CODE_LAUNCHER_PATH'];
+      const result = spawnSync(
+        process.execPath,
+        [entryPath, '--sandbox', 'bogus', '-p', 'hi'],
+        { encoding: 'utf8', env: childEnv },
+      );
+      expect(result.status).toBe(44);
+      expect(result.stderr).toContain('Invalid sandbox command');
+      expect(result.stderr).not.toContain('Update successful!');
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 
   it('does not pass the standalone launcher hint to child processes', () => {
     const tempDir = mkdtempSync(path.join(tmpdir(), 'qwen-cli-launcher-env-'));

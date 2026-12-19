@@ -113,5 +113,7 @@ export const customProvider: ProviderConfig = {
     typeof model.envKey === 'string' &&
     model.envKey.startsWith(CUSTOM_API_KEY_ENV_PREFIX),
   mergeModelsByIdentity: true,
+  documentationUrl:
+    'https://qwenlm.github.io/qwen-code-docs/en/users/configuration/model-providers/',
   uiGroup: 'custom',
 };

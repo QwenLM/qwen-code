@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.managedagent;
 
-import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
@@ -10,7 +9,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Command;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
-import com.alibaba.qwen.code.managedagent.session.UserMessageDispatcher;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -25,7 +23,6 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.context.TestContext;
 import org.springframework.test.context.TestExecutionListeners;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.support.AbstractTestExecutionListener;
 import org.springframework.test.context.support.DirtiesContextTestExecutionListener;
 import org.springframework.transaction.TransactionDefinition;
@@ -64,7 +61,7 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
 
     @DynamicPropertySource
     static void nativeDatabase(DynamicPropertyRegistry registry) {
-        // Other cached Spring contexts also run the global queue sweep.
+        // The paging assertions below need an otherwise empty queue table.
         database = new IsolatedManagedSchemaMySqlTestDatabase();
         var source = (DriverManagerDataSource) database.source();
         registry.add("spring.datasource.url", source::getUrl);
@@ -87,10 +84,6 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             }
         }
     }
-
-    // Only the explicit sweep may retire these committed concurrency fixtures.
-    @MockitoBean
-    private UserMessageDispatcher dispatcher;
 
     @Autowired
     @Qualifier("managedJdbcTemplate")
@@ -120,10 +113,20 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             transactions.executeWithoutResult(transaction -> assertThat(mysqlJdbc.queryForList(
                     "EXPLAIN SELECT MAX(id) FROM ma_user_message_queue")).singleElement()
                     .satisfies(row -> assertThat(row.get("extra")).isEqualTo("Select tables optimized away")));
+            transactions.executeWithoutResult(transaction -> assertThat(mysqlJdbc.queryForList(
+                    "EXPLAIN SELECT DISTINCT tenant_id, session_id FROM ma_user_message"
+                            + " WHERE state = 'queued' AND ((tenant_id = ? AND session_id = ?)"
+                            + " OR (tenant_id = ? AND session_id = ?))",
+                    tenant, "busy", tenant, "empty-0")).singleElement()
+                    .satisfies(row -> {
+                        assertThat(row.get("key")).isEqualTo("idx_ma_user_message_pending");
+                        assertThat(String.valueOf(row.get("extra"))).contains("Using index");
+                    }));
             AtomicBoolean changedAfterSnapshot = new AtomicBoolean();
             var maxima = new ArrayList<Long>();
             var bounds = new ArrayList<List<Object>>();
             var pageSizes = new ArrayList<Integer>();
+            var lockedSessions = new ArrayList<String>();
             var observed = new ManagedSchemaJdbcTemplate(mysqlJdbc.getDataSource()) {
                 @Override
                 public <T> T queryForObject(String sql, Class<T> type) {
@@ -135,10 +138,13 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
 
                 @Override
                 public <T> List<T> query(String sql, RowMapper<T> mapper, Object... arguments) {
-                    if (sql.startsWith("SELECT status FROM ma_session") && tenant.equals(arguments[0])
-                            && "stale-snapshot".equals(arguments[1]) && changedAfterSnapshot.compareAndSet(false, true)) {
-                        transactions.executeWithoutResult(transaction -> mysqlJdbc.update(
-                                "UPDATE ma_session SET status = 'CLOSING' WHERE tenant_id = ? AND session_id = ?", tenant, "stale-snapshot"));
+                    if (sql.startsWith("SELECT status FROM ma_session")) {
+                        lockedSessions.add((String) arguments[1]);
+                        if (tenant.equals(arguments[0]) && "stale-snapshot".equals(arguments[1])
+                                && changedAfterSnapshot.compareAndSet(false, true)) {
+                            transactions.executeWithoutResult(transaction -> mysqlJdbc.update(
+                                    "UPDATE ma_session SET status = 'CLOSING' WHERE tenant_id = ? AND session_id = ?", tenant, "stale-snapshot"));
+                        }
                     }
                     var rows = super.query(sql, mapper, arguments);
                     if (sql.startsWith("SELECT id, tenant_id, session_id FROM ma_user_message_queue")) {
@@ -206,6 +212,8 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                         .containsOnly(0L).hasSize(126);
                 assertThat(mysqlJdbc.queryForList("SELECT revision FROM ma_user_message WHERE tenant_id = ?", Long.class, tenant))
                         .containsOnly(1L).hasSize(2);
+                // Empty active queues are pre-filtered via idx_ma_user_message_pending and never lock ma_session.
+                assertThat(lockedSessions).containsExactly("busy", "stale-snapshot", "busy");
             });
         } finally {
             transactions.executeWithoutResult(transaction -> {
@@ -248,7 +256,7 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                             + " gmt_create, gmt_modified) VALUES (?, ?, ?, ?, '[]', ?, 'RUNNING', 1, 1)",
                     tenant, session, "turn-" + session, "prompt-" + session, "sha256:" + "0".repeat(64))));
             var claimed = paused.atOnce("UPDATE ma_user_message SET state = 'claimed', turn_id", sessions,
-                    session -> inTransactionOf(ManagedSessionStoreController.class, "claimUserMessages",
+                    session -> inTransactionOf(JdbcManagedUserMessageStore.class, "claimAuthorized",
                             () -> store.claim(tenant, session, "prompt-" + session, false)));
 
             assertThat(paused.rangeLocks).as("gap or next-key locks on ma_user_message before each write").isEmpty();
@@ -285,8 +293,8 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
         var claimed = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
-            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class,
-                    "claimUserMessages", () -> {
+            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class,
+                    "claimAuthorized", () -> {
                         List<Message> result = store.claim(tenant, "racing", "prompt", false);
                         claimed.countDown();
                         try {
@@ -305,7 +313,7 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             release.countDown();
             assertThat(claim.get(30, TimeUnit.SECONDS)).isEmpty();
             submit.get(30, TimeUnit.SECONDS);
-            assertThat(executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class, "claimUserMessages",
+            assertThat(executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "claimAuthorized",
                     () -> store.claim(tenant, "racing", "prompt", false))).get(30, TimeUnit.SECONDS)).singleElement()
                     .extracting(Message::state).isEqualTo("claimed");
         } finally {
@@ -344,10 +352,11 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
         var claimed = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
-            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class,
-                    "claimUserMessages", () -> {
-                        String status = sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth);
-                        List<Message> result = store.claimWithLockedSession(tenant, "racing-auth", status, "prompt-auth", false);
+            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class,
+                    "claimAuthorized", () -> {
+                        List<Message> result = store.claimAuthorized(tenant, "racing-auth",
+                                () -> sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth),
+                                "prompt-auth", false);
                         claimed.countDown();
                         try {
                             release.await(30, TimeUnit.SECONDS);
@@ -366,10 +375,11 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             release.countDown();
             assertThat(claim.get(30, TimeUnit.SECONDS)).isEmpty();
             submit.get(30, TimeUnit.SECONDS);
-            assertThat(executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class, "claimUserMessages", () -> {
-                String status = sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth);
-                return store.claimWithLockedSession(tenant, "racing-auth", status, "prompt-auth", false);
-            })).get(30, TimeUnit.SECONDS)).singleElement().extracting(Message::state).isEqualTo("claimed");
+            assertThat(executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "claimAuthorized",
+                    () -> store.claimAuthorized(tenant, "racing-auth",
+                            () -> sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth),
+                            "prompt-auth", false))).get(30, TimeUnit.SECONDS)).singleElement()
+                    .extracting(Message::state).isEqualTo("claimed");
         } finally {
             release.countDown();
             transactions.executeWithoutResult(transaction -> {

@@ -228,6 +228,110 @@ describe('useComposerCore cross-device input history sync', () => {
     expect(latest!.searchState.searchMatches).toEqual([]);
   });
 
+  it('stashes a shell-mode draft into shell history before editing a command', async () => {
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    const loadInputHistory = vi.fn(async ({ kind }: { kind?: string }) => ({
+      notModified: false,
+      kind: kind ?? 'prompt',
+      entries: [],
+      revision: 'rev1',
+    }));
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: ['workspace_input_history', 'workspace_qualified_rest_core'],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      actions: { loadInputHistory, recordInputHistory },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
+    await act(async () => {
+      latest!.setShellMode(true);
+    });
+    await act(async () => {
+      latest!.handle.setText('unsent shell');
+      latest!.handle.addTags([{ id: 'file:@a', kind: 'file', value: '@a' }]);
+    });
+    expect(latest!.composerTags).toHaveLength(1);
+
+    await act(async () => {
+      latest!.handle.editShellCommand('make test');
+      await Promise.resolve();
+    });
+
+    expect(latest!.handle.getText()).toBe('make test');
+    expect(latest!.shellMode).toBe(true);
+    expect(latest!.composerTags).toEqual([]);
+    expect(recordInputHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'shell',
+        entry: 'unsent shell',
+      }),
+    );
+    expect(recordInputHistory).not.toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'prompt' }),
+    );
+
+    await act(async () => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toContain('unsent shell');
+  });
+
+  it('prefixes an edited shell command when shell mode is disabled', async () => {
+    await mount({ shellModeEnabled: false });
+    await act(async () => {
+      latest!.handle.editShellCommand('make test');
+      await Promise.resolve();
+    });
+    expect(latest!.shellMode).toBe(false);
+    expect(latest!.handle.getText()).toBe('!make test');
+  });
+
+  it('clears prompt tags and saves the prompt draft when editing a command in prompt mode', async () => {
+    const recordInputHistory = vi.fn().mockResolvedValue(undefined);
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: ['workspace_input_history', 'workspace_qualified_rest_core'],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      actions: {
+        loadInputHistory: vi.fn().mockResolvedValue({
+          notModified: false,
+          kind: 'prompt',
+          entries: [],
+          revision: 'rev1',
+        }),
+        recordInputHistory,
+      },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: '/repo/a', shellModeEnabled: true });
+    await act(async () => {
+      latest!.handle.setText('unsent prompt');
+      latest!.handle.addTags([{ id: 'file:@a', kind: 'file', value: '@a' }]);
+    });
+
+    await act(async () => {
+      latest!.handle.editShellCommand('make test');
+      await Promise.resolve();
+    });
+
+    expect(latest!.shellMode).toBe(true);
+    expect(latest!.handle.getText()).toBe('make test');
+    expect(latest!.composerTags).toEqual([]);
+    expect(recordInputHistory).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'prompt',
+        entry: 'unsent prompt',
+      }),
+    );
+  });
+
   it('shows desktop history in mobile Input history panel and live-updates while open', async () => {
     let resolveOpenRefresh!: (value: DaemonInputHistoryResult) => void;
     const loadInputHistory = vi
@@ -1708,5 +1812,74 @@ describe('useComposerCore cross-device input history sync', () => {
       'daemon-only-entry',
       'initial',
     ]);
+  });
+
+  it('retries failed metadata writes when subsequent remote reads are 304', async () => {
+    const workspaceCwd = '/repo/304-retry';
+    const storageKey = getPromptHistoryStorageKey(workspaceCwd);
+    const metaKey = `${storageKey}:meta`;
+    const revision = 1;
+    const loadInputHistory = vi.fn(
+      async (): Promise<DaemonInputHistoryResult> => ({
+        notModified: false,
+        kind: 'prompt',
+        entries: ['alpha'],
+        revision: `rev${revision}`,
+      }),
+    );
+    const setInputHistoryPinned = vi.fn(async () => ({
+      kind: 'prompt' as const,
+      entries: ['alpha'],
+      revision: 'rev2',
+      items: [
+        {
+          text: 'alpha',
+          count: 1,
+          lastUsedAt: 100,
+          pinned: true,
+          pinnedAt: 200,
+        },
+      ],
+    }));
+    currentWorkspace = {
+      workspaceCwd,
+      capabilities: {
+        features: [
+          'workspace_input_history',
+          'workspace_input_history_metadata',
+        ],
+        workspaces: [{ id: 'retry', cwd: workspaceCwd, primary: true }],
+      },
+      actions: { loadInputHistory, setInputHistoryPinned },
+      client: makeFakeClient(),
+    };
+    await mount({ atWorkspaceCwd: workspaceCwd });
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(1));
+
+    const originalSetItem = Storage.prototype.setItem;
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(
+      function (key, value) {
+        if (key === metaKey) throw new Error('quota metadata only');
+        return originalSetItem.call(this, key, value);
+      },
+    );
+    act(() => latest!.searchState.toggleHistoryPin!('alpha', true));
+    await waitFor(() => expect(setInputHistoryPinned).toHaveBeenCalledTimes(1));
+    vi.restoreAllMocks();
+    expect(localStorage.getItem(metaKey)).toBeNull();
+
+    loadInputHistory.mockImplementation(
+      async (): Promise<DaemonInputHistoryResult> => ({
+        notModified: true,
+        kind: 'prompt',
+      }),
+    );
+    await act(async () => {
+      latest!.searchState.openHistorySearch();
+      await Promise.resolve();
+    });
+    expect(JSON.parse(localStorage.getItem(metaKey)!)).toMatchObject({
+      alpha: { pinned: true, pinnedAt: 200 },
+    });
   });
 });

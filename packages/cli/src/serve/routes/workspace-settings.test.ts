@@ -13,24 +13,29 @@ import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import request from 'supertest';
 import {
   getAllowedKeys,
-  registerWorkspaceQualifiedSettingsRoutes,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
-  WORKSPACE_RESTRICTED_ROOT_SETTINGS,
-  WORKSPACE_RESTRICTED_SETTINGS,
-} from '../../config/settingsUtils.js';
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { buildAcpModelOptions } from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import {
+  makeApp,
+  makeQualifiedApp,
+} from './workspace-settings.test-helpers.js';
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
-  return { ...actual, loadSettings: vi.fn() };
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
+  const loadSettings = vi.fn();
+  return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
 
 beforeEach(() => {
@@ -135,194 +140,6 @@ describe('fast-model ACP settings writes', () => {
     expect(broadcastSettingsChanged).not.toHaveBeenCalled();
   });
 });
-
-function makeApp(
-  overrides: {
-    captureGenerationAssertion?: () => (() => void) | undefined;
-    afterPersist?: () => void;
-    imageSyncStatus?: 'applied' | 'deferred' | 'failed';
-    userSettings?: Record<string, unknown>;
-    workspaceSettings?: Record<string, unknown>;
-    generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
-      bridge: {
-        sessionCount: number;
-        invokeWorkspaceCommand: <T>() => Promise<T>;
-      };
-      workspaceCwd: string;
-    }>;
-  } = {},
-) {
-  const app = express();
-  app.use(express.json());
-
-  // The route derives the live Session Workflow value from the post-write
-  // merged settings, so tests that exercise it seed the scopes `loadSettings`
-  // should report. Only applied when seeded, so tests that install their own
-  // `loadSettings` mock after makeApp() keep control of it.
-  if (overrides.userSettings || overrides.workspaceSettings) {
-    const user = structuredClone(overrides.userSettings ?? {});
-    const workspace = structuredClone(overrides.workspaceSettings ?? {});
-    // Mirror the real merge: a workspace value for a restricted key — either
-    // list — is stripped before merging, though the raw workspace scope is
-    // still reported under `workspace`.
-    const mergeableWorkspace = structuredClone(workspace);
-    for (const key of WORKSPACE_RESTRICTED_ROOT_SETTINGS) {
-      delete (mergeableWorkspace as Record<string, unknown>)[key];
-    }
-    for (const { section, key } of WORKSPACE_RESTRICTED_SETTINGS) {
-      const sectionValue = mergeableWorkspace[section];
-      if (sectionValue && typeof sectionValue === 'object')
-        delete (sectionValue as Record<string, unknown>)[key];
-    }
-    // Mirror the real precedence (workspace over user), merging one level deep
-    // so sibling keys under `experimental` are not lost.
-    const merged: Record<string, unknown> = { ...user };
-    for (const [key, value] of Object.entries(mergeableWorkspace)) {
-      const base = merged[key];
-      merged[key] =
-        base &&
-        typeof base === 'object' &&
-        !Array.isArray(base) &&
-        value &&
-        typeof value === 'object' &&
-        !Array.isArray(value)
-          ? { ...(base as object), ...(value as object) }
-          : value;
-    }
-    vi.mocked(loadSettings).mockReturnValue({
-      merged,
-      user: { settings: user },
-      workspace: { settings: workspace },
-      forScope: vi.fn().mockReturnValue({ settings: {} }),
-    } as never);
-  }
-
-  const persistSetting = vi.fn(async () => {
-    overrides.afterPersist?.();
-  });
-  const syncImageModel = vi
-    .fn()
-    .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
-  const updateSessionWorkflow = vi.fn().mockResolvedValue(undefined);
-  const broadcastSettingsChanged = vi.fn();
-  const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
-
-  registerWorkspaceSettingsRoutes(app, {
-    boundWorkspace: '/workspace',
-    mutate: () => (_req, _res, next) => next(),
-    safeBody: (req) =>
-      req.body && typeof req.body === 'object' ? req.body : {},
-    persistSetting,
-    syncImageModel,
-    updateSessionWorkflow,
-    updateSiblingSessionWorkflows,
-    broadcastSettingsChanged,
-    parseAndValidateClientId: () => undefined,
-    captureGenerationAssertion: overrides.captureGenerationAssertion,
-    generatedUiRuntimes: overrides.generatedUiRuntimes,
-    includeLiveVoice: true,
-  });
-
-  return {
-    app,
-    persistSetting,
-    syncImageModel,
-    updateSessionWorkflow,
-    updateSiblingSessionWorkflows,
-    broadcastSettingsChanged,
-  };
-}
-
-/** Minimal registry for the workspace-qualified routes. */
-function makeQualifiedApp(
-  overrides: {
-    ssh?: boolean;
-    sibling?: 'none' | 'local' | 'idle-local' | 'ssh';
-    trusted?: boolean;
-    workspaceCwd?: string;
-    invokeWorkspaceCommand?: (
-      method: string,
-      params: Record<string, unknown>,
-    ) => Promise<unknown>;
-  } = {},
-) {
-  const app = express();
-  app.use(express.json());
-  const reloadModelProviders = vi.fn().mockResolvedValue({ status: 'applied' });
-  const persistSetting = vi.fn(async () => {});
-  const persistSettings = vi.fn().mockResolvedValue(undefined);
-  const invokeWorkspaceCommand =
-    overrides.invokeWorkspaceCommand ?? vi.fn().mockResolvedValue(undefined);
-  const publishWorkspaceEvent = vi.fn();
-  const invalidateServeFeaturesCache = vi.fn();
-  const entryFor = (workspaceCwd: string, ssh: boolean, sessionCount = 1) => ({
-    state: 'active',
-    current: {
-      runtime: {
-        trusted: overrides.trusted ?? true,
-        workspaceCwd,
-        routeFileSystemFactory: ssh
-          ? {
-              sshWorkspace: { host: 'host', directory: '/srv/project' },
-            }
-          : {},
-        bridge: {
-          sessionCount,
-          invokeWorkspaceCommand,
-          publishWorkspaceEvent,
-        },
-        workspaceService: { reloadModelProviders },
-        generationGuard: undefined,
-      },
-    },
-  });
-  const primary = entryFor(
-    overrides.workspaceCwd ?? '/workspace',
-    overrides.ssh === true,
-  );
-  const secondary =
-    overrides.sibling === 'none'
-      ? undefined
-      : entryFor(
-          '/selected-workspace',
-          overrides.sibling === 'ssh',
-          overrides.sibling === 'idle-local' ? 0 : 1,
-        );
-  const registry = {
-    getEntryByWorkspaceId: (selector: string) =>
-      selector === 'primary'
-        ? primary
-        : selector === 'secondary'
-          ? secondary
-          : undefined,
-    listAll: () =>
-      [primary, ...(secondary ? [secondary] : [])].map(
-        (entry) => entry.current.runtime,
-      ),
-  };
-
-  registerWorkspaceQualifiedSettingsRoutes(app, {
-    mutate: () => (_req, _res, next) => next(),
-    safeBody: (req) =>
-      req.body && typeof req.body === 'object' ? req.body : {},
-    persistSetting,
-    persistSettings,
-    workspaceRegistry: registry as unknown as Parameters<
-      typeof registerWorkspaceQualifiedSettingsRoutes
-    >[1]['workspaceRegistry'],
-    invalidateServeFeaturesCache,
-  });
-
-  return {
-    app,
-    reloadModelProviders,
-    persistSetting,
-    persistSettings,
-    invokeWorkspaceCommand,
-    publishWorkspaceEvent,
-    invalidateServeFeaturesCache,
-  };
-}
 
 describe('Mods settings', () => {
   it.each([
@@ -646,6 +463,7 @@ describe('POST /workspace/settings', () => {
 
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: '/workspace',
+      env: {},
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},
@@ -1043,6 +861,46 @@ describe('POST /workspace/settings', () => {
       }
     });
 
+    it('publishes a credential-free fastModelDiagnostic on GET /workspace/settings', async () => {
+      const { app } = makeApp({
+        userSettings: {
+          fastModel: 'openai:missing\0https://user:sk-secret@host.example/v1',
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(JSON.stringify(res.body)).not.toContain('sk-secret');
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+    });
+
+    it('does not echo a URL-shaped unpinned fastModel in the diagnostic', async () => {
+      const secretUrl =
+        'https://user:sk-url-secret@stale.example/v1?token=tok999';
+      const { app } = makeApp({
+        userSettings: {
+          security: { auth: { selectedType: 'openai' } },
+          fastModel: secretUrl,
+        },
+      });
+
+      const res = await request(app).get('/workspace/settings');
+
+      expect(res.status).toBe(200);
+      expect(res.body.fastModelDiagnostic).toEqual({
+        state: 'invalid',
+        issue: 'model_not_found',
+      });
+      const diagnostic = JSON.stringify(res.body.fastModelDiagnostic);
+      expect(diagnostic).not.toContain('sk-url-secret');
+      expect(diagnostic).not.toContain('stale.example');
+      expect(diagnostic).not.toContain('tok999');
+    });
+
     it('persists the raw selector but answers and broadcasts the scrubbed value', async () => {
       const { app, persistSetting, broadcastSettingsChanged } = makeApp();
 
@@ -1085,6 +943,34 @@ describe('POST /workspace/settings', () => {
       expect(descriptor?.values.effective).toBe(SCRUBBED);
     });
   });
+
+  it.each(['user', 'workspace'])(
+    'exposes model health as an opt-in and persists it at %s scope',
+    async (scope) => {
+      const { app, persistSetting } = makeApp();
+      const key = 'ui.showModelHealth';
+      const read = await request(app).get('/workspace/settings');
+      expect(read.body.settings).toContainEqual(
+        expect.objectContaining({
+          key,
+          type: 'boolean',
+          default: false,
+          requiresRestart: false,
+          values: expect.objectContaining({ effective: false }),
+        }),
+      );
+      const write = await request(app)
+        .post('/workspace/settings')
+        .send({ key, scope, value: true });
+      expect(write.status).toBe(200);
+      expect(persistSetting).toHaveBeenCalledWith(
+        '/workspace',
+        scope === 'user' ? SettingScope.User : SettingScope.Workspace,
+        key,
+        true,
+      );
+    },
+  );
 
   it('rejects a security-sensitive key even at user scope', async () => {
     // Enabling user-scope writes must not expose SECURITY_SENSITIVE_SETTINGS
@@ -1161,30 +1047,24 @@ describe('POST /workspace/settings', () => {
     expect(persistSetting).not.toHaveBeenCalled();
   });
 
-  it.each(['ui.brand', 'ui.brand.name', 'ui.brand.logoPath'])(
-    'keeps the web shell brand (%s) off the settings surface',
-    async (key) => {
-      // Brand is deployment configuration served by `GET /brand` from the
-      // system and user layers only. Exposing it here would make it writable
-      // from any connected browser, and would report a merged effective value
-      // that includes the workspace layer `GET /brand` deliberately excludes.
-      const { app, persistSetting } = makeApp();
+  it('keeps the whole brand object off the settings surface', async () => {
+    const key = 'ui.brand';
+    const { app, persistSetting } = makeApp();
 
-      const read = await request(app).get('/workspace/settings');
-      expect(
-        read.body.settings.map((setting: { key?: string }) => setting.key),
-      ).not.toContain(key);
+    const read = await request(app).get('/workspace/settings');
+    expect(
+      read.body.settings.map((setting: { key?: string }) => setting.key),
+    ).not.toContain(key);
 
-      const res = await request(app).post('/workspace/settings').send({
-        scope: 'user',
-        key,
-        value: 'QiuQiu Code',
-      });
-      expect(res.status).toBe(400);
-      expect(res.body).toMatchObject({ code: 'disallowed_key' });
-      expect(persistSetting).not.toHaveBeenCalled();
-    },
-  );
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key,
+      value: 'QiuQiu Code',
+    });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'disallowed_key' });
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
 
   it.each(['workspace', 'user'] as const)(
     'accepts %s mcpServers for the MCP manager',
@@ -1754,9 +1634,12 @@ describe('web-shell settings alias drift', () => {
     );
 
     // The panel drops HIDDEN/LIVE keys before rendering; parse both sets from
-    // the component so a change on either side is caught here.
+    // the formatting module so a change on either side is caught here.
     const panelSource = readFileSync(
-      join(webShellClientDir, 'components/messages/SettingsMessage.tsx'),
+      join(
+        webShellClientDir,
+        'components/messages/settings/settings-formatting.ts',
+      ),
       'utf8',
     );
     const hidden = parseKeySet(panelSource, 'HIDDEN_SETTING_KEYS');
@@ -1869,6 +1752,34 @@ describe('Removed loading phrase settings', () => {
 });
 
 describe('Web Shell approval mode allowlist settings', () => {
+  it.each(
+    [[], ['default', 'auto-edit', 'auto', 'yolo']].map((value) => ({ value })),
+  )('persists user choices $value', async ({ value }) => {
+    const { app, persistSetting } = makeApp();
+    const key = 'ui.allowedApprovalModes';
+    await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'user', key, value })
+      .expect(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      key,
+      value,
+    );
+  });
+
+  it.each(
+    ['auto', ['plan'], ['auto', 'auto'], [false]].map((value) => ({ value })),
+  )('rejects invalid choices $value', async ({ value }) => {
+    const { app, persistSetting } = makeApp();
+    await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'user', key: 'ui.allowedApprovalModes', value })
+      .expect(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
   it('serves the effective list and its settings scopes', async () => {
     const { app } = makeApp({
       userSettings: { ui: { allowedApprovalModes: ['default', 'auto'] } },

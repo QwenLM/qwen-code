@@ -5,7 +5,7 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import express from 'express';
@@ -193,7 +193,7 @@ describe('git-branches-cache', () => {
     await getCachedGitBranches(symRepo, undefined, warmFetcher);
     expect(warmFetcher).toHaveBeenCalledTimes(1);
 
-    invalidateGitBranchesCache(wtDir);
+    await invalidateGitBranchesCache(wtDir);
     await getCachedGitBranches(symRepo, undefined, warmFetcher);
     expect(warmFetcher).toHaveBeenCalledTimes(2);
 
@@ -231,9 +231,12 @@ describe('git-branches-cache', () => {
       expect(slowFetcher).toHaveBeenCalledTimes(1);
     });
 
-    invalidateGitBranchesCache(wtDir);
+    // Generation bumps synchronously before the first await inside
+    // invalidateGitBranchesCache, so resolving slowRead immediately must
+    // still prevent stale write-back even before the invalidation promise settles.
+    const invalidating = invalidateGitBranchesCache(wtDir);
     resolveSlow(fakeResult('main', ++calls));
-    await slowRead;
+    await Promise.all([slowRead, invalidating]);
 
     const freshFetcher = vi.fn(async () => fakeResult('main', ++calls));
     await getCachedGitBranches(repo, undefined, freshFetcher);
@@ -287,7 +290,7 @@ describe('git-branches-cache', () => {
     expect(fetcher).toHaveBeenCalledTimes(4);
 
     git(repo, 'pack-refs', '--all');
-    invalidateGitBranchesCache(repo);
+    await invalidateGitBranchesCache(repo);
     await getCachedGitBranches(repo, undefined, fetcher);
     await getCachedGitBranches(repo, undefined, fetcher);
     expect(fetcher).toHaveBeenCalledTimes(5);
@@ -374,4 +377,152 @@ describe('git-branches-cache', () => {
       'main',
     ]);
   });
+
+  it('performs zero synchronous fs calls on getCachedGitBranches and invalidateGitBranchesCache (including linked worktrees)', async () => {
+    const repo = makeRepo();
+    const wtDir = path.join(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-git-wt-nosync-')),
+      'linked',
+    );
+    tmpRoots.push(path.dirname(wtDir));
+    git(repo, 'worktree', 'add', '-q', '-b', 'wt-nosync', wtDir);
+
+    const openSyncSpy = vi.spyOn(fs, 'openSync');
+    const fstatSyncSpy = vi.spyOn(fs, 'fstatSync');
+    const readSyncSpy = vi.spyOn(fs, 'readSync');
+    const closeSyncSpy = vi.spyOn(fs, 'closeSync');
+    const statSyncSpy = vi.spyOn(fs, 'statSync');
+    const lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
+    const existsSyncSpy = vi.spyOn(fs, 'existsSync');
+    const realpathSyncSpy = vi.spyOn(fs, 'realpathSync');
+
+    const fetcher = vi.fn(async () => fakeResult('wt-nosync', 1));
+    await getCachedGitBranches(repo, undefined, fetcher);
+    await getCachedGitBranches(wtDir, undefined, fetcher);
+    await getCachedGitBranches(wtDir, undefined, fetcher);
+    await invalidateGitBranchesCache(wtDir);
+    await getCachedGitBranches(wtDir, undefined, fetcher);
+
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(openSyncSpy).not.toHaveBeenCalled();
+    expect(fstatSyncSpy).not.toHaveBeenCalled();
+    expect(readSyncSpy).not.toHaveBeenCalled();
+    expect(closeSyncSpy).not.toHaveBeenCalled();
+    expect(statSyncSpy).not.toHaveBeenCalled();
+    expect(lstatSyncSpy).not.toHaveBeenCalled();
+    expect(existsSyncSpy).not.toHaveBeenCalled();
+    expect(realpathSyncSpy).not.toHaveBeenCalled();
+  });
+
+  it('fails open on broken commondir symlink, oversized gitdir pointer, non-git dir, and tolerates close rejection after a successful read', async () => {
+    // 1. Non-git directory fails open without caching.
+    const nonGitDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-nongit-'));
+    tmpRoots.push(nonGitDir);
+    const nonGitFetcher = vi.fn(async () => fakeResult('main', 1));
+    await getCachedGitBranches(nonGitDir, undefined, nonGitFetcher);
+    await getCachedGitBranches(nonGitDir, undefined, nonGitFetcher);
+    expect(nonGitFetcher).toHaveBeenCalledTimes(2);
+
+    // 2. Broken commondir symlink inside a linked worktree gitdir fails closed
+    // (does not pretend commonDir === gitDir and cache a truncated fingerprint).
+    const brokenRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-broken-commondir-'),
+    );
+    tmpRoots.push(brokenRoot);
+    const fakeGitDir = path.join(brokenRoot, 'fake-gitdir');
+    fs.mkdirSync(fakeGitDir, { recursive: true });
+    fs.writeFileSync(path.join(fakeGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+    fs.symlinkSync(
+      path.join(brokenRoot, 'does-not-exist'),
+      path.join(fakeGitDir, 'commondir'),
+    );
+    const wtRoot = path.join(brokenRoot, 'wt');
+    fs.mkdirSync(wtRoot);
+    fs.writeFileSync(path.join(wtRoot, '.git'), `gitdir: ${fakeGitDir}\n`);
+
+    const brokenFetcher = vi.fn(async () => fakeResult('main', 2));
+    await getCachedGitBranches(wtRoot, undefined, brokenFetcher);
+    await getCachedGitBranches(wtRoot, undefined, brokenFetcher);
+    expect(brokenFetcher).toHaveBeenCalledTimes(2);
+
+    // 3. Oversized .git pointer (> 8 KiB) fails open without caching.
+    const bigPtrRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-big-gitptr-'),
+    );
+    tmpRoots.push(bigPtrRoot);
+    fs.writeFileSync(
+      path.join(bigPtrRoot, '.git'),
+      `gitdir: ${'a'.repeat(9_000)}\n`,
+    );
+    const bigPtrFetcher = vi.fn(async () => fakeResult('main', 3));
+    await getCachedGitBranches(bigPtrRoot, undefined, bigPtrFetcher);
+    await getCachedGitBranches(bigPtrRoot, undefined, bigPtrFetcher);
+    expect(bigPtrFetcher).toHaveBeenCalledTimes(2);
+
+    // 4. Close rejection after a successful HEAD read does not fail caching.
+    const repo = makeRepo();
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const headPath = path.join(fs.realpathSync(repo), '.git', 'HEAD');
+    vi.spyOn(fs.promises, 'open').mockImplementation(async (p, flags, mode) => {
+      const handle = await realOpen(p, flags, mode);
+      if (String(p) === headPath) {
+        const realClose = handle.close.bind(handle);
+        handle.close = async () => {
+          await realClose();
+          throw new Error('simulated EIO on close');
+        };
+      }
+      return handle;
+    });
+    const closeRejectFetcher = vi.fn(async () => fakeResult('main', 4));
+    await getCachedGitBranches(repo, undefined, closeRejectFetcher);
+    await getCachedGitBranches(repo, undefined, closeRejectFetcher);
+    expect(closeRejectFetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects writer-fed FIFOs without hanging on commondir (fails open) and HEAD (degrades cleanly)',
+    async () => {
+      // 1. Writer-fed FIFO at linked worktree `commondir`: `O_RDONLY | O_NONBLOCK`
+      // opens cleanly and the post-open `handle.stat().isFile()` check rejects it,
+      // forcing `resolveGitDirsAsync` to return null (fail-open, uncached).
+      const fifoRoot = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-fifo-commondir-'),
+      );
+      tmpRoots.push(fifoRoot);
+      const fakeGitDir = path.join(fifoRoot, 'fake-gitdir');
+      fs.mkdirSync(fakeGitDir, { recursive: true });
+      fs.writeFileSync(path.join(fakeGitDir, 'HEAD'), 'ref: refs/heads/main\n');
+      const commonDirFifo = path.join(fakeGitDir, 'commondir');
+      execFileSync('mkfifo', [commonDirFifo]);
+      const wtRoot = path.join(fifoRoot, 'wt');
+      fs.mkdirSync(wtRoot);
+      fs.writeFileSync(path.join(wtRoot, '.git'), `gitdir: ${fakeGitDir}\n`);
+
+      const commonWriterFd = fs.openSync(commonDirFifo, fs.constants.O_RDWR);
+      try {
+        const fifoFetcher = vi.fn(async () => fakeResult('main', 5));
+        await getCachedGitBranches(wtRoot, undefined, fifoFetcher);
+        await getCachedGitBranches(wtRoot, undefined, fifoFetcher);
+        expect(fifoFetcher).toHaveBeenCalledTimes(2);
+      } finally {
+        fs.closeSync(commonWriterFd);
+      }
+
+      // 2. Writer-fed FIFO at `.git/HEAD`: does not block the event loop.
+      const repo = makeRepo();
+      const headPath = path.join(repo, '.git', 'HEAD');
+      fs.unlinkSync(headPath);
+      execFileSync('mkfifo', [headPath]);
+      const headWriterFd = fs.openSync(headPath, fs.constants.O_RDWR);
+      try {
+        const headFetcher = vi.fn(async () => fakeResult('main', 6));
+        const result = await getCachedGitBranches(repo, undefined, headFetcher);
+        expect(result.head).toBe('main');
+        expect(headFetcher).toHaveBeenCalledTimes(1);
+      } finally {
+        fs.closeSync(headWriterFd);
+      }
+    },
+  );
 });

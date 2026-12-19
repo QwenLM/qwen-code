@@ -55,6 +55,7 @@ const containerSandboxExcludes = isContainerSandbox
       '**/cli/qwen-serve-conversations-root.test.ts',
       '**/cli/qwen-serve-feedback.test.ts',
       '**/cli/qwen-serve-restart-recovery.test.ts',
+      '**/cli/qwen-serve-session-scan-worker.test.ts',
       '**/cli/qwen-serve-standalone-concurrency.test.ts',
       '**/cli/qwen-serve-streaming.test.ts',
       '**/cli/qwen-serve-turn-resources.test.ts',
@@ -136,6 +137,9 @@ export default defineConfig({
         __dirname,
         '../packages/sdk-typescript/dist/index.mjs',
       ),
+      // The serve package's subpaths, as its exports map resolves them, so
+      // that a test here can mock a serve module by its package path.
+      '@qwen-code/serve': resolve(__dirname, '../packages/serve/dist'),
     },
   },
 });

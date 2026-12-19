@@ -28,16 +28,19 @@ import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { WorktreeSession } from '@qwen-code/qwen-code-core';
 import {
   GitWorktreeService,
+  writeWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
   readWorktreeSnapshotMeta,
   restoreWorktreeSnapshot,
-  writeWorktreeSessionMarker,
-  type WorktreeSession,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
   checkoutChangeDigestForTesting,
   executeWorktreeCleanup,
+  verifyWorktreeCleanupOwnership,
   type WorktreeCleanupPlan,
 } from './worktree-orphan-cleanup.js';
 
@@ -90,59 +93,56 @@ vi.mock(
   },
 );
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    captureWorktreeSnapshot: async (
-      ...args: Parameters<typeof actual.captureWorktreeSnapshot>
-    ) => {
-      const result = await actual.captureWorktreeSnapshot(...args);
-      if (digestReadFailure.afterCapture) {
-        digestReadFailure.active = digestReadFailure.afterCapture;
-        digestReadFailure.afterCapture = undefined;
-      }
-      return captureInconsistent.active
-        ? { ...result, checkoutMatchesCapture: false }
-        : result;
-    },
-    carriedOverlayStillHeldBySource: async (
-      ...args: Parameters<typeof actual.carriedOverlayStillHeldBySource>
-    ) => {
-      const held = await actual.carriedOverlayStillHeldBySource(...args);
-      const gate = carriedSourceVerification.active;
-      if (gate && args[0] === gate.source) gate.afterCheck();
-      return held;
-    },
-    computeCarriedIdentities: async (
-      worktreePath: string,
-      paths: readonly string[],
-    ) => {
-      const pending = actual.computeCarriedIdentities(worktreePath, paths);
-      const failure = digestReadFailure.active;
-      if (
-        failure &&
-        worktreePath === failure.source &&
-        paths.includes('secret.env') &&
-        failure.remaining > 0
-      ) {
-        failure.remaining -= 1;
-        throw new Error('injected digest read failure');
-      }
-      const gate = sourceHashGate.active;
-      if (
-        gate &&
-        worktreePath === gate.source &&
-        paths.includes('large-carry.bin')
-      ) {
-        gate.started();
-        await gate.resume;
-      }
-      return pending;
-    },
-  };
-});
+const inSnapshotCapture = vi.hoisted(() => ({ active: false }));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/gitWorktreeService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/gitWorktreeService.js')
+      >();
+    return {
+      ...actual,
+      carriedOverlayStillHeldBySource: async (
+        ...args: Parameters<typeof actual.carriedOverlayStillHeldBySource>
+      ) => {
+        const held = await actual.carriedOverlayStillHeldBySource(...args);
+        const gate = carriedSourceVerification.active;
+        if (gate && args[0] === gate.source) gate.afterCheck();
+        return held;
+      },
+      computeCarriedIdentities: async (
+        worktreePath: string,
+        paths: readonly string[],
+      ) => {
+        const pending = actual.computeCarriedIdentities(worktreePath, paths);
+        const failure = digestReadFailure.active;
+        if (
+          !inSnapshotCapture.active &&
+          failure &&
+          worktreePath === failure.source &&
+          paths.includes('secret.env') &&
+          failure.remaining > 0
+        ) {
+          failure.remaining -= 1;
+          throw new Error('injected digest read failure');
+        }
+        const gate = sourceHashGate.active;
+        if (
+          !inSnapshotCapture.active &&
+          gate &&
+          worktreePath === gate.source &&
+          paths.includes('large-carry.bin')
+        ) {
+          gate.started();
+          await gate.resume;
+        }
+        return pending;
+      },
+    };
+  },
+);
 
 vi.mock(
   '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js',
@@ -153,6 +153,24 @@ vi.mock(
       >();
     return {
       ...actual,
+      captureWorktreeSnapshot: async (
+        ...args: Parameters<typeof actual.captureWorktreeSnapshot>
+      ) => {
+        inSnapshotCapture.active = true;
+        let result: Awaited<ReturnType<typeof actual.captureWorktreeSnapshot>>;
+        try {
+          result = await actual.captureWorktreeSnapshot(...args);
+        } finally {
+          inSnapshotCapture.active = false;
+        }
+        if (digestReadFailure.afterCapture) {
+          digestReadFailure.active = digestReadFailure.afterCapture;
+          digestReadFailure.afterCapture = undefined;
+        }
+        return captureInconsistent.active
+          ? { ...result, checkoutMatchesCapture: false }
+          : result;
+      },
       verifyRestoredWorktreeSnapshot: async (
         ...args: Parameters<typeof actual.verifyRestoredWorktreeSnapshot>
       ) => {
@@ -1843,5 +1861,64 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
     await executeWorktreeCleanup(plan);
     expect(fs.existsSync(plan.lockKey)).toBe(false);
     expect(archives(sessionId).length).toBeGreaterThan(0);
+  });
+
+  it('publishes the locked sidecar re-read to plan.sidecar and persisted snapshot metadata (R4-1)', async () => {
+    const firstBase = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    }).trim();
+    const service = new GitWorktreeService(repoRoot);
+    const created = await service.createUserWorktree('locked-reread', 'main', {
+      detached: true,
+    });
+    expect(created.success).toBe(true);
+    const worktreePath = fs.realpathSync(created.worktree!.path);
+    fs.writeFileSync(path.join(worktreePath, 'dirty.txt'), 'dirty-content\n');
+
+    fs.writeFileSync(path.join(repoRoot, 'next.txt'), 'second-commit\n');
+    git(repoRoot, 'add', 'next.txt');
+    git(repoRoot, 'commit', '-qm', 'second base commit', '--no-verify');
+    const secondBase = execFileSync('git', ['rev-parse', 'HEAD'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+    }).trim();
+    expect(secondBase).not.toBe(firstBase);
+
+    const sessionId = 'session-locked-reread';
+    await writeWorktreeSessionMarker(worktreePath, sessionId);
+    const sidecarPath = path.join(repoParent, `${sessionId}.worktree.json`);
+    const advisorySidecar: WorktreeSession = {
+      slug: 'locked-reread',
+      worktreePath,
+      worktreeBranch: '',
+      originalCwd: repoRoot,
+      workspaceCwd: repoRoot,
+      originalBranch: 'main',
+      originalHeadCommit: firstBase,
+      worktreeBase: firstBase,
+    };
+    const updatedOnDisk: WorktreeSession = {
+      ...advisorySidecar,
+      worktreeBase: secondBase,
+    };
+    fs.writeFileSync(sidecarPath, JSON.stringify(updatedOnDisk));
+
+    const plan: WorktreeCleanupPlan = {
+      sessionId,
+      sidecar: advisorySidecar,
+      sidecarPath,
+      lockKey: worktreePath,
+    };
+    const verified = await verifyWorktreeCleanupOwnership(plan, () => false);
+    expect(verified).toEqual({ ok: true });
+    expect(plan.sidecar.worktreeBase).toBe(secondBase);
+
+    const outcome = await executeWorktreeCleanup(plan);
+    expect(outcome.removed).toBe(true);
+    expect(fs.existsSync(worktreePath)).toBe(false);
+    expect(outcome.snapshot).toBeDefined();
+    const meta = await readWorktreeSnapshotMeta(outcome.snapshot!.metaPath);
+    expect(meta.baseCommit).toBe(secondBase);
   });
 });

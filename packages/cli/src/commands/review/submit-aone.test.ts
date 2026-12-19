@@ -141,7 +141,7 @@ vi.mock('./compose-review.js', async (importOriginal) => {
   };
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: stdoutMock,
   writeStderrLine: stderrMock,
   // The receipt catch writes through the SAFE helper — its contract is that
