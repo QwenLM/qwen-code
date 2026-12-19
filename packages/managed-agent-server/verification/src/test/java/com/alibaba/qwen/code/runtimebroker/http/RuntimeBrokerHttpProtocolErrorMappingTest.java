@@ -5,8 +5,17 @@ import com.alibaba.fastjson2.JSONObject;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore;
+import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -18,6 +27,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
@@ -29,10 +39,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class RuntimeBrokerHttpProtocolErrorMappingTest {
     private static final String TOKEN = "broker-secret";
+    private static final String CONFIRM_DISPATCH = "/internal/runtime-broker/v1/runtimes:confirm-child-dispatch";
+    private static final Map<String, Object> DISPATCH = Map.of(
+            "protocolVersion", 1, "requestId", "req-1", "harnessSessionId", "child",
+            "childPromptId", "prompt", "expectedBindingId", "binding", "expectedGeneration", "7");
     private static final String GUARD_MESSAGE =
             "A tenant-wide Managed Session guard could not be acquired within the hot-path bound; retry.";
 
@@ -132,8 +148,79 @@ class RuntimeBrokerHttpProtocolErrorMappingTest {
         }
     }
 
+    @Test
+    void confirmsDispatchForSelectedSharedRuntime() throws Exception {
+        var service = mock(RuntimeBrokerService.class);
+        var relays = mock(ChildResultRelayStore.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "3", "/workspace",
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+        when(binding.getRequest()).thenReturn(
+                new RuntimeProvisionRequest(scope, null, RuntimeProviderKinds.LOCAL_PROCESS, "storage-fixture"));
+        when(binding.getBindingId()).thenReturn("binding");
+        when(binding.getGeneration()).thenReturn(7L);
+        when(service.selectedBinding("child", "binding", 7L, null))
+                .thenReturn(CompletableFuture.completedFuture(binding));
+        try (var protocol = new RuntimeBrokerHttpProtocol(TOKEN, service, relays, ManagedTracer.NOOP)) {
+            var response = send(protocol, CONFIRM_DISPATCH, JSON.toJSONString(DISPATCH));
+            assertThat(response.status()).isEqualTo(200);
+            verify(relays).recordDispatchRuntime("tenant", "child", "prompt", "workspace", 3L,
+                    new ChildResultRelayStore.DispatchRuntime("binding", 7L));
+        }
+    }
+
+    @Test
+    void rejectsMissingOrUnsupportedDispatchProtocol() throws Exception {
+        var body = new HashMap<>(DISPATCH);
+        body.remove("protocolVersion");
+        assertDispatchRejected(body, Map.of(), 409, "runtime_broker_protocol_conflict");
+        body.put("protocolVersion", 2);
+        assertDispatchRejected(body, Map.of(), 409, "runtime_broker_protocol_conflict");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"requestId", "harnessSessionId", "childPromptId", "expectedBindingId", "expectedGeneration"})
+    void rejectsMissingOrNonStringDispatchField(String field) throws Exception {
+        var body = new HashMap<>(DISPATCH);
+        body.remove(field);
+        assertDispatchRejected(body, Map.of(), 400, "runtime_broker_invalid_request");
+        body.put(field, 7);
+        assertDispatchRejected(body, Map.of(), 400, "runtime_broker_invalid_request");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"7.5", "9223372036854775808"})
+    void rejectsInvalidDispatchGeneration(String generation) throws Exception {
+        var body = new HashMap<>(DISPATCH);
+        body.put("expectedGeneration", generation);
+        assertDispatchRejected(body, Map.of(), 400, "runtime_broker_invalid_request");
+    }
+
+    @Test
+    void rejectsDispatchWithLifecycleAuthority() throws Exception {
+        assertDispatchRejected(DISPATCH, Map.of(RuntimeLifecycleAuthority.OPERATION_HEADER, "op-1",
+                RuntimeLifecycleAuthority.GENERATION_HEADER, "1"), 400, "runtime_broker_invalid_request");
+    }
+
+    private static void assertDispatchRejected(Map<String, Object> body, Map<String, String> headers,
+            int status, String code) throws InterruptedException {
+        var service = mock(RuntimeBrokerService.class);
+        var relays = mock(ChildResultRelayStore.class);
+        try (var protocol = new RuntimeBrokerHttpProtocol(TOKEN, service, relays, ManagedTracer.NOOP)) {
+            var response = send(protocol, CONFIRM_DISPATCH, JSON.toJSONString(body), headers);
+            assertThat(response.status()).isEqualTo(status);
+            assertThat(JSON.parseObject(response.body()).getString("code")).isEqualTo(code);
+            verifyNoInteractions(service, relays);
+        }
+    }
+
     private static RecordedResponse send(RuntimeBrokerHttpProtocol protocol,
             String path, String requestBody) throws InterruptedException {
+        return send(protocol, path, requestBody, Map.of());
+    }
+
+    private static RecordedResponse send(RuntimeBrokerHttpProtocol protocol,
+            String path, String requestBody, Map<String, String> headers) throws InterruptedException {
         CountDownLatch closed = new CountDownLatch(1);
         AtomicInteger status = new AtomicInteger();
         ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -151,7 +238,7 @@ class RuntimeBrokerHttpProtocolErrorMappingTest {
 
             @Override
             public String getRequestHeader(String name) {
-                return "Authorization".equalsIgnoreCase(name) ? "Bearer " + TOKEN : null;
+                return "Authorization".equalsIgnoreCase(name) ? "Bearer " + TOKEN : headers.get(name);
             }
 
             @Override

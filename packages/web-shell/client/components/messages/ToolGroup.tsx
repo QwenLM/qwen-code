@@ -1912,7 +1912,7 @@ export const ToolLine = memo(function ToolLine({
       {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
         <TrajectoryLink
           target={{
-            callId: tool.callId,
+            callId: tool.toolCallId?.trim() || tool.callId,
             records: tool.sourceRecordIds ?? sourceRecordIds,
           }}
           className={styles.trajectoryLink}
@@ -2528,7 +2528,7 @@ export const ToolGroup = memo(function ToolGroup({
         {singleTool && !compactToolLines && !documentMode && (
           <TrajectoryLink
             target={{
-              callId: singleTool.callId,
+              callId: singleTool.toolCallId?.trim() || singleTool.callId,
               records: singleTool.sourceRecordIds ?? sourceRecordIds,
             }}
             className={styles.trajectoryLink}

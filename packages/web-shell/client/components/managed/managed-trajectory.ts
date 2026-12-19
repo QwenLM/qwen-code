@@ -199,8 +199,10 @@ function toolFrame(
   resolvedToolName?: string,
 ): DaemonEvent[] {
   const data = isRecord(event.data) ? event.data : {};
-  const toolCallId = data['toolCallId'];
-  if (typeof toolCallId !== 'string' || toolCallId.length === 0) return [];
+  const rawToolCallId = data['toolCallId'];
+  const toolCallId =
+    typeof rawToolCallId === 'string' ? rawToolCallId.trim() : '';
+  if (toolCallId.length === 0) return [];
   const rawToolName = data['toolName'];
   const rawName = data['name'];
   const title = data['title'];
@@ -217,6 +219,7 @@ function toolFrame(
       : typeof rawToolName === 'string' && rawToolName.length > 0
         ? rawToolName
         : resolvedToolName;
+  const identity = transcriptIdentity(data);
   return [
     sessionUpdateFrame(
       event.sessionId,
@@ -228,6 +231,7 @@ function toolFrame(
           ? { toolName }
           : {}),
         ...(typeof title === 'string' && title.length > 0 ? { title } : {}),
+        ...(identity ? { _meta: identity } : {}),
       },
       event.id,
     ),
@@ -314,9 +318,8 @@ function managedEventFrames(
 function callIdOf(event: ManagedAgentSessionEvent): string | undefined {
   const data = isRecord(event.data) ? event.data : {};
   const toolCallId = data['toolCallId'];
-  return typeof toolCallId === 'string' && toolCallId.length > 0
-    ? toolCallId
-    : undefined;
+  const trimmed = typeof toolCallId === 'string' ? toolCallId.trim() : '';
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function measuredDurationMs(value: unknown): number | undefined {
@@ -379,7 +382,9 @@ async function readToolTimings(
       });
       if (answer.kind !== 'tools') break;
       for (const item of answer.items) {
-        const callId = item.functionCallId;
+        const rawCallId = item.functionCallId;
+        const callId =
+          typeof rawCallId === 'string' ? rawCallId.trim() : rawCallId;
         if (typeof callId !== 'string' || !callIds.has(callId)) continue;
         seen.add(callId);
         if (timings.has(callId)) continue;
@@ -739,9 +744,10 @@ export function managedTrajectoryLiveFrames(
   }
   if (event.type !== 'tool_started') return [];
   const data = isRecord(event.data) ? event.data : {};
-  const callId = data['toolCallId'];
+  const rawCallId = data['toolCallId'];
+  const callId = typeof rawCallId === 'string' ? rawCallId.trim() : '';
   const toolName = liveToolName(data);
-  if (typeof callId !== 'string' || callId.length === 0 || !toolName) return [];
+  if (callId.length === 0 || !toolName) return [];
   return [
     toolLifecycleFrame(
       event.sessionId,
@@ -892,7 +898,9 @@ export function createManagedTrajectoryLiveFeed(
           const start = starts.get(callId);
           if (!start) continue;
           const item = answer.items.find(
-            (candidate) => candidate.functionCallId === callId,
+            (candidate) =>
+              typeof candidate.functionCallId === 'string' &&
+              candidate.functionCallId.trim() === callId,
           );
           const measurements = item?.measurements;
           if (!item || measurements == null) continue;
