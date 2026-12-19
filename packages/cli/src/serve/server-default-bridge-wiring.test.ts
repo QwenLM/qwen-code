@@ -11,42 +11,153 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { comparableBridgeOptions } from '@qwen-code/serve/support/test-utils/bridge-options.js';
-import type {
-  BridgeFreshSessionAdmission,
-  BridgeOptions,
+import {
+  createAcpSessionBridge,
+  createSpawnChannelFactory,
+  defaultSpawnChannelFactory,
+  type BridgeFreshSessionAdmission,
+  type BridgeOptions,
 } from './acp-session-bridge.js';
-import type { WorkspaceRegistry } from './workspace-registry.js';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRegistry,
+} from './workspace-registry.js';
+import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
 import type { WorkspaceFileSystemFactory } from './fs/workspace-file-system.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { DaemonLogger } from './daemon-logger.js';
-import type { getServeAppLifecycle } from './serve-app-lifecycle.js';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import { MAX_SESSION_RESTORE_TIMEOUT_MS } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import { createChildHeapPolicy } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
-import type { StartScheduledTaskKeepaliveOptions } from './scheduled-task-keepalive.js';
+import {
+  rehydrateScheduledTaskSessions,
+  startScheduledTaskKeepalive,
+  type StartScheduledTaskKeepaliveOptions,
+} from './scheduled-task-keepalive.js';
+import {
+  createLoadAdmissionMonitor,
+  DISABLED_LOAD_ADMISSION_SNAPSHOT,
+} from './load-admission.js';
+import { restoreSessionCore } from './server/session-restore.js';
+import { createServeApp as createRawServeApp } from './server.js';
 import {
   WS_BOUND,
   makeBridge,
 } from './server-default-bridge-wiring.test-helpers.js';
 
+const realModules = vi.hoisted(() => ({
+  createAcpSessionBridge: undefined as
+    | typeof import('./acp-session-bridge.js').createAcpSessionBridge
+    | undefined,
+  createSpawnChannelFactory: undefined as
+    | typeof import('./acp-session-bridge.js').createSpawnChannelFactory
+    | undefined,
+  rehydrateScheduledTaskSessions: undefined as
+    | typeof import('./scheduled-task-keepalive.js').rehydrateScheduledTaskSessions
+    | undefined,
+  startScheduledTaskKeepalive: undefined as
+    | typeof import('./scheduled-task-keepalive.js').startScheduledTaskKeepalive
+    | undefined,
+  restoreSessionCore: undefined as
+    | typeof import('./server/session-restore.js').restoreSessionCore
+    | undefined,
+}));
+
+vi.mock('./acp-session-bridge.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./acp-session-bridge.js')>();
+  realModules.createAcpSessionBridge = actual.createAcpSessionBridge;
+  realModules.createSpawnChannelFactory = actual.createSpawnChannelFactory;
+  return {
+    ...actual,
+    createAcpSessionBridge: vi.fn(actual.createAcpSessionBridge),
+    createSpawnChannelFactory: vi.fn(actual.createSpawnChannelFactory),
+  };
+});
+
+vi.mock('./scheduled-task-keepalive.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./scheduled-task-keepalive.js')>();
+  realModules.rehydrateScheduledTaskSessions =
+    actual.rehydrateScheduledTaskSessions;
+  realModules.startScheduledTaskKeepalive = actual.startScheduledTaskKeepalive;
+  return {
+    ...actual,
+    rehydrateScheduledTaskSessions: vi.fn(
+      actual.rehydrateScheduledTaskSessions,
+    ),
+    startScheduledTaskKeepalive: vi.fn(actual.startScheduledTaskKeepalive),
+  };
+});
+
+vi.mock('./server/session-restore.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./server/session-restore.js')>();
+  realModules.restoreSessionCore = actual.restoreSessionCore;
+  return {
+    ...actual,
+    restoreSessionCore: vi.fn(actual.restoreSessionCore),
+  };
+});
+
+vi.mock('./agent-host-connections.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./agent-host-connections.js')>();
+  return {
+    ...actual,
+    restoreAgentHostConnections: vi.fn(async () => {}),
+  };
+});
+
 // The ecs-qwen pool runs several jobs at once; under that contention these
 // tests pass alone in milliseconds but blow the 15s ceiling without any
 // real hang. Give that pool the raised budget its other suites already use.
-// The verify sandbox and heavily loaded hosts stall the server.js re-import
-// past 60s, so match the package's 120s heavy-import ceiling.
 const timeoutMs = isSlowTestHost() ? 120_000 : 30_000;
 vi.setConfig({ testTimeout: timeoutMs, hookTimeout: timeoutMs });
 
-describe('createServeApp default bridge wiring', () => {
-  afterEach(() => {
-    vi.doUnmock('./acp-session-bridge.js');
-    vi.doUnmock('./scheduled-task-keepalive.js');
-    vi.doUnmock('./server/session-restore.js');
-    vi.resetModules();
-    vi.restoreAllMocks();
-  });
+const createdApps: Array<ReturnType<typeof createRawServeApp>> = [];
+const createServeApp: typeof createRawServeApp = (...args) => {
+  const app = createRawServeApp(...args);
+  createdApps.push(app);
+  return app;
+};
 
+afterEach(async () => {
+  while (createdApps.length > 0) {
+    const app = createdApps.pop()!;
+    await getServeAppLifecycle(app).close();
+  }
+  vi.restoreAllMocks();
+  if (realModules.createAcpSessionBridge) {
+    vi.mocked(createAcpSessionBridge)
+      .mockReset()
+      .mockImplementation(realModules.createAcpSessionBridge);
+  }
+  if (realModules.createSpawnChannelFactory) {
+    vi.mocked(createSpawnChannelFactory)
+      .mockReset()
+      .mockImplementation(realModules.createSpawnChannelFactory);
+  }
+  if (realModules.rehydrateScheduledTaskSessions) {
+    vi.mocked(rehydrateScheduledTaskSessions)
+      .mockReset()
+      .mockImplementation(realModules.rehydrateScheduledTaskSessions);
+  }
+  if (realModules.startScheduledTaskKeepalive) {
+    vi.mocked(startScheduledTaskKeepalive)
+      .mockReset()
+      .mockImplementation(realModules.startScheduledTaskKeepalive);
+  }
+  if (realModules.restoreSessionCore) {
+    vi.mocked(restoreSessionCore)
+      .mockReset()
+      .mockImplementation(realModules.restoreSessionCore);
+  }
+});
+
+describe('createServeApp default bridge wiring', () => {
   it.skipIf(process.platform === 'win32')(
     'forwards daemonLog to the embedded workflow-history reader',
     async () => {
@@ -85,38 +196,29 @@ describe('createServeApp default bridge wiring', () => {
           flush: vi.fn(async () => {}),
           close: vi.fn(async () => {}),
         };
-        vi.doMock('./acp-session-bridge.js', async () => {
-          const actual = await vi.importActual<
-            typeof import('./acp-session-bridge.js')
-          >('./acp-session-bridge.js');
-          return {
-            ...actual,
-            createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
-              bridgeOptions = opts;
-              const bridge = makeBridge();
-              bridge.getSessionTasksStatus = async (
-                sessionId,
-                { includeWorkflows } = {},
-              ) => ({
-                v: 1,
-                sessionId,
-                now: 1,
-                tasks: includeWorkflows
-                  ? await opts.readLocalWorkflowHistory!({
-                      workspaceCwd,
-                      effectiveCwd: workspaceCwd,
-                      anchor: 'workspace',
-                    })
-                  : [],
-              });
-              return bridge;
-            }),
-          };
-        });
+        vi.mocked(createAcpSessionBridge).mockImplementation(
+          (opts: BridgeOptions) => {
+            bridgeOptions = opts;
+            const bridge = makeBridge();
+            bridge.getSessionTasksStatus = async (
+              sessionId,
+              { includeWorkflows } = {},
+            ) => ({
+              v: 1,
+              sessionId,
+              now: 1,
+              tasks: includeWorkflows
+                ? await opts.readLocalWorkflowHistory!({
+                    workspaceCwd,
+                    effectiveCwd: workspaceCwd,
+                    anchor: 'workspace',
+                  })
+                : [],
+            });
+            return bridge;
+          },
+        );
 
-        const { createServeApp } = await import('./server.js');
-        const { getServeAppLifecycle: getFreshServeAppLifecycle } =
-          await import('./serve-app-lifecycle.js');
         const app = createServeApp(
           {
             port: 0,
@@ -126,7 +228,7 @@ describe('createServeApp default bridge wiring', () => {
           undefined,
           { daemonLog, primaryWorkspaceTrusted: true },
         );
-        lifecycle = getFreshServeAppLifecycle(app);
+        lifecycle = getServeAppLifecycle(app);
         expect(lifecycle).toBeDefined();
         expect(bridgeOptions).toBeDefined();
         bridgeOptions!.sessionLifecycle!({
@@ -157,21 +259,14 @@ describe('createServeApp default bridge wiring', () => {
     let bridgeOptions: BridgeOptions | undefined;
     const liveSessionIds = new Set<string>();
     const bridge = makeBridge(0, liveSessionIds);
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
-          bridgeOptions = opts;
-          sessionLifecycle = opts.sessionLifecycle;
-          return bridge;
-        }),
-      };
-    });
+    vi.mocked(createAcpSessionBridge).mockImplementation(
+      (opts: BridgeOptions) => {
+        bridgeOptions = opts;
+        sessionLifecycle = opts.sessionLifecycle;
+        return bridge;
+      },
+    );
 
-    const { createServeApp } = await import('./server.js');
     const app = createServeApp(
       {
         port: 0,
@@ -230,18 +325,12 @@ describe('createServeApp default bridge wiring', () => {
   it('keeps the same-host write route disabled for an injected filesystem factory', async () => {
     let bridgeOptions: BridgeOptions | undefined;
     const bridge = makeBridge();
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
-          bridgeOptions = opts;
-          return bridge;
-        }),
-      };
-    });
+    vi.mocked(createAcpSessionBridge).mockImplementation(
+      (opts: BridgeOptions) => {
+        bridgeOptions = opts;
+        return bridge;
+      },
+    );
     const boundaryError = Object.assign(new Error('outside workspace'), {
       kind: 'path_outside_workspace',
     });
@@ -257,7 +346,6 @@ describe('createServeApp default bridge wiring', () => {
         }) as never,
     } satisfies WorkspaceFileSystemFactory;
 
-    const { createServeApp } = await import('./server.js');
     createServeApp(
       {
         port: 0,
@@ -288,28 +376,16 @@ describe('createServeApp default bridge wiring', () => {
     const bridgeOptions: BridgeOptions[] = [];
     const spawnFactories: Array<{ extraArgs?: string[]; factory: unknown }> =
       [];
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createSpawnChannelFactory: vi.fn(
-          (options: Parameters<typeof actual.createSpawnChannelFactory>[0]) => {
-            const factory = actual.createSpawnChannelFactory(options);
-            spawnFactories.push({ extraArgs: options?.extraArgs, factory });
-            return factory;
-          },
-        ),
-        createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
-          bridgeOptions.push(opts);
-          return makeBridge();
-        }),
-      };
+    vi.mocked(createSpawnChannelFactory).mockImplementation((options) => {
+      const factory = realModules.createSpawnChannelFactory!(options);
+      spawnFactories.push({ extraArgs: options?.extraArgs, factory });
+      return factory;
     });
-    const { createServeApp } = await import('./server.js');
-    const { defaultSpawnChannelFactory } = await import(
-      './acp-session-bridge.js'
+    vi.mocked(createAcpSessionBridge).mockImplementation(
+      (opts: BridgeOptions) => {
+        bridgeOptions.push(opts);
+        return makeBridge();
+      },
     );
     const managed = {
       factory: vi.fn(),
@@ -468,20 +544,13 @@ describe('createServeApp default bridge wiring', () => {
 
   it('wires total admission into the internally-created bridge', async () => {
     let freshSessionAdmission: BridgeFreshSessionAdmission | undefined;
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
-          freshSessionAdmission = opts.freshSessionAdmission;
-          return makeBridge(1);
-        }),
-      };
-    });
+    vi.mocked(createAcpSessionBridge).mockImplementation(
+      (opts: BridgeOptions) => {
+        freshSessionAdmission = opts.freshSessionAdmission;
+        return makeBridge(1);
+      },
+    );
 
-    const { createServeApp } = await import('./server.js');
     createServeApp(
       {
         port: 0,
@@ -512,20 +581,8 @@ describe('createServeApp default bridge wiring', () => {
   });
 
   it('reports disabled load admission on the default-bridge path when opted out', async () => {
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn(() => makeBridge()),
-      };
-    });
+    vi.mocked(createAcpSessionBridge).mockImplementation(() => makeBridge());
 
-    const { createServeApp } = await import('./server.js');
-    const { DISABLED_LOAD_ADMISSION_SNAPSHOT } = await import(
-      './load-admission.js'
-    );
     const app = createServeApp(
       {
         port: 0,
@@ -545,17 +602,8 @@ describe('createServeApp default bridge wiring', () => {
   });
 
   it('enables load admission by default on the default-bridge path', async () => {
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn(() => makeBridge()),
-      };
-    });
+    vi.mocked(createAcpSessionBridge).mockImplementation(() => makeBridge());
 
-    const { createServeApp } = await import('./server.js');
     const app = createServeApp(
       {
         port: 0,
@@ -576,20 +624,13 @@ describe('createServeApp default bridge wiring', () => {
 
   it('wires the effective restore timeout into the direct bridge', async () => {
     const bridgeOptions: BridgeOptions[] = [];
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
-          bridgeOptions.push(opts);
-          return makeBridge();
-        }),
-      };
-    });
+    vi.mocked(createAcpSessionBridge).mockImplementation(
+      (opts: BridgeOptions) => {
+        bridgeOptions.push(opts);
+        return makeBridge();
+      },
+    );
 
-    const { createServeApp } = await import('./server.js');
     createServeApp({
       port: 0,
       hostname: '127.0.0.1',
@@ -607,20 +648,13 @@ describe('createServeApp default bridge wiring', () => {
 
   it('does not let a short initialize timeout lower the restore budget', async () => {
     const bridgeOptions: BridgeOptions[] = [];
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
-          bridgeOptions.push(opts);
-          return makeBridge();
-        }),
-      };
-    });
+    vi.mocked(createAcpSessionBridge).mockImplementation(
+      (opts: BridgeOptions) => {
+        bridgeOptions.push(opts);
+        return makeBridge();
+      },
+    );
 
-    const { createServeApp } = await import('./server.js');
     createServeApp({
       port: 0,
       hostname: '127.0.0.1',
@@ -661,46 +695,22 @@ describe('createServeApp default bridge wiring', () => {
       | { reviveTimeoutMs?: number; restoreSession?: RestoreSession }
       | undefined;
     const restoredSession = { sessionId: 'task-session' };
-    const restoreSessionCore = vi
-      .fn()
-      .mockResolvedValue({ kind: 'restored', session: restoredSession });
-    vi.doMock('./server/session-restore.js', async () => ({
-      ...(await vi.importActual<typeof import('./server/session-restore.js')>(
-        './server/session-restore.js',
-      )),
-      restoreSessionCore,
-    }));
-    vi.doMock('./scheduled-task-keepalive.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./scheduled-task-keepalive.js')
-      >('./scheduled-task-keepalive.js');
-      return {
-        ...actual,
-        rehydrateScheduledTaskSessions: vi.fn(
-          async (opts: NonNullable<typeof rehydrateOpts>) => {
-            rehydrateOpts = opts;
-            return { attempted: 0, restored: 0, failed: 0 };
-          },
-        ),
-        startScheduledTaskKeepalive: vi.fn(
-          (opts: NonNullable<typeof keepaliveOpts>) => {
-            keepaliveOpts = opts;
-            return { stop: () => {} };
-          },
-        ),
-      };
+    vi.mocked(restoreSessionCore).mockResolvedValue({
+      kind: 'restored',
+      session: restoredSession as never,
     });
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn(() => makeBridge()),
-      };
+    vi.mocked(rehydrateScheduledTaskSessions).mockImplementation(
+      async (opts) => {
+        rehydrateOpts = opts;
+        return { loaded: [], failed: [] };
+      },
+    );
+    vi.mocked(startScheduledTaskKeepalive).mockImplementation((opts) => {
+      keepaliveOpts = opts;
+      return { activeWork: false, stop: () => {}, tick: async () => {} };
     });
+    vi.mocked(createAcpSessionBridge).mockImplementation(() => makeBridge());
 
-    const { createServeApp } = await import('./server.js');
     const app = createServeApp(
       {
         port: 0,
@@ -769,21 +779,14 @@ describe('createServeApp load admission factory injection', () => {
       }),
       dispose: vi.fn(),
     }));
-    let captured: Record<string, unknown> | undefined;
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn((opts: Record<string, unknown>) => {
-          captured = opts;
-          return makeBridge();
-        }),
-      };
-    });
+    let captured: BridgeOptions | undefined;
+    vi.mocked(createAcpSessionBridge).mockImplementation(
+      (opts: BridgeOptions) => {
+        captured = opts;
+        return makeBridge();
+      },
+    );
 
-    const { createServeApp } = await import('./server.js');
     const app = createServeApp(
       {
         port: 0,
@@ -795,9 +798,7 @@ describe('createServeApp load admission factory injection', () => {
     );
     expect(factory).toHaveBeenCalledTimes(1);
 
-    const admission = captured?.['freshSessionAdmission'] as
-      | ((ctx: { operation: string; workspaceCwd: string }) => unknown)
-      | undefined;
+    const admission = captured?.freshSessionAdmission;
     expect(admission).toBeTypeOf('function');
     expect(() =>
       admission!({ operation: 'spawn', workspaceCwd: WS_BOUND }),
@@ -819,17 +820,10 @@ describe('createServeApp load admission factory injection', () => {
 
   describe('createServeApp load admission failure cleanup', () => {
     it('disposes the monitor when the default bridge rejects an invalid ring', async () => {
-      vi.doUnmock('./acp-session-bridge.js');
-      vi.resetModules();
       const [intervalSpy, clearIntervalSpy] = [
         vi.spyOn(globalThis, 'setInterval'),
         vi.spyOn(globalThis, 'clearInterval'),
       ];
-      const [{ createLoadAdmissionMonitor }, { createServeApp }] =
-        await Promise.all([
-          import('./load-admission.js'),
-          import('./server.js'),
-        ]);
       const monitor = createLoadAdmissionMonitor();
       const dispose = vi.spyOn(monitor, 'dispose');
       const factory = vi.fn(() => monitor);
@@ -858,13 +852,6 @@ describe('createServeApp load admission factory injection', () => {
     });
 
     it('rejects unsafe origins before creating the default monitor', async () => {
-      vi.doUnmock('./acp-session-bridge.js');
-      vi.resetModules();
-      const [{ createLoadAdmissionMonitor }, { createServeApp }] =
-        await Promise.all([
-          import('./load-admission.js'),
-          import('./server.js'),
-        ]);
       const monitor = createLoadAdmissionMonitor();
       const dispose = vi.spyOn(monitor, 'dispose');
       const factory = vi.fn(() => monitor);
@@ -919,13 +906,6 @@ describe('createServeApp load admission factory injection', () => {
     ])(
       'rejects invalid managed local Web settings before creating a monitor: $scenario',
       async ({ requireAuth, token, javaUrl, error }) => {
-        vi.doUnmock('./acp-session-bridge.js');
-        vi.resetModules();
-        const [{ createLoadAdmissionMonitor }, { createServeApp }] =
-          await Promise.all([
-            import('./load-admission.js'),
-            import('./server.js'),
-          ]);
         const monitor = createLoadAdmissionMonitor();
         const dispose = vi.spyOn(monitor, 'dispose');
         const factory = vi.fn(() => monitor);
@@ -958,21 +938,9 @@ describe('createServeApp load admission factory injection', () => {
           monitor.dispose();
         }
       },
-      // Each case re-imports the whole server.js graph after resetModules;
-      // transient contention can outlast the collect-time slow-host budget
-      // (verify flakiness gate: 30s timeout while siblings ran ~2s). Match
-      // the 120s ceiling the package's other heavy-import suites use.
-      120_000,
     );
 
     it('does not construct a monitor for an opted-out invalid bridge', async () => {
-      vi.doUnmock('./acp-session-bridge.js');
-      vi.resetModules();
-      const [{ createLoadAdmissionMonitor }, { createServeApp }] =
-        await Promise.all([
-          import('./load-admission.js'),
-          import('./server.js'),
-        ]);
       const factory = vi.fn(() => createLoadAdmissionMonitor());
       try {
         expect(() =>
@@ -1010,24 +978,8 @@ describe('createServeApp load admission with injected workspace registry', () =>
       }),
       dispose: vi.fn(),
     }));
-    vi.doMock('./acp-session-bridge.js', async () => {
-      const actual = await vi.importActual<
-        typeof import('./acp-session-bridge.js')
-      >('./acp-session-bridge.js');
-      return {
-        ...actual,
-        createAcpSessionBridge: vi.fn(() => makeBridge()),
-      };
-    });
+    vi.mocked(createAcpSessionBridge).mockImplementation(() => makeBridge());
 
-    const { createServeApp } = await import('./server.js');
-    const { createWorkspaceRegistry } = await import('./workspace-registry.js');
-    const { ClientMcpSenderRegistry } = await import(
-      './acp-http/client-mcp-sender-registry.js'
-    );
-    const { DISABLED_LOAD_ADMISSION_SNAPSHOT } = await import(
-      './load-admission.js'
-    );
     const registry = createWorkspaceRegistry([
       {
         workspaceId: 'primary',
@@ -1099,7 +1051,6 @@ describe('createServeApp load admission with injected workspace registry', () =>
       dispose,
     }));
 
-    const { createServeApp } = await import('./server.js');
     const app = createServeApp(
       {
         port: 0,
@@ -1127,7 +1078,6 @@ describe('createServeApp load admission with injected workspace registry', () =>
       ]),
     );
 
-    const { getServeAppLifecycle } = await import('./serve-app-lifecycle.js');
     await getServeAppLifecycle(app).close();
     expect(dispose).toHaveBeenCalledTimes(1);
   });
