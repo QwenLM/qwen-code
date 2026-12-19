@@ -45,8 +45,6 @@ import {
 import {
   AGENT_LOOP_SURFACES,
   LEGACY_LOOP_REMOVED,
-  UNIFIED_SURFACE_DEFAULTS,
-  EVENT_BUS_SURFACE_DEFAULTS,
   type AgentLoopSurface,
 } from './agent-loop-rollout.js';
 import { GOAL_DEFAULT_TOKEN_BUDGET } from '../goals/goal-protocol.js';
@@ -8207,27 +8205,6 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['speculation', 'hosted'] as const)(
-        'keeps %s on its own loop when the setting is false',
-        (surface) => {
-          expect(
-            makeConfig({
-              unifiedAgentLoopEnabled: false,
-            }).isUnifiedAgentLoopEnabled(surface),
-          ).toBe(false);
-        },
-      );
-
-      it.each(['speculation', 'hosted'] as const)(
-        'keeps %s on its own loop when the environment turns it off',
-        (surface) => {
-          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
-          expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(false);
-          vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
-          expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(false);
-        },
-      );
-
       it.each([...LEGACY_LOOP_REMOVED])(
         'keeps %s on the shared loop whatever the setting and the environment say',
         (surface) => {
@@ -8240,99 +8217,6 @@ describe('Server Config (config.ts)', () => {
           expect(off.getAgentLoopPath(surface)).not.toBe('legacy');
         },
       );
-
-      it('honors the constructor parameter', () => {
-        expect(
-          makeConfig({
-            unifiedAgentLoopEnabled: true,
-          }).isUnifiedAgentLoopEnabled('hosted'),
-        ).toBe(true);
-        expect(
-          makeConfig({
-            unifiedAgentLoopEnabled: false,
-          }).isUnifiedAgentLoopEnabled('hosted'),
-        ).toBe(false);
-      });
-
-      it('is enabled by QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP=1 even when the parameter is off', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '1');
-        expect(
-          makeConfig({
-            unifiedAgentLoopEnabled: false,
-          }).isUnifiedAgentLoopEnabled('hosted'),
-        ).toBe(true);
-      });
-
-      it('is forced off by QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP=0 even when the parameter is on', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', '0');
-        expect(
-          makeConfig({
-            unifiedAgentLoopEnabled: true,
-          }).isUnifiedAgentLoopEnabled('hosted'),
-        ).toBe(false);
-      });
-
-      it('forces only the surfaces named in an env list', () => {
-        vi.stubEnv(
-          'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-          'speculation=0,opentui=0',
-        );
-        const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
-        // A surface without its own loop ignores its entry, and an unnamed
-        // surface falls back to its own default.
-        expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(true);
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
-      });
-
-      it('resolves each surface independently', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted=0');
-        const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
-        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(true);
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'speculation=0');
-        const off = makeConfig();
-        expect(off.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
-        expect(off.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
-      });
-    });
-
-    describe('loop-switch default tables are independent', () => {
-      // Snapshot the tables as found so cleanup restores them rather than a
-      // hardcoded false — the first rollout flip must not be erased here.
-      const savedUnified = { ...UNIFIED_SURFACE_DEFAULTS };
-      const savedEventBus = { ...EVENT_BUS_SURFACE_DEFAULTS };
-      afterEach(() => {
-        for (const surface of AGENT_LOOP_SURFACES) {
-          UNIFIED_SURFACE_DEFAULTS[surface] = savedUnified[surface];
-          EVENT_BUS_SURFACE_DEFAULTS[surface] = savedEventBus[surface];
-        }
-        vi.unstubAllEnvs();
-      });
-
-      it('flipping a unified surface default does not flip the event-bus default', () => {
-        // The next rollout step flips one surface's unified default. The kernel
-        // must stay at its own table's value for that surface unless its own
-        // table is flipped — re-merging the two tables reds this case.
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
-        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        // The tables disagree, so a merged table cannot satisfy both reads.
-        EVENT_BUS_SURFACE_DEFAULTS.hosted = true;
-        UNIFIED_SURFACE_DEFAULTS.hosted = false;
-        const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
-        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(true);
-      });
-
-      it('flipping an event-bus surface default does not flip the unified default', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
-        vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        UNIFIED_SURFACE_DEFAULTS.hosted = true;
-        EVENT_BUS_SURFACE_DEFAULTS.hosted = false;
-        const config = makeConfig();
-        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(false);
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
-      });
     });
 
     describe('getAgentLoopPath', () => {
@@ -8376,22 +8260,11 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it('stays legacy when only the kernel switch is on', () => {
-        expect(
-          makeConfig({
-            unifiedAgentLoopEnabled: false,
-            eventBusAgentLoopEnabled: true,
-          }).getAgentLoopPath('hosted'),
-        ).toBe('legacy');
-      });
-
-      it('follows the env overrides that drive the switches', () => {
-        // The setting turns the kernel off, so each env override shows.
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted=0');
+      it('follows the env override that drives the kernel switch', () => {
+        // The setting turns the kernel off, so the env override shows.
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', 'acp');
         const config = makeConfig({ eventBusAgentLoopEnabled: false });
         expect(config.getAgentLoopPath('acp')).toBe('kernel');
-        expect(config.getAgentLoopPath('hosted')).toBe('legacy');
         expect(config.getAgentLoopPath('opentui')).toBe('shared');
       });
 
@@ -12394,6 +12267,13 @@ describe('Server Config (config.ts)', () => {
       eagerTools: string[],
       extra: Partial<ConfigParameters> = {},
     ) => ({ useRipgrep: false, coreTools: undefined, ...extra, eagerTools });
+
+    it('registers no local tool for a host that supplies every tool', async () => {
+      await makeConfig({ localToolsDisabled: true }).createToolRegistry();
+      expect([...registeredToolNames(), ...deferredToolNames()]).toEqual([]);
+      await makeConfig().createToolRegistry();
+      expect(registeredToolNames()).toContain(ToolNames.READ_FILE);
+    });
 
     it('uses a main-session execution environment and disposes it once', async () => {
       const environment = sshEnvironment();

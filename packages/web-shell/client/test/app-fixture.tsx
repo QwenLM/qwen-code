@@ -848,6 +848,10 @@ const {
       sessionId: 'session-1',
       prs: [],
     }),
+    unbindSessionPr: vi.fn().mockResolvedValue({
+      sessionId: 'session-1',
+      prs: [],
+    }),
     recapSession: vi.fn().mockResolvedValue({
       sessionId: 'session-1',
       recap: null,
@@ -1366,6 +1370,15 @@ const {
       latestSettingsOnNavigationChange: undefined as
         | ((next: { category?: string; scope?: 'workspace' | 'user' }) => void)
         | undefined,
+      latestSettingsOnSettingReset: undefined as
+        | ((
+            key: string,
+            scope: 'workspace' | 'user',
+            effective: unknown,
+            userEffective?: unknown,
+            resetOwner?: { isCurrent: () => boolean },
+          ) => void)
+        | undefined,
       latestSettingsOnOpenDaemonStatus: undefined as (() => void) | undefined,
       latestDaemonStatusOnOpenDaemonSettings: undefined as
         | (() => void)
@@ -1624,12 +1637,25 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
       const scopedSettings = options?.workspaceCwd
         ? (testState.settingsByWorkspace[options.workspaceCwd] ?? [])
         : testState.settings;
+      const reload = options?.workspaceCwd
+        ? secondarySettingsReload
+        : settingsReload;
       return {
         settings: scopedSettings,
         setValue: settingsSetValue,
-        reload: options?.workspaceCwd
-          ? secondarySettingsReload
-          : settingsReload,
+        reload,
+        reloadWithOutcome: async () => {
+          try {
+            const data = await reload();
+            return { data, superseded: false };
+          } catch (error) {
+            return {
+              data: undefined,
+              superseded: false,
+              error: error instanceof Error ? error : new Error(String(error)),
+            };
+          }
+        },
         unsetValue: settingsUnsetValue,
         status:
           testState.settingsLoading || testState.settingsError
@@ -2255,6 +2281,15 @@ vi.mock('../components/messages/SettingsMessage', async () => {
         language: string,
         scope: 'user' | 'workspace',
       ) => void;
+      onSettingReset?: (
+        key: string,
+        scope: 'user' | 'workspace',
+        effective: unknown,
+        isSecondaryWorkspace: boolean,
+        userEffective?: unknown,
+        resetOwner?: { isCurrent: () => boolean },
+      ) => void;
+      isSecondaryWorkspace?: boolean;
       onOutputLanguageChange?: (language: string) => void;
       presentation?: WebShellSettingsOptions;
       modelManagementSectionProps?: {
@@ -2272,6 +2307,17 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       testState.latestSettingsInitialCategory = props.initialCategory;
       testState.latestSettingsInitialScope = props.initialScope;
       testState.latestSettingsOnNavigationChange = props.onNavigationChange;
+      testState.latestSettingsOnSettingReset = props.onSettingReset
+        ? (key, scope, effective, userEffective, resetOwner) =>
+            props.onSettingReset?.(
+              key,
+              scope,
+              effective,
+              Boolean(props.isSecondaryWorkspace),
+              userEffective,
+              resetOwner,
+            )
+        : undefined;
       testState.latestSettingsOnOpenDaemonStatus = props.onOpenDaemonStatus;
       testState.latestSettingsPresentation = props.presentation;
       testState.latestSettingsWorkspaceControl = props.workspaceControl ?? null;
@@ -4801,6 +4847,7 @@ beforeEach(() => {
   testState.latestSettingsInitialCategory = undefined;
   testState.latestSettingsInitialScope = undefined;
   testState.latestSettingsOnNavigationChange = undefined;
+  testState.latestSettingsOnSettingReset = undefined;
   testState.latestSettingsOnOpenDaemonStatus = undefined;
   testState.latestDaemonStatusOnOpenDaemonSettings = undefined;
   testState.latestDaemonConnectionsOnOpenDaemonSettings = undefined;
