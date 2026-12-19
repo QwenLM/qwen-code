@@ -3055,7 +3055,9 @@ printf '%s\\n' '{"jobs":[]}'
         /test_markers<<QWEN_TEST_MARKERS_[0-9a-f]+\nQWEN_TEST_MARKERS_[0-9a-f]+\n$/,
       );
       expect(body).toContain('### `Managed Agent gate` failed');
-      expect(body).toContain('GitHub runner infrastructure failed');
+      expect(body).toContain(
+        'CI infrastructure failed; this result does not identify a test regression.',
+      );
       // A certified job list must not carry the degradation sentence.
       expect(body).not.toContain('could not be read in full');
 

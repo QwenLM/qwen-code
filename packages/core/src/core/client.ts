@@ -159,6 +159,12 @@ import {
 } from '../tools/tool-call.js';
 import { ToolMode } from '../tools/code-mode.js';
 
+import {
+  finishTurnTiming,
+  getActiveTurnTiming,
+  startTurnTiming,
+} from './turn-timing-tracker.js';
+
 // Telemetry
 import {
   NextSpeakerCheckEvent,
@@ -4103,6 +4109,17 @@ export class LlmClient {
     const hasTodoWorkChain = userTurn?.todoWorkChain?.promptId === prompt_id;
     const hasFileHistory = userTurn?.fileHistory?.promptId === prompt_id;
     const hostInteractionSpan = options?.interactionSpan;
+    const existingTurnTiming = options?.isConcurrentSideQuery
+      ? undefined
+      : getActiveTurnTiming(prompt_id);
+    const hostOwnedTurnTiming =
+      existingTurnTiming?.ownerKind === 'host' || Boolean(hostInteractionSpan);
+    let turnTimingOwner = hostOwnedTurnTiming
+      ? existingTurnTiming
+      : startsInteraction
+        ? undefined
+        : existingTurnTiming;
+    turnTimingOwner?.touch();
     let interactionOwner =
       hostInteractionSpan ??
       (startsInteraction ? undefined : getActiveInteractionSpan(prompt_id));
@@ -4119,23 +4136,30 @@ export class LlmClient {
         this.interactionStartTypes.delete(prompt_id);
         return;
       }
+      const interactionStartType = this.interactionStartTypes.get(prompt_id);
+      const ownsStructuredOutputContract =
+        interactionStartType === SendMessageType.UserQuery ||
+        interactionStartType === SendMessageType.Retry;
+      const structuredOutputMissing =
+        status === 'ok' &&
+        ownsStructuredOutputContract &&
+        Boolean(this.config.getJsonSchema?.());
+      if (!hostOwnedTurnTiming && turnTimingOwner) {
+        finishTurnTiming(
+          prompt_id,
+          structuredOutputMissing ? 'error' : status,
+          { expectedOwner: turnTimingOwner },
+        );
+      }
       if (
         interactionOwner &&
         getActiveInteractionSpan(prompt_id) !== interactionOwner
       ) {
         return;
       }
-      const interactionStartType = this.interactionStartTypes.get(prompt_id);
       this.interactionStartTypes.delete(prompt_id);
-      const ownsStructuredOutputContract =
-        interactionStartType === SendMessageType.UserQuery ||
-        interactionStartType === SendMessageType.Retry;
       if (!interactionOwner) return;
-      if (
-        status === 'ok' &&
-        ownsStructuredOutputContract &&
-        this.config.getJsonSchema?.()
-      ) {
+      if (structuredOutputMissing) {
         endInteractionSpan('error', {
           promptId: prompt_id,
           errorMessage: 'model did not produce structured output',
@@ -4517,6 +4541,9 @@ export class LlmClient {
         this.beginTurnBudget(messageType, request, prompt_id);
       } else {
         this.concurrentSideQueryPromptIds.add(prompt_id);
+      }
+      if (!options?.isConcurrentSideQuery && !hostOwnedTurnTiming) {
+        turnTimingOwner = startTurnTiming(prompt_id, { ownerKind: 'client' });
       }
       if (!hostInteractionSpan) {
         startInteractionSpan(this.config, {
