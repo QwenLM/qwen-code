@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import {
+  getServeSandboxSessionRequestError,
+  sessionModelRequest,
+} from '../execution-sandbox/guards.js';
 import {
   createsThreadSession,
   isWebShellSessionSource,
@@ -95,7 +100,6 @@ import {
   type BridgeBranchedSession,
   type BridgePersistedBranchedSession,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import {
@@ -287,7 +291,7 @@ import {
   AGENT_SESSION_SOURCE_TYPE,
   isHiddenCatalogSource,
 } from '@qwen-code/serve/support/runtime/agent-session-source.js';
-import { omitSkillDetailsFromReplayArrays } from '../skill-details-redaction.js';
+import { redactSdkSurfaceReplay } from '../server/session-replay-redaction.js';
 import {
   appendWorkspaceInputHistory,
   extractPromptHistoryText,
@@ -351,7 +355,6 @@ import {
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
-  redactWorkflowsFromReplayArrays,
   redactWorkflowsFromSupportedCommands,
 } from '../workflow-session-gate.js';
 import {
@@ -415,16 +418,6 @@ import {
   workspaceTranscriptCursorExceedsLimit,
 } from './session/transcript-routes.js';
 
-function redactSdkSurfaceReplay<
-  T extends {
-    compactedReplay?: BridgeEvent[];
-    liveJournal?: BridgeEvent[];
-  },
->(session: T, workspaceTrusted: boolean): T {
-  const shaped = omitSkillDetailsFromReplayArrays(session);
-  return workspaceTrusted ? shaped : redactWorkflowsFromReplayArrays(shaped);
-}
-
 interface RegisterSessionRoutesDeps {
   boundWorkspace: string;
   bridge: AcpSessionBridge;
@@ -471,6 +464,7 @@ interface RegisterSessionRoutesDeps {
     'restoreLegacyForCompatibility' | 'dispatchPrompt' | 'continueSession'
   > &
     Partial<Pick<StandaloneSessionService, 'resume'>>;
+  executionSandbox?: ExecutionSandboxSettings;
 }
 
 const ARTIFACT_LIBRARY_CONCURRENCY = 4;
@@ -2509,6 +2503,16 @@ export function registerSessionRoutes(
     const resolvedRuntime = await resolveRuntimeForSessionCreation(body, res);
     if (resolvedRuntime === undefined) return;
     const { runtime, workspaceCwd } = resolvedRuntime;
+    if (deps.executionSandbox) {
+      const sandboxError = getServeSandboxSessionRequestError(body);
+      if (sandboxError) {
+        res.status(400).json({
+          error: sandboxError,
+          code: 'unsupported_operation',
+        });
+        return;
+      }
+    }
     if (
       runtime.routeFileSystemFactory.sshWorkspace &&
       (body['branch'] != null || body['worktree'] != null)
@@ -3828,12 +3832,25 @@ export function registerSessionRoutes(
         }
       }
       try {
+        if (deps.executionSandbox) {
+          const sandboxError = getServeSandboxSessionRequestError(body);
+          if (sandboxError) {
+            res.status(400).json({
+              error: sandboxError,
+              code: 'unsupported_operation',
+            });
+            return;
+          }
+        }
         const outcome = await restoreSessionCore({
           action,
           runtime,
           workspaceCwd,
           sessionId,
           ...(worktreeRestoreHandoff ? { worktreeRestoreHandoff } : {}),
+          ...(deps.executionSandbox
+            ? { executionSandbox: deps.executionSandbox }
+            : {}),
           archiveCoordinator,
           requestedSessionIdAdmission,
           assertRuntimeGenerationOpen,
@@ -4626,9 +4643,7 @@ export function registerSessionRoutes(
                   );
                   return;
                 }
-                res
-                  .status(201)
-                  .json(omitSkillDetailsFromReplayArrays(restored));
+                res.status(201).json(redactSdkSurfaceReplay(restored, true));
                 return;
               } catch (error) {
                 if (published) {
@@ -9952,11 +9967,7 @@ export function registerSessionRoutes(
         if (clientId === null) return;
         const response = await runtime.bridge.setSessionModel(
           sessionId,
-          {
-            ...(body as object),
-            sessionId,
-            modelId,
-          } as Parameters<AcpSessionBridge['setSessionModel']>[1],
+          sessionModelRequest(deps.executionSandbox, sessionId, modelId, body),
           clientId !== undefined ? { clientId } : undefined,
         );
         res.status(200).json(response);

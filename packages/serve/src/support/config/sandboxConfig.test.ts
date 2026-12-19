@@ -6,6 +6,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SpawnSyncReturns } from 'node:child_process';
+import { resetServeHost, setServeHost } from '../../host.js';
 
 const { commandExistsSync, spawnSync, platform } = vi.hoisted(() => ({
   commandExistsSync: vi.fn<(cmd: string) => boolean>(),
@@ -28,14 +29,6 @@ vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
   return { ...actual, platform };
 });
-
-vi.mock('../utils/package.js', () => ({
-  getPackageJson: vi.fn(async () => ({
-    config: { sandboxImageUri: 'test-image' },
-  })),
-}));
-
-const { getPackageJson } = await import('../utils/package.js');
 
 const { loadSandboxConfig, resetSandboxProbeCacheForTest } = await import(
   './sandboxConfig.js'
@@ -113,6 +106,10 @@ function installed(...commands: string[]) {
 describe('loadSandboxConfig sandbox command selection', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setServeHost({
+      getVersion: async () => 'test',
+      getDefaultSandboxImage: async () => 'test-image',
+    });
     resetSandboxProbeCacheForTest();
     platform.mockReturnValue('linux');
     delete process.env['SANDBOX'];
@@ -121,6 +118,7 @@ describe('loadSandboxConfig sandbox command selection', () => {
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    resetServeHost();
     delete process.env['SANDBOX'];
     delete process.env['QWEN_SANDBOX'];
   });
@@ -341,7 +339,7 @@ describe('loadSandboxConfig sandbox command selection', () => {
 
   it('keeps Seatbelt without a packaged image', async () => {
     installed('sandbox-exec');
-    vi.mocked(getPackageJson).mockResolvedValueOnce(undefined);
+    setServeHost({ getVersion: async () => 'test' });
     vi.stubEnv('QWEN_SANDBOX_IMAGE', undefined);
     await expect(
       loadSandboxConfig({}, { sandbox: 'sandbox-exec' }),

@@ -136,8 +136,10 @@ import {
   attachPromptTerminalReconciliation,
   createPromptSettledCloseController,
   promptReconciliationRequestMeta,
+  resolveMaxDetachedRetainedSessions,
   takePromptReconciliationResult,
 } from './session-detached-retention.js';
+import { createSessionAttachFastPath } from './session-attach-fast-path.js';
 import { createJournalGrowthPolicy } from './journalGrowthPolicy.js';
 import { summarizeReplay } from './replay-summary.js';
 import {
@@ -260,6 +262,7 @@ import {
   DAEMON_SUPPRESS_RESTORE_ASK_USER_QUESTION_META_KEY,
   DAEMON_SUPPRESS_WORKTREE_CONTEXT_RESTORE_META_KEY,
   DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY,
+  SESSION_INITIAL_CWD_META_KEY,
   LOAD_REPLAY_BULK_MODE,
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_MAX_UPDATES,
@@ -3291,6 +3294,10 @@ export function createSessionControlPlane(
   const promptSettledClose = createPromptSettledCloseController<SessionEntry>({
     graceMs: sessionPromptSettledCloseGraceMs,
     maxSessions,
+    maxDetachedRetainedSessions: resolveMaxDetachedRetainedSessions(
+      opts.maxDetachedRetainedSessions,
+      { maxSessions, configuredMaxSessions: opts.maxSessions },
+    ),
     getEntries: () => byId.values(),
     getActiveSlots: activeSessionSlots,
     isResetPending: (sessionId) => resetPendingSessions.has(sessionId),
@@ -3319,6 +3326,13 @@ export function createSessionControlPlane(
     cancelTimer: cancelPromptSettledTimer,
     rearm: rearmPromptSettledClose,
   } = promptSettledClose;
+  const attachFastPath = createSessionAttachFastPath({
+    statusCache,
+    hasLocalTranscriptReader: opts.readLocalTranscriptPage !== undefined,
+    runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+    generatedUiRefreshCacheTtlMs: opts.generatedUiRefreshCacheTtlMs,
+    isEntryLive: (entry: SessionEntry) => byId.get(entry.sessionId) === entry,
+  });
 
   /**
    * Single decision point for "this Session is detached and has nothing left
@@ -7112,7 +7126,7 @@ export function createSessionControlPlane(
       retirement?: SessionRetirementIdentity;
       cancelReason?: 'user';
     },
-  ): Promise<boolean> => {
+  ): Promise<'closed' | 'active' | 'unknown'> => {
     if (!ci || ci.channel !== entry.channel) {
       if (opts?.throwOnFailure === true) {
         writeStderrLine(
@@ -7123,7 +7137,7 @@ export function createSessionControlPlane(
           `ACP session close channel unavailable for ${entry.sessionId}`,
         );
       }
-      return false;
+      return 'unknown';
     }
     try {
       const closeRequest = entry.connection.extMethod(
@@ -7174,7 +7188,13 @@ export function createSessionControlPlane(
           'The native session cannot provide a strict recorder receipt',
           opts.retirement,
         );
-      return response['closed'] === true;
+      if (response['closed'] === true) return 'closed';
+      // The child can acquire a hold after the last idle heartbeat.
+      return response['closed'] === false &&
+        Array.isArray(response['holds']) &&
+        response['holds'].length > 0
+        ? 'active'
+        : 'unknown';
     } catch (err) {
       // The child's close refusal crosses the ACP wire as a JSON-RPC
       // error record (plain object with `code`/`message`), not an `Error`
@@ -7188,7 +7208,7 @@ export function createSessionControlPlane(
       if (opts?.throwOnFailure === true) {
         throw err;
       }
-      return false;
+      return 'unknown';
     }
   };
 
@@ -8364,19 +8384,22 @@ export function createSessionControlPlane(
             lifecycleReplay.splice(0, lifecycleReplay.length - 1024);
             lifecycleReplayIncomplete = true;
           }
-          return {
-            compactedReplay,
-            liveJournal: liveJournal ?? [],
-            lifecycleReplay,
-            lifecycleReplayIncomplete,
-            lastEventId,
-            eventEpoch,
-            ...(page.partial === true ? { partial: true as const } : {}),
-            ...(page.replayError !== undefined
-              ? { replayError: page.replayError }
-              : {}),
-            ...(page.hasMore ? { historyHasMore: true as const } : {}),
-          };
+          return attachFastPath.markCacheableReplay(
+            {
+              compactedReplay,
+              liveJournal: liveJournal ?? [],
+              lifecycleReplay,
+              lifecycleReplayIncomplete,
+              lastEventId,
+              eventEpoch,
+              ...(page.partial === true ? { partial: true as const } : {}),
+              ...(page.replayError !== undefined
+                ? { replayError: page.replayError }
+                : {}),
+              ...(page.hasMore ? { historyHasMore: true as const } : {}),
+            },
+            page.partial !== true && page.replayError === undefined,
+          );
         }
         // Not transient: only a human answer, a cancel or a timeout clears
         // a pending interaction, so a re-fetched page cannot contain it
@@ -8772,22 +8795,15 @@ export function createSessionControlPlane(
         channelInfoForEntry(existing)?.harness.executionEngine,
       );
       assertAttachableSessionEntry(req.sessionId, existing);
-      const replayFields =
-        historyPageSize !== undefined
-          ? await refreshedReplayFieldsFor(
-              existing,
-              historyPageSize,
-              liveReplayMode,
-            )
-          : replayFieldsFor(existing, action, liveReplayMode);
-      // Backfill a pagination anchor when the snapshot's truncation
-      // marker carries no recordId (live session, in-flight turn capped
-      // the journal before any turn boundary). Best-effort; omitted on
-      // any failure so load never breaks on its account.
-      const historyAnchorRecordId =
-        action === 'load'
-          ? await resolveHistoryAnchorRecordId(existing, replayFields)
-          : undefined;
+      const replay = await attachFastPath.resolveReplay(
+        existing,
+        historyPageSize,
+        liveReplayMode,
+        (size) => refreshedReplayFieldsFor(existing, size, liveReplayMode),
+        () => replayFieldsFor(existing, action, liveReplayMode),
+        (fields) => resolveHistoryAnchorRecordId(existing, fields),
+      );
+      const { replayFields } = replay;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
       const clientId = registerClient(existing, req.clientId);
@@ -8812,8 +8828,16 @@ export function createSessionControlPlane(
         }
       }
       const sourcePersisted = await applyRestoreSourceIfMissing(existing, req);
+      let tail: Awaited<ReturnType<typeof attachFastPath.finishAttachTail>>;
       try {
-        await refreshGeneratedUiStatus(existing);
+        tail = await attachFastPath.finishAttachTail(
+          existing,
+          refreshGeneratedUiStatus,
+          replay.historyAnchorRecordId,
+          !replay.anchorResolved && action === 'load'
+            ? () => resolveHistoryAnchorRecordId(existing, replayFields)
+            : undefined,
+        );
         assertAttachableSessionEntry(req.sessionId, existing);
       } catch (error) {
         if (previousApprovalMode !== undefined) {
@@ -8826,10 +8850,7 @@ export function createSessionControlPlane(
         await rollbackAttachRegistration(existing, clientId);
         throw error;
       }
-      // Warm attach (page reload / second tab on a live session) gets the
-      // same early artifact snapshot as a fresh restore, so the header entry
-      // does not wait for the gated fetch on the most common re-open path.
-      const existingArtifacts = await existing.artifacts.listRestored();
+      const { artifacts: existingArtifacts, historyAnchorRecordId } = tail;
       return {
         sessionId: existing.sessionId,
         workspaceCwd: existing.workspaceCwd,
@@ -9306,6 +9327,18 @@ export function createSessionControlPlane(
       let restoreAskUserQuestionHint = false;
       // Before the restore deadline starts; this never throws.
       await deliverRememberedUserLanguage(restoreChannel);
+      const restoreInitialCwd =
+        engine !== 'managed' ? req.initialCwd : undefined;
+      const initialCwdMeta = restoreInitialCwd
+        ? {
+            [SESSION_INITIAL_CWD_META_KEY]: {
+              path: restoreInitialCwd.path,
+              ...(restoreInitialCwd.allowedRoots !== undefined
+                ? { allowedRoots: restoreInitialCwd.allowedRoots }
+                : {}),
+            },
+          }
+        : undefined;
       try {
         const rawRestore = telemetry.withSpan(
           'session.restore',
@@ -9371,6 +9404,7 @@ export function createSessionControlPlane(
                         [DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY]: true,
                       }
                     : {}),
+                  ...initialCwdMeta,
                 },
               });
               return await restoreChannel.connection.loadSession(request);
@@ -9405,6 +9439,7 @@ export function createSessionControlPlane(
                       [DAEMON_DEFER_AUTOMATIC_WORK_UNTIL_CWD_RESTORE_META_KEY]: true,
                     }
                   : {}),
+                ...initialCwdMeta,
               },
             });
             return await restoreChannel.connection.resumeSession(request);
@@ -9690,6 +9725,10 @@ export function createSessionControlPlane(
         workspaceKey,
         restoreEvents,
         {
+          effectiveCwd: harness.extractAppliedInitialCwd(
+            state,
+            restoreInitialCwd,
+          ),
           drainEarlyEvents: replayUpdates.length === 0,
           lifecycleReason: action,
           lastUserPromptAt: restoredTimeline.lastUserPromptAt,
@@ -9850,6 +9889,9 @@ export function createSessionControlPlane(
       const restored = {
         sessionId: entry.sessionId,
         workspaceCwd: entry.workspaceCwd,
+        ...(entry.effectiveCwd !== entry.workspaceCwd
+          ? { currentCwd: entry.effectiveCwd }
+          : {}),
         attached: false,
         clientId,
         createdAt: entry.createdAt,
@@ -10007,14 +10049,15 @@ export function createSessionControlPlane(
         'session_closing',
       );
     }
-    if (
-      closeOpts?.requireIdle === true &&
-      entryActiveWorkState(entry) !== 'idle'
-    ) {
-      throw new SessionBusyError(
-        sessionId,
-        `Session ${sessionId} has active or unconfirmed work`,
-      );
+    const requireIdle = closeOpts?.requireIdle === true;
+    if (requireIdle) {
+      const state = entryActiveWorkState(entry);
+      if (state !== 'idle') {
+        throw new SessionBusyError(
+          sessionId,
+          `Session ${sessionId} has active or unconfirmed work (state: ${state})`,
+        );
+      }
     }
     if (closeOpts?.closeIfUnheld === true) {
       if (context?.clientId !== undefined) {
@@ -10073,8 +10116,7 @@ export function createSessionControlPlane(
           `for session ${JSON.stringify(sessionId)} — channel cleanup skipped (entry's channel already torn down)`,
       );
     }
-    let agentSessionClosed = false;
-    const requireIdle = closeOpts?.requireIdle === true;
+    let agentSessionCloseResult: 'closed' | 'active' | 'unknown';
     try {
       // Resolve permission waits before asking the agent to drain active turns;
       // otherwise a turn blocked in requestPermission can deadlock close.
@@ -10090,7 +10132,7 @@ export function createSessionControlPlane(
         entry.pendingPermissionIds.clear();
         entry.pendingInteractions.clear();
       }
-      agentSessionClosed = await notifyAgentSessionClose(
+      agentSessionCloseResult = await notifyAgentSessionClose(
         entry,
         ci,
         'closeSession',
@@ -10116,7 +10158,7 @@ export function createSessionControlPlane(
       if (
         !requireIdle &&
         (forDeletion || closeOpts?.cause === 'workspace_runtime_stop') &&
-        !agentSessionClosed
+        agentSessionCloseResult !== 'closed'
       ) {
         throw new RequestError(
           -32603,
@@ -10163,7 +10205,7 @@ export function createSessionControlPlane(
       }
       throw error;
     }
-    if (requireIdle && !agentSessionClosed) {
+    if (requireIdle && agentSessionCloseResult !== 'closed') {
       if (retirement) retirementLedger?.releaseNotStarted(retirement);
       entry.closing = false;
       if (deferredCloseStamp !== null) {
@@ -10178,7 +10220,7 @@ export function createSessionControlPlane(
       }
       throw new SessionBusyError(
         sessionId,
-        `Session ${sessionId} has active or unconfirmed work`,
+        `Session ${sessionId} has active or unconfirmed work (state: ${agentSessionCloseResult})`,
       );
     }
     if (requireIdle) {
@@ -10246,7 +10288,7 @@ export function createSessionControlPlane(
         `qwen serve: failed to close attachments for session ${JSON.stringify(sessionId)}: ${error instanceof Error ? error.message : String(error)}`,
       );
     });
-    if (!agentSessionClosed) {
+    if (agentSessionCloseResult !== 'closed') {
       try {
         const cancelActivePrompt = () =>
           telemetry.withSpan(

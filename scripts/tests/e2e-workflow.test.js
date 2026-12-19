@@ -41,6 +41,7 @@ describe('specialized workflow triggers', () => {
         'packages/cli/src/commands/sandbox*',
         'packages/cli/src/config/**',
         'packages/settings/src/config/**',
+        'packages/serve/src/support/config/sandboxConfig*',
         'packages/cli/src/utils/write-with-backup*',
         'packages/settings/src/utils/write-with-backup*',
         'packages/cli/src/utils/flush-output*',

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isDeepStrictEqual } from 'node:util';
 import type {
   GenerateContentParameters,
   Part,
@@ -386,7 +387,12 @@ export function convertLlmToolParametersToOpenAI(
  * Handles both Gemini tools (using 'parameters' field) and MCP tools
  * (using 'parametersJsonSchema' field).
  */
-const grammarSchemaValidationCache = new WeakMap<object, boolean>();
+const grammarSchemaValidationCache = new Map<
+  string,
+  { schema: object; valid: boolean }
+>();
+const MAX_CACHED_TOOL_SCHEMAS = 128;
+const MAX_SCHEMA_CHARS = 16 * 1024;
 
 const PARAMETERLESS_SCHEMA_KEYS = new Set([
   '$comment',
@@ -402,13 +408,30 @@ const PARAMETERLESS_SCHEMA_KEYS = new Set([
   'writeOnly',
 ]);
 
-function isStrictlyValidSchema(schema: object): boolean {
-  const cached = grammarSchemaValidationCache.get(schema);
-  if (cached !== undefined) {
-    return cached;
+function isStrictlyValidSchema(name: string, schema: object): boolean {
+  const cached = grammarSchemaValidationCache.get(name);
+  if (cached && isDeepStrictEqual(cached.schema, schema)) {
+    return cached.valid;
   }
   const valid = SchemaValidator.compileStrict(schema) === null;
-  grammarSchemaValidationCache.set(schema, valid);
+  // Tool lists are rebuilt between turns. Keep one detached JSON snapshot
+  // per name so a reload or an in-place edit cannot reuse a stale verdict.
+  grammarSchemaValidationCache.delete(name);
+  if (name.length > 256) return valid;
+  try {
+    const json = JSON.stringify(schema);
+    if (json.length > MAX_SCHEMA_CHARS) return valid;
+    const snapshot: object = JSON.parse(json);
+    if (!isDeepStrictEqual(snapshot, schema)) return valid;
+    if (grammarSchemaValidationCache.size >= MAX_CACHED_TOOL_SCHEMAS) {
+      grammarSchemaValidationCache.delete(
+        grammarSchemaValidationCache.keys().next().value!,
+      );
+    }
+    grammarSchemaValidationCache.set(name, { schema: snapshot, valid });
+  } catch {
+    // Cyclic or otherwise non-JSON schemas are never cached.
+  }
   return valid;
 }
 
@@ -461,7 +484,7 @@ export async function convertLlmToolsToOpenAI(
             const canValidateLocally =
               sourceSchema !== undefined &&
               !('$id' in sourceSchema) &&
-              isStrictlyValidSchema(sourceSchema);
+              isStrictlyValidSchema(func.name, sourceSchema);
             const sourceProperties = sourceSchema?.['properties'];
             const sourceAdditionalProperties =
               sourceSchema?.['additionalProperties'];

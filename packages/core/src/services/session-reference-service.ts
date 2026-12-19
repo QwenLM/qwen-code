@@ -89,6 +89,37 @@ export async function readSessionReferenceHead<T>(
   }
 }
 
+/** A missing recency stamp only needs the creation time. Fall back to the
+ * full list reader for managed, unreadable or mismatched heads. */
+export async function readSessionRecencyHead(
+  filePath: string,
+  sessionId: string,
+  maxLines: number,
+  signal: AbortSignal | undefined,
+  isWorkspaceOwner: (cwd: string) => Promise<boolean>,
+): Promise<{ startTime: string } | undefined> {
+  try {
+    const first = await readSessionReferenceHead(
+      filePath,
+      maxLines,
+      signal ?? new AbortController().signal,
+      (records) => records[0],
+    );
+    if (
+      typeof first?.sessionId === 'string' &&
+      first.sessionId.toLowerCase() === sessionId.toLowerCase() &&
+      typeof first.timestamp === 'string' &&
+      typeof first.cwd === 'string' &&
+      (await isWorkspaceOwner(first.cwd))
+    ) {
+      return { startTime: first.timestamp };
+    }
+  } catch {
+    signal?.throwIfAborted();
+  }
+  return undefined;
+}
+
 export async function readSessionReferencePageRecords(
   reader: SessionTranscriptReader,
   projectRoot: string,
