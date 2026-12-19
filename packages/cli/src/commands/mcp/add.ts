@@ -77,6 +77,30 @@ async function addMcpServer(
     oauthRegistrationUrl,
   } = options;
 
+  if (!name || !name.trim()) {
+    writeStderrLine(
+      'Error: Server name is required and cannot be empty. Make sure no unknown options appear before <name>.',
+    );
+    process.exit(1);
+  }
+
+  if (!commandOrUrl || !commandOrUrl.trim()) {
+    writeStderrLine(
+      'Error: Server command or URL is required and cannot be empty. Make sure no unknown options appear before <commandOrUrl>.',
+    );
+    process.exit(1);
+  }
+
+  if (
+    timeout !== undefined &&
+    (!Number.isSafeInteger(timeout) || timeout <= 0)
+  ) {
+    writeStderrLine(
+      'Error: --timeout must be a positive integer (in milliseconds).',
+    );
+    process.exit(1);
+  }
+
   const settings = loadSettings(process.cwd());
   const inHome = settings.workspace.path === settings.user.path;
 
