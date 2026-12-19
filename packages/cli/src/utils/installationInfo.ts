@@ -31,13 +31,61 @@ export function getNpmCliPath(
   platform = process.platform,
 ): string {
   if (platform === 'win32') {
-    return path.win32.join(
+    const bundledNpmCliJs = path.win32.join(
       path.win32.dirname(nodePath),
       'node_modules',
       'npm',
       'bin',
       'npm-cli.js',
     );
+    // Prefer the npm the user actually runs over the copy bundled with Node.
+    // `npm install -g npm` installs into npm's global prefix, which on Windows
+    // is disjoint from the Node install directory (%APPDATA%\npm by default),
+    // so the bundled copy can lag major versions behind `npm --version`
+    // forever. The npm.cmd shim next to node.exe resolves that prefix and
+    // prefers the same file; mirror that preference in-process, without a shell
+    // and without a subprocess, because getNpmCliPath also runs on non-async
+    // paths (handleAutoUpdate, managed-npm-update).
+    //
+    // Use only the default prefix. The project .env loader blocks
+    // npm_config_prefix but allows npm_config_global_prefix. Ignore both
+    // variables and avoid consulting project .npmrc when choosing the script
+    // that Node runs for update checks and staged installs.
+    //
+    // APPDATA is the same class of input, so it is guarded twice rather than
+    // trusted: it is a hardcoded project-.env rejection (shared-env-keys.ts
+    // PROJECT_ENV_HARDCODED_EXCLUSIONS), and only a fully qualified drive or
+    // UNC path can select a file here. UNC roots preserve roaming profiles;
+    // drive-relative roots would depend on the caller's current drive, which
+    // can differ between the probe and the spawn that follows it.
+    //
+    // A machine that never self-updated npm has no such file, so the probe falls
+    // through to the bundled copy and behaviour is unchanged.
+    const appData = process.env['APPDATA'];
+    if (
+      appData &&
+      path.win32.isAbsolute(appData) &&
+      path.win32.parse(appData).root.length > 1
+    ) {
+      const userNpmCliJs = path.win32.join(
+        appData,
+        'npm',
+        'node_modules',
+        'npm',
+        'bin',
+        'npm-cli.js',
+      );
+      if (fs.existsSync(userNpmCliJs)) {
+        debugLogger.debug(
+          `getNpmCliPath: win32 using the npm in the global prefix at ${userNpmCliJs}`,
+        );
+        return userNpmCliJs;
+      }
+    }
+    debugLogger.debug(
+      `getNpmCliPath: win32 using the npm bundled with node at ${bundledNpmCliJs}`,
+    );
+    return bundledNpmCliJs;
   }
   // Prefer the npm symlink that sits next to the node binary and resolve it to
   // the real npm-cli.js. On split layouts where npm is not adjacent to node,

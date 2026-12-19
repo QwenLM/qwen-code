@@ -247,6 +247,11 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   'TMPDIR',
   'TMP',
   'TEMP',
+  // The Windows CLI can run npm from `%APPDATA%\npm` for update checks and
+  // staged installs. Reject project overrides of the profile roots while
+  // preserving the inherited values for daemon children.
+  'APPDATA',
+  'LOCALAPPDATA',
   // git falls back to executing $SSH_ASKPASS for passphrase prompts (its
   // askpass order is GIT_ASKPASS > core.askPass > SSH_ASKPASS, and ssh runs
   // it whenever SSH_ASKPASS_REQUIRE=force or no terminal is available), so a
