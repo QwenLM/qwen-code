@@ -739,6 +739,497 @@ function tokenize(value: string): string[] {
     .filter(Boolean);
 }
 
+const KNOWN_TS_TYPE_NAMES = new Set([
+  'string',
+  'number',
+  'boolean',
+  'unknown',
+  'any',
+  'object',
+  'never',
+  'void',
+  'bigint',
+  'symbol',
+  'null',
+  'undefined',
+]);
+
+function isHorizWs(ch: string): boolean {
+  return ch === ' ' || ch === '\t';
+}
+
+function isWsChar(ch: string): boolean {
+  if (ch <= ' ') {
+    return (
+      ch === ' ' ||
+      ch === '\t' ||
+      ch === '\n' ||
+      ch === '\r' ||
+      ch === '\f' ||
+      ch === '\v'
+    );
+  }
+  return /\s/.test(ch);
+}
+
+function isWordChar(ch: string): boolean {
+  return (
+    (ch >= 'A' && ch <= 'Z') ||
+    (ch >= 'a' && ch <= 'z') ||
+    (ch >= '0' && ch <= '9') ||
+    ch === '_'
+  );
+}
+
+function isIdentStart(ch: string): boolean {
+  return (
+    (ch >= 'A' && ch <= 'Z') ||
+    (ch >= 'a' && ch <= 'z') ||
+    ch === '_' ||
+    ch === '$'
+  );
+}
+
+function isIdentChar(ch: string): boolean {
+  return isIdentStart(ch) || (ch >= '0' && ch <= '9');
+}
+
+function isFieldBoundary(ch: string): boolean {
+  return ch === ';' || ch === ',' || ch === '{' || isWsChar(ch);
+}
+
+function isQuoteChar(ch: string): boolean {
+  return ch === "'" || ch === '"' || ch === '`';
+}
+
+function readTypeAtom(
+  text: string,
+  pos: number,
+  matchingAngleClose: ReadonlyMap<number, number>,
+): { end: number; isCustom: boolean; bareSingleHump: boolean } | undefined {
+  let i = pos;
+  if (
+    text.startsWith('readonly', i) &&
+    i + 8 < text.length &&
+    isHorizWs(text[i + 8]!)
+  ) {
+    i += 8;
+    while (i < text.length && isHorizWs(text[i]!)) i++;
+  }
+  if (i >= text.length || !isIdentStart(text[i]!)) {
+    return undefined;
+  }
+  const identStart = i;
+  while (i < text.length && isIdentChar(text[i]!)) i++;
+  const ident = text.slice(identStart, i);
+
+  if (KNOWN_TS_TYPE_NAMES.has(ident)) {
+    if (text[i] === '[' && text[i + 1] === ']') {
+      i += 2;
+    }
+    return { end: i, isCustom: false, bareSingleHump: false };
+  }
+
+  const firstCh = ident[0]!;
+  if (firstCh < 'A' || firstCh > 'Z') {
+    return undefined;
+  }
+  let hasGeneric = false;
+  if (text[i] === '<') {
+    const close = matchingAngleClose.get(i);
+    if (close !== undefined) {
+      i = close + 1;
+      hasGeneric = true;
+    }
+  }
+  let hasArray = false;
+  if (text[i] === '[' && text[i + 1] === ']') {
+    i += 2;
+    hasArray = true;
+  }
+  const bareSingleHump =
+    !hasGeneric && !hasArray && /^[A-Z][a-z0-9_$]*$/.test(ident);
+  return { end: i, isCustom: true, bareSingleHump };
+}
+
+// Linear O(N) field-declaration scanner anchored on `:` inside braces.
+// Uses pre-matched balanced angle brackets so nested generics and unions inside
+// generic arguments (e.g. `Record<string, string | null>`, `Map<A|B, C>`) both
+// match without backtracking, and unclosed `<` runs resolve in O(1).
+function hasTypedFieldDeclarations(
+  text: string,
+  braceDepth: Int32Array,
+  matchingAngleClose: ReadonlyMap<number, number>,
+  keyset: ReadonlySet<string>,
+): boolean {
+  let count = 0;
+  const len = text.length;
+  for (let colon = 0; colon < len; colon++) {
+    if (text[colon] !== ':' || braceDepth[colon]! <= 0) {
+      continue;
+    }
+    let left = colon - 1;
+    while (left >= 0 && isHorizWs(text[left]!)) left--;
+    if (left >= 0 && text[left] === '?') {
+      left--;
+      while (left >= 0 && isHorizWs(text[left]!)) left--;
+    }
+    if (left < 0) continue;
+
+    let keyStart: number;
+    let keyName: string;
+    const ch = text[left]!;
+    if (isQuoteChar(ch)) {
+      let q = left - 1;
+      while (q >= 0 && !isQuoteChar(text[q]!) && text[q] !== '\n') q--;
+      if (q < 0 || !isQuoteChar(text[q]!) || q === left - 1) continue;
+      keyStart = q;
+      keyName = text.slice(q + 1, left);
+    } else if (isIdentChar(ch)) {
+      let k = left;
+      while (k > 0 && isIdentChar(text[k - 1]!)) k--;
+      if (!isIdentStart(text[k]!)) continue;
+      keyStart = k;
+      keyName = text.slice(k, left + 1);
+    } else {
+      continue;
+    }
+
+    if (keyStart > 0 && !isFieldBoundary(text[keyStart - 1]!)) continue;
+    if (braceDepth[keyStart]! <= 0) continue;
+
+    let right = colon + 1;
+    while (right < len && isHorizWs(text[right]!)) right++;
+    const first = readTypeAtom(text, right, matchingAngleClose);
+    if (!first) continue;
+    right = first.end;
+    let atomCount = 1;
+
+    while (right < len) {
+      let next = right;
+      while (next < len && isHorizWs(text[next]!)) next++;
+      if (next >= len || (text[next] !== '|' && text[next] !== '&')) break;
+      next++;
+      while (next < len && isHorizWs(text[next]!)) next++;
+      const atom = readTypeAtom(text, next, matchingAngleClose);
+      if (!atom) break;
+      right = atom.end;
+      atomCount++;
+    }
+
+    let term = right;
+    let sawNewline = false;
+    while (term < len && isWsChar(text[term]!)) {
+      if (text[term] === '\n') {
+        sawNewline = true;
+        break;
+      }
+      term++;
+    }
+    const termCh = term < len ? text[term] : '';
+    const terminated =
+      sawNewline ||
+      term >= len ||
+      termCh === ';' ||
+      termCh === '}' ||
+      termCh === ',';
+    if (!terminated) continue;
+
+    if (
+      first.isCustom &&
+      atomCount === 1 &&
+      first.bareSingleHump &&
+      !keyset.has(keyName.toLowerCase())
+    ) {
+      let commaCheck = right;
+      while (commaCheck < len && isWsChar(text[commaCheck]!)) commaCheck++;
+      if (commaCheck < len && text[commaCheck] === ',') {
+        continue;
+      }
+    }
+
+    count++;
+    if (count >= 2) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Linear O(N) arrow-syntax scanner anchored on `=>` so repeated `const`,
+// `return`, `export default`, or `=()=>` prefixes without terminators never
+// re-scan the line quadratically.
+function hasArrowSyntax(text: string): boolean {
+  const len = text.length;
+  let lineEnd = -1;
+  let nextSemi = text.indexOf(';');
+
+  const matchWordEndingAt = (pos: number, word: string): number => {
+    const start = pos - word.length + 1;
+    if (start < 0 || !text.startsWith(word, start)) return -1;
+    if (start > 0 && isWordChar(text[start - 1]!)) return -1;
+    if (pos + 1 < len && isWordChar(text[pos + 1]!)) return -1;
+    return start;
+  };
+
+  for (
+    let arrow = text.indexOf('=>');
+    arrow !== -1;
+    arrow = text.indexOf('=>', arrow + 2)
+  ) {
+    if (arrow > lineEnd) {
+      const nlAfter = text.indexOf('\n', arrow + 2);
+      lineEnd = nlAfter === -1 ? len : nlAfter;
+    }
+    if (nextSemi !== -1 && nextSemi < arrow + 2) {
+      nextSemi = text.indexOf(';', arrow + 2);
+    }
+
+    // `=>\s*[{[]`
+    let after = arrow + 2;
+    while (after < len && isWsChar(text[after]!)) after++;
+    if (after < len && (text[after] === '{' || text[after] === '[')) {
+      return true;
+    }
+
+    let p = arrow - 1;
+    while (p >= 0 && isWsChar(text[p]!)) p--;
+    if (p < 0) continue;
+
+    let paramStart = -1;
+    if (text[p] === ')') {
+      let innerLeft = -1;
+      for (let k = p - 1; k >= 0 && text[k] !== '\n'; k--) {
+        if (text[k] === ')') break;
+        if (text[k] === '(') {
+          innerLeft = k;
+          break;
+        }
+      }
+      if (innerLeft === -1) continue;
+
+      // `[=:(,]\s*\([^()\n]*\)\s*=>[^\n;]*;`
+      if (nextSemi !== -1 && nextSemi < lineEnd) {
+        let beforeParen = innerLeft - 1;
+        while (beforeParen >= 0 && isWsChar(text[beforeParen]!)) beforeParen--;
+        if (
+          beforeParen >= 0 &&
+          (text[beforeParen] === '=' ||
+            text[beforeParen] === ':' ||
+            text[beforeParen] === '(' ||
+            text[beforeParen] === ',')
+        ) {
+          return true;
+        }
+      }
+      paramStart = innerLeft;
+    } else if (isIdentChar(text[p]!)) {
+      let k = p;
+      while (k > 0 && isIdentChar(text[k - 1]!)) k--;
+      if (!isIdentStart(text[k]!)) continue;
+      paramStart = k;
+    } else {
+      continue;
+    }
+
+    let left = paramStart - 1;
+    while (left >= 0 && isWsChar(text[left]!)) left--;
+    if (left < 0) continue;
+
+    let hadGeneric = false;
+    let afterGenericLeft = left;
+    if (text[left] === '>') {
+      let lt = -1;
+      for (let k = left - 1; k >= 0 && text[k] !== '\n'; k--) {
+        if (text[k] === '>') break;
+        if (text[k] === '<') {
+          lt = k;
+          break;
+        }
+      }
+      if (lt !== -1) {
+        hadGeneric = true;
+        afterGenericLeft = lt - 1;
+        while (afterGenericLeft >= 0 && isWsChar(text[afterGenericLeft]!)) {
+          afterGenericLeft--;
+        }
+      }
+    }
+
+    const checkPrefix = (
+      endPos: number,
+      allowExportAndReturn: boolean,
+    ): boolean => {
+      let cur = endPos;
+      if (cur < 0) return false;
+      const asyncStart = matchWordEndingAt(cur, 'async');
+      if (asyncStart !== -1 && cur + 1 < len && isWsChar(text[cur + 1]!)) {
+        cur = asyncStart - 1;
+        while (cur >= 0 && isWsChar(text[cur]!)) cur--;
+        if (cur < 0) return false;
+      }
+
+      if (allowExportAndReturn) {
+        const retStart = matchWordEndingAt(cur, 'return');
+        if (retStart !== -1 && cur + 1 < len && isWsChar(text[cur + 1]!)) {
+          return true;
+        }
+        const defStart = matchWordEndingAt(cur, 'default');
+        if (defStart !== -1 && cur + 1 < len && isWsChar(text[cur + 1]!)) {
+          let expEnd = defStart - 1;
+          while (expEnd >= 0 && isWsChar(text[expEnd]!)) expEnd--;
+          const expStart = matchWordEndingAt(expEnd, 'export');
+          if (expStart !== -1 && expEnd + 1 < defStart) {
+            return true;
+          }
+        }
+      }
+
+      if (text[cur] === '=') {
+        let segStart = cur - 1;
+        while (
+          segStart >= 0 &&
+          text[segStart] !== '=' &&
+          text[segStart] !== '\n'
+        ) {
+          segStart--;
+        }
+        const seg = text.slice(segStart + 1, cur);
+        if (
+          /\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*$/.test(seg) ||
+          /\b(?:const|let|var)\s+[A-Za-z_$][\w$]*\s*:\s*\S/.test(seg)
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    if (
+      (hadGeneric && checkPrefix(afterGenericLeft, false)) ||
+      checkPrefix(left, true)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Single-pass linear O(N) equivalent of `/(?:^|[^:\w/])\/[/*][^\n]*;/`.
+function hasCommentWithSemicolon(text: string): boolean {
+  let sawCommentOnLine = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (ch === '\n') {
+      sawCommentOnLine = false;
+    } else if (sawCommentOnLine) {
+      if (ch === ';') return true;
+    } else if (
+      ch === '/' &&
+      i + 1 < text.length &&
+      (text[i + 1] === '/' || text[i + 1] === '*') &&
+      (i === 0 ||
+        text[i - 1] === '\n' ||
+        (text[i - 1] !== ':' &&
+          text[i - 1] !== '/' &&
+          !isWordChar(text[i - 1]!)))
+    ) {
+      sawCommentOnLine = true;
+      i++;
+    }
+  }
+  return false;
+}
+
+function hasCodeSyntax(
+  transcript: string,
+  keyset: ReadonlySet<string>,
+): boolean {
+  // Defense-in-depth prefix cap on top of linear O(N) scanners below.
+  const guardText =
+    transcript.length > MAX_ECHO_GUARD_CHARS
+      ? transcript.slice(0, MAX_ECHO_GUARD_CHARS)
+      : transcript;
+  if (!/[{}[\]]/.test(guardText)) {
+    return false;
+  }
+  if (/[:=]\s*[[{]\s*['"`]/.test(guardText)) {
+    return true;
+  }
+  if (hasArrowSyntax(guardText) || hasCommentWithSemicolon(guardText)) {
+    return true;
+  }
+  // Counts `key: 'value'` / `key = "value"` assignments: an unquoted key with a
+  // quoted value, terminated by ; } or ]. Two or more read as a code manifest.
+  const quotedAssignRe =
+    /(?:^|[\s;{,])[A-Za-z_$][\w$]*\s*[:=]\s*['"`][^'"`\n]+['"`](?=\s*[;}\]])/g;
+  let quotedValueAssignments = 0;
+  for (const _match of guardText.matchAll(quotedAssignRe)) {
+    quotedValueAssignments++;
+    if (quotedValueAssignments >= 2) {
+      return true;
+    }
+  }
+
+  const len = guardText.length;
+  const braceDepth = new Int32Array(len);
+  const enclosingBrace = new Int32Array(len);
+  const openBraces: number[] = [];
+  const openAngles: number[] = [];
+  const matchingAngleClose = new Map<number, number>();
+  let depth = 0;
+  for (let i = 0; i < len; i++) {
+    braceDepth[i] = depth;
+    enclosingBrace[i] =
+      openBraces.length > 0 ? openBraces[openBraces.length - 1]! : -1;
+    const ch = guardText[i];
+    if (ch === '{') {
+      openBraces.push(i);
+      depth++;
+      openAngles.length = 0;
+    } else if (ch === '}') {
+      openBraces.pop();
+      depth = Math.max(0, depth - 1);
+      openAngles.length = 0;
+    } else if (ch === ';' || ch === '\n') {
+      openAngles.length = 0;
+    } else if (ch === '<') {
+      openAngles.push(i);
+    } else if (ch === '>' && (i === 0 || guardText[i - 1] !== '=')) {
+      const open = openAngles.pop();
+      if (open !== undefined) {
+        matchingAngleClose.set(open, i);
+      }
+    }
+  }
+
+  if (
+    hasTypedFieldDeclarations(guardText, braceDepth, matchingAngleClose, keyset)
+  ) {
+    return true;
+  }
+
+  // Two quoted-value assignments inside one brace block read as an object
+  // literal. Count boundary-anchored pairs (linear) grouped by their enclosing
+  // '{' rather than a filler+key regex; use a lookahead for the delimiter so
+  // compact pairs like `{"a":"1","b":"2"}` do not consume the next pair's `,`.
+  const objectPairRe =
+    /(?:^|[\s;{,])(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`](?=\s*[,;}])/g;
+  const pairsPerBrace = new Map<number, number>();
+  for (const match of guardText.matchAll(objectPairRe)) {
+    const start = match.index ?? 0;
+    const keyPos = /[\s;{,]/.test(match[0][0] ?? '') ? start + 1 : start;
+    const enc = enclosingBrace[keyPos] ?? -1;
+    if (enc < 0) continue;
+    const count = (pairsPerBrace.get(enc) ?? 0) + 1;
+    if (count >= 2) {
+      return true;
+    }
+    pairsPerBrace.set(enc, count);
+  }
+  return false;
+}
+
 /**
  * On non-speech audio (silence/noise) Qwen-ASR can hallucinate the keyterm
  * context back as the transcript. Detect that — a multi-word result whose tokens
@@ -777,106 +1268,13 @@ export function isKeytermEcho(
     transcriptRatio >= 0.9 &&
     (keytermRatio >= MIN_KEYTERM_SET_ECHO_RATIO ||
       overlap >= MIN_ABSOLUTE_KEYTERM_ECHO_TOKENS);
-  const knownTypeAtom =
-    '(?:readonly[ \\t]+)?(?:string|number|boolean|unknown|any|object|never|void|bigint|symbol|null|undefined)(?:\\[\\])?';
-  // The generic body excludes | and & so a pipe chain cannot be partitioned
-  // ambiguously by the union star below (exponential backtracking). Keeping
-  // <> allowed preserves nested generics (Foo<Bar<Baz>>); the deliberate
-  // trade-off is that a union *inside* the brackets (Map<string|number, Cfg>)
-  // no longer matches — pinned as explicit negatives in the echo corpus.
-  const customTypeAtom =
-    '(?:readonly[ \\t]+)?[A-Z][A-Za-z0-9_$]*(?:<[^;{}\\n|&]*>)?(?:\\[\\])?';
-  const anyTypeAtom = `(?:${knownTypeAtom}|${customTypeAtom})`;
-  const fieldRe = (firstType: string) =>
-    new RegExp(
-      `(?:^|[\\s;,{])(?:['"\`]([^'"\`\\n]+)['"\`]|([A-Za-z_$][\\w$]*))[ \\t]*(?:\\?[ \\t]*)?:[ \\t]*${firstType}(?:[ \\t]*[|&][ \\t]*${anyTypeAtom})*(?=\\s*(?:[;},]|$))`,
-      'gm',
-    );
-  const knownFieldRe = fieldRe(knownTypeAtom);
-  const customFieldRe = fieldRe(customTypeAtom);
-  // The code-shape guard only needs a bounded prefix; the ratio checks above
-  // already use the full transcript. See MAX_ECHO_GUARD_CHARS.
-  const guardText =
-    transcript.length > MAX_ECHO_GUARD_CHARS
-      ? transcript.slice(0, MAX_ECHO_GUARD_CHARS)
-      : transcript;
-  const braceDepth: number[] = [];
-  const enclosingBrace: number[] = [];
-  const openBraces: number[] = [];
-  let depth = 0;
-  for (let i = 0; i < guardText.length; i++) {
-    braceDepth.push(depth);
-    enclosingBrace.push(
-      openBraces.length ? openBraces[openBraces.length - 1]! : -1,
-    );
-    if (guardText[i] === '{') {
-      openBraces.push(i);
-      depth++;
-    } else if (guardText[i] === '}') {
-      openBraces.pop();
-      depth = Math.max(0, depth - 1);
-    }
-  }
-  const inBraces = (match: RegExpExecArray) =>
-    (braceDepth[(match.index ?? 0) + 1] ?? 0) > 0;
-  const knownFields = Array.from(guardText.matchAll(knownFieldRe)).filter(
-    inBraces,
-  ).length;
-  const bareSingleHump = /:[ \t]*(?:readonly[ \t]+)?[A-Z][a-z0-9_$]*\s*$/;
-  const customFields = Array.from(guardText.matchAll(customFieldRe)).filter(
-    (match) => {
-      if (!inBraces(match)) return false;
-      const key = (match[1] ?? match[2] ?? '').toLowerCase();
-      const end = (match.index ?? 0) + match[0].length;
-      return !(
-        bareSingleHump.test(match[0]) &&
-        !keyset.has(key) &&
-        /^\s*,/.test(guardText.slice(end))
-      );
-    },
-  ).length;
-  const hasFieldDeclarations = knownFields + customFields >= 2;
-  // Two quoted-value assignments inside one brace block read as an object
-  // literal. Count boundary-anchored pairs (linear) grouped by their enclosing
-  // '{' rather than a filler+key regex: the old `[^{}]*` filler could end at
-  // any of N positions and the key then re-scanned the remainder at each split,
-  // which is quadratic on a long identifier run.
-  const objectPairRe =
-    /(?:^|[\s;{,])(?:['"`][^'"`\n]+['"`]|[A-Za-z_$][\w$-]*)\s*:\s*['"`][^'"`\n]+['"`]\s*[,;}]/g;
-  const pairsPerBrace = new Map<number, number>();
-  let objectLiteralPairs = false;
-  for (const match of guardText.matchAll(objectPairRe)) {
-    const start = match.index ?? 0;
-    const keyPos = /[\s;{,]/.test(match[0][0] ?? '') ? start + 1 : start;
-    const enc = enclosingBrace[keyPos] ?? -1;
-    if (enc < 0) continue;
-    const count = (pairsPerBrace.get(enc) ?? 0) + 1;
-    if (count >= 2) {
-      objectLiteralPairs = true;
-      break;
-    }
-    pairsPerBrace.set(enc, count);
-  }
-  // Counts `key: 'value'` / `key = "value"` assignments: an unquoted key with a
-  // quoted value, terminated by ; } or ]. Two or more read as a code manifest.
-  const quotedValueAssignments =
-    guardText.match(
-      /(?:^|[\s;{,])[A-Za-z_$][\w$]*\s*[:=]\s*['"`][^'"`\n]+['"`]\s*[;}\]]/g,
-    )?.length ?? 0;
-  const hasCodeSyntax =
-    /[{}[\]]/.test(guardText) &&
-    (/(?:[:=]\s*[[{]\s*['"`]|\b(?:const|let|var)\s+[A-Za-z_$][\w$]*(?:\s*:\s*[^=\n\s](?:[^=\n]*[^=\n\s])?)?\s*=\s*(?:async\s+)?(?:<[^>\n]*>\s*)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\bexport\s+default\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|\breturn\s+(?:async\s+)?(?:\([^)\n]*\)|[A-Za-z_$][\w$]*)\s*=>|[=:(,]\s*\([^()\n]*\)\s*=>[^\n;]*;|=>\s*[{[])/.test(
-      guardText,
-    ) ||
-      hasFieldDeclarations ||
-      objectLiteralPairs ||
-      quotedValueAssignments >= 2 ||
-      /(?:^|[^:\w/])\/[/*][^\n]*;/.test(guardText));
   const isWrappedEcho =
+    !isDirectEcho &&
     keyset.size >= MIN_WRAPPED_ECHO_KEYSET_SIZE &&
     uniqueMatched >= MIN_WRAPPED_ECHO_UNIQUE_TOKENS &&
     uniqueKeytermRatio >= MIN_WRAPPED_ECHO_UNIQUE_RATIO &&
-    (transcriptRatio >= MIN_WRAPPED_ECHO_TRANSCRIPT_RATIO || hasCodeSyntax);
+    (transcriptRatio >= MIN_WRAPPED_ECHO_TRANSCRIPT_RATIO ||
+      hasCodeSyntax(transcript, keyset));
   const isEcho = isDirectEcho || isWrappedEcho;
   if (isEcho) {
     const branch = isDirectEcho

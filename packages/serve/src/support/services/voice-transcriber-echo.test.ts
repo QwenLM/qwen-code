@@ -316,21 +316,64 @@ describe('voice-transcriber keyterm echo', () => {
       expect(isKeytermEcho(transcript, globalKeyterms)).toBe(true);
     }
 
-    // Union-in-generic recall trade-off: excluding | and & from the generic
-    // body defuses the union-star exponential but means a union *inside* the
-    // brackets no longer matches. Pin these as explicit negatives so the
-    // trade-off is intentional rather than silent (nested generics and outer
-    // unions above still match).
+    // Balanced angle-bracket scanning recognizes nested generics and unions /
+    // intersections inside generic arguments without union-star backtracking.
     for (const fieldType of [
+      '$1: Record<string, string | null>;',
+      '$1: Promise<string | null>;',
       '$1: Map<string|number, Config>;',
       '$1: Array<Foo|Bar>;',
       '$1: Box<Foo&Bar>;',
       '$1: Record<string|number, Config>;',
+      '$1: Foo<Bar<Baz>>;',
+      '$1: Foo<Bar<Baz | Qux>>;',
     ]) {
       expect(isKeytermEcho(interfaceVariant(fieldType), globalKeyterms)).toBe(
-        false,
+        true,
       );
     }
+
+    // Isolate the nested-generic and annotated-const-arrow code paths:
+    // keep transcriptRatio < 0.55 so isDirectEcho and the ratio-only branch
+    // stay false and only the target code-syntax arm can return true.
+    const wrappedLowRatioPrefix =
+      `${globalKeyterms.split(' ').slice(0, 16).join(' ')} ` +
+      Array.from({ length: 30 }, (_, i) => `fillerword${i}`).join(' ');
+    expect(isKeytermEcho(wrappedLowRatioPrefix, globalKeyterms)).toBe(false);
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix} { alpha: Foo<Bar<Baz>>; beta: Foo<Bar<Baz>>; }`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix} { alpha: Map<string|number, Config>; beta: Promise<string | null>; }`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    // Uses no semicolon, object pairs, or `=> {`, so only the annotated
+    // const-arrow arm can trigger `hasCodeSyntax`.
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix} { const mapIt: Mapper = (items) => items }`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    // Compact (no-space) 2-pair object literals and semicolon assignments must
+    // not let pair 1 consume the delimiter needed by pair 2.
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix} {"alpha":"one","beta":"two"}`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
+    expect(
+      isKeytermEcho(
+        `${wrappedLowRatioPrefix} {alpha:'one';beta:'two'}`,
+        globalKeyterms,
+      ),
+    ).toBe(true);
 
     const floorKeyset = Array.from({ length: 31 }, (_, i) => `term${i}`).join(
       ' ',
@@ -346,62 +389,97 @@ describe('voice-transcriber keyterm echo', () => {
     );
   });
 
-  // ReDoS guards: the echo regexes run on raw ASR content before any ratio
-  // gate, so a code-shaped hallucination (or hostile endpoint) must not stall
-  // the shared serve event loop. Pre-fix these shapes were superlinear (~x4 per
-  // doubling; ~0.7-1.5 s warm at the sizes below, far worse cold). Post-fix they
-  // are ~0.1-1 ms, so a 100 ms bound discriminates even on a warm runner while
-  // leaving ~100x headroom for load.
+  // ReDoS guards: every payload below carries >= 16 unique matched keyterms
+  // with transcriptRatio < 0.55 so it penetrates the wrapped-echo threshold
+  // and directly exercises `hasCodeSyntax`. All scanners inside `hasCodeSyntax`
+  // are linear O(N), so 50k-200k hostile transcripts finish in a few ms
+  // (100 ms bound leaves ~20-100x headroom while rejecting quadratic regressions).
+  const hostileKeyterms = [
+    'Qwen',
+    'MCP',
+    'grep',
+    'regex',
+    'localhost',
+    'codebase',
+    'TypeScript',
+    'JavaScript',
+    'JSON',
+    'YAML',
+    'OAuth',
+    'webhook',
+    'gRPC',
+    'dotfiles',
+    'subagent',
+    'worktree',
+    'stdout',
+    'stderr',
+    'async',
+    'await',
+    'API',
+    'CLI',
+    'npm',
+    'pnpm',
+    'commit',
+    'rebase',
+    'refactor',
+    'endpoint',
+    'middleware',
+    'schema',
+    'tokenizer',
+  ].join(' ');
+  const wrappedGuardPrefix =
+    `${hostileKeyterms.split(' ').slice(0, 16).join(' ')} ` +
+    Array.from({ length: 35 }, (_, i) => `padword${i}`).join(' ') +
+    ' ';
+
   it('bounds union-star backtracking on a generic pipe chain with no terminator', () => {
-    const keyterms = 'foo bar baz qux const x a b';
-    const unionChain = '{ f: ' + Array(24).fill('Foo<Bar>').join('|') + ' z';
+    const unionChain =
+      `${wrappedGuardPrefix}{ f: ` +
+      Array(400).fill('Foo<Bar>').join('|') +
+      ' z';
     const t0 = performance.now();
-    const result = isKeytermEcho(unionChain, keyterms);
+    const result = isKeytermEcho(unionChain, hostileKeyterms);
     expect(performance.now() - t0).toBeLessThan(100);
-    expect(result).toBe(true);
-    // Nested generics carry no union operator inside the brackets and must
-    // still be recognized after the generic body excluded | and &.
-    expect(
-      isKeytermEcho(
-        '{ a: Foo<Bar<Baz>>; b: Foo<Bar<Baz>>; }',
-        'foo bar baz a b',
-      ),
-    ).toBe(true);
+    expect(result).toBe(false);
   });
 
-  it('bounds const-annotation backtracking on leading and trailing whitespace runs', () => {
-    const keyterms = 'foo bar baz qux const x a b';
-    const leading = '{ const x: ' + ' '.repeat(2000) + ' a b';
-    let t0 = performance.now();
-    isKeytermEcho(leading, keyterms);
-    expect(performance.now() - t0).toBeLessThan(100);
-    // The trailing half (whitespace *inside* the annotation body) was the
-    // surviving quadratic path after a leading-only anchor.
-    const trailing = '{ const x: a' + ' '.repeat(20000) + ' b';
-    t0 = performance.now();
-    isKeytermEcho(trailing, keyterms);
-    expect(performance.now() - t0).toBeLessThan(100);
-    // A genuine annotated const arrow is still detected.
-    expect(
-      isKeytermEcho(
-        "{ const mapIt: Mapper = (items) => items; qwen: 'mcp'; grep: 'regex'; }",
-        'qwen mcp grep regex mapit mapper items const',
-      ),
-    ).toBe(true);
-  });
-
-  it('bounds the sibling guard arms on long identifier / whitespace / delimiter runs', () => {
-    const keyterms = 'a b c d q x z const foo bar';
+  it('bounds const-annotation backtracking on leading, trailing, and repeated prefixes', () => {
     const payloads = [
-      'a b c d {' + 'a'.repeat(50000) + ' z',
-      '{ const x: a' + 'b'.repeat(200000) + ' c',
-      'q' + ' '.repeat(50000) + 'z a b c',
-      '{ a b c d ' + '('.repeat(50000) + 'x',
-      '[ a b c d ' + '/'.repeat(50000) + 'x',
+      `${wrappedGuardPrefix}{ const x: ` + ' '.repeat(20000) + ' a b',
+      `${wrappedGuardPrefix}{ const x: a` + ' '.repeat(60000) + ' b',
+      `${wrappedGuardPrefix}{ ` + 'const x:a '.repeat(6000) + 'z',
+      `${wrappedGuardPrefix}{ ` + 'const x=< '.repeat(6000) + 'z',
+      `${wrappedGuardPrefix}{ ` + 'const x=( '.repeat(6000) + 'z',
+      `${wrappedGuardPrefix}{ ` + 'const x: a '.repeat(5000) + ' = () =>',
+    ];
+    for (const payload of payloads) {
+      const t0 = performance.now();
+      isKeytermEcho(payload, hostileKeyterms);
+      expect(performance.now() - t0).toBeLessThan(100);
+    }
+  });
+
+  it('bounds all sibling guard arms on long identifier, delimiter, and unclosed runs', () => {
+    const payloads = [
+      `${wrappedGuardPrefix}{` + 'a'.repeat(60000) + ' z',
+      `${wrappedGuardPrefix}{ const x: a` + 'b'.repeat(200000) + ' c',
+      `${wrappedGuardPrefix}{ q` + ' '.repeat(50000) + 'z',
+      `${wrappedGuardPrefix}{ ` + '('.repeat(50000) + 'x',
+      `${wrappedGuardPrefix}[ ` + '/'.repeat(50000) + 'x',
+      `${wrappedGuardPrefix}{ ` + 'a:A< '.repeat(12000) + 'z',
+      `${wrappedGuardPrefix}{ ` + "'a':A< ".repeat(8000) + 'z',
+      `${wrappedGuardPrefix}{ ` + 'return ( '.repeat(7000) + 'z',
+      `${wrappedGuardPrefix}{ ` + 'export default ( '.repeat(3800) + 'z',
+      `${wrappedGuardPrefix}{ ` + '=()=> '.repeat(10000) + 'z',
+      `${wrappedGuardPrefix}{ ` + 'a=>\n'.repeat(12000),
+      `${wrappedGuardPrefix}{ ` + ' /* '.repeat(15000) + 'z',
+      `${wrappedGuardPrefix}{ ` + ' // '.repeat(15000) + 'z',
+      `${wrappedGuardPrefix}{ ` + '// a\n'.repeat(12000),
+      `${wrappedGuardPrefix}{ ` + 'a:Ab, '.repeat(10000) + '}',
     ];
     for (const text of payloads) {
       const t0 = performance.now();
-      isKeytermEcho(text, keyterms);
+      isKeytermEcho(text, hostileKeyterms);
       expect(performance.now() - t0).toBeLessThan(100);
     }
   });

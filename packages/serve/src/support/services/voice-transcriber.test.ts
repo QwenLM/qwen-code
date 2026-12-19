@@ -1935,7 +1935,10 @@ describe('voice-transcriber', () => {
     ).rejects.toThrow(/private-network address/);
     expect(dnsLookupMock).toHaveBeenCalledTimes(2);
 
-    // Capacity bound (64 entries): inserting a 65th host evicts the oldest.
+    // Capacity bound (64 entries): inserting a 65th host evicts only the
+    // oldest (host-0), not the whole cache. Check host-1 *before* re-inserting
+    // host-0 (which itself evicts host-1) so a wholesale `clear()` on overflow
+    // would miss here and bump the count to 66.
     clearVoiceDnsCacheForTesting();
     dnsLookupMock.mockReset();
     dnsLookupMock.mockResolvedValue([{ address: '8.8.8.8' }]);
@@ -1947,14 +1950,17 @@ describe('voice-transcriber', () => {
     }
     await assertVoiceBaseUrlNetworkAllowed({
       model: 'qwen3-asr-flash',
+      baseUrl: 'https://host-1.example/v1',
+    });
+    expect(dnsLookupMock).toHaveBeenCalledTimes(65);
+    await assertVoiceBaseUrlNetworkAllowed({
+      model: 'qwen3-asr-flash',
       baseUrl: 'https://host-0.example/v1',
     });
     expect(dnsLookupMock).toHaveBeenCalledTimes(66);
-    // Single-entry eviction, not a wholesale clear: a host that was never
-    // evicted must still be cached and must not trigger another lookup.
     await assertVoiceBaseUrlNetworkAllowed({
       model: 'qwen3-asr-flash',
-      baseUrl: 'https://host-64.example/v1',
+      baseUrl: 'https://host-2.example/v1',
     });
     expect(dnsLookupMock).toHaveBeenCalledTimes(66);
   });
