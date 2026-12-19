@@ -345,6 +345,9 @@ describe('Managed full-text content search (B2-S2)', () => {
     );
     expect(snippetEl?.querySelector('mark')?.textContent).toBe('Kubernetes');
     expect(document.body.textContent).toContain(
+      'Showing top matches. Refine your search to see more.',
+    );
+    expect(document.body.textContent).not.toContain(
       'Only the 200 most recent sessions per workspace are searched.',
     );
 
@@ -358,7 +361,7 @@ describe('Managed full-text content search (B2-S2)', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(document.body.textContent).not.toContain(
-      'Only the 200 most recent sessions per workspace are searched.',
+      'Showing top matches. Refine your search to see more.',
     );
   });
 

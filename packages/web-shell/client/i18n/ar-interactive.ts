@@ -251,6 +251,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.more': 'تحميل المزيد',
   'managed.titleSearch': 'البحث في عناوين الجلسات',
   'managed.titleSearchPlaceholder': 'تصفية حسب العنوان…',
+  'managed.searchTruncated': 'يتم عرض أبرز النتائج. عدّل البحث لعرض المزيد.',
   'managed.prompt': 'أرسل رسالة إلى الوكيل المُدار',
   'managed.queue.title': 'الرسائل في قائمة الانتظار',
   'managed.queue.paused': 'متوقف مؤقتًا',

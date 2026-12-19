@@ -267,6 +267,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.more': '載入更多',
   'managed.titleSearch': '搜尋會話標題',
   'managed.titleSearchPlaceholder': '按標題篩選…',
+  'managed.searchTruncated': '僅顯示最先命中的結果，請輸入更具體的關鍵字。',
   'managed.prompt': '向託管 Agent 傳送訊息',
   'managed.queue.title': '待發訊息',
   'managed.queue.paused': '已暫停',

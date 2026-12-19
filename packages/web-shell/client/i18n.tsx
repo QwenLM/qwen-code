@@ -335,6 +335,8 @@ const EN: Messages = {
   'managed.more': 'Load more',
   'managed.titleSearch': 'Search session titles',
   'managed.titleSearchPlaceholder': 'Filter by title…',
+  'managed.searchTruncated':
+    'Showing top matches. Refine your search to see more.',
   'managed.prompt': 'Message the managed agent',
   'managed.queue.title': 'Queued messages',
   'managed.queue.paused': 'Paused',

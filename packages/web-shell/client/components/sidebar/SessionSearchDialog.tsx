@@ -398,12 +398,17 @@ export function SessionSearchDialog({
               </button>
             </div>
           )}
-          {Boolean(
-            daemonProgress?.truncatedWorkspaces.length ||
-              (includeManaged && Boolean(trimmed) && managedTruncated),
-          ) && (
+          {Boolean(daemonProgress?.truncatedWorkspaces.length) && (
             <div className="px-3 pb-2 text-[11px] text-muted-foreground">
               {t('sidebar.searchTruncated')}
+            </div>
+          )}
+          {includeManaged && Boolean(trimmed) && managedTruncated && (
+            <div
+              className="px-3 pb-2 text-[11px] text-muted-foreground"
+              data-managed-search-truncated
+            >
+              {t('managed.searchTruncated')}
             </div>
           )}
           {effectiveFailed && (

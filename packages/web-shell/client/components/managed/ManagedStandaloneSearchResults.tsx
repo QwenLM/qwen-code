@@ -338,7 +338,7 @@ export function ManagedStandaloneSearchResults({
           className="px-3 pb-2 text-xs text-muted-foreground"
           data-managed-search-truncated
         >
-          {t('sidebar.searchTruncated')}
+          {t('managed.searchTruncated')}
         </div>
       )}
       {error && (
