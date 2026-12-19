@@ -4778,10 +4778,12 @@ export interface DaemonLiveStatus {
   available: boolean;
   state: DaemonLiveState;
   shortcut: string;
+  currentSessionSupported?: boolean;
   blocker?: DaemonLiveBlocker;
   message?: string;
   callId?: string;
   coordinator?: {
+    projectSession?: true;
     workspaceCwd: string;
     workspaceId?: string;
     sessionId: string;

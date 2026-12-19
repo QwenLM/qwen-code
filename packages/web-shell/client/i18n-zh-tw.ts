@@ -6274,6 +6274,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     '此 daemon 僅支援透過 Qwen Live Host 使用實時語音，不會降級為缺少 Appshot 的模式。',
   'live.shortcutHint': (v) => `全域性快捷鍵：${v?.shortcut ?? ''}`,
   'live.browser.connect': '在此瀏覽器中通話',
+  'live.browser.currentSession': '在目前的對話中通話',
+  'live.browser.separateSession': '開始獨立語音通話',
   'live.browser.connecting': '正在連線麥克風…',
   'live.browser.requirement.host': '此瀏覽器標籤頁',
   'live.browser.level': '麥克風音量',

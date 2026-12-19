@@ -5121,6 +5121,24 @@ export function App({
       : connection.sessionId === undefined
         ? composerDraftMenuScopeKey
         : JSON.stringify([connection.sessionId, composerWorkspaceCwd ?? null]);
+  const liveSessionTarget = useMemo(() => {
+    if (
+      pendingSessionContext ||
+      !connection.sessionId ||
+      settledSessionContext?.kind !== 'workspace'
+    )
+      return undefined;
+    const project = ordinaryWorkspaces.find(
+      (entry) => entry.cwd === settledSessionContext.cwd,
+    );
+    if (!project?.trusted) return undefined;
+    return { sessionId: connection.sessionId, workspaceId: project.id };
+  }, [
+    connection.sessionId,
+    ordinaryWorkspaces,
+    pendingSessionContext,
+    settledSessionContext,
+  ]);
   const modelPickerScope = useMemo(
     () => ({
       sessionId: connection.sessionId,
@@ -31133,6 +31151,10 @@ export function App({
                             activePanel !== null || mainView !== 'chat'
                               ? undefined
                               : mainVoiceTarget,
+                          liveSessionTarget:
+                            activePanel !== null || mainView !== 'chat'
+                              ? undefined
+                              : liveSessionTarget,
                           voiceStatusRevision: mainVoiceStatusRevision,
                           composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
                           queuedMessages: queuedTexts,

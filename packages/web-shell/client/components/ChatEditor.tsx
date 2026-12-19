@@ -479,6 +479,7 @@ interface ChatEditorProps {
   atProviders?: readonly WebShellAtProvider[];
   composerTagIcons?: WebShellComposerTagIconMap;
   voiceTarget?: VoiceWorkspaceTarget;
+  liveSessionTarget?: { sessionId: string; workspaceId?: string };
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
@@ -2038,6 +2039,7 @@ export const ChatEditor = memo(
       atProviders,
       composerTagIcons,
       voiceTarget,
+      liveSessionTarget,
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
@@ -4687,6 +4689,7 @@ export const ChatEditor = memo(
                   voiceStatusRevision={voiceStatusRevision}
                   voicePortalContainer={voiceBridge.voicePortalContainer}
                   sessionKey={sessionId}
+                  liveSessionTarget={liveSessionTarget}
                   onCollapsedVoiceSend={core.submitText}
                   onCollapsedVoiceSendTranscript={
                     voiceBridge.onSendCollapsedVoiceTranscript

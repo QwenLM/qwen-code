@@ -98,6 +98,7 @@ function liveStateLabel(
 }
 
 export interface LiveVoiceButtonProps {
+  sessionTarget?: { workspaceId?: string; sessionId: string };
   hideInactiveTrigger?: boolean;
   portalContainer?: HTMLElement | null;
   portalVariant?: 'sidebar' | 'collapsed';
@@ -122,6 +123,7 @@ export const LiveVoiceButton = forwardRef<
   LiveVoiceButtonProps
 >(function LiveVoiceButton(
   {
+    sessionTarget,
     hideInactiveTrigger = false,
     portalContainer,
     portalVariant = 'sidebar',
@@ -155,10 +157,21 @@ export const LiveVoiceButton = forwardRef<
   const [starting, setStarting] = useState(false);
   const wasDialogOpen = useRef(false);
   const autoStartPending = useRef(false);
+  const pendingTarget =
+    useRef<LiveVoiceButtonProps['sessionTarget']>(undefined);
   const autoConnectRequested = useRef(false);
   const reconnectOwnHost = useRef(false);
   const dialogOpen = open ?? internalOpen;
   const statusActive = isActive(status);
+  const awaitingCallMode = Boolean(
+    sessionTarget && browserSupported && !status,
+  );
+  const chooseCallMode = Boolean(
+    sessionTarget &&
+      browserSupported &&
+      status?.currentSessionSupported &&
+      status.host?.kind !== 'native',
+  );
   const mode: LiveHostMode = !status?.host
     ? 'none'
     : status.host.kind !== 'browser'
@@ -256,11 +269,11 @@ export const LiveVoiceButton = forwardRef<
     ref,
     () => ({
       prepareOpenFromGesture: () => {
-        if (!supported) return;
+        if (!supported || awaitingCallMode || chooseCallMode) return;
         beginOpenAndConnect(false);
       },
     }),
-    [beginOpenAndConnect, supported],
+    [awaitingCallMode, beginOpenAndConnect, chooseCallMode, supported],
   );
   useEffect(() => {
     if (
@@ -273,17 +286,27 @@ export const LiveVoiceButton = forwardRef<
     }
   }, [status?.state]);
   useEffect(() => {
+    if (!chooseCallMode || !browserHost.closeReason) return;
+    pendingTarget.current = undefined;
+    autoStartPending.current = false;
+    setStarting(false);
+    cancelPending();
+  }, [browserHost.closeReason, cancelPending, chooseCallMode]);
+  useEffect(() => {
     if (dialogOpen && supported) void refresh();
   }, [dialogOpen, supported, refresh]);
   useEffect(() => {
     if (!dialogOpen) {
       wasDialogOpen.current = false;
       autoStartPending.current = false;
+      pendingTarget.current = undefined;
       autoConnectRequested.current = false;
       return;
     }
+    if (awaitingCallMode) return;
     if (!wasDialogOpen.current) {
       wasDialogOpen.current = true;
+      if (chooseCallMode && !statusActive) return;
       autoStartPending.current = !statusActive || reconnectOwnHost.current;
       if (open !== undefined && canBeginOnOpen) {
         setStarting(true);
@@ -302,6 +325,8 @@ export const LiveVoiceButton = forwardRef<
     connectBrowserHostIfNeeded,
     browserHost.phase,
     statusActive,
+    awaitingCallMode,
+    chooseCallMode,
   ]);
   useEffect(() => {
     if (
@@ -319,7 +344,9 @@ export const LiveVoiceButton = forwardRef<
     }
     autoStartPending.current = false;
     reconnectOwnHost.current = false;
-    void start('new');
+    const target = pendingTarget.current;
+    pendingTarget.current = undefined;
+    void (target ? start('new', target) : start('new'));
   }, [
     dialogOpen,
     status,
@@ -327,6 +354,7 @@ export const LiveVoiceButton = forwardRef<
     browserSupported,
     loading,
     mutating,
+    starting,
     start,
   ]);
   if (!supported) return null;
@@ -342,7 +370,8 @@ export const LiveVoiceButton = forwardRef<
   const connecting = browserHost.phase === 'connecting';
   const establishing =
     dialogOpen &&
-    (status?.state === 'starting' ||
+    (awaitingCallMode ||
+      status?.state === 'starting' ||
       connecting ||
       (starting &&
         mode !== 'other-tab' &&
@@ -367,11 +396,27 @@ export const LiveVoiceButton = forwardRef<
     setInternalOpen(nextOpen);
     onOpenChange?.(nextOpen);
     autoStartPending.current =
-      nextOpen && (!active || reconnectOwnHost.current);
-    if (nextOpen) {
+      nextOpen &&
+      !awaitingCallMode &&
+      !chooseCallMode &&
+      (!active || reconnectOwnHost.current);
+    if (nextOpen && !awaitingCallMode && !chooseCallMode) {
       beginOpenAndConnect(true);
     } else {
       setStarting(false);
+    }
+  };
+  const chooseBrowserCall = (
+    target?: LiveVoiceButtonProps['sessionTarget'],
+  ) => {
+    reconnectOwnHost.current = false;
+    pendingTarget.current = target;
+    autoStartPending.current = true;
+    setStarting(true);
+    begin();
+    if (mode !== 'self') {
+      autoConnectRequested.current = true;
+      browserHost.connect({ takeover: mode === 'other-tab' });
     }
   };
 
@@ -679,7 +724,23 @@ export const LiveVoiceButton = forwardRef<
                 {t('live.browser.otherTabDescription')}
               </p>
             ) : null}
-            {canUseBrowser ? (
+            {chooseCallMode && sessionTarget && !active ? (
+              <div className={styles.browserActions}>
+                <Button
+                  disabled={connecting || busy || starting}
+                  onClick={() => chooseBrowserCall(sessionTarget)}
+                >
+                  {t('live.browser.currentSession')}
+                </Button>
+                <Button
+                  variant="outline"
+                  disabled={connecting || busy || starting}
+                  onClick={() => chooseBrowserCall()}
+                >
+                  {t('live.browser.separateSession')}
+                </Button>
+              </div>
+            ) : canUseBrowser ? (
               <div className={styles.browserActions}>
                 {canUseBrowser ? (
                   <Button

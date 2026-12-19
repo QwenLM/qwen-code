@@ -396,6 +396,54 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(document.querySelector('[data-live-browser-connect]')).toBeNull();
   });
 
+  it('can start a standalone call from a project chat', () => {
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = {
+      ...mocks.result.status!,
+      available: true,
+      state: 'idle',
+      host: { kind: 'browser' },
+      currentSessionSupported: true,
+    };
+    mount({ open: true, sessionTarget: { sessionId: 'project-chat' } });
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    click(buttonNamed('live.browser.separateSession'));
+    expect(mocks.result.start).toHaveBeenCalledExactlyOnceWith('new');
+  });
+
+  it('pins the selected project chat while connecting', () => {
+    mocks.result.browserSupported = true;
+    mocks.result.browserHost.phase = 'idle';
+    mocks.result.status = {
+      ...mocks.result.status!,
+      currentSessionSupported: true,
+    };
+    const target = { workspaceId: 'project', sessionId: 'original-chat' };
+    mount({ open: true, sessionTarget: target });
+    expect(mocks.result.browserHost.connect).not.toHaveBeenCalled();
+    click(buttonNamed('live.browser.currentSession'));
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = {
+      ...mocks.result.status!,
+      available: true,
+      state: 'idle',
+      host: { kind: 'browser' },
+    };
+    act(() =>
+      mounted
+        .at(-1)!
+        .root.render(
+          <LiveVoiceButton
+            open
+            sessionTarget={{ ...target, sessionId: 'newly-selected' }}
+          />,
+        ),
+    );
+    expect(mocks.result.start).toHaveBeenCalledExactlyOnceWith('new', target);
+  });
+
   it('starts after the browser lease arrives and releases the microphone on hangup', async () => {
     openDialog();
     expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();

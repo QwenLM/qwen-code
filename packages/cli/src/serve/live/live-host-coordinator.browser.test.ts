@@ -190,6 +190,21 @@ afterEach(() => {
 });
 
 describe('LiveHostCoordinator browser Host', () => {
+  it('preserves binding support on push and never replaces a running call', async () => {
+    const onStart = vi.fn();
+    const value = coordinator({ handlers: { onStart } });
+    const socket = connectBrowser(value);
+    expect(socket.messages().at(-1)).toMatchObject({
+      status: { currentSessionSupported: true },
+    });
+    const target = { workspaceId: 'project', sessionId: 'chat' };
+    const call = await value.requestStart('new', target);
+    expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ target }));
+    await expect(value.requestStart('new', target)).rejects.toThrow();
+    expect(value.getStatus().callId).toBe(call.callId);
+    expect(onStart).toHaveBeenCalledOnce();
+  });
+
   it('admits a browser hello without the native-only permissions and self-checks', () => {
     const value = coordinator();
     const socket = connectBrowser(value);

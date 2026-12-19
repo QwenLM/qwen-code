@@ -119,6 +119,7 @@ async function installLiveScenario(
     await route.fulfill({
       json: {
         v: 1,
+        currentSessionSupported: true,
         available: false,
         state: 'unavailable',
         shortcut: '',
@@ -178,6 +179,31 @@ async function openActiveSession(
   );
   await expect(page.getByText('Loading...')).toHaveCount(0);
 }
+
+test('an existing project chat offers both Live modes before starting a call', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const { scenario, daemon } = await installLiveScenario(page, testInfo);
+  const starts: string[] = [];
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      /\/live\/(start|new|current)$/.test(request.url())
+    )
+      starts.push(request.url());
+  });
+  await openActiveSession(page, scenario, daemon);
+  await page.locator('[data-web-shell-live-inline-trigger]').tap();
+  await expect(
+    page.getByRole('button', { name: 'Talk in current chat' }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: 'Start a separate call' }),
+  ).toBeVisible();
+  expect(starts).toEqual([]);
+  await page.screenshot({ path: testInfo.outputPath('live-project-mode.png') });
+});
 
 test('S1+S3: mobile + menu puts Open Live Voice above the fold, compacts media into 2 columns, and shows/clears bottom scroll fade @smoke', async ({
   page,

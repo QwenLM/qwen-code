@@ -114,6 +114,16 @@ describe('DaemonClient Live Voice helpers', () => {
     });
   });
 
+  it('sends the selected chat only to the current-session endpoint', async () => {
+    const { fetch, calls } = recordingFetch(readyStatus);
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const target = { workspaceId: 'project', sessionId: 'chat' };
+    await client.workspaceByCwd('/work').startLive('new', undefined, target);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('http://daemon/live/current');
+    expect(JSON.parse(String(calls[0]?.body))).toEqual(target);
+  });
+
   it('keeps Live process-global through a workspace client', async () => {
     const { fetch, calls } = recordingFetch(readyStatus);
     const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });

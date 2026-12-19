@@ -222,6 +222,28 @@ describe('useLiveVoice', () => {
       getLivePresence(mocks.client as unknown as DaemonClient)?.coordinator
         ?.sessionId,
     ).toBe('voice-session');
+    act(() =>
+      browserHostMock.onStatus?.({
+        v: 1,
+        available: true,
+        state: 'listening',
+        shortcut: '',
+        callId: 'project-call',
+        coordinator: {
+          projectSession: true,
+          workspaceCwd: '/project',
+          sessionId: 'project-chat',
+        },
+      }),
+    );
+    expect(catalogMocks.sessionCreated).not.toHaveBeenCalledWith(
+      '/project',
+      'project-chat',
+    );
+    expect(
+      getLivePresence(mocks.client as unknown as DaemonClient)?.coordinator
+        ?.sessionId,
+    ).toBe('project-chat');
     act(() => root.unmount());
   });
   it('keeps asynchronous status updates mounted across StrictMode replay', async () => {

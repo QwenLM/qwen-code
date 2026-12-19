@@ -251,6 +251,7 @@ export interface ComposerVoiceControlsProps {
   voiceStatusRevision?: VoiceStatusRevision;
   voicePortalContainer: HTMLElement | null;
   sessionKey?: string;
+  liveSessionTarget?: { sessionId: string; workspaceId?: string };
   onCollapsedVoiceSend?: () => void;
   onCollapsedVoiceSendTranscript?: (text: string) => void;
   submitBlocked: boolean;
@@ -280,6 +281,7 @@ export function ComposerVoiceControls({
   voiceStatusRevision,
   voicePortalContainer,
   sessionKey,
+  liveSessionTarget,
   onCollapsedVoiceSend,
   onCollapsedVoiceSendTranscript,
   submitBlocked,
@@ -294,6 +296,7 @@ export function ComposerVoiceControls({
           portalContainer={liveVoicePortalContainer}
           portalVariant={liveVoicePortalVariant}
           hideInactiveTrigger={hideInactiveLiveTrigger}
+          sessionTarget={liveSessionTarget}
           open={liveVoiceOpen}
           onOpenChange={onLiveVoiceOpenChange}
           onSupportedChange={onLiveVoiceSupportedChange}
