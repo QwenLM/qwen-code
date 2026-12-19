@@ -27,6 +27,8 @@ import {
 } from '../messages/tools/ToolDetailsContext';
 import { managedToolDetailsLoader } from './managed-tool-details';
 import { ChatSurface } from '../../chat-core/ChatSurface';
+import type { MessageListHandle } from '../MessageList';
+import { ManagedConversationSearch } from './ManagedConversationSearch';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
 import { WelcomeHeader } from '../WelcomeHeader';
 import { useWebShellCustomization } from '../../customization';
@@ -567,6 +569,8 @@ function ManagedSessionsContent({
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
+  const messageListRef = useRef<MessageListHandle | null>(null);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
     [provider.storageKey],
@@ -2539,7 +2543,8 @@ function ManagedSessionsContent({
           rename.editor ||
           diagnosticsOwner ||
           childView ||
-          sidebarOpen,
+          sidebarOpen ||
+          conversationSearchOpen,
       ),
     sessionKey: `${provider.storageKey}:${sessionId ?? ''}`,
     pageRef,
@@ -3561,6 +3566,23 @@ function ManagedSessionsContent({
               <ChatSurface
                 controller={chatController}
                 className={pageStyles.chatSurface}
+                header={
+                  <ManagedConversationSearch
+                    active={interactive}
+                    sessionId={sessionId}
+                    provider={provider}
+                    clientId={clientId}
+                    messages={messages}
+                    olderCursor={detail.olderCursor}
+                    loadingOlder={detail.loadingOlder}
+                    loadOlder={detail.loadOlder}
+                    truncatedLabel={truncatedLabel}
+                    messageListRef={messageListRef}
+                    triggerClassName={pageStyles.conversationSearchTrigger}
+                    onOpenChange={setConversationSearchOpen}
+                  />
+                }
+                transcriptRef={messageListRef}
                 transcriptClassName={`${shellStyles.content} ${pageStyles.chatTranscript}`}
                 transcriptProps={{
                   userShellActions,
@@ -4060,7 +4082,7 @@ function ManagedSessionsContent({
                     compression.blocked ||
                     modelChange.busy ||
                     approvalChange.busy,
-                  dialogOpen: !interactive,
+                  dialogOpen: !interactive || conversationSearchOpen,
                   disabled: composerDisabled,
                   placeholderText: t(
                     alignManagedChatWithHost
