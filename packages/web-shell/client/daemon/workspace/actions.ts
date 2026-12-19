@@ -1187,6 +1187,69 @@ export function createDaemonWorkspaceActions({
       return normalizeAutofixPrWatchList(await res.json());
     },
 
+    async getAutofixCiStatus(workspaceId, branch) {
+      requireClient(getClient, 'Load branch CI guard status failed');
+      const basePath = workspaceId
+        ? `/workspaces/${encodeURIComponent(workspaceId)}/autofix-ci/status`
+        : '/autofix-ci/status';
+      const query = branch ? `?branch=${encodeURIComponent(branch)}` : '';
+      const path = `${basePath}${query}`;
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          headers: createDaemonHeaders(token),
+        }),
+        'Load branch CI guard status timed out',
+      );
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `GET ${path}`));
+      }
+      return (await res.json()) as import('@qwen-code/sdk/daemon').DaemonAutofixCiStatus;
+    },
+
+    async probeAutofixCi(req, workspaceId) {
+      requireClient(getClient, 'Probe branch CI failed');
+      const path = workspaceId
+        ? `/workspaces/${encodeURIComponent(workspaceId)}/autofix-ci/probe`
+        : '/autofix-ci/probe';
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(createDaemonHeaders(token) as Record<string, string>),
+          },
+          body: JSON.stringify(req ?? {}),
+        }),
+        'Probe branch CI timed out',
+      );
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `POST ${path}`));
+      }
+      return (await res.json()) as import('@qwen-code/sdk/daemon').DaemonAutofixCiProbeResponse;
+    },
+
+    async updateAutofixCiConfig(patch, workspaceId) {
+      requireClient(getClient, 'Update branch CI guard config failed');
+      const path = workspaceId
+        ? `/workspaces/${encodeURIComponent(workspaceId)}/autofix-ci/config`
+        : '/autofix-ci/config';
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(createDaemonHeaders(token) as Record<string, string>),
+          },
+          body: JSON.stringify(patch),
+        }),
+        'Update branch CI guard config timed out',
+      );
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `PUT ${path}`));
+      }
+      return (await res.json()) as import('@qwen-code/sdk/daemon').DaemonAutofixCiStatus;
+    },
+
     async listPrLinks(cwd) {
       const client = requireClient(getClient, 'Load PR links failed');
       const path = `/workspaces/${encodeURIComponent(cwd)}/pr-links`;

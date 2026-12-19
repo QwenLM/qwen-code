@@ -82,6 +82,7 @@ import {
   peekSessionCatalogWorkspaceSessions,
 } from '../../session-catalog/session-catalog-store';
 import { StartAutofixPrDialog } from './StartAutofixPrDialog';
+import { MainCiGuardSection } from '../autofixCi/MainCiGuardSection';
 import { canonicalKey, PrLinkGroup, usePrGroups } from './PrLinkGroup';
 import { PrLifecycleControls } from './PrLifecycleControls';
 import styles from './AutofixPrWatchesDialog.module.css';
@@ -189,9 +190,11 @@ export function AutofixPrWatchesDialog({
   targetNonce,
   onError,
 }: AutofixPrWatchesDialogProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const actions = useWorkspaceActions();
-  const { client, baseUrl, token } = useWorkspace();
+  const { client, baseUrl, token, capabilities } = useWorkspace();
+  const ciGuardAvailable =
+    capabilities?.features?.includes('autofix_ci_guard') === true;
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<Group | 'all'>('all');
   const [decisionFilter, setDecisionFilter] = useState<WatchFleetFilter>('all');
@@ -1573,6 +1576,17 @@ export function AutofixPrWatchesDialog({
         />
       )}
       {controls}
+      {ciGuardAvailable && (
+        <MainCiGuardSection
+          enabledCapability={ciGuardAvailable}
+          workspaceId={
+            lockedWorkspace?.primary ? undefined : lockedWorkspace?.id
+          }
+          actions={actions}
+          locale={language}
+          onError={onError}
+        />
+      )}
       {isEmpty && (
         <div className={styles.empty}>
           <span>{t('autofixPrWatches.empty')}</span>

@@ -13,6 +13,7 @@ import {
   type SessionCard,
 } from '../overview/overview-model';
 import type {
+  EventInboxCiGuardAlert,
   EventInboxFilter,
   EventInboxItem,
   EventInboxKind,
@@ -87,13 +88,14 @@ const KIND_RANK: Record<EventInboxKind, number> = {
   sub_session_failed: 2,
   turn_errored: 3,
   daemon_issue: 4,
-  pr_attention: 5,
-  sub_session_completed: 6,
-  turn_completed: 7,
-  pr_merged_cleanup: 8,
-  pr_ready_to_merge: 9,
-  background_running: 10,
-  session_idle_resident: 11,
+  main_ci_guard: 5,
+  pr_attention: 6,
+  sub_session_completed: 7,
+  turn_completed: 8,
+  pr_merged_cleanup: 9,
+  pr_ready_to_merge: 10,
+  background_running: 11,
+  session_idle_resident: 12,
 };
 
 export function createInitialEventInboxEngineState(): EventInboxEngineState {
@@ -259,6 +261,7 @@ export function isEventAcked(
 export interface ReconcileEventInboxInput {
   cards: readonly SessionCard[];
   daemonIssues?: readonly DaemonStatusReportIssue[];
+  ciGuardAlerts?: readonly EventInboxCiGuardAlert[];
   ackMap: Readonly<EventInboxAckMap>;
   now: number;
   /** False while the initial session catalog fetch is still in flight. */
@@ -272,6 +275,7 @@ export function reconcileEventInbox(
   {
     cards,
     daemonIssues = [],
+    ciGuardAlerts = [],
     ackMap,
     now,
     cardsLoaded = true,
@@ -578,13 +582,35 @@ export function reconcileEventInbox(
     });
   }
 
+  // 9. Branch CI guard alerts (main/default-branch CI failure or Draft fix PR).
+  for (const alert of ciGuardAlerts) {
+    const entityKey = `ci-guard:${alert.workspaceCwd}:${alert.branch}`;
+    const id = makeEventInboxId(entityKey, 'main_ci_guard');
+    const edgeTriggered = prev.issuesInitialized && !prev.rawActiveById[id];
+    upsertEvent({
+      id,
+      entityKey,
+      kind: 'main_ci_guard',
+      severity: alert.severity ?? 'p1',
+      inInbox: true,
+      ackable: true,
+      fingerprint: `ci-guard:${alert.branch}:${alert.sig12 ?? alert.reason}:${alert.prNumber ?? ''}`,
+      occurredAt: edgeTriggered
+        ? now
+        : (prev.rawActiveById[id]?.occurredAt ?? now),
+      isLiveEdge: edgeTriggered,
+      occurrences: 1,
+      ciGuardAlert: alert,
+    });
+  }
+
   // Auto-resolve actionable inbox events whose condition no longer holds.
   // Ambient activity entries (`inInbox: false`, such as `background_running`)
   // are omitted so every completed turn does not flood Resolved with noise.
   const newlyResolved: ResolvedInboxItem[] = [];
   for (const [id, oldItem] of Object.entries(prev.rawActiveById)) {
     const domainInitialized =
-      oldItem.kind === 'daemon_issue'
+      oldItem.kind === 'daemon_issue' || oldItem.kind === 'main_ci_guard'
         ? prev.issuesInitialized
         : prev.cardsInitialized;
     if (
@@ -696,7 +722,8 @@ export function matchesEventInboxFilter(
       return (
         item.kind === 'turn_errored' ||
         item.kind === 'sub_session_failed' ||
-        item.kind === 'daemon_issue'
+        item.kind === 'daemon_issue' ||
+        item.kind === 'main_ci_guard'
       );
     case 'completed':
       return (
@@ -706,11 +733,13 @@ export function matchesEventInboxFilter(
       return (
         item.kind === 'pr_attention' ||
         item.kind === 'pr_merged_cleanup' ||
-        item.kind === 'pr_ready_to_merge'
+        item.kind === 'pr_ready_to_merge' ||
+        item.kind === 'main_ci_guard'
       );
     case 'ops':
       return (
         item.kind === 'daemon_issue' ||
+        item.kind === 'main_ci_guard' ||
         item.kind === 'background_running' ||
         item.kind === 'session_idle_resident'
       );
@@ -725,6 +754,9 @@ export function matchesWorkspaceScope(
 ): boolean {
   if (workspaceFilter === '__all__') return true;
   if (item.daemonIssue) return true;
+  if (item.ciGuardAlert) {
+    return item.ciGuardAlert.workspaceCwd === workspaceFilter;
+  }
   if (workspaceFilter === '__standalone__') {
     return item.card?.sourceType === 'standalone';
   }

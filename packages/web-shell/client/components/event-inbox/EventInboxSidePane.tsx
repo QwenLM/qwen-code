@@ -265,6 +265,68 @@ export function EventInboxSidePane({
       );
     }
 
+    if (item.ciGuardAlert) {
+      return (
+        <div
+          className={styles.fallbackCard}
+          data-testid="event-inbox-ci-guard-detail"
+        >
+          <div className={styles.fallbackTitle}>
+            <AlertTriangleIcon size={18} aria-hidden="true" />
+            <span>
+              {t('eventInbox.kind.main_ci_guard')} ·{' '}
+              {item.ciGuardAlert.repoLabel}@{item.ciGuardAlert.branch}
+            </span>
+          </div>
+          <div className={styles.metaRow}>
+            {item.ciGuardAlert.sig12 ? (
+              <Badge variant="secondary">sig {item.ciGuardAlert.sig12}</Badge>
+            ) : null}
+            {item.ciGuardAlert.prNumber ? (
+              <Badge variant="outline">
+                Draft PR #{item.ciGuardAlert.prNumber}
+              </Badge>
+            ) : null}
+          </div>
+          <p className={styles.fallbackMessage}>{item.ciGuardAlert.reason}</p>
+          <div className={styles.fallbackActions}>
+            {item.ciGuardAlert.prUrl ? (
+              <Button type="button" size="sm" asChild>
+                <a
+                  href={item.ciGuardAlert.prUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  Draft PR #{item.ciGuardAlert.prNumber ?? ''}
+                </a>
+              </Button>
+            ) : null}
+            {item.ciGuardAlert.runUrl ? (
+              <Button type="button" size="sm" variant="outline" asChild>
+                <a
+                  href={item.ciGuardAlert.runUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  CI Run
+                </a>
+              </Button>
+            ) : null}
+            {item.ackable && !isResolved ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onDoneAndNext(item)}
+              >
+                {t('eventInbox.side.doneAndNext')}
+              </Button>
+            ) : null}
+          </div>
+        </div>
+      );
+    }
+
     if (!card) return null;
 
     if (embedCheck && !embedCheck.ok) {

@@ -690,4 +690,43 @@ describe('event-inbox-model', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('tracks main_ci_guard alerts, scopes them by workspace, filters under error/pr/ops, and auto-resolves on recovery', () => {
+    const t0 = 1_700_000_000_000;
+    const s0 = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [],
+      ciGuardAlerts: [
+        {
+          workspaceCwd: '/repo/alpha',
+          repoLabel: 'acme/alpha',
+          branch: 'main',
+          sig12: 'deadbeef1234',
+          reason: 'Unit tests failed on main',
+          prNumber: 91,
+          prUrl: 'https://github.com/acme/alpha/pull/91',
+        },
+      ],
+      ackMap: {},
+      now: t0,
+    });
+    expect(s0.activeItems).toHaveLength(1);
+    const alertItem = s0.activeItems[0]!;
+    expect(alertItem.kind).toBe('main_ci_guard');
+    expect(matchesEventInboxFilter(alertItem, 'error')).toBe(true);
+    expect(matchesEventInboxFilter(alertItem, 'pr')).toBe(true);
+    expect(matchesEventInboxFilter(alertItem, 'ops')).toBe(true);
+    expect(matchesWorkspaceScope(alertItem, '/repo/alpha')).toBe(true);
+    expect(matchesWorkspaceScope(alertItem, '/repo/beta')).toBe(false);
+
+    // Branch recovers -> alert auto-resolves into resolvedItems.
+    const s1 = reconcileEventInbox(s0, {
+      cards: [],
+      ciGuardAlerts: [],
+      ackMap: {},
+      now: t0 + 60_000,
+    });
+    expect(s1.activeItems).toHaveLength(0);
+    expect(s1.resolvedItems[0]?.item.kind).toBe('main_ci_guard');
+    expect(s1.resolvedItems[0]?.reason).toBe('auto_resolved');
+  });
 });

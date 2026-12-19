@@ -954,6 +954,20 @@ export interface DaemonWorkspaceActions
     workspaceIds: ReadonlyArray<string>,
   ): Promise<ReadonlyMap<string, DaemonAutofixPrWatchBatchEntry>>;
 
+  /** Branch CI guard (`autofix_ci_guard` capability). */
+  getAutofixCiStatus?(
+    workspaceId?: string,
+    branch?: string,
+  ): Promise<import('@qwen-code/sdk/daemon').DaemonAutofixCiStatus>;
+  probeAutofixCi?(
+    req?: import('@qwen-code/sdk/daemon').DaemonAutofixCiProbeRequest,
+    workspaceId?: string,
+  ): Promise<import('@qwen-code/sdk/daemon').DaemonAutofixCiProbeResponse>;
+  updateAutofixCiConfig?(
+    patch: import('@qwen-code/sdk/daemon').DaemonAutofixCiConfigPatch,
+    workspaceId?: string,
+  ): Promise<import('@qwen-code/sdk/daemon').DaemonAutofixCiStatus>;
+
   /** Workspace-scoped prompt/shell input history (`workspace_input_history`). */
   loadInputHistory(opts: {
     kind: DaemonInputHistoryKind;
