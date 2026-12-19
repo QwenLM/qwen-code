@@ -27,7 +27,10 @@ import {
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   MAX_SCHEDULED_TASK_DELIVERIES,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
-import { SESSION_PR_URL_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SESSION_PR_URL_MAX_LENGTH,
+  canonicalSessionPrUrl,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   MAX_CONCURRENT_SUB_SESSION_QUERIES,
   MAX_SUB_SESSION_QUERY_TASK_IDS,
@@ -68,8 +71,10 @@ import type {
   BridgePendingInteraction,
   MidTurnQueueEntry,
   PendingPromptEntry,
+  SessionPrInfo,
   SessionRetryStatus,
 } from './bridgeTypes.js';
+import type { ModelRouteHealthEvent } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
 import {
   clearSessionRetryStatus,
   parseRetryStatusNotification,
@@ -77,7 +82,11 @@ import {
   RETRY_STATUS_NOTIFICATION_METHOD,
   updateSessionRetryStatus,
 } from './retry-status.js';
-import { SERVE_CONTROL_EXT_METHODS } from './status.js';
+import {
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+  parseModelRouteHealthNotification,
+  SERVE_CONTROL_EXT_METHODS,
+} from './status.js';
 import {
   isWorkflowAncestorTrustResponse,
   parseWorkflowAncestorTrustRequest,
@@ -792,6 +801,8 @@ export interface BridgeClientSessionEntry {
   sessionId: string;
   workspaceCwd: string;
   effectiveCwd: string;
+  displayName?: string;
+  prs?: SessionPrInfo[];
   parentSessionId?: string;
   sourceType?: string;
   sourceId?: string;
@@ -869,6 +880,8 @@ export interface BridgeClientSessionEntry {
    * change that tightened permissions: permission requests are refused.
    */
   workspaceChangeFence?: number;
+  /** Prompt id whose cancellation has already been broadcast. */
+  cancelBroadcastPromptId?: string;
   closing?: boolean;
   cwdChangeEpoch?: number;
 }
@@ -916,6 +929,9 @@ function ownsActivePrompt(
   entry: BridgeClientSessionEntry,
   promptId: string,
 ): boolean {
+  if (entry.workspaceChangeFence !== undefined) return false;
+  if (entry.cancelBroadcastPromptId === promptId) return false;
+  if (entry.closing === true) return false;
   return (
     entry.backgroundTurn?.turnId === promptId ||
     (entry.promptActive === true && entry.activePromptId === promptId)
@@ -1170,6 +1186,10 @@ export class BridgeClient implements Client {
       timestamp: string,
     ) => void,
     private readonly onQuerySubSessions?: BridgeOptions['onQuerySubSessions'],
+    private readonly onModelRouteHealth?: (
+      event: ModelRouteHealthEvent,
+    ) => void,
+    private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1863,6 +1883,64 @@ export class BridgeClient implements Client {
       method === SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask
     ) {
       return this.handleCreateCurrentSessionScheduledTask(params);
+    }
+    if (method === SERVE_CONTROL_EXT_METHODS.updateAutofixWatch) {
+      if (!this.onUpdateAutofixWatch) throw RequestError.methodNotFound(method);
+      const {
+        callerSessionId,
+        promptId,
+        action,
+        prUrl,
+        task,
+        autonomous,
+        takeOver,
+      } = params;
+      if (
+        typeof callerSessionId !== 'string' ||
+        !callerSessionId ||
+        !this.ownsSession(callerSessionId) ||
+        typeof promptId !== 'string' ||
+        !promptId ||
+        (action !== 'register' && action !== 'disable') ||
+        typeof prUrl !== 'string' ||
+        !prUrl ||
+        prUrl.length > 2048 ||
+        typeof task !== 'string' ||
+        !/^[0-9a-f]{12}$/.test(task) ||
+        typeof autonomous !== 'boolean' ||
+        (takeOver !== undefined && typeof takeOver !== 'boolean') ||
+        (takeOver !== undefined && action !== 'disable')
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid watch registration',
+        );
+      }
+      const entry = this.resolveEntry(callerSessionId);
+      const assertCallerPromptActive = () => {
+        if (
+          !entry ||
+          entry.sessionId !== callerSessionId ||
+          this.resolveEntry(callerSessionId) !== entry ||
+          !ownsActivePrompt(entry, promptId)
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            'The caller session does not own the active prompt',
+          );
+        }
+      };
+      assertCallerPromptActive();
+      await this.onUpdateAutofixWatch({
+        callerSessionId,
+        action,
+        prUrl,
+        task,
+        autonomous,
+        ...(takeOver === true ? { takeOver: true } : {}),
+        assertCallerPromptActive,
+      });
+      return { ok: true, task };
     }
     if (method === SERVE_CONTROL_EXT_METHODS.liveCaptureScreenContext) {
       return this.handleLiveScreenContextCapture(params);
@@ -3222,6 +3300,13 @@ export class BridgeClient implements Client {
       });
       return;
     }
+    if (method === MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD) {
+      const event = parseModelRouteHealthNotification(params);
+      if (event) {
+        this.onModelRouteHealth?.(event);
+      }
+      return;
+    }
     if (method === ACTIVE_WORK_NOTIFICATION_METHOD) {
       const snapshot = parseActiveWorkSnapshot(params);
       if (snapshot) {
@@ -3501,6 +3586,9 @@ export class BridgeClient implements Client {
         return;
       const entry = this.resolveEntry(sessionId);
       if (!entry) return;
+      if (params['titleSource'] !== 'auto' || entry.displayName === undefined) {
+        entry.displayName = title;
+      }
       // The child appends the automatic title as a `custom_title` record to
       // the session's JSONL — the same file the persisted catalog scan reads
       // — before notifying, so this is a daemon-observed catalog change. The
@@ -3564,8 +3652,41 @@ export class BridgeClient implements Client {
       ) {
         return;
       }
+      const action = params['action'];
+      if (action !== undefined && action !== 'bind' && action !== 'unbind') {
+        return;
+      }
       const entry = this.resolveEntry(sessionId);
       if (!entry || !this.ownsSession(sessionId)) return;
+      if (action === 'unbind' && entry.prs) {
+        const targetCanonical = canonicalSessionPrUrl(url);
+        const next = entry.prs.filter(
+          (p) =>
+            !(
+              p.number === number &&
+              canonicalSessionPrUrl(p.url) === targetCanonical
+            ),
+        );
+        if (next.length !== entry.prs.length) {
+          entry.prs = next;
+          this.onSessionCatalogChanged?.();
+          try {
+            entry.events.publish({
+              type: 'session_metadata_updated',
+              data: {
+                sessionId,
+                ...(entry.displayName !== undefined
+                  ? { displayName: entry.displayName }
+                  : {}),
+                prs: entry.prs,
+              },
+            });
+          } catch {
+            /* bus already closed */
+          }
+          return;
+        }
+      }
       this.onSessionCatalogChanged?.();
       return;
     }

@@ -8,6 +8,7 @@ import type { ReactNode } from 'react';
 import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import type {
   DaemonAgentMutationResult,
+  DaemonAutofixPrWatch,
   DaemonAuthProviderId,
   DaemonAuthProviderCatalog,
   DaemonAuthProviderInstallRequest,
@@ -39,6 +40,7 @@ import type {
   DaemonGeneratedAgentContent,
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
+  DaemonModelHealthResponse,
   ExtensionMutationResponse,
   ExtensionInteractionResponse,
   ExtensionInteractionResponseResult,
@@ -174,6 +176,12 @@ export interface DaemonWorkspaceProviderProps {
    * omitted the client uses the default REST+SSE transport.
    */
   transport?: import('@qwen-code/sdk/daemon').DaemonTransport;
+  /**
+   * Custom `fetch` implementation used for daemon HTTP, SSE, and health-probe
+   * requests when the embedding host relays traffic instead of letting the
+   * browser reach the daemon directly.
+   */
+  fetch?: typeof globalThis.fetch;
   children: ReactNode;
 }
 
@@ -532,67 +540,7 @@ export interface DaemonGoalList {
   droppedCount: number;
 }
 
-/**
- * One `/autofix-pr` watch of a workspace's clone, as `qwen autofix-pr status`
- * lists it (`GET /autofix-pr/watches`, advertised as `autofix_pr_watches`).
- */
-export interface DaemonAutofixPrWatch {
-  strict?: boolean;
-  activity?: {
-    events: Array<{ kind: string; at: string }>;
-    lastFix?: { kind: string; at: string };
-  };
-  pr: number;
-  /** `<owner>/<repo>`. */
-  repo: string;
-  host: string;
-  url: string;
-  headRefName: string;
-  /** The PR head the watch knows of. */
-  headSha: string;
-  pushes: number;
-  maxPushes: number;
-  /** The session that owns the watch: maybe no session of this daemon. */
-  session: string;
-  preparedAt: string | null;
-  /** The last run of the watch's own gate. */
-  lastCheck: string | null;
-  /** Whether `lastCheck` is within two of the watch's intervals. */
-  checkedRecently: boolean;
-  /** The last round's snapshot. */
-  lastRound: string | null;
-  /** The gate saw the PR end, and the watch was not cleaned up. */
-  stopped: 'merged' | 'closed' | null;
-  /** The task `schedule` recorded, or null for a `--once` round. */
-  watch: {
-    every: number;
-    reply: boolean;
-    resolve?: boolean;
-    instructions: string;
-    task?: string;
-  } | null;
-  /** Watch settings preserved when `cleanup` ended a watch while keeping its
-   * worktree, without the ended `task` id. */
-  lastWatch?: {
-    every: number;
-    reply: boolean;
-    resolve?: boolean;
-    instructions: string;
-  } | null;
-  /** A `cleanup` that kept the worktree ended the watch. */
-  ended: { at: string; reason: string } | null;
-  /** Items the watch left for a person, newest last. */
-  needsHuman: Array<{ sha: string; at: string; text: string }>;
-  worktreeExists: boolean;
-  /** True when the watch operates directly in the user's checkout (`--in-place`). */
-  inPlace?: boolean;
-  /** A background fix's attempt: `fresh` while it has not ended. */
-  fix: {
-    attempt: string | null;
-    startedAt: string | null;
-    fresh: boolean;
-  } | null;
-}
+export type { DaemonAutofixPrWatch };
 
 /** The `GET /autofix-pr/watches` payload. */
 export interface DaemonAutofixPrWatchList {
@@ -612,6 +560,35 @@ export interface DaemonAutofixPrWatchList {
 export type DaemonAutofixPrWatchBatchEntry =
   | { ok: true; list: DaemonAutofixPrWatchList }
   | { ok: false; error: string };
+
+/** Engine-level diagnostics for one PR watch state file, read-only. */
+export interface DaemonPrWatchDiagnosticEntry {
+  key: string;
+  observedAt?: string;
+  detailObservedAt?: string;
+  state?: 'open' | 'merged' | 'closed';
+  checks?: 'passing' | 'failing' | 'pending' | 'none';
+  eval?: {
+    awaitingBaseline?: 'all' | 'checks';
+    checksPending?: boolean;
+    checksAwaitedSince?: string | null;
+    conflicting?: boolean;
+  };
+  ended: boolean;
+  pendingCount: number;
+  pendingKinds: string[];
+}
+
+/** The `GET /autofix-pr/watch-diagnostics` payload. */
+export interface DaemonPrWatchDiagnosticsSnapshot {
+  v: 1;
+  now: string;
+  watches: DaemonPrWatchDiagnosticEntry[];
+  unreadableCount: number;
+  invalidCount: number;
+  truncated: boolean;
+  unavailable?: true;
+}
 
 /** Input history kinds persisted per workspace on the daemon. */
 export type DaemonInputHistoryKind = 'prompt' | 'shell';
@@ -788,6 +765,11 @@ export interface DaemonWorkspaceActions
     options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport>;
 
+  // Daemon-wide model route health (dual-source: provider + local)
+  loadDaemonModelHealth?(options?: {
+    refresh?: boolean;
+  }): Promise<DaemonModelHealthResponse>;
+
   // Token-usage dashboard (read-only)
   loadUsageDashboard(opts?: {
     range?: DaemonUsageRange;
@@ -930,6 +912,9 @@ export interface DaemonWorkspaceActions
   /** The `/autofix-pr` watches of a workspace's clone; `workspaceId` as for
    * `listScheduledTasks`. Only to a daemon advertising `autofix_pr_watches`. */
   listAutofixPrWatches(workspaceId?: string): Promise<DaemonAutofixPrWatchList>;
+  /** Read-only engine diagnostics for the daemon's native PR watch store.
+   * Resolves `null` when the daemon does not expose the endpoint. */
+  getPrWatchDiagnostics?(): Promise<DaemonPrWatchDiagnosticsSnapshot | null>;
   listPrLinks?(cwd: string): Promise<{
     links: Array<{
       url: string;

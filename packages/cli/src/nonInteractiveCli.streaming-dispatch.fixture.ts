@@ -105,7 +105,6 @@ export async function probeStreamingDispatchGate(
   const { config, settings, llmClient, executeToolCallMock } = deps;
   vi.mocked(config.getMaxToolCalls).mockReturnValue(row.maxToolCalls);
   Object.assign(config, {
-    isEventBusAgentLoopEnabled: vi.fn(() => true),
     isStreamingToolDispatchEnabled: vi.fn(() => true),
     getSessionExecutionEngine: vi.fn(() => undefined),
   });

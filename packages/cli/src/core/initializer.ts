@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Config } from '@qwen-code/qwen-code-core';
+import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { logIdeConnection } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
-  IdeClient,
   IdeConnectionEvent,
   IdeConnectionType,
-  logIdeConnection,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { type LoadedSettings } from '../config/settings.js';
 import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersScope.js';
 import { performInitialAuth } from './auth.js';

@@ -18,15 +18,15 @@
  * supplies it when projecting.
  */
 
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import { getExtensionDisplayName } from '@qwen-code/qwen-code-core/extension/i18n.js';
+import { findProviderByCredentials } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { resolveMetadataKey } from '@qwen-code/qwen-code-core/providers/provider-config.js';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
-  CompressionStatus,
-  findProviderByCredentials,
-  getExtensionDisplayName,
   getMCPServerStatus,
   MCPServerStatus,
-  resolveMetadataKey,
-  uiTelemetryService,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
 import type {
   Config,
   SessionMetrics,
@@ -145,7 +145,6 @@ export function projectAbout(systemInfo: Record<string, unknown>): string {
   const modelVersion = String(systemInfo['modelVersion'] ?? '');
   addField('Model', modelVersion);
   addField('Fast Model', String(systemInfo['fastModel'] ?? '') || modelVersion);
-  addField('Agent Loop', String(systemInfo['agentLoop'] ?? ''));
   addField('Session ID', String(systemInfo['sessionId'] ?? ''));
   addField('Sandbox', String(systemInfo['sandboxEnv'] ?? ''));
   const proxy = systemInfo['proxy'] as string | undefined;

@@ -7,7 +7,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { setLanguageAsync, t } from './index.js';
+import { ToolDisplayNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { localizeToolDisplayName, setLanguageAsync, t } from './index.js';
 import { SUPPORTED_LANGUAGES } from './languages.js';
 import { MUST_TRANSLATE_KEYS } from '@qwen-code/serve/support/i18n/mustTranslateKeys.js';
 import type { TranslationDict } from './translationDict.js';
@@ -38,15 +39,19 @@ const FORK_COMMAND_REQUIRED_KEYS = [
 
 const PR_COMMAND_REQUIRED_KEYS = [
   'Bind a GitHub pull request to this session',
-  'Usage: /pr <number | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]',
   'No PRs bound to this session.',
   'Bound PRs: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.',
   'Bound PR #{{number}} to this session: {{url}}',
   'PR #{{number}} is already bound to this session: {{url}}',
   'Failed to bind PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}',
+  'PR #{{number}} is not bound to this session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
 ] as const;
@@ -256,7 +261,6 @@ describe('must-translate locale coverage', () => {
     'translates the AskUserQuestion tool name, recommendation and shortcut hints in %s',
     async (language) => {
       const askUserKeys = [
-        'toolDisplayName.AskUserQuestion',
         '(Recommended)',
         '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select',
         '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel',
@@ -266,6 +270,12 @@ describe('must-translate locale coverage', () => {
       ] as const;
 
       await setLanguageAsync(language.code);
+      const name = ToolDisplayNames.ASK_USER_QUESTION;
+      const badge = localizeToolDisplayName(name).trim();
+      expect(badge).not.toBe('');
+      expect(badge).not.toBe(name);
+      expect(badge).not.toBe(`toolDisplayName.${name}`);
+
       for (const key of askUserKeys) {
         expect(t(key)).not.toBe(key);
       }
