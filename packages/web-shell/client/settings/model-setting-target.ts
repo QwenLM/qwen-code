@@ -712,9 +712,9 @@ function formatEndpointHost(rawUrl: string): string {
   if (!trimmed) return '';
   try {
     const parsed = new URL(trimmed);
-    return parsed.host || trimmed;
+    return parsed.host || '';
   } catch {
-    return trimmed;
+    return '';
   }
 }
 

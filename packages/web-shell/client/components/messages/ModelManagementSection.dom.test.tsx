@@ -2,9 +2,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonModelPreferenceRow } from '@qwen-code/sdk/daemon';
 import type { DaemonWorkspaceProviderStatus } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
 import {
+  buildModelEntries,
   ModelManagementSection,
   type ModelManagementProps,
 } from './ModelManagementSection';
@@ -117,7 +119,7 @@ function closeDetails() {
 
 function radio(container: HTMLElement, name: string) {
   return container.querySelector<HTMLInputElement>(
-    `input[aria-label="${name} · Current"]`,
+    `input[aria-label^="${name} · Current"]`,
   )!;
 }
 
@@ -683,6 +685,18 @@ describe('ModelManagementSection', () => {
       .calls[0][0];
     expect('baseUrl' in arg).toBe(false);
   });
+  it.each([
+    ['workspace', '.qwen/settings.json'],
+    ['user', '~/.qwen/settings.json'],
+  ] as const)('pins the %s delete-impact path', (scope, path) => {
+    const { container } = renderSection({
+      configurations: [
+        { key: 's', authType: 'openai', modelId: 'm', purpose: 'chat', scope },
+      ],
+    });
+    chooseAction(container, 'm', 'Delete');
+    expect(deleteDialog()!.querySelector('code')?.textContent).toBe(path);
+  });
 });
 
 describe('host model management controls', () => {
@@ -833,7 +847,9 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
         '[data-testid="model-management-other-workspace"]',
       ),
     ).not.toBeNull();
-    expect(container.textContent).not.toContain('Current');
+    // This PR renamed the column to "Current", so the word is present as a
+    // header; what must stay absent is any row flagged as the current model.
+    expect(container.querySelector('[data-current="true"]')).toBeNull();
     expect(
       Array.from(container.querySelectorAll('button')).some(
         (button) => button.textContent?.trim() === '+ Add Model',
@@ -874,6 +890,46 @@ describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
     );
     expect(container.textContent).not.toContain('qwen-oauth');
   });
+  const OAUTH: DaemonModelPreferenceRow = {
+    key: 'pref-oauth',
+    modelId: 'coder-model',
+    authType: 'qwen-oauth',
+    name: 'coder-model',
+    isCurrent: false,
+    contextLimit: 0,
+    locked: [],
+    values: {
+      user: {},
+      workspace: {},
+      userEffective: {},
+      effective: {},
+      inherited: { user: {}, workspace: {} },
+    },
+    sources: { contextWindow: 'model', enabled: 'model', effort: 'model' },
+    inheritedSources: {
+      user: { contextWindow: 'model', enabled: 'model', effort: 'model' },
+      workspace: { contextWindow: 'model', enabled: 'model', effort: 'model' },
+    },
+  };
+  it.each([false, true])('OAuth preference row current=%s', (isCurrent) => {
+    const joinable = providers();
+    joinable[0].models[0].preferenceKey = 'pref-gpt';
+    const models = [{ ...OAUTH, isCurrent }];
+    const { container } = renderSection({
+      providers: joinable,
+      defaults: {
+        scope: 'user',
+        onSave: vi.fn(),
+        data: { workspaceWritable: true, models },
+      },
+    });
+    expect(container.textContent?.includes('qwen-oauth')).toBe(isCurrent);
+    // The section pre-filters the same rows, so only a direct call pins this one.
+    const entries = buildModelEntries(joinable, [], undefined, models);
+    expect(entries.some((entry) => entry.host === 'qwen-oauth')).toBe(
+      isCurrent,
+    );
+  });
 });
 
 describe('Current column semantics and disabled states', () => {
@@ -905,7 +961,7 @@ describe('Current column semantics and disabled states', () => {
     // Provider configuration and delete menu remain accessible while only switching is blocked.
     expect(actionsButton(container, 'GPT-4o')?.disabled).toBe(false);
     act(() => {
-      dsRadio.dispatchEvent(new Event('change', { bubbles: true }));
+      dsRadio.click();
     });
     expect(onSelectModel).not.toHaveBeenCalled();
   });
@@ -926,5 +982,21 @@ describe('Current column semantics and disabled states', () => {
       selectionHint: hint,
     });
     expect(emptyContainer.querySelector('[role="status"]')).toBeNull();
+  });
+  it('blocks selecting a provider-listed vision-only model', () => {
+    const configured = providers();
+    configured[0].models[1].configurationKey = 'vision';
+    const { container, props } = renderSection({
+      providers: configured,
+      configurations: [
+        { key: 'vision', authType: 'openai', modelId: 'ds', purpose: 'vision' },
+      ],
+    });
+    expect(container.textContent).toContain('Vision');
+    const visionRadio = radio(container, 'DeepSeek V4');
+    expect(visionRadio.disabled).toBe(true);
+    expect(visionRadio.title).toContain('Configured for Vision only');
+    act(() => visionRadio.click());
+    expect(props.onSelectModel).not.toHaveBeenCalled();
   });
 });

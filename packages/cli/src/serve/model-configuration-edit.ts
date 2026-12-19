@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   resolveProviderProtocol,
@@ -23,6 +22,7 @@ import {
   modelEntries,
   modelKey,
 } from './model-configuration.js';
+import { resolveDefaultBaseUrl } from './model-connection-probe.js';
 import { isBlockedAuthProviderHost } from './server/auth-provider-helpers.js';
 import type { WorkspaceSettingsWrite } from './workspace-service/types.js';
 
@@ -314,6 +314,7 @@ function applyPatchToModel(
 
   if (patch.purpose !== undefined) {
     const wasImageOnly = updated.imageOnly === true;
+    const hadSupportsImageGeneration = updated.supportsImageGeneration === true;
     delete updated.fastOnly;
     delete updated.visionOnly;
     delete updated.imageOnly;
@@ -324,7 +325,7 @@ function applyPatchToModel(
       updated.imageOnly = true;
       updated.supportsImageGeneration = true;
     } else {
-      if (wasImageOnly) {
+      if (wasImageOnly && !hadSupportsImageGeneration) {
         delete updated.supportsImageGeneration;
       }
       if (patch.purpose === 'fast') {
@@ -361,14 +362,7 @@ function resolvePreferenceEndpoint(
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
   if (explicitBaseUrl) return explicitBaseUrl;
-  if (authType === AuthType.USE_OPENAI) {
-    return (
-      env['OPENAI_BASE_URL']?.trim() ||
-      loaded.merged.security?.auth?.baseUrl?.trim() ||
-      DEFAULT_OPENAI_BASE_URL
-    );
-  }
-  return undefined;
+  return resolveDefaultBaseUrl(authType, loaded, env);
 }
 
 export function planModelConfigurationPatch(
@@ -512,23 +506,27 @@ export function planModelConfigurationPatch(
     (oldBaseUrl ?? '') !== (newBaseUrl ?? '') || oldAuthType !== nextAuthType;
 
   if (routeChanged) {
-    const rawPrefs = scopeFile.originalSettings.model?.preferences;
-    if (rawPrefs && typeof rawPrefs === 'object') {
-      const oldResolvedKey = getModelPreferenceKey(
-        oldAuthType,
-        match.model.id,
-        resolvePreferenceEndpoint(oldAuthType, oldBaseUrl, loaded, env),
-      );
-      const oldExplicitKey = getModelPreferenceKey(
-        oldAuthType,
-        match.model.id,
-        oldBaseUrl || undefined,
-      );
-      const newResolvedKey = getModelPreferenceKey(
-        nextAuthType,
-        match.model.id,
-        resolvePreferenceEndpoint(nextAuthType, newBaseUrl, loaded, env),
-      );
+    const oldResolvedKey = getModelPreferenceKey(
+      oldAuthType,
+      match.model.id,
+      resolvePreferenceEndpoint(oldAuthType, oldBaseUrl, loaded, env),
+    );
+    const oldExplicitKey = getModelPreferenceKey(
+      oldAuthType,
+      match.model.id,
+      oldBaseUrl || undefined,
+    );
+    const newResolvedKey = getModelPreferenceKey(
+      nextAuthType,
+      match.model.id,
+      resolvePreferenceEndpoint(nextAuthType, newBaseUrl, loaded, env),
+    );
+    const scopes = [SettingScope.User, SettingScope.Workspace];
+    for (const prefScope of scopes) {
+      const prefFile = loaded.forScope(prefScope);
+      if (prefScope === SettingScope.Workspace && !loaded.isTrusted) continue;
+      const rawPrefs = prefFile.originalSettings.model?.preferences;
+      if (!rawPrefs || typeof rawPrefs !== 'object') continue;
       const sourceKey = Object.hasOwn(rawPrefs, oldResolvedKey)
         ? oldResolvedKey
         : oldExplicitKey !== oldResolvedKey &&
@@ -540,11 +538,24 @@ export function planModelConfigurationPatch(
         sourceKey !== newResolvedKey &&
         !Object.hasOwn(rawPrefs, newResolvedKey)
       ) {
+        const stillHasOldRoute = modelEntries(loaded).some(
+          (entry) =>
+            entry.scope === prefScope &&
+            !(
+              entry.scope === scope &&
+              entry.provider === provider &&
+              entry.index === index
+            ) &&
+            entry.authType === oldAuthType &&
+            entry.model.id === match.model.id &&
+            (entry.model.baseUrl ?? '') === (oldBaseUrl ?? ''),
+        );
+        if (stillHasOldRoute) continue;
         const nextPrefs = { ...rawPrefs };
         nextPrefs[newResolvedKey] = rawPrefs[sourceKey];
         delete nextPrefs[sourceKey];
         writes.push({
-          scope,
+          scope: prefScope,
           key: 'model.preferences',
           value: nextPrefs,
         });
@@ -553,26 +564,32 @@ export function planModelConfigurationPatch(
   }
 
   if ((oldBaseUrl ?? '') !== (newBaseUrl ?? '')) {
-    const scopeOriginalModel = scopeFile.originalSettings.model;
-    const scopeResolvedModel = scopeFile.settings.model;
-    const selectedAuth =
-      scopeFile.settings.security?.auth?.selectedType ??
-      loaded.merged.security?.auth?.selectedType;
-    const authMatches =
-      selectedAuth === undefined ||
-      selectedAuth === oldAuthType ||
-      (isOpenAiFamily(selectedAuth) && isOpenAiFamily(oldAuthType));
-    if (
-      authMatches &&
-      scopeOriginalModel?.name !== undefined &&
-      scopeResolvedModel?.name === match.model.id &&
-      (scopeResolvedModel.baseUrl ?? '') === (oldBaseUrl ?? '')
-    ) {
-      writes.push({
-        scope,
-        key: 'model.baseUrl',
-        value: newBaseUrl ?? '',
-      });
+    for (const selectionScope of [SettingScope.User, SettingScope.Workspace]) {
+      if (selectionScope === SettingScope.Workspace && !loaded.isTrusted) {
+        continue;
+      }
+      const selectionFile = loaded.forScope(selectionScope);
+      const scopeOriginalModel = selectionFile.originalSettings.model;
+      const scopeResolvedModel = selectionFile.settings.model;
+      const selectedAuth =
+        selectionFile.settings.security?.auth?.selectedType ??
+        loaded.merged.security?.auth?.selectedType;
+      const authMatches =
+        selectedAuth === undefined ||
+        selectedAuth === oldAuthType ||
+        (isOpenAiFamily(selectedAuth) && isOpenAiFamily(oldAuthType));
+      if (
+        authMatches &&
+        scopeOriginalModel?.name !== undefined &&
+        scopeResolvedModel?.name === match.model.id &&
+        (scopeResolvedModel.baseUrl ?? '') === (oldBaseUrl ?? '')
+      ) {
+        writes.push({
+          scope: selectionScope,
+          key: 'model.baseUrl',
+          value: newBaseUrl ?? '',
+        });
+      }
     }
   }
 

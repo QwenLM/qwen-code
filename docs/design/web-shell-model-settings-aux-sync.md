@@ -33,7 +33,7 @@ Four concrete defects affect auxiliary model and reasoning settings in Web Shell
 
 ### 1. `advisorModel` Empty-State Semantics
 
-- `packages/web-shell/client/components/messages/SettingsMessage.tsx` (`formatValue`): render empty `advisorModel` as `t('model.disabled')`, matching `imageModel`, while keeping empty `compactionModel` as `t('model.useMain')`.
+- `packages/web-shell/client/components/messages/settings/settings-formatting.ts` (`formatValue`): render empty `advisorModel` as `t('model.disabled')`, matching `imageModel` and `voiceModel`, keep empty `compactionModel` and `fastModel` as `t('model.useMain')`, and render empty `visionModel` as `t('model.autoVision')`.
 - `packages/web-shell/client/settings/model-setting-target.ts` (`buildModelDialogCatalogs`) and `packages/web-shell/client/App.tsx`: accept `disabledLabel: t('model.disabled')` and use it for the `{ id: '' }` entry of `advisorModels`.
 
 ### 2. In-Place REST Persistence and Live Runtime Hot-Sync for `fastModel` and `compactionModel`
@@ -58,7 +58,7 @@ Four concrete defects affect auxiliary model and reasoning settings in Web Shell
 - In `packages/cli/src/serve/routes/workspace-settings.ts`:
   - `optionsForWebShellSetting` prepends `{ value: 'none', label: 'Off' }` to `model.reasoningEffort` options in `GET /workspace/settings` and `GET /workspaces/:workspace/settings`.
   - `validateWebShellSettingValue` validates `model.reasoningEffort` against the Web Shell option set (accepting `'none'` and listing `none` in invalid-value error messages) in both primary and workspace-qualified `POST` handlers.
-- In `packages/web-shell/client/components/messages/SettingsMessage.tsx`:
+- In `packages/web-shell/client/components/messages/settings/settings-formatting.ts`:
   - `formatSettingOption` and `formatValue` localize `model.reasoningEffort === 'none'` via the existing `t('reasoning.effort.none')` key across all Web Shell locales.
 
 ### 4. Clean Formatting and Full Tooltips for Auxiliary Models and `modelFallbacks`
@@ -67,7 +67,7 @@ Four concrete defects affect auxiliary model and reasoning settings in Web Shell
   - `formatAuxModelValue(raw, lookup)`: matches persisted `authType:modelId`, `authType:modelId\0baseUrl`, bare IDs, or role selectors against `providers` and `configurations` from `modelManagementSectionProps` (reusing display name when uniquely resolved), falls back to stripping known `AuthType` prefixes while preserving colon-bearing model IDs (e.g. `gpt-4o:online`), and appends ` · <host>` when pinned to a `baseUrl` (stripping URL credentials and path).
   - `formatModelFallbacksValue(raw, lookup)`: formats comma-separated or array fallback entries with readable names joined by `', '`.
   - `formatSubDialogTooltip(key, value)`: returns the full non-empty value with `\0` replaced by `' · '` for the HTML `title` attribute.
-- In `SettingsMessage.tsx`, pass `modelManagementSectionProps` to `formatValue`, attach `title` on the `SUB_DIALOG_KEYS` button, remove the 24-character truncation, and wrap the button label in `<span className="truncate">` inside `<Button className="max-w-[260px] min-w-0">` so flex buttons ellipsize cleanly.
+- `SettingsMessage.tsx` passes `modelManagementSectionProps` into `formatValue` as the model value lookup; the `SUB_DIALOG_KEYS` button itself lives in `packages/web-shell/client/components/messages/settings/SettingsPageRowItem.tsx`, where it carries `title`, drops the 24-character truncation, and wraps the label in `<span className="truncate">` inside `<Button className="max-w-[260px] min-w-0">` so flex buttons ellipsize cleanly.
 
 ## Constraints and Risks
 

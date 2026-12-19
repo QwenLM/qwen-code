@@ -63,7 +63,7 @@ Three UX gaps affected the `Settings → Model` table (`ModelManagementSection` 
 
 ## Constraints and Risks
 
-- **File-size ratchets**: `SettingsMessage.tsx` exceeds 2,000 lines; keeping model-defaults lifecycle and dialog primitives in `ModelPreferencesSection.tsx` / `ModelManagementSection.tsx` and pure filtering helpers in `settings-search.ts` keeps `SettingsMessage.tsx` net growth below the +80 line advisory threshold.
+- **File-size ratchets**: `SettingsMessage.tsx` is 1,129 lines, below the 2,000-line soft target (base 1,015, net +114), so the +80-line advisory does not apply to it. Keeping model-defaults lifecycle and dialog primitives in `ModelPreferencesSection.tsx` / `ModelManagementSection.tsx` and pure filtering helpers in `settings-search.ts` is what keeps the orchestrator from approaching that ceiling.
 - **Older daemons without `workspace_model_preferences`**: `modelPreferencesWorkspaceCwd` is `undefined`, so `WorkspaceModelDefaultsBridge` does not mount, `useWorkspace()` is not called, top search still matches configured models and keywords, and `modifiedCount` adds `0`.
 - **Host-level panel exits**: Leaving Settings via `App.tsx`'s top-level Back button or sidebar rail occurs outside `SettingsMessage` and is intentionally not intercepted in S3 because `App.tsx` is outside S3's file boundary.
 

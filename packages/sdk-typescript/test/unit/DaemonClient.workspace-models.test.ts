@@ -10,11 +10,23 @@ import {
   DaemonHttpError,
 } from '../../src/daemon/DaemonClient.js';
 
+const BASE_URL = 'http://127.0.0.1:4170';
+const WS_MODELS_URL = `${BASE_URL}/workspaces/%2Fwork%2Fsecondary/models`;
+const WS_MODELS_TEST_URL = `${WS_MODELS_URL}/test`;
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+function makeClient(fetchMock: ReturnType<typeof vi.fn>): DaemonClient {
+  return new DaemonClient({ baseUrl: BASE_URL, fetch: fetchMock });
+}
+
+function requestInit(fetchMock: ReturnType<typeof vi.fn>, index: number) {
+  return fetchMock.mock.calls[index] as [string, RequestInit];
 }
 
 describe('WorkspaceDaemonClient model configuration routes', () => {
@@ -32,10 +44,7 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
         ],
       }),
     );
-    const client = new DaemonClient({
-      baseUrl: 'http://127.0.0.1:4170',
-      fetch: fetchMock,
-    });
+    const client = makeClient(fetchMock);
 
     const result = await client
       .workspaceByCwd('/work/secondary')
@@ -44,9 +53,7 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
     expect(result.models).toHaveLength(1);
     expect(result.models[0]?.modelId).toBe('secondary-model');
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[0]).toBe(
-      'http://127.0.0.1:4170/workspaces/%2Fwork%2Fsecondary/models',
-    );
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(WS_MODELS_URL);
   });
 
   it('routes updateModelContextWindow to PATCH /workspaces/:workspace/models with clientId and body', async () => {
@@ -62,10 +69,7 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
       .mockResolvedValueOnce(
         jsonResponse({ error: 'Model configuration changed' }, 409),
       );
-    const client = new DaemonClient({
-      baseUrl: 'http://127.0.0.1:4170',
-      fetch: fetchMock,
-    });
+    const client = makeClient(fetchMock);
     const key = 'b'.repeat(64);
 
     const updated = await client
@@ -77,10 +81,8 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
       requiresRestart: true,
       runtimeSync: { status: 'applied' },
     });
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(
-      'http://127.0.0.1:4170/workspaces/%2Fwork%2Fsecondary/models',
-    );
+    const [url, init] = requestInit(fetchMock, 0);
+    expect(url).toBe(WS_MODELS_URL);
     expect(init.method).toBe('PATCH');
     expect(JSON.parse(String(init.body))).toEqual({
       key,
@@ -112,10 +114,7 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
         }),
       )
       .mockResolvedValueOnce(jsonResponse({ error: 'Untrusted' }, 403));
-    const client = new DaemonClient({
-      baseUrl: 'http://127.0.0.1:4170',
-      fetch: fetchMock,
-    });
+    const client = makeClient(fetchMock);
     const target = {
       key: 'c'.repeat(64),
       authType: 'openai',
@@ -133,10 +132,8 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
       requiresRestart: false,
       runtimeSync: { status: 'applied' },
     });
-    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(url).toBe(
-      'http://127.0.0.1:4170/workspaces/%2Fwork%2Fsecondary/models',
-    );
+    const [url, init] = requestInit(fetchMock, 0);
+    expect(url).toBe(WS_MODELS_URL);
     expect(init.method).toBe('DELETE');
     expect(JSON.parse(String(init.body))).toEqual(target);
     expect((init.headers as Record<string, string>)['X-Qwen-Client-Id']).toBe(
@@ -186,10 +183,7 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
           message: 'Environment variable SEC_KEY is not set.',
         }),
       );
-    const client = new DaemonClient({
-      baseUrl: 'http://127.0.0.1:4170',
-      fetch: fetchMock,
-    });
+    const client = makeClient(fetchMock);
     const key = 'd'.repeat(64);
 
     const primaryUpdated = await client.updateModelConfiguration(
@@ -203,8 +197,8 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
       { clientId: 'c-primary' },
     );
     expect(primaryUpdated).toMatchObject({ updated: true, key: nextKey });
-    const [pUrl, pInit] = fetchMock.mock.calls[0] as [string, RequestInit];
-    expect(pUrl).toBe('http://127.0.0.1:4170/workspace/models');
+    const [pUrl, pInit] = requestInit(fetchMock, 0);
+    expect(pUrl).toBe(`${BASE_URL}/workspace/models`);
     expect(pInit.method).toBe('PATCH');
     expect(JSON.parse(String(pInit.body))).toEqual({
       key,
@@ -218,8 +212,8 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
       clientId: 'c-primary',
     });
     expect(primaryProbe).toMatchObject({ ok: true, code: 'ok', latencyMs: 55 });
-    const [ptUrl, ptInit] = fetchMock.mock.calls[1] as [string, RequestInit];
-    expect(ptUrl).toBe('http://127.0.0.1:4170/workspace/models/test');
+    const [ptUrl, ptInit] = requestInit(fetchMock, 1);
+    expect(ptUrl).toBe(`${BASE_URL}/workspace/models/test`);
     expect(ptInit.method).toBe('POST');
     expect(JSON.parse(String(ptInit.body))).toEqual({ key: nextKey });
 
@@ -231,10 +225,8 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
         { clientId: 'c-sec' },
       );
     expect(wsUpdated.key).toBe(nextKey);
-    const [wUrl, wInit] = fetchMock.mock.calls[2] as [string, RequestInit];
-    expect(wUrl).toBe(
-      'http://127.0.0.1:4170/workspaces/%2Fwork%2Fsecondary/models',
-    );
+    const [wUrl, wInit] = requestInit(fetchMock, 2);
+    expect(wUrl).toBe(WS_MODELS_URL);
     expect(wInit.method).toBe('PATCH');
     expect((wInit.headers as Record<string, string>)['X-Qwen-Client-Id']).toBe(
       'c-sec',
@@ -248,10 +240,8 @@ describe('WorkspaceDaemonClient model configuration routes', () => {
       code: 'missing_credential',
       envKey: 'SEC_KEY',
     });
-    const [wtUrl, wtInit] = fetchMock.mock.calls[3] as [string, RequestInit];
-    expect(wtUrl).toBe(
-      'http://127.0.0.1:4170/workspaces/%2Fwork%2Fsecondary/models/test',
-    );
+    const [wtUrl, wtInit] = requestInit(fetchMock, 3);
+    expect(wtUrl).toBe(WS_MODELS_TEST_URL);
     expect(wtInit.method).toBe('POST');
     expect(JSON.parse(String(wtInit.body))).toEqual({ key: nextKey });
   });

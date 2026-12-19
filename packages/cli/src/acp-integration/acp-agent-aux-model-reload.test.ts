@@ -229,6 +229,13 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
     await agent.initialize({ protocolVersion: 1, clientCapabilities: {} });
     await agent.newSession({ cwd, mcpServers: [] });
 
+    expect(sessionConfig.setFastModel).toHaveBeenCalledWith(
+      'openai:qwen3-coder-flash',
+    );
+    expect(sessionConfig.setCompactionModel).toHaveBeenCalledWith(
+      'openai:qwen-plus',
+    );
+
     bootstrapConfig.setFastModel.mockClear();
     bootstrapConfig.setCompactionModel.mockClear();
 
@@ -247,6 +254,60 @@ describe('AcpAgent workspaceModelProvidersReload auxiliary model sync', () => {
       'openai:qwen-plus',
     );
     expect(transport.reloadModelProvidersFromDisk).toHaveBeenCalledOnce();
+
+    transport.close();
+    await agentPromise;
+  });
+
+  it('passes undefined to the session config aux setters when the creation reload clears them', async () => {
+    const settingsRecord = {
+      merged: {
+        security: { auth: {} },
+        model: {},
+        experimental: {},
+        fastModel: 'openai:stale-flash',
+        compactionModel: 'openai:stale-plus',
+      } as Record<string, unknown>,
+      user: { path: join(cwd, 'user-settings.json'), settings: {} },
+      isTrusted: true,
+      forScope: () => ({ settings: {} }),
+      getProjectHooks: () => ({}),
+      getUserHooks: () => ({}),
+      getSystemHooks: () => ({}),
+      setValue: vi.fn(),
+      reloadScopesFromDiskAtomically: vi.fn(() => {
+        settingsRecord.merged = {
+          security: { auth: {} },
+          model: {},
+          experimental: {},
+        };
+        return true;
+      }),
+    };
+    const initialSettings = settingsRecord as unknown as LoadedSettings;
+    vi.mocked(loadSettings).mockReturnValue(initialSettings);
+
+    const bootstrapConfig = makeMockConfig(cwd, 'bootstrap');
+    const sessionConfig = makeMockConfig(cwd, 'sess-2');
+    vi.mocked(loadCliConfig).mockResolvedValue(
+      sessionConfig as unknown as Config,
+    );
+
+    const agentPromise = runAcpAgent(
+      bootstrapConfig as unknown as Config,
+      initialSettings,
+      {} as CliArgs,
+    );
+
+    await vi.waitFor(() => {
+      expect(transport.agent).toBeDefined();
+    });
+    const agent = transport.agent!;
+    await agent.initialize({ protocolVersion: 1, clientCapabilities: {} });
+    await agent.newSession({ cwd, mcpServers: [] });
+
+    expect(sessionConfig.setFastModel).toHaveBeenCalledWith(undefined);
+    expect(sessionConfig.setCompactionModel).toHaveBeenCalledWith(undefined);
 
     transport.close();
     await agentPromise;

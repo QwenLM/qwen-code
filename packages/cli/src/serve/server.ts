@@ -811,7 +811,6 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   ) => Promise<void>;
   /** Monotonic invalidation version bumped on daemon-wide settings/env changes. */
   getVoiceCacheVersion?: () => number;
-  updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
   /**
    * Test/embed override for the native directory picker probe. Production
@@ -3938,7 +3937,6 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSettings: deps.persistSettings,
-      updateModelContextWindow: deps.updateModelContextWindow,
       allowPrivateAuthBaseUrl: opts.allowPrivateAuthBaseUrl === true,
       broadcastSettingsChanged,
       parseAndValidateClientId: (req, res) =>

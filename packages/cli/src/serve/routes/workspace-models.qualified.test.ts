@@ -11,7 +11,6 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { registerWorkspaceModelsRoutes } from './workspace-models.js';
-import { updateModelContextWindow } from '../model-configuration.js';
 import { createSettingsBroadcaster } from '../settings-broadcast.js';
 import {
   readSettingsSnapshot,
@@ -52,6 +51,9 @@ function writeSettings(dir: string, settings: Record<string, unknown>): void {
   );
 }
 
+const readPrimary = () =>
+  fs.readFileSync(path.join(primaryCwd, '.qwen', 'settings.json'), 'utf8');
+
 beforeEach(() => {
   rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-models-qualified-'));
   homeDir = path.join(rootDir, 'home');
@@ -59,32 +61,28 @@ beforeEach(() => {
   secondaryCwd = path.join(rootDir, 'secondary');
   siblingCwd = path.join(rootDir, 'sibling');
   untrustedCwd = path.join(rootDir, 'untrusted');
-  fs.mkdirSync(homeDir, { recursive: true });
-  fs.mkdirSync(primaryCwd, { recursive: true });
-  fs.mkdirSync(secondaryCwd, { recursive: true });
-  fs.mkdirSync(siblingCwd, { recursive: true });
-  fs.mkdirSync(untrustedCwd, { recursive: true });
+  for (const dir of [
+    homeDir,
+    primaryCwd,
+    secondaryCwd,
+    siblingCwd,
+    untrustedCwd,
+  ]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
   mockedHome.dir = homeDir;
   prevQwenHome = process.env['QWEN_HOME'];
   process.env['QWEN_HOME'] = homeDir;
   writeSettings(homeDir, {});
-  writeSettings(path.join(primaryCwd, '.qwen'), {
-    modelProviders: {
-      openai: [{ id: 'primary-model', baseUrl: 'https://primary.example/v1' }],
-    },
-  });
-  writeSettings(path.join(secondaryCwd, '.qwen'), {
-    modelProviders: {
-      openai: [
-        { id: 'secondary-model', baseUrl: 'https://secondary.example/v1' },
-      ],
-    },
-  });
-  writeSettings(path.join(siblingCwd, '.qwen'), {
-    modelProviders: {
-      openai: [{ id: 'sibling-model', baseUrl: 'https://sibling.example/v1' }],
-    },
-  });
+  for (const [cwd, id, baseUrl] of [
+    [primaryCwd, 'primary-model', 'https://primary.example/v1'],
+    [secondaryCwd, 'secondary-model', 'https://secondary.example/v1'],
+    [siblingCwd, 'sibling-model', 'https://sibling.example/v1'],
+  ] as const) {
+    writeSettings(path.join(cwd, '.qwen'), {
+      modelProviders: { openai: [{ id, baseUrl }] },
+    });
+  }
 });
 
 afterEach(() => {
@@ -209,8 +207,14 @@ function makeQualifiedHarness(opts?: {
 
   const app = express();
   app.use(express.json());
-  const mutate = () => (_req: unknown, _res: unknown, next: () => void) =>
-    next();
+  const gate = vi.fn();
+  const mutate = vi.fn(
+    (opts?: { strict?: boolean }) =>
+      (req: express.Request, _res: express.Response, next: () => void) => {
+        gate(opts, req.path);
+        next();
+      },
+  );
   registerWorkspaceModelsRoutes(app, {
     boundWorkspace: primaryCwd,
     workspaceRegistry: registry,
@@ -223,26 +227,14 @@ function makeQualifiedHarness(opts?: {
         ? (req.body as Record<string, unknown>)
         : {},
     persistSettings,
-    updateModelContextWindow: async (
-      ws,
-      key,
-      size,
-      assertOpen,
-      snapshotEnv,
-    ) => {
-      assertOpen();
-      const loaded = readSettingsSnapshot(ws, {
-        environment: snapshotEnv ?? {},
-        workspaceTrusted: true,
-      });
-      return updateModelContextWindow(loaded, key, size, assertOpen);
-    },
     broadcastSettingsChanged,
     parseAndValidateClientId: () => undefined,
     syncModelProvidersRuntime,
   });
   return {
     app,
+    gate,
+    mutate,
     primaryBridge,
     secondaryBridge,
     siblingBridge,
@@ -382,10 +374,7 @@ describe('PATCH /workspaces/:workspace/models', () => {
       .get('/workspaces/secondary/models')
       .expect(200);
     const key = listed.body.models[0].key as string;
-    const primaryBefore = fs.readFileSync(
-      path.join(primaryCwd, '.qwen', 'settings.json'),
-      'utf8',
-    );
+    const primaryBefore = readPrimary();
 
     const res = await request(h.app)
       .patch('/workspaces/secondary/models')
@@ -403,9 +392,7 @@ describe('PATCH /workspaces/:workspace/models', () => {
       .get('/workspaces/secondary/models')
       .expect(200);
     expect(after.body.models[0].contextWindowSize).toBe(65536);
-    expect(
-      fs.readFileSync(path.join(primaryCwd, '.qwen', 'settings.json'), 'utf8'),
-    ).toBe(primaryBefore);
+    expect(readPrimary()).toBe(primaryBefore);
 
     // Workspace-scoped write only notifies and reloads the target secondary runtime.
     expect(
@@ -485,25 +472,17 @@ describe('PATCH /workspaces/:workspace/models', () => {
       .send({ key, contextWindowSize: 32768 })
       .expect(200);
 
-    expect(
-      h.secondaryBridge.publishWorkspaceEvent,
-    ).toHaveBeenCalledExactlyOnceWith({
-      type: 'settings_changed',
-      data: { key: 'modelProviders', value: undefined, scope: 'user' },
-      originatorClientId: 'sec-client',
-    });
-    expect(
-      h.primaryBridge.publishWorkspaceEvent,
-    ).toHaveBeenCalledExactlyOnceWith({
-      type: 'settings_changed',
-      data: { key: 'modelProviders', value: undefined, scope: 'user' },
-    });
-    expect(
-      h.siblingBridge.publishWorkspaceEvent,
-    ).toHaveBeenCalledExactlyOnceWith({
-      type: 'settings_changed',
-      data: { key: 'modelProviders', value: undefined, scope: 'user' },
-    });
+    for (const [bridge, originator] of [
+      [h.secondaryBridge, 'sec-client'],
+      [h.primaryBridge, undefined],
+      [h.siblingBridge, undefined],
+    ] as const) {
+      expect(bridge.publishWorkspaceEvent).toHaveBeenCalledExactlyOnceWith({
+        type: 'settings_changed',
+        data: { key: 'modelProviders', value: undefined, scope: 'user' },
+        ...(originator ? { originatorClientId: originator } : {}),
+      });
+    }
     expect(h.syncModelProvidersRuntime).toHaveBeenCalledExactlyOnceWith(
       SettingScope.User,
       'PATCH',
@@ -541,6 +520,100 @@ describe('PATCH /workspaces/:workspace/models', () => {
     expect(h.primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
     expect(h.primaryReload).not.toHaveBeenCalled();
   });
+
+  it('maps a stale-snapshot partial persist with zero committed writes to 409 without broadcast or reload', async () => {
+    const h = makeQualifiedHarness({
+      persistSettings: async (_ws, _writes, assertOpen) => {
+        writeSettings(path.join(secondaryCwd, '.qwen'), {
+          modelProviders: {
+            openai: [
+              {
+                id: 'changed-concurrently',
+                baseUrl: 'https://other.example/v1',
+              },
+            ],
+          },
+        });
+        try {
+          assertOpen?.();
+        } catch (cause) {
+          throw new WorkspaceSettingsPartialPersistError('partial', [], cause);
+        }
+      },
+    });
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const res = await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, contextWindowSize: 65536 })
+      .expect(409);
+    expect(res.body).toEqual({
+      error:
+        'Model configuration changed or is ambiguous. Reload and try again.',
+      code: 'stale_or_ambiguous',
+    });
+    expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(h.primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(h.secondaryReload).not.toHaveBeenCalled();
+  });
+
+  it('broadcasts every committed write to the target workspace bridge and returns 500 on partial persist', async () => {
+    const oldUrl = 'https://old.example/v1';
+    const newUrl = 'https://new.example/v1';
+    writeSettings(path.join(secondaryCwd, '.qwen'), {
+      modelProviders: {
+        openai: [{ id: 'secondary-model', baseUrl: oldUrl }],
+      },
+      model: { name: 'secondary-model', baseUrl: oldUrl },
+    });
+    const h = makeQualifiedHarness({
+      persistSettings: async () => {
+        throw new WorkspaceSettingsPartialPersistError(
+          'partial',
+          [
+            { scope: SettingScope.Workspace, key: 'modelProviders', value: {} },
+            {
+              scope: SettingScope.Workspace,
+              key: 'model.baseUrl',
+              value: newUrl,
+            },
+          ],
+          new Error('disk full'),
+        );
+      },
+    });
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const res = await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, baseUrl: newUrl })
+      .expect(500);
+    expect(res.body).toEqual({
+      error: 'Unable to update model configuration',
+    });
+    expect(h.secondaryBridge.publishWorkspaceEvent).toHaveBeenCalledTimes(2);
+    expect(h.secondaryBridge.publishWorkspaceEvent).toHaveBeenNthCalledWith(1, {
+      type: 'settings_changed',
+      data: { key: 'modelProviders', value: undefined, scope: 'workspace' },
+      originatorClientId: 'sec-client',
+    });
+    expect(h.secondaryBridge.publishWorkspaceEvent).toHaveBeenNthCalledWith(2, {
+      type: 'settings_changed',
+      data: { key: 'model.baseUrl', value: newUrl, scope: 'workspace' },
+      originatorClientId: 'sec-client',
+    });
+    expect(h.primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(h.siblingBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(h.secondaryReload).not.toHaveBeenCalled();
+  });
 });
 
 describe('DELETE /workspaces/:workspace/models', () => {
@@ -559,10 +632,7 @@ describe('DELETE /workspaces/:workspace/models', () => {
         SECONDARY_BASE_URL: 'https://secondary-overlay.example/v1',
       },
     });
-    const primaryBefore = fs.readFileSync(
-      path.join(primaryCwd, '.qwen', 'settings.json'),
-      'utf8',
-    );
+    const primaryBefore = readPrimary();
     const listed = await request(h.app)
       .get('/workspaces/secondary/models')
       .expect(200);
@@ -600,9 +670,7 @@ describe('DELETE /workspaces/:workspace/models', () => {
         (m) => m.modelId,
       ),
     ).toEqual(['keep-model']);
-    expect(
-      fs.readFileSync(path.join(primaryCwd, '.qwen', 'settings.json'), 'utf8'),
-    ).toBe(primaryBefore);
+    expect(readPrimary()).toBe(primaryBefore);
 
     expect(h.secondaryBridge.publishWorkspaceEvent).toHaveBeenCalled();
     expect(
@@ -647,25 +715,22 @@ describe('DELETE /workspaces/:workspace/models', () => {
       })
       .expect(200);
 
-    expect(h.secondaryBridge.publishWorkspaceEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'settings_changed',
-        data: expect.objectContaining({ key: 'modelProviders', scope: 'user' }),
-        originatorClientId: 'sec-client',
-      }),
-    );
-    expect(h.primaryBridge.publishWorkspaceEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'settings_changed',
-        data: expect.objectContaining({ key: 'modelProviders', scope: 'user' }),
-      }),
-    );
-    expect(h.siblingBridge.publishWorkspaceEvent).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'settings_changed',
-        data: expect.objectContaining({ key: 'modelProviders', scope: 'user' }),
-      }),
-    );
+    for (const [bridge, originator] of [
+      [h.secondaryBridge, 'sec-client'],
+      [h.primaryBridge, undefined],
+      [h.siblingBridge, undefined],
+    ] as const) {
+      expect(bridge.publishWorkspaceEvent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'settings_changed',
+          data: expect.objectContaining({
+            key: 'modelProviders',
+            scope: 'user',
+          }),
+          ...(originator ? { originatorClientId: originator } : {}),
+        }),
+      );
+    }
     expect(h.syncModelProvidersRuntime).toHaveBeenCalledExactlyOnceWith(
       SettingScope.User,
       'DELETE',
@@ -744,5 +809,44 @@ describe('DELETE /workspaces/:workspace/models', () => {
       conflictHarness.secondaryBridge.publishWorkspaceEvent,
     ).not.toHaveBeenCalled();
     expect(conflictHarness.secondaryReload).not.toHaveBeenCalled();
+  });
+});
+
+describe('POST models/test mutation gating', () => {
+  it('runs both models/test routes behind the strict gate on every request', async () => {
+    const h = makeQualifiedHarness();
+    const primaryListed = await request(h.app)
+      .get('/workspace/models')
+      .expect(200);
+    const secondaryListed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+
+    const primaryRes = await request(h.app)
+      .post('/workspace/models/test')
+      .send({ key: primaryListed.body.models[0].key })
+      .expect(200);
+    expect(primaryRes.body).toMatchObject({
+      ok: false,
+      code: 'missing_credential',
+    });
+    const secondaryRes = await request(h.app)
+      .post('/workspaces/secondary/models/test')
+      .send({ key: secondaryListed.body.models[0].key })
+      .expect(200);
+    expect(secondaryRes.body).toMatchObject({
+      ok: false,
+      code: 'missing_credential',
+    });
+
+    expect(h.gate).toHaveBeenCalledTimes(2);
+    expect(h.gate).toHaveBeenCalledWith(
+      { strict: true },
+      '/workspace/models/test',
+    );
+    expect(h.gate).toHaveBeenCalledWith(
+      { strict: true },
+      '/workspaces/secondary/models/test',
+    );
   });
 });

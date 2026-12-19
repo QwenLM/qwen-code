@@ -568,8 +568,12 @@ export function useModelDraftLeaveGuard(
 
   useEffect(() => {
     if (!hasDirty) {
+      // An external reload can clean the draft while a navigation is queued;
+      // there is nothing left to discard, so honor the queued navigation.
+      const action = pendingActionRef.current;
       pendingActionRef.current = null;
       setDialogOpen(false);
+      action?.();
       return;
     }
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {

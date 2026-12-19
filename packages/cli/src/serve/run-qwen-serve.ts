@@ -8923,25 +8923,6 @@ async function runQwenServeImpl(
         sessionArtifactsPersistenceAvailableFromSettings(
           runtimeBootSettings?.merged,
         ),
-      updateModelContextWindow: (
-        workspace,
-        key,
-        size,
-        assertGenerationOpen,
-        snapshotEnvironment,
-      ) =>
-        withSettingsLock(workspace, async () => {
-          assertGenerationOpen();
-          const { updateModelContextWindow } = await import(
-            './model-configuration.js'
-          );
-          return updateModelContextWindow(
-            loadSettingsForPersistence(workspace, snapshotEnvironment),
-            key,
-            size,
-            assertGenerationOpen,
-          );
-        }),
       installAuthProvider: (req, assertGenerationOpen) =>
         withSettingsLock(
           boundWorkspace,

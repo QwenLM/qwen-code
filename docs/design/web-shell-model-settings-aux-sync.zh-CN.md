@@ -33,7 +33,7 @@ Web Shell「设置 → 模型」中的辅助模型与推理强度设置存在四
 
 ### 1. `advisorModel` 空值语义修复
 
-- `packages/web-shell/client/components/messages/SettingsMessage.tsx`（`formatValue`）：将 `advisorModel === ''` 渲染为 `t('model.disabled')`，与 `imageModel` 一致；`compactionModel === ''` 保持 `t('model.useMain')`。
+- `packages/web-shell/client/components/messages/settings/settings-formatting.ts`（`formatValue`）：将 `advisorModel === ''` 渲染为 `t('model.disabled')`，与 `imageModel`、`voiceModel` 一致；`compactionModel === ''` 与 `fastModel === ''` 保持 `t('model.useMain')`；`visionModel === ''` 渲染为 `t('model.autoVision')`。
 - `packages/web-shell/client/settings/model-setting-target.ts`（`buildModelDialogCatalogs`）与 `packages/web-shell/client/App.tsx`：新增 `disabledLabel: t('model.disabled')` 参数用于 `advisorModels` 的 `{ id: '' }` 首项。
 
 ### 2. `fastModel` 与 `compactionModel` 就地 REST 持久化及运行时热同步
@@ -58,7 +58,7 @@ Web Shell「设置 → 模型」中的辅助模型与推理强度设置存在四
 - 在 `packages/cli/src/serve/routes/workspace-settings.ts` 中：
   - `optionsForWebShellSetting` 在 `GET /workspace/settings` 与 `GET /workspaces/:workspace/settings` 中为 `model.reasoningEffort` 前置 `{ value: 'none', label: 'Off' }`。
   - `validateWebShellSettingValue` 在主路由与工作区限定路由的 `POST` 校验中使用包含 `'none'` 的选项集（允许写入 `'none'`，且非法值报错中包含 `none`）。
-- 在 `packages/web-shell/client/components/messages/SettingsMessage.tsx` 中：
+- 在 `packages/web-shell/client/components/messages/settings/settings-formatting.ts` 中：
   - `formatSettingOption` 与 `formatValue` 对 `model.reasoningEffort === 'none'` 复用各语言已存在的 `t('reasoning.effort.none')` 译文。
 
 ### 4. 辅助模型与 `modelFallbacks` 清晰格式化与完整提示
@@ -67,7 +67,7 @@ Web Shell「设置 → 模型」中的辅助模型与推理强度设置存在四
   - `formatAuxModelValue(raw, lookup)`：优先在 `modelManagementSectionProps` 提供的 `providers` / `configurations` 中匹配（含 `authType:modelId`、`authType:modelId\0baseUrl`、裸模型 ID 与角色选择器），命中唯一展示名时使用可读名称；未命中时仅剥离已知 `AuthType` 前缀（保留如 `gpt-4o:online` 这类带冒号的模型 ID），并在绑定 `baseUrl` 时追加 ` · <host>`（剥离 URL 凭据与路径）。
   - `formatModelFallbacksValue(raw, lookup)`：将逗号分隔或数组形式的回退列表逐项格式化后以 `', '` 拼接。
   - `formatSubDialogTooltip(key, value)`：返回将 `\0` 替换为 `' · '` 的完整非空文本用于按钮 `title` 属性。
-- 在 `SettingsMessage.tsx` 中将 `modelManagementSectionProps` 传入 `formatValue`，为 `SUB_DIALOG_KEYS` 按钮挂上 `title`，移除 24 字符硬截断，并在 `<Button className="max-w-[260px] min-w-0">` 内用 `<span className="truncate">` 包裹文案以让 flex 按钮正常显示 CSS 省略号。
+- `SettingsMessage.tsx` 负责把 `modelManagementSectionProps` 作为模型值查找表传入 `formatValue`；`SUB_DIALOG_KEYS` 按钮本体位于 `packages/web-shell/client/components/messages/settings/SettingsPageRowItem.tsx`，在那里挂上 `title`、移除 24 字符硬截断，并在 `<Button className="max-w-[260px] min-w-0">` 内用 `<span className="truncate">` 包裹文案以让 flex 按钮正常显示 CSS 省略号。
 
 ## 约束与风险
 

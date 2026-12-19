@@ -10,18 +10,16 @@ import type {
   DaemonSettingDescriptor,
   DaemonWorkspaceProviderStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
-import { I18nProvider, type WebShellLanguage } from '../../i18n';
+import { I18nProvider } from '../../i18n';
 import type { WebShellSettingsOptions } from '../../settings';
-import {
-  SettingsMessage,
-  type SettingsMessageSettingsState,
-} from './SettingsMessage';
+import { SettingsMessage } from './SettingsMessage';
 import { SettingsWorkspaceSelector } from './SettingsWorkspaceSelector';
 import type { ModelManagementProps } from './ModelManagementSection';
 import {
   boolSetting,
   clickUserTab,
   clickWorkspaceTab,
+  makeModelManagement,
   makeState,
   noop,
   subDialogSetting,
@@ -30,16 +28,12 @@ import {
 const workspaceMock = vi.hoisted(() => {
   const modelPreferences = vi.fn();
   const updateModelPreferences = vi.fn();
-  const client = {
-    workspaceByCwd: () => ({
-      modelPreferences,
-      updateModelPreferences,
-    }),
-  };
   return {
     baseUrl: 'http://127.0.0.1:8080/',
     token: 'test-token',
-    client,
+    client: {
+      workspaceByCwd: () => ({ modelPreferences, updateModelPreferences }),
+    },
     modelPreferences,
     updateModelPreferences,
   };
@@ -75,6 +69,21 @@ afterEach(() => {
   workspaceMock.updateModelPreferences.mockReset();
 });
 
+type ModelPref = DaemonModelPreferenceRow['values']['effective'];
+type ProviderModel = NonNullable<
+  DaemonWorkspaceProviderStatus['models']
+>[number];
+
+function pref(
+  contextWindow: number,
+  enabled: boolean,
+  effort: NonNullable<ModelPref['reasoning']>['effort'],
+): ModelPref {
+  return { contextWindow, reasoning: { enabled, effort } };
+}
+
+const low = () => pref(200_000, true, 'low');
+
 function makePreferenceRow(
   overrides: Partial<DaemonModelPreferenceRow> & {
     key: string;
@@ -97,24 +106,9 @@ function makePreferenceRow(
     values: {
       user: {},
       workspace: {},
-      userEffective: {
-        contextWindow: 200_000,
-        reasoning: { enabled: true, effort: 'low' },
-      },
-      effective: {
-        contextWindow: 200_000,
-        reasoning: { enabled: true, effort: 'low' },
-      },
-      inherited: {
-        user: {
-          contextWindow: 200_000,
-          reasoning: { enabled: true, effort: 'low' },
-        },
-        workspace: {
-          contextWindow: 200_000,
-          reasoning: { enabled: true, effort: 'low' },
-        },
-      },
+      userEffective: low(),
+      effective: low(),
+      inherited: { user: low(), workspace: low() },
     },
     sources: { contextWindow: 'model', enabled: 'model', effort: 'model' },
     inheritedSources: {
@@ -122,6 +116,21 @@ function makePreferenceRow(
       workspace: { contextWindow: 'model', enabled: 'model', effort: 'model' },
     },
     ...overrides,
+  };
+}
+
+function providerModel(
+  row: DaemonModelPreferenceRow,
+  baseUrl: string,
+): ProviderModel {
+  return {
+    modelId: `${row.modelId}(${row.authType})`,
+    baseModelId: row.modelId,
+    name: row.name,
+    baseUrl,
+    preferenceKey: row.key,
+    isCurrent: row.isCurrent,
+    isRuntime: false,
   };
 }
 
@@ -136,23 +145,17 @@ function makeFixtureModels() {
     values: {
       user: { reasoning: { enabled: false } },
       workspace: { contextWindow: 128_000 },
-      userEffective: {
-        contextWindow: 200_000,
-        reasoning: { enabled: false, effort: 'low' },
-      },
-      effective: {
-        contextWindow: 128_000,
-        reasoning: { enabled: false, effort: 'low' },
-      },
-      inherited: {
-        user: {
-          contextWindow: 200_000,
-          reasoning: { enabled: true, effort: 'low' },
-        },
-        workspace: {
-          contextWindow: 200_000,
-          reasoning: { enabled: false, effort: 'low' },
-        },
+      userEffective: pref(200_000, false, 'low'),
+      effective: pref(128_000, false, 'low'),
+      inherited: { user: low(), workspace: pref(200_000, false, 'low') },
+    },
+    sources: { contextWindow: 'workspace', enabled: 'user', effort: 'model' },
+    inheritedSources: {
+      user: { contextWindow: 'model', enabled: 'model', effort: 'model' },
+      workspace: {
+        contextWindow: 'model',
+        enabled: 'user',
+        effort: 'model',
       },
     },
   });
@@ -175,24 +178,14 @@ function makeFixtureModels() {
     values: {
       user: { contextWindow: 64_000 },
       workspace: { contextWindow: 64_000 },
-      userEffective: {
-        contextWindow: 64_000,
-        reasoning: { enabled: true, effort: 'low' },
-      },
-      effective: {
-        contextWindow: 64_000,
-        reasoning: { enabled: true, effort: 'low' },
-      },
-      inherited: {
-        user: {
-          contextWindow: 200_000,
-          reasoning: { enabled: true, effort: 'low' },
-        },
-        workspace: {
-          contextWindow: 200_000,
-          reasoning: { enabled: true, effort: 'low' },
-        },
-      },
+      userEffective: pref(64_000, true, 'low'),
+      effective: pref(64_000, true, 'low'),
+      inherited: { user: low(), workspace: low() },
+    },
+    sources: { contextWindow: 'system', enabled: 'model', effort: 'model' },
+    inheritedSources: {
+      user: { contextWindow: 'system', enabled: 'model', effort: 'model' },
+      workspace: { contextWindow: 'system', enabled: 'model', effort: 'model' },
     },
   });
 
@@ -202,17 +195,7 @@ function makeFixtureModels() {
       status: 'ok',
       authType: 'anthropic',
       current: true,
-      models: [
-        {
-          modelId: 'claude-3-7-sonnet(anthropic)',
-          baseModelId: 'claude-3-7-sonnet',
-          name: 'Claude Sonnet',
-          baseUrl: 'https://api.anthropic.com/v1',
-          preferenceKey: claude.key,
-          isCurrent: true,
-          isRuntime: false,
-        },
-      ],
+      models: [providerModel(claude, 'https://api.anthropic.com/v1')],
     },
     {
       kind: 'model_provider',
@@ -220,24 +203,11 @@ function makeFixtureModels() {
       authType: 'openai',
       current: false,
       models: [
-        {
-          modelId: 'qwen3-coder-plus(openai)',
-          baseModelId: 'qwen3-coder-plus',
-          name: 'Qwen3 Coder',
-          baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
-          preferenceKey: qwen.key,
-          isCurrent: false,
-          isRuntime: false,
-        },
-        {
-          modelId: 'policy-locked(openai)',
-          baseModelId: 'policy-locked',
-          name: 'Policy Model',
-          baseUrl: 'https://policy.example.com/v1',
-          preferenceKey: lockedOnly.key,
-          isCurrent: false,
-          isRuntime: false,
-        },
+        providerModel(
+          qwen,
+          'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        ),
+        providerModel(lockedOnly, 'https://policy.example.com/v1'),
       ],
     },
   ];
@@ -253,56 +223,49 @@ function makeFixtureModels() {
 function makeModelProps(
   providers: DaemonWorkspaceProviderStatus[],
   defaultsData?: DaemonModelPreferences,
-  onSave = vi.fn().mockResolvedValue(undefined),
 ): ModelManagementProps {
   return {
+    ...makeModelManagement(),
     providers,
     currentModelId: 'claude-3-7-sonnet(anthropic)',
-    loading: false,
-    error: undefined,
-    busy: false,
-    onSelectModel: vi.fn(),
-    onDeleteModel: vi.fn(),
-    onAddModel: vi.fn(),
     ...(defaultsData
       ? {
           defaults: {
             scope: 'workspace',
             data: defaultsData,
-            onSave,
+            onSave: vi.fn().mockResolvedValue(undefined),
           },
         }
       : {}),
   };
 }
 
-function renderSettings(options: {
+type RenderOptions = {
   settings?: DaemonSettingDescriptor[];
-  state?: SettingsMessageSettingsState;
   modelManagementSectionProps?: ModelManagementProps;
   modelPreferencesWorkspaceCwd?: string;
   initialCategory?: string;
-  initialScope?: 'workspace' | 'user';
-  language?: WebShellLanguage;
   presentation?: WebShellSettingsOptions;
   workspaceControl?: ReactNode;
   onOpenDaemonStatus?: () => void;
-}) {
+};
+
+function renderSettings(options: RenderOptions) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
-  const state =
-    options.state ??
-    makeState(options.settings ?? [boolSetting(), subDialogSetting()], vi.fn());
-  const element = (overrides: Partial<typeof options> = {}) => {
+  const state = makeState(
+    options.settings ?? [boolSetting(), subDialogSetting()],
+    vi.fn(),
+  );
+  const element = (overrides: RenderOptions = {}) => {
     const merged = { ...options, ...overrides };
     return (
-      <I18nProvider language={merged.language ?? 'en'}>
+      <I18nProvider language="en">
         <SettingsMessage
           settingsState={state}
           embedded
           initialCategory={merged.initialCategory}
-          initialScope={merged.initialScope}
           presentation={merged.presentation}
           workspaceControl={merged.workspaceControl}
           onOpenDaemonStatus={merged.onOpenDaemonStatus}
@@ -322,22 +285,22 @@ function renderSettings(options: {
   mounted.push({ root, container });
   return {
     container,
-    rerender: (overrides: Partial<typeof options>) =>
+    rerender: (overrides: RenderOptions) =>
       act(() => root.render(element(overrides))),
   };
 }
 
-function setSearchValue(container: HTMLElement, value: string) {
-  const input = container.querySelector<HTMLInputElement>(
-    'input[role="searchbox"]',
-  );
-  if (!input) throw new Error('searchbox not found');
-  act(() => {
-    Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )!.set!.call(input, value);
-    input.dispatchEvent(new Event('input', { bubbles: true }));
+function renderModels(options: RenderOptions & { bridge?: boolean } = {}) {
+  const { bridge, ...rest } = options;
+  const { providers, preferences } = makeFixtureModels();
+  if (bridge) workspaceMock.modelPreferences.mockResolvedValue(preferences);
+  return renderSettings({
+    initialCategory: 'Model',
+    modelManagementSectionProps: makeModelProps(
+      providers,
+      bridge ? undefined : preferences,
+    ),
+    ...rest,
   });
 }
 
@@ -349,6 +312,14 @@ function setInputValue(input: HTMLInputElement, value: string) {
     )!.set!.call(input, value);
     input.dispatchEvent(new Event('input', { bubbles: true }));
   });
+}
+
+function setSearchValue(container: HTMLElement, value: string) {
+  const input = container.querySelector<HTMLInputElement>(
+    'input[role="searchbox"]',
+  );
+  if (!input) throw new Error('searchbox not found');
+  setInputValue(input, value);
 }
 
 function visibleModelNames(container: HTMLElement): string[] {
@@ -375,46 +346,75 @@ function buttonIn(root: ParentNode, text: string): HTMLButtonElement {
   return button;
 }
 
+const SEL = {
+  section: '[data-testid="model-management"]',
+  inner: '[data-testid="model-management"] input[type="search"]',
+  modified: '[data-filter-modified-only]',
+  dialog: '[role="alertdialog"]',
+  status: 'section [role="status"]',
+};
+
+function q<T extends Element>(root: ParentNode, selector: string) {
+  return root.querySelector<T>(selector);
+}
+
+const modifiedFilter = (c: HTMLElement) =>
+  q<HTMLButtonElement>(c, SEL.modified)!;
+const indicator = (c: HTMLElement, name: string) =>
+  q(c, `[data-unsaved-indicator="${name}"]`);
+const windowInput = (c: HTMLElement, model: string) =>
+  q<HTMLInputElement>(c, `input[aria-label="${model} · Context window"]`);
+const editWindow = (c: HTMLElement, model: string, value: string) =>
+  setInputValue(windowInput(c, model)!, value);
+
+/** Reads the origin text node, excluding the sibling reset button. */
+function originLabel(
+  container: HTMLElement,
+  model: string,
+  field: 'Thinking' | 'Context window',
+): string {
+  const span = container
+    .querySelector(`[aria-label="${model} · ${field}"]`)
+    ?.closest('[role="cell"]')
+    ?.querySelector('[class*="source"]');
+  if (!span) throw new Error(`missing ${field} origin for ${model}`);
+  return Array.from(span.childNodes)
+    .filter((node) => node.nodeType === Node.TEXT_NODE)
+    .map((node) => node.textContent ?? '')
+    .join('');
+}
+
+const alertDialog = () => q<HTMLElement>(document, SEL.dialog);
+const statusText = (c: HTMLElement) => q(c, SEL.status)?.textContent;
+const ALL_MODEL_NAMES = ['Claude Sonnet', 'Qwen3 Coder', 'Policy Model'];
+
+async function flushBridge() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
 describe('SettingsMessage model search, modified-only, and unsaved draft guard', () => {
   it('matches model-management by keyword and by configured model name, id, or host without squeezing into FieldGroup', () => {
-    const { providers, preferences } = makeFixtureModels();
-    const { container } = renderSettings({
-      initialCategory: 'General',
-      modelManagementSectionProps: makeModelProps(providers, preferences),
-    });
+    const { container } = renderModels({ initialCategory: 'General' });
 
     // Generic keyword match shows all configured models outside FieldGroup.
     setSearchValue(container, 'context window');
-    const modelSection = container.querySelector(
-      '[data-testid="model-management"]',
-    );
-    expect(modelSection).not.toBeNull();
-    expect(modelSection?.closest('[data-slot="field-group"]')).toBeNull();
-    expect(visibleModelNames(container)).toEqual([
-      'Claude Sonnet',
-      'Qwen3 Coder',
-      'Policy Model',
-    ]);
-    expect(
-      container.querySelector('section [role="status"]')?.textContent,
-    ).toBe('1 matching setting');
+    const section = q(container, SEL.section);
+    expect(section).not.toBeNull();
+    expect(section?.closest('[data-slot="field-group"]')).toBeNull();
+    expect(visibleModelNames(container)).toEqual(ALL_MODEL_NAMES);
+    expect(statusText(container)).toBe('1 matching setting');
 
     // Chinese keyword also matches and shows all models rather than 0 matches.
     setSearchValue(container, '上下文窗口');
-    expect(visibleModelNames(container)).toEqual([
-      'Claude Sonnet',
-      'Qwen3 Coder',
-      'Policy Model',
-    ]);
+    expect(visibleModelNames(container)).toEqual(ALL_MODEL_NAMES);
 
     // Searching by configured model name filters visible rows even with <= 8 models.
     setSearchValue(container, 'claude');
     expect(visibleModelNames(container)).toEqual(['Claude Sonnet']);
-    expect(
-      container.querySelector(
-        '[data-testid="model-management"] input[type="search"]',
-      ),
-    ).toBeNull();
+    expect(q(container, SEL.inner)).toBeNull();
 
     // Searching by modelId or endpoint host filters to that model.
     setSearchValue(container, 'qwen3-coder');
@@ -424,84 +424,59 @@ describe('SettingsMessage model search, modified-only, and unsaved draft guard',
 
     // Query matching both model-management and a regular Model setting renders both cleanly.
     setSearchValue(container, 'model');
-    expect(
-      container.querySelector('[data-testid="model-management"]'),
-    ).not.toBeNull();
+    expect(q(container, SEL.section)).not.toBeNull();
     expect(container.textContent).toContain('Fast Model');
 
     // Unmatched query hides model-management and shows empty state.
     setSearchValue(container, 'no-such-model-xyz');
-    expect(
-      container.querySelector('[data-testid="model-management"]'),
-    ).toBeNull();
+    expect(q(container, SEL.section)).toBeNull();
     expect(container.textContent).toContain(
       'No settings match your current search or filter.',
     );
   });
 
   it('never exposes model-management through search or modified-only when excluded by presentation', () => {
-    const { providers, preferences } = makeFixtureModels();
-    const { container } = renderSettings({
+    const { container } = renderModels({
       initialCategory: 'General',
-      modelManagementSectionProps: makeModelProps(providers, preferences),
       presentation: { excludeItems: ['builtin:model-management'] },
     });
 
-    const filterButton = container.querySelector<HTMLButtonElement>(
-      '[data-filter-modified-only]',
-    )!;
-    expect(filterButton.textContent).toContain('0');
+    expect(modifiedFilter(container).textContent).toContain('0');
 
     setSearchValue(container, 'claude');
-    expect(
-      container.querySelector('[data-testid="model-management"]'),
-    ).toBeNull();
+    expect(q(container, SEL.section)).toBeNull();
 
     setSearchValue(container, 'context window');
-    expect(
-      container.querySelector('[data-testid="model-management"]'),
-    ).toBeNull();
+    expect(q(container, SEL.section)).toBeNull();
   });
 
   it('includes active-scope per-model preference overrides in modifiedCount and modifiedOnly via WorkspaceModelDefaultsBridge', async () => {
-    const { providers, preferences } = makeFixtureModels();
-    workspaceMock.modelPreferences.mockResolvedValue(preferences);
     const generalOverride: DaemonSettingDescriptor = {
       ...boolSetting(),
       values: { effective: true, workspace: true },
     };
-
-    const { container } = renderSettings({
+    const { container } = renderModels({
+      bridge: true,
       settings: [generalOverride, subDialogSetting()],
       initialCategory: 'General',
-      modelManagementSectionProps: makeModelProps(providers),
       modelPreferencesWorkspaceCwd: '/repo/primary',
     });
 
     // Wait for bridge load even though the user has not opened the Model tab yet.
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await flushBridge();
     expect(workspaceMock.modelPreferences).toHaveBeenCalledTimes(1);
 
     // 1 regular workspace setting + 1 non-locked workspace model override (Claude; Policy Model is locked).
-    const filterButton = container.querySelector<HTMLButtonElement>(
-      '[data-filter-modified-only]',
-    )!;
+    const filterButton = modifiedFilter(container);
     expect(filterButton.textContent).toContain('2');
 
     act(() => filterButton.click());
-    expect(
-      container.querySelector('section [role="status"]')?.textContent,
-    ).toBe('2 matching settings');
+    expect(statusText(container)).toBe('2 matching settings');
     expect(visibleModelNames(container)).toEqual(['Claude Sonnet']);
 
     // Searching an unmodified model while modifiedOnly is ON does not show an empty model card.
     setSearchValue(container, 'qwen3');
-    expect(
-      container.querySelector('[data-testid="model-management"]'),
-    ).toBeNull();
+    expect(q(container, SEL.section)).toBeNull();
 
     // Searching the modified model filters cleanly.
     setSearchValue(container, 'claude');
@@ -511,93 +486,53 @@ describe('SettingsMessage model search, modified-only, and unsaved draft guard',
     setSearchValue(container, '');
     clickUserTab(container);
     expect(filterButton.textContent).toContain('1');
-    expect(
-      container.querySelector('section [role="status"]')?.textContent,
-    ).toBe('1 matching setting');
+    expect(statusText(container)).toBe('1 matching setting');
     expect(visibleModelNames(container)).toEqual(['Claude Sonnet']);
   });
 
   it('tracks unsaved edits in modifiedCount without double-counting and preserves drafts across search and scope switches', () => {
-    const { providers, preferences } = makeFixtureModels();
-    const { container } = renderSettings({
-      initialCategory: 'Model',
-      modelManagementSectionProps: makeModelProps(providers, preferences),
-    });
+    const { container } = renderModels();
 
-    const filterButton = container.querySelector<HTMLButtonElement>(
-      '[data-filter-modified-only]',
-    )!;
+    const filterButton = modifiedFilter(container);
     // Claude already has a saved workspace override (1).
     expect(filterButton.textContent).toContain('1');
 
     // Editing Claude (already overridden) must NOT double-count.
-    const claudeWindow = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Claude Sonnet · Context window"]',
-    )!;
-    setInputValue(claudeWindow, '150000');
+    editWindow(container, 'Claude Sonnet', '150000');
     expect(filterButton.textContent).toContain('1');
 
     // Editing Qwen (previously unmodified) increments modifiedCount to 2.
-    const qwenWindow = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Qwen3 Coder · Context window"]',
-    )!;
-    setInputValue(qwenWindow, '96000');
+    editWindow(container, 'Qwen3 Coder', '96000');
     expect(filterButton.textContent).toContain('2');
 
     // Indicators appear on the Model category tab and Workspace scope tab.
-    expect(
-      container.querySelector('[data-unsaved-indicator="model-category"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-unsaved-indicator="scope-workspace"]'),
-    ).not.toBeNull();
-    expect(
-      container.querySelector('[data-unsaved-indicator="scope-user"]'),
-    ).toBeNull();
+    expect(indicator(container, 'model-category')).not.toBeNull();
+    expect(indicator(container, 'scope-workspace')).not.toBeNull();
+    expect(indicator(container, 'scope-user')).toBeNull();
 
     // Switching to User scope preserves Workspace drafts without prompting and keeps Workspace indicator visible.
     clickUserTab(container);
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
-    expect(
-      container.querySelector('[data-unsaved-indicator="scope-workspace"]'),
-    ).not.toBeNull();
+    expect(alertDialog()).toBeNull();
+    expect(indicator(container, 'scope-workspace')).not.toBeNull();
 
     // Edit Qwen in User scope as well.
-    const userQwenWindow = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Qwen3 Coder · Context window"]',
-    )!;
-    setInputValue(userQwenWindow, '80000');
-    expect(
-      container.querySelector('[data-unsaved-indicator="scope-user"]'),
-    ).not.toBeNull();
+    editWindow(container, 'Qwen3 Coder', '80000');
+    expect(indicator(container, 'scope-user')).not.toBeNull();
 
     // Typing an unmatched search query and clearing it preserves drafts across both scopes.
     setSearchValue(container, 'nonexistent-xyz');
-    expect(
-      container.querySelector('[data-testid="model-management"]'),
-    ).toBeNull();
+    expect(q(container, SEL.section)).toBeNull();
     setSearchValue(container, '');
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )?.value,
-    ).toBe('80000');
+    expect(windowInput(container, 'Qwen3 Coder')?.value).toBe('80000');
 
     clickWorkspaceTab(container);
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )?.value,
-    ).toBe('96000');
+    expect(windowInput(container, 'Qwen3 Coder')?.value).toBe('96000');
   });
 
   it('guards category switch, workspace selector switch, daemon status exit, and beforeunload when unsaved drafts exist', () => {
-    const { providers, preferences } = makeFixtureModels();
     const onWorkspaceChange = vi.fn();
     const onOpenDaemonStatus = vi.fn();
-    const { container } = renderSettings({
-      initialCategory: 'Model',
-      modelManagementSectionProps: makeModelProps(providers, preferences),
+    const { container } = renderModels({
       onOpenDaemonStatus,
       workspaceControl: (
         <SettingsWorkspaceSelector
@@ -619,10 +554,7 @@ describe('SettingsMessage model search, modified-only, and unsaved draft guard',
     expect(cleanUnload.defaultPrevented).toBe(false);
 
     // Edit a draft on Workspace scope, then switch to User scope so only the opposite scope is dirty.
-    const qwenWindow = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Qwen3 Coder · Context window"]',
-    )!;
-    setInputValue(qwenWindow, '96000');
+    editWindow(container, 'Qwen3 Coder', '96000');
     clickUserTab(container);
 
     // beforeunload is prevented while dirty.
@@ -632,23 +564,20 @@ describe('SettingsMessage model search, modified-only, and unsaved draft guard',
 
     // Switching category while dirty opens the AlertDialog.
     clickCategory(container, 'General');
-    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]');
+    const dialog = alertDialog();
     expect(dialog).not.toBeNull();
     expect(dialog?.textContent).toContain('Unsaved model default changes');
 
     // Continue editing keeps Model active and preserves the Workspace draft.
     act(() => buttonIn(dialog!, 'Continue editing').click());
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(alertDialog()).toBeNull();
     clickWorkspaceTab(container);
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )?.value,
-    ).toBe('96000');
+    expect(windowInput(container, 'Qwen3 Coder')?.value).toBe('96000');
 
     // Switching workspace via SettingsWorkspaceSelector is intercepted.
     const openAndChooseWorkspaceB = () => {
-      const wsTrigger = container.querySelector<HTMLButtonElement>(
+      const wsTrigger = q<HTMLButtonElement>(
+        container,
         'button[aria-label="Workspace selector"]',
       )!;
       act(() => {
@@ -660,166 +589,93 @@ describe('SettingsMessage model search, modified-only, and unsaved draft guard',
         document.querySelectorAll<HTMLElement>('[role="option"]'),
       ).find((option) => option.textContent?.trim() === '/repo/b');
       expect(wsOptionB).toBeTruthy();
-      act(() => {
-        wsOptionB!.click();
-      });
+      act(() => wsOptionB!.click());
     };
     openAndChooseWorkspaceB();
     expect(onWorkspaceChange).not.toHaveBeenCalled();
-    const wsDialog = document.querySelector<HTMLElement>(
-      '[role="alertdialog"]',
-    );
+    const wsDialog = alertDialog();
     expect(wsDialog).not.toBeNull();
     act(() => buttonIn(wsDialog!, 'Continue editing').click());
     expect(onWorkspaceChange).not.toHaveBeenCalled();
 
     // Confirming Discard on workspace switch clears drafts and invokes onValueChange.
     openAndChooseWorkspaceB();
-    const wsConfirmDialog = document.querySelector<HTMLElement>(
-      '[role="alertdialog"]',
-    );
+    const wsConfirmDialog = alertDialog();
     expect(wsConfirmDialog).not.toBeNull();
     act(() => buttonIn(wsConfirmDialog!, 'Discard changes').click());
     expect(onWorkspaceChange).toHaveBeenCalledExactlyOnceWith('/repo/b');
-    expect(
-      container.querySelector('[data-unsaved-indicator="model-category"]'),
-    ).toBeNull();
+    expect(indicator(container, 'model-category')).toBeNull();
 
     // Edit again and verify Daemon status exit is also guarded.
-    setInputValue(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )!,
-      '92000',
-    );
+    editWindow(container, 'Qwen3 Coder', '92000');
     setSearchValue(container, 'local control');
     act(() => buttonIn(container, 'Daemon status').click());
     expect(onOpenDaemonStatus).not.toHaveBeenCalled();
-    const daemonDialog = document.querySelector<HTMLElement>(
-      '[role="alertdialog"]',
-    );
+    const daemonDialog = alertDialog();
     expect(daemonDialog).not.toBeNull();
     act(() => buttonIn(daemonDialog!, 'Discard changes').click());
     expect(onOpenDaemonStatus).toHaveBeenCalledOnce();
-    expect(
-      container.querySelector('[data-unsaved-indicator="model-category"]'),
-    ).toBeNull();
+    expect(indicator(container, 'model-category')).toBeNull();
 
     // After discarding, beforeunload is no longer prevented and switching to General proceeds directly.
     const afterDiscardUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(afterDiscardUnload);
     expect(afterDiscardUnload.defaultPrevented).toBe(false);
     clickCategory(container, 'General');
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(alertDialog()).toBeNull();
     expect(container.textContent).toContain('Test Flag');
   });
 
   it('discards drafts across both scopes on confirmed category switch and resets drafts when workspace changes', async () => {
-    const { providers, preferences } = makeFixtureModels();
-    workspaceMock.modelPreferences.mockResolvedValue(preferences);
-    const { container, rerender } = renderSettings({
-      initialCategory: 'Model',
-      modelManagementSectionProps: makeModelProps(providers),
+    const { container, rerender } = renderModels({
+      bridge: true,
       modelPreferencesWorkspaceCwd: '/repo/a',
     });
 
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
+    await flushBridge();
 
     // Create unsaved drafts in both Workspace and User scopes.
-    setInputValue(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )!,
-      '96000',
-    );
+    editWindow(container, 'Qwen3 Coder', '96000');
     clickUserTab(container);
-    setInputValue(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )!,
-      '84000',
-    );
+    editWindow(container, 'Qwen3 Coder', '84000');
 
     // Switch category and confirm Discard changes -> clears BOTH scopes and navigates.
     clickCategory(container, 'General');
-    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    const dialog = alertDialog()!;
     expect(dialog).not.toBeNull();
     act(() => buttonIn(dialog, 'Discard changes').click());
     expect(container.textContent).toContain('Test Flag');
-    expect(
-      container.querySelector('[data-unsaved-indicator="model-category"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-unsaved-indicator="scope-workspace"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector('[data-unsaved-indicator="scope-user"]'),
-    ).toBeNull();
+    expect(indicator(container, 'model-category')).toBeNull();
+    expect(indicator(container, 'scope-workspace')).toBeNull();
+    expect(indicator(container, 'scope-user')).toBeNull();
 
     // Returning to Model shows saved values (both drafts cleared).
     clickCategory(container, 'Model');
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )?.value,
-    ).toBe('');
+    expect(windowInput(container, 'Qwen3 Coder')?.value).toBe('');
     clickWorkspaceTab(container);
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )?.value,
-    ).toBe('');
+    expect(windowInput(container, 'Qwen3 Coder')?.value).toBe('');
 
     // Edit on /repo/a, then externally switch modelPreferencesWorkspaceCwd to /repo/b -> drafts reset.
-    setInputValue(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )!,
-      '75000',
-    );
-    expect(
-      container.querySelector('[data-unsaved-indicator="model-category"]'),
-    ).not.toBeNull();
+    editWindow(container, 'Qwen3 Coder', '75000');
+    expect(indicator(container, 'model-category')).not.toBeNull();
     rerender({ modelPreferencesWorkspaceCwd: '/repo/b' });
-    await act(async () => {
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(
-      container.querySelector('[data-unsaved-indicator="model-category"]'),
-    ).toBeNull();
-    expect(
-      container.querySelector<HTMLInputElement>(
-        'input[aria-label="Qwen3 Coder · Context window"]',
-      )?.value,
-    ).toBe('');
+    await flushBridge();
+    expect(indicator(container, 'model-category')).toBeNull();
+    expect(windowInput(container, 'Qwen3 Coder')?.value).toBe('');
   });
 
   it('allows leaving without confirmation once an edit is reverted back to its saved value', () => {
-    const { providers, preferences } = makeFixtureModels();
-    const { container } = renderSettings({
-      initialCategory: 'Model',
-      modelManagementSectionProps: makeModelProps(providers, preferences),
-    });
+    const { container } = renderModels();
 
-    const claudeWindow = container.querySelector<HTMLInputElement>(
-      'input[aria-label="Claude Sonnet · Context window"]',
-    )!;
+    const claudeWindow = windowInput(container, 'Claude Sonnet')!;
     setInputValue(claudeWindow, '150000');
-    expect(
-      container.querySelector('[data-unsaved-indicator="model-category"]'),
-    ).not.toBeNull();
+    expect(indicator(container, 'model-category')).not.toBeNull();
 
     setInputValue(claudeWindow, '128000');
-    expect(
-      container.querySelector('[data-unsaved-indicator="model-category"]'),
-    ).toBeNull();
+    expect(indicator(container, 'model-category')).toBeNull();
 
     clickCategory(container, 'General');
-    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    expect(alertDialog()).toBeNull();
     expect(container.textContent).toContain('Test Flag');
   });
 
@@ -836,24 +692,9 @@ describe('SettingsMessage model search, modified-only, and unsaved draft guard',
               values: {
                 user: {},
                 workspace: { reasoning: { effort: 'high' } },
-                userEffective: {
-                  contextWindow: 200_000,
-                  reasoning: { enabled: true, effort: 'low' },
-                },
-                effective: {
-                  contextWindow: 200_000,
-                  reasoning: { enabled: true, effort: 'high' },
-                },
-                inherited: {
-                  user: {
-                    contextWindow: 200_000,
-                    reasoning: { enabled: true, effort: 'low' },
-                  },
-                  workspace: {
-                    contextWindow: 200_000,
-                    reasoning: { enabled: true, effort: 'low' },
-                  },
-                },
+                userEffective: low(),
+                effective: pref(200_000, true, 'high'),
+                inherited: { user: low(), workspace: low() },
               },
             }
           : {}),
@@ -866,15 +707,9 @@ describe('SettingsMessage model search, modified-only, and unsaved draft guard',
         status: 'ok',
         authType: 'openai',
         current: false,
-        models: extraRows.map((row) => ({
-          modelId: `${row.modelId}(openai)`,
-          baseModelId: row.modelId,
-          name: row.name,
-          baseUrl: 'https://extra.example.com/v1',
-          preferenceKey: row.key,
-          isCurrent: false,
-          isRuntime: false,
-        })),
+        models: extraRows.map((row) =>
+          providerModel(row, 'https://extra.example.com/v1'),
+        ),
       },
     ];
     const largePreferences: DaemonModelPreferences = {
@@ -891,26 +726,56 @@ describe('SettingsMessage model search, modified-only, and unsaved draft guard',
     });
 
     // Claude (contextWindow) + Extra Model 0 (effort-only) = 2 workspace overrides.
-    const filterButton = container.querySelector<HTMLButtonElement>(
-      '[data-filter-modified-only]',
-    )!;
-    expect(filterButton.textContent).toContain('2');
+    expect(modifiedFilter(container).textContent).toContain('2');
 
     // Keyword match across >8 models keeps the inner filter input visible.
     setSearchValue(container, 'context window');
-    expect(
-      container.querySelector(
-        '[data-testid="model-management"] input[type="search"]',
-      ),
-    ).not.toBeNull();
+    expect(q(container, SEL.inner)).not.toBeNull();
 
     // Model-specific match hides the redundant inner filter input even with >8 models.
     setSearchValue(container, 'extra-0');
     expect(visibleModelNames(container)).toEqual(['Extra Model 0']);
-    expect(
-      container.querySelector(
-        '[data-testid="model-management"] input[type="search"]',
-      ),
-    ).toBeNull();
+    expect(q(container, SEL.inner)).toBeNull();
+  });
+
+  it('labels each default with the scope its value actually comes from', () => {
+    const { container } = renderModels();
+
+    // Claude's workspace row inherits enabled=false from the User override,
+    // while its context window is a workspace override of its own.
+    expect(originLabel(container, 'Claude Sonnet', 'Thinking')).toBe('User');
+    expect(originLabel(container, 'Claude Sonnet', 'Context window')).toBe(
+      'Workspace',
+    );
+    expect(originLabel(container, 'Qwen3 Coder', 'Thinking')).toBe(
+      'Model default',
+    );
+    expect(originLabel(container, 'Qwen3 Coder', 'Context window')).toBe(
+      'Model default',
+    );
+    expect(originLabel(container, 'Policy Model', 'Context window')).toBe(
+      'Policy',
+    );
+
+    // In User scope Claude's window has no override and inherits the model.
+    clickUserTab(container);
+    expect(originLabel(container, 'Claude Sonnet', 'Context window')).toBe(
+      'Model default',
+    );
+  });
+
+  it('lets a click on the active Model category through while a draft is dirty', () => {
+    const { container } = renderModels();
+
+    editWindow(container, 'Qwen3 Coder', '96000');
+    expect(indicator(container, 'model-category')).not.toBeNull();
+
+    clickCategory(container, 'Model');
+    expect(alertDialog()).toBeNull();
+    expect(windowInput(container, 'Qwen3 Coder')?.value).toBe('96000');
+
+    // The guard is still armed for every other category.
+    clickCategory(container, 'General');
+    expect(alertDialog()).not.toBeNull();
   });
 });

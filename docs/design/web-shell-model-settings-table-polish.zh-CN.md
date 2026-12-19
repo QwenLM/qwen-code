@@ -18,7 +18,7 @@
 - 为 `ModelManagementProps` 新增可选属性 `onRefreshModels?: () => void | Promise<unknown>` 与 `refreshing?: boolean`。
 - 传入 `onRefreshModels` 时，`ModelManagementSection` 在头部 `+ 增加模型` 旁渲染紧凑且可访问的刷新按钮（`lucide-react` 的 `RefreshCwIcon`），在 `busy || isRefreshing` 期间禁用并旋转图标（`animate-spin motion-reduce:animate-none`）。
 - 组件内部通过兼容卸载与 React StrictMode 的 token ref 跟踪异步 `onRefreshModels` 的在途状态，防止重复点击，即使调用方未显式传入 `refreshing` 也能正确展示加载态。
-- `use-settings-panel-navigation.ts` 中的 `buildSettingsModelManagementProps` 将 `onRefreshModels` 绑定至当前选中的设置工作区的 `providersState.reload`、`modelConfigurations.reload` 及 `bumpCatalogVersion`（联动刷新 `WorkspaceModelSettings` 中的按工作区偏好，不干扰另一工作区），并将 `refreshing` 缺省推导为 `args.refreshing ?? loading`。`App.tsx` 仅增加 3 行净增量以传入 `bumpCatalogVersion` 与 `workspaceSettings`。
+- `settings/use-settings-model-management.ts` 中的 `buildSettingsModelManagementProps` 由当前选中的设置工作区的 `providersState.reload`、`modelConfigurations.reload` 与 `bumpCatalogVersion` 推导 `onRefreshModels`（联动刷新 `WorkspaceModelDefaultsBridge` 背后的按工作区偏好，不干扰另一工作区），`refreshing` 由合并后的 `loading` 推导。两者均不可由调用方覆盖。`App.tsx` 传入 `bumpCatalogVersion`，`workspaceSettings` 由设置面板按其正在渲染的状态提供。
 
 ### 2. 用途、能力与作用域徽章及禁用单选框说明
 

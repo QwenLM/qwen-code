@@ -25794,7 +25794,6 @@ export function App({
 
   const settingsModelProps = useSettingsModelManagementProps({
     enabled: projectFeaturesAvailable,
-    secondaryWorkspaceCwd: secondarySettingsWorkspaceCwd,
     policy: modelManagementPolicy,
     providersState: secondarySettingsWorkspaceCwd
       ? settingsCatalogProviders
@@ -25809,7 +25808,6 @@ export function App({
     t,
     catalogVersion: modelCatalogVersion,
     bumpCatalogVersion: bumpModelCatalogVersion,
-    workspaceSettings: panelSettingsState.settings,
     onUpdateConfiguration: handleModelConfigurationUpdate,
     onTestConnection: handleTestModelConnection,
     currentModel,
@@ -27726,7 +27724,12 @@ export function App({
               isDesktopShell() ? <DesktopConversationsSection /> : undefined
             }
             modelPreferencesWorkspaceCwd={modelPreferencesWorkspaceCwd}
-            modelManagementSectionProps={settingsModelProps}
+            modelManagementSectionProps={
+              settingsModelProps && {
+                ...settingsModelProps,
+                workspaceSettings: panelSettingsState.settings,
+              }
+            }
             onSubDialog={(key, scope) =>
               dispatchSettingsSubDialog(key, scope, {
                 presentation: settingsPresentation,

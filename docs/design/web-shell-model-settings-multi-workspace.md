@@ -31,7 +31,7 @@ Add workspace-qualified mutation routes alongside the existing `GET /workspaces/
 - **Web Shell hooks & `App.tsx`**:
   - Extend `useModelConfigurations(enabled, cwd?)` to route through `client.workspaceByCwd(cwd).modelConfigurations()` using `useCwdAttributedLoader`, preventing stale primary data from leaking across workspace switches.
   - Keep session/primary `modelConfigurations` intact for user-only pickers (such as `advisorModel`), while feeding `ModelManagementSection` with the selected Settings workspace's `providers` and `modelConfigurations`.
-  - Route `handleUpdateContextWindow` and `handleDeleteModel` through `client.workspaceByCwd(targetCwd)` when viewing a secondary workspace, and reload that workspace's providers, model configurations, settings snapshot, and `WorkspaceModelSettings` defaults (`catalogVersion` trigger) after mutations and after closing the `+ Add Model` auth dialog.
+  - Route `handleUpdateContextWindow` and `handleDeleteModel` through `client.workspaceByCwd(targetCwd)` when viewing a secondary workspace, and reload that workspace's providers, model configurations, settings snapshot, and the per-model defaults behind `WorkspaceModelDefaultsBridge` (`catalogVersion` trigger) after mutations and after closing the `+ Add Model` auth dialog.
   - Note: `POST /workspace/auth/provider` remains a primary/user-level provider installation route that triggers cross-runtime `syncModelProvidersRuntime`; reloading secondary catalogs on dialog close ensures newly installed user-scoped providers appear immediately in secondary workspace views.
 
 ### 3. Honest "Current" column semantics (Option A over Option B)
@@ -50,7 +50,7 @@ We evaluated two approaches for the radio column:
 
 ## Constraints & Non-goals
 
-- Do not alter `handleAuxCommandModelSelect`, `ModelDialog.tsx`, `ModelFallbacksDialog.tsx`, `settings-search.ts`, or `formatValue` in `SettingsMessage.tsx`.
+- Do not alter `handleAuxCommandModelSelect`, `ModelDialog.tsx`, `ModelFallbacksDialog.tsx`, `settings-search.ts`, or `formatValue` in `settings/settings-formatting.ts`.
 - Do not introduce workspace-scoped `POST /workspaces/:workspace/auth/provider` in this slice.
 - Keep `App.tsx` and `DaemonClient.ts` net line growth strictly within the repository file-size ratchet (`<= +30` net lines).
 

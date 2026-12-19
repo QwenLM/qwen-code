@@ -12,7 +12,6 @@ import express from 'express';
 import request from 'supertest';
 import type { WorkspaceSettingsWrite } from '../workspace-service/types.js';
 import { registerWorkspaceModelsRoutes } from './workspace-models.js';
-import { updateModelContextWindow } from '../model-configuration.js';
 import {
   loadSettings,
   SettingScope,
@@ -131,8 +130,6 @@ function makeApp(
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
     persistSettings,
-    updateModelContextWindow: async (ws, key, size, assertOpen) =>
-      updateModelContextWindow(load(ws), key, size, assertOpen),
     broadcastSettingsChanged,
     parseAndValidateClientId:
       overrides.parseAndValidateClientId ?? (() => undefined),

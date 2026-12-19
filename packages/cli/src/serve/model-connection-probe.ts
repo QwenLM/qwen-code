@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { LookupAddress, LookupOptions } from 'node:dns';
 import * as dns from 'node:dns/promises';
 import * as net from 'node:net';
+import { Agent } from 'undici';
 import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
 import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
@@ -40,10 +42,11 @@ export interface ProbeModelConnectionOptions {
   env: Readonly<Record<string, string | undefined>>;
   allowPrivateBaseUrl: boolean;
   timeoutMs?: number;
+  signal?: AbortSignal;
   fetchImpl?: typeof fetch;
   lookupHost?: (
     hostname: string,
-  ) => Promise<ReadonlyArray<{ address: string }>>;
+  ) => Promise<ReadonlyArray<{ address: string; family?: number }>>;
 }
 
 const DEFAULT_PROBE_TIMEOUT_MS = 8_000;
@@ -67,26 +70,31 @@ function isMatchingAuthFamily(
   );
 }
 
-function resolveDefaultBaseUrl(
+export function resolveDefaultBaseUrl(
   authType: string,
   loaded: LoadedSettings,
   env: Readonly<Record<string, string | undefined>>,
 ): string | undefined {
   const selectedType = loaded.merged.security?.auth?.selectedType;
+  const envKeys =
+    AUTH_ENV_MAPPINGS[authType as keyof typeof AUTH_ENV_MAPPINGS]?.baseUrl ??
+    [];
+  for (const key of envKeys) {
+    const val = env[key]?.trim();
+    if (val) return val;
+  }
+  const authBaseUrl = isMatchingAuthFamily(selectedType, authType)
+    ? loaded.merged.security?.auth?.baseUrl?.trim()
+    : undefined;
+  if (authBaseUrl) return authBaseUrl;
   switch (authType) {
     case AuthType.USE_OPENAI:
     case AuthType.USE_OPENAI_RESPONSES:
-      return (
-        env['OPENAI_BASE_URL']?.trim() ||
-        (isMatchingAuthFamily(selectedType, authType)
-          ? loaded.merged.security?.auth?.baseUrl?.trim()
-          : undefined) ||
-        DEFAULT_OPENAI_BASE_URL
-      );
+      return DEFAULT_OPENAI_BASE_URL;
     case AuthType.USE_ANTHROPIC:
-      return env['ANTHROPIC_BASE_URL']?.trim() || DEFAULT_ANTHROPIC_BASE_URL;
+      return DEFAULT_ANTHROPIC_BASE_URL;
     case AuthType.USE_GEMINI:
-      return env['GEMINI_BASE_URL']?.trim() || DEFAULT_GEMINI_BASE_URL;
+      return DEFAULT_GEMINI_BASE_URL;
     default:
       return undefined;
   }
@@ -354,6 +362,11 @@ export async function probeModelConfigurationConnection(
     };
   }
 
+  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
+  const signals = [AbortSignal.timeout(timeoutMs)];
+  if (options.signal) signals.push(options.signal);
+  const combinedSignal = AbortSignal.any(signals);
+
   const bareHost =
     parsedBaseUrl.hostname.startsWith('[') &&
     parsedBaseUrl.hostname.endsWith(']')
@@ -364,14 +377,36 @@ export async function probeModelConfigurationConnection(
     net.isIP(bareHost) === 0 &&
     (options.lookupHost !== undefined || options.fetchImpl === undefined);
 
+  let validatedRecords: ReadonlyArray<{ address: string; family?: number }> =
+    [];
   if (shouldLookupDns) {
     const lookup =
       options.lookupHost ??
       ((hostname: string) => dns.lookup(hostname, { all: true }));
-    let records: ReadonlyArray<{ address: string }>;
     try {
-      records = await lookup(bareHost);
+      validatedRecords = await Promise.race([
+        lookup(bareHost),
+        new Promise<never>((_, reject) => {
+          if (combinedSignal.aborted) {
+            reject(combinedSignal.reason);
+            return;
+          }
+          combinedSignal.addEventListener(
+            'abort',
+            () => reject(combinedSignal.reason),
+            { once: true },
+          );
+        }),
+      ]);
     } catch (error) {
+      if (isTimeoutError(error)) {
+        return {
+          ok: false,
+          code: 'timeout',
+          endpoint: probeTarget.endpoint,
+          message: 'Connection timed out while resolving endpoint hostname.',
+        };
+      }
       return {
         ok: false,
         code: 'network_error',
@@ -380,8 +415,10 @@ export async function probeModelConfigurationConnection(
       };
     }
     if (
-      records.length === 0 ||
-      records.some((record) => isBlockedAuthProviderHost(record.address))
+      validatedRecords.length === 0 ||
+      validatedRecords.some((record) =>
+        isBlockedAuthProviderHost(record.address),
+      )
     ) {
       return {
         ok: false,
@@ -394,16 +431,46 @@ export async function probeModelConfigurationConnection(
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
-  const timeoutMs = options.timeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS;
   const startedAt = Date.now();
+  let pinnedAgent: Agent | undefined;
+  const fetchInit: RequestInit & { dispatcher?: Agent } = {
+    method: 'GET',
+    headers: probeTarget.headers,
+    redirect: 'manual',
+    signal: combinedSignal,
+  };
+
+  if (
+    !options.allowPrivateBaseUrl &&
+    !options.fetchImpl &&
+    validatedRecords.length > 0
+  ) {
+    const pinnedLookup = (
+      _hostname: string,
+      opts: LookupOptions | undefined,
+      callback: (
+        err: NodeJS.ErrnoException | null,
+        address: string | LookupAddress[],
+        family?: number,
+      ) => void,
+    ) => {
+      const records = validatedRecords.map((r) => ({
+        address: r.address,
+        family: r.family ?? (net.isIPv6(r.address) ? 6 : 4),
+      }));
+      if (opts?.all) {
+        callback(null, records);
+      } else {
+        const first = records[0];
+        callback(null, first.address, first.family);
+      }
+    };
+    pinnedAgent = new Agent({ connect: { lookup: pinnedLookup } });
+    fetchInit.dispatcher = pinnedAgent;
+  }
 
   try {
-    const response = await fetchImpl(probeTarget.url, {
-      method: 'GET',
-      headers: probeTarget.headers,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const response = await fetchImpl(probeTarget.url, fetchInit);
     const latencyMs = Math.max(0, Date.now() - startedAt);
     response.body?.cancel().catch(() => {});
 
@@ -485,5 +552,9 @@ export async function probeModelConfigurationConnection(
       endpoint: probeTarget.endpoint,
       message: formatSafeNetworkError(extractSafeNetworkErrorCode(error)),
     };
+  } finally {
+    if (pinnedAgent) {
+      await pinnedAgent.close().catch(() => {});
+    }
   }
 }

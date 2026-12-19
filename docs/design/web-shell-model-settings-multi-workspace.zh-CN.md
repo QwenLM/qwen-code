@@ -31,7 +31,7 @@
 - **Web Shell Hooks 与 `App.tsx`**：
   - 为 `useModelConfigurations(enabled, cwd?)` 增加可选 `cwd` 参数，通过 `client.workspaceByCwd(cwd).modelConfigurations()` 与 `useCwdAttributedLoader` 按工作区归属加载，防止主工作区陈旧数据串入次工作区视图。
   - 保留会话/主工作区的 `modelConfigurations` 供仅用户作用域的选择器（如 `advisorModel`）使用，同时让 `ModelManagementSection` 消费当前所选设置工作区的 `providers` 与 `modelConfigurations`。
-  - 当查看次工作区时，`handleUpdateContextWindow` 与 `handleDeleteModel` 统一经 `client.workspaceByCwd(targetCwd)` 路由；变更完成及关闭「+ 增加模型」认证弹窗后，同步刷新该次工作区的 providers、模型配置、设置快照及 `WorkspaceModelSettings` 默认参数（经 `catalogVersion` 触发器刷新，避免已删模型以幽灵行残留）。
+  - 当查看次工作区时，`handleUpdateContextWindow` 与 `handleDeleteModel` 统一经 `client.workspaceByCwd(targetCwd)` 路由；变更完成及关闭「+ 增加模型」认证弹窗后，同步刷新该次工作区的 providers、模型配置、设置快照及 `WorkspaceModelDefaultsBridge` 背后的每模型默认参数（经 `catalogVersion` 触发器刷新，避免已删模型以幽灵行残留）。
   - 说明：`POST /workspace/auth/provider` 当前仍为主/用户级供应商安装路由并触发全运行时 `syncModelProvidersRuntime`；在弹窗关闭后主动重载次工作区目录，可保证新增的用户级供应商模型立即出现在次工作区列表中。
 
 ### 3. 如实表达「当前」单选列语义（选方案 A 而非方案 B）
@@ -50,7 +50,7 @@
 
 ## 约束与非目标
 
-- 不改动 `handleAuxCommandModelSelect`、`ModelDialog.tsx`、`ModelFallbacksDialog.tsx`、`settings-search.ts` 及 `SettingsMessage.tsx` 中的 `formatValue`。
+- 不改动 `handleAuxCommandModelSelect`、`ModelDialog.tsx`、`ModelFallbacksDialog.tsx`、`settings-search.ts` 及 `settings/settings-formatting.ts` 中的 `formatValue`。
 - 本切片不新增工作区限定的 `POST /workspaces/:workspace/auth/provider` 路由。
 - 严格控制 `App.tsx` 与 `DaemonClient.ts` 的净增量行数在仓库文件体积棘轮上限（`<= +30` 净增行）以内。
 

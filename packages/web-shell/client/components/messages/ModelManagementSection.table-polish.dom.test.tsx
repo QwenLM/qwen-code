@@ -116,6 +116,32 @@ function openDeleteDialog(container: HTMLElement, model: string): HTMLElement {
   return dialog;
 }
 
+const cfg = (
+  key: string,
+  modelId: string,
+  name: string,
+  overrides: Partial<DaemonModelConfiguration> = {},
+): DaemonModelConfiguration => ({
+  key,
+  authType: 'openai',
+  modelId,
+  name,
+  ...overrides,
+});
+
+const chatConfigs: DaemonModelConfiguration[] = [
+  cfg('cfg-gpt4o', 'gpt-4o', 'GPT-4o', {
+    baseUrl: 'https://api.openai.com/v1',
+    scope: 'user',
+    purpose: 'chat',
+  }),
+  cfg('cfg-deepseek', 'deepseek-v4', 'DeepSeek V4', {
+    baseUrl: 'https://api.deepseek.com/v1',
+    scope: 'workspace',
+    purpose: 'chat',
+  }),
+];
+
 describe('ModelManagementSection header refresh control', () => {
   it('omits the refresh button when onRefreshModels is not provided', () => {
     const { container } = renderSection();
@@ -194,46 +220,26 @@ describe('ModelManagementSection header refresh control', () => {
 describe('ModelManagementSection purpose, capability, and scope badges', () => {
   it('replaces Saved configuration with clear purpose badges on non-chat models and adds disabled radio reasons', () => {
     const nonChatConfigs: DaemonModelConfiguration[] = [
-      {
-        key: 'cfg-fast',
-        authType: 'openai',
-        modelId: 'gpt-4o-mini',
-        name: 'Fast Helper',
+      cfg('cfg-fast', 'gpt-4o-mini', 'Fast Helper', {
         scope: 'user',
         purpose: 'fast',
-      },
-      {
-        key: 'cfg-vision',
-        authType: 'openai',
-        modelId: 'vl-only',
-        name: 'Vision Only',
+      }),
+      cfg('cfg-vision', 'vl-only', 'Vision Only', {
         scope: 'workspace',
         purpose: 'vision',
-      },
-      {
-        key: 'cfg-image',
-        authType: 'openai',
-        modelId: 'flux-pro',
-        name: 'Image Gen',
+      }),
+      cfg('cfg-image', 'flux-pro', 'Image Gen', {
         scope: 'user',
         purpose: 'image',
-      },
-      {
-        key: 'cfg-voice',
-        authType: 'openai',
-        modelId: 'whisper-1',
-        name: 'Voice STT',
+      }),
+      cfg('cfg-voice', 'whisper-1', 'Voice STT', {
         scope: 'workspace',
         purpose: 'voice',
-      },
-      {
-        key: 'cfg-realtime',
-        authType: 'openai',
-        modelId: 'omni-live',
-        name: 'Live Audio',
+      }),
+      cfg('cfg-realtime', 'omni-live', 'Live Audio', {
         scope: 'user',
         purpose: 'realtime',
-      },
+      }),
     ];
     const { container } = renderSection({
       providers: [],
@@ -271,27 +277,7 @@ describe('ModelManagementSection purpose, capability, and scope badges', () => {
   });
 
   it('shows a subtle Vision capability indicator on image-capable chat models alongside User/Workspace scope badges', () => {
-    const configurations: DaemonModelConfiguration[] = [
-      {
-        key: 'cfg-gpt4o',
-        authType: 'openai',
-        modelId: 'gpt-4o',
-        name: 'GPT-4o',
-        baseUrl: 'https://api.openai.com/v1',
-        scope: 'user',
-        purpose: 'chat',
-      },
-      {
-        key: 'cfg-deepseek',
-        authType: 'openai',
-        modelId: 'deepseek-v4',
-        name: 'DeepSeek V4',
-        baseUrl: 'https://api.deepseek.com/v1',
-        scope: 'workspace',
-        purpose: 'chat',
-      },
-    ];
-    const { container } = renderSection({ configurations });
+    const { container } = renderSection({ configurations: chatConfigs });
     const rows = Array.from(
       container.querySelectorAll<HTMLElement>('[role="row"]'),
     ).slice(1);
@@ -326,26 +312,6 @@ describe('ModelManagementSection delete impact preview', () => {
   });
 
   it('previews owning scope file and affected active, auxiliary, and fallback references', () => {
-    const configurations: DaemonModelConfiguration[] = [
-      {
-        key: 'cfg-gpt4o',
-        authType: 'openai',
-        modelId: 'gpt-4o',
-        name: 'GPT-4o',
-        baseUrl: 'https://api.openai.com/v1',
-        scope: 'user',
-        purpose: 'chat',
-      },
-      {
-        key: 'cfg-deepseek',
-        authType: 'openai',
-        modelId: 'deepseek-v4',
-        name: 'DeepSeek V4',
-        baseUrl: 'https://api.deepseek.com/v1',
-        scope: 'workspace',
-        purpose: 'chat',
-      },
-    ];
     const workspaceSettings: DaemonSettingDescriptor[] = [
       makeSetting('fastModel', {
         effective: 'openai:gpt-4o',
@@ -362,7 +328,7 @@ describe('ModelManagementSection delete impact preview', () => {
     ];
 
     const { container } = renderSection({
-      configurations,
+      configurations: chatConfigs,
       workspaceSettings,
     });
     const dialog = openDeleteDialog(container, 'GPT-4o');
@@ -371,6 +337,9 @@ describe('ModelManagementSection delete impact preview', () => {
     expect(impact.textContent).toContain('Configuration file');
     expect(impact.textContent).toContain('User');
     expect(impact.textContent).toContain('~/.qwen/settings.json');
+    expect(dialog.querySelector('code')?.textContent).toBe(
+      '~/.qwen/settings.json',
+    );
     expect(impact.textContent).toContain('Also cleared or updated on delete:');
     expect(impact.textContent).toContain(
       'Current active model (selection will be cleared)',
@@ -384,15 +353,11 @@ describe('ModelManagementSection delete impact preview', () => {
 
   it('shows workspace file path and omits the affected list when nothing else references the model', () => {
     const configurations: DaemonModelConfiguration[] = [
-      {
-        key: 'cfg-deepseek',
-        authType: 'openai',
-        modelId: 'deepseek-v4',
-        name: 'DeepSeek V4',
+      cfg('cfg-deepseek', 'deepseek-v4', 'DeepSeek V4', {
         baseUrl: 'https://api.deepseek.com/v1',
         scope: 'workspace',
         purpose: 'chat',
-      },
+      }),
     ];
     const { container } = renderSection({
       configurations,
@@ -407,6 +372,9 @@ describe('ModelManagementSection delete impact preview', () => {
     const impact = dialog.querySelector('[data-testid="delete-impact"]')!;
     expect(impact.textContent).toContain('Workspace');
     expect(impact.textContent).toContain('.qwen/settings.json');
+    expect(dialog.querySelector('code')?.textContent).toBe(
+      '.qwen/settings.json',
+    );
     expect(impact.textContent).not.toContain(
       'Also cleared or updated on delete:',
     );

@@ -18,6 +18,7 @@ import { listModelConfigurations } from './model-configuration.js';
 import {
   parseModelConfigurationPatch,
   planModelConfigurationPatch,
+  type ModelConfigurationPatch,
 } from './model-configuration-edit.js';
 
 const SAMPLE_KEY = 'a'.repeat(64);
@@ -69,16 +70,13 @@ describe('parseModelConfigurationPatch', () => {
     });
   });
 
-  it('rejects empty patches and malformed keys', () => {
-    expect(parseModelConfigurationPatch({ key: SAMPLE_KEY })).toMatchObject({
+  it.each([
+    { body: { key: SAMPLE_KEY }, code: 'empty_patch' },
+    { body: { key: 'short', name: 'A' }, code: 'invalid_key' },
+  ])('rejects malformed patch ($code)', ({ body, code }) => {
+    expect(parseModelConfigurationPatch(body)).toMatchObject({
       ok: false,
-      code: 'empty_patch',
-    });
-    expect(
-      parseModelConfigurationPatch({ key: 'short', name: 'A' }),
-    ).toMatchObject({
-      ok: false,
-      code: 'invalid_key',
+      code,
     });
   });
 
@@ -128,19 +126,15 @@ describe('parseModelConfigurationPatch', () => {
     },
   );
 
-  it('rejects invalid name, wireApi, purpose, and contextWindowSize', () => {
+  it.each([
+    { patch: { name: 'bad\nname' }, code: 'invalid_name' },
+    { patch: { wireApi: 'legacy' }, code: 'invalid_wire_api' },
+    { patch: { purpose: 'realtime' }, code: 'invalid_model_purpose' },
+    { patch: { contextWindowSize: 0 }, code: 'invalid_context_window' },
+  ])('rejects invalid field ($code)', ({ patch, code }) => {
     expect(
-      parseModelConfigurationPatch({ key: SAMPLE_KEY, name: 'bad\nname' }),
-    ).toMatchObject({ ok: false, code: 'invalid_name' });
-    expect(
-      parseModelConfigurationPatch({ key: SAMPLE_KEY, wireApi: 'legacy' }),
-    ).toMatchObject({ ok: false, code: 'invalid_wire_api' });
-    expect(
-      parseModelConfigurationPatch({ key: SAMPLE_KEY, purpose: 'realtime' }),
-    ).toMatchObject({ ok: false, code: 'invalid_model_purpose' });
-    expect(
-      parseModelConfigurationPatch({ key: SAMPLE_KEY, contextWindowSize: 0 }),
-    ).toMatchObject({ ok: false, code: 'invalid_context_window' });
+      parseModelConfigurationPatch({ key: SAMPLE_KEY, ...patch }),
+    ).toMatchObject({ ok: false, code });
   });
 });
 
@@ -169,6 +163,9 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
       skipLoadEnvironment: true,
       workspaceTrusted: true,
     });
+
+  const readSaved = () =>
+    JSON.parse(fs.readFileSync(path.join(home, 'settings.json'), 'utf8'));
 
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-mcedit-home-'));
@@ -271,9 +268,7 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
       expect(plan.writes.map((w) => w.key)).toEqual(['modelProviders']);
 
       loaded.setValues(plan.writes);
-      const saved = JSON.parse(
-        fs.readFileSync(path.join(home, 'settings.json'), 'utf8'),
-      );
+      const saved = readSaved();
       expect(saved.modelProviders.openai[0]).toEqual({
         id: 'gpt-4o',
         name: 'New Name',
@@ -311,9 +306,7 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
       const plan = planModelConfigurationPatch(loaded, key, { purpose });
       expect(plan.ok).toBe(true);
       if (plan.ok) loaded.setValues(plan.writes);
-      return JSON.parse(
-        fs.readFileSync(path.join(home, 'settings.json'), 'utf8'),
-      ).modelProviders.openai[0];
+      return readSaved().modelProviders.openai[0];
     };
 
     expect(applyPurpose('image')).toMatchObject({
@@ -323,7 +316,10 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
     const afterFast = applyPurpose('fast');
     expect(afterFast.fastOnly).toBe(true);
     expect(afterFast.imageOnly).toBeUndefined();
-    expect(afterFast.supportsImageGeneration).toBeUndefined();
+    // Each purpose save reads the persisted route, so a flag added by an earlier
+    // image save is indistinguishable from a pre-existing one. Keeping it avoids
+    // silently dropping image_gen capability the dialog cannot restore.
+    expect(afterFast.supportsImageGeneration).toBe(true);
 
     const afterVoice = applyPurpose('voice');
     expect(afterVoice.voiceOnly).toBe(true);
@@ -334,6 +330,71 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
     expect(afterChat.fastOnly).toBeUndefined();
     expect(afterChat.visionOnly).toBeUndefined();
     expect(afterChat.imageOnly).toBeUndefined();
+  });
+
+  it('preserves realtimeOnly on non-purpose patches and clears it only on a purpose toggle', () => {
+    writeUser({
+      modelProviders: {
+        openai: [
+          {
+            id: 'realtime-m',
+            baseUrl: 'https://api.example/v1',
+            realtimeOnly: true,
+          },
+        ],
+      },
+    });
+
+    const applyPatch = (patch: ModelConfigurationPatch) => {
+      const loaded = load();
+      const key = listModelConfigurations(loaded)[0]!.key;
+      const plan = planModelConfigurationPatch(loaded, key, patch);
+      expect(plan.ok).toBe(true);
+      if (plan.ok) loaded.setValues(plan.writes);
+      return readSaved().modelProviders.openai[0];
+    };
+
+    const afterName = applyPatch({ name: 'Renamed Realtime' });
+    expect(afterName.name).toBe('Renamed Realtime');
+    expect(afterName.realtimeOnly).toBe(true);
+
+    const afterContext = applyPatch({ contextWindowSize: 65536 });
+    expect(afterContext.generationConfig.contextWindowSize).toBe(65536);
+    expect(afterContext.realtimeOnly).toBe(true);
+
+    const afterChat = applyPatch({ purpose: 'chat' });
+    expect(afterChat.realtimeOnly).toBeUndefined();
+  });
+
+  it('keeps a pre-existing supportsImageGeneration flag when leaving image purpose', () => {
+    writeUser({
+      modelProviders: {
+        openai: [
+          {
+            id: 'img-capable',
+            baseUrl: 'https://api.example/v1',
+            supportsImageGeneration: true,
+          },
+        ],
+      },
+    });
+
+    const applyPurpose = (purpose: 'chat' | 'image') => {
+      const loaded = load();
+      const key = listModelConfigurations(loaded)[0]!.key;
+      const plan = planModelConfigurationPatch(loaded, key, { purpose });
+      expect(plan.ok).toBe(true);
+      if (plan.ok) loaded.setValues(plan.writes);
+      return readSaved().modelProviders.openai[0];
+    };
+
+    const afterImage = applyPurpose('image');
+    expect(afterImage.imageOnly).toBe(true);
+    expect(afterImage.supportsImageGeneration).toBe(true);
+
+    const afterChat = applyPurpose('chat');
+    expect(afterChat.imageOnly).toBeUndefined();
+    expect(afterChat.supportsImageGeneration).toBe(true);
   });
 
   it('rejects wireApi on non-OpenAI providers and voice+responses combinations', () => {
@@ -410,9 +471,7 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
     ]);
     loaded.setValues(plan.writes);
 
-    const saved = JSON.parse(
-      fs.readFileSync(path.join(home, 'settings.json'), 'utf8'),
-    );
+    const saved = readSaved();
     expect(saved.model.baseUrl).toBe(newUrl);
     expect(saved.model.preferences[oldPrefKey]).toBeUndefined();
     expect(saved.model.preferences[newPrefKey]).toEqual({
@@ -451,10 +510,61 @@ describe('planModelConfigurationPatch & listModelConfigurations metadata', () =>
     if (!plan.ok) return;
     loaded.setValues(plan.writes);
 
-    const saved = JSON.parse(
-      fs.readFileSync(path.join(home, 'settings.json'), 'utf8'),
-    );
+    const saved = readSaved();
     expect(saved.model.preferences[defaultKey]).toBeUndefined();
     expect(saved.model.preferences[newKey]).toEqual({ contextWindow: 48000 });
+  });
+
+  it('updates model.baseUrl in every writable scope that selects the edited route', () => {
+    const oldUrl = 'https://old.example/v1';
+    const newUrl = 'https://new.example/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt-4o', baseUrl: oldUrl },
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({ model: { name: 'gpt-4o', baseUrl: oldUrl } });
+
+    const loaded = load();
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, { baseUrl: newUrl });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.settingScope).toBe(SettingScope.User);
+    expect(plan.writes.filter((w) => w.key === 'model.baseUrl')).toEqual([
+      { scope: SettingScope.User, key: 'model.baseUrl', value: newUrl },
+      { scope: SettingScope.Workspace, key: 'model.baseUrl', value: newUrl },
+    ]);
+    loaded.setValues(plan.writes);
+
+    expect(readSaved().model.baseUrl).toBe(newUrl);
+    const savedWorkspace = JSON.parse(
+      fs.readFileSync(path.join(workspace, '.qwen', 'settings.json'), 'utf8'),
+    );
+    expect(savedWorkspace.model.baseUrl).toBe(newUrl);
+    expect(savedWorkspace.model.name).toBe('gpt-4o');
+  });
+
+  it('never writes model.baseUrl into an untrusted workspace scope', () => {
+    const oldUrl = 'https://old.example/v1';
+    const newUrl = 'https://new.example/v1';
+    writeUser({
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt-4o', baseUrl: oldUrl },
+      modelProviders: { openai: [{ id: 'gpt-4o', baseUrl: oldUrl }] },
+    });
+    writeWorkspace({ model: { name: 'gpt-4o', baseUrl: oldUrl } });
+
+    const loaded = loadSettings(workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: false,
+    });
+    const key = listModelConfigurations(loaded)[0]!.key;
+    const plan = planModelConfigurationPatch(loaded, key, { baseUrl: newUrl });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.writes.filter((w) => w.key === 'model.baseUrl')).toEqual([
+      { scope: SettingScope.User, key: 'model.baseUrl', value: newUrl },
+    ]);
   });
 });

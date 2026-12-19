@@ -98,13 +98,6 @@ export interface WorkspaceModelsRouteDeps {
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
   safeBody: (req: Request) => Record<string, unknown>;
   persistSettings: PersistSettings;
-  updateModelContextWindow?: (
-    workspace: string,
-    key: string,
-    size: number | null,
-    assertGenerationOpen: () => void,
-    snapshotEnvironment?: Readonly<NodeJS.ProcessEnv>,
-  ) => Promise<'user' | 'workspace' | undefined>;
   broadcastSettingsChanged: (
     key: string,
     value: unknown,
@@ -557,7 +550,11 @@ export function registerWorkspaceModelsRoutes(
         ...(runtimeSync ? { runtimeSync } : {}),
       });
     } catch (error) {
-      if (sendGenerationClosedError(res, error)) return;
+      const cause =
+        error instanceof WorkspaceSettingsPartialPersistError
+          ? error.cause
+          : error;
+      if (sendGenerationClosedError(res, cause)) return;
       writeStderrLine(`qwen serve: ${target.routeLabel} failed`);
       res.status(500).json({ error: 'Unable to update model configuration' });
     }
@@ -633,13 +630,19 @@ export function registerWorkspaceModelsRoutes(
         workspaceTrusted: target.trusted !== false,
         tolerateUnsupportedVersion: true,
       });
+      const controller = new AbortController();
+      res.once('close', () => {
+        if (!res.writableEnded) controller.abort();
+      });
       const probe =
         deps.probeModelConnection ?? probeModelConfigurationConnection;
       const result = await probe(loaded, key, {
         env: target.env,
         allowPrivateBaseUrl: deps.allowPrivateAuthBaseUrl === true,
+        signal: controller.signal,
       });
       target.assertGenerationOpen();
+      if (controller.signal.aborted || res.writableEnded) return;
       if (!result) {
         res.status(404).json({
           error: 'Model configuration not found',
@@ -737,23 +740,11 @@ export function registerWorkspaceModelsRoutes(
       }
     };
 
-    const loadTargetSettings = () =>
-      target.snapshotEnvironment !== undefined
-        ? readSettingsSnapshot(target.workspaceCwd, {
-            environment: target.snapshotEnvironment,
-            workspaceTrusted: target.trusted !== false,
-          })
-        : loadSettings(target.workspaceCwd, {
-            skipLoadEnvironment: true,
-            skipWorkspaceSettings: target.trusted === false,
-            workspaceTrusted: target.trusted,
-          });
-
     const conflict = new Error('Model settings changed. Reload and try again.');
     let writes: WorkspaceSettingsWrite[];
     let clearedActiveModel = false;
     try {
-      const loaded = loadTargetSettings();
+      const loaded = loadMutableSettings(target);
       const configuration = parsed.key
         ? findModelConfiguration(loaded, parsed.key)
         : findModelConfigurationForDeletion(loaded, parsed);
@@ -1098,7 +1089,7 @@ export function registerWorkspaceModelsRoutes(
         assertGenerationOpen();
         if (checked) return;
         // The writer calls this inside its settings lock, before any scope commits.
-        const fresh = loadTargetSettings();
+        const fresh = loadMutableSettings(target);
         if (
           snapshots.some(
             ({ scope, value }) =>
@@ -1129,16 +1120,18 @@ export function registerWorkspaceModelsRoutes(
         throw err;
       }
     } catch (err) {
+      const cause =
+        err instanceof WorkspaceSettingsPartialPersistError ? err.cause : err;
       if (
         err === conflict ||
         (err instanceof WorkspaceSettingsPartialPersistError &&
           err.committedWrites.length === 0 &&
-          err.cause === conflict)
+          cause === conflict)
       ) {
         res.status(409).json({ error: conflict.message });
         return;
       }
-      if (sendGenerationClosedError(res, err)) return;
+      if (sendGenerationClosedError(res, cause)) return;
       writeStderrLine(
         `qwen serve: ${target.routeLabel} error (authType=${parsed.authType}, modelId=${parsed.modelId}): ${
           err instanceof Error ? err.message : String(err)

@@ -11,7 +11,13 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { listModelConfigurations } from './model-configuration.js';
-import { probeModelConfigurationConnection } from './model-connection-probe.js';
+import {
+  probeModelConfigurationConnection,
+  type ProbeModelConnectionOptions,
+} from './model-connection-probe.js';
+
+const asFetch = (impl: unknown): typeof fetch => impl as typeof fetch;
+const PUBLIC_LOOKUP = async () => [{ address: '93.184.216.34' }];
 
 describe('probeModelConfigurationConnection', () => {
   let home: string;
@@ -30,6 +36,34 @@ describe('probeModelConfigurationConnection', () => {
       workspaceTrusted: true,
     });
 
+  const firstKey = (loaded: ReturnType<typeof loadSnapshot>) =>
+    listModelConfigurations(loaded)[0]!.key;
+
+  const probe = (
+    loaded: ReturnType<typeof loadSnapshot>,
+    key: string,
+    env: Record<string, string | undefined>,
+    extra: Partial<ProbeModelConnectionOptions> = {},
+  ) =>
+    probeModelConfigurationConnection(loaded, key, {
+      env,
+      allowPrivateBaseUrl: false,
+      ...extra,
+    });
+
+  const singleOpenAI = (
+    env: Record<string, string | undefined>,
+    provider: Record<string, unknown> = {
+      id: 'gpt-4o',
+      baseUrl: 'https://api.example.com/v1',
+      envKey: 'API_KEY',
+    },
+  ) => {
+    writeUser({ modelProviders: { openai: [provider] } });
+    const loaded = loadSnapshot(env);
+    return { loaded, key: firstKey(loaded) };
+  };
+
   beforeEach(() => {
     home = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-probe-home-'));
     workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-probe-ws-'));
@@ -41,15 +75,14 @@ describe('probeModelConfigurationConnection', () => {
   });
 
   it('returns undefined for an unknown key', async () => {
-    writeUser({ modelProviders: { openai: [{ id: 'gpt-4o' }] } });
+    const { loaded } = singleOpenAI({}, { id: 'gpt-4o' });
     const fetchMock = vi.fn();
-    const res = await probeModelConfigurationConnection(
-      loadSnapshot(),
+    const res = await probe(
+      loaded,
       'f'.repeat(64),
+      {},
       {
-        env: {},
-        allowPrivateBaseUrl: false,
-        fetchImpl: fetchMock as unknown as typeof fetch,
+        fetchImpl: asFetch(fetchMock),
       },
     );
     expect(res).toBeUndefined();
@@ -59,25 +92,23 @@ describe('probeModelConfigurationConnection', () => {
   it('short-circuits with missing_credential and zero network calls when envKey is absent in target env', async () => {
     process.env['ONLY_IN_PROCESS_ENV'] = 'should-not-be-read';
     try {
-      writeUser({
-        modelProviders: {
-          openai: [
-            {
-              id: 'gpt-4o',
-              baseUrl: 'https://api.example.com/v1',
-              envKey: 'ONLY_IN_PROCESS_ENV',
-            },
-          ],
+      const { loaded, key } = singleOpenAI(
+        {},
+        {
+          id: 'gpt-4o',
+          baseUrl: 'https://api.example.com/v1',
+          envKey: 'ONLY_IN_PROCESS_ENV',
         },
-      });
-      const loaded = loadSnapshot();
-      const key = listModelConfigurations(loaded)[0]!.key;
+      );
       const fetchMock = vi.fn();
-      const res = await probeModelConfigurationConnection(loaded, key, {
-        env: {},
-        allowPrivateBaseUrl: false,
-        fetchImpl: fetchMock as unknown as typeof fetch,
-      });
+      const res = await probe(
+        loaded,
+        key,
+        {},
+        {
+          fetchImpl: asFetch(fetchMock),
+        },
+      );
       expect(res).toMatchObject({
         ok: false,
         code: 'missing_credential',
@@ -87,6 +118,61 @@ describe('probeModelConfigurationConnection', () => {
     } finally {
       delete process.env['ONLY_IN_PROCESS_ENV'];
     }
+  });
+
+  it('short-circuits qwen-subscription models with unsupported_protocol before endpoint or credential resolution', async () => {
+    writeUser({
+      modelProviders: { 'qwen-subscription': [{ id: 'qwen3-coder-plus' }] },
+    });
+    const loaded = loadSnapshot();
+    const fetchMock = vi.fn();
+    const lookupHost = vi.fn(PUBLIC_LOOKUP);
+    const res = await probe(
+      loaded,
+      firstKey(loaded),
+      {},
+      {
+        fetchImpl: asFetch(fetchMock),
+        lookupHost,
+      },
+    );
+    expect(res).toEqual({
+      ok: false,
+      code: 'unsupported_protocol',
+      message: expect.any(String),
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(lookupHost).not.toHaveBeenCalled();
+  });
+
+  it('short-circuits vertex-ai models with unsupported_protocol even when credentials are configured', async () => {
+    const env = { VERTEX_KEY: 'sk-vertex-secret' };
+    writeUser({
+      modelProviders: {
+        'vertex-ai': [
+          {
+            id: 'gemini-vertex',
+            baseUrl: 'https://vertex.example.com/v1',
+            envKey: 'VERTEX_KEY',
+          },
+        ],
+      },
+    });
+    const loaded = loadSnapshot(env);
+    const fetchMock = vi.fn();
+    const lookupHost = vi.fn(PUBLIC_LOOKUP);
+    const res = await probe(loaded, firstKey(loaded), env, {
+      fetchImpl: asFetch(fetchMock),
+      lookupHost,
+    });
+    expect(res).toEqual({
+      ok: false,
+      code: 'unsupported_protocol',
+      message: expect.any(String),
+    });
+    expect(JSON.stringify(res)).not.toContain('sk-vertex-secret');
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(lookupHost).not.toHaveBeenCalled();
   });
 
   it('blocks private hosts and DNS rebinding to private IPs when allowPrivateBaseUrl is false', async () => {
@@ -111,24 +197,20 @@ describe('probeModelConfigurationConnection', () => {
     const configs = listModelConfigurations(loaded);
     const fetchMock = vi.fn();
 
-    const localRes = await probeModelConfigurationConnection(
+    const localRes = await probe(
       loaded,
       configs.find((c) => c.modelId === 'local-m')!.key,
-      {
-        env,
-        allowPrivateBaseUrl: false,
-        fetchImpl: fetchMock as unknown as typeof fetch,
-      },
+      env,
+      { fetchImpl: asFetch(fetchMock) },
     );
     expect(localRes).toMatchObject({ ok: false, code: 'blocked_host' });
 
-    const rebindRes = await probeModelConfigurationConnection(
+    const rebindRes = await probe(
       loaded,
       configs.find((c) => c.modelId === 'rebind-m')!.key,
+      env,
       {
-        env,
-        allowPrivateBaseUrl: false,
-        fetchImpl: fetchMock as unknown as typeof fetch,
+        fetchImpl: asFetch(fetchMock),
         lookupHost: async () => [{ address: '169.254.169.254' }],
       },
     );
@@ -137,25 +219,15 @@ describe('probeModelConfigurationConnection', () => {
   });
 
   it('rejects credential-bearing baseUrl without leaking embedded credentials', async () => {
-    writeUser({
-      modelProviders: {
-        openai: [
-          {
-            id: 'cred-m',
-            baseUrl: 'https://user:super-secret@api.example.com/v1?token=leak',
-            envKey: 'K',
-          },
-        ],
-      },
-    });
     const env = { K: 'sk-real-secret' };
-    const loaded = loadSnapshot(env);
-    const key = listModelConfigurations(loaded)[0]!.key;
+    const { loaded, key } = singleOpenAI(env, {
+      id: 'cred-m',
+      baseUrl: 'https://user:super-secret@api.example.com/v1?token=leak',
+      envKey: 'K',
+    });
     const fetchMock = vi.fn();
-    const res = await probeModelConfigurationConnection(loaded, key, {
-      env,
-      allowPrivateBaseUrl: false,
-      fetchImpl: fetchMock as unknown as typeof fetch,
+    const res = await probe(loaded, key, env, {
+      fetchImpl: asFetch(fetchMock),
     });
     expect(res).toMatchObject({ ok: false, code: 'invalid_base_url' });
     expect(JSON.stringify(res)).not.toMatch(/super-secret|leak|sk-real-secret/);
@@ -171,18 +243,18 @@ describe('probeModelConfigurationConnection', () => {
           baseUrl: 'https://anthropic-only.example.com',
         },
       },
-      modelProviders: {
-        openai: [{ id: 'gpt-4o' }],
-      },
+      modelProviders: { openai: [{ id: 'gpt-4o' }] },
     });
     const loaded = loadSnapshot();
-    const key = listModelConfigurations(loaded)[0]!.key;
     const fetchMock = vi.fn();
-    const res = await probeModelConfigurationConnection(loaded, key, {
-      env: {},
-      allowPrivateBaseUrl: false,
-      fetchImpl: fetchMock as unknown as typeof fetch,
-    });
+    const res = await probe(
+      loaded,
+      firstKey(loaded),
+      {},
+      {
+        fetchImpl: asFetch(fetchMock),
+      },
+    );
     expect(res).toMatchObject({
       ok: false,
       code: 'missing_credential',
@@ -231,19 +303,16 @@ describe('probeModelConfigurationConnection', () => {
       GEM_KEY: 'sk-gem-secret',
     };
     const loaded = loadSnapshot(env);
-    const configs = listModelConfigurations(loaded);
     const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       calls.push({ url: String(url), init });
       return new Response('{}', { status: 200 });
     });
 
-    for (const cfg of configs) {
-      const res = await probeModelConfigurationConnection(loaded, cfg.key, {
-        env,
-        allowPrivateBaseUrl: false,
-        fetchImpl: fetchMock as unknown as typeof fetch,
-        lookupHost: async () => [{ address: '93.184.216.34' }],
+    for (const cfg of listModelConfigurations(loaded)) {
+      const res = await probe(loaded, cfg.key, env, {
+        fetchImpl: asFetch(fetchMock),
+        lookupHost: PUBLIC_LOOKUP,
       });
       expect(res).toMatchObject({ ok: true, code: 'ok', httpStatus: 200 });
       expect(res?.latencyMs).toBeGreaterThanOrEqual(0);
@@ -293,26 +362,13 @@ describe('probeModelConfigurationConnection', () => {
   ] as const)(
     'classifies HTTP %s response as %s',
     async (status, expectedCode) => {
-      writeUser({
-        modelProviders: {
-          openai: [
-            {
-              id: 'gpt-4o',
-              baseUrl: 'https://api.example.com/v1',
-              envKey: 'API_KEY',
-            },
-          ],
-        },
-      });
       const env = { API_KEY: 'sk-never-leak' };
-      const loaded = loadSnapshot(env);
-      const key = listModelConfigurations(loaded)[0]!.key;
-      const res = await probeModelConfigurationConnection(loaded, key, {
-        env,
-        allowPrivateBaseUrl: false,
-        fetchImpl: (async () =>
-          new Response('sk-never-leak', { status })) as unknown as typeof fetch,
-        lookupHost: async () => [{ address: '93.184.216.34' }],
+      const { loaded, key } = singleOpenAI(env);
+      const res = await probe(loaded, key, env, {
+        fetchImpl: asFetch(
+          async () => new Response('sk-never-leak', { status }),
+        ),
+        lookupHost: PUBLIC_LOOKUP,
       });
       expect(res).toMatchObject({
         ok: false,
@@ -324,48 +380,84 @@ describe('probeModelConfigurationConnection', () => {
   );
 
   it('classifies timeout and TLS/network errors safely without echoing raw error messages', async () => {
-    writeUser({
-      modelProviders: {
-        openai: [
-          {
-            id: 'gpt-4o',
-            baseUrl: 'https://api.example.com/v1',
-            envKey: 'API_KEY',
-          },
-        ],
-      },
-    });
     const env = { API_KEY: 'sk-secret-value' };
-    const loaded = loadSnapshot(env);
-    const key = listModelConfigurations(loaded)[0]!.key;
+    const { loaded, key } = singleOpenAI(env);
 
-    const timeoutRes = await probeModelConfigurationConnection(loaded, key, {
-      env,
-      allowPrivateBaseUrl: false,
-      fetchImpl: (async () => {
+    const timeoutRes = await probe(loaded, key, env, {
+      fetchImpl: asFetch(async () => {
         const err = new Error('aborted');
         err.name = 'TimeoutError';
         throw err;
-      }) as unknown as typeof fetch,
-      lookupHost: async () => [{ address: '93.184.216.34' }],
+      }),
+      lookupHost: PUBLIC_LOOKUP,
     });
     expect(timeoutRes).toMatchObject({ ok: false, code: 'timeout' });
 
-    const tlsRes = await probeModelConfigurationConnection(loaded, key, {
-      env,
-      allowPrivateBaseUrl: false,
-      fetchImpl: (async () => {
-        const err = Object.assign(
-          new Error('fetch failed for sk-secret-value'),
-          { cause: { code: 'CERT_HAS_EXPIRED' } },
-        );
-        throw err;
-      }) as unknown as typeof fetch,
-      lookupHost: async () => [{ address: '93.184.216.34' }],
+    const tlsRes = await probe(loaded, key, env, {
+      fetchImpl: asFetch(async () => {
+        throw Object.assign(new Error('fetch failed for sk-secret-value'), {
+          cause: { code: 'CERT_HAS_EXPIRED' },
+        });
+      }),
+      lookupHost: PUBLIC_LOOKUP,
     });
     expect(tlsRes).toMatchObject({ ok: false, code: 'network_error' });
     expect(tlsRes?.message).toContain('CERT_HAS_EXPIRED');
     expect(JSON.stringify(tlsRes)).not.toContain('sk-secret-value');
+  });
+
+  it('times out a stalled DNS lookup before any request is sent', async () => {
+    const env = { API_KEY: 'sk-dns-stall' };
+    const { loaded, key } = singleOpenAI(env);
+    const fetchMock = vi.fn();
+    const startedAt = Date.now();
+    const res = await probe(loaded, key, env, {
+      timeoutMs: 25,
+      fetchImpl: asFetch(fetchMock),
+      lookupHost: () => new Promise<never>(() => {}),
+    });
+    expect(res).toMatchObject({
+      ok: false,
+      code: 'timeout',
+      endpoint: 'https://api.example.com/v1/models',
+    });
+    expect(res?.message).toContain('resolving endpoint hostname');
+    expect(fetchMock).not.toHaveBeenCalled();
+    // Far below the 8s default budget, so ignoring timeoutMs cannot pass.
+    expect(Date.now() - startedAt).toBeLessThan(5_000);
+  });
+
+  it('settles promptly when the caller aborts mid-lookup', async () => {
+    const env = { API_KEY: 'sk-dns-abort' };
+    const { loaded, key } = singleOpenAI(env);
+    const fetchMock = vi.fn();
+    const controller = new AbortController();
+    let markLookupStarted = () => {};
+    const lookupStarted = new Promise<void>((resolve) => {
+      markLookupStarted = () => resolve();
+    });
+    const pending = probe(loaded, key, env, {
+      timeoutMs: 5_000,
+      fetchImpl: asFetch(fetchMock),
+      signal: controller.signal,
+      lookupHost: () => {
+        markLookupStarted();
+        return new Promise<never>(() => {});
+      },
+    });
+    await lookupStarted;
+    controller.abort();
+    // The abort unwinds the race in microtasks, so the macrotask sentinel
+    // can only win if the caller signal was left out of that race.
+    const outcome = await Promise.race([
+      pending,
+      new Promise<'hung'>((resolve) => {
+        setTimeout(() => resolve('hung'), 0);
+      }),
+    ]);
+    expect(outcome).not.toBe('hung');
+    expect(outcome).toMatchObject({ ok: false, code: 'timeout' });
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('probes a real local HTTP server when allowPrivateBaseUrl is enabled', async () => {
@@ -387,18 +479,13 @@ describe('probeModelConfigurationConnection', () => {
     }
     try {
       const baseUrl = `http://127.0.0.1:${address.port}/v1`;
-      writeUser({
-        modelProviders: {
-          openai: [{ id: 'local-llm', baseUrl, envKey: 'LOCAL_TOKEN' }],
-        },
-      });
       const env = { LOCAL_TOKEN: 'local-dev-key' };
-      const loaded = loadSnapshot(env);
-      const key = listModelConfigurations(loaded)[0]!.key;
-      const res = await probeModelConfigurationConnection(loaded, key, {
-        env,
-        allowPrivateBaseUrl: true,
+      const { loaded, key } = singleOpenAI(env, {
+        id: 'local-llm',
+        baseUrl,
+        envKey: 'LOCAL_TOKEN',
       });
+      const res = await probe(loaded, key, env, { allowPrivateBaseUrl: true });
       expect(res).toMatchObject({
         ok: true,
         code: 'ok',

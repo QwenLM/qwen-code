@@ -25,39 +25,35 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function newSessionModelSetting(): DaemonSettingDescriptor {
+function sessionModelSetting(
+  key: string,
+  label: string,
+  extraOption: { value: string; label: string },
+): DaemonSettingDescriptor {
   return {
-    key: 'serve.newSessionModel',
+    key,
     type: 'string',
-    label: 'New session model',
+    label,
     category: 'Model',
     requiresRestart: false,
     writableScopes: ['workspace'],
     default: '',
-    options: [
-      { value: '', label: 'Agent default' },
-      { value: 'gpt-4o(openai)', label: 'GPT-4o' },
-    ],
+    options: [{ value: '', label: 'Agent default' }, extraOption],
     values: { effective: '', workspace: '' },
   };
 }
 
-function subSessionModelSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'serve.subSessionModel',
-    type: 'string',
-    label: 'Sub-session model',
-    category: 'Model',
-    requiresRestart: false,
-    writableScopes: ['workspace'],
-    default: '',
-    options: [
-      { value: '', label: 'Agent default' },
-      { value: 'inherit', label: 'Parent’s current model' },
-    ],
-    values: { effective: '', workspace: '' },
-  };
-}
+const newSessionModelSetting = () =>
+  sessionModelSetting('serve.newSessionModel', 'New session model', {
+    value: 'gpt-4o(openai)',
+    label: 'GPT-4o',
+  });
+
+const subSessionModelSetting = () =>
+  sessionModelSetting('serve.subSessionModel', 'Sub-session model', {
+    value: 'inherit',
+    label: 'Parent’s current model',
+  });
 
 function advancedModelSetting(
   key: string,
@@ -76,14 +72,34 @@ function advancedModelSetting(
   };
 }
 
-function findAdvancedTrigger(
-  container: HTMLElement,
-): HTMLButtonElement | undefined {
+const advisorLimitSetting = () =>
+  advancedModelSetting('advisorMaxUses', 'Advisor Session Call Limit', {
+    type: 'integer',
+    scopePolicy: 'user-only',
+    default: 3,
+    values: { effective: 3, user: 3 },
+  });
+
+function findAdvancedTrigger(container: HTMLElement) {
   return Array.from(
     container.querySelectorAll<HTMLButtonElement>(
       '[data-slot="collapsible-trigger"]',
     ),
   ).find((button) => button.textContent?.trim() === 'Advanced settings');
+}
+
+type PanelOptions = NonNullable<Parameters<typeof renderPanel>[1]>;
+
+function renderModelPanel(
+  settings: DaemonSettingDescriptor[],
+  overrides: PanelOptions = {},
+) {
+  return renderPanel(makeState(settings, vi.fn()), {
+    modelManagementSectionProps: makeModelManagement(),
+    initialCategory: 'Model',
+    initialScope: 'workspace',
+    ...overrides,
+  });
 }
 
 describe('SettingsMessage Model category session defaults promotion', () => {
@@ -99,18 +115,9 @@ describe('SettingsMessage Model category session defaults promotion', () => {
         values: { effective: 30000 },
       }),
       advancedModelSetting('model.reasoningEffort', 'Reasoning Effort'),
-      advancedModelSetting('advisorMaxUses', 'Advisor Session Call Limit', {
-        type: 'integer',
-        scopePolicy: 'user-only',
-        default: 3,
-        values: { effective: 3, user: 3 },
-      }),
+      advisorLimitSetting(),
     ];
-    const container = renderPanel(makeState(settings, vi.fn()), {
-      modelManagementSectionProps: makeModelManagement(),
-      initialCategory: 'Model',
-      initialScope: 'workspace',
-    });
+    const container = renderModelPanel(settings);
 
     const text = container.textContent ?? '';
     expect(text).toContain('Session defaults');
@@ -140,34 +147,21 @@ describe('SettingsMessage Model category session defaults promotion', () => {
       newSessionModelSetting(),
       subSessionModelSetting(),
       subDialogSetting(),
-      advancedModelSetting('advisorMaxUses', 'Advisor Session Call Limit', {
-        type: 'integer',
-        scopePolicy: 'user-only',
-        default: 3,
-        values: { effective: 3, user: 3 },
-      }),
+      advisorLimitSetting(),
     ];
 
-    const userContainer = renderPanel(makeState(settings, vi.fn()), {
-      modelManagementSectionProps: makeModelManagement(),
-      initialCategory: 'Model',
-      initialScope: 'user',
-    });
-    expect(userContainer.textContent).not.toContain('Session defaults');
-    expect(userContainer.textContent).not.toContain('New session model');
-    expect(userContainer.textContent).not.toContain('Sub-session model');
-    expect(userContainer.textContent).toContain('Auxiliary models');
+    const userContainer = renderModelPanel(settings, { initialScope: 'user' });
+    const userText = userContainer.textContent;
+    expect(userText).not.toContain('Session defaults');
+    expect(userText).not.toContain('New session model');
+    expect(userText).not.toContain('Sub-session model');
+    expect(userText).toContain('Auxiliary models');
     // Advisor call limit stays collapsed in Advanced settings in User scope.
-    expect(userContainer.textContent).not.toContain(
-      'Advisor Session Call Limit',
-    );
+    expect(userText).not.toContain('Advisor Session Call Limit');
     act(() => findAdvancedTrigger(userContainer)!.click());
     expect(userContainer.textContent).toContain('Advisor Session Call Limit');
 
-    const readOnlyContainer = renderPanel(makeState(settings, vi.fn()), {
-      modelManagementSectionProps: makeModelManagement(),
-      initialCategory: 'Model',
-      initialScope: 'workspace',
+    const readOnlyContainer = renderModelPanel(settings, {
       workspaceSettingsWritable: false,
     });
     expect(readOnlyContainer.textContent).not.toContain('Session defaults');
@@ -175,17 +169,14 @@ describe('SettingsMessage Model category session defaults promotion', () => {
   });
 
   it('handles workspace scope when all auxiliary models are excluded while Session defaults and Advanced settings remain', () => {
-    const settings = [
-      newSessionModelSetting(),
-      subDialogSetting(),
-      advancedModelSetting('modelFallbacks', 'Model Fallbacks'),
-    ];
-    const container = renderPanel(makeState(settings, vi.fn()), {
-      modelManagementSectionProps: makeModelManagement(),
-      initialCategory: 'Model',
-      initialScope: 'workspace',
-      presentation: { excludeItems: ['setting:fast-model'] },
-    });
+    const container = renderModelPanel(
+      [
+        newSessionModelSetting(),
+        subDialogSetting(),
+        advancedModelSetting('modelFallbacks', 'Model Fallbacks'),
+      ],
+      { presentation: { excludeItems: ['setting:fast-model'] } },
+    );
     expect(container.textContent).toContain('Session defaults');
     expect(container.textContent).toContain('New session model');
     expect(container.textContent).not.toContain('Auxiliary models');
@@ -216,10 +207,8 @@ describe('SettingsMessage Model category session defaults promotion', () => {
     };
     modelProps.providers[0]!.models[0]!.configurationKey = 'cfg-gpt4o';
 
-    const container = renderPanel(makeState(settings, vi.fn()), {
+    const container = renderModelPanel(settings, {
       modelManagementSectionProps: modelProps,
-      initialCategory: 'Model',
-      initialScope: 'workspace',
     });
     const trigger = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Model actions · GPT-4o"]',
@@ -244,44 +233,38 @@ describe('SettingsMessage Model category session defaults promotion', () => {
 
   it('keeps the selected Model category across a secondary workspace initial loading transition', () => {
     const settings = [newSessionModelSetting(), subDialogSetting()];
-    const modelProps = makeModelManagement();
-    const container = renderPanel(makeState(settings, vi.fn()), {
-      modelManagementSectionProps: modelProps,
+    const options: PanelOptions = {
+      modelManagementSectionProps: makeModelManagement(),
       initialCategory: 'Model',
       initialScope: 'workspace',
-    });
-    expect(
-      container.querySelector('[data-testid="model-management"]'),
-    ).not.toBeNull();
+    };
+    const container = renderModelPanel(settings, options);
+    const section = () =>
+      container.querySelector('[data-testid="model-management"]');
+    expect(section()).not.toBeNull();
 
     const { root } = mounted[0]!;
-    // Simulate switching Settings workspace selector to a secondary workspace whose
-    // settings are briefly loading with an empty descriptor list (showInitialLoading = true).
+    // A secondary workspace's first read has no status yet, so
+    // showInitialLoading (loading && !status) is true and Model is not built.
     act(() => {
       root.render(
         settingsPanel(
-          { ...makeState([], vi.fn()), loading: true },
-          {
-            modelManagementSectionProps: modelProps,
-            initialCategory: 'Model',
-            initialScope: 'workspace',
-          },
+          { ...makeState([], vi.fn()), status: undefined, loading: true },
+          options,
         ),
       );
     });
+    expect(section()).toBeNull();
+    expect(
+      Array.from(container.querySelectorAll('nav button')).some((button) =>
+        button.textContent?.includes('Model'),
+      ),
+    ).toBe(false);
     act(() => {
-      root.render(
-        settingsPanel(makeState(settings, vi.fn()), {
-          modelManagementSectionProps: modelProps,
-          initialCategory: 'Model',
-          initialScope: 'workspace',
-        }),
-      );
+      root.render(settingsPanel(makeState(settings, vi.fn()), options));
     });
 
-    expect(
-      container.querySelector('[data-testid="model-management"]'),
-    ).not.toBeNull();
+    expect(section()).not.toBeNull();
     expect(container.textContent).toContain('Session defaults');
   });
 });

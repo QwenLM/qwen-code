@@ -43,6 +43,39 @@ function readSettings(dir: string) {
   return JSON.parse(fs.readFileSync(path.join(dir, 'settings.json'), 'utf8'));
 }
 
+function makeRuntime(
+  workspaceId: string,
+  workspaceCwd: string,
+  o: {
+    trusted: boolean;
+    primary?: boolean;
+    effectiveEnv: Record<string, string>;
+    publish: ReturnType<typeof vi.fn>;
+    reload?: ReturnType<typeof vi.fn>;
+    assertOpen?: () => void;
+  },
+) {
+  return {
+    workspaceId,
+    workspaceCwd,
+    trusted: o.trusted,
+    primary: o.primary ?? false,
+    env: {
+      mode: 'runtime-overlay',
+      effectiveEnv: o.effectiveEnv,
+      overlayKeys: [],
+    },
+    bridge: {
+      knownClientIds: () => new Set<string>(),
+      publishWorkspaceEvent: o.publish,
+    },
+    ...(o.reload
+      ? { workspaceService: { reloadModelProviders: o.reload } }
+      : {}),
+    ...(o.assertOpen ? { generationGuard: { assertOpen: o.assertOpen } } : {}),
+  } as unknown as WorkspaceRuntime;
+}
+
 function makeHarness(opts?: {
   primaryEnv?: Record<string, string>;
   secondaryEnv?: Record<string, string>;
@@ -56,10 +89,13 @@ function makeHarness(opts?: {
     message: string;
   };
 }) {
+  const gate = vi.fn();
   const mutate = vi.fn(
-    (_opts?: { strict?: boolean }) =>
-      (_req: express.Request, _res: express.Response, next: () => void) =>
-        next(),
+    (opts?: { strict?: boolean }) =>
+      (req: express.Request, _res: express.Response, next: () => void) => {
+        gate(opts, req.path);
+        next();
+      },
   );
   const secondaryPublish = vi.fn();
   const secondaryReload = vi
@@ -72,69 +108,30 @@ function makeHarness(opts?: {
   const primaryEnv = { QWEN_HOME: homeDir, ...(opts?.primaryEnv ?? {}) };
   const secondaryEnv = { QWEN_HOME: homeDir, ...(opts?.secondaryEnv ?? {}) };
 
-  const primaryRuntime = {
-    workspaceId: 'primary',
-    workspaceCwd: primaryCwd,
+  const primaryRuntime = makeRuntime('primary', primaryCwd, {
     trusted: true,
     primary: true,
-    env: {
-      mode: 'runtime-overlay',
-      effectiveEnv: primaryEnv,
-      overlayKeys: [],
-    },
-    bridge: {
-      knownClientIds: () => new Set<string>(),
-      publishWorkspaceEvent: vi.fn(),
-    },
-    workspaceService: {
-      reloadModelProviders: vi
-        .fn()
-        .mockResolvedValue({ status: 'applied' as const }),
-    },
-    generationGuard: { assertOpen: () => {} },
-  } as unknown as WorkspaceRuntime;
-
-  const secondaryRuntime = {
-    workspaceId: 'secondary',
-    workspaceCwd: secondaryCwd,
+    effectiveEnv: primaryEnv,
+    publish: vi.fn(),
+    reload: vi.fn().mockResolvedValue({ status: 'applied' as const }),
+    assertOpen: () => {},
+  });
+  const secondaryRuntime = makeRuntime('secondary', secondaryCwd, {
     trusted: true,
-    primary: false,
-    env: {
-      mode: 'runtime-overlay',
-      effectiveEnv: secondaryEnv,
-      overlayKeys: [],
+    effectiveEnv: secondaryEnv,
+    publish: secondaryPublish,
+    reload: secondaryReload,
+    assertOpen: () => {
+      if (opts?.secondaryClosed) {
+        throw new WorkspaceGenerationClosedError('closed');
+      }
     },
-    bridge: {
-      knownClientIds: () => new Set<string>(),
-      publishWorkspaceEvent: secondaryPublish,
-    },
-    workspaceService: {
-      reloadModelProviders: secondaryReload,
-    },
-    generationGuard: {
-      assertOpen: () => {
-        if (opts?.secondaryClosed) {
-          throw new WorkspaceGenerationClosedError('closed');
-        }
-      },
-    },
-  } as unknown as WorkspaceRuntime;
-
-  const untrustedRuntime = {
-    workspaceId: 'untrusted',
-    workspaceCwd: untrustedCwd,
+  });
+  const untrustedRuntime = makeRuntime('untrusted', untrustedCwd, {
     trusted: false,
-    primary: false,
-    env: {
-      mode: 'runtime-overlay',
-      effectiveEnv: { QWEN_HOME: homeDir },
-      overlayKeys: [],
-    },
-    bridge: {
-      knownClientIds: () => new Set<string>(),
-      publishWorkspaceEvent: vi.fn(),
-    },
-  } as unknown as WorkspaceRuntime;
+    effectiveEnv: { QWEN_HOME: homeDir },
+    publish: vi.fn(),
+  });
 
   const workspaceRegistry = createWorkspaceRegistry([
     primaryRuntime,
@@ -204,6 +201,7 @@ function makeHarness(opts?: {
 
   return {
     app,
+    gate,
     mutate,
     broadcastSettingsChanged,
     secondaryPublish,
@@ -219,10 +217,9 @@ beforeEach(() => {
   primaryCwd = path.join(root, 'primary');
   secondaryCwd = path.join(root, 'secondary');
   untrustedCwd = path.join(root, 'untrusted');
-  fs.mkdirSync(homeDir, { recursive: true });
-  fs.mkdirSync(primaryCwd, { recursive: true });
-  fs.mkdirSync(secondaryCwd, { recursive: true });
-  fs.mkdirSync(untrustedCwd, { recursive: true });
+  for (const dir of [homeDir, primaryCwd, secondaryCwd, untrustedCwd]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
   prevHome = process.env['QWEN_HOME'];
   process.env['QWEN_HOME'] = homeDir;
 });
@@ -447,7 +444,7 @@ describe('POST /workspace/models/test and /workspaces/:workspace/models/test', (
       },
     });
 
-    const { app, mutate } = makeHarness({
+    const { app, gate, mutate } = makeHarness({
       primaryEnv: { PRIMARY_ONLY_KEY: 'sk-primary' },
       secondaryEnv: {},
     });
@@ -468,6 +465,23 @@ describe('POST /workspace/models/test and /workspaces/:workspace/models/test', (
       code: 'missing_credential',
       envKey: 'PRIMARY_ONLY_KEY',
     });
+
+    // An invalid key fails closed inside the handler, after the route's
+    // mutation middleware has already run for this request.
+    await request(app)
+      .post('/workspace/models/test')
+      .send({ key: 'bad' })
+      .expect(400);
+
+    expect(gate).toHaveBeenCalledTimes(2);
+    expect(gate).toHaveBeenCalledWith(
+      { strict: true },
+      '/workspace/models/test',
+    );
+    expect(gate).toHaveBeenCalledWith(
+      { strict: true },
+      '/workspaces/secondary/models/test',
+    );
   });
 
   it('returns probe results on primary and secondary routes and fails closed for unknown/untrusted/closed workspaces', async () => {
@@ -482,7 +496,7 @@ describe('POST /workspace/models/test and /workspaces/:workspace/models/test', (
       },
     });
 
-    const { app, probeSpy } = makeHarness({
+    const { app, gate, probeSpy } = makeHarness({
       probeResult: {
         ok: true,
         code: 'ok',
@@ -514,6 +528,15 @@ describe('POST /workspace/models/test and /workspaces/:workspace/models/test', (
       .expect(200);
     expect(secRes.body).toMatchObject({ ok: true, code: 'ok', latencyMs: 42 });
     expect(probeSpy).toHaveBeenCalledTimes(2);
+    expect(gate).toHaveBeenCalledTimes(2);
+    expect(gate).toHaveBeenCalledWith(
+      { strict: true },
+      '/workspace/models/test',
+    );
+    expect(gate).toHaveBeenCalledWith(
+      { strict: true },
+      '/workspaces/secondary/models/test',
+    );
 
     await request(app)
       .post('/workspace/models/test')

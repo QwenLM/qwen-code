@@ -368,6 +368,7 @@ export function buildModelEntries(
   configurations: DaemonModelConfiguration[] = [],
   currentModelId?: string,
   preferences: DaemonModelPreferenceRow[] = [],
+  suppressCurrent = false,
 ): ModelEntry[] {
   return buildEntries(
     providers,
@@ -380,6 +381,7 @@ export function buildModelEntries(
           isCurrent: model.isCurrent,
         }),
     ),
+    suppressCurrent,
   );
 }
 
@@ -648,56 +650,6 @@ export function guardWorkspaceControl(
   });
 }
 
-/**
- * Settings → Models with the workspace's per-model defaults attached. Keyed by
- * daemon and workspace so a switch never shows another workspace's drafts.
- */
-export function WorkspaceModelSettings({
-  workspaceCwd,
-  scope,
-  ...props
-}: ModelManagementProps & {
-  workspaceCwd: string;
-  scope: DaemonModelPreferenceScope;
-}) {
-  const { client, baseUrl } = useWorkspace();
-  return (
-    <ScopedModelSettings
-      key={`${baseUrl}:${workspaceCwd}`}
-      client={client}
-      workspaceCwd={workspaceCwd}
-      scope={scope}
-      {...props}
-    />
-  );
-}
-
-function ScopedModelSettings({
-  client,
-  workspaceCwd,
-  scope,
-  catalogVersion,
-  ...props
-}: ModelManagementProps & {
-  client: ReturnType<typeof useWorkspace>['client'];
-  workspaceCwd: string;
-  scope: DaemonModelPreferenceScope;
-}) {
-  const defaults = useWorkspaceModelDefaults(
-    client,
-    workspaceCwd,
-    scope,
-    catalogVersion,
-  );
-  return (
-    <ModelManagementSection
-      {...props}
-      refreshing={Boolean(props.refreshing || defaults.loading)}
-      defaults={defaults}
-    />
-  );
-}
-
 export function ModelManagementSection({
   allowAdd = true,
   allowDelete = true,
@@ -789,13 +741,7 @@ export function ModelManagementSection({
     providers,
     configurations,
     currentModelId,
-    (defaultsState?.data?.models ?? []).filter(
-      (model) =>
-        !isDiscontinuedSettingsModel(model, {
-          baseModelId: model.modelId,
-          isCurrent: model.isCurrent,
-        }),
-    ),
+    defaultsState?.data?.models ?? [],
     suppressCurrent,
   );
   const models = entries.flatMap((entry) => entry.preferences ?? []);
@@ -1179,6 +1125,23 @@ export function ModelManagementSection({
               {t('settings.models.deleteDescription')}
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {activeDeleteImpactEntry && (
+            <div className={styles.note}>
+              <span>
+                <bdi className={styles.modelId} dir="ltr">
+                  {activeDeleteImpactEntry.modelId}
+                </bdi>
+              </span>
+              {activeDeleteImpactEntry.baseUrl && (
+                <span>
+                  {t('settings.models.endpoint')}{' '}
+                  <bdi className={styles.modelBaseUrl} dir="ltr">
+                    {activeDeleteImpactEntry.baseUrl.split(/[?#]/)[0]}
+                  </bdi>
+                </span>
+              )}
+            </div>
+          )}
           {deleteImpact && (deleteImpact.scope || hasAffectedReferences) && (
             <div className={styles.deleteImpact} data-testid="delete-impact">
               {deleteImpact.scope && (
@@ -1217,21 +1180,17 @@ export function ModelManagementSection({
                               label,
                             })
                           : label;
-                      const scopeSummary = ref.scopes?.length
-                        ? ref.scopes
-                            .map((s) =>
-                              t(
-                                s === 'workspace'
-                                  ? 'settings.modelPreferences.source.workspace'
-                                  : 'settings.modelPreferences.source.user',
-                              ),
-                            )
-                            .join(', ')
-                        : undefined;
+                      const scopeSummary = ref.scopes
+                        .map((s) =>
+                          t(
+                            s === 'workspace'
+                              ? 'settings.modelPreferences.source.workspace'
+                              : 'settings.modelPreferences.source.user',
+                          ),
+                        )
+                        .join(', ');
                       return (
-                        <li key={ref.kind}>
-                          {scopeSummary ? `${text} · ${scopeSummary}` : text}
-                        </li>
+                        <li key={ref.kind}>{`${text} · ${scopeSummary}`}</li>
                       );
                     })}
                   </ul>
@@ -1321,7 +1280,7 @@ function ModelRow({
       )
     : undefined;
   const nonChatDisabledReason =
-    !entry.canSelect && purposeBadgeLabel
+    nonChatPurpose && purposeBadgeLabel
       ? t('settings.models.purposeNotSelectable', {
           purpose: purposeBadgeLabel,
         })
@@ -1428,7 +1387,11 @@ function ModelRow({
             aria-label={radioAriaLabel}
             checked={entry.current}
             disabled={
-              busy || selectionDisabled || !entry.canSelect || !allowSelect
+              busy ||
+              selectionDisabled ||
+              !entry.canSelect ||
+              !allowSelect ||
+              Boolean(nonChatPurpose)
             }
             title={radioTitle}
             onChange={onSelect}

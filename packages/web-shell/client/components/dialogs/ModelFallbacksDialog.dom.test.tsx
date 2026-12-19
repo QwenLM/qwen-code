@@ -58,12 +58,16 @@ function options(container: HTMLElement): HTMLButtonElement[] {
   );
 }
 
-function clickConfirm(container: HTMLElement): void {
-  const confirm = Array.from(
+function buttonByText(container: HTMLElement, text: string): HTMLButtonElement {
+  const match = Array.from(
     container.querySelectorAll<HTMLButtonElement>('button'),
-  ).find((b) => b.textContent?.trim() === 'Confirm');
-  if (!confirm) throw new Error('Confirm button not found');
-  act(() => confirm.click());
+  ).find((b) => b.textContent?.trim() === text);
+  if (!match) throw new Error(`${text} button not found`);
+  return match;
+}
+
+function clickConfirm(container: HTMLElement): void {
+  act(() => buttonByText(container, 'Confirm').click());
 }
 
 describe('ModelFallbacksDialog', () => {
@@ -135,11 +139,7 @@ describe('ModelFallbacksDialog', () => {
 
   it('invokes onClose when Cancel is clicked', () => {
     const { container, props } = renderDialog();
-    const cancel = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.textContent?.trim() === 'Cancel');
-    if (!cancel) throw new Error('Cancel button not found');
-    act(() => cancel.click());
+    act(() => buttonByText(container, 'Cancel').click());
     expect(props.onClose).toHaveBeenCalledTimes(1);
     expect(props.onConfirm).not.toHaveBeenCalled();
   });
@@ -155,9 +155,7 @@ describe('ModelFallbacksDialog', () => {
 
   it('shows a loading state instead of the empty state and blocks Confirm while the catalog loads', () => {
     const { container, props } = renderDialog({ models: [], loading: true });
-    const confirm = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.textContent?.trim() === 'Confirm')!;
+    const confirm = buttonByText(container, 'Confirm');
     expect(confirm.disabled).toBe(true);
     expect(container.textContent).toContain('Loading models…');
     expect(container.textContent).not.toContain('No selectable models.');
@@ -174,10 +172,7 @@ describe('ModelFallbacksDialog', () => {
     expect(
       container.querySelector('[role="group"]')?.getAttribute('aria-busy'),
     ).toBe('true');
-    const confirm = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.textContent?.trim() === 'Confirm')!;
-    expect(confirm.disabled).toBe(true);
+    expect(buttonByText(container, 'Confirm').disabled).toBe(true);
   });
 
   it('explains why Confirm is blocked after a refresh fails with retained rows', () => {
@@ -189,9 +184,7 @@ describe('ModelFallbacksDialog', () => {
       'refresh failed',
     );
     expect(container.textContent).not.toContain('No selectable models.');
-    const confirm = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent?.trim() === 'Confirm',
-    )!;
+    const confirm = buttonByText(container, 'Confirm');
     expect(confirm.disabled).toBe(true);
     act(() => confirm.click());
     expect(props.onConfirm).not.toHaveBeenCalled();
@@ -204,9 +197,7 @@ describe('ModelFallbacksDialog', () => {
     });
     const alert = container.querySelector('[role="alert"]');
     expect(alert?.textContent).toBe('catalog unavailable');
-    const confirm = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.textContent?.trim() === 'Confirm')!;
+    const confirm = buttonByText(container, 'Confirm');
     expect(confirm.disabled).toBe(true);
     act(() => confirm.click());
     expect(props.onConfirm).not.toHaveBeenCalled();

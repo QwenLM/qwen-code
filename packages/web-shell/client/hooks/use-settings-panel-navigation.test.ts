@@ -5,8 +5,8 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { buildSettingsModelManagementProps } from '../settings/use-settings-model-management';
 import {
-  buildSettingsModelManagementProps,
   dispatchSettingsSubDialog,
   reloadModelCatalogs,
 } from './use-settings-panel-navigation';
@@ -94,7 +94,6 @@ describe('buildSettingsModelManagementProps', () => {
     modelConfigurations: { models: [], loading: false, error: undefined },
     connection: { sessionId: 'sess-1', currentModel: 'gpt-4o(openai)' },
     t: (key: string) => key,
-    onUpdateContextWindow: vi.fn(),
     currentModel: 'gpt-4o(openai)',
     busy: false,
     onSelectModel: vi.fn(),
@@ -193,7 +192,6 @@ describe('buildSettingsModelManagementProps', () => {
         loading: false,
         error: undefined,
       },
-      onUpdateContextWindow: undefined,
       onUpdateConfiguration,
       onTestConnection,
     })!;
@@ -250,13 +248,12 @@ describe('buildSettingsModelManagementProps', () => {
       expect(bumpCatalogVersion).toHaveBeenCalledOnce();
       expect(warn).toHaveBeenCalled();
 
-      // Explicit refreshing overrides derived loading.
-      const overrideProps = buildSettingsModelManagementProps({
+      const idleProps = buildSettingsModelManagementProps({
         ...baseArgs(),
-        providersState: { providers: [], loading: true, error: undefined },
-        refreshing: false,
+        providersState: { providers: [], loading: false, error: undefined },
       })!;
-      expect(overrideProps.refreshing).toBe(false);
+      expect(idleProps.refreshing).toBe(false);
+      expect(idleProps.onRefreshModels).toBeUndefined();
     } finally {
       warn.mockRestore();
     }

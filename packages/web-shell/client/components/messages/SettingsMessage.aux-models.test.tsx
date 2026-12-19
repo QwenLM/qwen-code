@@ -15,6 +15,7 @@ import { I18nProvider } from '../../i18n';
 import {
   cleanupMounted,
   clickUserTab,
+  makeModelManagement as baseModelManagement,
   makeState,
   render,
   renderPanel,
@@ -49,7 +50,7 @@ afterEach(() => {
 function makeModelSetting(
   key: string,
   label: string,
-  values: DaemonSettingDescriptor['values'],
+  effective: string,
   extra: Partial<DaemonSettingDescriptor> = {},
 ): DaemonSettingDescriptor {
   return {
@@ -60,28 +61,35 @@ function makeModelSetting(
     requiresRestart: false,
     default: '',
     writableScopes: ['workspace', 'user'],
-    values,
+    values: { effective },
     ...extra,
   };
 }
 
 function makeModelManagement(): ModelManagementProps {
   return {
+    ...baseModelManagement(),
     providers: [
       {
+        kind: 'model_provider',
+        status: 'ok',
         authType: 'openai',
-        configured: true,
+        current: true,
         models: [
           {
             modelId: 'qwen3-coder-flash(openai)',
             baseModelId: 'qwen3-coder-flash',
             name: 'Qwen3 Coder Flash',
             baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            isCurrent: true,
+            isRuntime: false,
           },
           {
             modelId: 'deepseek-v3(openai)',
             baseModelId: 'deepseek-v3',
             name: 'DeepSeek V3',
+            isCurrent: false,
+            isRuntime: false,
           },
         ],
       },
@@ -98,35 +106,44 @@ function makeModelManagement(): ModelManagementProps {
       },
     ],
     currentModelId: 'qwen3-coder-flash(openai)',
-    loading: false,
-    error: undefined,
-    busy: false,
-    onSelectModel: vi.fn(),
-    onDeleteModel: vi.fn(),
-    onAddModel: vi.fn(),
   };
+}
+
+function rowValueText(container: HTMLElement, label: string): string {
+  const row = Array.from(
+    container.querySelectorAll<HTMLElement>('[data-slot="field"]'),
+  ).find(
+    (candidate) =>
+      candidate.querySelector('[data-slot="field-label"] > span')
+        ?.textContent === label,
+  );
+  if (!row) throw new Error(`Settings row not found: ${label}`);
+  return row.querySelector('button')?.textContent?.trim() ?? '';
+}
+
+type PanelOptions = NonNullable<Parameters<typeof renderPanel>[1]>;
+
+function renderModelPanel(
+  settings: DaemonSettingDescriptor[],
+  overrides: PanelOptions = {},
+  setValue = vi.fn(),
+) {
+  return renderPanel(makeState(settings, setValue), {
+    initialCategory: 'Model',
+    ...overrides,
+  });
 }
 
 describe('SettingsMessage auxiliary models and reasoningEffort', () => {
   it('renders empty advisorModel and imageModel as Disabled while keeping empty compactionModel as Use main model', () => {
-    const container = renderPanel(
-      makeState(
-        [
-          makeModelSetting(
-            'advisorModel',
-            'Advisor Model',
-            { effective: '' },
-            { writableScopes: ['user'], scopePolicy: 'user-only' },
-          ),
-          makeModelSetting('imageModel', 'Image Model', { effective: '' }),
-          makeModelSetting('compactionModel', 'Compaction Model', {
-            effective: '',
-          }),
-        ],
-        vi.fn(),
-      ),
-      { initialCategory: 'Model' },
-    );
+    const container = renderModelPanel([
+      makeModelSetting('advisorModel', 'Advisor Model', '', {
+        writableScopes: ['user'],
+        scopePolicy: 'user-only',
+      }),
+      makeModelSetting('imageModel', 'Image Model', ''),
+      makeModelSetting('compactionModel', 'Compaction Model', ''),
+    ]);
 
     clickUserTab(container);
 
@@ -137,29 +154,33 @@ describe('SettingsMessage auxiliary models and reasoningEffort', () => {
     expect(buttons.filter((text) => text === 'Use main model')).toHaveLength(1);
   });
 
+  it('renders empty fastModel, visionModel and voiceModel as Use main model, Auto-select and Disabled instead of Select', () => {
+    const container = renderModelPanel([
+      makeModelSetting('fastModel', 'Fast Model', ''),
+      makeModelSetting('visionModel', 'Vision Model', ''),
+      makeModelSetting('voiceModel', 'Voice Model', ''),
+    ]);
+
+    expect(rowValueText(container, 'Fast Model')).toBe('Use main model');
+    expect(rowValueText(container, 'Vision Model')).toBe('Auto-select');
+    expect(rowValueText(container, 'Voice Model')).toBe('Disabled');
+  });
+
   it('formats auxiliary model selectors and modelFallbacks cleanly with full title tooltips instead of 24-char truncation', () => {
     const pinnedFast =
       'openai:qwen3-coder-flash\0https://dashscope.aliyuncs.com/compatible-mode/v1';
     const pinnedImage = 'openai:wanx-v1\0https://images.example/v1';
-    const container = renderPanel(
-      makeState(
-        [
-          makeModelSetting('fastModel', 'Fast Model', {
-            effective: pinnedFast,
-          }),
-          makeModelSetting('imageModel', 'Image Model', {
-            effective: pinnedImage,
-          }),
-          makeModelSetting('modelFallbacks', 'Model Fallbacks', {
-            effective: 'qwen3-coder-flash,deepseek-v3',
-          }),
-        ],
-        vi.fn(),
-      ),
-      {
-        initialCategory: 'Model',
-        modelManagementSectionProps: makeModelManagement(),
-      },
+    const container = renderModelPanel(
+      [
+        makeModelSetting('fastModel', 'Fast Model', pinnedFast),
+        makeModelSetting('imageModel', 'Image Model', pinnedImage),
+        makeModelSetting(
+          'modelFallbacks',
+          'Model Fallbacks',
+          'qwen3-coder-flash,deepseek-v3',
+        ),
+      ],
+      { modelManagementSectionProps: makeModelManagement() },
     );
 
     const advanced = Array.from(
@@ -167,36 +188,28 @@ describe('SettingsMessage auxiliary models and reasoningEffort', () => {
         '[data-slot="collapsible-trigger"]',
       ),
     ).find((button) => button.textContent?.trim() === 'Advanced settings');
-    act(() => {
-      advanced?.click();
-    });
+    act(() => advanced?.click());
 
     const buttons = Array.from(container.querySelectorAll('button'));
-    const fastBtn = buttons.find(
-      (b) =>
-        b.textContent?.trim() === 'Qwen3 Coder Flash · dashscope.aliyuncs.com',
-    );
-    expect(fastBtn).toBeDefined();
-    expect(fastBtn?.getAttribute('title')).toBe(
-      'openai:qwen3-coder-flash · https://dashscope.aliyuncs.com/compatible-mode/v1',
-    );
-    expect(fastBtn?.textContent).not.toContain('…');
-
-    const imageBtn = buttons.find(
-      (b) => b.textContent?.trim() === 'Wanx Image · images.example',
-    );
-    expect(imageBtn).toBeDefined();
-    expect(imageBtn?.getAttribute('title')).toBe(
-      'openai:wanx-v1 · https://images.example/v1',
-    );
-
-    const fallbacksBtn = buttons.find(
-      (b) => b.textContent?.trim() === 'Qwen3 Coder Flash, DeepSeek V3',
-    );
-    expect(fallbacksBtn).toBeDefined();
-    expect(fallbacksBtn?.getAttribute('title')).toBe(
-      'qwen3-coder-flash, deepseek-v3',
-    );
+    const byLabel = (label: string) =>
+      buttons.find((b) => b.textContent?.trim() === label);
+    const fastLabel = 'Qwen3 Coder Flash · dashscope.aliyuncs.com';
+    for (const [label, title] of [
+      [
+        fastLabel,
+        'openai:qwen3-coder-flash · https://dashscope.aliyuncs.com/compatible-mode/v1',
+      ],
+      [
+        'Wanx Image · images.example',
+        'openai:wanx-v1 · https://images.example/v1',
+      ],
+      ['Qwen3 Coder Flash, DeepSeek V3', 'qwen3-coder-flash, deepseek-v3'],
+    ]) {
+      const button = byLabel(label);
+      expect(button).toBeDefined();
+      expect(button?.getAttribute('title')).toBe(title);
+    }
+    expect(byLabel(fastLabel)?.textContent).not.toContain('…');
   });
 
   it('localizes and selects none (Off / 关闭) in model.reasoningEffort dropdown', async () => {
@@ -255,12 +268,10 @@ describe('SettingsMessage auxiliary models and reasoningEffort', () => {
 
     cleanupMounted();
 
-    const enContainer = renderPanel(
-      makeState(
-        [{ ...setting, values: { effective: 'none', workspace: 'none' } }],
-        setValue,
-      ),
-      { initialCategory: 'Model' },
+    const enContainer = renderModelPanel(
+      [{ ...setting, values: { effective: 'none', workspace: 'none' } }],
+      {},
+      setValue,
     );
     const enTrigger = enContainer.querySelector<HTMLButtonElement>(
       'button[role="combobox"]',

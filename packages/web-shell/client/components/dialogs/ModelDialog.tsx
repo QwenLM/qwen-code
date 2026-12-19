@@ -435,10 +435,8 @@ export function ModelDialog({
       {/* A disabled row is a pinned stored value the catalogue no longer offers:
           it carries no verified modality or context facts, so claiming "text
           only / unknown" would describe the opposite of what is configured.
-          Non-advisor empty-id default/clear rows also hide model metadata. */}
-      {selectedModel &&
-      !selectedModel.disabled &&
-      (mode === 'advisor' || Boolean(selectedModel.id)) ? (
+          Empty-id default/clear rows also hide model metadata. */}
+      {selectedModel && !selectedModel.disabled && Boolean(selectedModel.id) ? (
         <>
           <div className={styles.divider} />
           <div className={styles.detail}>

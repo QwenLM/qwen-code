@@ -34,7 +34,7 @@ export interface ModelDeleteImpactEntry {
 
 export interface AffectedModelReference {
   kind: AffectedModelReferenceKind;
-  scopes?: DaemonModelConfigurationScope[];
+  scopes: DaemonModelConfigurationScope[];
 }
 
 export interface ModelDeleteImpact {
@@ -112,6 +112,22 @@ function survivorSupportsAuxiliaryKey(
   return purpose === 'chat';
 }
 
+function canonicalEndpoint(raw: string | undefined): string {
+  if (!raw) return '';
+  const trimmed = raw.trim().split(/[?#]/)[0].replace(/\/+$/, '');
+  try {
+    const parsed = new URL(trimmed);
+    parsed.username = '';
+    parsed.password = '';
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(
+      /\/+$/,
+      '',
+    );
+  } catch {
+    return trimmed;
+  }
+}
+
 function matchesAuxiliarySettingValue(
   value: unknown,
   key: AuxiliaryModelSettingKey,
@@ -120,7 +136,7 @@ function matchesAuxiliarySettingValue(
 ): boolean {
   if (typeof value !== 'string' || !value) return false;
   const removedModelId = entry.modelId;
-  const removedBaseUrl = entry.baseUrl ?? '';
+  const removedBaseUrl = canonicalEndpoint(entry.baseUrl);
   if (
     key === 'voiceModel' &&
     value.trim() === removedModelId &&
@@ -139,14 +155,15 @@ function matchesAuxiliarySettingValue(
   }
   if (selector.modelId !== removedModelId) return false;
   if (selector.authType && selector.authType !== entry.authType) return false;
-  if (selector.endpoint !== undefined && selector.endpoint !== removedBaseUrl) {
+  const selectorEndpoint = canonicalEndpoint(selector.endpoint);
+  if (selector.endpoint !== undefined && selectorEndpoint !== removedBaseUrl) {
     return false;
   }
   return !remaining.some(
     (candidate) =>
       (!selector.authType || candidate.authType === selector.authType) &&
       (selector.endpoint === undefined ||
-        selector.endpoint === (candidate.baseUrl ?? '')) &&
+        selectorEndpoint === canonicalEndpoint(candidate.baseUrl)) &&
       survivorSupportsAuxiliaryKey(candidate, key),
   );
 }
@@ -209,9 +226,8 @@ export function computeModelDeleteImpact(
   for (const key of AUXILIARY_SETTING_KEYS) {
     const setting = settingsByKey.get(key);
     if (!setting) continue;
-    const { workspace, user, effective } = setting.values;
+    const { workspace, user } = setting.values;
     const affectedScopes: DaemonModelConfigurationScope[] = [];
-    const hasExplicitScopeValue = workspace !== undefined || user !== undefined;
     if (matchesAuxiliarySettingValue(workspace, key, entry, remaining)) {
       affectedScopes.push('workspace');
     }
@@ -220,37 +236,27 @@ export function computeModelDeleteImpact(
     }
     if (affectedScopes.length > 0) {
       affectedReferences.push({ kind: key, scopes: affectedScopes });
-    } else if (
-      !hasExplicitScopeValue &&
-      matchesAuxiliarySettingValue(effective, key, entry, remaining)
-    ) {
-      affectedReferences.push({ kind: key });
     }
   }
 
   const fallbacksSetting = settingsByKey.get('modelFallbacks');
   if (!stillConfigured && fallbacksSetting) {
-    const { workspace, user, effective } = fallbacksSetting.values;
-    let owningValue: unknown;
-    let owningScope: DaemonModelConfigurationScope | undefined;
-    if (workspace !== undefined) {
-      owningValue = workspace;
-      owningScope = 'workspace';
-    } else if (user !== undefined) {
-      owningValue = user;
-      owningScope = 'user';
-    } else {
-      owningValue = effective;
-    }
-    if (typeof owningValue === 'string' && owningValue.length > 0) {
-      const ids = owningValue
+    const { workspace, user } = fallbacksSetting.values;
+    const owning =
+      workspace !== undefined
+        ? { value: workspace, scope: 'workspace' as const }
+        : user !== undefined
+          ? { value: user, scope: 'user' as const }
+          : undefined;
+    if (owning && typeof owning.value === 'string' && owning.value.length > 0) {
+      const ids = owning.value
         .split(',')
         .map((item) => item.trim())
         .filter(Boolean);
       if (ids.includes(entry.modelId)) {
         affectedReferences.push({
           kind: 'modelFallbacks',
-          ...(owningScope ? { scopes: [owningScope] } : {}),
+          scopes: [owning.scope],
         });
       }
     }

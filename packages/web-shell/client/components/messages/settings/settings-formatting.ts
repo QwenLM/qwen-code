@@ -134,10 +134,17 @@ export function formatValue(
 ): string {
   const effective = resolveValue(setting, scope);
   if (effective === undefined || effective === null) return '';
-  if (setting.key === 'compactionModel' && effective === '')
-    return t('model.useMain');
   if (
-    (setting.key === 'advisorModel' || setting.key === 'imageModel') &&
+    (setting.key === 'compactionModel' || setting.key === 'fastModel') &&
+    effective === ''
+  )
+    return t('model.useMain');
+  if (setting.key === 'visionModel' && effective === '')
+    return t('model.autoVision');
+  if (
+    (setting.key === 'advisorModel' ||
+      setting.key === 'imageModel' ||
+      setting.key === 'voiceModel') &&
     effective === ''
   )
     return t('model.disabled');

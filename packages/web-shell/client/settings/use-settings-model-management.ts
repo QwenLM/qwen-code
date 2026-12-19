@@ -20,6 +20,7 @@ export interface BuildSettingsModelManagementPropsArgs {
   };
   modelConfigurations: {
     models: ModelManagementProps['configurations'];
+    data?: unknown;
     loading: boolean;
     error: ModelManagementProps['error'];
     reload?: () => Promise<unknown>;
@@ -71,8 +72,18 @@ export function buildSettingsModelManagementProps(
     ? (key: string, contextWindowSize: number | null) =>
         args.onUpdateConfiguration!(key, { contextWindowSize })
     : undefined;
+  // A scoped catalog that has neither data nor an error has not been fetched
+  // yet; showing it as settled would render an empty secondary workspace.
+  const awaitingScopedData =
+    isSecondary &&
+    ((args.providersState.data === undefined &&
+      args.providersState.error === undefined) ||
+      (args.modelConfigurations.data === undefined &&
+        args.modelConfigurations.error === undefined));
   const loading =
-    args.providersState.loading || args.modelConfigurations.loading;
+    awaitingScopedData ||
+    args.providersState.loading ||
+    args.modelConfigurations.loading;
   const reloadProviders = args.providersState.reload;
   const reloadConfigurations = args.modelConfigurations.reload;
   const onRefreshModels =
@@ -133,13 +144,21 @@ export function buildSettingsModelManagementProps(
       args.settingsDialogKeyRef.current = 'builtin:model-management';
       args.setShowAuthDialog(true);
     },
+    ...(isSecondary
+      ? {
+          // Catalog mutations reach this workspace through the workspace-
+          // qualified routes; only the session's current chat model has no
+          // meaning here, so suppress it rather than showing the primary's.
+          allowSelect: false,
+          otherWorkspaceNotice: true,
+          suppressCurrent: true,
+        }
+      : {}),
   };
 }
 
-export interface UseSettingsModelManagementPropsArgs
-  extends BuildSettingsModelManagementPropsArgs {
-  secondaryWorkspaceCwd?: string;
-}
+export type UseSettingsModelManagementPropsArgs =
+  BuildSettingsModelManagementPropsArgs;
 
 export function useSettingsModelManagementProps(
   args: UseSettingsModelManagementPropsArgs,

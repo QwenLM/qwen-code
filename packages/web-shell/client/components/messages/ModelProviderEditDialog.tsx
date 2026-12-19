@@ -255,22 +255,24 @@ export function ModelProviderEditDialog({
     { forKey: string; nextKey: string } | undefined
   >();
   const probeTokenRef = useRef(0);
+  const invalidateProbe = () => {
+    probeTokenRef.current += 1;
+    setTesting(false);
+    setProbeResult(undefined);
+    setProbeError('');
+  };
 
   useEffect(() => {
     setSavedKeyOverride((prev) =>
       prev && configKey && prev.nextKey === configKey ? undefined : prev,
     );
-    setProbeResult(undefined);
-    setProbeError('');
+    invalidateProbe();
     setSaveError('');
   }, [configKey]);
 
   useEffect(() => {
     if (!open) {
-      probeTokenRef.current += 1;
-      setTesting(false);
-      setProbeResult(undefined);
-      setProbeError('');
+      invalidateProbe();
       setSaveError('');
     }
   }, [open]);
@@ -628,8 +630,7 @@ export function ModelProviderEditDialog({
                         baseUrlValid ? undefined : `${baseId}-base-url-error`
                       }
                       onChange={(event) => {
-                        setProbeResult(undefined);
-                        setProbeError('');
+                        invalidateProbe();
                         setCurrentDraft((prev) =>
                           prev
                             ? { ...prev, baseUrl: event.target.value }
@@ -659,8 +660,7 @@ export function ModelProviderEditDialog({
                         envKeyValid ? undefined : `${baseId}-env-key-error`
                       }
                       onChange={(event) => {
-                        setProbeResult(undefined);
-                        setProbeError('');
+                        invalidateProbe();
                         setCurrentDraft((prev) =>
                           prev ? { ...prev, envKey: event.target.value } : prev,
                         );
@@ -685,8 +685,7 @@ export function ModelProviderEditDialog({
                           value={draft.wireApi}
                           disabled={saving || busy}
                           onChange={(event) => {
-                            setProbeResult(undefined);
-                            setProbeError('');
+                            invalidateProbe();
                             setCurrentDraft((prev) =>
                               prev
                                 ? {

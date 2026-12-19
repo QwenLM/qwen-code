@@ -63,7 +63,7 @@ Web Shell「设置 → 模型」中的模型管理与模型默认设置表（`Mo
 
 ## 约束与风险
 
-- **文件行数棘轮**：`SettingsMessage.tsx` 超过 2,000 行；通过将模型偏好生命周期与确认弹窗放在 `ModelPreferencesSection.tsx` / `ModelManagementSection.tsx`、纯匹配函数放在 `settings-search.ts`，使 `SettingsMessage.tsx` 净增行数保持在 +80 行提示阈值以下。
+- **文件行数棘轮**：`SettingsMessage.tsx` 现为 1,129 行，低于 2,000 行软目标（基线 1,015 行，净增 +114），因此 +80 行提示阈值对它并不生效。将模型偏好生命周期与确认弹窗放在 `ModelPreferencesSection.tsx` / `ModelManagementSection.tsx`、纯匹配函数放在 `settings-search.ts`，正是让编排组件不逼近该上限的原因。
 - **不支持 `workspace_model_preferences` 的旧版 daemon**：`modelPreferencesWorkspaceCwd` 为 `undefined`，`WorkspaceModelDefaultsBridge` 不会挂载也不会调用 `useWorkspace()`；顶部搜索仍可正常匹配已配置模型与关键词，`modifiedCount` 增量为 `0`。
 - **宿主级面板退出**：`App.tsx` 顶栏返回按钮与侧栏导航位于 `SettingsMessage` 外部，本切片按文件边界不修改 `App.tsx`，不在 S3 中拦截。
 

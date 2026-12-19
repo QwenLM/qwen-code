@@ -13,9 +13,12 @@ if (!Element.prototype.scrollIntoView) {
   Element.prototype.scrollIntoView = () => {};
 }
 
-// ModelDialog only reads `useConnection()`; models/current come in via props here.
+// The main-mode fallback reads connection.currentModel; auxiliary modes must
+// ignore it. A non-empty value is what makes that guard observable.
+const connection = vi.hoisted(() => ({ currentModel: 'gpt-4' }));
+
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  useConnection: () => ({}),
+  useConnection: () => connection,
 }));
 
 const { ModelDialog } = await import('./ModelDialog');
@@ -24,6 +27,14 @@ let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
 function mount(node: React.ReactNode) {
+  // A case may mount several times; without this the earlier roots leak into
+  // the document and keep focus, which silences the global Enter listener.
+  if (root) {
+    const previousRoot = root;
+    const previousContainer = container;
+    act(() => previousRoot.unmount());
+    previousContainer?.remove();
+  }
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -38,6 +49,12 @@ afterEach(() => {
   root = null;
   container = null;
 });
+
+function press(key: string, init: KeyboardEventInit = {}) {
+  act(() => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key, ...init }));
+  });
+}
 
 describe('ModelDialog current marker', () => {
   it('matches an endpoint-qualified voice setting to a legacy API-key row', () => {
@@ -107,9 +124,7 @@ describe('ModelDialog current marker', () => {
     expect(selected()[0].textContent).toContain('b');
 
     // Moving the keyboard highlight must not change which row is aria-selected.
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
-    });
+    press('ArrowDown');
     expect(selected()).toHaveLength(1);
     expect(selected()[0].textContent).toContain('b');
   });
@@ -165,9 +180,7 @@ describe('ModelDialog keyboard confirmation', () => {
         currentModelId="qwen-route:v1:b"
       />,
     );
-    act(() =>
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })),
-    );
+    press('Enter');
     expect(onSelect).toHaveBeenCalledWith('qwen-route:v1:b');
   });
 
@@ -181,9 +194,7 @@ describe('ModelDialog keyboard confirmation', () => {
         currentModelId={'openai:shared\0https://removed.example/v1'}
       />,
     );
-    act(() =>
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })),
-    );
+    press('Enter');
     expect(onSelect).not.toHaveBeenCalled();
   });
 
@@ -200,11 +211,7 @@ describe('ModelDialog keyboard confirmation', () => {
     (props) => {
       const onSelect = vi.fn();
       mount(<ModelDialog mode="advisor" onSelect={onSelect} {...props} />);
-      act(() =>
-        window.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }),
-        ),
-      );
+      press('Enter', { cancelable: true });
       expect(onSelect).not.toHaveBeenCalled();
       expect(
         container!
@@ -221,24 +228,12 @@ describe('ModelDialog keyboard confirmation', () => {
     );
 
     // Enter with no navigation confirms the current model's row.
-    act(() => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }),
-      );
-    });
+    press('Enter', { cancelable: true });
     expect(onSelect).toHaveBeenCalledWith('b');
 
     // After arrowing, Enter confirms the newly highlighted row.
-    act(() => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }),
-      );
-    });
-    act(() => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }),
-      );
-    });
+    press('ArrowDown', { cancelable: true });
+    press('Enter', { cancelable: true });
     expect(onSelect).toHaveBeenLastCalledWith('c');
   });
 });
@@ -273,9 +268,7 @@ describe('ModelDialog highlight follows the current model', () => {
       <ModelDialog onSelect={vi.fn()} models={models} currentModelId="a" />,
     );
 
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
-    });
+    press('ArrowDown');
     expect(activeDescendant()).toBe('model-opt-1');
 
     // The user owns the highlight now — a current-model change must not steal it.
@@ -290,18 +283,18 @@ describe('ModelDialog highlight follows the current model', () => {
   });
 });
 
-it('preserves metadata for the advisor use-main-model selection', () => {
+it('hides metadata for the disabled advisor selection', () => {
   mount(
     <ModelDialog
       mode="advisor"
       onSelect={vi.fn()}
       currentModelId=""
-      models={[{ id: '', label: 'Use main model' }]}
+      models={[{ id: '', label: 'Disabled' }]}
     />,
   );
-  expect(container!.textContent).toContain('Use main model');
-  expect(container!.textContent).toContain('Modality');
-  expect(container!.textContent).toContain('Context Window');
+  expect(container!.textContent).toContain('Disabled');
+  expect(container!.textContent).not.toContain('Modality');
+  expect(container!.textContent).not.toContain('Context Window');
 });
 
 it('hides metadata for the disabled image selection', () => {
@@ -513,9 +506,7 @@ describe('ModelDialog vision highlight', () => {
       'No models match the filter.',
     );
     expect(list?.getAttribute('aria-activedescendant')).toBeNull();
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-    });
+    press('Enter');
     expect(onSelect).not.toHaveBeenCalled();
 
     // Filter by host -> matches Claude Sonnet and highlights row 0.
@@ -528,13 +519,9 @@ describe('ModelDialog vision highlight', () => {
     setSearch(search!, 'openai');
     expect(container!.querySelectorAll('[role="option"]')).toHaveLength(7);
     expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-0');
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
-    });
+    press('ArrowDown');
     expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-1');
-    act(() => {
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-    });
+    press('Enter');
     expect(onSelect).toHaveBeenCalledWith('model-1(openai)');
 
     // Clearing search restores highlight back to currentModelId (index 2).
@@ -715,5 +702,41 @@ describe('ModelDialog vision highlight', () => {
     // Mocked connection.currentModel is 'gpt-4'; auxiliary modes must not mark it selected.
     const selected = container!.querySelectorAll('[aria-selected="true"]');
     expect(selected).toHaveLength(0);
+  });
+});
+
+describe('ModelDialog connection.currentModel mode guard', () => {
+  const models = [
+    { id: 'gpt-4', authType: 'openai' },
+    { id: 'qwen-flash', authType: 'openai' },
+  ];
+
+  it.each([
+    'fast',
+    'vision',
+    'voice',
+    'compaction',
+    'advisor',
+    'image',
+  ] as const)('ignores connection.currentModel in %s mode', (mode) => {
+    mount(<ModelDialog mode={mode} onSelect={vi.fn()} models={models} />);
+    // 'gpt-4' is offered by the catalogue and is the connection's main model,
+    // so an unguarded fallback would mark row 0 as the auxiliary current value.
+    expect(container!.querySelectorAll('[aria-selected="true"]')).toHaveLength(
+      0,
+    );
+    expect(
+      container!.querySelector('[data-model-id="gpt-4"]')?.className,
+    ).not.toContain(dp('dialog-current'));
+  });
+
+  it('honors connection.currentModel in main mode', () => {
+    const onSelect = vi.fn();
+    mount(<ModelDialog onSelect={onSelect} models={models} />);
+    const selected = container!.querySelectorAll('[aria-selected="true"]');
+    expect(selected).toHaveLength(1);
+    expect(selected[0]?.getAttribute('data-model-id')).toBe('gpt-4');
+    press('Enter', { cancelable: true });
+    expect(onSelect).toHaveBeenCalledWith('gpt-4');
   });
 });

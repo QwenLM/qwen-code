@@ -1324,6 +1324,10 @@ const {
       providersError: undefined as Error | undefined,
       providersLoadingByWorkspace: {} as Record<string, boolean>,
       providersErrorByWorkspace: {} as Record<string, Error | undefined>,
+      // Opt-in mirror of ModelDialog's defaultOptionLabel prepend. Off by
+      // default so suites asserting the exact offered catalogue keep the raw
+      // list; a suite that needs to select the '' row turns it on.
+      modelDialogDefaultRow: false,
       workspaceEventSignals: {
         artifactsVersion: 0,
         sourcesVersion: 0,
@@ -2416,13 +2420,32 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
   return {
     ModelDialog: (props: {
       mode?: string;
-      models?: Array<{ id: string; disabled?: boolean }>;
+      models?: Array<{ id: string; label?: string; disabled?: boolean }>;
       onSelect?: (id: string) => void;
       currentModelId?: string;
       loading?: boolean;
       error?: Error;
+      defaultOptionLabel?: string;
     }) => {
-      const offered = props.models ?? mockConnection.models ?? [];
+      type Row = { id: string; label?: string; disabled?: boolean };
+      const base: Row[] = props.models ?? mockConnection.models ?? [];
+      const currentModel =
+        props.currentModelId ??
+        ((props.mode ?? 'main') === 'main'
+          ? mockConnection.currentModel
+          : '') ??
+        '';
+      // Same prepend and same guards as the real dialog: no default row while
+      // the catalogue is unresolved, and never a duplicate '' row.
+      const offered: Row[] =
+        testState.modelDialogDefaultRow &&
+        props.defaultOptionLabel &&
+        !props.loading &&
+        !props.error &&
+        (base.length > 0 || Boolean(currentModel)) &&
+        !base.some((m) => m.id === '')
+          ? [{ id: '', label: props.defaultOptionLabel }, ...base]
+          : base;
       return React.createElement(
         React.Fragment,
         null,
@@ -2435,6 +2458,7 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
             // session's ACP models, so a scope-gating assertion sees what the
             // user would actually get.
             'data-models': JSON.stringify(offered),
+            'data-default-option-label': props.defaultOptionLabel ?? '',
             type: 'button',
             ...(props.currentModelId !== undefined
               ? { 'data-current-model-id': props.currentModelId }
@@ -4833,6 +4857,7 @@ beforeEach(() => {
   testState.providersError = undefined;
   testState.providersLoadingByWorkspace = {};
   testState.providersErrorByWorkspace = {};
+  testState.modelDialogDefaultRow = false;
   testState.latestSettingsState = null;
   testState.latestSettingsWorkspaceControl = null;
   testState.latestSettingsWorkspaceDirectoriesSection = null;

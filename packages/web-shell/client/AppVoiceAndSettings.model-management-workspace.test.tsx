@@ -23,6 +23,41 @@ import { describe, expect, it, vi } from 'vitest';
 import { act, type ReactElement } from 'react';
 import type { ModelManagementProps } from './components/messages/ModelManagementSection';
 
+function makeProvider(
+  baseModelId: string,
+  name: string,
+  configurationKey: string,
+) {
+  return {
+    kind: 'model_provider',
+    authType: 'openai',
+    current: true,
+    models: [
+      {
+        modelId: `${baseModelId}(openai)`,
+        baseModelId,
+        name,
+        configurationKey,
+        isCurrent: true,
+      },
+    ],
+  } as unknown as (typeof testState.providers)[number];
+}
+
+const latest = () => testState.latestModelManagement as ModelManagementProps;
+
+const expectBump = (before: number) =>
+  expect(latest().catalogVersion).toBeGreaterThan(before);
+
+function clearRefreshMocks(secondaryModelConfigs: ReturnType<typeof vi.fn>) {
+  providersReload.mockClear();
+  secondaryProvidersReload.mockClear();
+  (
+    mockWorkspace.client.modelConfigurations as ReturnType<typeof vi.fn>
+  ).mockClear();
+  secondaryModelConfigs.mockClear();
+}
+
 function configureMultiWorkspace() {
   mockWorkspace.workspaceCwd = '/work/primary';
   mockConnection.workspaceCwd = '/work/primary';
@@ -43,36 +78,10 @@ function configureMultiWorkspace() {
     ],
   } as typeof mockWorkspace.capabilities;
   testState.providers = [
-    {
-      kind: 'model_provider',
-      authType: 'openai',
-      current: true,
-      models: [
-        {
-          modelId: 'primary-only(openai)',
-          baseModelId: 'primary-only',
-          name: 'Primary Only',
-          configurationKey: 'cfg-primary',
-          isCurrent: true,
-        },
-      ],
-    } as unknown as (typeof testState.providers)[number],
+    makeProvider('primary-only', 'Primary Only', 'cfg-primary'),
   ];
   testState.providersByWorkspace['/work/secondary'] = [
-    {
-      kind: 'model_provider',
-      authType: 'openai',
-      current: true,
-      models: [
-        {
-          modelId: 'secondary-only(openai)',
-          baseModelId: 'secondary-only',
-          name: 'Secondary Only',
-          configurationKey: 'cfg-secondary',
-          isCurrent: true,
-        },
-      ],
-    } as unknown as (typeof testState.providers)[number],
+    makeProvider('secondary-only', 'Secondary Only', 'cfg-secondary'),
   ];
   mockWorkspace.client.modelConfigurations = vi.fn().mockResolvedValue({
     models: [
@@ -170,7 +179,7 @@ describe('App Settings → Model multi-workspace management', () => {
     await flush();
 
     // Primary workspace view: displays primary providers and allows switching.
-    let modelProps = testState.latestModelManagement as ModelManagementProps;
+    let modelProps = latest();
     expect(modelProps.providers[0]?.models[0]?.modelId).toBe(
       'primary-only(openai)',
     );
@@ -180,12 +189,7 @@ describe('App Settings → Model multi-workspace management', () => {
 
     // Manual refresh on primary workspace reloads only primary providers + modelConfigurations and bumps catalogVersion.
     const primaryVersionBeforeRefresh = modelProps.catalogVersion ?? 0;
-    providersReload.mockClear();
-    secondaryProvidersReload.mockClear();
-    (
-      mockWorkspace.client.modelConfigurations as ReturnType<typeof vi.fn>
-    ).mockClear();
-    secondaryModelConfigs.mockClear();
+    clearRefreshMocks(secondaryModelConfigs);
     await act(async () => {
       await modelProps.onRefreshModels?.();
     });
@@ -194,9 +198,7 @@ describe('App Settings → Model multi-workspace management', () => {
     expect(secondaryProvidersReload).not.toHaveBeenCalled();
     expect(mockWorkspace.client.modelConfigurations).toHaveBeenCalledTimes(1);
     expect(secondaryModelConfigs).not.toHaveBeenCalled();
-    expect(
-      (testState.latestModelManagement as ModelManagementProps).catalogVersion,
-    ).toBeGreaterThan(primaryVersionBeforeRefresh);
+    expectBump(primaryVersionBeforeRefresh);
 
     // Switch Settings workspace selector to secondary workspace.
     const workspaceSelect =
@@ -207,7 +209,7 @@ describe('App Settings → Model multi-workspace management', () => {
     act(() => workspaceSelect.props.onValueChange('/work/secondary'));
     await flush();
 
-    modelProps = testState.latestModelManagement as ModelManagementProps;
+    modelProps = latest();
     expect(modelProps.providers[0]?.models[0]?.modelId).toBe(
       'secondary-only(openai)',
     );
@@ -221,12 +223,7 @@ describe('App Settings → Model multi-workspace management', () => {
 
     // Manual refresh on secondary workspace reloads only secondary providers + configurations and bumps catalogVersion.
     const secondaryVersionBeforeRefresh = modelProps.catalogVersion ?? 0;
-    providersReload.mockClear();
-    secondaryProvidersReload.mockClear();
-    (
-      mockWorkspace.client.modelConfigurations as ReturnType<typeof vi.fn>
-    ).mockClear();
-    secondaryModelConfigs.mockClear();
+    clearRefreshMocks(secondaryModelConfigs);
     await act(async () => {
       await modelProps.onRefreshModels?.();
     });
@@ -235,9 +232,7 @@ describe('App Settings → Model multi-workspace management', () => {
     expect(providersReload).not.toHaveBeenCalled();
     expect(secondaryModelConfigs).toHaveBeenCalledTimes(1);
     expect(mockWorkspace.client.modelConfigurations).not.toHaveBeenCalled();
-    expect(
-      (testState.latestModelManagement as ModelManagementProps).catalogVersion,
-    ).toBeGreaterThan(secondaryVersionBeforeRefresh);
+    expectBump(secondaryVersionBeforeRefresh);
 
     // Selecting a row in Workspace B never switches Workspace A's chat session.
     act(() => modelProps.onSelectModel('secondary-only(openai)'));
@@ -262,9 +257,7 @@ describe('App Settings → Model multi-workspace management', () => {
     expect(primaryUpdateConfig).not.toHaveBeenCalled();
     expect(secondaryModelConfigs).toHaveBeenCalledTimes(1);
     expect(secondarySettingsReload).not.toHaveBeenCalled();
-    expect(
-      (testState.latestModelManagement as ModelManagementProps).catalogVersion,
-    ).toBeGreaterThan(versionBeforePatch);
+    expectBump(versionBeforePatch);
 
     // On-demand connection test targets /work/secondary, never primary.
     await act(async () => {
@@ -276,13 +269,11 @@ describe('App Settings → Model multi-workspace management', () => {
     expect(primaryTestConnection).not.toHaveBeenCalled();
 
     // Model DELETE targets /work/secondary, not primary, and reloads secondary catalogs.
-    const versionBeforeDelete =
-      (testState.latestModelManagement as ModelManagementProps)
-        .catalogVersion ?? 0;
+    const versionBeforeDelete = latest().catalogVersion ?? 0;
     secondaryModelConfigs.mockClear();
     secondarySettingsReload.mockClear();
     act(() => {
-      (testState.latestModelManagement as ModelManagementProps).onDeleteModel({
+      latest().onDeleteModel({
         key: 'cfg-secondary',
         authType: 'openai',
         modelId: 'secondary-only',
@@ -297,18 +288,14 @@ describe('App Settings → Model multi-workspace management', () => {
     expect(mockWorkspaceActions.deleteModel).not.toHaveBeenCalled();
     expect(secondaryModelConfigs).toHaveBeenCalledTimes(1);
     expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
-    expect(
-      (testState.latestModelManagement as ModelManagementProps).catalogVersion,
-    ).toBeGreaterThan(versionBeforeDelete);
+    expectBump(versionBeforeDelete);
 
     // Opening and closing "+ Add Model" reloads secondary catalogs so user-scope additions appear.
-    const versionBeforeAuth =
-      (testState.latestModelManagement as ModelManagementProps)
-        .catalogVersion ?? 0;
+    const versionBeforeAuth = latest().catalogVersion ?? 0;
     secondaryModelConfigs.mockClear();
     secondarySettingsReload.mockClear();
     act(() => {
-      (testState.latestModelManagement as ModelManagementProps).onAddModel();
+      latest().onAddModel();
     });
     await flush();
     const closeAuth = container.querySelector<HTMLButtonElement>(
@@ -319,9 +306,7 @@ describe('App Settings → Model multi-workspace management', () => {
     await flush();
     expect(secondaryModelConfigs).toHaveBeenCalledTimes(1);
     expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
-    expect(
-      (testState.latestModelManagement as ModelManagementProps).catalogVersion,
-    ).toBeGreaterThan(versionBeforeAuth);
+    expectBump(versionBeforeAuth);
   });
 
   it('disables switching with feedback when session writes are blocked and clarifies welcome pre-selection when no session is active', async () => {
@@ -336,8 +321,7 @@ describe('App Settings → Model multi-workspace management', () => {
     rerender();
     await flush();
 
-    const blockedProps =
-      testState.latestModelManagement as ModelManagementProps;
+    const blockedProps = latest();
     expect(blockedProps.selectionDisabled).toBe(true);
     expect(blockedProps.selectionHint).toContain('loading or syncing');
     act(() => blockedProps.onSelectModel('primary-only(openai)'));
@@ -354,8 +338,7 @@ describe('App Settings → Model multi-workspace management', () => {
     await clickSubmit(welcome.container);
     await flush();
 
-    const welcomeProps =
-      testState.latestModelManagement as ModelManagementProps;
+    const welcomeProps = latest();
     expect(welcomeProps.selectionDisabled).toBe(false);
     expect(welcomeProps.selectionHint).toContain('settings.json');
   });
