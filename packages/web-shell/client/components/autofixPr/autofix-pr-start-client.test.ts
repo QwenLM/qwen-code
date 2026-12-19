@@ -343,6 +343,128 @@ describe('autofix-pr-start-client', () => {
         auditOnStart: false,
       }),
     ).toEqual({ ok: false, unsupported: true, status: 404 });
+    expect(
+      await client.triggerAudit!({
+        sessionId: 's',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceId: 'ws',
+      }),
+    ).toEqual({ ok: false, supported: false, status: 404 });
+  });
+
+  it('dispatches POST /autofix-pr/fleet/audit and distinguishes route 404/405/501 from scoped workspace errors', async () => {
+    const requestRest = vi.fn(async (path: string, init?: RequestInit) => {
+      expect(path).toBe('/autofix-pr/fleet/audit');
+      expect(init?.method).toBe('POST');
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      if (body['prKey'] === 'github.com/acme/widgets#1') {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            status: 'started',
+            auditSessionId: 'audit-1',
+            prKey: 'github.com/acme/widgets#1',
+          }),
+          { status: 202 },
+        );
+      }
+      if (body['prKey'] === 'github.com/acme/widgets#2') {
+        return new Response(
+          JSON.stringify({
+            code: 'workspace_not_found',
+            error: 'Workspace not found',
+          }),
+          { status: 404 },
+        );
+      }
+      if (body['prKey'] === 'github.com/acme/widgets#3') {
+        return new Response(
+          JSON.stringify({
+            code: 'workspace_untrusted',
+            error: 'Target workspace is not trusted',
+          }),
+          { status: 403 },
+        );
+      }
+      if (body['prKey'] === 'github.com/acme/widgets#4') {
+        return new Response(
+          JSON.stringify({
+            code: 'audit_disabled',
+            error: 'Audit disabled',
+          }),
+          { status: 501 },
+        );
+      }
+      return new Response('Cannot POST /autofix-pr/fleet/audit', {
+        status: 404,
+      });
+    });
+
+    const client = createAutofixPrStartClient({ requestRest });
+    expect(
+      await client.triggerAudit!({
+        sessionId: 'sess-1',
+        prKey: 'github.com/acme/widgets#1',
+        workspaceId: 'ws-1',
+        force: true,
+      }),
+    ).toEqual({
+      ok: true,
+      supported: true,
+      response: {
+        ok: true,
+        status: 'started',
+        auditSessionId: 'audit-1',
+        prKey: 'github.com/acme/widgets#1',
+      },
+    });
+
+    // Scoped 404 keeps endpoint supported and surfaces error.
+    expect(
+      await client.triggerAudit!({
+        sessionId: 'sess-2',
+        prKey: 'github.com/acme/widgets#2',
+        workspaceId: 'ws-missing',
+      }),
+    ).toEqual({
+      ok: false,
+      supported: true,
+      status: 404,
+      code: 'workspace_not_found',
+      error: 'Workspace not found',
+    });
+
+    // Untrusted workspace 403 keeps endpoint supported and surfaces error.
+    expect(
+      await client.triggerAudit!({
+        sessionId: 'sess-3',
+        prKey: 'github.com/acme/widgets#3',
+        workspaceId: 'ws-untrusted',
+      }),
+    ).toEqual({
+      ok: false,
+      supported: true,
+      status: 403,
+      code: 'workspace_untrusted',
+      error: 'Target workspace is not trusted',
+    });
+
+    // 501 audit_disabled and route-level 404 mark endpoint unsupported for silent hide.
+    expect(
+      await client.triggerAudit!({
+        sessionId: 'sess-4',
+        prKey: 'github.com/acme/widgets#4',
+        workspaceId: 'ws-1',
+      }),
+    ).toEqual({ ok: false, supported: false, status: 501 });
+
+    expect(
+      await client.triggerAudit!({
+        sessionId: 'sess-5',
+        prKey: 'github.com/acme/widgets#5',
+        workspaceId: 'ws-1',
+      }),
+    ).toEqual({ ok: false, supported: false, status: 404 });
   });
 });
 
@@ -439,6 +561,35 @@ describe('executeBatchWatchStarts', () => {
           prNumber: 2,
           prUrl: 'https://github.com/acme/widgets/pull/2',
           error: 'rate limited',
+        },
+      ],
+    });
+  });
+
+  it('counts an already-in-flight target as failed instead of started', async () => {
+    const summary = await executeBatchWatchStarts({
+      targets: [1, 2].map(makeTarget),
+      startOne: async (target) =>
+        target.prNumber === 1
+          ? {
+              ok: true,
+              transport: 'rest',
+              queued: false,
+              alreadyInFlight: true,
+            }
+          : { ok: true, transport: 'rest', queued: false },
+    });
+
+    expect(summary).toEqual({
+      total: 2,
+      started: 1,
+      queued: 0,
+      degradedCount: 0,
+      failed: [
+        {
+          prNumber: 1,
+          prUrl: 'https://github.com/acme/widgets/pull/1',
+          error: 'Already starting',
         },
       ],
     });

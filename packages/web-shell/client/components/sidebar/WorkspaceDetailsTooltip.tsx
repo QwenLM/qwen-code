@@ -89,6 +89,7 @@ interface WorkspaceDetailsTooltipProps {
     workspaceCwd: string;
     onOpenDiff: () => void;
     onOpenCommit?: () => void;
+    onOpenPrs?: () => void;
     onStatusRefreshed: (status: DaemonWorkspaceGitStatus) => void;
     /** A checkout creates no SSE event, so the row must re-read the branch. */
     onBranchChanged: () => void;
@@ -406,6 +407,12 @@ export function WorkspaceDetailsTooltip({
           const pointerType = lastPointerDownTypeRef.current;
           lastPointerDownTypeRef.current = null;
           if (pointerType === 'touch') return;
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.dataset.webShellSuppressTooltipFocus === '1'
+          ) {
+            return;
+          }
           if (event.currentTarget.contains(event.target as Node)) {
             openAfterDelay(false);
           }
@@ -520,6 +527,7 @@ export function WorkspaceDetailsTooltip({
               onStatusRefreshed={gitActions.onStatusRefreshed}
               onOpenDiff={gitActions.onOpenDiff}
               onOpenCommit={gitActions.onOpenCommit}
+              onOpenPrs={gitActions.onOpenPrs}
             >
               <button
                 type="button"

@@ -18,6 +18,7 @@ import {
   type PoolEntryOptions,
 } from './mcp-pool-entry.js';
 import { type ConnectionId } from './mcp-pool-events.js';
+import { redactMcpServerError } from './mcp-status.js';
 import {
   connectionIdOf,
   isPoolable,
@@ -607,7 +608,10 @@ export class McpTransportPool {
           return {
             entryIndex: entry.entryIndex,
             restarted: false,
-            reason: String(err instanceof Error ? err.message : err),
+            reason: redactMcpServerError(
+              entry.serverName,
+              String(err instanceof Error ? err.message : err),
+            ),
           };
         }
       }),
@@ -783,7 +787,10 @@ export class McpTransportPool {
           errors.push({
             entryIndex: entry.entryIndex,
             serverName: entry.serverName,
-            error: String(err instanceof Error ? err.message : err),
+            error: redactMcpServerError(
+              entry.serverName,
+              String(err instanceof Error ? err.message : err),
+            ),
           });
         }),
     );
@@ -1027,6 +1034,7 @@ export class McpTransportPool {
       // the catch BEFORE these state writes can happen; if the
       // background IIFE eventually settles, its return value is
       // discarded by the rejected `await runWithTimeout(...)`.
+      const discoveryStartedAt = Date.now();
       const timeoutMs = discoveryTimeoutFor(cfg);
       const snap = await runWithTimeout(
         (async () => {
@@ -1041,6 +1049,7 @@ export class McpTransportPool {
           // different runtime trust state).
           return client.discoverAndReturn(this.cliConfig, {
             applyConfigFilters: false,
+            discoveryStartedAt,
           });
         })(),
         timeoutMs,
@@ -1077,7 +1086,7 @@ export class McpTransportPool {
     } catch (err) {
       debugLogger.error(
         `Failed to spawn pool entry for '${serverName}' ` +
-          `(id=${id}, transport=${transport}): ${String(err)}`,
+          `(id=${id}, transport=${transport}): ${redactMcpServerError(serverName, String(err))}`,
       );
       // Don't leak the entry. McpClient self-flips status to
       // DISCONNECTED on discoverAndReturn error.
@@ -1263,6 +1272,7 @@ export class McpTransportPool {
       // prior "avoid double-registration" rationale is obsolete
       // `view.applyTools` calls `removeMcpToolsByServer(serverName)`
       // first, so the snapshot path is idempotent.
+      const discoveryStartedAt = Date.now();
       const snap = await runWithTimeout(
         (async () => {
           await client.connect();
@@ -1272,6 +1282,7 @@ export class McpTransportPool {
           // unpooled through attach's snapshot-replay).
           return await client.discoverAndReturn(this.cliConfig, {
             applyConfigFilters: false,
+            discoveryStartedAt,
           });
         })(),
         timeoutMs,

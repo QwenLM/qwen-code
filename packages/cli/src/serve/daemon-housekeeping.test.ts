@@ -31,9 +31,9 @@ import {
 } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
 import { DEFAULT_OPENAI_LOG_RETENTION_DAYS } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
 import { DEFAULT_OPENAI_LOG_RETENTION_DAYS as SCHEMA_OPENAI_LOG_RETENTION_DAYS } from '@qwen-code/settings/config/settingsSchema.js';
-import type { LoadedSettings } from '../config/settings.js';
+import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
-import { loadSettings as loadRealSettings } from '../config/settings.js';
+import { loadSettings as loadRealSettings } from '@qwen-code/settings/config/settings.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
@@ -49,6 +49,7 @@ import {
   type DaemonHousekeepingOptions,
   type DaemonHousekeepingWorkspace,
 } from './daemon-housekeeping.js';
+import * as transcriptCompactHousekeeping from './transcript-compact-housekeeping.js';
 
 const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
@@ -223,7 +224,12 @@ describe('daemon-housekeeping', () => {
     const staleHistoryDir = path.join(fakeQwenDir, 'file-history', UUID_STALE);
     seedDirWithAge(staleHistoryDir, 45 * MS_PER_DAY, 'snap');
 
+    const loadSettings = vi.fn<DaemonHousekeepingOptions['loadSettings']>(() =>
+      makeSettings({}),
+    );
+    const initialSnapshot = { scope: 'startup-only' } as never;
     const controller = startDaemonHousekeeping({
+      initialGlobalLayersSnapshot: initialSnapshot,
       getWorkspaces: () => [
         {
           workspaceCwd: wsA,
@@ -241,13 +247,19 @@ describe('daemon-housekeeping', () => {
           sessionRuntimeBaseDir: fakeQwenDir,
         },
       ],
-      loadSettings: () => makeSettings({}),
+      loadSettings,
     });
 
     try {
       await waitForRealIo(() => setTimeoutSpy.mock.calls.length >= 1);
       expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
       expect(unrefSpy).toHaveBeenCalledTimes(1);
+      for (const [, options] of loadSettings.mock.calls) {
+        expect(options).toMatchObject({
+          globalLayersSnapshot: initialSnapshot,
+        });
+      }
+      const initialLoadCount = loadSettings.mock.calls.length;
       expect(setTimeoutSpy.mock.calls[0]?.[1]).toBe(STARTUP_DELAY_CATCHUP_MS);
       expect(fs.existsSync(staleHistoryDir)).toBe(true);
 
@@ -261,6 +273,11 @@ describe('daemon-housekeeping', () => {
       expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
         true,
       );
+      for (const [, options] of loadSettings.mock.calls.slice(
+        initialLoadCount,
+      )) {
+        expect(options).not.toHaveProperty('globalLayersSnapshot');
+      }
       expect(unrefSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
 
       const secondStale = path.join(
@@ -287,6 +304,10 @@ describe('daemon-housekeeping', () => {
 
     const markers = [
       path.join(fakeQwenDir, FILE_HISTORY_MARKER),
+      transcriptCompactHousekeeping.getTranscriptCompactMarkerPath(
+        fakeQwenDir,
+        fakeQwenDir,
+      ),
       getDebugLogsMarkerPath(fakeQwenDir, path.join(fakeQwenDir, 'debug')),
       getEmptyProjectsMarkerPath(
         fakeQwenDir,
@@ -299,7 +320,7 @@ describe('daemon-housekeeping', () => {
     }
     await expect(
       Promise.all(markers.map((marker) => needsCatchUp(marker))),
-    ).resolves.toEqual([false, false, false, false]);
+    ).resolves.toEqual([false, false, false, false, false]);
 
     const staleSubagent = path.join(
       getSubagentsRootDir(new Storage(wsA, fakeQwenDir).getProjectDir()),
@@ -332,6 +353,35 @@ describe('daemon-housekeeping', () => {
     } finally {
       await controller.stop();
     }
+  });
+
+  it('throttles the transcript-compact sweep per runtime base until its marker ages out', async () => {
+    const sweepSpy = vi
+      .spyOn(transcriptCompactHousekeeping, 'runTranscriptCompactSweep')
+      .mockResolvedValue({ scanned: 0, compacted: 0, savedBytes: 0 });
+    const options = {
+      getWorkspaces: () => [
+        {
+          workspaceCwd: wsA,
+          trusted: true,
+          sessionRuntimeBaseDir: fakeQwenDir,
+        },
+      ],
+      loadSettings: () => makeSettings({}),
+    };
+    await runDaemonHousekeepingPass(options, new AbortController().signal);
+    expect(sweepSpy).toHaveBeenCalledTimes(1);
+    const markerPath =
+      transcriptCompactHousekeeping.getTranscriptCompactMarkerPath(
+        fakeQwenDir,
+        fakeQwenDir,
+      );
+    expect(fs.existsSync(markerPath)).toBe(true);
+    await runDaemonHousekeepingPass(options, new AbortController().signal);
+    expect(sweepSpy).toHaveBeenCalledTimes(1);
+    seedFileWithAge(markerPath, RECURRING_INTERVAL_MS + 60_000);
+    await runDaemonHousekeepingPass(options, new AbortController().signal);
+    expect(sweepSpy).toHaveBeenCalledTimes(2);
   });
 
   it('stops cleanly before first pass fires and is idempotent on double stop()', async () => {

@@ -52,7 +52,6 @@ import { Skeleton } from '../ui/skeleton';
 import styles from './EnvironmentPanel.module.css';
 import { SourcesSection, type SourcesState } from './SourcesSection';
 import { SubSessionFleetPanel } from './SubSessionFleetPanel';
-export { SubSessionFleetBanner } from './SubSessionFleetBanner';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 
 interface EnvironmentPanelProps {
@@ -89,6 +88,7 @@ interface EnvironmentPanelProps {
   onOpenGitCommit?: () => void;
   onOpenGitWorktrees?: () => void;
   onOpenGitLog?: () => void;
+  onOpenGitPrs?: () => void;
   onOpenAgent?: (task: DaemonSessionAgentTaskStatus) => void;
   onOpenAgentWorkflow?: () => void;
   onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
@@ -178,7 +178,9 @@ function taskStatusKey(status: DaemonSessionTaskWithWorkflowStatus['status']) {
  * off the same set, so the dot cannot promise a row the panel shows settled.
  */
 export function isTaskInProgress(
-  status: DaemonSessionTaskWithWorkflowStatus['status'],
+  status:
+    | DaemonSessionTaskWithWorkflowStatus['status']
+    | DaemonSessionSubSessionTaskStatus['status'],
 ): boolean {
   return status === 'running' || status === 'pausing';
 }
@@ -241,6 +243,7 @@ export function EnvironmentPanel({
   onOpenGitCommit,
   onOpenGitWorktrees,
   onOpenGitLog,
+  onOpenGitPrs,
   onOpenAgent,
   onOpenAgentWorkflow,
   onOpenSubSession,
@@ -435,7 +438,8 @@ export function EnvironmentPanel({
           .some(
             (target) =>
               target instanceof Element &&
-              target.hasAttribute('data-web-shell-environment-toggle'),
+              (target.hasAttribute('data-web-shell-environment-toggle') ||
+                target.hasAttribute('data-web-shell-environment-menu')),
           )
       ) {
         return;
@@ -542,6 +546,7 @@ export function EnvironmentPanel({
                   onOpenCommit={onOpenGitCommit}
                   onOpenWorktrees={onOpenGitWorktrees}
                   onOpenLog={onOpenGitLog}
+                  onOpenPrs={onOpenGitPrs}
                 >
                   <button
                     type="button"

@@ -71,6 +71,7 @@ export function createSessionScanInactivityWatchdog(
   child: Pick<ReturnType<SessionScannerSpawn>, 'kill'>,
   onTimeout: () => void,
   logger: Pick<ReturnType<typeof createDebugLogger>, 'warn'> = debugLogger,
+  timeoutMs: number = SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
 ): { reset: () => void; clear: () => void } {
   let cleared = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -80,7 +81,7 @@ export function createSessionScanInactivityWatchdog(
       cleared = true;
       timer = undefined;
       logger.warn(
-        `Rust ${label} stalled for ${SESSION_SCAN_INACTIVITY_TIMEOUT_MS}ms; falling back to JS.`,
+        `Rust ${label} stalled for ${timeoutMs}ms; falling back to JS.`,
       );
       onTimeout();
       try {
@@ -88,7 +89,7 @@ export function createSessionScanInactivityWatchdog(
       } catch {
         // Child may already have exited.
       }
-    }, SESSION_SCAN_INACTIVITY_TIMEOUT_MS);
+    }, timeoutMs);
   };
   arm();
   return {
@@ -193,7 +194,10 @@ function setSigkillStreak(binary: string, entry: SigkillStreakEntry): void {
   consecutiveSigkillCounts.set(binary, entry);
 }
 
-function retireSessionScannerBinary(binary: string, reason: string): void {
+export function retireSessionScannerBinary(
+  binary: string,
+  reason: string,
+): void {
   if (failedBinaryReasons.has(binary)) return;
   failedBinaryReasons.set(binary, reason);
   // Index pre-realpath candidates (env override, pnpm/vendor symlinks) recorded

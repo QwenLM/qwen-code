@@ -137,6 +137,30 @@ describe('generatePromptSuggestion', () => {
     });
   }
 
+  it('skips generation before the first model reply', async () => {
+    const result = await suggest({ history: [conversationHistory[0]] });
+
+    expect(result).toEqual({
+      suggestion: null,
+      filterReason: 'early_conversation',
+    });
+    expect(mockRunSideQuery).not.toHaveBeenCalled();
+    expect(mockRunForkedAgent).not.toHaveBeenCalled();
+  });
+
+  it('generates a suggestion after the first text-only model reply', async () => {
+    mockRunSideQuery.mockResolvedValue({ text: 'run the tests' });
+    const result = await suggest({
+      history: [
+        { role: 'user', parts: [{ text: 'Is the fix ready?' }] },
+        { role: 'model', parts: [{ text: 'Yes. Should I run the tests?' }] },
+      ],
+    });
+
+    expect(result).toEqual({ suggestion: 'run the tests' });
+    expect(mockRunSideQuery).toHaveBeenCalledOnce();
+  });
+
   it('passes cache-safe model in cache mode when no explicit or fast model exists', async () => {
     mockCacheFork();
     const signal = new AbortController().signal;
@@ -1380,6 +1404,26 @@ describe('generatePromptSuggestion with count > 1', () => {
     expect(options.schema).toBeDefined();
   });
 
+  it('requests complementary options once without refilling duplicates', async () => {
+    mockRunSideQuery.mockResolvedValue({
+      suggestions: [
+        'Run tests',
+        'run  tests?',
+        'Run tests。',
+        '/review',
+        '!ls',
+      ],
+    });
+    expect((await run({ count: 3 })).suggestions).toEqual(['Run tests']);
+    expect(mockRunSideQuery).toHaveBeenCalledOnce();
+    expect(mockRunForkedAgent).not.toHaveBeenCalled();
+    const prompt = mockRunSideQuery.mock.calls[0][1].contents[1].parts[0].text;
+    expect(prompt).toContain('At most 3');
+    expect(prompt).toContain('complementary');
+    expect(prompt).toContain('empty array');
+    expect(JSON.stringify(mockDebug.mock.calls)).not.toContain('Run tests');
+  });
+
   it('drops control characters and overlong options', async () => {
     mockRunSideQuery.mockResolvedValue({
       suggestions: [`${questions[0]}\u0007`, 'x'.repeat(120), questions[1]],
@@ -1506,6 +1550,11 @@ describe('generatePromptSuggestion with count > 1', () => {
       });
 
       const result = await runWithCacheSharing(2);
+      expect(mockRunForkedAgent).toHaveBeenCalledOnce();
+      expect(mockRunSideQuery).not.toHaveBeenCalled();
+      expect(mockRunForkedAgent.mock.calls[0][0].userMessage).toContain(
+        'At most 2',
+      );
 
       expect(result.suggestion).toBeNull();
       expect(result.suggestions).toEqual(['run the tests', 'commit the fix']);

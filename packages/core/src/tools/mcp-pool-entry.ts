@@ -17,6 +17,7 @@ import {
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
+import { redactMcpServerError } from './mcp-status.js';
 import {
   connectionIdOf,
   mcpTransportOf,
@@ -408,7 +409,7 @@ export class PoolEntry {
           serverName: this.serverName,
           generation: this._generation,
           lastError: upstreamError
-            ? `transport disconnected (silent transport drop): ${upstreamError.message}`
+            ? `transport disconnected (silent transport drop): ${redactMcpServerError(this.serverName, upstreamError.message)}`
             : 'transport disconnected (silent transport drop)',
         });
         // Detach all subscriber views. Snapshot keys
@@ -629,7 +630,7 @@ export class PoolEntry {
           this.state = previousState;
         }
         debugLogger.error(
-          `Snapshot replay failed for ${sessionId}/${this.serverName}: ${String(err)}`,
+          `Snapshot replay failed for ${sessionId}/${this.serverName}: ${redactMcpServerError(this.serverName, String(err))}`,
         );
         throw err;
       }
@@ -677,7 +678,7 @@ export class PoolEntry {
         view.teardown();
       } catch (err) {
         debugLogger.error(
-          `View teardown failed for ${sessionId}/${this.serverName}: ${String(err)}`,
+          `View teardown failed for ${sessionId}/${this.serverName}: ${redactMcpServerError(this.serverName, String(err))}`,
         );
       }
     }
@@ -876,9 +877,7 @@ export class PoolEntry {
       result.pidSweepError =
         err instanceof Error ? err : new Error(String(err));
       debugLogger.warn(
-        `Descendant pid sweep failed for ${this.id} (${reason}): ${String(
-          err,
-        )}. Proceeding with disconnect.`,
+        `Descendant pid sweep failed for ${this.id} (${reason}): ${redactMcpServerError(this.serverName, String(err))}. Proceeding with disconnect.`,
       );
     }
     try {
@@ -893,7 +892,7 @@ export class PoolEntry {
       // Note: was previously stored on `SweepResult.disconnectError`
       // but had no reader — removed as dead data.
       debugLogger.error(
-        `client.disconnect failed for ${this.id} (${reason}): ${String(err)}`,
+        `client.disconnect failed for ${this.id} (${reason}): ${redactMcpServerError(this.serverName, String(err))}`,
       );
     }
     return result;
@@ -1002,6 +1001,7 @@ export class PoolEntry {
       // and the HTTP restart-route handler never returned. The
       // timeout falls through to the existing catch (which sweeps
       // descendants and transitions to `'failed'`).
+      const discoveryStartedAt = Date.now();
       const timeoutMs = discoveryTimeoutFor(this.cfg);
       snap = await runWithTimeout(
         (async () => {
@@ -1012,6 +1012,7 @@ export class PoolEntry {
           // pool spawn path in mcp-transport-pool.ts).
           return this.client.discoverAndReturn(this.cliConfig, {
             applyConfigFilters: false,
+            discoveryStartedAt,
           });
         })(),
         timeoutMs,
@@ -1020,7 +1021,7 @@ export class PoolEntry {
       );
     } catch (err) {
       debugLogger.error(
-        `Restart of ${this.id} failed at connect/discover: ${String(err)}. Transitioning to 'failed'.`,
+        `Restart of ${this.id} failed at connect/discover: ${redactMcpServerError(this.serverName, String(err))}. Transitioning to 'failed'.`,
       );
       // the failure
       // catch previously skipped the descendant pid sweep, leaving
@@ -1044,7 +1045,10 @@ export class PoolEntry {
         kind: 'failed',
         serverName: this.serverName,
         generation: this._generation,
-        lastError: err instanceof Error ? err.message : String(err),
+        lastError: redactMcpServerError(
+          this.serverName,
+          err instanceof Error ? err.message : String(err),
+        ),
       });
       // Detach all subscribers since the entry is terminal — they'll
       // get the `failed` event above and remove this server's tools
@@ -1153,9 +1157,7 @@ export class PoolEntry {
         view.applyResources(this.resourcesSnapshot);
       } catch (err) {
         debugLogger.error(
-          `Restart fan-out to view ${sid}/${this.serverName} failed: ${String(
-            err,
-          )}`,
+          `Restart fan-out to view ${sid}/${this.serverName} failed: ${redactMcpServerError(this.serverName, String(err))}`,
         );
       }
     }
@@ -1221,9 +1223,10 @@ export class PoolEntry {
       } catch (err) {
         debugLogger.error(
           `PoolEntry listener error for ${this.id} ` +
-            `(event.kind=${event.kind}): ${
-              err instanceof Error ? err.message : String(err)
-            }`,
+            `(event.kind=${event.kind}): ${redactMcpServerError(
+              this.serverName,
+              err instanceof Error ? err.message : String(err),
+            )}`,
         );
       }
     }

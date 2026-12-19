@@ -24,7 +24,10 @@ export { WebShellTranscript } from './components/WebShellTranscript';
 export type { WebShellTranscriptProps } from './components/WebShellTranscript';
 export * from './daemon-react-sdk';
 export type { WebShellApprovalMode } from './utils/planMode';
-export type { WebShellBrowserNotificationsOptions } from './browser-turn-notifications';
+export type {
+  WebShellBrowserNotificationDiagnostic,
+  WebShellBrowserNotificationsOptions,
+} from './browser-turn-notifications';
 export type {
   WebShellWelcomeSuggestion,
   WebShellWelcomeSuggestionRenderProps,
@@ -68,6 +71,18 @@ export type {
   ManagedToolResultResponse,
   ManagedWorkspaceArtifactReader,
 } from './components/managed/managed-tool-result-types';
+export type {
+  ManagedDeliverableArtifact,
+  ManagedDeliverableArtifactPage,
+  ManagedDeliverableContentOptions,
+  ManagedDeliverableQueryOptions,
+  ManagedDeliverableQueryRequest,
+  ManagedDeliverablesProvider,
+} from './components/managed/managed-deliverables-types';
+export {
+  createManagedDeliverablesArtifactsProvider,
+  toWebShellDeliverableArtifact,
+} from './components/managed/managed-deliverables-adapter';
 export {
   WEB_SHELL_CAPABILITIES,
   WEB_SHELL_SESSION_ARTIFACTS_CAPABILITY,
@@ -154,7 +169,7 @@ export interface WebShellWithProvidersProps extends WebShellProps {
    * prompt admission, regardless of this flag.
    */
   restartSseOnPrompt?: boolean;
-  /** Target records per chat history page. Defaults to 40 (range 1–500). */
+  /** Target records per chat history page. Defaults to 100 (range 1–500). */
   historyPageSize?: number;
 }
 
@@ -285,6 +300,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
 
 /** Alias for consumers who prefer a standalone naming style. */
 export const StandaloneWebShell = WebShellWithProviders;
+export type StandaloneWebShellProps = WebShellWithProvidersProps;
 
 export type {
   WebShellApi,
@@ -317,6 +333,7 @@ export type {
 } from './components/sidebar/WebShellSidebar';
 export type { WebShellLanguage } from './i18n';
 export type { WebShellTheme } from './themeContext';
+export type { WebShellPresetId, WebShellThemePresets } from './themes/presets';
 export type { WebShellBrand, WebShellResolvedBrand } from './brandContext';
 export type {
   CommandDisplayCategory,
@@ -454,6 +471,7 @@ export type { WebShellModelManagementOptions } from './modelManagement';
 export type {
   WebShellModelPickerContext,
   WebShellModelPickerItemContext,
+  WebShellModelPickerItemDetailsContext,
   WebShellModelPickerMount,
   WebShellModelPickerOptions,
 } from './model-picker';

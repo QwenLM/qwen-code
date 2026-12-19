@@ -23,12 +23,14 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
+import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import { formatDuration } from '../messages/StatsMessage';
 import { DiffView } from '../messages/tools/DiffView';
 import { daemonToolBlockToToolCall } from '../../adapters/transcriptToMessages';
 import type { TrajectoryLifecycleEntry } from '../../trajectory/project-trajectory-lifecycle';
 import type { TrajectoryExecutionRow } from '../../trajectory/project-trajectory-executions';
 import type { TrajectoryRow, TrajectoryTurn } from '../../trajectory/types';
+import { userShellStatusLabel } from '../../trajectory/userShellStatus';
 import { parallelGroup } from '../../trajectory/trajectory-links';
 import { compactTokens } from './TrajectorySummaryBar';
 import {
@@ -452,7 +454,16 @@ function rowContent(
       };
     case 'user_shell':
       return {
-        facts: [],
+        facts: [
+          ...(userShellStatusLabel(block.status, block.exitCode, t)
+            ? [
+                {
+                  label: t('trajectory.inspector.status'),
+                  value: userShellStatusLabel(block.status, block.exitCode, t)!,
+                },
+              ]
+            : []),
+        ],
         sections: [
           ...(block.command
             ? [
@@ -470,7 +481,10 @@ function rowContent(
       return {
         status: 'cancelled',
         facts: [
-          { label: t('trajectory.inspector.reason'), value: block.reason },
+          {
+            label: t('trajectory.inspector.reason'),
+            value: formatPromptCancelledText(block.reason, block.elapsedMs, t),
+          },
         ],
         sections: [],
       };
@@ -893,7 +907,7 @@ export function TrajectoryDetail({
             row.kind === 'message' ||
             row.kind === 'user' ||
             missing === row) && (
-            <div className={styles.callout}>
+            <div className={styles.chatLink}>
               {onLocateChat &&
               (row.kind === 'tool' ||
                 row.kind === 'message' ||
@@ -977,7 +991,7 @@ export function TrajectoryDetail({
         ) : (
           <>
             {content.facts.length > 0 && (
-              <dl className={styles.facts}>
+              <dl className={styles.facts} data-kind={row?.kind}>
                 {content.facts.map((fact) => (
                   <div key={fact.label} className={styles.fact}>
                     <dt>{fact.label}</dt>
