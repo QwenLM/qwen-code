@@ -650,6 +650,16 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
     ['Set-Cookie: session=abc123secret', 'abc123secret', 'Set-Cookie: …'],
     ['cmd:--token hunter2', 'hunter2', 'cmd:--token …'],
     ['cmd --other,--token hunter2', 'hunter2', 'cmd --other,--token …'],
+    ['cmd;--token hunter2', 'hunter2', 'cmd;--token …'],
+    ['cmd&--token hunter2', 'hunter2', 'cmd&--token …'],
+    ['{"accessToken":"supersecret"}', 'supersecret', '{"accessToken":…}'],
+    ['{"refreshToken":"supersecret"}', 'supersecret', '{"refreshToken":…}'],
+    ['{"clientSecret":"supersecret"}', 'supersecret', '{"clientSecret":…}'],
+    ['accessToken=supersecret', 'supersecret', 'accessToken=…'],
+    ['clientSecret=supersecret', 'supersecret', 'clientSecret=…'],
+    ['secretKey=supersecret', 'supersecret', 'secretKey=…'],
+    ['passwordHash=supersecret', 'supersecret', 'passwordHash=…'],
+    ['tool --accessToken supersecret', 'supersecret', 'tool --accessToken …'],
   ] as const;
   for (const [line, secret, expected] of secrets) {
     const tail = renderTail(line);
@@ -670,6 +680,7 @@ it('redacts common credential shapes and keeps benign tail text intact', () => {
     'prompt_tokens=123 completion_tokens=45',
     'passwordless=true',
     'docker run -u 1000:1000 image',
+    'docker run -u 1000:1000:1000 image',
     'curl -u alice https://example.invalid',
     'curl --user-agent agent https://example.invalid',
     'curl --user-agent:foo https://example.invalid',
