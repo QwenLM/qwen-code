@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { arPlural, ruPlural } from '../../utils/plural.js';
+
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -14,6 +16,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
     'Read-only: refresh PR watches and check the owner session and workspace access.',
   'eventInbox.dismissUnavailable': 'Persistent dismissal is unavailable.',
   'eventInbox.navTitle': 'Event Inbox',
+  'eventInbox.navAttention': (v) =>
+    `Event Inbox · ${v?.['count'] ?? 0} needing attention`,
   'eventInbox.fix': 'Fix PR…',
   'eventInbox.fixPrompt': (v) =>
     `Check the current head of ${v?.['pr']}. Address this signal: ${v?.['name']}. Verify the changes and report results. Do not merge or dismiss reviews.`,
@@ -177,6 +181,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
     '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
   'eventInbox.dismissUnavailable': '暂不支持持久忽略。',
   'eventInbox.navTitle': '事件收件箱',
+  'eventInbox.navAttention': (v) =>
+    `事件收件箱 · ${v?.['count'] ?? 0} 项待处理`,
   'eventInbox.fix': '修复 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核对 ${v?.['pr']} 的最新提交，处理以下问题：${v?.['name']}。验证改动并报告结果。不要合并或撤销评审。`,
@@ -336,6 +342,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
   'eventInbox.dismissUnavailable': '暫不支援永久忽略。',
   'eventInbox.navTitle': '事件收件匣',
+  'eventInbox.navAttention': (v) =>
+    `事件收件匣 · ${v?.['count'] ?? 0} 項待處理`,
   'eventInbox.fix': '修復 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核對 ${v?.['pr']} 的最新提交，處理以下問題：${v?.['name']}。驗證變更並報告結果。不要合併或撤銷審查。`,
@@ -495,6 +503,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
     'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
   'eventInbox.dismissUnavailable': 'Сохранить отклонение невозможно.',
   'eventInbox.navTitle': 'Входящие события',
+  'eventInbox.navAttention': (v) =>
+    `Входящие события · ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'требует', 'требуют', 'требуют')} внимания`,
   'eventInbox.fix': 'Исправить PR…',
   'eventInbox.fixPrompt': (v) =>
     `Проверь последний коммит ${v?.['pr']}. Устрани проблему: ${v?.['name']}. Проверь изменения и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
@@ -666,6 +676,18 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
   'eventInbox.dismissUnavailable': 'التجاهل الدائم غير متاح.',
   'eventInbox.navTitle': 'صندوق الأحداث',
+  'eventInbox.navAttention': (v) => {
+    const count = v?.['count'] ?? 0;
+    return `صندوق الأحداث · ${count} ${arPlural(
+      count,
+      'تتطلب الانتباه',
+      'يتطلب الانتباه',
+      'يتطلبان الانتباه',
+      'تتطلب الانتباه',
+      'يتطلب الانتباه',
+      'يتطلب الانتباه',
+    )}`;
+  },
   'eventInbox.fix': 'إصلاح طلب السحب…',
   'eventInbox.fixPrompt': (v) =>
     `تحقق من أحدث تغيير في ${v?.['pr']} وعالج المشكلة: ${v?.['name']}. اختبر التغييرات وأبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
