@@ -54,6 +54,7 @@ import {
   readPrWatchFile,
   releasePrWatchOwnership,
   type AutofixWatchOwner,
+  type PrTransitionType,
   type PrWatchOwnerRecord,
   type PrWatchState,
   prWatchFileKey,
@@ -63,6 +64,16 @@ import {
   type PrWatchIdentity,
 } from './pr-watch-store.js';
 import type { PrWatchWakeOutcome } from './pr-watch-drain.js';
+
+// Informational check transitions (`checks_passed`, `checks_awaiting_approval`,
+// `no_checks`) advance the evaluator baseline without queuing repair rounds.
+const NATIVE_AUTOFIX_EVENTS: ReadonlySet<PrTransitionType> = new Set([
+  'ci_failure',
+  'merge_conflict',
+  'head_change',
+  'state_change',
+  'merge_queue_removed',
+]);
 
 export class AutofixOwnershipConflict extends Error {}
 
@@ -600,6 +611,7 @@ export async function registerAutofixWatch(input: Registration) {
             previous.promptDigest === digest &&
             previous.autonomous === autonomous,
         );
+        cacheAutofixWatchOwner(intentDir(), pr, previous);
         return;
       }
       requireMatch(!previous.retiredTasks?.includes(task));
@@ -883,6 +895,7 @@ export async function observeAutofixWatch(
       previous,
       observation,
       new Date(startedAt).toISOString(),
+      NATIVE_AUTOFIX_EVENTS,
     );
     state.autofix = owner;
     if (state.state !== 'open') {
@@ -1046,9 +1059,10 @@ export async function observeAutofixWatch(
                 commentActionable ||
                 current.pending?.some(
                   (entry) =>
-                    entry.type !== 'head_change' ||
-                    !entry.headSha ||
-                    !pushed.includes(entry.headSha),
+                    NATIVE_AUTOFIX_EVENTS.has(entry.type) &&
+                    (entry.type !== 'head_change' ||
+                      !entry.headSha ||
+                      !pushed.includes(entry.headSha)),
                 );
               const keys = new Set(current.pending?.map((p) => p.key));
               const comments = current.commentsChangedAt;
@@ -1150,6 +1164,19 @@ export async function observeAutofixWatch(
               if (latest.commentsChangedAt === prepared.comments) {
                 delete latest.commentsChangedAt;
                 delete latest.commentSignalKeys;
+              } else if (
+                latest.commentSignalKeys?.length &&
+                prepared.commentKeys.length > 0
+              ) {
+                const handledComments = new Set(prepared.commentKeys);
+                const remainingComments = latest.commentSignalKeys.filter(
+                  (entry) => !handledComments.has(entry),
+                );
+                if (remainingComments.length > 0) {
+                  latest.commentSignalKeys = remainingComments;
+                } else {
+                  delete latest.commentSignalKeys;
+                }
               }
               delete latest.autofixRetry;
               delete latest.autofixBlockedDigest;

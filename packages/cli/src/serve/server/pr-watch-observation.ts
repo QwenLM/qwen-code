@@ -2068,8 +2068,32 @@ export async function observeWorkspacePrBindings(
           !options.signal?.aborted &&
           lifecyclePrKey(target.url) === lifecyclePrKey(viewData.url)
         ) {
+          // When fingerprint matching skipped the comment query, forward the
+          // still-current persisted comment state so native watches in another
+          // workspace or freshly registered intents do not miss remarks.
+          const autofixObservation: PrWatchObservation =
+            commentsSkipped === true &&
+            commentActivity === undefined &&
+            detection.state.commentsObservedAt !== undefined
+              ? {
+                  ...observation,
+                  latestComment: detection.state.latestComment ?? null,
+                  ...(detection.state.unresolvedReviewThreads !== undefined
+                    ? {
+                        unresolvedReviewThreads:
+                          detection.state.unresolvedReviewThreads,
+                      }
+                    : {}),
+                  ...(detection.state.unresolvedReviewThreadsTruncated
+                    ? { unresolvedReviewThreadsTruncated: true }
+                    : {}),
+                  ...(detection.state.reviewDecision !== undefined
+                    ? { reviewDecision: detection.state.reviewDecision }
+                    : {}),
+                }
+              : observation;
           await deps
-            .onAutofixObservation?.(target.url, observation, startedAt)
+            .onAutofixObservation?.(target.url, autofixObservation, startedAt)
             .catch((error) =>
               log(`Native watch unavailable: ${String(error)}`),
             );
@@ -2113,7 +2137,7 @@ export async function observeWorkspacePrBindings(
     startedAt: number,
     detectedAt: string,
   ): Promise<void> => {
-    deps.viewFailures?.delete(target.key);
+    clearViewFailure(target);
     const filePath = prWatchFilePath(deps.watchDir, target.identity);
     try {
       await deps.locks.runExclusive(filePath, async () => {
@@ -2313,7 +2337,7 @@ export async function observeWorkspacePrBindings(
     const probeSelected = new Set<string>();
     for (const target of remaining) {
       if (probeRemaining.size >= PR_WATCH_VIEW_CAP) break;
-      const retry = deps.viewFailures?.get(target.key)?.nextRetryAt;
+      const retry = failureRecord(target)?.nextRetryAt;
       if (
         (options.viewedThisTick?.has(target.key) &&
           !deps.nativeKeys?.has(target.key) &&
@@ -2410,7 +2434,7 @@ export async function observeWorkspacePrBindings(
         if (!detail && !plan.comments) {
           remaining.delete(target);
           consumed += 1;
-          deps.viewFailures?.delete(target.key);
+          clearViewFailure(target);
           options.viewedThisTick?.add(target.key);
         } else if (!detail && plan.comments && !isLinked) {
           remaining.delete(target);

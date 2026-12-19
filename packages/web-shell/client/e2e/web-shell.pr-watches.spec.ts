@@ -262,6 +262,9 @@ for (const width of [390, 1280]) {
         'Not checked recently',
       ].entries()) {
         const row = rows.filter({ hasText: `widgets#${12 + i}` });
+        await expect(row.locator('[data-phase]').first()).toHaveText(label, {
+          timeout: 5000,
+        });
         await expect(
           row.getByTestId('autofix-pr-watch').locator('[data-phase]'),
         ).toHaveText(label, {

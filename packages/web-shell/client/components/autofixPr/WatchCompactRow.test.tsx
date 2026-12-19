@@ -407,4 +407,73 @@ describe('WatchCompactRow', () => {
     await click(toggleButton());
     expect(toggleButton()?.getAttribute('aria-label')).toBe('收起 o/r#12');
   });
+
+  it('shows daemon watch health labels and data-phase on collapsed rows while preserving terminal precedence', async () => {
+    const cases: Array<{
+      health: NonNullable<DaemonAutofixPrWatch['health']>;
+      label: string;
+      phase: string;
+      stopped?: 'merged' | 'closed' | null;
+    }> = [
+      { health: 'initializing', label: 'First round', phase: 'initializing' },
+      { health: 'stalled', label: 'Interrupted', phase: 'stalled' },
+      { health: 'degraded', label: 'Degraded', phase: 'degraded' },
+      { health: 'paused', label: 'Paused', phase: 'paused' },
+      {
+        health: 'needs_human',
+        label: 'Needs your decision',
+        phase: 'needs_human',
+      },
+      { health: 'completed', label: 'Completed', phase: 'completed' },
+      {
+        health: 'completed',
+        stopped: 'merged',
+        label: 'PR merged — the watch can be stopped',
+        phase: 'merged',
+      },
+    ];
+    for (const entry of cases) {
+      const base = makeWatchRow();
+      await render(
+        <WatchCompactRow
+          kind="watch"
+          row={{
+            ...base,
+            watch: {
+              ...base.watch,
+              health: entry.health,
+              stopped: entry.stopped ?? null,
+            },
+          }}
+        />,
+      );
+      const chip = row()?.querySelector<HTMLElement>('[data-phase]');
+      expect(chip?.dataset['phase']).toBe(entry.phase);
+      expect(chip?.textContent).toBe(entry.label);
+    }
+  });
+
+  it('uses specific watch health labels on catalog-only compact chips', async () => {
+    const baseItem = makeCatalogItem();
+    await render(
+      <WatchCompactRow
+        kind="catalog-only"
+        item={{
+          ...baseItem,
+          bucket: 'needs_human',
+          needsHumanCount: 0,
+          watchEntry: {
+            watch: {
+              ...makeWatchRow().watch,
+              health: 'stalled',
+            },
+            phase: 'idle',
+            idleCheckedOnce: true,
+            needsHumanCount: 0,
+          },
+        }}
+      />,
+    );
+    expect(row()?.textContent).toContain('Interrupted');
+  });
 });
