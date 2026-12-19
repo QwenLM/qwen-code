@@ -127,6 +127,10 @@ vi.mock('./session/Session.js', () => ({
 import { runAcpAgent } from './acpAgent.js';
 import { loadCliConfig } from '../config/config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import {
+  executionSandboxPolicyBinding,
+  SERVE_EXECUTION_SANDBOX_BINDING_ENV,
+} from '@qwen-code/settings/config/execution-sandbox-settings.js';
 
 function makeSandboxedMockConfig(cwd: string, sessionId: string) {
   const sandboxPolicy = {
@@ -392,5 +396,53 @@ describe('ACP agent under tools.executionSandbox', () => {
         externalToolGuardRequired: true,
       }),
     ).rejects.toThrow('does not support managed ACP runtime');
+  });
+
+  it('initializes when the policy qwen serve pinned still matches its own', async () => {
+    const argv = { acp: true } as unknown as CliArgs;
+    process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV] =
+      executionSandboxPolicyBinding({
+        backend: 'auto',
+        filesystem: 'workspace-write',
+        network: 'closed',
+      });
+    try {
+      const runPromise = runAcpAgent(bootstrap.config, settings, argv);
+      await vi.waitFor(() => expect(transport.agent).toBeDefined());
+      await expect(
+        transport.agent!.initialize({ protocolVersion: 1 }),
+      ).resolves.toMatchObject({
+        agentCapabilities: { mcpCapabilities: { sse: false, http: false } },
+      });
+      transport.close();
+      await runPromise;
+    } finally {
+      delete process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV];
+    }
+  });
+
+  it('refuses initialize when the operator policy drifted after the daemon pinned it', async () => {
+    const argv = { acp: true } as unknown as CliArgs;
+    process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV] =
+      executionSandboxPolicyBinding({
+        backend: 'auto',
+        filesystem: 'read-only',
+        network: 'closed',
+      });
+    try {
+      const runPromise = runAcpAgent(bootstrap.config, settings, argv);
+      await vi.waitFor(() => expect(transport.agent).toBeDefined());
+      await expect(
+        transport.agent!.initialize({ protocolVersion: 1 }),
+      ).rejects.toMatchObject({
+        code: -32602,
+        data: { errorKind: 'unsupported_operation' },
+      });
+      expect(vi.mocked(loadCliConfig)).not.toHaveBeenCalled();
+      transport.close();
+      await runPromise;
+    } finally {
+      delete process.env[SERVE_EXECUTION_SANDBOX_BINDING_ENV];
+    }
   });
 });

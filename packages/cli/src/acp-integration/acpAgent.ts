@@ -5943,6 +5943,7 @@ class QwenAgent implements Agent {
         }
       }
     }
+    sandboxGuards.assertBootstrapExecutionSandboxMatchesParent(this.config);
     this.clientCapabilities = args.clientCapabilities;
     const authMethods = pickAuthMethodsForAuthRequired(
       this.config.getCurrentAuthType?.() ?? this.config.getAuthType?.(),

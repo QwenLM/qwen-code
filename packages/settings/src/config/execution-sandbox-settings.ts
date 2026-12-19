@@ -22,6 +22,25 @@ export interface ExecutionSandboxSettings {
 
 export class InvalidExecutionSandboxConfigError extends FatalConfigError {}
 
+/**
+ * Private, non-secret marker passed only from `qwen serve` to its ACP child. It
+ * carries a digest of the policy the daemon pinned at boot, never a policy to
+ * apply: settings values stay literals, so the child reads its own and refuses
+ * the handshake when it no longer digests to the same value.
+ */
+export const SERVE_EXECUTION_SANDBOX_BINDING_ENV =
+  'QWEN_CODE_PRIVATE_SERVE_EXECUTION_SANDBOX';
+
+export function executionSandboxPolicyBinding(
+  policy: ExecutionSandboxSettings,
+): string {
+  return JSON.stringify([
+    policy.backend ?? null,
+    policy.filesystem,
+    policy.network,
+  ]);
+}
+
 export function stripUtf8Bom(content: string): string {
   return content.startsWith('\uFEFF') ? content.slice(1) : content;
 }

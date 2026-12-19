@@ -7,8 +7,10 @@
 import type { Application, RequestHandler } from 'express';
 import type { ChannelFactory } from '@qwen-code/acp-bridge/channel';
 import {
+  executionSandboxPolicyBinding,
   InvalidExecutionSandboxConfigError,
   readOperatorSandboxSettings,
+  SERVE_EXECUTION_SANDBOX_BINDING_ENV,
   validateExecutionSandboxSelection,
   type ExecutionSandboxSettings,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
@@ -539,12 +541,17 @@ export async function assertServeRuntimeExecutionSandbox(
  * policy changed after boot would give the daemon an unsandboxed child while
  * it keeps advertising the pinned one. Re-read the operator policy per spawn
  * and fail closed instead; applying a new policy still needs a daemon restart.
+ * The child reads its settings after this check returns, so the spawn also
+ * hands it the pinned digest and the child refuses `initialize` unless its own
+ * policy still matches — no session, therefore no tool execution, on a drift
+ * that lands inside the child's startup window.
  */
 export function guardServeSandboxChannelSpawns(
   factory: ChannelFactory,
   pinned: ExecutionSandboxSettings | undefined,
 ): ChannelFactory {
   if (!pinned) return factory;
+  const binding = executionSandboxPolicyBinding(pinned);
   const guarded: ChannelFactory = async (
     workspaceCwd,
     childEnvOverrides,
@@ -556,7 +563,15 @@ export function guardServeSandboxChannelSpawns(
       validateExecutionSandboxSelection(readOperatorSandboxSettings()),
       'acp child spawn',
     );
-    return factory(workspaceCwd, childEnvOverrides, signal, startup);
+    return factory(
+      workspaceCwd,
+      {
+        ...childEnvOverrides,
+        [SERVE_EXECUTION_SANDBOX_BINDING_ENV]: binding,
+      },
+      signal,
+      startup,
+    );
   };
   return guarded;
 }

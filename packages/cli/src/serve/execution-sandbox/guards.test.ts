@@ -13,7 +13,9 @@ import request from 'supertest';
 import WebSocket from 'ws';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  executionSandboxPolicyBinding,
   InvalidExecutionSandboxConfigError,
+  SERVE_EXECUTION_SANDBOX_BINDING_ENV,
   type ExecutionSandboxSettings,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import {
@@ -803,6 +805,47 @@ describe('serve execution-sandbox guards', () => {
           controller.assertRuntime(undefined, 'acp child spawn', true),
         ).rejects.toThrow(InvalidExecutionSandboxConfigError);
         expect(spawn).toHaveBeenCalledTimes(1);
+      } finally {
+        if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+        else process.env['QWEN_HOME'] = prevQwenHome;
+      }
+    });
+
+    it('binds the spawned child to the pinned policy', async () => {
+      const workspace = makeTempWorkspace();
+      const qwenHome = makeTempWorkspace();
+      fs.writeFileSync(
+        path.join(qwenHome, 'settings.json'),
+        JSON.stringify({
+          $version: 3,
+          tools: { executionSandbox: WORKSPACE_WRITE_POLICY },
+        }),
+      );
+      const prevQwenHome = process.env['QWEN_HOME'];
+      process.env['QWEN_HOME'] = qwenHome;
+      try {
+        const spawn = vi.fn(async () => ({}) as AcpChannel);
+        await guardServeSandboxChannelSpawns(spawn, WORKSPACE_WRITE_POLICY)(
+          workspace,
+          { QWEN_SERVE_MCP_CLIENT_BUDGET: '4' },
+        );
+        expect(spawn).toHaveBeenCalledWith(
+          workspace,
+          {
+            QWEN_SERVE_MCP_CLIENT_BUDGET: '4',
+            [SERVE_EXECUTION_SANDBOX_BINDING_ENV]:
+              executionSandboxPolicyBinding(WORKSPACE_WRITE_POLICY),
+          },
+          undefined,
+          undefined,
+        );
+        expect(executionSandboxPolicyBinding(READ_ONLY_POLICY)).not.toBe(
+          executionSandboxPolicyBinding(WORKSPACE_WRITE_POLICY),
+        );
+        const unpinned = vi.fn(async () => ({}) as AcpChannel);
+        expect(guardServeSandboxChannelSpawns(unpinned, undefined)).toBe(
+          unpinned,
+        );
       } finally {
         if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
         else process.env['QWEN_HOME'] = prevQwenHome;
