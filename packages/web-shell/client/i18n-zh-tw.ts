@@ -6753,6 +6753,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.filter': '篩選模型',
   'settings.models.noMatches': '沒有符合的模型。',
   'settings.models.actions': '模型操作',
+  'settings.models.otherWorkspaceNotice':
+    '目前顯示所選工作區的模型；新增、刪除、設為當前以及修改供應商視窗上限仍只作用於目前活動工作區，下方的每模型預設參數跟隨所選工作區。',
   'settings.models.deleteTitle': (v) => `刪除 ${v?.model ?? ''}？`,
   'settings.models.deleteDescription': '該模型會從設定中移除，之後無法再選用。',
   'settings.models.defaults': '模型預設設定',
