@@ -1748,16 +1748,28 @@ export class ModelsConfig {
         };
       }
 
-      if (runtimeModelSnapshot.apiKeyEnvKey) {
-        this._generationConfig.apiKeyEnvKey = runtimeModelSnapshot.apiKeyEnvKey;
-      }
-
       // Apply generation config
       if (runtimeModelSnapshot.generationConfig) {
         Object.assign(
           this._generationConfig,
           runtimeModelSnapshot.generationConfig,
         );
+      }
+      // A snapshot omits fields that were never set, so the assign above would
+      // keep the previous model's values.
+      this._generationConfig.apiKeyEnvKey = runtimeModelSnapshot.apiKeyEnvKey;
+      for (const field of MODEL_GENERATION_CONFIG_FIELDS) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        (this._generationConfig as any)[field] =
+          runtimeModelSnapshot.generationConfig?.[field];
+      }
+      for (const field of ['apiKeyEnvKey', ...MODEL_GENERATION_CONFIG_FIELDS]) {
+        const source = runtimeModelSnapshot.sources[field];
+        if (source) {
+          this.generationConfigSources[field] = source;
+        } else {
+          delete this.generationConfigSources[field];
+        }
       }
 
       const requiresRefresh = isAuthTypeChange;

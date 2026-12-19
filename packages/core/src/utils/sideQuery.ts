@@ -58,6 +58,8 @@ export interface SideQueryJsonOptions<TResponse> {
    */
   maxAttempts?: number;
   boundedRetries?: boolean;
+  /** See {@link GenerateJsonOptions.strictTextFallback}. */
+  strictTextFallback?: boolean;
   /**
    * Skip appending the user's `output-language.md` rule. Defaults to false so
    * new user-visible side queries honor the preference automatically.
@@ -232,6 +234,9 @@ export async function runSideQuery<TResponse>(
       config: requestConfig,
       ...(options.boundedRetries !== undefined && {
         boundedRetries: options.boundedRetries,
+      }),
+      ...(options.strictTextFallback !== undefined && {
+        strictTextFallback: options.strictTextFallback,
       }),
       ...(options.maxAttempts !== undefined && {
         maxAttempts: options.maxAttempts,
