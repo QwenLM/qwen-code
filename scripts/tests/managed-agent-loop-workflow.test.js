@@ -5,13 +5,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { parse } from 'yaml';
@@ -21,10 +15,12 @@ const workflow = parse(
   readFileSync('.github/workflows/managed-agent-loop.yml', 'utf8'),
 );
 const job = workflow.jobs['managed-loop'];
-const modes = job.steps.filter((step) => step.env?.MANAGED_LOOP_MODE);
+const verify = job.steps.find(
+  (step) => step.name === 'Verify both Managed paths',
+);
 
 describe('Managed loop CI coverage', () => {
-  it('runs both loop modes on PRs, main and nightly without depending on Java tier selection', () => {
+  it('runs on PRs, main and nightly without depending on Java tier selection', () => {
     expect(workflow.on.pull_request.branches).toContain('main');
     expect(workflow.on.push.branches).toContain('main');
     expect(workflow.on.schedule).toHaveLength(1);
@@ -46,6 +42,8 @@ describe('Managed loop CI coverage', () => {
         '!packages/serve/src/support/ui/voice/**',
         '!packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts',
         '!packages/serve/src/support/utils/terminal-text.ts',
+        '!packages/serve/src/support/ui/utils/history-gap-notice.ts',
+        '!packages/serve/src/support/ui/utils/export/**',
         '.github/actions/**',
         '.github/workflows/managed-agent-loop.yml',
         'integration-tests/cli/_daemon-harness.ts',
@@ -68,32 +66,20 @@ describe('Managed loop CI coverage', () => {
     );
   });
 
-  it('builds once and still checks kernel after a shared failure', () => {
+  it('builds once, then verifies', () => {
     const builds = job.steps.filter((step) =>
       step.run?.includes('npm run build'),
     );
     expect(builds).toHaveLength(1);
-    expect(builds[0]).toMatchObject({
-      id: 'build',
-      run: 'npm run build && npm run bundle',
-    });
+    expect(builds[0].run).toBe('npm run build && npm run bundle');
     expect(job.steps.indexOf(builds[0])).toBeLessThan(
-      job.steps.indexOf(modes[0]),
+      job.steps.indexOf(verify),
     );
-    expect(modes.map((step) => step.env.MANAGED_LOOP_MODE)).toEqual([
-      'shared',
-      'kernel',
-    ]);
-    expect(modes[0].if).toBeUndefined();
-    expect(modes[1].if).toBe(
-      "${{ !cancelled() && steps.build.outcome == 'success' }}",
-    );
-    for (const step of modes) {
-      expect(step['continue-on-error']).toBeUndefined();
-    }
+    expect(verify.if).toBeUndefined();
+    expect(verify['continue-on-error']).toBeUndefined();
   });
 
-  it('runs the same dedicated no-retry suite in both modes', () => {
+  it('runs the dedicated no-retry suite', () => {
     const config = readFileSync(
       'integration-tests/vitest.managed-loop.config.ts',
       'utf8',
@@ -106,36 +92,24 @@ describe('Managed loop CI coverage', () => {
     expect(
       readFileSync('integration-tests/vitest.config.ts', 'utf8'),
     ).toContain("'**/managed-loop/**'");
-    const [shared, kernel] = modes;
-    expect(kernel.run).toBe(shared.run);
-    expect(shared.run).toContain('--config vitest.managed-loop.config.ts');
-    expect(shared.run).not.toContain('passWithNoTests');
-    expect(shared.run).toContain(
-      '$MANAGED_LOOP_REPORT_DIR/$MANAGED_LOOP_MODE/tests.json',
-    );
-    expect(shared.run).toContain('report.numPassedTests, 2');
-    expect(shared.run).toContain('report.numPendingTests, 0');
-    expect(shared.run).toContain("['hosted-agent-core', 'daemon-acp']");
+    expect(verify.run).toContain('--config vitest.managed-loop.config.ts');
+    expect(verify.run).not.toContain('passWithNoTests');
+    expect(verify.run).toContain('$MANAGED_LOOP_REPORT_DIR/tests.json');
+    expect(verify.run).toContain('report.numPassedTests, 2');
+    expect(verify.run).toContain('report.numPendingTests, 0');
+    expect(verify.run).toContain("['hosted-agent-core', 'daemon-acp']");
   });
 
-  it('uploads separate evidence for each mode even on failure', () => {
+  it('uploads the evidence even on failure', () => {
     const uploads = job.steps.filter((step) =>
       step.uses?.startsWith('actions/upload-artifact@'),
     );
-    expect(uploads).toHaveLength(2);
-    for (const [mode, other] of [
-      ['shared', 'kernel'],
-      ['kernel', 'shared'],
-    ]) {
-      const upload = uploads.find(
-        (step) =>
-          step.with.name === `managed-loop-${mode}-\${{ github.run_attempt }}`,
-      );
-      expect(upload.if).toBe('${{ always() }}');
-      expect(upload.with.path).toBe(
-        `test-results/managed-loop/\n!test-results/managed-loop/${other}/**`,
-      );
-    }
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0].if).toBe('${{ always() }}');
+    expect(uploads[0].with).toMatchObject({
+      name: 'managed-loop-${{ github.run_attempt }}',
+      path: 'test-results/managed-loop/',
+    });
   });
 
   it('preflights the fleet host before installing on it', () => {
@@ -168,11 +142,9 @@ describe('Managed loop CI coverage', () => {
     );
   });
 
-  it('rejects skipped paths and missing or cross-mode evidence', () => {
-    const script = modes[0].run.split("<<'NODE'\n")[1].replace(/\nNODE$/, '');
-    const root = mkdtempSync(path.join(tmpdir(), 'managed-loop-gate-'));
-    const dir = path.join(root, 'shared');
-    mkdirSync(dir);
+  it('rejects skipped paths and missing or mislabelled evidence', () => {
+    const script = verify.run.split("<<'NODE'\n")[1].replace(/\nNODE$/, '');
+    const dir = mkdtempSync(path.join(tmpdir(), 'managed-loop-gate-'));
     const report = {
       numTotalTests: 2,
       numPassedTests: 2,
@@ -183,11 +155,7 @@ describe('Managed loop CI coverage', () => {
       writeFileSync(path.join(dir, 'tests.json'), JSON.stringify(report));
     const run = () =>
       spawnSync(process.execPath, ['--input-type=module', '-e', script], {
-        env: {
-          ...process.env,
-          MANAGED_LOOP_MODE: 'shared',
-          MANAGED_LOOP_REPORT_DIR: root,
-        },
+        env: { ...process.env, MANAGED_LOOP_REPORT_DIR: dir },
         encoding: 'utf8',
       }).status;
     try {
@@ -195,11 +163,7 @@ describe('Managed loop CI coverage', () => {
       for (const surface of ['hosted-agent-core', 'daemon-acp']) {
         writeFileSync(
           path.join(dir, `${surface}.json`),
-          JSON.stringify({
-            mode: 'shared',
-            surface,
-            evidence: { status: 'pass' },
-          }),
+          JSON.stringify({ surface, evidence: { status: 'pass' } }),
         );
       }
       expect(run()).toBe(0);
@@ -213,14 +177,13 @@ describe('Managed loop CI coverage', () => {
       writeFileSync(
         path.join(dir, 'daemon-acp.json'),
         JSON.stringify({
-          mode: 'kernel',
-          surface: 'daemon-acp',
+          surface: 'hosted-agent-core',
           evidence: { status: 'pass' },
         }),
       );
       expect(run()).not.toBe(0);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

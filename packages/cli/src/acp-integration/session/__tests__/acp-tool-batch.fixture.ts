@@ -168,7 +168,6 @@ function deferred<T>() {
 let log: Array<[string, unknown]>;
 let host: AcpToolBatchHost;
 let requestPermission: ReturnType<typeof vi.fn>;
-const isEventBusAgentLoopEnabled = vi.fn();
 const getToolOutputBatchBudget = vi.fn();
 const recordToolResult = vi.fn();
 const recordCompletedToolCall = vi.fn();
@@ -178,7 +177,6 @@ beforeEach(() => {
   batch.execute = undefined;
   recordToolResult.mockClear();
   recordCompletedToolCall.mockClear();
-  isEventBusAgentLoopEnabled.mockReturnValue(false);
   getToolOutputBatchBudget.mockReturnValue(Number.POSITIVE_INFINITY);
   log = [];
   const record =
@@ -196,7 +194,6 @@ beforeEach(() => {
     getApprovalMode: () => 'default',
     setApprovalMode: vi.fn(),
     getLlmClient: () => ({ recordCompletedToolCall }),
-    isEventBusAgentLoopEnabled,
     getToolRegistry: () => ({ getTool: () => undefined }),
     getToolOutputBatchBudget,
   };
@@ -244,7 +241,6 @@ async function runOnKernel(
   requests: ToolCallRequestInfo[],
   signal: AbortSignal,
 ) {
-  isEventBusAgentLoopEnabled.mockReturnValue(true);
   const client = {
     async *sendMessageStream() {
       for (const request of requests) {
@@ -264,7 +260,6 @@ async function runOnKernel(
       config: host.ctx.config,
       signal,
       deferRecording: false,
-      useEventBus: true,
       onModelEvent: () => {},
     },
   );
@@ -293,7 +288,6 @@ export {
   log,
   host,
   requestPermission,
-  isEventBusAgentLoopEnabled,
   getToolOutputBatchBudget,
   recordToolResult,
   recordCompletedToolCall,

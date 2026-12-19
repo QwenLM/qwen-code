@@ -23,6 +23,7 @@ import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
@@ -211,6 +212,12 @@ const EN: Messages = {
     'HTTP is unencrypted. Use this address on a trusted network; HTTPS pages require an HTTPS endpoint.',
   'remoteAccess.encrypted':
     'This endpoint uses HTTPS. The client must trust its certificate.',
+  'remoteAccess.certificateSubject': 'Subject',
+  'remoteAccess.certificateIssuer': 'Issuer',
+  'remoteAccess.certificateFingerprint': 'SHA-256 fingerprint',
+  'remoteAccess.certificateValidTo': 'Valid until',
+  'remoteAccess.certificateTrust':
+    'For a private CA certificate, trust its issuing root CA on the browser machine (for example mkcert’s rootCA.pem), accept the certificate once when opening this address, or front the daemon with a trusted HTTPS proxy.',
   'remoteAccess.advanced': 'Advanced connection settings',
   'remoteAccess.port': 'Port (blank uses the current server port)',
   'remoteAccess.origins': 'Additional page origins (one per line)',
@@ -220,6 +227,12 @@ const EN: Messages = {
   'remoteAccess.copied': 'Copied.',
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
+  'remoteAccess.rejectedOrigins': 'Blocked page origins',
+  'remoteAccess.rejectedOriginsHint':
+    'Allowing an origin applies the new origin allowlist and disconnects existing remote connections.',
+  'remoteAccess.rejectedOriginCount': (v) =>
+    `Blocked attempts: ${v?.count ?? 0}`,
+  'remoteAccess.allowOrigin': 'Allow',
 
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
@@ -743,6 +756,15 @@ const EN: Messages = {
   'gitMode.worktreeDesc':
     'Creates an isolated copy when you send your first message',
   'gitMode.confirmBranch': 'Create branch',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'gitMode.worktreeBaseRefLabel': 'Base ref',
+        'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+        'gitMode.worktreeHint':
+          'Optional — empty base uses current HEAD; empty branch stays detached',
+        'gitMode.confirmWorktree': 'Create worktree',
+      }),
   'gitMode.resetToCurrent': 'Reset to current branch',
   'gitLog.title': 'History',
   'gitLog.subtitle': (v) => `${v?.count ?? 0} commits`,
@@ -849,6 +871,14 @@ const EN: Messages = {
   'sessionsOverview.bindPrFailed': 'Bind PR failed',
   'sessionsOverview.bindPrUnavailable':
     'This workspace is not a git repository, so PR numbers cannot be looked up. Paste the full PR URL instead.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sessionsOverview.boundPrsLabel': 'Bound PRs',
+        'sessionsOverview.unbindPrAction': (v) =>
+          `Remove PR #${v?.number ?? ''}`,
+        'sessionsOverview.unbindPrFailed': 'Unbind PR failed',
+      } satisfies Messages)),
   'workspace.paneLabel': (v) => `Workspace: ${v?.['name'] ?? ''}`,
   'about.auth': 'Auth',
   'about.baseUrl': 'Base URL',
@@ -1843,6 +1873,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'The server or proxy refused the request (HTTP 403). Check its access rules, Host policy, and allowed page origins.',
   'daemon.connection.mixedContent':
     'This HTTPS page cannot connect to a remote HTTP daemon. Use an HTTPS address for the remote service.',
+  'daemon.connection.copyOrigin': 'Copy page origin',
+  'daemon.connection.copyOriginCopied': 'Copied',
+  'daemon.connection.copyOriginFailed': 'Copy failed. Copy it manually.',
   'daemon.connection.setup': 'Remote connection setup',
   'daemon.connection.pageOrigin': "This page's origin",
   'daemon.connection.setupCommand':
@@ -3190,6 +3223,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Open another chat first to delete the current no-workspace session',
   'sidebar.deleteConfirmDescription': (v) =>
     `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.deleteConfirmWorktreeHint':
+          'Managed worktrees are removed automatically when clean; worktrees with uncommitted changes stay on disk.',
+      }),
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
   'retryStatus.compact': (v) => {
@@ -3555,10 +3594,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'No workspace is available yet to show pull requests for.',
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
-  'prCommand.usage': 'Usage: /pr <number | url>',
+  'prCommand.usage':
+    'Usage: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.noneBound': 'No PRs bound to this session.',
   'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
-  'prCommand.invalidRef': 'Invalid PR reference. Usage: /pr <number | url>',
+  'prCommand.invalidRef':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.resolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
   'prCommand.ghUnavailable':
@@ -3570,6 +3611,22 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'prCommand.bindFailed': (v) => `Failed to bind PR #${v?.number ?? ''}.`,
   'prCommand.bindFailedWithMessage': (v) =>
     `Failed to bind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'prCommand.unbound': (v) =>
+          `Unbound PR #${v?.number ?? ''} from this session: ${v?.url ?? ''}`,
+        'prCommand.notBound': (v) =>
+          `PR #${v?.number ?? ''} is not bound to this session.`,
+        'prCommand.urlMismatch': (v) =>
+          `PR #${v?.number ?? ''} is bound to a different URL on this session: ${v?.url ?? ''}`,
+        'prCommand.unbindFailed': (v) =>
+          `Failed to unbind PR #${v?.number ?? ''}.`,
+        'prCommand.unbindFailedWithMessage': (v) =>
+          `Failed to unbind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+        'prCommand.unbindUnsupported':
+          'This daemon does not support unbinding pull requests.',
+      } satisfies Messages)),
   'prCommand.readFailed': 'Could not read the PR bindings for this session.',
   'prCommand.attachmentsUnsupported': 'Remove attachments before /pr.',
   'local.agents': 'Manage subagents',
@@ -6024,6 +6081,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_EN,
   ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,
   ...MANAGED_EXTENSION_MESSAGES_EN,

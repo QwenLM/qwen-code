@@ -103,7 +103,7 @@ import { randomUUID } from 'node:crypto';
 import stripJsonComments from 'strip-json-comments';
 
 import { resolvePath } from '../utils/resolvePath.js';
-import { getCliVersion } from '../utils/version.js';
+import { getServeHost } from '@qwen-code/serve/host.js';
 import { loadSandboxConfig } from './sandboxConfig.js';
 import {
   stripUtf8Bom,
@@ -1334,6 +1334,8 @@ export async function loadCliConfig(
      * are indistinguishable there.
      */
     lspDisabled?: true;
+    /** A host that supplies every tool the model sees; see `ConfigParameters`. */
+    localToolsDisabled?: true;
     sessionRestore?: {
       projectionSource: (
         sessionId: string,
@@ -2288,6 +2290,7 @@ export async function loadCliConfig(
     sessionRestoreProjection,
     sessionRestoreProjectionSource: boundSessionRestoreProjectionSource,
     sessionExecutionEngine: hostPolicy?.executionEngine,
+    localToolsDisabled: hostPolicy?.localToolsDisabled === true,
     managedRuntimeEnvironment: hostPolicy?.managedRuntimeEnvironment,
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
@@ -2508,8 +2511,6 @@ export async function loadCliConfig(
     lsToolEnabled: settings.tools?.listDirectory?.enabled === true,
     todoWriteEnabled: settings.tools?.todoWrite?.enabled === true,
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
-    unifiedAgentLoopEnabled: settings.experimental?.unifiedAgentLoop,
-    eventBusAgentLoopEnabled: settings.experimental?.eventBusAgentLoop,
     streamingToolDispatch: settings.experimental?.streamingToolDispatch,
     modelAvailabilityTracking: settings.experimental?.modelAvailabilityTracking,
     agentCollaborationEnabled:
@@ -2589,7 +2590,7 @@ export async function loadCliConfig(
       bareMode || safeMode
         ? false
         : (settings.security?.allowPrivateNetworkHooks ?? false),
-    cliVersion: await getCliVersion(),
+    cliVersion: await getServeHost().getVersion(),
     ideMode,
     chatCompression: settings.model?.chatCompression,
     autoCompactThreshold: settings.context?.autoCompactThreshold,

@@ -25,7 +25,6 @@ import {
   textParts,
   channelWorkflowOrigin,
   setTestSession,
-  pinLegacyLoop,
   sharedLlmClient,
   routeClientMemoryToMocks,
 } from './__tests__/session-test-fixture.js';
@@ -707,20 +706,11 @@ describe('Session', () => {
     ['agent', 'success'],
     ['task', 'success'],
     [core.ToolNames.TOOL_CALL, 'success'],
-    [core.ToolNames.TOOL_CALL, 'cancelled'],
-    [core.ToolNames.TOOL_CALL, 'pre_execution_cancelled'],
     [core.ToolNames.TOOL_CALL, 'validation_error'],
   ] as const)(
     'accounts for delegated work when a %s tool result returns (%s)',
     async (agentToolName, outcome) => {
-      const cancelled =
-        outcome === 'cancelled' || outcome === 'pre_execution_cancelled';
-      // These rows feed the legacy tool runner's result into a fresh turn. On
-      // the shared loop, core's tool scheduler makes that result and the
-      // client reads it; core tests both.
-      if (cancelled) pinLegacyLoop();
-      const notStarted =
-        outcome === 'validation_error' || outcome === 'pre_execution_cancelled';
+      const notStarted = outcome === 'validation_error';
       const reminder =
         '<system-reminder>unfinished todo: follow up on the delegated node</system-reminder>';
       // Mimic the real budget: nothing is due under the ordinary cadence
@@ -728,10 +718,9 @@ describe('Session', () => {
       vi.mocked(mockConfig.takeActiveTodoReminder).mockImplementation(
         (_promptId: string, force = false) => (force ? reminder : undefined),
       );
-      const cancellation = new AbortController();
-      const execute = vi.fn().mockImplementation(async () => {
-        if (outcome === 'cancelled') cancellation.abort();
-        return { llmContent: 'agent done', returnDisplay: 'agent done' };
+      const execute = vi.fn().mockResolvedValue({
+        llmContent: 'agent done',
+        returnDisplay: 'agent done',
       });
       const agentTool = {
         name:
@@ -749,10 +738,7 @@ describe('Session', () => {
         build: vi.fn().mockReturnValue({
           params: {},
           execute,
-          getDefaultPermission: vi.fn().mockImplementation(async () => {
-            if (outcome === 'pre_execution_cancelled') cancellation.abort();
-            return 'allow';
-          }),
+          getDefaultPermission: vi.fn().mockResolvedValue('allow'),
           getDescription: vi.fn().mockReturnValue('Agent'),
           toolLocations: vi.fn().mockReturnValue([]),
         }),
@@ -821,45 +807,6 @@ describe('Session', () => {
           ]),
         )
         .mockResolvedValueOnce(createEmptyStream());
-
-      if (cancelled) {
-        const internals = session as unknown as {
-          runToolCalls: Session['runToolCalls'];
-        };
-        const produced = await internals.runToolCalls(
-          cancellation.signal,
-          'producer-prompt',
-          [
-            {
-              id: 'call-agent-1',
-              name: agentToolName,
-              args: { name: core.ToolNames.AGENT, arguments: {} },
-            },
-          ],
-        );
-        const { DEFERRED_TOOL_CALL_CANCELLATION_PREFIX } = await import(
-          '@qwen-code/qwen-code-core/tools/tool-call.js'
-        );
-        const error = (
-          produced.parts[0]?.functionResponse?.response as
-            | { error?: string }
-            | undefined
-        )?.error;
-        expect(error).toEqual(expect.any(String));
-        expect(produced.ranAgentTool).toBe(notStarted ? undefined : true);
-        if (outcome === 'pre_execution_cancelled') {
-          expect(
-            error?.startsWith(DEFERRED_TOOL_CALL_CANCELLATION_PREFIX),
-          ).toBe(true);
-        } else {
-          expect(
-            error?.startsWith(DEFERRED_TOOL_CALL_CANCELLATION_PREFIX),
-          ).toBe(false);
-        }
-        // Feed the actual producer result through a fresh, un-aborted turn:
-        // parent cancellation otherwise ends the turn before this consumer.
-        vi.spyOn(internals, 'runToolCalls').mockResolvedValueOnce(produced);
-      }
 
       await session.prompt({
         sessionId: 'test-session-id',

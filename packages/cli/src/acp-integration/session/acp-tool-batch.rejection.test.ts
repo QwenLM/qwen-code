@@ -68,7 +68,6 @@ describe('ACP batch rejection reasons', () => {
       });
       const registry = new ToolRegistry(config);
       vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
-      vi.spyOn(config, 'isEventBusAgentLoopEnabled').mockReturnValue(true);
       Object.assign(host.ctx, { config });
       const rejected = { ...write, name: 'write_probe', args: {} };
       const remaining = { ...read, name: 'read_probe', args: {} };
@@ -140,7 +139,6 @@ describe('ACP batch rejection reasons', () => {
       });
       const registry = new ToolRegistry(config);
       vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
-      vi.spyOn(config, 'isEventBusAgentLoopEnabled').mockReturnValue(true);
       vi.spyOn(config, 'getChatRecordingService').mockReturnValue(
         host.ctx.config.getChatRecordingService(),
       );
