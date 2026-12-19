@@ -1,13 +1,18 @@
 import { createContext, useEffect, useState } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
+import { isDesktopShell } from '../utils/externalOpen';
 import {
   buildDaemonConnectionUrl,
   confirmDaemonTarget,
   getAllowedDaemonOrigin,
 } from './daemon';
+import {
+  WORKSPACE_HOSTS_KEY,
+  readShellState,
+  writeShellState,
+} from './shell-state';
 
 export const WorkspaceHostsEnabled = createContext(false);
-const STORAGE_KEY = 'qwen-workspace-hosts';
 export const WORKSPACE_HOSTS_CHANGE_EVENT = 'qwen-workspace-hosts';
 const CHANGE_EVENT = WORKSPACE_HOSTS_CHANGE_EVENT;
 export interface WorkspaceHost {
@@ -18,7 +23,7 @@ export interface WorkspaceHost {
 export function readWorkspaceHosts(): WorkspaceHost[] {
   try {
     const value: unknown = JSON.parse(
-      localStorage.getItem(STORAGE_KEY) || '[]',
+      readShellState(WORKSPACE_HOSTS_KEY) || '[]',
     );
     if (!Array.isArray(value)) return [];
     return value.filter(
@@ -45,6 +50,12 @@ export function rememberWorkspaceHost(
   origin: string,
   workspaces: WorkspaceHost['workspaces'],
 ): void {
+  // The page origin is this shell's own daemon. In the desktop client it is an
+  // ephemeral loopback origin that changes every launch, so persisting it would
+  // add a stale host on every restart. The browser keeps it: that entry is the
+  // offline snapshot for the local group when the page daemon cannot be
+  // reached, and `useOtherOrigins` only keeps the group itself in-session.
+  if (isDesktopShell() && origin === window.location.origin) return;
   const hosts = readWorkspaceHosts();
   const index = hosts.findIndex((host) => host.origin === origin);
   const host = {
@@ -61,12 +72,8 @@ export function rememberWorkspaceHost(
   } else {
     hosts.push(host);
   }
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(hosts));
-    window.dispatchEvent(new Event(CHANGE_EVENT));
-  } catch {
-    // Connections remain usable when browser persistence is unavailable.
-  }
+  writeShellState(WORKSPACE_HOSTS_KEY, JSON.stringify(hosts));
+  window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
 /**
@@ -76,12 +83,8 @@ export function rememberWorkspaceHost(
  */
 export function forgetWorkspaceHost(origin: string): void {
   const hosts = readWorkspaceHosts().filter((host) => host.origin !== origin);
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(hosts));
-    window.dispatchEvent(new Event(CHANGE_EVENT));
-  } catch {
-    // Connections remain usable when browser persistence is unavailable.
-  }
+  writeShellState(WORKSPACE_HOSTS_KEY, JSON.stringify(hosts));
+  window.dispatchEvent(new Event(CHANGE_EVENT));
 }
 
 /** Saved hosts, kept in sync with catalog updates from this and other tabs. */

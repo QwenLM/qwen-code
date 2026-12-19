@@ -2541,6 +2541,17 @@ function testBootstrapBridgeConfiguration() {
     'allow-reset-conversations-dir',
     'allow-restart-runtime',
   ]);
+  const webShellCapability = JSON.parse(
+    fs.readFileSync(
+      path.join(
+        packageDir,
+        'src-tauri',
+        'capabilities',
+        'web-shell-external-url.json',
+      ),
+      'utf8',
+    ),
+  );
 
   // Declaring an app ACL manifest makes every app command opt-in, so one that
   // is registered but missing from build.rs is denied at runtime with no build
@@ -2578,17 +2589,9 @@ function testBootstrapBridgeConfiguration() {
     [...registered].sort(),
     'build.rs must list exactly the commands main.rs registers.',
   );
-  const webShellCapability = JSON.parse(
-    fs.readFileSync(
-      path.join(
-        packageDir,
-        'src-tauri',
-        'capabilities',
-        'web-shell-external-url.json',
-      ),
-      'utf8',
-    ),
-  );
+  // A registered command must be granted by at least one desktop capability:
+  // bootstrap commands stay on the local page, while Web Shell commands are
+  // reachable only from the daemon-served page.
   for (const command of listed) {
     const permission = `allow-${command.replaceAll('_', '-')}`;
     assert.ok(
@@ -2608,9 +2611,9 @@ function testBootstrapBridgeConfiguration() {
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
   // The daemon-served page reaches the external-URL opener, the zoom
-  // shortcut, the desktop Conversations-folder setting (#19428), and the
-  // live Web Preview origin registration (#21395). The workspace, updater,
-  // and log commands stay bootstrap-only.
+  // shortcut, the desktop Conversations-folder setting (#19428), the live Web
+  // Preview origin registration (#21395), and the shell-state catalogs. The
+  // workspace, updater, and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2622,6 +2625,8 @@ function testBootstrapBridgeConfiguration() {
     'allow-conversations-dir-state',
     'allow-reset-conversations-dir',
     'allow-set-web-preview-origin',
+    'allow-shell-state-read',
+    'allow-shell-state-write',
   ]);
 
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);
