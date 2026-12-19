@@ -1625,6 +1625,12 @@ export interface ConfigParameters {
   /** Enable managed auto-dream consolidation separately from extraction. Defaults to true. */
   enableManagedAutoDream?: boolean;
   /**
+   * Record the model-facing system instruction into the chat transcript.
+   * Sourced from the `general.systemInstructionRecording` setting.
+   * Defaults to false (opt-in).
+   */
+  systemInstructionRecordingEnabled?: boolean;
+  /**
    * Enable the git-shared team memory tier. Defaults to false (opt-in).
    * Overridable at runtime by `QWEN_CODE_MEMORY_TEAM` ('0'/'1') via
    * {@link Config.getTeamMemoryEnabled}.
@@ -3208,6 +3214,7 @@ export class Config {
   private readonly enableManagedAutoMemory: boolean;
   private automaticMemoryPolicy: SessionAutomaticMemoryPolicy;
   private readonly enableManagedAutoDream: boolean;
+  private readonly systemInstructionRecordingEnabled: boolean;
   private readonly enableTeamMemory: boolean;
   private readonly enableTeamMemorySync: boolean;
   private readonly enableStructuredMemoryRecall: boolean;
@@ -3906,6 +3913,8 @@ export class Config {
     this.enableManagedAutoMemory = params.enableManagedAutoMemory ?? true;
     this.automaticMemoryPolicy = params.automaticMemory ?? 'default';
     this.enableManagedAutoDream = params.enableManagedAutoDream ?? true;
+    this.systemInstructionRecordingEnabled =
+      params.systemInstructionRecordingEnabled ?? false;
     this.enableTeamMemory = params.enableTeamMemory ?? false;
     this.enableTeamMemorySync = params.enableTeamMemorySync ?? false;
     this.enableStructuredMemoryRecall =
@@ -12311,6 +12320,15 @@ export class Config {
   }
 
   /**
+   * Whether the model-facing system instruction should be recorded into the
+   * chat transcript. Opt-in: off unless the `general.systemInstructionRecording`
+   * setting is on.
+   */
+  isSystemInstructionRecordingEnabled(): boolean {
+    return this.systemInstructionRecordingEnabled;
+  }
+
+  /**
    * Whether the git-shared team memory tier is active. Opt-in: off unless the
    * `memory.enableTeamMemory` setting is on. `QWEN_CODE_MEMORY_TEAM` overrides
    * for tests / power users ('0' forces off, '1' forces on).
@@ -13085,6 +13103,15 @@ export class Config {
       this.chatRecordingService = this.createChatRecordingService();
     }
     return this.chatRecordingService;
+  }
+
+  /**
+   * Records the system instruction in the chat transcript.
+   * Shared entry point for both TUI and headless modes; internally
+   * delegates to `ChatRecordingService` which deduplicates calls.
+   */
+  recordSystemInstruction(prompt: string): void {
+    this.getChatRecordingService()?.recordSystemInstruction(prompt);
   }
 
   getGoalRuntime(): GoalRuntime {

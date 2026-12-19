@@ -34,7 +34,7 @@ import {
   DEFAULT_SKILL_LISTING_BUDGET_FRACTION,
 } from '../skills/skillListingDefaults.js';
 
-import type { SystemPrompt } from '../prompts/types.js';
+import type { PromptSurface, SystemPrompt } from '../prompts/types.js';
 import { ModelProviderManager } from '../provider/impl/modelProviderManager.js';
 import type { ModelProvider } from '../provider/modelProvider.js';
 import type { Model, ModelConfig } from '../provider/model/model.js';
@@ -1529,6 +1529,7 @@ export class Config implements AgentLoopContext {
   ) => string | null;
   private quotaErrorOccurred: boolean = false;
   private _promptAssembler?: SystemPromptAssembler;
+  private _promptSurface?: Exclude<PromptSurface, 'local_tui'>;
   private modelQuotas: Map<
     string,
     { remaining: number; limit: number; resetTime?: string }
@@ -3870,6 +3871,47 @@ export class Config implements AgentLoopContext {
 
   setPromptAssembler(assembler: SystemPromptAssembler): void {
     this._promptAssembler = assembler;
+  }
+
+  getPromptSurface(): Exclude<PromptSurface, 'local_tui'> | undefined {
+    return this._promptSurface;
+  }
+
+  setPromptSurface(surface: Exclude<PromptSurface, 'local_tui'>): void {
+    this._promptSurface = surface;
+  }
+
+  private systemInstructionRecorded = false;
+
+  /**
+   * Whether the model-facing system instruction should be recorded into the
+   * transcript. Opt-in: off unless the `general.systemInstructionRecording`
+   * setting is on.
+   */
+  isSystemInstructionRecordingEnabled(): boolean {
+    return (
+      this.loadedSettings.merged.general?.systemInstructionRecording === true
+    );
+  }
+
+  /**
+   * Claims the one-shot system-instruction transcript record for this
+   * session. Returns true only on the first call so the caller emits the
+   * record exactly once across turns.
+   */
+  claimSystemInstructionRecord(): boolean {
+    if (this.systemInstructionRecorded) return false;
+    this.systemInstructionRecorded = true;
+    return true;
+  }
+
+  /**
+   * Whether the one-shot system-instruction record has already been claimed.
+   * Lets the caller skip re-capturing the prompt on later turns without
+   * consuming the claim itself.
+   */
+  isSystemInstructionRecorded(): boolean {
+    return this.systemInstructionRecorded;
   }
 
   getWorktreeSettings(): WorktreeSettings | undefined {

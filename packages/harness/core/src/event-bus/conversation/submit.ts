@@ -10,12 +10,14 @@ import { createAttachmentMessage } from '../../attachments/factory.js';
 import { drainHookOutputAttachments } from '../../attachments/generators/hook-generators.js';
 import { HookEventName, truncateHookOutput } from '../../hooks/types.js';
 import {
+  createSystemMessage,
   createUserMessage,
   modelInputToTranscriptBlock,
 } from '../../protocol/transcript/conversions.js';
 import type { Message } from '../../protocol/transcript/message.js';
 import { publishQueryFact } from '../../core/query-facts.js';
 import { runLogger } from '../../utils/runLogger.js';
+import { systemPromptToText } from '../../prompts/system-prompt.js';
 import {
   businessInfoContext,
   getBusinessInfoFromContext,
@@ -37,6 +39,7 @@ import {
   createInitialQueryRuntimeState,
 } from '../../core/query-runtime-state.js';
 import { immutableSnapshot } from '../task-start.js';
+import type { QueryInput } from '../state.js';
 import type { ConversationContext } from './context.js';
 
 /** BeforeAgent, the user message and query setup; then the first request. */
@@ -98,6 +101,32 @@ export async function handleSubmitted(ctx: ConversationContext): Promise<void> {
   });
 
   if (!options.skipInitialUserMessage) {
+    // Write the system instruction to the transcript before the first user
+    // message, once per session, when the opt-in
+    // general.systemInstructionRecording setting is on. Capture the prompt the
+    // model will actually see — this turn's own resolver, or the fixed
+    // systemPrompt — instead of reconstructing it, so the record cannot drift
+    // from the real request. Only the main agent records: subagents, side
+    // questions and hook prompts carry their own prompts, not the session's.
+    // The claim is consumed only when the record is emitted, so a failed or
+    // empty capture is retried on a later turn. Optional-call the gate so
+    // partial Config doubles (tests) that predate the setting are treated as
+    // "not enabled" instead of throwing.
+    if (
+      !isSubagent &&
+      options.modelPurpose !== 'side_question' &&
+      options.modelPurpose !== 'hook_prompt' &&
+      input.config.isSystemInstructionRecordingEnabled?.() === true &&
+      input.config.isSystemInstructionRecorded?.() !== true
+    ) {
+      const systemPromptText = await captureSystemInstructionText(input);
+      if (
+        systemPromptText &&
+        input.config.claimSystemInstructionRecord?.() === true
+      ) {
+        ctx.emit(createSystemMessage('instruction', systemPromptText));
+      }
+    }
     const userMessage = createUserMessage(
       typeof prompt === 'string'
         ? prompt
@@ -365,4 +394,29 @@ export async function handleSubmitted(ctx: ConversationContext): Promise<void> {
   state.toolUseContext = toolUseContext;
 
   await ctx.request('initial');
+}
+
+/**
+ * Captures the system instruction the model will actually see for this turn:
+ * the turn's own prompt resolver — the exact function request preparation
+ * invokes, carrying the session's override, runtime/CLI append, SDK-memory
+ * and agent-definition inputs — or the fixed systemPrompt. Returns undefined
+ * when neither is present or the build fails, so the one-shot record is not
+ * claimed and a later turn can retry.
+ */
+async function captureSystemInstructionText(
+  input: QueryInput,
+): Promise<string | undefined> {
+  try {
+    const resolver = input.params.resolveSystemPrompt;
+    const blocks = resolver
+      ? (await resolver(input.queryEndState.model)).blocks
+      : input.params.systemPrompt;
+    if (!blocks) return undefined;
+    const text = systemPromptToText(blocks);
+    return text.length > 0 ? text : undefined;
+  } catch (error) {
+    runLogger.debug('[AgentLoop] system instruction capture failed:', error);
+  }
+  return undefined;
 }

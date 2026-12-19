@@ -278,6 +278,11 @@
           "type": "boolean",
           "default": false
         },
+        "systemInstructionRecording": {
+          "description": "Record the model-facing system instruction into the chat transcript. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
         "voice": {
           "description": "Voice dictation settings.",
           "type": "object",

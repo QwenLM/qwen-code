@@ -419,6 +419,27 @@ export function recordUserTurn(config: Config, record: UserTurnRecord): void {
       );
       break;
     case 'goal':
+      // Record the system instruction before the goal runtime message so it
+      // appears in the chat transcript regardless of whether auto-memory is
+      // enabled. This case is not covered by recordUserMessage (which is
+      // skipped when hasUserTurnRecord is true for goal turns).
+      // Best-effort: a failure here must never skip the goal record below.
+      if (recorder) {
+        try {
+          const llmClient = config.getLlmClient?.();
+          const chat = llmClient?.getChat();
+          const generationConfig = chat?.getGenerationConfig();
+          const systemPrompt =
+            typeof generationConfig?.systemInstruction === 'string'
+              ? generationConfig.systemInstruction
+              : undefined;
+          if (systemPrompt) {
+            recorder.recordSystemInstruction(systemPrompt);
+          }
+        } catch (error) {
+          debugLogger.error('Error reading system instruction:', error);
+        }
+      }
       recorder?.recordGoalRuntimeMessage(record.message, record.goalPermit);
       break;
     case 'cron':

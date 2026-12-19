@@ -511,6 +511,7 @@ describe('validateTranscriptRecord', () => {
     managed_session_header_v1: true,
     managed_session_event_v1: true,
     managed_session_commit_v1: true,
+    instruction: true,
   };
 
   it.each(Object.keys(RECORDED_SUBTYPES))(

@@ -2324,6 +2324,8 @@ export async function loadCliConfig(
       bareMode || safeMode ? undefined : settings.general?.outputStyle,
       outputStyleCatalog,
     ),
+    systemInstructionRecordingEnabled:
+      settings.general?.systemInstructionRecording === true,
     // Legacy fields – kept for backward compatibility with getCoreTools() etc.
     coreTools:
       bareMode || safeMode

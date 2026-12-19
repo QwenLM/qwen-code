@@ -553,6 +553,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | 'managed_session_header_v1'
     | 'managed_session_event_v1'
     | 'managed_session_commit_v1'
+    | 'instruction'
     // Session multi-agent records (agents/session-agents/contract.ts). Both
     // are `type: 'user'`: kept in model history, but never a real user
     // prompt, a turn boundary, a title source, or a cold notification.
@@ -675,6 +676,7 @@ export interface ChatRecord extends TelemetryDeletionIds {
     | AgentSessionReadyRecordPayload
     | FileHistorySnapshotRecordPayload
     | UserTextElementsRecordPayload
+    | SystemInstructionRecordPayload
     | SessionArtifactEventRecordPayload
     | SessionArtifactSnapshotRecordPayload
     | SessionSourcesSnapshot
@@ -753,6 +755,15 @@ export interface BackgroundNotificationDeliveryRecordPayload {
    * pending-compression set on restore or on a pre-send cancellation).
    */
   deliveredTurn?: true;
+}
+
+/**
+ * Payload for the system instruction record that captures the model-facing
+ * system prompt in the chat transcript.
+ */
+export interface SystemInstructionRecordPayload {
+  /** The rendered system prompt text. */
+  prompt: string;
 }
 
 export interface AgentBootstrapRecordPayload {
@@ -1311,6 +1322,9 @@ export interface ChatRecordingRestoreState extends TelemetryDeletionIds {
  * For session management (list, load, remove), use SessionService.
  */
 export class ChatRecordingService {
+  /** Tracks whether instruction has already been recorded this session. */
+  private systemInstructionRecorded = false;
+
   /** UUID of the active logical tail, including records queued for writing. */
   private lastRecordUuid: string | null = null;
   /** Bumped whenever the active branch is replaced (rewind, reset). */
@@ -3875,6 +3889,34 @@ export class ChatRecordingService {
     promptId?: string,
     daemonPromptId?: string,
   ): void {
+    // Record the system instruction before the first user message so it
+    // appears in the chat transcript. Gated by the opt-in
+    // `general.systemInstructionRecording` setting (default off).
+    // Best-effort: a failure here must never break the user record below.
+    if (
+      this.config.isSystemInstructionRecordingEnabled?.() === true &&
+      !this.systemInstructionRecorded &&
+      this.turnParentUuids.length === 0
+    ) {
+      try {
+        // Get the built system prompt from the LlmClient's chat, not the
+        // override prompt from getSystemPrompt() which is empty when
+        // auto-memory is disabled.
+        const llmClient = this.config.getLlmClient?.();
+        const chat = llmClient?.getChat();
+        const generationConfig = chat?.getGenerationConfig();
+        const systemPrompt =
+          typeof generationConfig?.systemInstruction === 'string'
+            ? generationConfig.systemInstruction
+            : undefined;
+        if (systemPrompt) {
+          // recordSystemInstruction() sets the dedup flag itself.
+          this.recordSystemInstruction(systemPrompt);
+        }
+      } catch (error) {
+        debugLogger.error('Error reading system instruction:', error);
+      }
+    }
     try {
       this.cachedGitBranch = undefined; // a distinct user prompt bounds reuse
       const record: ChatRecord = {
@@ -3932,6 +3974,30 @@ export class ChatRecordingService {
   /** User turns in the active transcript: the boundaries `/rewind` uses. */
   getUserTurnCount(): number {
     return this.turnParentUuids.length;
+  }
+
+  /**
+   * Records the system instruction before the first user message so it
+   * appears in the chat transcript. Gated by the opt-in
+   * `general.systemInstructionRecording` setting (default off).
+   */
+  recordSystemInstruction(prompt: string): void {
+    // Opt-in setting; when off, record nothing and leave the dedup flag unset.
+    if (this.config.isSystemInstructionRecordingEnabled?.() !== true) return;
+    // Prevent duplicate recording if already done (e.g., both recordUserMessage
+    // and recordUserTurn(goal) try to record it).
+    if (this.systemInstructionRecorded) return;
+    this.systemInstructionRecorded = true;
+    try {
+      const record: ChatRecord = {
+        ...this.createBaseRecord('system'),
+        subtype: 'instruction',
+        systemPayload: { prompt },
+      };
+      this.appendRecord(record);
+    } catch (error) {
+      debugLogger.error('Error saving system instruction:', error);
+    }
   }
 
   recordGoalRuntimeMessage(
