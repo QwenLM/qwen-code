@@ -234,4 +234,114 @@ describe('PromptLinkStore', () => {
       store.create({ text: 'ok', expiresInMs: -1 }, LOCAL),
     ).rejects.toThrow(PromptLinkValidationError);
   });
+
+  it('refuses recordSent on revoked, expired, exhausted, or scope-mismatched links and isolates owner quotas', async () => {
+    let clock = 1_700_000_000_000;
+    const { storagePath, store } = await makeStore(() => clock);
+
+    const scoped = await store.create(
+      {
+        text: 'Scoped one-time prompt',
+        workspaceId: 'ws-a',
+        sessionId: 'sess-1',
+        maxUses: 1,
+        expiresInMs: 60_000,
+      },
+      ALICE,
+    );
+
+    // Scope mismatch rejected for both client events and sent attribution.
+    expect(
+      await store.recordClientEvent(
+        scoped.id,
+        { kind: 'opened', workspaceId: 'ws-b', sessionId: 'sess-1' },
+        BOB,
+      ),
+    ).toEqual({ ok: false, code: 'prompt_link_scope_mismatch' });
+    expect(
+      await store.recordSent({
+        id: scoped.id,
+        actor: BOB,
+        sessionId: 'sess-2',
+        workspaceId: 'ws-a',
+        promptId: 'p-wrong-session',
+      }),
+    ).toBe(false);
+
+    // First valid send succeeds and exhausts the one-time link.
+    expect(
+      await store.recordSent({
+        id: scoped.id,
+        actor: BOB,
+        sessionId: 'sess-1',
+        workspaceId: 'ws-a',
+        promptId: 'p-1',
+      }),
+    ).toBe(true);
+    // Second distinct send after exhaustion does not increment sentCount past maxUses.
+    expect(
+      await store.recordSent({
+        id: scoped.id,
+        actor: BOB,
+        sessionId: 'sess-1',
+        workspaceId: 'ws-a',
+        promptId: 'p-2',
+      }),
+    ).toBe(false);
+    const [afterExhaust] = await store.list(ALICE);
+    expect(afterExhaust.sentCount).toBe(1);
+
+    // Revoked and expired links ignore recordSent.
+    const toRevoke = await store.create({ text: 'Will revoke' }, ALICE);
+    await store.revoke(toRevoke.id, ALICE);
+    expect(
+      await store.recordSent({
+        id: toRevoke.id,
+        actor: BOB,
+        sessionId: 'sess-9',
+        promptId: 'p-revoked',
+      }),
+    ).toBe(false);
+
+    const toExpire = await store.create(
+      { text: 'Will expire', expiresInMs: 1_000 },
+      ALICE,
+    );
+    clock += 1_000;
+    expect(
+      await store.recordSent({
+        id: toExpire.id,
+        actor: BOB,
+        sessionId: 'sess-9',
+        promptId: 'p-expired',
+      }),
+    ).toBe(false);
+
+    // Malformed event entries on disk are safely skipped without crashing.
+    const disk = JSON.parse(await fs.readFile(storagePath, 'utf8')) as {
+      schemaVersion: 1;
+      links: Array<Record<string, unknown>>;
+    };
+    disk.links.push({
+      ...disk.links[0],
+      id: 'corruptEventsLink1234',
+      events: [{ kind: 'opened', at: 1, actor: null }],
+    });
+    await fs.writeFile(storagePath, JSON.stringify(disk), 'utf8');
+    const reloaded = new PromptLinkStore({ storagePath, now: () => clock });
+    const reloadedLinks = await reloaded.list(ALICE);
+    expect(
+      reloadedLinks.some((item) => item.id === 'corruptEventsLink1234'),
+    ).toBe(false);
+
+    // Bob spamming >100 links prunes only Bob's links and never evicts Alice's active links.
+    const aliceActive = await store.create({ text: 'Alice stays' }, ALICE);
+    for (let i = 0; i < 105; i += 1) {
+      await store.create({ text: `Bob spam ${i}` }, BOB);
+    }
+    expect((await store.list(BOB)).length).toBe(100);
+    expect(
+      (await store.list(ALICE)).some((item) => item.id === aliceActive.id),
+    ).toBe(true);
+  });
 });

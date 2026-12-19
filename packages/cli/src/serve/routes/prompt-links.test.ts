@@ -143,6 +143,23 @@ describe('prompt-links routes', () => {
     });
     expect(openRes.status).toBe(200);
 
+    // Wrong workspace scope on events returns 409 prompt_link_scope_mismatch.
+    const wrongScopeRes = await fetch(
+      `${baseUrl}/prompt-links/${linkId}/events`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-test-oauth-user': 'bob',
+        },
+        body: JSON.stringify({ kind: 'opened', workspaceId: 'ws-wrong' }),
+      },
+    );
+    expect(wrongScopeRes.status).toBe(409);
+    expect(await wrongScopeRes.json()).toMatchObject({
+      code: 'prompt_link_scope_mismatch',
+    });
+
     // Simulate admitted prompt recording sent with Bob's identity.
     await store.recordSent({
       id: linkId,

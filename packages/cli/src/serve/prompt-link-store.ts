@@ -20,7 +20,8 @@ import type {
 import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 
 export const MAX_PROMPT_LINK_TEXT_LENGTH = 8000;
-export const MAX_STORED_PROMPT_LINKS = 200;
+export const MAX_STORED_LINKS_PER_OWNER = 100;
+export const MAX_STORED_PROMPT_LINKS = 500;
 export const MAX_EVENTS_PER_LINK = 50;
 export const DEFAULT_PROMPT_LINK_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const MAX_PROMPT_LINK_TTL_MS = 90 * 24 * 60 * 60 * 1000;
@@ -227,6 +228,31 @@ function toRecipientView(
   };
 }
 
+export type PromptLinkEventFailureCode =
+  | PromptLinkLookupFailureCode
+  | 'prompt_link_scope_mismatch';
+
+const VALID_STORED_EVENT_KINDS = new Set([
+  'opened',
+  'applied',
+  'dismissed',
+  'sent',
+]);
+
+function isStoredEvent(value: unknown): value is DaemonPromptLinkEvent {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const raw = value as Record<string, unknown>;
+  return (
+    typeof raw['kind'] === 'string' &&
+    VALID_STORED_EVENT_KINDS.has(raw['kind']) &&
+    typeof raw['at'] === 'number' &&
+    Number.isFinite(raw['at']) &&
+    isActor(raw['actor'])
+  );
+}
+
 function isActor(value: unknown): value is DaemonPromptLinkActor {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     return false;
@@ -250,7 +276,8 @@ function isStoredEntry(value: unknown): value is StoredPromptLink {
     typeof raw['applyCount'] === 'number' &&
     typeof raw['dismissCount'] === 'number' &&
     typeof raw['sentCount'] === 'number' &&
-    Array.isArray(raw['events'])
+    Array.isArray(raw['events']) &&
+    raw['events'].every(isStoredEvent)
   );
 }
 
@@ -345,12 +372,30 @@ export class PromptLinkStore {
     }
   }
 
-  private pruneIfNeeded(now: number): void {
+  private pruneIfNeeded(now: number, creatingOwnerKey: string): void {
+    const ownerEntries = Array.from(this.entries.values()).filter(
+      (entry) => entry.createdByKey === creatingOwnerKey,
+    );
+    if (ownerEntries.length > MAX_STORED_LINKS_PER_OWNER) {
+      ownerEntries.sort((a, b) => {
+        const aInactive = deriveStatus(a, now) !== 'active' ? 0 : 1;
+        const bInactive = deriveStatus(b, now) !== 'active' ? 0 : 1;
+        if (aInactive !== bInactive) return aInactive - bInactive;
+        return a.createdAt - b.createdAt;
+      });
+      const ownerExcess = ownerEntries.length - MAX_STORED_LINKS_PER_OWNER;
+      for (let i = 0; i < ownerExcess; i += 1) {
+        this.entries.delete(ownerEntries[i].id);
+      }
+    }
     if (this.entries.size <= MAX_STORED_PROMPT_LINKS) return;
     const ordered = Array.from(this.entries.values()).sort((a, b) => {
       const aInactive = deriveStatus(a, now) !== 'active' ? 0 : 1;
       const bInactive = deriveStatus(b, now) !== 'active' ? 0 : 1;
       if (aInactive !== bInactive) return aInactive - bInactive;
+      const aSelf = a.createdByKey === creatingOwnerKey ? 0 : 1;
+      const bSelf = b.createdByKey === creatingOwnerKey ? 0 : 1;
+      if (aSelf !== bSelf) return aSelf - bSelf;
       return a.createdAt - b.createdAt;
     });
     const excess = this.entries.size - MAX_STORED_PROMPT_LINKS;
@@ -457,7 +502,7 @@ export class PromptLinkStore {
       };
 
       this.entries.set(id, entry);
-      this.pruneIfNeeded(now);
+      this.pruneIfNeeded(now, entry.createdByKey);
       await this.persist();
       return toRecord(entry, now);
     });
@@ -489,7 +534,7 @@ export class PromptLinkStore {
     | { ok: true }
     | {
         ok: false;
-        code: PromptLinkLookupFailureCode;
+        code: PromptLinkEventFailureCode;
         status?: DaemonPromptLinkStatus;
       }
   > {
@@ -515,6 +560,12 @@ export class PromptLinkStore {
         input.workspaceId,
         'workspaceId',
       );
+      if (
+        (entry.workspaceId && workspaceId !== entry.workspaceId) ||
+        (entry.sessionId && sessionId !== entry.sessionId)
+      ) {
+        return { ok: false, code: 'prompt_link_scope_mismatch' };
+      }
       if (input.kind === 'opened') entry.openCount += 1;
       else if (input.kind === 'applied') entry.applyCount += 1;
       else entry.dismissCount += 1;
@@ -553,6 +604,13 @@ export class PromptLinkStore {
         return true;
       }
       const now = this.now();
+      if (deriveStatus(entry, now) !== 'active') return false;
+      if (
+        (entry.workspaceId && input.workspaceId !== entry.workspaceId) ||
+        (entry.sessionId && input.sessionId !== entry.sessionId)
+      ) {
+        return false;
+      }
       entry.sentCount += 1;
       this.pushEvent(entry, {
         kind: 'sent',

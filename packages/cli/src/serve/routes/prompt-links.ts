@@ -241,7 +241,14 @@ export function registerPromptLinksRoutes(
         actor,
       );
       if (!result.ok) {
-        sendLookupFailure(res, result);
+        if (result.code === 'prompt_link_scope_mismatch') {
+          res.status(409).json({
+            error: 'Prompt link scope does not match target workspace/session',
+            code: result.code,
+          });
+          return;
+        }
+        sendLookupFailure(res, { code: result.code, status: result.status });
         return;
       }
       res.json({ recorded: true });
