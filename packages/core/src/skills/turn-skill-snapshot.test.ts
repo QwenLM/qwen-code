@@ -329,6 +329,18 @@ describe('turn skill snapshot', () => {
     expect(await fs.readdir(snapshots)).toEqual([]);
   });
 
+  it('rejects an unchanged body when its mcp dependencies change after discovery', async () => {
+    // #17323: `mcpServers` is a field of the skill like the ones above it.
+    const discovered = await publish('unchanged body');
+    await fs.writeFile(
+      discovered.filePath,
+      '---\nname: sample\ndescription: Fixture\nmcp: [jira]\n---\nunchanged body\n',
+    );
+    await expect(capture(discovered)).rejects.toThrow(
+      'Skill discovery changed',
+    );
+  });
+
   it('rejects attempted links outside the skill and removes partial staging', async () => {
     const skill = await publish('body 1');
     const outside = path.join(source, 'private.txt');

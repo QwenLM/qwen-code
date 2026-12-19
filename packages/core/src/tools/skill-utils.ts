@@ -6,6 +6,7 @@
 
 import type { PermissionManager } from '../permissions/permission-manager.js';
 import type { Config } from '../config/config.js';
+import type { McpServerUnavailableReason } from '../config/mcp-server-config.js';
 import type { SkillManager } from '../skills/skill-manager.js';
 import {
   skillRestrictionNames,
@@ -95,6 +96,98 @@ export function buildSkillLlmContent(
     );
   }
   return `Base directory for this skill: ${baseDir}\nImportant: ALWAYS resolve absolute paths from this base directory when working with skills.\n\n${body}\n`;
+}
+
+/**
+ * Per-reason guidance for a dependency that is configured but currently
+ * unusable, phrased to join into one sentence when several reasons apply.
+ */
+const UNAVAILABLE_GUIDANCE: Record<McpServerUnavailableReason, string> = {
+  excluded: 'remove them from mcp.excluded',
+  not_allowed: 'add them to mcp.allowed (or pass --allowed-mcp-server-names)',
+  pending_approval: 'approve them via /mcp',
+  removed: 're-add them to your MCP configuration',
+};
+
+/**
+ * Warning text for a skill's declared `mcp:` dependencies that are not
+ * usable yet, or '' when every dependency is registered and admitted.
+ * Shared by the Skill tool activation and the two user-invoked activation
+ * paths (slash command, bundled skill) so all three warn identically
+ * (#17323 F3).
+ *
+ * Classification order matters: `getMcpServerUnavailableReason` is the
+ * canonical admission classifier (excluded / not_allowed /
+ * pending_approval / removed), while `getMcpServers()` deliberately KEEPS
+ * excluded servers — the UI layer is expected to consult
+ * `isMcpServerDisabled()` — so a membership check against it alone reports
+ * an excluded dependency as usable (#17323 F1). Only names with no
+ * unavailable reason AND no registration are "not configured" (#17323 F2:
+ * an allow-list-blocked server must not be told to edit settings.json).
+ * A name that is configured but absent from what this session loaded is
+ * "not loaded": sandboxed and managed sessions load no MCP servers and
+ * safe mode loads only the caller's own, so `getMcpServers()` is empty or
+ * partial there while the configuration still lists the name.
+ * A name the session's map keeps that `isMcpServerDisabled()` reports is
+ * one the user switched off in its extension's settings: discovery skips
+ * it and no admission gate names it (#17323 R19-1).
+ */
+export function buildMcpDependencyWarning(
+  config: Config,
+  skill: SkillConfig,
+): string {
+  if (!skill.mcpServers || skill.mcpServers.length === 0) return '';
+  const usable = new Set(Object.keys(config.getMcpServers?.() ?? {}));
+  const configured = new Set(config.getMcpServerNames?.() ?? []);
+  const missing: string[] = [];
+  const notLoaded: string[] = [];
+  const disabled: string[] = [];
+  const unusable: Array<{ name: string; reason: McpServerUnavailableReason }> =
+    [];
+  for (const name of skill.mcpServers) {
+    const reason = config.getMcpServerUnavailableReason?.(name);
+    if (reason) {
+      unusable.push({ name, reason });
+    } else if (!usable.has(name)) {
+      (configured.has(name) ? notLoaded : missing).push(name);
+    } else if (config.isMcpServerDisabled?.(name)) {
+      disabled.push(name);
+    }
+  }
+  let warning = '';
+  if (missing.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are not configured: ` +
+      `${missing.join(', ')}. Add them to settings.json ` +
+      `"mcpServers" (or the equivalent managed config) and restart, or ` +
+      `skill tool calls that need them will fail.`;
+  }
+  if (notLoaded.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but not loaded in this session: ${notLoaded.join(', ')}. They are ` +
+      `already in your MCP configuration — sandboxed and managed sessions ` +
+      `load no MCP servers, and safe mode loads only the servers passed ` +
+      `with --mcp-config — so skill tool calls that need them will fail.`;
+  }
+  if (disabled.length > 0) {
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are disabled: ` +
+      `${disabled.join(', ')}. They are already in your MCP configuration — ` +
+      `re-enable them in /mcp or the extension's settings, or skill tool ` +
+      `calls that need them will fail.`;
+  }
+  if (unusable.length > 0) {
+    const guidance = [
+      ...new Set(unusable.map((u) => UNAVAILABLE_GUIDANCE[u.reason])),
+    ].join(' / ');
+    warning +=
+      ` Warning: this skill declares MCP dependencies that are configured ` +
+      `but currently unusable: ${unusable.map((u) => u.name).join(', ')}. ` +
+      `To use them, ${guidance}; until then, skill tool calls that need ` +
+      `them will fail.`;
+  }
+  return warning;
 }
 
 /**

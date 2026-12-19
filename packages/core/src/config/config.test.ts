@@ -4884,6 +4884,22 @@ describe('Server Config (config.ts)', () => {
       expect(config.getMcpServerUnavailableReason('ghost')).toBeUndefined();
     });
 
+    it('does not admit Object.prototype key names as configured', async () => {
+      const config = await reconciledWith({ a: srvA });
+
+      // Without an admission gate these names reach the trailing
+      // `undefined` either way; a narrowed allow-list is what makes the
+      // membership leak visible: `in` walked the prototype chain, so a
+      // skill-declared `constructor` looked configured and was reported
+      // not_allowed (#17323 R15).
+      config.setAllowedMcpServers(['a']);
+      expect(
+        config.getMcpServerUnavailableReason('constructor'),
+      ).toBeUndefined();
+      expect(config.getMcpServerUnavailableReason('toString')).toBeUndefined();
+      expect(config.getMcpServerUnavailableReason('a')).toBeUndefined();
+    });
+
     it('reinitializeMcpServers replaces config then drives incremental reconcile', async () => {
       const { config, passes } = await initializedWithA();
 

@@ -9538,7 +9538,11 @@ export class Config {
     serverName: string,
   ): McpServerUnavailableReason | undefined {
     if (this.recentlyRemovedMcpServers.has(serverName)) return 'removed';
-    if (!(serverName in this.getMergedMcpServers())) return undefined;
+    // Own-property check: `in` walks the prototype chain, so a skill- or
+    // tool-authored name like "constructor" looked configured and an
+    // admission gate then reported it unusable (#17323 R15).
+    if (!Object.hasOwn(this.getMergedMcpServers(), serverName))
+      return undefined;
     return getMcpServerUnavailableReason(this, serverName);
   }
 

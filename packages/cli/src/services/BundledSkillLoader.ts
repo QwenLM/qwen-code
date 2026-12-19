@@ -12,6 +12,7 @@ import {
 import {
   buildSkillLlmContent,
   applySkillSideEffects,
+  buildMcpDependencyWarning,
 } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { appendToLastTextPart } from '@qwen-code/qwen-code-core/utils/partUtils.js';
@@ -194,6 +195,15 @@ export class BundledSkillLoader implements ICommandLoader {
             if (!clearSkillArgs(skill.name)) {
               content = appendToLastTextPart(content, staleArgsWarning());
             }
+          }
+          // Same MCP dependency warning the Skill tool emits, so a
+          // user-invoked bundled activation also learns before the first
+          // tool call fails opaquely (#17323 F3).
+          const mcpWarning = this.config
+            ? buildMcpDependencyWarning(this.config, skill)
+            : '';
+          if (mcpWarning) {
+            content = appendToLastTextPart(content, mcpWarning);
           }
 
           return {
