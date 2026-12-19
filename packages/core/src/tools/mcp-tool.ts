@@ -1841,14 +1841,24 @@ function transformMcpContentToParts(
     (part): part is Part => part !== null,
   );
   // Servers may already provide the compatibility JSON block recommended by
-  // MCP. Do not double it when a semantically equivalent payload is present.
-  return contentParts.some(
+  // MCP. Keep the canonical compact JSON as the survivor so truncation and
+  // code-mode projection measure and match the same text.
+  const hasSemanticDuplicate = contentParts.some(
     (part) =>
       part.text !== undefined &&
       isStructuredContentMatch(part.text, structuredContent, structuredText),
-  )
-    ? contentParts
-    : [...structuredParts, ...contentParts];
+  );
+  if (!hasSemanticDuplicate) {
+    return [...structuredParts, ...contentParts];
+  }
+  return [
+    ...structuredParts,
+    ...contentParts.filter(
+      (part) =>
+        part.text === undefined ||
+        !isStructuredContentMatch(part.text, structuredContent, structuredText),
+    ),
+  ];
 }
 
 /**

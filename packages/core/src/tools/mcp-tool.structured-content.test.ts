@@ -10,7 +10,10 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { CallableTool, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
-import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
+import {
+  getCodeModeResultProjection,
+  runWithToolCallSource,
+} from '../code-mode/tool-call-runtime.js';
 import { DiscoveredMCPTool, type McpDirectClient } from './mcp-tool.js';
 
 const serverName = 'mock-mcp-server';
@@ -65,15 +68,23 @@ describe('MCP structured content deduplication', () => {
       '{ "tag": "\\u003ca\\u003e", "url": "https://example.com/a?x=1\\u0026y=2" }';
     const client = textClient(compatibilityText, structuredContent);
 
+    const canonicalText = JSON.stringify(structuredContent);
     const result = await exec(makeTool(client));
-    expect(result.llmContent).toEqual([{ text: compatibilityText }]);
-    expect(result.returnDisplay).toBe(compatibilityText);
+    expect(result.llmContent).toEqual([{ text: canonicalText }]);
+    expect(result.returnDisplay).toBe(canonicalText);
 
     const nested = await runWithToolCallSource({ kind: 'code_mode' }, () =>
       exec(makeTool(client)),
     );
-    expect(nested.llmContent).toEqual([{ text: compatibilityText }]);
+    expect(nested.llmContent).toEqual([{ text: canonicalText }]);
     expect(nested.codeModeData).toEqual({ structuredContent });
+    const nestedText = (nested.llmContent as Part[])
+      .map((part) => part.text ?? '')
+      .join('\n');
+    expect(getCodeModeResultProjection(nested)!(nestedText)).toEqual({
+      output: nestedText,
+      structuredContent,
+    });
   });
 
   it('keeps distinct or malformed text and does not semantically match null or primitives', async () => {
@@ -124,18 +135,31 @@ describe('MCP structured content deduplication', () => {
       expect(compatibilityText.length).toBeGreaterThan(500_000);
       const client = textClient(compatibilityText, structuredContent);
 
+      const canonicalText = JSON.stringify(structuredContent);
       const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
         exec(makeTool(client, config)),
       );
-      expect(result.codeModeData).toEqual({
-        structuredContent: undefined,
-        truncated: true,
-      });
+      expect(result.codeModeData).toStrictEqual({ structuredContent });
+      expect(result.llmContent).toEqual([{ text: canonicalText }]);
       expect(
         (result.llmContent as Part[]).some(
           (part) => part.text === compatibilityText,
         ),
       ).toBe(false);
+
+      const hugeStructured = { log: 'a'.repeat(510_000) };
+      const huge = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+        exec(
+          makeTool(
+            textClient(JSON.stringify(hugeStructured), hugeStructured),
+            config,
+          ),
+        ),
+      );
+      expect(huge.codeModeData).toStrictEqual({
+        structuredContent: undefined,
+        truncated: true,
+      });
 
       const smallStructured = { count: 2 };
       const small = await runWithToolCallSource({ kind: 'code_mode' }, () =>
