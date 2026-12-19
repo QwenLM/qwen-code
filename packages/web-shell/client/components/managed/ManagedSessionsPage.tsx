@@ -1,5 +1,8 @@
 import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
-import { useManagedUserMessages } from './use-managed-user-messages';
+import {
+  useManagedUserMessages,
+  valuesEqual,
+} from './use-managed-user-messages';
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
@@ -1924,35 +1927,83 @@ function ManagedSessionsContent({
     const ids = JSON.parse(backgroundSessionIds) as string[];
     if (!ids.length) return;
     const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      const results = await Promise.allSettled(
-        ids.map((id) =>
-          provider.getSession(id, { clientId, signal: abort.signal }),
-        ),
-      );
-      if (abort.signal.aborted) return;
-      const updates = new Map<string, ManagedAgentSessionSummary>();
-      results.forEach((result, index) => {
-        if (
-          result.status === 'fulfilled' &&
-          result.value.sessionId === ids[index]
-        ) {
-          updates.set(result.value.sessionId, result.value);
-        }
-      });
-      setSessions((rows) =>
-        rows.map((row) => {
-          const update = updates.get(row.sessionId);
-          return update && update.updatedAt >= row.updatedAt ? update : row;
-        }),
-      );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    const isHidden = () =>
+      typeof document !== 'undefined' &&
+      (document.hidden || document.visibilityState === 'hidden');
+    const clearTimer = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    const schedule = () => {
+      clearTimer();
+      if (abort.signal.aborted || running || isHidden()) return;
       timer = setTimeout(() => void poll(), 3000);
     };
-    timer = setTimeout(() => void poll(), 3000);
+    const poll = async () => {
+      if (abort.signal.aborted || running || isHidden()) return;
+      clearTimer();
+      running = true;
+      try {
+        const results = await Promise.allSettled(
+          ids.map((id) =>
+            provider.getSession(id, { clientId, signal: abort.signal }),
+          ),
+        );
+        if (abort.signal.aborted) return;
+        const updates = new Map<string, ManagedAgentSessionSummary>();
+        results.forEach((result, index) => {
+          if (
+            result.status === 'fulfilled' &&
+            result.value.sessionId === ids[index]
+          ) {
+            updates.set(result.value.sessionId, result.value);
+          }
+        });
+        if (updates.size > 0) {
+          setSessions((rows) => {
+            let changed = false;
+            const next = rows.map((row) => {
+              const update = updates.get(row.sessionId);
+              if (
+                update &&
+                (update.updatedAt > row.updatedAt ||
+                  (update.updatedAt === row.updatedAt &&
+                    !valuesEqual(row, update)))
+              ) {
+                changed = true;
+                return update;
+              }
+              return row;
+            });
+            return changed ? next : rows;
+          });
+        }
+      } finally {
+        running = false;
+        schedule();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (abort.signal.aborted) return;
+      if (isHidden()) {
+        clearTimer();
+      } else {
+        clearTimer();
+        void poll();
+      }
+    };
+    schedule();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       abort.abort();
-      clearTimeout(timer);
+      clearTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [provider, clientId, backgroundSessionIds, listRevision]);
 

@@ -183,15 +183,13 @@ export async function resolveNewSessionCwdOptions(
   initialWorkingDir?: string;
   initializeOptions?: ConfigInitializeOptions;
 }> {
-  const initialWorkingDir = await resolveInitialSessionWorkingDir({
-    meta: params._meta,
-    workspaceCwd: params.cwd,
+  const initialWorkingDir = await resolveRestoreCwd(
+    params,
     settings,
     trustedManagedParent,
     executionEngine,
-    provisionalStandalone: isReservedStandaloneSessionSourceType(sourceType),
-    agentHostReadOnly: sourceType === AGENT_HOST_SESSION_SOURCE_TYPE,
-  });
+    sourceType,
+  );
   const deferMcpDiscovery =
     initialWorkingDir === undefined &&
     isPlainRecord(params._meta) &&
@@ -204,6 +202,24 @@ export async function resolveNewSessionCwdOptions(
         }
       : undefined;
   return { initialWorkingDir, initializeOptions };
+}
+
+export function resolveRestoreCwd(
+  params: { cwd: string; _meta?: unknown },
+  settings: LoadedSettings,
+  trustedManagedParent: boolean,
+  executionEngine: SessionExecutionEngine | undefined,
+  sourceType: string | undefined,
+): Promise<string | undefined> {
+  return resolveInitialSessionWorkingDir({
+    meta: params._meta,
+    workspaceCwd: params.cwd,
+    settings,
+    trustedManagedParent,
+    executionEngine,
+    provisionalStandalone: isReservedStandaloneSessionSourceType(sourceType),
+    agentHostReadOnly: sourceType === AGENT_HOST_SESSION_SOURCE_TYPE,
+  });
 }
 
 export function assertConfigAllowed(
@@ -257,6 +273,25 @@ export function responseMeta(
       ...(initialWorkingDir !== undefined
         ? { [SESSION_INITIAL_CWD_META_KEY]: initialWorkingDir }
         : {}),
+    },
+  };
+}
+
+export function withMeta<T extends { _meta?: Record<string, unknown> | null }>(
+  response: T,
+  config: Config,
+  initialWorkingDir: string | undefined,
+): T {
+  if (initialWorkingDir === undefined) return response;
+  const extra = responseMeta(config, initialWorkingDir)._meta;
+  if (!extra) return response;
+  return {
+    ...response,
+    _meta: {
+      ...(response._meta && typeof response._meta === 'object'
+        ? response._meta
+        : {}),
+      ...extra,
     },
   };
 }
