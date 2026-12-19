@@ -318,7 +318,8 @@ describe('BackgroundShellRegistry', () => {
 
       expect(callback).toHaveBeenCalledTimes(1);
       expect(displayText).toBe('Background shell "npm test" completed.');
-      expect(modelText).toContain('<task-notification>');
+      expect(modelText.startsWith('<task-notification>\n')).toBe(true);
+      expect(modelText.endsWith('\n</task-notification>')).toBe(true);
       expect(modelText).toContain('<task-id>a</task-id>');
       expect(modelText).toContain('<kind>shell</kind>');
       expect(modelText).toContain('<status>completed</status>');

@@ -50,6 +50,8 @@ import {
 import {
   escapeXml,
   escapeXmlWithinBudget,
+  TASK_NOTIFICATION_CLOSE,
+  TASK_NOTIFICATION_OPEN,
 } from '@qwen-code/qwen-code-core/utils/xml.js';
 import {
   APPROVAL_MODES,
@@ -261,7 +263,7 @@ const MAX_QUERY_RESULT_CHARS = 8_000;
 /** Agent-side validation applies to the fully serialized model text. */
 const MAX_SENT_COMPLETION_MODEL_TEXT_CHARS = 32_768;
 
-const SENT_COMPLETION_RESULT_SUFFIX = '</result></task-notification>';
+const SENT_COMPLETION_RESULT_SUFFIX = `</result>${TASK_NOTIFICATION_CLOSE}`;
 const SENT_COMPLETION_RESULT_TRUNCATION_MARKER = '\n[…result truncated]';
 
 /** Cap on the session display name (a label, not the full prompt). */
@@ -871,7 +873,7 @@ function buildSentCompletionNotification(
   const modelTaskId = truncateCodePoints(taskId, 256);
   const modelLabel = truncateUtf16(label, 256);
   const modelTextPrefix = [
-    '<task-notification>',
+    TASK_NOTIFICATION_OPEN,
     `<task-id>${escapeXml(modelTaskId)}</task-id>`,
     `<status>${status}</status>`,
     personMessage === undefined
@@ -907,7 +909,7 @@ function readLinkedCompletionResult(modelText: unknown): string | undefined {
   if (
     typeof modelText !== 'string' ||
     modelText.length > MAX_SENT_COMPLETION_MODEL_TEXT_CHARS ||
-    !modelText.startsWith('<task-notification>') ||
+    !modelText.startsWith(TASK_NOTIFICATION_OPEN) ||
     !modelText.endsWith(SENT_COMPLETION_RESULT_SUFFIX)
   ) {
     return undefined;
@@ -961,7 +963,7 @@ function linkedCompletionNotification(
           ? 'was cancelled'
           : 'failed';
   const modelTextPrefix = [
-    '<task-notification>',
+    TASK_NOTIFICATION_OPEN,
     `<task-id>${escapeXml(taskId)}</task-id>`,
     `<status>${status}</status>`,
     personMessage === undefined

@@ -358,6 +358,8 @@ describe('MonitorRegistry', () => {
     expect(callback).toHaveBeenCalledOnce();
     const [displayText, modelText] = nth(callback);
     expect(displayText).toContain('completed');
+    expect(modelText.startsWith('<task-notification>\n')).toBe(true);
+    expect(modelText.endsWith('\n</task-notification>')).toBe(true);
     expect(modelText).toContain('<status>completed</status>');
     expect(modelText).toContain(
       '<command>grep &quot;a&amp;b&quot; &lt; /dev/null</command>',
