@@ -118,6 +118,12 @@ import {
 } from '../../utils/navigationUrl';
 import { requestToast } from '../ToastHost';
 import { SessionActionMenuItems } from './SessionActionMenuItems';
+import {
+  hasAnyLiveManagedWorktree,
+  hasLiveManagedWorktree,
+} from './session-delete-worktree-hint';
+import { DeleteHint } from './DeleteHint';
+import { worktreesFeature, worktreesMenu } from './workspace-worktrees';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import { McpAppGeneratedUiOwnerContext } from '../../mcpAppHostContext';
 import { Input } from '../ui/input';
@@ -837,6 +843,7 @@ interface WebShellSidebarProps {
   /** Commit entry for the same picker; the row still opens without it. */
   onOpenCommit?: (workspaceCwd: string) => void;
   onOpenGitPrs?: (workspaceCwd: string) => void;
+  onOpenGitWorktrees?: (workspaceCwd: string) => void;
   /**
    * Opens the shared App-owned Add Workspace dialog. Omit this callback when
    * registration is unavailable; locked workspaces hide the action separately.
@@ -1347,6 +1354,7 @@ export function WebShellSidebar({
   onOpenGitDiff,
   onOpenCommit,
   onOpenGitPrs,
+  onOpenGitWorktrees,
   onOpenAddWorkspace,
   workspaces: providedWorkspaces,
   lockedWorkspaceCwd,
@@ -1823,6 +1831,12 @@ export function WebShellSidebar({
       connection.capabilities?.features?.includes('workspace_github_prs'))
       ? onOpenGitPrs
       : undefined;
+  const workspaceGitWorktrees = worktreesFeature(
+    projectFeaturesEnabled,
+    workspaceFeatures,
+    connection.capabilities?.features,
+    onOpenGitWorktrees,
+  );
   const liveVoiceEnabled = Boolean(
     workspaceFeatures?.includes('realtime_voice') ||
       workspaceFeatures?.includes('realtime_voice_web') ||
@@ -9740,6 +9754,9 @@ export function WebShellSidebar({
                   name: deleteCandidateLabel,
                 })}
               </p>
+              {hasLiveManagedWorktree(deleteCandidate) && (
+                <DeleteHint label={t('sidebar.deleteConfirmWorktreeHint')} />
+              )}
               <div className={styles.confirmActions}>
                 <button
                   className={styles.secondaryButton}
@@ -9800,6 +9817,9 @@ export function WebShellSidebar({
                   count: bulkDeleteCandidate.sessions.length,
                 })}
               </p>
+              {hasAnyLiveManagedWorktree(bulkDeleteCandidate.sessions) && (
+                <DeleteHint label={t('sidebar.deleteConfirmWorktreeHint')} />
+              )}
               {bulkDeleteCandidate.sessions.some((session) =>
                 isCurrentSession(session),
               ) && (
@@ -10893,6 +10913,7 @@ export function WebShellSidebar({
                               projectFeaturesEnabled ? onOpenCommit : undefined
                             }
                             onOpenGitPrs={workspaceGitPrs}
+                            onOpenGitWorktrees={workspaceGitWorktrees}
                             expanded={ws.primary ? projectExpanded : undefined}
                             autoExpandKey={
                               autoExpandWorkspace?.id === ws.id
@@ -11008,7 +11029,9 @@ export function WebShellSidebar({
                               !sectionView &&
                               !lockedWorkspaceCwd &&
                               !overloadPaused &&
-                              (Boolean(onNewWorktreeSession) || isTouchActions)
+                              (Boolean(onNewWorktreeSession) ||
+                                Boolean(workspaceGitWorktrees) ||
+                                isTouchActions)
                             }
                             sessionStats={
                               ws.primary
@@ -11160,6 +11183,13 @@ export function WebShellSidebar({
                                             },
                                           }
                                         : {}),
+                                      ...worktreesMenu(workspaceGitWorktrees, {
+                                        workspace: ws,
+                                        realPath,
+                                        gitBranch,
+                                        gitStatus,
+                                        onMobileClose,
+                                      }),
                                       ...(ws.trusted &&
                                       canOrganizeWorkspace(ws.cwd)
                                         ? {

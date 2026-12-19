@@ -704,6 +704,15 @@ export const ZH: Messages = {
   'gitMode.worktree': 'Worktree 隔离',
   'gitMode.worktreeDesc': '发送首条消息时自动创建独立副本',
   'gitMode.confirmBranch': '创建分支',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'gitMode.worktreeBaseRefLabel': '基准引用',
+        'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+        'gitMode.worktreeHint':
+          '可选——基准留空使用当前 HEAD；分支留空保持分离检出',
+        'gitMode.confirmWorktree': '创建工作树',
+      }),
   'gitMode.resetToCurrent': '恢复当前分支',
   'gitLog.title': '提交历史',
   'gitLog.subtitle': (v) => `${v?.count ?? 0} 条提交`,
@@ -3068,6 +3077,12 @@ export const ZH: Messages = {
     '请先打开另一个对话，再删除当前无工作区会话',
   'sidebar.deleteConfirmDescription': (v) =>
     `确定删除“${v?.['name'] ?? ''}”吗？删除后不可恢复。`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.deleteConfirmWorktreeHint':
+          '干净的托管 worktree 会自动删除；有未提交改动的 worktree 会保留在磁盘上。',
+      }),
   'sidebar.clients': (v) => `${v?.count ?? 0} 个客户端`,
   'sidebar.running': '运行中',
   'retryStatus.compact': (v) => {

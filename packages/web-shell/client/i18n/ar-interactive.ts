@@ -671,6 +671,11 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'gitMode.worktree': 'شجرة عمل (Worktree)',
   'gitMode.worktreeDesc': 'ينشئ نسخة معزولة عند إرسال رسالتك الأولى',
   'gitMode.confirmBranch': 'إنشاء فرع',
+  'gitMode.worktreeBaseRefLabel': 'المرجع الأساسي',
+  'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+  'gitMode.worktreeHint':
+    'اختياري — اترك المرجع فارغًا لاستخدام HEAD الحالي، واترك الفرع فارغًا للبقاء منفصلًا',
+  'gitMode.confirmWorktree': 'إنشاء worktree',
   'gitMode.resetToCurrent': 'إعادة التعيين إلى الفرع الحالي',
   'gitLog.title': 'السجل',
   'gitLog.subtitle': (v) => `${v?.['count'] ?? 0} إيداعات`,
@@ -2606,6 +2611,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'افتح دردشة أخرى أولًا لحذف الجلسة الحالية التي بلا مساحة عمل',
   'sidebar.deleteConfirmDescription': (v) =>
     `حذف "${v?.['name'] ?? ''}"؟ لا يمكن التراجع عن هذا الإجراء.`,
+  'sidebar.deleteConfirmWorktreeHint':
+    'تُحذف مساحات العمل المُدارة النظيفة تلقائيًا، بينما تبقى مساحات العمل التي بها تغييرات غير مُثبتة على القرص.',
   'sidebar.clients': (v) =>
     arPlural(
       v?.['count'],

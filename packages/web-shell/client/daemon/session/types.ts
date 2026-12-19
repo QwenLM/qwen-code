@@ -808,7 +808,7 @@ export interface DaemonSessionActions {
     sourceType?: string;
     displayName?: string;
     titleSource?: 'manual' | 'auto';
-    worktree?: { slug?: string };
+    worktree?: { slug?: string; baseRef?: string; branch?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
     navigationOutcome?: SessionCreationNavigation;
