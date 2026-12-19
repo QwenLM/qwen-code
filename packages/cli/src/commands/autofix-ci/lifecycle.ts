@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { existsSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { CommandModule } from 'yargs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import { git, gitOpt } from '../review/lib/git.js';
-import { untrustedGitfile } from '../autofix-pr/worktree.js';
+import { networkGit, untrustedGitfile } from '../autofix-pr/worktree.js';
 import { AutofixCiRefusal, withCiRefusalHandler } from './refusal.js';
 import {
   evaluateDiffGuardrails,
@@ -217,6 +217,12 @@ export async function runPrepare(options: {
     host: options.host,
   });
   const config = loadCiGuardConfig(root, options.configOverrides);
+  if (!config.enabled) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      'Branch CI guard is disabled (ciGuard.enabled=false); refusing to prepare a worktree.',
+    );
+  }
   const branch = await resolveTargetBranch(
     root,
     repoInfo,
@@ -277,13 +283,20 @@ export async function runPrepare(options: {
     const baseSha = run.headSha;
     // Ensure baseSha exists locally; fetch branch from remote if missing.
     if (!gitOpt('-C', root, 'cat-file', '-e', `${baseSha}^{commit}`)) {
-      git(
-        '-C',
-        root,
-        'fetch',
-        repoInfo.remote,
-        `+refs/heads/${branch}:refs/remotes/${repoInfo.remote}/${branch}`,
-      );
+      try {
+        networkGit([
+          '-C',
+          root,
+          'fetch',
+          repoInfo.remote,
+          `+refs/heads/${branch}:refs/remotes/${repoInfo.remote}/${branch}`,
+        ]);
+      } catch (err) {
+        throw new AutofixCiRefusal(
+          'no_failed_job',
+          `Could not fetch ${repoInfo.remote}/${branch} to resolve failing commit ${baseSha.slice(0, 12)}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
     }
     const resolvedBase = gitOpt(
       '-C',
@@ -293,12 +306,29 @@ export async function runPrepare(options: {
       `${baseSha}^{commit}`,
     )
       ? baseSha
-      : git(
-          '-C',
-          root,
-          'rev-parse',
-          `refs/remotes/${repoInfo.remote}/${branch}`,
-        );
+      : null;
+    if (!resolvedBase) {
+      throw new AutofixCiRefusal(
+        'no_failed_job',
+        `Failing commit ${baseSha.slice(0, 12)} from run ${run.id} is not available locally even after fetching ${repoInfo.remote}/${branch}; refusing to substitute the branch tip.`,
+      );
+    }
+
+    // Drop a previous clean worktree for this branch; a dirty one is left for
+    // cleanup so uncommitted fix work is never destroyed silently.
+    const previousPath = state.activeWorktree?.path;
+    if (
+      previousPath &&
+      previousPath !== worktreePathForSignature(paths, summary.sig12)
+    ) {
+      const safePrevious = assertManagedWorktreePath(root, previousPath);
+      if (existsSync(safePrevious)) {
+        const dirty = gitOpt('-C', safePrevious, 'status', '--porcelain');
+        if (!dirty) {
+          removeWorktreeSafely(root, safePrevious);
+        }
+      }
+    }
 
     const worktreePath = worktreePathForSignature(paths, summary.sig12);
     if (existsSync(worktreePath)) {
@@ -402,8 +432,8 @@ function resolvePushRemote(
         'ciGuard.pushRemote is set to "fork" but no git remote named "fork" exists.',
       );
     }
-    const url = gitOpt('-C', root, 'remote', 'get-url', forkName);
-    const parsed = url ? parseGitHubRemoteUrl(url) : null;
+    const url = gitOpt('-C', root, 'config', '--get', `remote.${forkName}.url`);
+    const parsed = url ? parseGitHubRemoteUrl(url.split('\n')[0] ?? '') : null;
     return { remoteName: forkName, forkOwner: parsed?.owner ?? null };
   }
   const chosen = assertValidRemoteName(
@@ -415,8 +445,8 @@ function resolvePushRemote(
       `Configured push remote "${chosen}" does not exist in git remotes (${remotes.join(', ') || 'none'}).`,
     );
   }
-  const url = gitOpt('-C', root, 'remote', 'get-url', chosen);
-  const parsed = url ? parseGitHubRemoteUrl(url) : null;
+  const url = gitOpt('-C', root, 'config', '--get', `remote.${chosen}.url`);
+  const parsed = url ? parseGitHubRemoteUrl(url.split('\n')[0] ?? '') : null;
   return { remoteName: chosen, forkOwner: parsed?.owner ?? null };
 }
 
@@ -491,6 +521,12 @@ export async function runPublish(options: {
     host: options.host,
   });
   const config = loadCiGuardConfig(root, options.configOverrides);
+  if (!config.enabled) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      'Branch CI guard is disabled (ciGuard.enabled=false); refusing to publish a fix PR.',
+    );
+  }
   const branch = await resolveTargetBranch(
     root,
     repoInfo,
@@ -778,6 +814,12 @@ export async function runReconcile(options: {
     host: options.host,
   });
   const config = loadCiGuardConfig(root, options.configOverrides);
+  if (!config.enabled) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      'Branch CI guard is disabled (ciGuard.enabled=false); refusing to reconcile draft PRs.',
+    );
+  }
   const branch = await resolveTargetBranch(
     root,
     repoInfo,
@@ -889,7 +931,6 @@ export async function runStatus(options: {
   host?: string;
   branch?: string;
   configOverrides?: Partial<CiGuardConfig>;
-  provider?: CiGuardProvider;
 }): Promise<CiGuardStatusResult> {
   const root = resolveCloneRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
@@ -897,13 +938,18 @@ export async function runStatus(options: {
     host: options.host,
   });
   const config = loadCiGuardConfig(root, options.configOverrides);
-  const rawBranch =
+  const provider = new GitHubActionsCiProvider();
+  let rawBranch =
     options.branch?.trim() ||
     config.branch.trim() ||
-    detectLocalDefaultBranch(root, repoInfo.remote) ||
-    (options.provider
-      ? await resolveTargetBranch(root, repoInfo, config, options.provider)
-      : 'main');
+    detectLocalDefaultBranch(root, repoInfo.remote);
+  if (!rawBranch) {
+    try {
+      rawBranch = await resolveTargetBranch(root, repoInfo, config, provider);
+    } catch {
+      rawBranch = 'main';
+    }
+  }
   const branch = assertValidGitRefName(rawBranch);
   const paths = autofixCiPaths(root, branch);
   const state = readCiState(paths.statePath);
@@ -968,11 +1014,31 @@ export async function runCleanup(options: {
   return withCiGuardLock(paths, () => {
     const state = readCiState(paths.statePath);
     let removedWorktree = false;
+    const candidatePaths = new Set<string>();
     if (state?.activeWorktree?.path) {
-      const safePath = assertManagedWorktreePath(
-        root,
-        state.activeWorktree.path,
-      );
+      candidatePaths.add(state.activeWorktree.path);
+    }
+    // Remove every managed worktree for this branch slug, not just the last
+    // active one, so earlier signatures' checkouts do not accumulate.
+    const prefix = `autofix-ci-${paths.slug}-`;
+    try {
+      for (const entry of readdirSync(paths.tmpDir, { withFileTypes: true })) {
+        const name = entry.name;
+        if (!name.startsWith(prefix)) continue;
+        if (
+          name.endsWith('.md') ||
+          name.endsWith('.log') ||
+          name.endsWith('.json')
+        ) {
+          continue;
+        }
+        candidatePaths.add(join(paths.tmpDir, name));
+      }
+    } catch {
+      // tmpDir may not exist yet; nothing to sweep.
+    }
+    for (const candidate of candidatePaths) {
+      const safePath = assertManagedWorktreePath(root, candidate);
       if (existsSync(safePath)) {
         removeWorktreeSafely(root, safePath);
         removedWorktree = true;

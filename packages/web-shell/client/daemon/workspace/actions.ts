@@ -1187,13 +1187,11 @@ export function createDaemonWorkspaceActions({
       return normalizeAutofixPrWatchList(await res.json());
     },
 
-    async getAutofixCiStatus(workspaceId, branch) {
+    async getAutofixCiStatus(workspaceId) {
       requireClient(getClient, 'Load branch CI guard status failed');
-      const basePath = workspaceId
+      const path = workspaceId
         ? `/workspaces/${encodeURIComponent(workspaceId)}/autofix-ci/status`
         : '/autofix-ci/status';
-      const query = branch ? `?branch=${encodeURIComponent(branch)}` : '';
-      const path = `${basePath}${query}`;
       const res = await withActionTimeout(
         requestRest(createDaemonRequestUrl(baseUrl, path), {
           headers: createDaemonHeaders(token),

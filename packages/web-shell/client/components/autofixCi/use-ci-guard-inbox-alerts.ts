@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
 import type { EventInboxCiGuardAlert } from '../event-inbox/event-inbox-types';
 
@@ -51,57 +51,90 @@ function buildStatusUrl(baseUrl: string, workspaceId?: string): string {
   return trimmed ? `${trimmed}${path}` : path;
 }
 
+export const CI_GUARD_ALERT_REFRESH_MS = 30_000;
+
 export function useCiGuardInboxAlerts(input: {
   enabled: boolean;
   targets: readonly CiGuardAlertTargetWorkspace[];
   baseUrl?: string;
   token?: string;
   restFetch?: typeof globalThis.fetch;
-}): EventInboxCiGuardAlert[] {
+}): { alerts: EventInboxCiGuardAlert[]; loaded: boolean } {
   const { enabled, targets, baseUrl, token, restFetch } = input;
-  const [alerts, setAlerts] = useState<EventInboxCiGuardAlert[]>([]);
+  const [state, setState] = useState<{
+    alerts: EventInboxCiGuardAlert[];
+    loaded: boolean;
+  }>({ alerts: [], loaded: false });
   const targetKey = useMemo(
     () => targets.map((t) => `${t.id ?? ''}:${t.cwd}`).join('|'),
     [targets],
   );
+  const latestTargets = useRef(targets);
+  useEffect(() => {
+    latestTargets.current = targets;
+  }, [targets]);
 
   useEffect(() => {
     const fetcher =
       restFetch ??
       (typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined);
-    if (!enabled || !fetcher || targets.length === 0) {
-      setAlerts([]);
+    if (!enabled || !fetcher || latestTargets.current.length === 0) {
+      setState({ alerts: [], loaded: true });
       return;
     }
     let cancelled = false;
+    let inFlight = false;
     const headers: Record<string, string> = token
       ? { Authorization: `Bearer ${token}` }
       : {};
-    void Promise.all(
-      targets.map(async (target) => {
-        try {
-          const res = await fetcher(buildStatusUrl(baseUrl ?? '', target.id), {
-            headers,
-          });
-          if (!res.ok) return null;
-          const status = (await res.json()) as DaemonAutofixCiStatus;
-          return mapCiGuardStatusToAlert(target.cwd, status);
-        } catch {
-          return null;
-        }
-      }),
-    ).then((results) => {
-      if (cancelled) return;
-      setAlerts(
-        results.filter(
-          (entry): entry is EventInboxCiGuardAlert => entry !== null,
-        ),
-      );
-    });
+    const refresh = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const results = await Promise.all(
+          latestTargets.current.map(async (target) => {
+            try {
+              const res = await fetcher(
+                buildStatusUrl(baseUrl ?? '', target.id),
+                { headers },
+              );
+              if (!res.ok) return null;
+              const status = (await res.json()) as DaemonAutofixCiStatus;
+              return mapCiGuardStatusToAlert(target.cwd, status);
+            } catch {
+              return null;
+            }
+          }),
+        );
+        if (cancelled) return;
+        setState({
+          alerts: results.filter(
+            (entry): entry is EventInboxCiGuardAlert => entry !== null,
+          ),
+          loaded: true,
+        });
+      } finally {
+        inFlight = false;
+      }
+    };
+    void refresh();
+    const interval = setInterval(() => {
+      void refresh();
+    }, CI_GUARD_ALERT_REFRESH_MS);
+    const onFocus = () => {
+      void refresh();
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', onFocus);
+    }
     return () => {
       cancelled = true;
+      clearInterval(interval);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', onFocus);
+      }
     };
-  }, [baseUrl, enabled, restFetch, targetKey, targets, token]);
+  }, [baseUrl, enabled, restFetch, targetKey, token]);
 
-  return alerts;
+  return state;
 }

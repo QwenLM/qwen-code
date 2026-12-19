@@ -306,5 +306,85 @@ describe('autofix-ci signature & guardrails', () => {
         'hello  world',
       );
     });
+
+    it('prefers a language-specific locus over a trailing generic exit-code annotation', () => {
+      const log = [
+        'Run tests\tFAIL src/foo.test.ts > suite > case',
+        'Run tests\t##[error]Process completed with exit code 1.',
+      ].join('\n');
+      expect(extractFailureLocus(log, 'Run tests')).toBe(
+        'test:src/foo.test.ts > suite > case',
+      );
+      expect(
+        extractFailureLocus(
+          'job\t##[error]Process completed with exit code 1.',
+          'Run tests',
+        ),
+      ).toBe('step:run tests');
+      expect(extractFailureLocus('job\t##[error]ENOSPC', 'Run tests')).toBe(
+        'gh_error:enospc',
+      );
+    });
+
+    it('ignores vitest stack frames and only strips real checkout path prefixes', () => {
+      const log = [
+        'job\t ❯ src/foo.test.ts:12:5',
+        'job\t FAIL  src/foo.test.ts > suite > case',
+      ].join('\n');
+      expect(extractFailureLocus(log, 'Run tests')).toBe(
+        'test:src/foo.test.ts > suite > case',
+      );
+      expect(
+        extractFailureLocus(
+          'job\t/home/runner/work/repo/src/index.ts(18,7): error TS2345: bad',
+          'tsc',
+        ),
+      ).toBe('tsc:index.ts:ts2345');
+      expect(
+        extractFailureLocus(
+          'job\tFAIL src/tmp/foo.test.ts > suite > case',
+          'Run tests',
+        ),
+      ).toBe('test:src/tmp/foo.test.ts > suite > case');
+    });
+
+    it('does not flag comments, string literals, or non-test files as added test skips', () => {
+      expect(detectAddedTestSkips('+// avoid it.skip( in new tests')).toEqual(
+        [],
+      );
+      expect(
+        detectAddedTestSkips(
+          '--- a/src/app.ts\n+++ b/src/app.ts\n+const note = "it.skip( is forbidden";',
+        ),
+      ).toEqual([]);
+      expect(
+        detectAddedTestSkips(
+          '--- a/src/App.java\n+++ b/src/App.java\n+@Disabled("flaky")',
+        ),
+      ).toEqual([]);
+      expect(
+        detectAddedTestSkips(
+          '--- a/src/AppTest.java\n+++ b/src/AppTest.java\n+@Disabled("flaky")',
+        ),
+      ).toEqual(['junit_disabled']);
+      expect(
+        detectAddedTestSkips(
+          '--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n+it.skip("works", () => {})',
+        ),
+      ).toEqual(['js_ts_test_skip']);
+      expect(
+        detectAddedTestSkips('--- a/src/lib.rs\n+++ b/src/lib.rs\n+#[ignore]'),
+      ).toEqual(['rust_ignore']);
+      expect(
+        detectAddedTestSkips(
+          '--- a/src/lib.go\n+++ b/src/lib.go\n+t.Skip("x")',
+        ),
+      ).toEqual([]);
+      expect(
+        detectAddedTestSkips(
+          '--- a/src/lib_test.go\n+++ b/src/lib_test.go\n+t.Skip("x")',
+        ),
+      ).toEqual(['go_t_skip']);
+    });
   });
 });

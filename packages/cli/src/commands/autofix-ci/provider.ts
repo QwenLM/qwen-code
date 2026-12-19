@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { stripVTControlCharacters } from 'node:util';
 import {
   ensureLocalAuth,
   gh,
@@ -166,12 +167,21 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
     runId: number;
   }): Promise<CiRunJob[]> {
     this.prepare(repo.host);
-    const data = ghApi(
-      `repos/${repo.owner}/${repo.repo}/actions/runs/${repo.runId}/jobs?per_page=100`,
-    ) as { jobs?: unknown[] } | null;
-    const rawJobs = Array.isArray(data?.jobs) ? data.jobs : [];
-    return rawJobs
-      .filter((j): j is Record<string, unknown> => !!j && typeof j === 'object')
+    // Pages of 30 (gh's own page size): GitHub answers a 100-job page of a
+    // large re-run run with a 502, and truncates runs past the first page.
+    const out = await ghAsync([
+      'api',
+      '--paginate',
+      `repos/${repo.owner}/${repo.repo}/actions/runs/${repo.runId}/jobs?per_page=30`,
+      '--jq',
+      '.jobs[] | {id, name, status, conclusion, html_url, steps}',
+    ]);
+    return out
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+      .filter((j) => !!j && typeof j === 'object')
       .map((j) => {
         const rawSteps = Array.isArray(j['steps']) ? j['steps'] : [];
         return {
@@ -206,13 +216,28 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
     maxLines?: number;
   }): Promise<string> {
     this.prepare(repo.host);
-    const maxLines = Math.max(20, Math.min(500, repo.maxLines ?? 150));
+    const rawMax =
+      typeof repo.maxLines === 'number' && Number.isFinite(repo.maxLines)
+        ? repo.maxLines
+        : 150;
+    const maxLines = Math.max(20, Math.min(500, rawMax));
+    const path = `repos/${repo.owner}/${repo.repo}/actions/jobs/${repo.jobId}/logs`;
     try {
-      const raw = await ghAsync([
-        'api',
-        `repos/${repo.owner}/${repo.repo}/actions/jobs/${repo.jobId}/logs`,
-      ]);
-      return tailJob(repo.jobName, raw, maxLines).join('\n');
+      let raw: string;
+      try {
+        raw = await ghAsync(['api', '--allow-escape-sequences', path]);
+      } catch (err) {
+        const stderr = String(
+          (err as { stderr?: unknown } | null)?.stderr ?? '',
+        );
+        if (!stderr.includes('unknown flag')) throw err;
+        raw = await ghAsync(['api', path]);
+      }
+      return tailJob(
+        repo.jobName,
+        stripVTControlCharacters(raw),
+        maxLines,
+      ).join('\n');
     } catch {
       return '';
     }
@@ -259,13 +284,14 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
     runId: number;
   }): Promise<void> {
     this.prepare(repo.host);
-    gh(
-      'run',
-      'rerun',
-      String(repo.runId),
-      '--repo',
-      `${repo.owner}/${repo.repo}`,
-      '--failed',
+    // Non-idempotent POST: ghWithInput does not retry transient 5xx, so an
+    // ambiguous proxy 502 cannot send the rerun twice.
+    ghWithInput(
+      '',
+      'api',
+      '-X',
+      'POST',
+      `repos/${repo.owner}/${repo.repo}/actions/runs/${repo.runId}/rerun-failed-jobs`,
     );
   }
 

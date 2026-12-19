@@ -239,6 +239,10 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   autofix_pr: 'autofix_pr',
   AutofixPr: 'autofix_pr',
 
+  // /autofix-ci helper tool
+  autofix_ci: 'autofix_ci',
+  AutofixCi: 'autofix_ci',
+
   // Loop wakeup tool
   loop_wakeup: 'loop_wakeup',
   LoopWakeup: 'loop_wakeup',

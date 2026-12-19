@@ -2655,12 +2655,20 @@ export function shouldAutoEnableAutofixPrTool(prompt: string): boolean {
   return AUTOFIX_PR_PROMPT_TRIGGER.test(prompt);
 }
 
+const AUTOFIX_CI_PROMPT_TRIGGER =
+  /(?:^|[\s"'`([])\/autofix-ci(?=$|[\s"'`)\],.:;!?])/;
+
+export function shouldAutoEnableAutofixCiTool(prompt: string): boolean {
+  return AUTOFIX_CI_PROMPT_TRIGGER.test(prompt);
+}
+
 export class Config {
   private shellExecutionSandbox:
     | Readonly<ShellExecutionSandboxPolicy>
     | Readonly<ResolvedExecutionSandboxPolicy>
     | undefined;
   private sessionId: string;
+  private autofixCiSessionActive = false;
   private sessionSourceType?: string;
   private sessionSourceId?: string;
   private sessionData?: ResumedSessionData;
@@ -6447,6 +6455,7 @@ export class Config {
       forgetAutofixPrSession(nextSessionId);
       this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_PR);
       this.toolRegistry?.unregisterTool?.(ToolNames.AUTOFIX_CI);
+      this.autofixCiSessionActive = false;
       // Its scheduled watch tasks stay here: this rotation may be the
       // rollback of a failed switch. The caller drops them through
       // `dropSessionWatchTasks` once the switch commits, or on `/clear`.
@@ -11603,8 +11612,13 @@ export class Config {
     await this.enableAutofixPrTool();
   }
 
+  isAutofixCiSessionActive(): boolean {
+    return this.autofixCiSessionActive;
+  }
+
   async enableAutofixCiTool(): Promise<void> {
     if (!this.canEnableAutofixHelperTool()) return;
+    this.autofixCiSessionActive = true;
     const registry = this.getToolRegistry();
     if (!registry) return;
     if (!registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
@@ -11616,6 +11630,19 @@ export class Config {
     if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
       await this.getLlmClient()?.setTools();
     }
+  }
+
+  /** Activates autofix_ci for prompt-sent `/autofix-ci` invocations (incl. cron ticks). */
+  async enableAutofixCiToolForPrompt(prompt: string): Promise<void> {
+    if (!shouldAutoEnableAutofixCiTool(prompt)) return;
+    if (!this.canEnableAutofixHelperTool()) return;
+    this.autofixCiSessionActive = true;
+    if (
+      this.getToolRegistry()?.getAllToolNames().includes(ToolNames.AUTOFIX_CI)
+    ) {
+      return;
+    }
+    await this.enableAutofixCiTool();
   }
 
   /**

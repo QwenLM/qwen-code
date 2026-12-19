@@ -25,7 +25,8 @@ import {
 
 export const autofixCiCommand: CommandModule = {
   command: 'autofix-ci <command>',
-  describe: false,
+  describe:
+    'Internal helpers used by the /autofix-ci skill (branch CI guard probe, logs, rerun, prepare, publish, reconcile, status, cleanup)',
   builder: (yargs) =>
     yargs
       .command(probeCommand)

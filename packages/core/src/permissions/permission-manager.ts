@@ -1273,6 +1273,7 @@ export class PermissionManager {
     'wait_sub_sessions',
     'monitor',
     'autofix_pr',
+    'autofix_ci',
   ]);
 
   /**

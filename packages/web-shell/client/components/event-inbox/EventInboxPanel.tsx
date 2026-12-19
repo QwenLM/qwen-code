@@ -527,13 +527,14 @@ export function EventInboxPanel({
     const fallbackCwd = workspaceCwd || primaryCwd;
     return fallbackCwd ? [{ cwd: fallbackCwd }] : [];
   }, [primaryCwd, visibleWorkspaces, workspaceCwd]);
-  const ciGuardAlerts = useCiGuardInboxAlerts({
-    enabled: ciGuardEnabled,
-    targets: ciGuardTargets,
-    baseUrl: workspace.baseUrl,
-    token: workspace.token,
-    restFetch: workspace.restFetch,
-  });
+  const { alerts: ciGuardAlerts, loaded: ciGuardLoaded } =
+    useCiGuardInboxAlerts({
+      enabled: ciGuardEnabled,
+      targets: ciGuardTargets,
+      baseUrl: workspace.baseUrl,
+      token: workspace.token,
+      restFetch: workspace.restFetch,
+    });
 
   const statusReportLoaded = statusReport !== undefined;
 
@@ -547,12 +548,14 @@ export function EventInboxPanel({
         now: Date.now(),
         cardsLoaded: !loading,
         issuesLoaded: statusReportLoaded,
+        ciGuardLoaded,
       }),
     );
   }, [
     ackMap,
     cards,
     ciGuardAlerts,
+    ciGuardLoaded,
     daemonIssues,
     loading,
     statusReportLoaded,

@@ -133,6 +133,8 @@ public final class DefaultManagedExtensionPermissionPolicy implements ManagedExt
             Map.entry("CronDelete", "cron_delete"),
             Map.entry("autofix_pr", "autofix_pr"),
             Map.entry("AutofixPr", "autofix_pr"),
+            Map.entry("autofix_ci", "autofix_ci"),
+            Map.entry("AutofixCi", "autofix_ci"),
             Map.entry("loop_wakeup", "loop_wakeup"),
             Map.entry("LoopWakeup", "loop_wakeup"),
             Map.entry("LoopWakeupTool", "loop_wakeup"),

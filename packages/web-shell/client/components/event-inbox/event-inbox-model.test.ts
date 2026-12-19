@@ -699,11 +699,49 @@ describe('event-inbox-model', () => {
     expect(matchesEventInboxFilter(alertItem, 'ops')).toBe(true);
     expect(matchesWorkspaceScope(alertItem, '/repo/alpha')).toBe(true);
     expect(matchesWorkspaceScope(alertItem, '/repo/beta')).toBe(false);
+    expect(matchesSearchQuery(alertItem, 'acme/alpha')).toBe(true);
+    expect(matchesSearchQuery(alertItem, 'deadbeef1234')).toBe(true);
+    expect(matchesSearchQuery(alertItem, 'unit tests failed')).toBe(true);
+    expect(matchesSearchQuery(alertItem, '#91')).toBe(true);
 
     // Branch recovers -> alert auto-resolves into resolvedItems.
     const s1 = reconcileEventInbox(s0, {
       cards: [],
       ciGuardAlerts: [],
+      ackMap: {},
+      now: t0 + 60_000,
+    });
+    expect(s1.activeItems).toHaveLength(0);
+    expect(s1.resolvedItems[0]?.item.kind).toBe('main_ci_guard');
+    expect(s1.resolvedItems[0]?.reason).toBe('auto_resolved');
+  });
+
+  it('initializes the CI guard domain independently so recovery resolves even when daemon status never loaded', () => {
+    const t0 = 1_700_000_000_000;
+    const alert = {
+      workspaceCwd: '/repo/alpha',
+      repoLabel: 'acme/alpha',
+      branch: 'main',
+      sig12: 'deadbeef1234',
+      reason: 'Unit tests failed on main',
+    };
+    const s0 = reconcileEventInbox(createInitialEventInboxEngineState(), {
+      cards: [],
+      ciGuardAlerts: [alert],
+      ciGuardLoaded: true,
+      issuesLoaded: false,
+      ackMap: {},
+      now: t0,
+    });
+    expect(s0.ciGuardInitialized).toBe(true);
+    expect(s0.issuesInitialized).toBe(false);
+    expect(s0.activeItems[0]?.isLiveEdge).toBe(false);
+
+    const s1 = reconcileEventInbox(s0, {
+      cards: [],
+      ciGuardAlerts: [],
+      ciGuardLoaded: true,
+      issuesLoaded: false,
       ackMap: {},
       now: t0 + 60_000,
     });

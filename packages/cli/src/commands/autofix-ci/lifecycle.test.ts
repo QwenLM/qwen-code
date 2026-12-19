@@ -71,6 +71,11 @@ function setupLocalAndBareRepo(): {
   gitIn(cloneDir, 'commit', '-m', 'break add');
   const brokenSha = gitIn(cloneDir, 'rev-parse', 'HEAD');
 
+  mkdirSync(join(cloneDir, '.qwen'), { recursive: true });
+  writeFileSync(
+    join(cloneDir, '.qwen', 'settings.json'),
+    JSON.stringify({ ciGuard: { enabled: true } }),
+  );
   gitIn(cloneDir, 'push', '-u', 'origin', 'main');
   return { root, cloneDir, bareDir, greenSha, brokenSha };
 }

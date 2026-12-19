@@ -53,6 +53,12 @@ export const SESSION_SKILL_MANAGER: unique symbol = Symbol.for(
  * withheld agent still resolves that route to `inline` and still gets no
  * listing.
  */
+export function isBundledAutofixCi(
+  skill: { level?: string; name: string } | undefined,
+): boolean {
+  return skill?.level === 'bundled' && skill.name === 'autofix-ci';
+}
+
 export function sessionSkillManager(config: Config): SkillManager | null {
   const recorded = (config as unknown as Record<symbol, unknown>)[
     SESSION_SKILL_MANAGER
@@ -786,7 +792,7 @@ export async function applySkillSideEffects(
       throw new AutofixPrActivationError(error);
     }
   }
-  if (skill.level === 'bundled' && skill.name === 'autofix-ci') {
+  if (isBundledAutofixCi(skill)) {
     try {
       await config.enableAutofixCiTool?.();
     } catch (error) {

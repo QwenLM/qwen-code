@@ -116,6 +116,7 @@ describe('CodeModeOnly exposure', () => {
     'list_sub_sessions',
     'wait_sub_sessions',
     'autofix_pr',
+    'autofix_ci',
     'enter_worktree',
     'exit_worktree',
     'send_message',

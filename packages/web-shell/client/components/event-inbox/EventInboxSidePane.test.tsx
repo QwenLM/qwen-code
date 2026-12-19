@@ -119,13 +119,17 @@ function pane(options?: {
   onLiveSessionChange?: ReturnType<typeof vi.fn>;
   onTerminalArchived?: ReturnType<typeof vi.fn>;
   cardOverride?: SessionCard;
+  itemOverride?: EventInboxItem;
+  language?: 'en' | 'zh-CN' | 'zh-TW' | 'ru' | 'ar';
 }) {
   const activeCard = options?.cardOverride ?? card;
-  const activeItem: EventInboxItem =
-    activeCard === card
-      ? item
+  const baseItem = options?.itemOverride ?? item;
+  const activeItem: EventInboxItem = options?.itemOverride
+    ? baseItem
+    : activeCard === card
+      ? baseItem
       : {
-          ...item,
+          ...baseItem,
           entityKey: `standalone\0${activeCard.sessionId}`,
           card: activeCard,
         };
@@ -134,7 +138,7 @@ function pane(options?: {
       ? relations
       : indexInboxRelations([activeCard], new Set([activeCard.workspaceCwd]));
   return (
-    <I18nProvider language="en">
+    <I18nProvider language={options?.language ?? 'en'}>
       <EventInboxSidePane
         relations={activeRelations}
         onPrChange={vi.fn()}
@@ -277,6 +281,40 @@ describe('EventInboxSidePane embedded reporters and provider defaults', () => {
       workspaceCwd: undefined,
       isStandalone: true,
     });
+  });
+
+  it('renders CI guard alert detail with http(s) links only and locale-specific copy', () => {
+    const alertItem: EventInboxItem = {
+      ...item,
+      id: 'evt-ci',
+      entityKey: 'ci:acme/alpha:main',
+      kind: 'main_ci_guard',
+      severity: 'p0',
+      ciGuardAlert: {
+        workspaceCwd: '/repo/alpha',
+        repoLabel: 'acme/alpha',
+        branch: 'main',
+        sig12: 'deadbeef1234',
+        reason: 'Unit tests failed on main',
+        runUrl: 'https://github.com/acme/alpha/actions/runs/10',
+        prNumber: 91,
+        prUrl: 'javascript:alert(1)',
+      },
+    };
+    const { getByTestId, rerender } = render(pane({ itemOverride: alertItem }));
+    const detail = getByTestId('event-inbox-ci-guard-detail');
+    expect(detail.textContent).toContain('acme/alpha@main');
+    expect(detail.textContent).toContain('sig deadbeef1234');
+    expect(detail.textContent).toContain('Unit tests failed on main');
+    const hrefs = Array.from(detail.querySelectorAll('a')).map((anchor) =>
+      anchor.getAttribute('href'),
+    );
+    expect(hrefs).toEqual(['https://github.com/acme/alpha/actions/runs/10']);
+
+    rerender(pane({ itemOverride: alertItem, language: 'zh-CN' }));
+    expect(getByTestId('event-inbox-ci-guard-detail').textContent).toContain(
+      '主干 CI 守护',
+    );
   });
 
   it('pins the session-id and archive clause guards of the shared presence hook', () => {

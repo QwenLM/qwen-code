@@ -50,13 +50,10 @@ export interface ProbeOptions {
   repo?: string;
   host?: string;
   branch?: string;
-  workflows?: string[];
-  ignoreWorkflows?: string[];
   applyRerun?: boolean;
   force?: boolean;
-  configOverrides?: Partial<CiGuardConfig>;
+  respectPollInterval?: boolean;
   provider?: CiGuardProvider;
-  now?: () => number;
 }
 
 export function matchesWorkflowFilter(
@@ -259,19 +256,13 @@ export async function runProbe(
   options: ProbeOptions = {},
 ): Promise<ProbeResult> {
   const provider = options.provider ?? new GitHubActionsCiProvider();
-  const now = options.now ?? (() => Date.now());
+  const now = () => Date.now();
   const root = resolveCloneRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
     repo: options.repo,
     host: options.host,
   });
-  const config = loadCiGuardConfig(root, {
-    ...(options.configOverrides ?? {}),
-    ...(options.workflows ? { workflows: options.workflows } : {}),
-    ...(options.ignoreWorkflows
-      ? { ignoreWorkflows: options.ignoreWorkflows }
-      : {}),
-  });
+  const config = loadCiGuardConfig(root);
   const branch = await resolveTargetBranch(
     root,
     repoInfo,
@@ -294,6 +285,54 @@ export async function runProbe(
       attempts: [],
       openFixPrs: [],
     };
+
+    const persistAndReturn = (result: ProbeResult): ProbeResult => {
+      existingState.lastProbe = result;
+      writeCiState(paths.statePath, existingState);
+      return result;
+    };
+
+    if (!config.enabled) {
+      return persistAndReturn({
+        action: 'waiting',
+        actionable: false,
+        host: repoInfo.host,
+        owner: repoInfo.owner,
+        repo: repoInfo.repo,
+        branch,
+        tipSha: existingState.lastProbe?.tipSha ?? '',
+        lastGreenSha: existingState.lastProbe?.lastGreenSha ?? null,
+        checkedAt,
+        reason:
+          'Branch CI guard is disabled (ciGuard.enabled=false); skipping probe.',
+      });
+    }
+
+    const priorProbe = existingState.lastProbe;
+    if (
+      options.respectPollInterval &&
+      !options.force &&
+      priorProbe &&
+      config.pollIntervalMinutes > 0
+    ) {
+      const last = Date.parse(priorProbe.checkedAt);
+      const age = now() - last;
+      const intervalMs = config.pollIntervalMinutes * 60_000;
+      if (Number.isFinite(last) && age >= 0 && age < intervalMs) {
+        return {
+          action: 'waiting',
+          actionable: false,
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+          tipSha: priorProbe.tipSha,
+          lastGreenSha: priorProbe.lastGreenSha,
+          checkedAt: priorProbe.checkedAt,
+          reason: `Last probe is within the ${config.pollIntervalMinutes}-minute pollIntervalMinutes window; skipping this scheduled probe.`,
+        };
+      }
+    }
 
     const tipSha = await provider.getBranchTipSha({
       host: repoInfo.host,
@@ -339,12 +378,6 @@ export async function runProbe(
         tipByWorkflow.set(run.name, run);
       }
     }
-
-    const persistAndReturn = (result: ProbeResult): ProbeResult => {
-      existingState.lastProbe = result;
-      writeCiState(paths.statePath, existingState);
-      return result;
-    };
 
     const tipEntries = [...tipByWorkflow.values()];
     const tipFailed = tipEntries.filter(
@@ -403,8 +436,9 @@ export async function runProbe(
         });
       }
 
-      // All tip workflows completed without failures (only green or cancelled).
-      if (tipGreen.length > 0) {
+      // Every watched workflow on the tip passed (cancelled mixes are handled
+      // by the waiting branch below instead of being certified green).
+      if (tipGreen.length > 0 && tipGreen.length === tipEntries.length) {
         const staleDraftPrs = managedOpenPrs
           .filter((pr) => {
             if (!pr.isDraft) return false;
@@ -663,19 +697,17 @@ export async function runCiLog(options: {
     branch,
     perPage: 50,
   });
-  const run = runs.find((entry) => entry.id === options.runId) ?? {
-    id: options.runId,
-    name: 'workflow',
-    headSha: '',
-    headBranch: branch,
-    event: 'push',
-    status: 'completed',
-    conclusion: 'failure',
-    runAttempt: 1,
-    htmlUrl: '',
-    createdAt: '',
-    updatedAt: '',
-  };
+  const run = runs.find((entry) => entry.id === options.runId);
+  if (!run) {
+    throw new AutofixCiRefusal(
+      'no_failed_job',
+      `Workflow run ${options.runId} was not found in the recent push runs for ${branch}.`,
+    );
+  }
+  const maxLines =
+    typeof options.lines === 'number' && Number.isFinite(options.lines)
+      ? options.lines
+      : 150;
   const { summary, combinedLog } = await analyzeFailedRun({
     provider,
     host: repoInfo.host,
@@ -683,7 +715,7 @@ export async function runCiLog(options: {
     repo: repoInfo.repo,
     run,
     infraFailurePatterns: config.infraFailurePatterns,
-    maxLines: options.lines ?? 150,
+    maxLines,
   });
   mkdirSync(dirname(paths.logPath), { recursive: true });
   atomicWriteFileSync(paths.logPath, `${combinedLog}\n`);
@@ -710,6 +742,12 @@ export async function runRerunCi(options: {
     host: options.host,
   });
   const config = loadCiGuardConfig(root);
+  if (!config.enabled) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      'Branch CI guard is disabled (ciGuard.enabled=false); refusing to re-run jobs.',
+    );
+  }
   const branch = await resolveTargetBranch(
     root,
     repoInfo,
@@ -756,6 +794,13 @@ export async function runRerunCi(options: {
   });
 }
 
+export function shouldEmitProbeOutput(
+  gate: boolean | undefined,
+  actionable: boolean,
+): boolean {
+  return !gate || actionable;
+}
+
 export const probeCommand: CommandModule<
   object,
   {
@@ -777,7 +822,8 @@ export const probeCommand: CommandModule<
       .option('gate', {
         type: 'boolean',
         default: false,
-        describe: 'Exit 0 only when actionable work exists (for cron gates)',
+        describe:
+          'Quiet cron gate: print JSON only when actionable work exists, otherwise exit 0 silently',
       })
       .option('apply-rerun', {
         type: 'boolean',
@@ -797,10 +843,10 @@ export const probeCommand: CommandModule<
       branch: argv.branch,
       applyRerun: argv['apply-rerun'],
       force: argv.force,
+      respectPollInterval: argv.gate,
     });
-    writeStdoutLine(JSON.stringify(result));
-    if (argv.gate && !result.actionable) {
-      process.exitCode = 1;
+    if (shouldEmitProbeOutput(argv.gate, result.actionable)) {
+      writeStdoutLine(JSON.stringify(result));
     }
   }),
 };

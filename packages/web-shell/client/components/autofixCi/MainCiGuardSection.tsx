@@ -114,6 +114,128 @@ const ZH_COPY: Copy = {
   saveFailed: '保存主干 CI 守护配置失败',
 };
 
+const ZH_TW_COPY: Copy = {
+  title: '主幹 CI 守護',
+  enable: '已關閉',
+  disable: '已開啟',
+  checkNow: '立即檢查',
+  checking: '檢查中…',
+  settings: '設定',
+  unavailable: '目前工作區未偵測到 GitHub 儲存庫',
+  modeLabel: '模式',
+  strategyLabel: '策略',
+  intervalLabel: '間隔（分）',
+  draftPr: '草稿 PR',
+  health: {
+    unknown: '未檢查',
+    healthy: '正常',
+    failing: '異常',
+    fixing: '修復中',
+    waiting: '執行中',
+  },
+  modes: {
+    triage_only: '僅診斷報告',
+    draft_pr: '自動提草稿 PR',
+    draft_pr_and_watch: '提草稿 PR 並跟進',
+  },
+  strategies: {
+    fix_or_revert: '最小修復或回滾',
+    fix_only: '僅前向修復',
+    revert_only: '僅回滾止血',
+  },
+  loadFailed: '載入主幹 CI 守護狀態失敗',
+  probeFailed: '檢查主幹 CI 狀態失敗',
+  saveFailed: '儲存主幹 CI 守護設定失敗',
+};
+
+const RU_COPY: Copy = {
+  title: 'Защита CI ветки',
+  enable: 'Выкл.',
+  disable: 'Вкл.',
+  checkNow: 'Проверить',
+  checking: 'Проверка…',
+  settings: 'Настройки',
+  unavailable: 'В этом рабочем пространстве нет репозитория GitHub',
+  modeLabel: 'Режим',
+  strategyLabel: 'Стратегия',
+  intervalLabel: 'Интервал (мин)',
+  draftPr: 'Черновой PR',
+  health: {
+    unknown: 'Не проверено',
+    healthy: 'В порядке',
+    failing: 'Сбой',
+    fixing: 'Исправление',
+    waiting: 'Выполняется',
+  },
+  modes: {
+    triage_only: 'Только диагностика',
+    draft_pr: 'Черновой PR',
+    draft_pr_and_watch: 'Черновой PR + наблюдение',
+  },
+  strategies: {
+    fix_or_revert: 'Исправить или откатить',
+    fix_only: 'Только исправление',
+    revert_only: 'Только откат',
+  },
+  loadFailed: 'Не удалось загрузить состояние защиты CI ветки',
+  probeFailed: 'Не удалось проверить CI ветки',
+  saveFailed: 'Не удалось сохранить настройки защиты CI ветки',
+};
+
+const AR_COPY: Copy = {
+  title: 'حماية CI للفرع',
+  enable: 'متوقف',
+  disable: 'مفعّل',
+  checkNow: 'تحقق الآن',
+  checking: 'جارٍ التحقق…',
+  settings: 'الإعدادات',
+  unavailable: 'لم يتم اكتشاف مستودع GitHub في مساحة العمل هذه',
+  modeLabel: 'الوضع',
+  strategyLabel: 'الاستراتيجية',
+  intervalLabel: 'الفاصل (دقائق)',
+  draftPr: 'PR مسودة',
+  health: {
+    unknown: 'غير مفحوص',
+    healthy: 'سليم',
+    failing: 'فاشل',
+    fixing: 'قيد الإصلاح',
+    waiting: 'قيد التشغيل',
+  },
+  modes: {
+    triage_only: 'تشخيص فقط',
+    draft_pr: 'PR مسودة',
+    draft_pr_and_watch: 'PR مسودة + متابعة',
+  },
+  strategies: {
+    fix_or_revert: 'إصلاح أو تراجع',
+    fix_only: 'إصلاح فقط',
+    revert_only: 'تراجع فقط',
+  },
+  loadFailed: 'تعذر تحميل حالة حماية CI للفرع',
+  probeFailed: 'فشل فحص CI للفرع',
+  saveFailed: 'تعذر تحديث إعدادات حماية CI للفرع',
+};
+
+function copyForLocale(locale?: string): Copy {
+  const normalized = locale?.toLowerCase().replace(/_/g, '-') ?? '';
+  if (
+    normalized === 'zh-tw' ||
+    normalized.startsWith('zh-tw-') ||
+    normalized === 'zh-hant' ||
+    normalized.startsWith('zh-hant-') ||
+    normalized === 'zh-hk' ||
+    normalized.startsWith('zh-hk-') ||
+    normalized === 'zh-mo' ||
+    normalized.startsWith('zh-mo-')
+  ) {
+    return ZH_TW_COPY;
+  }
+  if (normalized === 'zh' || normalized.startsWith('zh-')) return ZH_COPY;
+  if (normalized === 'ru' || normalized.startsWith('ru-')) return RU_COPY;
+  if (normalized === 'ar' || normalized.startsWith('ar-')) return AR_COPY;
+  return EN_COPY;
+}
+
 function safeExternalHref(raw?: string): string | undefined {
   if (!raw) return undefined;
   try {
@@ -151,9 +273,10 @@ export function MainCiGuardSection({
   locale,
   onError,
 }: MainCiGuardSectionProps) {
-  const copy = locale?.toLowerCase().startsWith('zh') ? ZH_COPY : EN_COPY;
+  const copy = copyForLocale(locale);
   const [status, setStatus] = useState<DaemonAutofixCiStatus | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -165,6 +288,7 @@ export function MainCiGuardSection({
     if (!canQuery || !actions.getAutofixCiStatus) return;
     let cancelled = false;
     setStatus(null);
+    setLoadError(false);
     setLoading(true);
     void actions
       .getAutofixCiStatus(workspaceId)
@@ -172,7 +296,10 @@ export function MainCiGuardSection({
         if (!cancelled) setStatus(next);
       })
       .catch((err) => {
-        if (!cancelled) onError?.(err, copy.loadFailed);
+        if (!cancelled) {
+          setLoadError(true);
+          onError?.(err, copy.loadFailed);
+        }
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -232,7 +359,9 @@ export function MainCiGuardSection({
           </span>
         ) : (
           !loading && (
-            <span className="text-muted-foreground">{copy.unavailable}</span>
+            <span className="text-muted-foreground">
+              {loadError ? copy.loadFailed : copy.unavailable}
+            </span>
           )
         )}
         {status?.available && (
@@ -362,14 +491,22 @@ export function MainCiGuardSection({
               disabled={saving}
               className="h-7 w-16 rounded border border-border bg-background px-1.5 text-xs text-foreground"
               onBlur={(e) => {
-                const parsed = Number.parseInt(e.target.value, 10);
+                const raw = e.target.value.trim();
+                const parsed = Number.parseInt(raw, 10);
+                const current = status.config.pollIntervalMinutes;
                 if (
+                  /^\d+$/.test(raw) &&
                   Number.isFinite(parsed) &&
                   parsed >= 5 &&
-                  parsed <= 1440 &&
-                  parsed !== status.config.pollIntervalMinutes
+                  parsed <= 1440
                 ) {
-                  void handlePatch({ pollIntervalMinutes: parsed });
+                  if (parsed !== current) {
+                    void handlePatch({ pollIntervalMinutes: parsed });
+                  } else if (raw !== String(current)) {
+                    e.currentTarget.value = String(current);
+                  }
+                } else {
+                  e.currentTarget.value = String(current);
                 }
               }}
             />

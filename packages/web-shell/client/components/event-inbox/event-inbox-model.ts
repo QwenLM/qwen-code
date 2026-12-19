@@ -65,6 +65,7 @@ export interface LiveCompletedRecord {
 export interface EventInboxEngineState {
   cardsInitialized: boolean;
   issuesInitialized: boolean;
+  ciGuardInitialized: boolean;
   previousCards: Record<string, PreviousCardSnapshot>;
   runningSinceByEntity: Record<string, number>;
   liveCompletedByEntity: Record<string, LiveCompletedRecord>;
@@ -102,6 +103,7 @@ export function createInitialEventInboxEngineState(): EventInboxEngineState {
   return {
     cardsInitialized: false,
     issuesInitialized: false,
+    ciGuardInitialized: false,
     previousCards: {},
     runningSinceByEntity: {},
     liveCompletedByEntity: {},
@@ -252,6 +254,8 @@ export interface ReconcileEventInboxInput {
   cardsLoaded?: boolean;
   /** False while the initial daemon status summary has not arrived yet. */
   issuesLoaded?: boolean;
+  /** True once the branch CI guard status fetch has settled at least once. */
+  ciGuardLoaded?: boolean;
 }
 
 export function reconcileEventInbox(
@@ -259,13 +263,16 @@ export function reconcileEventInbox(
   {
     cards,
     daemonIssues = [],
-    ciGuardAlerts = [],
+    ciGuardAlerts,
     ackMap,
     now,
     cardsLoaded = true,
     issuesLoaded = true,
+    ciGuardLoaded,
   }: ReconcileEventInboxInput,
 ): EventInboxEngineState {
+  const guardAlerts = ciGuardAlerts ?? [];
+  const guardLoaded = ciGuardLoaded ?? ciGuardAlerts !== undefined;
   const nextPreviousCards: Record<string, PreviousCardSnapshot> = {};
   const nextRunningSince: Record<string, number> = {};
   const nextLiveCompleted: Record<string, LiveCompletedRecord> = {};
@@ -567,10 +574,10 @@ export function reconcileEventInbox(
   }
 
   // 9. Branch CI guard alerts (main/default-branch CI failure or Draft fix PR).
-  for (const alert of ciGuardAlerts) {
+  for (const alert of guardAlerts) {
     const entityKey = `ci-guard:${alert.workspaceCwd}:${alert.branch}`;
     const id = makeEventInboxId(entityKey, 'main_ci_guard');
-    const edgeTriggered = prev.issuesInitialized && !prev.rawActiveById[id];
+    const edgeTriggered = prev.ciGuardInitialized && !prev.rawActiveById[id];
     upsertEvent({
       id,
       entityKey,
@@ -594,9 +601,11 @@ export function reconcileEventInbox(
   const newlyResolved: ResolvedInboxItem[] = [];
   for (const [id, oldItem] of Object.entries(prev.rawActiveById)) {
     const domainInitialized =
-      oldItem.kind === 'daemon_issue' || oldItem.kind === 'main_ci_guard'
-        ? prev.issuesInitialized
-        : prev.cardsInitialized;
+      oldItem.kind === 'main_ci_guard'
+        ? prev.ciGuardInitialized
+        : oldItem.kind === 'daemon_issue'
+          ? prev.issuesInitialized
+          : prev.cardsInitialized;
     if (
       domainInitialized &&
       oldItem.inInbox &&
@@ -643,6 +652,7 @@ export function reconcileEventInbox(
     cardsInitialized: prev.cardsInitialized || cardsLoaded || cards.length > 0,
     issuesInitialized:
       prev.issuesInitialized || issuesLoaded || daemonIssues.length > 0,
+    ciGuardInitialized: prev.ciGuardInitialized || guardLoaded,
     previousCards: nextPreviousCards,
     runningSinceByEntity: nextRunningSince,
     liveCompletedByEntity: nextLiveCompleted,
@@ -784,6 +794,18 @@ export function matchesSearchQuery(
       item.daemonIssue.code,
       item.daemonIssue.message,
       item.daemonIssue.section ?? '',
+    );
+  }
+  if (item.ciGuardAlert) {
+    const alert = item.ciGuardAlert;
+    haystacks.push(
+      alert.repoLabel,
+      alert.branch,
+      alert.reason,
+      alert.sig12 ?? '',
+      alert.prNumber !== undefined ? `#${alert.prNumber}` : '',
+      alert.prUrl ?? '',
+      alert.runUrl ?? '',
     );
   }
   return haystacks.some((value) => value.toLowerCase().includes(trimmed));

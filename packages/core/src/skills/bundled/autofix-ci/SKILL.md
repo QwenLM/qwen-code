@@ -2,12 +2,18 @@
 name: autofix-ci
 description: Guard a repository branch's CI, filter infra/superseded noise, verify local reproduction in an isolated worktree, and submit a controlled Draft fix or revert PR. Usage - /autofix-ci [--once] [--watch] [--triage-only] [--branch <name>] [--every <minutes>] | status | stop.
 argument-hint: '[--once] [--watch] [--triage-only] [--branch <name>] [--every <minutes>] | status | stop'
-disable-model-invocation: true
 allowedTools:
-  - autofix_ci(command:probe)
-  - autofix_ci(command:ci-log)
-  - autofix_ci(command:status)
   - read_file(/.qwen/tmp/autofix-ci-*)
+  - autofix_ci(command:ci-log)
+  - autofix_ci(command:rerun)
+  - autofix_ci(command:prepare)
+  - autofix_ci(command:publish)
+  - autofix_ci(command:reconcile)
+  - autofix_ci(command:status)
+  - autofix_ci(command:cleanup)
+  - cron_create
+  - cron_list
+  - cron_delete
 ---
 
 # /autofix-ci — Guard branch CI and submit controlled Draft fix PRs
@@ -27,16 +33,16 @@ Monitor a repository's default (or selected) branch CI, eliminate non-actionable
 
 Parse `<skill-args>`:
 
-- `status [--branch <name>]`: call `autofix_ci(command:"status")` and report branch health, open Draft fix PRs, and recent attempts.
-- `stop [--branch <name>]`: delete any recurring `autofix-ci` cron task for this branch (`cron_list` / `cron_delete`) and run `autofix_ci(command:"cleanup")`.
-- `--watch [--every <minutes>] [--branch <name>]`: schedule a recurring cron task (minimum 5 minutes, default 10) gated by `"${QWEN_CODE_CLI:-qwen}" autofix-ci probe --gate --apply-rerun` whose prompt invokes `/autofix-ci tick --branch <name>`, then run one immediate round.
+- `status [--branch <name>]`: call `autofix_ci(command:"status", branch: <name>)` when `--branch <name>` is given (omit `branch` otherwise) and report branch health, open Draft fix PRs, and recent attempts.
+- `stop [--branch <name>]`: delete any recurring `autofix-ci` cron task for this branch (`cron_list` / `cron_delete`) and run `autofix_ci(command:"cleanup", branch: <name>)` when `--branch <name>` is given (omit `branch` otherwise).
+- `--watch [--every <minutes>] [--branch <name>]`: resolve the guarded branch (`--branch`, else `ciGuard.branch`, else the repository default branch), then schedule a recurring cron task (minimum 5 minutes, default 10 or the configured `ciGuard.pollIntervalMinutes`) gated by `"${QWEN_CODE_CLI:-qwen}" autofix-ci probe --gate --apply-rerun --branch <resolved-branch>` whose prompt invokes `/autofix-ci tick --branch <resolved-branch>`, then run one immediate round. Always pass the resolved branch to both the gate command and the tick prompt.
 - `--once` / `--triage-only` / `tick` / empty: run one round immediately.
 
 ## Round workflow
 
-1. **Probe**: call `autofix_ci(command:"probe", apply_rerun: true, branch: <branch>)`.
+1. **Probe**: call `autofix_ci(command:"probe", branch: <branch>)` (omit `branch` only when the user did not select one and `ciGuard.branch` is configured; the scheduled gate already ran `--apply-rerun`).
    - `healthy` / `waiting` / `superseded` / `deduped_*`: report one concise line and stop.
-   - `rerun_infra`: report the rerun run ID and stop.
+   - `rerun_infra`: if `rerunApplied` is false, call `autofix_ci(command:"rerun", run_id: <failure.runId>, branch: <branch>)` (rerun requires an explicit positive integer `run_id`); report the rerun run ID and stop.
    - `reconcile`: call `autofix_ci(command:"reconcile", branch: <branch>)`, report closed stale Draft PRs, and stop.
    - `fix`: continue to Step 2.
 2. **Prepare**: call `autofix_ci(command:"prepare", branch: <branch>, run_id: <failure.runId>)`. Read `briefPath` and `logPath` returned in JSON.
@@ -47,6 +53,6 @@ Parse `<skill-args>`:
    - Re-run the exact reproduction command plus any fast affected checks (`pass-after`) and commit cleanly inside `worktreePath`.
 5. **Publish Draft PR**:
    - Call `autofix_ci(command:"publish", branch, strategy, title, summary, repro_cmd, verify_cmd)`.
-   - If refused (`diff_budget_exceeded`, `protected_path_touched`, `test_skip_detected`, `already_green`, `duplicate_remote_pr`), obey its `next` field (`reconcile` or `triage_only`) and clean up.
+   - If refused (`diff_budget_exceeded`, `protected_path_touched`, `test_skip_detected`, `already_green`, `duplicate_remote_pr`, `max_open_prs_reached`, or any other code), obey its `next` field (`reconcile`, `triage_only`, `cleanup`, `retry`, or `report`), clean up, and report the refusal verbatim without retrying blindly.
    - Clean up the temporary worktree with `autofix_ci(command:"cleanup")`.
    - If `publish` returns `handoffCommand` (for example `/autofix-pr <prNumber>`), report it clearly and hand off follow-up watching when requested.

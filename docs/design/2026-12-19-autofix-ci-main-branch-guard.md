@@ -46,12 +46,12 @@ Qwen Code already ships PR-scoped watching and remediation (`/autofix-pr`, `Auto
 Web Shell (S5)   AutofixPrWatchesDialog (compact Main CI Guard section)
                  EventInbox (main_ci_guard actionable items)
                      │  (only mounted when daemon advertises `autofix_ci_guard`)
-Daemon (S4)      GET /autofix-ci/status, POST /autofix-ci/probe, POST /autofix-ci/config
+Daemon (S4)      GET /autofix-ci/status, POST /autofix-ci/probe, PUT /autofix-ci/config
                  (plus /workspaces/:workspace/autofix-ci/* workspace-qualified routes)
                  Shares AutofixConcurrencyGate with PR autofix rounds
                      │
 Core & Skill     Tool `autofix_ci` (loaded only when bundled `/autofix-ci` activates)
-(S3)             Bundled skill `/autofix-ci` (`disable-model-invocation: true`)
+(S3)             Bundled skill `/autofix-ci` (runtime-gated by session activation, so cron ticks can load it)
                  Settings schema `ciGuard` in `@qwen-code/settings`
                      │
 CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | reconcile | status | cleanup`
@@ -66,15 +66,15 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
    - **Green tip**: If the branch tip commit `tipSha` has settled green runs (and no unsettled failures on `tipSha`), reports `action: "healthy"` — or `action: "reconcile"` when an open stale `autofix-ci` draft PR exists and `closeStaleDraftOnGreen` is enabled.
    - **Superseded suppression**: Ignores failures on older SHAs when a newer commit on the branch has already settled green or has newer runs for the same workflow.
    - **Concurrency cancellation filtering**: Skips runs with conclusion `cancelled` that did not time out or fail.
-   - **Infrastructure failure classification**: Inspects failed job logs/steps/annotations against built-in generic infrastructure regexes (runner connection lost, disk space exhausted, checkout RPC/TLS transport errors, container initialization failures, GitHub Actions runner internal errors) plus optional `ciGuard.infraFailurePatterns`. When every failed job in the run matches infrastructure patterns and `runAttempt === 1` and `autoRerunInfra` is true, returns `action: "rerun_infra"` (and executes `rerun` when requested or via helper) without waking an LLM or opening a PR.
+   - **Infrastructure failure classification**: Inspects failed job logs/steps/annotations against built-in generic infrastructure regexes (runner connection lost, disk space exhausted, checkout RPC/TLS transport errors, container initialization failures, GitHub Actions runner internal errors) plus optional `ciGuard.infraFailurePatterns`. When every failed job in the run matches infrastructure patterns and `runAttempt === 1` and `autoRerunInfra` is true, returns `action: "rerun_infra"`; passing `--apply-rerun` (or `apply_rerun: true` to the tool) executes the single rerun without waking an LLM or opening a PR, while `--gate` alone reports it as actionable and wakes the task.
    - **Normalized failure signature**: Extracts a stable SHA-256 prefix (`sig12`) from `(workflow, job, normalized failure locus)` supporting common compiler/test-runner diagnostics (Vitest/Jest, Pytest, Go test, Maven/JUnit, Cargo, TypeScript `TSxxxx`, ESLint) with a deterministic fallback to `workflow::job::failedStep`.
    - **Local + remote deduplication**:
      - Checks local state (`autofix-ci-<branchSlug>-state.json`) for active attempt locks, signature cooldown backoff, per-signature retry cap, and `maxOpenFixPrs`.
      - Scans remote open pull requests for either branch prefix `autofix-ci/` or hidden HTML marker `<!-- qwen-autofix-ci:v1 sig=<sig12> ... -->` to prevent duplicate PRs across multiple developers' machines.
-   - In `--gate` mode, exits `0` only when actionable work exists (`fix`, `reconcile`, or `rerun_infra`), and exits `1` when quiet — keeping recurring cron checks at zero LLM token cost.
+   - In cron `--gate` mode, always exits `0`: prints structured JSON only when actionable work exists (`fix`, `reconcile`, or `rerun_infra` without `--apply-rerun`), and stays silent (empty stdout) when quiet — keeping recurring cron checks at zero LLM token cost. Scheduled gates also honour `ciGuard.pollIntervalMinutes` unless `--force` is passed.
 
 2. **Isolated Worktree Preparation (`qwen autofix-ci prepare`)**
-   - Creates a detached linked worktree under `.qwen/tmp/autofix-ci-<branchSlug>-<sig8>` checked out at the failing commit (or updated `origin/<branch>` tip), guarded by the same `.git` gitfile integrity verification (`untrustedGitfile`) and file locking used by `autofix-pr`.
+   - Creates a detached linked worktree under `.qwen/tmp/autofix-ci-<branchSlug>-<sig8>` checked out at the failing commit; if that commit cannot be resolved even after fetching the branch from the remote, `prepare` refuses (`no_failed_job`) instead of substituting the branch tip. Guarded by the same `.git` gitfile integrity verification (`untrustedGitfile`) and file locking used by `autofix-pr`.
    - Never mutates the user's primary working tree.
    - Collects bounded failed-job log tails (reusing `tailJob` from `autofix-pr/ci-log.ts`) and suspect commits (`git log --stat <lastGreenSha>..<tipSha>`, capped at 20 commits) into `.qwen/tmp/autofix-ci-<branchSlug>-brief.md`.
 
@@ -161,13 +161,13 @@ All workspace-scoped routes resolve strictly inside the requested runtime, check
 
 ## 6. Constraints and Risks
 
-| Risk                                                              | Mitigation                                                                                                                           |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Multiple maintainers run local `autofix-ci` against the same repo | `probe` and `publish` both query remote open PRs for matching `sig12` marker/branch prefix before starting or opening a PR           |
-| Prompt injection via untrusted CI logs or commit messages         | Strict data-vs-instruction boundary in skill; all external writes go through deterministic helpers with diff/path/anti-gaming checks |
-| GitHub API rate-limit exhaustion                                  | Minimum 5-minute poll interval (default 10m), `--gate` zero-LLM exit, bounded log concurrency, failure backoff                       |
-| Stale draft PR merged after `main` already recovered              | `reconcile` detects green `tipSha` and closes or flags unmerged draft fix PRs                                                        |
-| Oversized source files & managed-host bundle contamination        | New logic lives in sibling modules; minimal wiring in existing root files; daemon-free boundary verified by build & tests            |
+| Risk                                                              | Mitigation                                                                                                                                                             |
+| ----------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Multiple maintainers run local `autofix-ci` against the same repo | `probe` and `publish` both query remote open PRs for matching `sig12` marker/branch prefix before starting or opening a PR                                             |
+| Prompt injection via untrusted CI logs or commit messages         | Strict data-vs-instruction boundary in skill; all external writes go through deterministic helpers with diff/path/anti-gaming checks                                   |
+| GitHub API rate-limit exhaustion                                  | Minimum 5-minute poll interval (default 10m), `--gate` zero-LLM quiet exit, bounded log concurrency, up to 2 linear retries on transient 5xx (HTTP 429 is not retried) |
+| Stale draft PR merged after `main` already recovered              | `reconcile` detects green `tipSha` and closes or flags unmerged draft fix PRs                                                                                          |
+| Oversized source files & managed-host bundle contamination        | New logic lives in sibling modules; minimal wiring in existing root files; daemon-free boundary verified by build & tests                                              |
 
 ## 7. Validation Plan
 
@@ -182,7 +182,7 @@ All workspace-scoped routes resolve strictly inside the requested runtime, check
 
 ## 8. Acceptance Criteria
 
-1. `qwen autofix-ci probe --gate` exits non-zero on healthy/superseded/deduped runs, triggers single rerun on attempt-1 infra failures, and exits `0` with structured JSON on actionable failures.
+1. `qwen autofix-ci probe --gate` exits `0` silently on healthy/superseded/deduped runs; on attempt-1 infra failures it reports `rerun_infra` as actionable JSON (`--gate` alone) or executes a single rerun silently (`--gate --apply-rerun`); actionable failures exit `0` with structured JSON.
 2. `qwen autofix-ci prepare` isolates work in a verified detached worktree and never modifies the user's checkout.
 3. `qwen autofix-ci publish` rejects over-budget diffs, protected-path edits, newly skipped tests, and raced/already-green tips, and opens a Draft PR with deterministic signature marker.
 4. `qwen autofix-ci reconcile` closes stale unmerged draft fix PRs when the guarded branch returns to green.

@@ -262,6 +262,167 @@ describe('autofix-ci daemon routes', () => {
     expect(unknownRes.status).toBeGreaterThanOrEqual(400);
   });
 
+  it('enforces trust and generation guards on workspace-qualified mutating routes and legacy routes', async () => {
+    const trustedRuntime = {
+      workspaceId: 'ws-trusted',
+      workspaceCwd: secondaryDir,
+      trusted: true,
+      generationGuard: { assertOpen: () => undefined },
+    } as unknown as WorkspaceRuntime;
+    const untrustedRuntime = {
+      workspaceId: 'ws-untrusted',
+      workspaceCwd: plainDir,
+      trusted: false,
+      generationGuard: { assertOpen: () => undefined },
+    } as unknown as WorkspaceRuntime;
+    const closedRuntime = {
+      workspaceId: 'ws-closed',
+      workspaceCwd: secondaryDir,
+      trusted: true,
+      generationGuard: {
+        assertOpen: () => {
+          throw Object.assign(new Error('closed'), {
+            code: 'workspace_generation_closed',
+          });
+        },
+      },
+    } as unknown as WorkspaceRuntime;
+    const drainingRuntime = {
+      workspaceId: 'ws-draining',
+      workspaceCwd: secondaryDir,
+      trusted: true,
+      generationGuard: { assertOpen: () => undefined },
+    } as unknown as WorkspaceRuntime;
+
+    const entries = new Map<string, Record<string, unknown>>([
+      [
+        'ws-trusted',
+        {
+          workspaceId: 'ws-trusted',
+          workspaceCwd: secondaryDir,
+          state: 'active',
+          current: { runtime: trustedRuntime },
+        },
+      ],
+      [
+        'ws-untrusted',
+        {
+          workspaceId: 'ws-untrusted',
+          workspaceCwd: plainDir,
+          state: 'active',
+          current: { runtime: untrustedRuntime },
+        },
+      ],
+      [
+        'ws-closed',
+        {
+          workspaceId: 'ws-closed',
+          workspaceCwd: secondaryDir,
+          state: 'active',
+          current: { runtime: closedRuntime },
+        },
+      ],
+      [
+        'ws-draining',
+        {
+          workspaceId: 'ws-draining',
+          workspaceCwd: secondaryDir,
+          state: 'draining',
+          current: { runtime: drainingRuntime },
+        },
+      ],
+    ]);
+    const registry = {
+      getEntryByWorkspaceId: (id: string) => entries.get(id),
+      getEntryByWorkspaceCwd: () => undefined,
+      listEntries: () => [...entries.values()],
+    } as unknown as WorkspaceRegistry;
+
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceQualifiedAutofixCiRoutes(app, {
+      workspaceRegistry: registry,
+      mutate: noopMutate,
+      runProbeImpl: vi.fn(async () => ({
+        action: 'waiting' as const,
+        actionable: false,
+        host: 'github.com',
+        owner: 'acme',
+        repo: 'secondary',
+        branch: 'main',
+        tipSha: 'aaaa',
+        lastGreenSha: null,
+        checkedAt: '2026-12-19T06:00:00Z',
+        reason: 'waiting',
+      })),
+    });
+    registerAutofixCiRoutes(app, {
+      boundWorkspace: primaryDir,
+      mutate: noopMutate,
+      isWorkspaceTrusted: () => false,
+      captureGenerationAssertion: () => () => {
+        throw Object.assign(new Error('closed'), {
+          code: 'workspace_generation_closed',
+        });
+      },
+    });
+    const listening = await listen(app);
+    server = listening.server;
+
+    for (const [method, suffix, body] of [
+      ['POST', 'probe', '{}'],
+      ['PUT', 'config', '{"enabled":true}'],
+    ] as const) {
+      const untrusted = await fetch(
+        `${listening.baseUrl}/workspaces/ws-untrusted/autofix-ci/${suffix}`,
+        {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body,
+        },
+      );
+      expect(untrusted.status).toBe(403);
+
+      const draining = await fetch(
+        `${listening.baseUrl}/workspaces/ws-draining/autofix-ci/${suffix}`,
+        {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body,
+        },
+      );
+      expect(draining.status).toBe(503);
+
+      const closed = await fetch(
+        `${listening.baseUrl}/workspaces/ws-closed/autofix-ci/${suffix}`,
+        {
+          method,
+          headers: { 'content-type': 'application/json' },
+          body,
+        },
+      );
+      expect(closed.status).toBe(503);
+    }
+
+    // Legacy routes fail closed on an untrusted workspace.
+    for (const [method, suffix, body] of [
+      ['GET', 'status', undefined],
+      ['POST', 'probe', '{}'],
+      ['PUT', 'config', '{"enabled":true}'],
+    ] as const) {
+      const res = await fetch(`${listening.baseUrl}/autofix-ci/${suffix}`, {
+        method,
+        ...(body
+          ? {
+              headers: { 'content-type': 'application/json' },
+              body,
+            }
+          : {}),
+      });
+      expect(res.status).toBe(403);
+    }
+  });
+
   it('returns available:false cleanly for a non-git workspace', async () => {
     const app = express();
     app.use(express.json());

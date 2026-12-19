@@ -10,6 +10,7 @@
  * in code. Registered lazily only when the bundled `/autofix-ci` skill activates.
  */
 
+import { ApprovalMode } from '../config/approval-mode.js';
 import type { Config } from '../config/config.js';
 import {
   buildPermissionCheckContext,
@@ -201,6 +202,10 @@ class AutofixCiInvocation extends BaseToolInvocation<
     return { denial: null, asks: pmForcedAsk };
   }
 
+  private yolo(): boolean {
+    return this.config.getApprovalMode() === ApprovalMode.YOLO;
+  }
+
   override async getDefaultPermission(): Promise<PermissionDecision> {
     const shell = await this.evaluateShellRules();
     this.shellChecked = true;
@@ -213,6 +218,10 @@ class AutofixCiInvocation extends BaseToolInvocation<
     return 'ask';
   }
 
+  override requiresUserInteraction(): boolean {
+    return this.shellAsks && !this.yolo();
+  }
+
   override async getConfirmationDetails(): Promise<ToolCallConfirmationDetails> {
     const command = this.virtualShellCommand();
     const details: ToolExecuteConfirmationDetails = {
@@ -220,6 +229,8 @@ class AutofixCiInvocation extends BaseToolInvocation<
       title: `Confirm autofix-ci ${this.params.command}`,
       command,
       rootCommand: 'qwen',
+      hideAlwaysAllow:
+        this.shellAsks || !READ_ONLY_COMMANDS.has(this.params.command),
       onConfirm: async (_outcome: ToolConfirmationOutcome) => {
         // One-shot confirmation.
       },
@@ -274,8 +285,15 @@ class AutofixCiInvocation extends BaseToolInvocation<
         stderr = (stderr + event.chunk).slice(-STDERR_CAP_CHARS);
         return;
       }
-      if (stdoutBytes >= OUTPUT_CAP_BYTES) return;
-      stdoutBytes += Buffer.byteLength(event.chunk, 'utf8');
+      const remaining = OUTPUT_CAP_BYTES - stdoutBytes;
+      if (remaining <= 0) return;
+      const bytes = Buffer.from(event.chunk, 'utf8');
+      if (bytes.length > remaining) {
+        stdout += bytes.subarray(0, remaining).toString('utf8');
+        stdoutBytes = OUTPUT_CAP_BYTES;
+        return;
+      }
+      stdoutBytes += bytes.length;
       stdout += event.chunk;
     };
 
@@ -292,6 +310,7 @@ class AutofixCiInvocation extends BaseToolInvocation<
         combined,
         false,
         {},
+        { streamStdout: true },
       );
       const outcome = await handle.result;
       if (outcome.aborted) {
@@ -301,16 +320,12 @@ class AutofixCiInvocation extends BaseToolInvocation<
             : `autofix-ci ${this.params.command} cancelled.`,
         );
       }
-      const trimmedOut = stdout.trim();
-      // `probe --gate` uses exit code 1 for quiet (non-actionable) with valid JSON on stdout.
-      if (
-        this.params.command === 'probe' &&
-        this.params.gate &&
-        outcome.exitCode === 1 &&
-        trimmedOut.startsWith('{')
-      ) {
-        return { llmContent: trimmedOut, returnDisplay: trimmedOut };
+      if (outcome.error) {
+        return refuse(
+          `autofix-ci ${this.params.command} failed to launch: ${getErrorMessage(outcome.error)}`,
+        );
       }
+      const trimmedOut = stdout.trim();
       if (outcome.exitCode !== 0) {
         const coded = lastCodedRefusal(stderr);
         const detail =
@@ -422,8 +437,11 @@ export class AutofixCiTool extends BaseDeclarativeTool<
         required: ['command'],
         additionalProperties: false,
       },
-      true,
-      false,
+      false, // isOutputMarkdown — a helper prints JSON
+      false, // canUpdateOutput
+      true, // shouldDefer — only the /autofix-ci skill calls it
+      false, // alwaysLoad
+      'autofix ci branch guard main ci fix draft pr',
     );
   }
 

@@ -16,6 +16,7 @@ import {
   AskUserQuestionAsyncTool,
   WaitForUserInputTool,
 } from './async-user-question.js';
+import { AutofixCiTool } from './autofix-ci.js';
 import { AutofixPrTool } from './autofix-pr.js';
 import { CreateSubSessionTool } from './create-sub-session.js';
 import {
@@ -192,6 +193,7 @@ const DEFERRED: ReadonlyArray<[name: string, build: Build]> = [
   ['list_sub_sessions', (c) => new ListSubSessionsTool(c)],
   ['wait_sub_sessions', (c) => new WaitSubSessionsTool(c)],
   ['autofix_pr', (c) => new AutofixPrTool(c)],
+  ['autofix_ci', (c) => new AutofixCiTool(c)],
   ['cron_create', (c) => new CronCreateTool(c)],
   ['cron_delete', (c) => new CronDeleteTool(c)],
   ['cron_list', (c) => new CronListTool(c)],

@@ -5,14 +5,43 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CiGuardProvider } from './provider.js';
-import { runProbe } from './probe.js';
+import {
+  runCiLog,
+  runProbe,
+  runRerunCi,
+  shouldEmitProbeOutput,
+} from './probe.js';
+import { AutofixCiRefusal } from './refusal.js';
 import { formatAutofixCiMarker } from './signature.js';
-import type { CiOpenPr, CiRunJob, CiWorkflowRun } from './types.js';
+import { autofixCiPaths, readCiState, writeCiState } from './state.js';
+import type {
+  AutofixCiState,
+  CiOpenPr,
+  CiRunJob,
+  CiWorkflowRun,
+} from './types.js';
+
+function setCiGuardSettings(
+  repoDir: string,
+  ciGuard: Record<string, unknown>,
+): void {
+  mkdirSync(join(repoDir, '.qwen'), { recursive: true });
+  writeFileSync(
+    join(repoDir, '.qwen', 'settings.json'),
+    JSON.stringify({ ciGuard }),
+  );
+}
 
 function createTempRepo(): string {
   const dir = mkdtempSync(join(tmpdir(), 'autofix-ci-probe-'));
@@ -26,6 +55,11 @@ function createTempRepo(): string {
     'git',
     ['remote', 'add', 'origin', 'https://github.com/acme/demo.git'],
     { cwd: dir },
+  );
+  mkdirSync(join(dir, '.qwen'), { recursive: true });
+  writeFileSync(
+    join(dir, '.qwen', 'settings.json'),
+    JSON.stringify({ ciGuard: { enabled: true } }),
   );
   writeFileSync(join(dir, 'README.md'), 'hello\n');
   execFileSync('git', ['add', 'README.md'], { cwd: dir });
@@ -449,10 +483,10 @@ describe('autofix-ci probe funnel', () => {
     const lintSig = lintProbe.failure!.sig12;
 
     // Now Lint already has an open PR, while maxOpenFixPrs=2 -> Unit must NOT be masked.
+    setCiGuardSettings(repoDir, { enabled: true, maxOpenFixPrs: 2 });
     const nextProbe = await runProbe({
       cwd: repoDir,
       branch: 'main',
-      configOverrides: { maxOpenFixPrs: 2 },
       provider: {
         ...provider,
         listOpenPrs: async () => [
@@ -476,5 +510,394 @@ describe('autofix-ci probe funnel', () => {
     expect(nextProbe.action).toBe('fix');
     expect(nextProbe.actionable).toBe(true);
     expect(nextProbe.failure?.workflowName).toBe('Unit');
+  });
+
+  it('skips remediation when ciGuard.enabled is false', async () => {
+    const getBranchTipSha = vi.fn(async () => '111111111111111111111111');
+    const provider: CiGuardProvider = {
+      ...makeProvider({}),
+      getBranchTipSha,
+    };
+    setCiGuardSettings(repoDir, { enabled: false });
+    const res = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider,
+    });
+    expect(res.action).toBe('waiting');
+    expect(res.actionable).toBe(false);
+    expect(res.reason).toContain('disabled');
+    expect(getBranchTipSha).not.toHaveBeenCalled();
+  });
+
+  it('treats a tip with a cancelled workflow alongside green ones as waiting, not healthy', async () => {
+    const provider = makeProvider({
+      tipSha: '111111111111111111111111',
+      runs: [
+        {
+          id: 10,
+          name: 'CI',
+          headSha: '111111111111111111111111',
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/10',
+          createdAt: '2026-12-19T01:00:00Z',
+          updatedAt: '2026-12-19T01:05:00Z',
+        },
+        {
+          id: 11,
+          name: 'Lint',
+          headSha: '111111111111111111111111',
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'cancelled',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/11',
+          createdAt: '2026-12-19T01:00:00Z',
+          updatedAt: '2026-12-19T01:05:00Z',
+        },
+      ],
+    });
+    const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
+    expect(res.action).toBe('waiting');
+    expect(res.actionable).toBe(false);
+    expect(res.reason).toContain('cancelled');
+  });
+
+  it('reports the newest green run per workflow as lastGreenSha', async () => {
+    const olderGreen = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+    const newerGreen = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+    const tip = 'cccccccccccccccccccccccc';
+    const provider = makeProvider({
+      tipSha: tip,
+      runs: [
+        {
+          id: 30,
+          name: 'CI',
+          headSha: tip,
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'failure',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/30',
+          createdAt: '2026-12-19T03:00:00Z',
+          updatedAt: '2026-12-19T03:05:00Z',
+        },
+        {
+          id: 20,
+          name: 'CI',
+          headSha: newerGreen,
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/20',
+          createdAt: '2026-12-19T02:00:00Z',
+          updatedAt: '2026-12-19T02:05:00Z',
+        },
+        {
+          id: 10,
+          name: 'CI',
+          headSha: olderGreen,
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/10',
+          createdAt: '2026-12-19T01:00:00Z',
+          updatedAt: '2026-12-19T01:05:00Z',
+        },
+      ],
+      jobs: [
+        {
+          id: 301,
+          name: 'unit',
+          status: 'completed',
+          conclusion: 'failure',
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/30/job/301',
+          steps: [
+            {
+              name: 'Run tests',
+              status: 'completed',
+              conclusion: 'failure',
+              number: 1,
+            },
+          ],
+        },
+      ],
+      log: 'unit\tFAIL src/math.test.ts > adds',
+    });
+    const res = await runProbe({ cwd: repoDir, branch: 'main', provider });
+    expect(res.action).toBe('fix');
+    expect(res.lastGreenSha).toBe(newerGreen);
+  });
+
+  it('shows rerun_infra actionable when applyRerun is false, then dedupes cooldown unless forced', async () => {
+    const tip = '111111111111111111111111';
+    const provider = makeProvider({
+      tipSha: tip,
+      runs: [
+        {
+          id: 40,
+          name: 'CI',
+          headSha: tip,
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'failure',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/40',
+          createdAt: '2026-12-19T03:00:00Z',
+          updatedAt: '2026-12-19T03:05:00Z',
+        },
+      ],
+      jobs: [
+        {
+          id: 401,
+          name: 'unit',
+          status: 'completed',
+          conclusion: 'failure',
+          htmlUrl: 'https://x/401',
+          steps: [
+            {
+              name: 'Run tests',
+              status: 'completed',
+              conclusion: 'failure',
+              number: 1,
+            },
+          ],
+        },
+      ],
+      log: 'unit\tError: No space left on device (ENOSPC)',
+    });
+    const noApply = await runProbe({ cwd: repoDir, branch: 'main', provider });
+    expect(noApply.action).toBe('rerun_infra');
+    expect(noApply.actionable).toBe(true);
+    expect(noApply.rerunApplied).toBe(false);
+
+    const fixProvider = makeProvider({
+      tipSha: tip,
+      runs: [
+        {
+          id: 41,
+          name: 'CI',
+          headSha: tip,
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'failure',
+          runAttempt: 2,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/41',
+          createdAt: '2026-12-19T04:00:00Z',
+          updatedAt: '2026-12-19T04:05:00Z',
+        },
+      ],
+      jobs: [
+        {
+          id: 411,
+          name: 'unit',
+          status: 'completed',
+          conclusion: 'failure',
+          htmlUrl: 'https://x/411',
+          steps: [
+            {
+              name: 'Run tests',
+              status: 'completed',
+              conclusion: 'failure',
+              number: 1,
+            },
+          ],
+        },
+      ],
+      log: 'unit\tFAIL src/math.test.ts > adds',
+    });
+    const first = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider: fixProvider,
+    });
+    expect(first.action).toBe('fix');
+    const paths = autofixCiPaths(repoDir, 'main');
+    const state = readCiState(paths.statePath)!;
+    state.attempts.push({
+      sig12: first.failure!.sig12,
+      signatureKey: first.failure!.signatureKey,
+      headSha: tip,
+      runId: 41,
+      status: 'prepared',
+      at: new Date().toISOString(),
+    });
+    writeCiState(paths.statePath, state);
+
+    const cooled = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider: fixProvider,
+    });
+    expect(cooled.action).toBe('deduped_cooldown');
+    expect(cooled.actionable).toBe(false);
+
+    const forced = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider: fixProvider,
+      force: true,
+    });
+    expect(forced.action).toBe('fix');
+    expect(forced.actionable).toBe(true);
+  });
+
+  it('refuses runCiLog when the run id is absent and records runRerunCi idempotently', async () => {
+    const provider = makeProvider({ runs: [] });
+    await expect(
+      runCiLog({ cwd: repoDir, branch: 'main', runId: 999, provider }),
+    ).rejects.toMatchObject({ code: 'no_failed_job' });
+
+    let reruns = 0;
+    const rerunProvider = makeProvider({
+      rerunFn: async () => {
+        reruns += 1;
+      },
+    });
+    const result = await runRerunCi({
+      cwd: repoDir,
+      branch: 'main',
+      runId: 55,
+      provider: rerunProvider,
+    });
+    expect(result).toEqual({ rerun: true, runId: 55, branch: 'main' });
+    expect(reruns).toBe(1);
+    const paths = autofixCiPaths(repoDir, 'main');
+    const state = readCiState(paths.statePath) as AutofixCiState;
+    expect(state.rerunRunIds).toEqual([55]);
+
+    await expect(
+      runRerunCi({
+        cwd: repoDir,
+        branch: 'main',
+        runId: 55,
+        provider: rerunProvider,
+      }),
+    ).rejects.toBeInstanceOf(AutofixCiRefusal);
+    expect(reruns).toBe(1);
+
+    const tip = '111111111111111111111111';
+    const logProvider = makeProvider({
+      tipSha: tip,
+      runs: [
+        {
+          id: 56,
+          name: 'CI',
+          headSha: tip,
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'failure',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/56',
+          createdAt: '2026-12-19T01:00:00Z',
+          updatedAt: '2026-12-19T01:05:00Z',
+        },
+      ],
+      jobs: [
+        {
+          id: 561,
+          name: 'unit',
+          status: 'completed',
+          conclusion: 'failure',
+          htmlUrl: 'https://x/561',
+          steps: [
+            {
+              name: 'Run tests',
+              status: 'completed',
+              conclusion: 'failure',
+              number: 1,
+            },
+          ],
+        },
+      ],
+      log: 'unit\tFAIL src/math.test.ts > adds',
+    });
+    const logged = await runCiLog({
+      cwd: repoDir,
+      branch: 'main',
+      runId: 56,
+      provider: logProvider,
+    });
+    expect(logged.jobs).toBe(1);
+    expect(logged.sig12).toHaveLength(12);
+    expect(readFileSync(logged.logPath, 'utf8')).toContain(
+      'FAIL src/math.test.ts',
+    );
+  });
+
+  it('emits probe JSON only for non-gate or actionable results', () => {
+    expect(shouldEmitProbeOutput(false, false)).toBe(true);
+    expect(shouldEmitProbeOutput(undefined, true)).toBe(true);
+    expect(shouldEmitProbeOutput(true, true)).toBe(true);
+    expect(shouldEmitProbeOutput(true, false)).toBe(false);
+  });
+
+  it('honors pollIntervalMinutes for scheduled (respectPollInterval) probes unless forced', async () => {
+    const provider = makeProvider({
+      tipSha: '111111111111111111111111',
+      runs: [
+        {
+          id: 10,
+          name: 'CI',
+          headSha: '111111111111111111111111',
+          headBranch: 'main',
+          event: 'push',
+          status: 'completed',
+          conclusion: 'success',
+          runAttempt: 1,
+          htmlUrl: 'https://github.com/acme/demo/actions/runs/10',
+          createdAt: '2026-12-19T01:00:00Z',
+          updatedAt: '2026-12-19T01:05:00Z',
+        },
+      ],
+    });
+    setCiGuardSettings(repoDir, { enabled: true, pollIntervalMinutes: 60 });
+
+    const first = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider,
+      respectPollInterval: true,
+    });
+    expect(first.action).toBe('healthy');
+
+    const throttled = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider,
+      respectPollInterval: true,
+    });
+    expect(throttled.action).toBe('waiting');
+    expect(throttled.actionable).toBe(false);
+    expect(throttled.reason).toContain('pollIntervalMinutes');
+
+    const manual = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider,
+    });
+    expect(manual.action).toBe('healthy');
+
+    const forced = await runProbe({
+      cwd: repoDir,
+      branch: 'main',
+      provider,
+      respectPollInterval: true,
+      force: true,
+    });
+    expect(forced.action).toBe('healthy');
   });
 });

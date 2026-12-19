@@ -74,22 +74,53 @@ export class AutofixCiRefusal extends Error {
   }
 }
 
+/** Keeps the serialized refusal line well inside the tool's stderr tail cap. */
+export const MAX_REFUSAL_MESSAGE = 8000;
+
+/* eslint-disable no-control-regex */
+const UNSAFE =
+  /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/g;
+/* eslint-enable no-control-regex */
+
 function errorMessage(err: unknown): string {
-  if (isGhAuthError(err)) return GH_NOT_AUTHENTICATED_MESSAGE;
-  if (err instanceof Error) return err.message;
-  return String(err);
+  const raw = isGhAuthError(err)
+    ? GH_NOT_AUTHENTICATED_MESSAGE
+    : err instanceof Error
+      ? err.message
+      : String(err);
+  return stripVTControlCharacters(raw).replace(UNSAFE, '');
 }
 
-export function reportCiRefusal(err: unknown): never {
+function boundMessage(whole: string): string {
+  const collapsed = whole.replace(/\s+/g, ' ').trim();
+  let message = collapsed;
+  for (
+    let half = MAX_REFUSAL_MESSAGE / 2;
+    JSON.stringify(message).length > MAX_REFUSAL_MESSAGE && half >= 1;
+    half = Math.floor(half / 2)
+  ) {
+    message = `${collapsed.slice(0, half)} … ${collapsed.slice(-half)}`;
+  }
+  return message;
+}
+
+export interface CiRefusalLine {
+  refused: CiRefusalCode;
+  next: CiRefusalNext;
+  message: string;
+}
+
+export function ciRefusalLine(err: unknown): CiRefusalLine {
   const code: CiRefusalCode =
     err instanceof AutofixCiRefusal ? err.code : 'failed';
   const next: CiRefusalNext =
     err instanceof AutofixCiRefusal ? err.next : ciNextStep(code);
-  const message = stripVTControlCharacters(errorMessage(err))
-    .replace(/\s+/g, ' ')
-    .trim();
-  writeStderrLine(JSON.stringify({ refused: code, next, message }));
-  process.exit(1);
+  return { refused: code, next, message: boundMessage(errorMessage(err)) };
+}
+
+export function reportCiRefusal(err: unknown): void {
+  writeStderrLine(JSON.stringify(ciRefusalLine(err)));
+  process.exitCode = 1;
 }
 
 export function withCiRefusalHandler<T>(

@@ -16,13 +16,22 @@ const SKILL_PATH = path.join(
 );
 
 describe('bundled autofix-ci skill', () => {
-  it('parses cleanly with disable-model-invocation so it consumes zero listing budget', () => {
+  it('parses cleanly and stays runtime-gated while granting its helpers', () => {
     const content = readFileSync(SKILL_PATH, 'utf8');
     const config = parseSkillContent(content, SKILL_PATH);
     expect(config.name).toBe('autofix-ci');
-    expect(config.disableModelInvocation).toBe(true);
+    // Must be model-invocable so cron ticks (plain prompts) can load the
+    // skill body; SkillManager gates listing on session activation.
+    expect(config.disableModelInvocation).toBeFalsy();
     expect(config.description.length).toBeGreaterThan(20);
-    expect(config.allowedTools).toContain('autofix_ci(command:probe)');
+    // Read-only probe stays auto-allowed by the tool default; it is not
+    // pre-granted here because that would also override the deliberate ask
+    // default for probe(apply_rerun: true).
+    expect(config.allowedTools).not.toContain('autofix_ci(command:probe)');
+    expect(config.allowedTools).toContain('autofix_ci(command:prepare)');
+    expect(config.allowedTools).toContain('autofix_ci(command:publish)');
+    expect(config.allowedTools).toContain('autofix_ci(command:reconcile)');
+    expect(config.allowedTools).toContain('autofix_ci(command:cleanup)');
     expect(config.body).toContain('Fail-before reproduction is mandatory');
     expect(config.body).toContain('Draft PR');
     // Must remain repository-agnostic.

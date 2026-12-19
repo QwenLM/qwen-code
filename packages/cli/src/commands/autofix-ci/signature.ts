@@ -197,7 +197,10 @@ function normalizeLocus(raw: string): string {
   return raw
     .trim()
     .replace(/\\/g, '/')
-    .replace(/\/(?:home|Users|runner|workspace|github|tmp)\/[^\s:'"]+\//g, '')
+    .replace(
+      /(^|[:>\s(])\/(?:home|Users|runner|workspace|github|tmp)\/[^\s:'"]*\//g,
+      '$1',
+    )
     .replace(/:\d+(?::\d+)?\b/g, '')
     .replace(/\(\d+,\d+\)/g, '')
     .replace(/\b0x[0-9a-f]{6,}\b/gi, '<hex>')
@@ -208,11 +211,13 @@ function normalizeLocus(raw: string): string {
 
 const LOCUS_EXTRACTORS: ReadonlyArray<(line: string) => string | null> = [
   // Vitest / Jest: "FAIL src/foo.test.ts > suite > test" or "FAIL src/foo.test.ts"
+  // (a `❯` stack frame carries :line:col and must not win over the suite header)
   (line) => {
-    const m = /^\s*(?:FAIL|❯)\s+([^\s]+\.[a-zA-Z0-9]+(?:\s+>\s+[^\n]+)?)/.exec(
+    if (/^\s*❯\s+\S+:\d+(?::\d+)?\s*$/.test(line)) return null;
+    const m = /^\s*(?:FAIL|❯)\s+(\S+\.[A-Za-z0-9]+(?:\s+>\s+.+)?)\s*$/.exec(
       line,
     );
-    return m ? `test:${m[1]}` : null;
+    return m ? `test:${m[1]!.trim()}` : null;
   },
   // Pytest: "FAILED tests/test_foo.py::test_bar"
   (line) => {
@@ -242,35 +247,50 @@ const LOCUS_EXTRACTORS: ReadonlyArray<(line: string) => string | null> = [
     const m = /([^\s()]+\.[cm]?tsx?)\(\d+,\d+\):\s*error\s+(TS\d+)/.exec(line);
     return m ? `tsc:${m[1]}:${m[2]}` : null;
   },
-  // GitHub Actions annotation: "##[error]..."
-  (line) => {
-    const m = /##\[error\](.+)$/.exec(line);
-    return m ? `gh_error:${m[1]}` : null;
-  },
 ];
+
+const GENERIC_EXIT_ERROR_RE = /^Process completed with exit code \d+\.?$/i;
+
+function extractGhErrorLocus(line: string): string | null {
+  const m = /##\[error\](.+)$/.exec(line);
+  if (!m) return null;
+  const text = m[1]!.trim();
+  // `tailJob` ends at the runner's generic exit-code annotation; it says
+  // nothing about which failure occurred inside the job.
+  if (GENERIC_EXIT_ERROR_RE.test(text)) return null;
+  return `gh_error:${m[1]}`;
+}
 
 export function extractFailureLocus(
   logText: string,
   failedStepName: string,
 ): string {
-  const lines = logText.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
+  const lines = logText.split('\n').map((rawLine) => {
     // Strip optional job-name prefix from `tailJob` ("job name\tcontent")
-    const rawLine = lines[i]!;
     const tabIdx = rawLine.indexOf('\t');
     const content = tabIdx >= 0 ? rawLine.slice(tabIdx + 1) : rawLine;
     // Strip leading ISO timestamp if present (e.g., "2026-12-19T00:00:00.000Z ")
-    const cleaned = content.replace(
+    return content.replace(
       /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/,
       '',
     );
-    for (const extract of LOCUS_EXTRACTORS) {
-      const hit = extract(cleaned);
-      if (hit) {
-        return normalizeLocus(hit);
+  });
+  const scan = (includeGhError: boolean): string | null => {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const cleaned = lines[i]!;
+      for (const extract of LOCUS_EXTRACTORS) {
+        const hit = extract(cleaned);
+        if (hit) return hit;
+      }
+      if (includeGhError) {
+        const hit = extractGhErrorLocus(cleaned);
+        if (hit) return hit;
       }
     }
-  }
+    return null;
+  };
+  const locus = scan(false) ?? scan(true);
+  if (locus) return normalizeLocus(locus);
   const fallback = failedStepName.trim() || 'unknown_step';
   return normalizeLocus(`step:${fallback}`);
 }
@@ -432,39 +452,71 @@ export function matchGlobPath(filePath: string, pattern: string): boolean {
   return dp[patParts.length * cols + fileParts.length] === 1;
 }
 
-const ADDED_SKIP_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
+const UNDER_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|specs?)\//i;
+
+const ADDED_SKIP_PATTERNS: ReadonlyArray<{
+  label: string;
+  re: RegExp;
+  matchesFile: (file: string) => boolean;
+}> = [
   {
     label: 'js_ts_test_skip',
-    re: /\b(?:it|test|describe)\.(?:skip|todo)\s*\(/,
+    re: /^\s*(?:it|test|describe)\.(?:skip|todo)\s*\(/,
+    matchesFile: (file) =>
+      /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(file) ||
+      UNDER_TEST_DIR_RE.test(file),
   },
   {
     label: 'js_ts_xtest_skip',
-    re: /\b(?:xit|xtest|xdescribe)\s*\(/,
+    re: /^\s*(?:xit|xtest|xdescribe)\s*\(/,
+    matchesFile: (file) =>
+      /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(file) ||
+      UNDER_TEST_DIR_RE.test(file),
   },
   {
     label: 'pytest_skip',
-    re: /@pytest\.mark\.skip(?:if)?\b|\bpytest\.skip\s*\(/,
+    re: /^\s*(?:@pytest\.mark\.skip(?:if)?\b|pytest\.skip\s*\()/,
+    matchesFile: (file) =>
+      /(?:^|\/)test_[^/]+\.py$|_test\.py$/i.test(file) ||
+      UNDER_TEST_DIR_RE.test(file),
   },
   {
     label: 'junit_disabled',
-    re: /@(?:Disabled|Ignore)\b/,
+    re: /^\s*@(?:Disabled|Ignore)\b/,
+    matchesFile: (file) =>
+      /(?:Tests?|Spec)\.(?:java|kt|kts|scala)$/.test(file) ||
+      /(?:^|\/)src\/test\//.test(file),
   },
   {
     label: 'rust_ignore',
-    re: /#\[ignore(?:\s*=|\])/,
+    re: /^\s*#\[ignore(?:\s*=|\])/,
+    matchesFile: (file) => file.endsWith('.rs'),
   },
   {
     label: 'go_t_skip',
-    re: /\bt\.Skip(?:f|Now)?\s*\(/,
+    re: /^\s*t\.Skip(?:f|Now)?\s*\(/,
+    matchesFile: (file) => /_test\.go$/.test(file),
   },
 ];
 
 export function detectAddedTestSkips(unifiedDiff: string): string[] {
   const hits = new Set<string>();
+  // `undefined` means a headerless diff (callers may pass a hunk alone);
+  // once a `+++` header is seen, non-test files are skipped per language.
+  let currentFile: string | null | undefined = undefined;
   for (const line of unifiedDiff.split('\n')) {
+    if (line.startsWith('+++ ')) {
+      const raw = line.slice(4).trim();
+      currentFile =
+        raw === '/dev/null' ? null : raw.replace(/^b\//, '') || null;
+      continue;
+    }
     if (!line.startsWith('+') || line.startsWith('+++')) continue;
+    if (currentFile === null) continue;
     const added = line.slice(1);
-    for (const { label, re } of ADDED_SKIP_PATTERNS) {
+    if (/^\s*(?:\/\/|\/\*|\*)/.test(added)) continue;
+    for (const { label, re, matchesFile } of ADDED_SKIP_PATTERNS) {
+      if (currentFile !== undefined && !matchesFile(currentFile)) continue;
       if (re.test(added)) {
         hits.add(label);
       }

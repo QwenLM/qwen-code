@@ -898,7 +898,6 @@ export interface DaemonWorkspaceActions
   /** Branch CI guard (`autofix_ci_guard` capability). */
   getAutofixCiStatus?(
     workspaceId?: string,
-    branch?: string,
   ): Promise<import('@qwen-code/sdk/daemon').DaemonAutofixCiStatus>;
   probeAutofixCi?(
     req?: import('@qwen-code/sdk/daemon').DaemonAutofixCiProbeRequest,

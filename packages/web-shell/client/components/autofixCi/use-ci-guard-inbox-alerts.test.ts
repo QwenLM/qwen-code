@@ -1,12 +1,24 @@
+// @vitest-environment jsdom
 /**
  * @license
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
-import { mapCiGuardStatusToAlert } from './use-ci-guard-inbox-alerts';
+import {
+  CI_GUARD_ALERT_REFRESH_MS,
+  mapCiGuardStatusToAlert,
+  useCiGuardInboxAlerts,
+} from './use-ci-guard-inbox-alerts';
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const BASE_CONFIG: DaemonAutofixCiStatus['config'] = {
   enabled: true,
@@ -126,5 +138,121 @@ describe('mapCiGuardStatusToAlert', () => {
       prNumber: 77,
       prUrl: 'https://github.com/acme/app/pull/77',
     });
+  });
+});
+
+function failingStatus(owner = 'acme', repo = 'app'): DaemonAutofixCiStatus {
+  return {
+    v: 1,
+    available: true,
+    owner,
+    repo,
+    branch: 'main',
+    health: 'failing',
+    config: BASE_CONFIG,
+    lastProbe: {
+      action: 'fix',
+      actionable: true,
+      branch: 'main',
+      tipSha: 'abc123',
+      lastGreenSha: 'def456',
+      checkedAt: '2026-12-19T06:00:00Z',
+      reason: 'Unit tests failed',
+      failure: {
+        runId: 10,
+        runAttempt: 1,
+        runUrl: 'https://github.com/acme/app/actions/runs/10',
+        workflowName: 'CI',
+        headSha: 'abc123',
+        signatureKey: 'ci::unit::test:foo',
+        sig12: 'deadbeef1234',
+        allInfra: false,
+        failedJobs: [],
+      },
+    },
+    openFixPrs: [],
+    recentAttempts: [],
+  };
+}
+
+describe('useCiGuardInboxAlerts', () => {
+  it('routes to the workspace-qualified endpoint with auth, tolerates per-target failures, and refreshes on focus', async () => {
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/workspaces/ws-1/')) {
+        return new Response(JSON.stringify(failingStatus()), { status: 200 });
+      }
+      return new Response('nope', { status: 500 });
+    });
+    const fetcher = mockFetch as unknown as typeof fetch;
+
+    const { result, unmount } = renderHook(() =>
+      useCiGuardInboxAlerts({
+        enabled: true,
+        baseUrl: 'http://daemon/prefix/',
+        token: 'secret-token',
+        targets: [
+          { id: 'ws-1', cwd: '/repo/app' },
+          { id: undefined, cwd: '/repo/primary' },
+        ],
+        restFetch: fetcher,
+      }),
+    );
+
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.alerts).toHaveLength(1);
+    expect(result.current.alerts[0]?.workspaceCwd).toBe('/repo/app');
+    expect(mockFetch.mock.calls.map((call) => String(call[0]))).toEqual([
+      'http://daemon/prefix/workspaces/ws-1/autofix-ci/status',
+      'http://daemon/prefix/autofix-ci/status',
+    ]);
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect((init.headers as Record<string, string>)['Authorization']).toBe(
+      'Bearer secret-token',
+    );
+
+    const callsBeforeFocus = mockFetch.mock.calls.length;
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() =>
+      expect(mockFetch.mock.calls.length).toBeGreaterThan(callsBeforeFocus),
+    );
+
+    unmount();
+  });
+
+  it('polls on the refresh interval and clears state when disabled', async () => {
+    vi.useFakeTimers();
+    const mockFetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify(failingStatus()), { status: 200 }),
+    );
+    const fetcher = mockFetch as unknown as typeof fetch;
+    const { result, rerender } = renderHook(
+      (props: { enabled: boolean }) =>
+        useCiGuardInboxAlerts({
+          enabled: props.enabled,
+          targets: [{ cwd: '/repo/app' }],
+          restFetch: fetcher,
+        }),
+      { initialProps: { enabled: true } },
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.loaded).toBe(true);
+    const initialCalls = mockFetch.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(CI_GUARD_ALERT_REFRESH_MS);
+    });
+    expect(mockFetch.mock.calls.length).toBeGreaterThan(initialCalls);
+
+    rerender({ enabled: false });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.alerts).toEqual([]);
   });
 });

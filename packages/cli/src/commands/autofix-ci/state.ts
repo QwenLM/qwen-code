@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
@@ -13,14 +13,15 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
-  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
+import stripJsonComments from 'strip-json-comments';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   HOSTNAME_RE,
@@ -303,10 +304,44 @@ function parseFixStrategy(
   return fallback;
 }
 
+function readRegularTextFile(filePath: string): string | null {
+  let fd: number;
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | NO_FOLLOW);
+  } catch {
+    return null;
+  }
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile() || st.size > MAX_STATE_BYTES) return null;
+    return readFileSync(fd, 'utf8');
+  } catch {
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function expandQwenHome(raw: string | undefined): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return join(homedir(), '.qwen');
+  if (trimmed === '~') return homedir();
+  if (trimmed.startsWith('~/')) return join(homedir(), trimmed.slice(2));
+  return resolve(trimmed);
+}
+
 function readSettingsCiGuardBlock(
   settingsPath: string,
 ): Record<string, unknown> | null {
-  const parsed = readRegularJsonFile(settingsPath);
+  const raw = readRegularTextFile(settingsPath);
+  if (raw === null) return null;
+  let parsed: unknown;
+  try {
+    const withoutBom = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+    parsed = JSON.parse(stripJsonComments(withoutBom)) as unknown;
+  } catch {
+    return null;
+  }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return null;
   }
@@ -326,9 +361,7 @@ export function loadCiGuardConfig(
   root: string,
   overrides: Partial<CiGuardConfig> = {},
 ): CiGuardConfig {
-  const qwenHome = process.env['QWEN_HOME']?.trim()
-    ? resolve(process.env['QWEN_HOME']!.trim())
-    : join(homedir(), '.qwen');
+  const qwenHome = expandQwenHome(process.env['QWEN_HOME']);
   const userBlock = readSettingsCiGuardBlock(join(qwenHome, 'settings.json'));
   const workspaceBlock = readSettingsCiGuardBlock(
     join(root, '.qwen', 'settings.json'),
@@ -501,7 +534,9 @@ export function writeCiState(statePath: string, state: AutofixCiState): void {
     attempts: state.attempts.slice(-50),
     openFixPrs: state.openFixPrs.slice(-20),
   };
-  atomicWriteFileSync(statePath, `${JSON.stringify(capped, null, 2)}\n`);
+  atomicWriteFileSync(statePath, `${JSON.stringify(capped, null, 2)}\n`, {
+    noFollow: true,
+  });
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -514,13 +549,48 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
+function pidNamespace(): string | null {
+  try {
+    return readlinkSync('/proc/self/ns/pid');
+  } catch {
+    return null;
+  }
+}
+
+interface CiLockToken {
+  pid: number;
+  ns: string | null;
+  at: number;
+  id: string;
+}
+
+function ciLockIsStale(raw: string, mtimeMs: number): boolean {
+  let token: Partial<CiLockToken> | null = null;
+  try {
+    token = JSON.parse(raw) as Partial<CiLockToken>;
+  } catch {
+    // Unreadable: judged by age alone.
+  }
+  const at = typeof token?.at === 'number' ? token.at : mtimeMs;
+  if (Date.now() - at > STALE_LOCK_MS) return true;
+  // A pid only identifies a live process inside its own pid namespace.
+  if (!token || token.ns !== pidNamespace()) return false;
+  return typeof token.pid === 'number' && !isProcessAlive(token.pid);
+}
+
 export async function withCiGuardLock<T>(
   paths: AutofixCiPaths,
   fn: () => T | Promise<T>,
 ): Promise<T> {
   mkdirSync(paths.tmpDir, { recursive: true });
+  const token = JSON.stringify({
+    pid: process.pid,
+    ns: pidNamespace(),
+    at: Date.now(),
+    id: randomUUID(),
+  } satisfies CiLockToken);
   let acquired = false;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const fd = openSync(
         paths.lockPath,
@@ -528,10 +598,7 @@ export async function withCiGuardLock<T>(
         0o600,
       );
       try {
-        writeFileSync(
-          fd,
-          JSON.stringify({ pid: process.pid, at: new Date().toISOString() }),
-        );
+        writeFileSync(fd, token);
       } finally {
         closeSync(fd);
       }
@@ -539,32 +606,23 @@ export async function withCiGuardLock<T>(
       break;
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== 'EEXIST') throw err;
-      // Check for stale lock from a dead process or past stale threshold.
-      let stale = false;
+      let held = '';
+      let mtimeMs = Date.now();
       try {
         const st = statSync(paths.lockPath);
-        if (Date.now() - st.mtimeMs > STALE_LOCK_MS) {
-          stale = true;
-        } else {
-          const content = readRegularJsonFile(paths.lockPath) as {
-            pid?: number;
-          } | null;
-          if (
-            content &&
-            typeof content.pid === 'number' &&
-            !isProcessAlive(content.pid)
-          ) {
-            stale = true;
-          }
-        }
+        mtimeMs = st.mtimeMs;
+        held = readFileSync(paths.lockPath, 'utf8');
       } catch {
-        stale = true;
+        continue; // Released meanwhile.
       }
-      if (stale) {
+      if (ciLockIsStale(held, mtimeMs)) {
+        // Only break the exact stale token we judged; a fresh lock that
+        // replaced it meanwhile must stay untouched.
         try {
-          unlinkSync(paths.lockPath);
+          const current = readFileSync(paths.lockPath, 'utf8');
+          if (current === held) unlinkSync(paths.lockPath);
         } catch {
-          // Another process raced to remove it.
+          // Another process raced to remove or replace it.
         }
         continue;
       }
@@ -584,9 +642,11 @@ export async function withCiGuardLock<T>(
     return await fn();
   } finally {
     try {
-      rmSync(paths.lockPath, { force: true });
+      if (readFileSync(paths.lockPath, 'utf8') === token) {
+        unlinkSync(paths.lockPath);
+      }
     } catch {
-      // Best-effort cleanup.
+      // Already gone or replaced.
     }
   }
 }
@@ -617,7 +677,11 @@ export function parseGitHubRemoteUrl(
   // HTTPS / SSH URL: https://github.com/owner/repo.git
   try {
     const url = new URL(trimmed);
-    const host = normalizeGhHostForUrl(url.host);
+    const hostPart =
+      (url.protocol === 'http:' || url.protocol === 'https:') && url.port
+        ? `${url.hostname}:${url.port}`
+        : url.hostname;
+    const host = normalizeGhHostForUrl(hostPart);
     const segments = url.pathname
       .replace(/^\/+|\/+$/g, '')
       .replace(/\.git$/i, '')
@@ -636,10 +700,17 @@ export function parseGitHubRemoteUrl(
 
 export function resolveGitHubRepo(
   root: string,
-  opts: { repo?: string; host?: string; remote?: string } = {},
+  opts: { repo?: string; host?: string } = {},
 ): ResolvedGitHubRepo {
-  const remoteCandidates = opts.remote ? [opts.remote] : ['upstream', 'origin'];
-  let matchedRemote = 'origin';
+  const existingRemotes = listGitRemotes(root);
+  const preferred = ['upstream', 'origin'].filter((name) =>
+    existingRemotes.includes(name),
+  );
+  const remoteCandidates = [
+    ...preferred,
+    ...existingRemotes.filter((name) => !preferred.includes(name)),
+  ];
+  let matchedRemote = remoteCandidates[0] ?? 'origin';
   let fromRemote: { host: string; owner: string; repo: string } | null = null;
   for (const name of remoteCandidates) {
     const url = gitOpt('-C', root, 'remote', 'get-url', name);
