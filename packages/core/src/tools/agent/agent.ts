@@ -88,6 +88,7 @@ import {
   getCurrentAgentDisallowedTools,
   getCurrentAgentId,
   isTopLevelSession,
+  runOutsideAgentContext,
   runWithAgentContext,
   runWithAgentLaunchPromptId,
   spawnBlockReason,
@@ -1039,14 +1040,13 @@ export class AgentTool extends BaseDeclarativeTool<AgentParams, ToolResult> {
       this.availableSubagents = BuiltinAgentRegistry.getBuiltinAgents();
       this.updateDescriptionAndSchema();
     } finally {
-      // Update the client with the new tools. A teammate's derived Config
-      // resolves to the leader's client, and a schema such as send_message's
-      // reads the ambient teammate scope, so rebuilding here inside a
-      // teammate's context would write the teammate view into the leader's
-      // declarations.
+      // Derived configs share the parent's client. Rebuild its declarations
+      // without the agent's model (read_file) or teammate identity (send_message).
       const llmClient = this.config.getLlmClient();
       if (llmClient) {
-        await runOutsideTeammateIdentity(() => llmClient.setTools());
+        await runOutsideAgentContext(() =>
+          runOutsideTeammateIdentity(() => llmClient.setTools()),
+        );
       }
     }
   }

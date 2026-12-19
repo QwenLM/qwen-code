@@ -25,6 +25,7 @@ import type {
   AgentTaskRegistration,
   ResidentBackgroundAgent,
 } from '../../agents/background-tasks.js';
+import { ReadFileTool } from '../read-file.js';
 import { ToolNames } from '../tool-names.js';
 import {
   backgroundFixAt,
@@ -76,6 +77,8 @@ import {
   runWithAgentContext,
   runWithAgentDisallowedTools,
   runWithAgentLaunchPromptId,
+  getRuntimeContentGenerator,
+  runWithRuntimeContentGenerator,
 } from '../../agents/runtime/agent-context.js';
 import { runWithToolApiTiming } from '../../telemetry/tool-duration.js';
 import {
@@ -2349,6 +2352,31 @@ describe('AgentTool', () => {
         }),
       ).toBeNull();
       expect(agentTool.getAvailableSubagentNames()).toEqual(['test-agent']);
+    });
+
+    it('keeps the parent read_file schema across a video agent refresh', async () => {
+      const main = { video: false };
+      config.getEffectiveInputModalities = () =>
+        getRuntimeContentGenerator()?.contentGeneratorConfig.modalities ?? main;
+      const tool = new ReadFileTool(config);
+      const first = tool.schema;
+      expect(first.description).not.toContain('watch a video');
+      const publish = vi.fn();
+      vi.mocked(config.getLlmClient).mockReturnValue({
+        setTools: async () => publish(tool.schema),
+      } as unknown as ReturnType<Config['getLlmClient']>);
+      const fast = {
+        contentGenerator: {} as ReturnType<Config['getContentGenerator']>,
+        contentGeneratorConfig: { model: 'fast', modalities: { video: true } },
+      };
+      await runWithRuntimeContentGenerator(fast, async () => {
+        await agentTool.refreshSubagents();
+        expect(tool.schema.description).toContain('watch a video');
+      });
+      expect(publish).toHaveBeenCalledWith(first);
+      main.video = true;
+      await agentTool.refreshSubagents();
+      expect(publish).toHaveBeenLastCalledWith(tool.schema);
     });
 
     it('rebuilds the client declarations outside a teammate scope', async () => {
