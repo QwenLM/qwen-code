@@ -151,7 +151,11 @@ describe('createServeApp', () => {
             createdAt: '2026-05-17T12:00:00.000Z',
             clientCount: 1,
             hasActivePrompt: false,
-            prs: [{ number: 9500, url: 'https://github.com/o/r/pull/9500' }],
+            prs: [
+              { number: 9500, url: 'https://github.com/o/r/pull/9500' },
+              { number: 9501, url: 'https://github.com/o/r/pull/9501' },
+              { number: 9501, url: 'https://github.com/o/other/pull/9501' },
+            ],
           },
         ],
       });
@@ -165,9 +169,9 @@ describe('createServeApp', () => {
       );
     });
 
-    it('dedupes by number on merge, keeping the live spelling of the same PR', async () => {
+    it('dedupes the same PR on merge, keeping the live spelling', async () => {
       // Overlap is the common production case (a route binding is persisted
-      // AND enters the live entry). Without the number-keyed filter the
+      // AND enters the live entry). Without the identity check the
       // merged list duplicates the number and the badge renders `#9517 +1`
       // for a one-PR session. The two spellings name the SAME PR (canonical
       // urls are equal — a query is a cache-buster), so the live spelling
@@ -414,67 +418,87 @@ describe('createServeApp', () => {
       ]);
     });
 
-    it('attaches the snapshot of the url-matched entry, not a same-numbered duplicate', async () => {
-      // A hand-edited sidecar can hold two entries with one number (the
-      // reader validates shape, not uniqueness); the live binding must find
-      // its own entry by url, not whichever one comes last.
-      const id = '550e8400-e29b-41d4-a716-44665544a007';
-      await writeStoredSession({
-        sessionId: id,
-        cwd: WS_BOUND,
-        timestamp: '2026-05-17T12:00:00.000Z',
-        prompt: 'stored prompt',
-        mtime: new Date('2026-05-17T12:00:05.000Z'),
-      });
-      const service = new SessionService(WS_BOUND);
-      const sidecarPath = service.getPrSessionPathForArchiveState(id, 'active');
-      const issues = [
-        { number: 7, url: 'https://github.com/repo-a/o/issues/7' },
-      ];
-      await writeSessionPrs(sidecarPath, [
-        {
+    it.each([
+      { persisted: 'ab', live: 'a' },
+      { persisted: 'ab', live: 'ba' },
+      { persisted: 'a', live: 'ab' },
+    ])(
+      'keeps same-numbered PRs and their own snapshots (sidecar $persisted, live $live)',
+      async ({ persisted, live }) => {
+        // A hand-edited sidecar may contain the same PR number in two repos.
+        const id = '550e8400-e29b-41d4-a716-44665544a007';
+        await writeStoredSession({
+          sessionId: id,
+          cwd: WS_BOUND,
+          timestamp: '2026-05-17T12:00:00.000Z',
+          prompt: 'stored prompt',
+          mtime: new Date('2026-05-17T12:00:05.000Z'),
+        });
+        const service = new SessionService(WS_BOUND);
+        const sidecarPath = service.getPrSessionPathForArchiveState(
+          id,
+          'active',
+        );
+        const issues = [
+          { number: 7, url: 'https://github.com/repo-a/o/issues/7' },
+        ];
+        const b = 'https://github.com/repo-b/o/pull/42';
+        const liveA = 'https://github.com/REPO-A/o/pull/42/?view=1';
+        const snapshot = {
+          state: 'merged' as const,
+          activity: { observedAt: '2026-05-17T12:01:00.000Z' },
+          issues,
+        };
+        const storedA = {
           number: 42,
           url: 'https://github.com/repo-a/o/pull/42',
           createdAt: '2026-05-17T12:00:01.000Z',
-          state: 'merged',
-          issues,
-        },
-        {
+          ...snapshot,
+        };
+        const storedB = {
           number: 42,
-          url: 'https://github.com/repo-b/o/pull/42',
+          url: b,
           createdAt: '2026-05-17T12:00:02.000Z',
-        },
-      ]);
-      invalidateWorkspaceSessionListCache({
-        runtimeBaseDir: new Storage(WS_BOUND).getRuntimeBaseDir(),
-        workspaceCwd: WS_BOUND,
-        archiveStates: ['active'],
-      });
-      const bridge = fakeBridge({
-        listImpl: () => [
+        };
+        await writeSessionPrs(
+          sidecarPath,
+          persisted === 'ab' ? [storedA, storedB] : [storedA],
+        );
+        invalidateWorkspaceSessionListCache({
+          runtimeBaseDir: new Storage(WS_BOUND).getRuntimeBaseDir(),
+          workspaceCwd: WS_BOUND,
+          archiveStates: ['active'],
+        });
+        const bridge = fakeBridge({
+          listImpl: () => [
+            {
+              sessionId: id,
+              workspaceCwd: WS_BOUND,
+              createdAt: '2026-05-17T12:00:00.000Z',
+              clientCount: 1,
+              hasActivePrompt: false,
+              prs: Array.from(live, (repo) => ({
+                number: 42,
+                url: repo === 'a' ? liveA : b,
+                state: 'open' as const,
+              })),
+            },
+          ],
+        });
+
+        const result = await listWorkspaceSessionsForResponse(bridge, WS_BOUND);
+
+        const merged = result.sessions.find((s) => s.sessionId === id);
+        expect(merged?.prs).toEqual([
+          { number: 42, url: liveA, ...snapshot },
           {
-            sessionId: id,
-            workspaceCwd: WS_BOUND,
-            createdAt: '2026-05-17T12:00:00.000Z',
-            clientCount: 1,
-            hasActivePrompt: false,
-            prs: [{ number: 42, url: 'https://github.com/repo-a/o/pull/42' }],
+            number: 42,
+            url: b,
+            ...(live.includes('b') ? { state: 'open' } : {}),
           },
-        ],
-      });
-
-      const result = await listWorkspaceSessionsForResponse(bridge, WS_BOUND);
-
-      const merged = result.sessions.find((s) => s.sessionId === id);
-      expect(merged?.prs).toEqual([
-        {
-          number: 42,
-          url: 'https://github.com/repo-a/o/pull/42',
-          state: 'merged',
-          issues,
-        },
-      ]);
-    });
+        ]);
+      },
+    );
 
     it('serves the persisted entry while a cross-repo re-bind is in flight', async () => {
       // The same number in another repository is another PR. The sidecar is
@@ -619,6 +643,8 @@ describe('createServeApp', () => {
             hasActivePrompt: false,
             prs: [
               { number: 1, url: 'https://github.com/o/r/pull/1' },
+              // Two spellings of the old PR are still a single rebind.
+              { number: 5, url: 'https://github.com/REPO-A/r/pull/5/?v=1' },
               {
                 number: 5,
                 url: 'https://github.com/repo-a/r/pull/5',

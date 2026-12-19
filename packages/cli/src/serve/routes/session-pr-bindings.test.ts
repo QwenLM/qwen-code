@@ -15,6 +15,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   PR_BINDING_ROLES as CORE_PR_BINDING_ROLES,
   upsertSessionPr,
+  writeSessionPrs,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
@@ -1144,6 +1145,31 @@ describe('GET /sessions/pr-bindings', () => {
     const body = await fetchBindings([makeEntry(makeRuntime(cwd))]);
 
     expect(body).toEqual({ bindings: [], partial: false });
+  });
+
+  it('keeps distinct live bindings when the sidecar already has same-numbered PRs', async () => {
+    const cwd = await makeWorkspace();
+    await seedTranscript(cwd, SESSION_A);
+    const prPath = await seedBinding(cwd, SESSION_A, []);
+    const pr = (repo: string) => ({
+      number: 5,
+      url: `https://github.com/acme/${repo}/pull/5`,
+    });
+    await writeSessionPrs(
+      prPath,
+      ['a', 'b'].map((repo) => ({
+        ...pr(repo),
+        createdAt: '2026-05-17T12:00:00.000Z',
+      })),
+    );
+    liveSessions.set(cwd, [
+      liveSummary(cwd, SESSION_A, { prs: [pr('B'), pr('c')] }),
+    ]);
+
+    const body = await fetchBindings([makeEntry(makeRuntime(cwd))]);
+    expect(body.bindings[0]?.prs.map((entry) => entry.url)).toEqual(
+      ['a', 'b', 'c'].map((repo) => pr(repo).url),
+    );
   });
 
   it('does not resurrect a PR replaced by a same-number rebind', async () => {

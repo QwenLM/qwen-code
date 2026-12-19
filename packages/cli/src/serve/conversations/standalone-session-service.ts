@@ -106,6 +106,10 @@ import {
 } from '../server/session-list-etag.js';
 import { runWithConcurrency } from '../concurrency.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
+import {
+  indexSessionPrs,
+  unmatchedSessionPrs,
+} from '../server/session-pr-merge.js';
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import {
   createWorkspaceRuntimeSessionService,
@@ -672,14 +676,19 @@ function mergeLiveStandaloneSummary(
     isArchived: false,
   };
   if (persisted.prs || live.prs) {
-    const livePrs = live.prs ?? [];
-    merged.prs = [
-      ...(persisted.prs ?? []).filter(
-        (persistedPr) =>
-          !livePrs.some((livePr) => livePr.number === persistedPr.number),
-      ),
-      ...livePrs,
-    ];
+    const stored = indexSessionPrs(persisted.prs);
+    const livePrs = indexSessionPrs(live.prs);
+    // Preserve binding order for the badge. A one-to-one rebind still
+    // takes its live URL, in the original sidecar slot.
+    merged.prs = Array.from(stored.byKey, ([key, pr]) => {
+      const match = livePrs.byKey.get(key);
+      if (match) return match;
+      if (stored.soleByNumber.get(pr.number)) {
+        return livePrs.soleByNumber.get(pr.number) ?? pr;
+      }
+      return pr;
+    });
+    merged.prs.push(...unmatchedSessionPrs(livePrs, stored));
   }
   return merged;
 }

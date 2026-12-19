@@ -35,6 +35,7 @@ import { InvalidSessionMetadataError } from '@qwen-code/acp-bridge/bridgeErrors'
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
 import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
+import { indexSessionPrs } from '../server/session-pr-merge.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { safeBody } from '../server/request-helpers.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
@@ -381,7 +382,7 @@ export async function scanWorkspaceBindings(
   // Bindings the bridge holds but no sidecar has yet (the metadata route
   // updates the bridge before persisting the sidecar; the write can fail)
   // are still bindings: a session without a row gets one from the live
-  // summary, and a non-empty row gains the PR numbers it lacks under the
+  // summary, and a non-empty row gains missing bindings under the
   // same cap rule as the session list's merge — only while the persisted
   // list is below SESSION_PR_LIST_LIMIT, then trimmed to the newest. An
   // empty row is an observed unbind and stays a tombstone.
@@ -392,15 +393,15 @@ export async function scanWorkspaceBindings(
       if (row.prs.length === 0 || row.prs.length >= SESSION_PR_LIST_LIMIT) {
         continue;
       }
-      // Keyed by PR number alone, like the session list's merge: the sidecar
-      // writers replace an entry by number when it is re-bound to another
-      // repository, so a bridge-held entry whose number the sidecar already
-      // carries is either the same PR or the one that rebind replaced (the
-      // bridge keeps the stale entry) — never a second binding to append.
-      const known = new Set(row.prs.map((pr) => pr.number));
-      row.prs.push(
-        ...projectPrs(summary.prs.filter((pr) => !known.has(pr.number))),
-      );
+      const known = indexSessionPrs(row.prs);
+      const additions = [];
+      for (const [key, pr] of indexSessionPrs(summary.prs).byKey) {
+        // Unlike a display row, this is an event delivery target. A single
+        // durable URL can supersede a stale live one even if both are live.
+        if (known.soleByNumber.get(pr.number) || known.byKey.has(key)) continue;
+        additions.push(pr);
+      }
+      row.prs.push(...projectPrs(additions));
       row.prs = row.prs.slice(-SESSION_PR_LIST_LIMIT);
       continue;
     }

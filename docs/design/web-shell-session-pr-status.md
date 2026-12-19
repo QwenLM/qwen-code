@@ -63,6 +63,8 @@ Crossing the `compactShell` breakpoint or re-expanding the desktop sidebar close
 
 ### Catalog sync and lightweight refresh
 
+The daemon matches catalog PRs by number and canonical URL. When either list has multiple repositories for a number, each PR keeps its own status, activity and linked issues. A one-to-one rebind keeps the persisted URL in the workspace catalog and the live URL in standalone details. A full catalog sidecar still prevents live-only additions.
+
 `SessionCatalogStore` exposes synchronous cache lookup (`peekSessionSummary`, ranking pages by last server/metadata commit sequence first — a retained page is last-known-good even when its latest refresh failed or an in-flight refresh marks it stale, so health and `updatedAt` only break ties within the same sequence) and workspace page-commit subscription (`subscribeWorkspacePages`, excluding `applyLiveState` ticks, whose cadence is the configurable `SESSION_LIVE_STATE_POLL_MS` — 5 s by default with a 1 s floor, the same default/floor the daemon advertises on `/capabilities`) without scheduling extra requests. `useSessionPrHeaderSync` coordinates three behaviors for the active session:
 
 1. **Synchronous seed (workspace sessions)**: on logical session switch, seed `currentSessionSummary` from the existing catalog cache in the same layout pass as the title seed, so mobile headers and newly collapsed desktop sidebars show PR state immediately without waiting for `/status`.
