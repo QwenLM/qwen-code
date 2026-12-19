@@ -154,6 +154,21 @@ button.dayRow {
   min-width: 0;
 }
 
+.heroActions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dimensionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .heroLabel {
   font-size: var(
     --web-shell-text-xs,

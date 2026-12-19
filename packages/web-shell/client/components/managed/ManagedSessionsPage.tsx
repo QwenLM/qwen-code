@@ -4655,6 +4655,11 @@ function ManagedSessionsContent({
       loading={listLoading}
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
+      statusContext={
+        provider.status
+          ? { provider, clientId, onSelectSession: openSession }
+          : undefined
+      }
     >
       {page}
     </ManagedStandaloneSidebar>

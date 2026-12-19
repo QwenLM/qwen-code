@@ -29,6 +29,8 @@ import { useTouchSidebarActions } from '../sidebar/use-touch-sidebar-actions';
 import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import { Button } from '../ui/button';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
+import type { ManagedAgentProvider } from './managed-agent-provider';
+import { useManagedStatusLauncher } from './status/ManagedStatusLauncher';
 
 export const ManagedGatewayContext = createContext(false);
 export const ManagedSheetContext = createContext(false);
@@ -44,6 +46,7 @@ export function ManagedStandaloneSidebar({
   loading,
   open,
   onOpenChange,
+  statusContext,
 }: {
   navigation: ReactNode;
   children: ReactNode;
@@ -55,7 +58,18 @@ export function ManagedStandaloneSidebar({
   loading: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  statusContext?: {
+    provider: ManagedAgentProvider;
+    clientId: string;
+    onSelectSession?: (sessionId: string) => void;
+  };
 }) {
+  const statusSlot = useManagedStatusLauncher({
+    enabled: Boolean(statusContext?.provider.status),
+    provider: statusContext?.provider,
+    clientId: statusContext?.clientId ?? '',
+    onSelectSession: statusContext?.onSelectSession,
+  });
   const { t } = useI18n();
   const theme = useTheme();
   const id = useId();
@@ -222,8 +236,10 @@ export function ManagedStandaloneSidebar({
               list
             )}
           </div>
+          {!folded && statusSlot?.footer}
           {folded && (
-            <div className="mt-auto flex justify-center pt-2">
+            <div className="mt-auto flex flex-col items-center gap-1 pt-2">
+              {statusSlot?.collapsed}
               <FontSizeQuickSwitcher
                 compact
                 buttonClassName={sidebarStyles.collapseButton}
@@ -252,8 +268,10 @@ export function ManagedStandaloneSidebar({
             <MenuIcon />
           </Button>
         )}
+        {compact && statusSlot?.mobileAlert}
         {children}
       </div>
+      {statusSlot?.dialog}
     </div>
   );
 }

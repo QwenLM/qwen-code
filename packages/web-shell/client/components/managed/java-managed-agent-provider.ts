@@ -193,6 +193,29 @@ export function createJavaManagedAgentProvider(
     return { sessionId: result.sessionId };
   }
   return {
+    status: {
+      getSummary: (query, request) =>
+        client.getStatusSummary(query, request.signal),
+      queryUsage: (query, request) =>
+        client.queryStatusUsage(query, request.signal),
+      queryPerformance: (query, request) =>
+        client.queryStatusPerformance(query, request.signal),
+      querySessions: (query, request) =>
+        client.queryStatusSessions(query, request.signal),
+      queryIncidents: (query, request) =>
+        client.queryStatusIncidents(query, request.signal),
+      retryChannelDeliveries: (request, command) =>
+        client.retryStatusChannelDeliveries(
+          {
+            channelId: request.channelId,
+            ...(request.deliveryIds === undefined
+              ? {}
+              : { deliveryIds: request.deliveryIds }),
+            idempotencyKey: command.idempotencyKey,
+          },
+          command.signal,
+        ),
+    },
     sideQueries: {
       context: (sessionId, options) =>
         client.sideQueryContext(sessionId, options.signal),

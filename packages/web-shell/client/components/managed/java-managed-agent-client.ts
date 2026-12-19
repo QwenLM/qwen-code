@@ -37,6 +37,20 @@ import type {
   ManagedSideQueryCreate,
   ManagedSideQueryPage,
 } from './managed-side-query-types';
+import type {
+  ManagedStatusChannelRetryRequest,
+  ManagedStatusChannelRetryResult,
+  ManagedStatusIncidentsQuery,
+  ManagedStatusIncidentsResponse,
+  ManagedStatusPerformanceQuery,
+  ManagedStatusPerformanceResponse,
+  ManagedStatusSessionsQuery,
+  ManagedStatusSessionsResponse,
+  ManagedStatusSummary,
+  ManagedStatusSummaryQuery,
+  ManagedStatusUsageQuery,
+  ManagedStatusUsageResponse,
+} from './status/managed-status-types';
 import { nextFrameBoundary, parseEventFrameFields } from './managed-sse-fields';
 
 type Schemas = components['schemas'];
@@ -1474,6 +1488,82 @@ export class JavaManagedAgentClient {
     return this.post<
       import('./use-managed-user-messages').ManagedUserMessageSnapshot
     >('/user-messages/command', { sessionId, command, idempotencyKey }, signal);
+  }
+
+  getStatusSummary(
+    query: ManagedStatusSummaryQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusSummary> {
+    return this.postWithTimeout('/status/summary', query, signal);
+  }
+
+  queryStatusUsage(
+    query: ManagedStatusUsageQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusUsageResponse> {
+    return this.postWithTimeout('/status/usage/query', query, signal);
+  }
+
+  queryStatusPerformance(
+    query: ManagedStatusPerformanceQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusPerformanceResponse> {
+    return this.postWithTimeout('/status/performance/query', query, signal);
+  }
+
+  queryStatusSessions(
+    query: ManagedStatusSessionsQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusSessionsResponse> {
+    return this.postWithTimeout('/status/sessions/query', query, signal);
+  }
+
+  queryStatusIncidents(
+    query: ManagedStatusIncidentsQuery,
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusIncidentsResponse> {
+    return this.postWithTimeout('/status/incidents/query', query, signal);
+  }
+
+  retryStatusChannelDeliveries(
+    request: ManagedStatusChannelRetryRequest & { idempotencyKey: string },
+    signal?: AbortSignal,
+  ): Promise<ManagedStatusChannelRetryResult> {
+    return this.postWithTimeout(
+      '/status/channel-deliveries/retry',
+      request,
+      signal,
+    );
+  }
+
+  private async postWithTimeout<T>(
+    path: string,
+    body: unknown,
+    signal?: AbortSignal,
+    timeoutMs = 15_000,
+  ): Promise<T> {
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+    const controller = new AbortController();
+    const onAbort = () =>
+      controller.abort(
+        signal?.reason ?? new DOMException('Aborted', 'AbortError'),
+      );
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(
+      () =>
+        controller.abort(
+          new DOMException('Status request timed out', 'TimeoutError'),
+        ),
+      timeoutMs,
+    );
+    try {
+      return await this.post<T>(path, body, controller.signal);
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   private async post<T>(
