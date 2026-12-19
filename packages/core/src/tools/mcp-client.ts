@@ -35,6 +35,8 @@ import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
 import { McpToolsRefresh } from './mcp-tools-refresh.js';
+import { connectWithLegacyFallback } from './mcp-legacy-fallback.js';
+import { McpListenKeeper } from './mcp-listen-keeper.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
 import {
   collectExpandedMcpSecretValues,
@@ -467,8 +469,10 @@ export type McpVersionNegotiation =
   | { mode: 'auto'; probe: { timeoutMs: number } };
 
 /**
- * External stdio clients negotiate automatically only when explicitly opted
- * in. Internal, remote, and default stdio transports stay on legacy.
+ * External stdio and Streamable HTTP clients negotiate automatically only when
+ * explicitly opted in. Internal, SSE, TCP, and default transports stay on
+ * legacy. A config with several endpoints is judged by the one the transport
+ * uses: `httpUrl`, then `url`, `tcp`, and `command`.
  */
 export function mcpVersionNegotiationFor(
   cfg: MCPServerConfig,
@@ -476,17 +480,20 @@ export function mcpVersionNegotiationFor(
   if (
     cfg.versionNegotiation !== 'auto' ||
     isSdkMcpServerConfig(cfg) ||
-    !cfg.command ||
-    cfg.httpUrl ||
-    cfg.url ||
-    cfg.tcp
+    !(cfg.httpUrl || (cfg.command && !cfg.url && !cfg.tcp))
   ) {
     return { mode: 'legacy' };
   }
   const discoveryTimeoutMs = discoveryTimeoutFor(cfg);
+  // A stdio fallback starts the session process cold. An HTTP one reaches the
+  // server that is already running, so it may keep half the budget, which also
+  // leaves a probe within the 5s remote default.
+  const fallbackHeadroomMs = cfg.httpUrl
+    ? discoveryTimeoutMs / 2
+    : MCP_VERSION_NEGOTIATION_FALLBACK_HEADROOM_MS;
   const probeTimeoutMs = Math.min(
     MCP_VERSION_NEGOTIATION_PROBE_TIMEOUT_MS,
-    discoveryTimeoutMs - MCP_VERSION_NEGOTIATION_FALLBACK_HEADROOM_MS,
+    discoveryTimeoutMs - fallbackHeadroomMs,
   );
   if (probeTimeoutMs <= 0) {
     return { mode: 'legacy' };
@@ -608,6 +615,10 @@ export class McpClient {
   private unlistenDirectories?: Unsubscribe;
   /** Re-lists tools on `notifications/tools/list_changed`; one per connection. */
   private toolsRefresh?: McpToolsRefresh;
+  /** Reopens a 2026-07-28 connection's listen stream; one per connection. */
+  private listenKeeper?: McpListenKeeper;
+  /** Tells a connect attempt that a later `connect()` replaced it. */
+  private connectAttempts = 0;
   /** How the last discovery listed tools, so that a refresh lists the same way. */
   private lastToolsListing?: {
     cliConfig: Config;
@@ -687,6 +698,9 @@ export class McpClient {
    */
   async connect(): Promise<void> {
     this.isDisconnecting = false;
+    const attempt = ++this.connectAttempts;
+    this.listenKeeper?.stop();
+    this.listenKeeper = undefined;
     this.unlistenDirectories?.();
     this.unlistenDirectories = undefined;
     invocationContextClients.delete(this.client);
@@ -748,8 +762,10 @@ export class McpClient {
         // On a 2026-07-28 connection the SDK also reports errors it recovers
         // from (a stdout line it skips, a stream it reopens, a listen stream
         // it could not open); that connection ends when its transport closes,
-        // which `onclose` handles. The SDK reports a failed listen open inside
-        // its `connect()`, before `modernConnection` is set, so ask it too.
+        // which `onclose` handles, or when its listen stream cannot be
+        // reopened, which `listenKeeper` reports. The SDK reports a failed
+        // listen open inside its `connect()`, before `modernConnection` is
+        // set, so ask it too.
         if (
           !this.modernConnection &&
           this.client.getProtocolEra?.() !== 'modern'
@@ -767,21 +783,14 @@ export class McpClient {
         if (this.isDisconnecting || !this.modernConnection) {
           return;
         }
-        // Recorded in place of any earlier error on this connection, which the
-        // SDK had recovered from; the stderr tail explains a crash better.
-        const closed = enrichErrorWithStderr(
-          undefined,
-          attemptTransport,
-          'Connection closed',
+        // The stderr tail explains a crash better than any earlier error.
+        this.connectionLost(
+          enrichErrorWithStderr(
+            undefined,
+            attemptTransport,
+            'Connection closed',
+          ),
         );
-        this.lastTransportError = closed.error;
-        if (this.publishesMcpStatus) {
-          recordMCPServerLastError(this.serverName, closed.message);
-        }
-        debugLogger.error(
-          `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, closed.message)}`,
-        );
-        this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
 
       this.unlistenDirectories = bindWorkspaceRoots(
@@ -789,9 +798,25 @@ export class McpClient {
         this.workspaceContext,
       );
 
-      await this.client.connect(this.transport, {
-        timeout: this.serverConfig.timeout,
-      });
+      await connectWithLegacyFallback(
+        this.client,
+        attemptTransport,
+        { timeout: this.serverConfig.timeout },
+        async (probeError) => {
+          const superseded = () =>
+            this.isDisconnecting || attempt !== this.connectAttempts;
+          if (superseded()) throw probeError;
+          // Creating an OAuth transport can refresh a token, which takes time.
+          const fresh = await this.createTransport();
+          if (superseded()) {
+            await fresh.close().catch(() => {});
+            throw probeError;
+          }
+          attemptTransport = fresh;
+          this.transport = fresh;
+          return fresh;
+        },
+      );
       // A 2026-07-28 `connect()` resolves even when the transport closed
       // while it waited for the listen stream to be acknowledged.
       if (transportClosed) {
@@ -802,6 +827,7 @@ export class McpClient {
       bindInvocationContextPolicy(this.client, this.transport);
 
       this.updateStatus(MCPServerStatus.CONNECTED);
+      this.keepListenStreamOpen(attemptTransport);
     } catch (error) {
       this.unlistenDirectories?.();
       this.unlistenDirectories = undefined;
@@ -1067,6 +1093,8 @@ export class McpClient {
     }
     this.isDisconnecting = true;
     this.toolsRefresh?.close();
+    this.listenKeeper?.stop();
+    this.listenKeeper = undefined;
     this.unlistenDirectories?.();
     this.unlistenDirectories = undefined;
     if (this.transport) {
@@ -1208,6 +1236,50 @@ export class McpClient {
       return;
     }
     updateMCPServerStatus(this.serverName, status);
+  }
+
+  /**
+   * Marks a 2026-07-28 connection lost. Recorded in place of any earlier error
+   * on it, which the SDK had recovered from.
+   */
+  private connectionLost(lost: { message: string; error: Error }): void {
+    this.lastTransportError = lost.error;
+    if (this.publishesMcpStatus) {
+      recordMCPServerLastError(this.serverName, lost.message);
+    }
+    debugLogger.error(
+      `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, lost.message)}`,
+    );
+    this.updateStatus(MCPServerStatus.DISCONNECTED);
+  }
+
+  private keepListenStreamOpen(transport: Transport): void {
+    const stream = this.client.autoOpenedSubscription;
+    if (!stream) return;
+    this.listenKeeper = new McpListenKeeper(
+      this.client,
+      stream,
+      this.serverConfig.timeout,
+      {
+        isConnected: () =>
+          this.status === MCPServerStatus.CONNECTED && !this.isDisconnecting,
+        reopened: () => this.toolsListChanged(),
+        refused: (error) =>
+          debugLogger.warn(
+            `MCP server '${this.serverName}' refused to reopen its change stream; its tool changes arrive again after it reconnects: ${redactMcpServerError(this.serverName, getErrorMessage(error))}`,
+          ),
+        lost: (error) => {
+          const message = `Could not reopen the server's change stream: ${getErrorMessage(error)}`;
+          this.connectionLost(
+            enrichErrorWithStderr(
+              new Error(message, { cause: error }),
+              transport,
+              message,
+            ),
+          );
+        },
+      },
+    );
   }
 
   private async createTransport(): Promise<Transport> {
@@ -2783,17 +2855,30 @@ export async function connectToMcpServer(
     );
     activeTransport = transport;
     unlistenDirectories = bindWorkspaceRoots(mcpClient, workspaceContext);
+    let connectedTransport = transport;
     try {
-      await mcpClient.connect(transport, {
-        timeout: mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
-      });
-      bindInvocationContextPolicy(mcpClient, transport);
+      await connectWithLegacyFallback(
+        mcpClient,
+        transport,
+        { timeout: mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC },
+        async () => {
+          connectedTransport = await createTransport(
+            mcpServerName,
+            mcpServerConfig,
+            debugMode,
+            sendSdkMcpMessage,
+          );
+          activeTransport = connectedTransport;
+          return connectedTransport;
+        },
+      );
+      bindInvocationContextPolicy(mcpClient, connectedTransport);
       clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
       return mcpClient;
     } catch (error) {
       unlistenDirectories?.();
       unlistenDirectories = undefined;
-      await transport.close();
+      await connectedTransport.close();
       throw error;
     }
   } catch (error) {
@@ -2883,27 +2968,38 @@ export async function connectToMcpServer(
 
             if (accessToken) {
               // Create transport with runtime OAuth silent refresh
-              const oauthTransport = await createTransportWithOAuth(
-                mcpServerName,
-                mcpServerConfig,
-                {
-                  ...mcpServerConfig.oauth,
-                  clientId:
-                    mcpServerConfig.oauth?.clientId ?? credentials.clientId,
-                },
-                tokenStorage,
-                authProvider,
-              );
+              const createOAuthTransport = () =>
+                createTransportWithOAuth(
+                  mcpServerName,
+                  mcpServerConfig,
+                  {
+                    ...mcpServerConfig.oauth,
+                    clientId:
+                      mcpServerConfig.oauth?.clientId ?? credentials.clientId,
+                  },
+                  tokenStorage,
+                  authProvider,
+                );
+              const oauthTransport = await createOAuthTransport();
               if (oauthTransport) {
                 unlistenDirectories = bindWorkspaceRoots(
                   mcpClient,
                   workspaceContext,
                 );
                 try {
-                  await mcpClient.connect(oauthTransport, {
-                    timeout:
-                      mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
-                  });
+                  await connectWithLegacyFallback(
+                    mcpClient,
+                    oauthTransport,
+                    {
+                      timeout:
+                        mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
+                    },
+                    async (probeError) => {
+                      const fresh = await createOAuthTransport();
+                      if (!fresh) throw probeError;
+                      return fresh;
+                    },
+                  );
                   // Connection successful with OAuth
                   clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                   return mcpClient;
@@ -3031,27 +3127,38 @@ export async function connectToMcpServer(
               );
               if (accessToken) {
                 // Create transport with runtime OAuth silent refresh
-                const oauthTransport = await createTransportWithOAuth(
-                  mcpServerName,
-                  mcpServerConfig,
-                  {
-                    ...mcpServerConfig.oauth,
-                    clientId:
-                      mcpServerConfig.oauth?.clientId ?? credentials.clientId,
-                  },
-                  tokenStorage,
-                  authProvider,
-                );
+                const createOAuthTransport = () =>
+                  createTransportWithOAuth(
+                    mcpServerName,
+                    mcpServerConfig,
+                    {
+                      ...mcpServerConfig.oauth,
+                      clientId:
+                        mcpServerConfig.oauth?.clientId ?? credentials.clientId,
+                    },
+                    tokenStorage,
+                    authProvider,
+                  );
+                const oauthTransport = await createOAuthTransport();
                 if (oauthTransport) {
                   unlistenDirectories = bindWorkspaceRoots(
                     mcpClient,
                     workspaceContext,
                   );
                   try {
-                    await mcpClient.connect(oauthTransport, {
-                      timeout:
-                        mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
-                    });
+                    await connectWithLegacyFallback(
+                      mcpClient,
+                      oauthTransport,
+                      {
+                        timeout:
+                          mcpServerConfig.timeout ?? MCP_DEFAULT_TIMEOUT_MSEC,
+                      },
+                      async (probeError) => {
+                        const fresh = await createOAuthTransport();
+                        if (!fresh) throw probeError;
+                        return fresh;
+                      },
+                    );
                     // Connection successful with OAuth
                     clearMcpOAuthRequirement(mcpServerName, mcpServerConfig);
                     return mcpClient;
