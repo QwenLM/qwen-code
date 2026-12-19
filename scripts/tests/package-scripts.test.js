@@ -3671,6 +3671,15 @@ describe('package scripts', () => {
     },
   );
 
+  it('runs the telemetry regression test before publishing Mobile MCP', () => {
+    const workflow = parse(readWorkflow('.github/workflows/cd-mobile-mcp.yml'));
+    const steps = workflow.jobs['build-and-publish'].steps;
+    const testStep = steps.find((step) => step.name === 'Test');
+    expect(testStep.run.split(/\s+/)).toContain(
+      'test/server-telemetry.test.ts',
+    );
+  });
+
   it('meets npm trusted publishing requirements', () => {
     for (const [workflowPath, jobName, publishStepName] of [
       ['.github/workflows/release.yml', 'publish', 'Publish npm packages'],

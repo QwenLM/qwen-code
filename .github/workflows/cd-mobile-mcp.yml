@@ -67,6 +67,7 @@ jobs:
           test/mobile-ui-dump.test.ts
           test/payload-filter.test.ts
           test/server-payload-filter.test.ts
+          test/server-telemetry.test.ts
 
       - name: 'Publish'
         if: '${{ !inputs.dry_run }}'
