@@ -19,7 +19,11 @@ vi.mock('node:child_process', async (importOriginal) => {
   };
 });
 
-import { ProcessRegistry, ProcessExitError } from './process-registry.js';
+import {
+  ProcessRegistry,
+  ProcessExitError,
+  ProcessTreeExitTimeoutError,
+} from './process-registry.js';
 
 const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
 const PS = '/bin/ps';
@@ -71,6 +75,15 @@ function setSyncProcessTable(stdout: string): void {
     stderr: '',
     stdout,
   });
+}
+
+function buildChain(maxDepth: number): string {
+  const rows = ['1000 1 1000 S 1'];
+  for (let depth = 1; depth <= maxDepth; depth++) {
+    const pid = 1000 + depth;
+    rows.push(`${pid} ${pid - 1} ${pid} S 1`);
+  }
+  return rows.join('\n');
 }
 
 function errno(code: string): NodeJS.ErrnoException {
@@ -419,12 +432,33 @@ describe('ProcessRegistry', () => {
     const terminating = tracked.terminate().catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(10_000);
 
+    await expect(terminating).resolves.toBeInstanceOf(
+      ProcessTreeExitTimeoutError,
+    );
     await expect(terminating).resolves.toMatchObject({
       message: expect.stringContaining(
         'did not exit with its owned process groups within 10000ms',
       ),
     });
     expect(registry.activeProcessCount).toBe(1);
+  });
+
+  it('keeps a failed tree snapshot distinct from a timeout when the deadline expires', async () => {
+    vi.useFakeTimers();
+    setPlatform('linux');
+    setAsyncProcessTable('');
+    const tracked = new ProcessRegistry()
+      .reserve()
+      .attach(fakeChild(1234), { ownsProcessTree: true });
+    vi.spyOn(process, 'kill').mockReturnValue(true);
+    const terminating = tracked.terminate().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(terminating).resolves.toMatchObject({
+      message: expect.stringContaining('process-tree snapshot failed'),
+    });
+    await expect(terminating).resolves.not.toBeInstanceOf(
+      ProcessTreeExitTimeoutError,
+    );
   });
 
   it('does not expand ownership from a reused root pid after root exit', async () => {
@@ -514,6 +548,98 @@ describe('ProcessRegistry', () => {
     await terminating;
     expect(registry.activeProcessCount).toBe(0);
   });
+
+  it.each(['before', 'during'])(
+    'does not allow slot recovery after a timeout if the root exited %s the initial snapshot',
+    async (timing) => {
+      vi.useFakeTimers();
+      setPlatform('linux');
+      setAsyncProcessTable('1234 1 1234 S 1');
+      const registry = new ProcessRegistry();
+      const child = fakeChild(1234);
+      const tracked = registry
+        .reserve()
+        .attach(child, { ownsProcessTree: true });
+      const aliveGroups = new Set([1234]);
+      mockGroupKills(aliveGroups, () => {});
+
+      if (timing === 'before') child.emit('exit', 0, null);
+      const terminating = tracked.terminate().catch((error: unknown) => error);
+      if (timing === 'during') {
+        // Escalation cannot take a synchronous snapshot either.
+        setSyncProcessTable('');
+        tracked.killSync();
+        child.emit('exit', null, 'SIGKILL');
+      }
+      await vi.advanceTimersByTimeAsync(10_000);
+      const failure = await terminating;
+      expect(failure).toMatchObject({
+        message:
+          'ACP child pid=1234 did not exit with its owned process groups within 10000ms (surviving pgids=1234)',
+      });
+      expect(failure).not.toBeInstanceOf(ProcessTreeExitTimeoutError);
+      expect(registry.activeProcessCount).toBe(1);
+
+      aliveGroups.clear();
+      await vi.advanceTimersByTimeAsync(250);
+      await tracked.registryReleased;
+      expect(registry.activeProcessCount).toBe(0);
+    },
+  );
+
+  it.each([
+    ['discarded async refresh', undefined, false],
+    ['unavailable sync refresh', '', false],
+    ['truncated sync refresh', buildChain(33), false],
+    ['non-leader sync refresh', '1000 1 999 S 1', false],
+    ['complete sync refresh', buildChain(1), true],
+  ] as const)(
+    'classifies timeout recovery after a valid initial snapshot with %s',
+    async (_name, syncTable, recoverable) => {
+      vi.useFakeTimers();
+      setPlatform('linux');
+      setAsyncProcessTable(buildChain(1));
+      const registry = new ProcessRegistry();
+      const child = fakeChild(1000);
+      const tracked = registry
+        .reserve()
+        .attach(child, { ownsProcessTree: true });
+      const aliveGroups = new Set([1000, 1001]);
+      const kill = mockGroupKills(aliveGroups, () => {});
+      const terminating = tracked.terminate().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(kill).toHaveBeenCalledWith(-1001, 'SIGTERM');
+
+      if (syncTable === undefined) {
+        // A new group appeared during grace. The root exits while ps runs.
+        mockExecFile.mockImplementationOnce((...args: unknown[]) => {
+          aliveGroups.delete(1000);
+          child.emit('exit', 0, null);
+          (args[3] as StringExecCallback)(null, buildChain(2), '');
+          return new EventEmitter();
+        });
+      } else {
+        setSyncProcessTable(syncTable);
+        tracked.killSync();
+        aliveGroups.delete(1000);
+        child.emit('exit', null, 'SIGKILL');
+      }
+      await vi.advanceTimersByTimeAsync(9_000);
+      const failure = await terminating;
+      if (syncTable === undefined) {
+        expect(kill).not.toHaveBeenCalledWith(-1002, 'SIGKILL');
+      }
+      expect(failure).toMatchObject({
+        message: expect.stringContaining('surviving pgids=1001'),
+      });
+      expect(failure instanceof ProcessTreeExitTimeoutError).toBe(recoverable);
+      expect(registry.activeProcessCount).toBe(1);
+      aliveGroups.clear();
+      await vi.advanceTimersByTimeAsync(250);
+      await tracked.registryReleased;
+      expect(registry.activeProcessCount).toBe(0);
+    },
+  );
 
   it('releases a Linux process group containing only zombies after escalation', async () => {
     vi.useFakeTimers();
@@ -884,8 +1010,38 @@ describe('ProcessRegistry', () => {
     await expect(tracked.terminate()).rejects.toThrow(
       'process-tree cleanup failed',
     );
+    await tracked.registryReleased;
+    await expect(tracked.terminate()).rejects.not.toBeInstanceOf(
+      ProcessTreeExitTimeoutError,
+    );
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
   });
+
+  it.each([true, false])(
+    'distinguishes a late Windows exit after taskkill succeeds or fails (success: %s)',
+    async (success) => {
+      vi.useFakeTimers();
+      setPlatform('win32');
+      const child = fakeChild(1234);
+      mockExecFile.mockImplementation((...args: unknown[]) => {
+        const callback = args[3] as StringExecCallback;
+        callback(success ? null : errno('EACCES'), '', '');
+        return new EventEmitter();
+      });
+      const tracked = new ProcessRegistry()
+        .reserve()
+        .attach(child, { ownsProcessTree: true });
+      const terminating = tracked.terminate().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(10_000);
+      const failure = await terminating;
+      expect(failure).toMatchObject({
+        message: expect.stringContaining('did not exit within 10000ms'),
+      });
+      expect(failure instanceof ProcessTreeExitTimeoutError).toBe(success);
+      child.emit('exit', 0, null);
+      await tracked.registryReleased;
+    },
+  );
 
   it('uses synchronous Windows taskkill before the direct fallback', () => {
     setPlatform('win32');
@@ -914,14 +1070,6 @@ describe('ProcessRegistry', () => {
 
   it('snapshots owned process trees up to depth 32 and rejects depth 33', async () => {
     setPlatform('linux');
-    const buildChain = (maxDepth: number): string => {
-      const rows = ['1000 1 1000 S 1'];
-      for (let depth = 1; depth <= maxDepth; depth++) {
-        const pid = 1000 + depth;
-        rows.push(`${pid} ${pid - 1} ${pid} S 1`);
-      }
-      return rows.join('\n');
-    };
 
     // Exact boundary (depth 32, exceeding the old depth-8 cap): succeeds and
     // signals the deepest process group as well as descendants beyond depth 8.
