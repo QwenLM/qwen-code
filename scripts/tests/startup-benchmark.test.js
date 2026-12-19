@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { runMatrix } from '../startup-benchmark/bun-aot.mjs';
 import {
   makeRunEnvironment,
   parseStrace,
@@ -233,5 +234,87 @@ describe('quantiles', () => {
       p75: 15,
       p95: 19,
     });
+  });
+});
+
+describe('Bun AOT evaluation', () => {
+  it('rotates all five arms, excludes warmups and isolates interactive builds', async () => {
+    const calls = [];
+    const matrix = await runMatrix(
+      {
+        repo: '/repo',
+        bun: '/bun',
+        canary: '/canary',
+        bin: '/plain',
+        interactive: '/ui',
+        rounds: 20,
+        warmup: 2,
+      },
+      async (scenario, name, target, cold) => {
+        calls.push({ scenario, name, target, cold });
+        const n = calls.length;
+        return {
+          ttiMs: n,
+          firstContentMs: n,
+          rssMb: n,
+          screenChanged: false,
+          firstRequestMs: n,
+          totalMs: n,
+          peakRssMb: n,
+          initializeMs: n,
+          sessionNewMs: n,
+          totalToSessionNewMs: n,
+          initRssMb: n,
+        };
+      },
+    );
+    expect(calls).toHaveLength(550);
+    const entries = Object.values(matrix);
+    expect(
+      entries.flatMap((s) => Object.values(s.samples).flat()),
+    ).toHaveLength(500);
+    for (const entry of entries) {
+      expect(entry.order[1]).toEqual([
+        ...entry.order[0].slice(1),
+        entry.order[0][0],
+      ]);
+      expect(entry.order[5]).toEqual(entry.order[0]);
+      expect(entry.samples.node).toHaveLength(20);
+    }
+    expect(matrix.interactiveWarm.samples.node[0].ttiMs).toBe(11);
+    expect(matrix.interactiveWarm.summary.node.ttiMs.n).toBe(20);
+    const first = (scenario, name) =>
+      calls.find((c) => c.scenario === scenario && c.name === name);
+    expect(first('interactiveWarm', 'bun-canary-aot').target.command).toBe(
+      '/ui/qwen-aot',
+    );
+    expect(first('headlessWarm', 'bun-canary-bytecode').target.command).toBe(
+      '/plain/qwen-bytecode',
+    );
+    expect(first('headlessCold', 'node').cold).toBe(true);
+    expect(first('headlessWarm', 'node').cold).toBe(false);
+    expect(first('acpColdFixture', 'bun-canary-jit').target).toEqual({
+      command: '/canary',
+      args: ['--expose-gc', '/repo/dist/cli.js'],
+    });
+  });
+
+  it('records failed measurements without mixing them into successful timings', async () => {
+    const matrix = await runMatrix(
+      {
+        repo: '/repo',
+        bin: '/plain',
+        interactive: '/ui',
+        rounds: 1,
+        warmup: 0,
+      },
+      async () => {
+        throw new Error('worker failed');
+      },
+    );
+    expect(matrix.acpColdEmpty.summary.node).toEqual({ failures: 1 });
+    expect(matrix.acpColdEmpty.samples.node).toEqual([
+      { round: 1, error: 'Error: worker failed' },
+    ]);
   });
 });

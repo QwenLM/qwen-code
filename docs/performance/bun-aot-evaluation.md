@@ -10,7 +10,7 @@
   - Bun `1.4.5+a7733435c` (latest stable release; does not ship `--aot` / `bun compile`)
   - Bun `1.5.0-canary.1+9749a871a` (experimental AOT compiler via `bun compile` / `bun build --compile --aot`)
 - **Renderer:** `ink` (pinned via `QWEN_TUI_RENDERER=ink`)
-- **Raw dataset:** [bun-aot-evaluation-results.json](bun-aot-evaluation-results.json)
+- **Raw dataset:** [bun-aot-evaluation-results.json](https://github.com/user-attachments/files/36580572/bun-aot-evaluation-results.json) · [#21268](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7861813986)
 
 ## Executive summary & recommendation
 
@@ -64,34 +64,49 @@ node scripts/startup-benchmark/benchmark.mjs \
 
 Baseline noise is `<= 1%` across all latency and RSS metrics (`screenChanged`: 0/10 on both arms). Every run confirmed typed keystroke `Z` visibility in interactive mode and stub receipt of the first request in `-p` mode.
 
-### Reproducing the published five-arm dataset
+### Regenerate the 500 samples in Checkpoint 4
 
-`benchmark.mjs` compares exactly two targets and alternates their order, so it reproduces the noise baseline above and any single pairwise arm comparison:
+Run from the repository root with this PR's scripts and dependencies on Linux x64. Point `repo` at a separate checkout of the revision to measure, with a normal build and `npm run bundle` completed there. Use the versions above and `d3691a9c` for the historical setup. This is a manual experiment outside the build and CI.
+
+The commands below prepare two sets of binaries for that revision. Only the disposable interactive copy skips the ICU probe. Headless and ACP runs use the unmodified build. When testing a revision that fixes the probe, skip the patch and point `--interactive` at `"$out/plain"` too.
 
 ```bash
-node scripts/startup-benchmark/benchmark.mjs \
-  --base <target> --head <target> \
-  [--base-runtime <bin> --head-runtime <bin>] \
-  --renderer ink --pairs 20 --warmup 2 [--cold] \
-  --json /tmp/cp4-<arm-pair>.json
+set -e
+# Set these to the checkout with a built dist/, Bun 1.4.5 and the AOT canary.
+repo=/absolute/path/to/qwen-code
+bun=/absolute/path/to/bun-1.4.5
+canary=/absolute/path/to/bun-canary
+out=$(mktemp -d "$repo/.aot-bench-XXXXXX")
+cp -R "$repo/dist" "$out/plain"
+cp -R "$repo/dist" "$out/interactive"
+
+# Only in the disposable interactive copy of d3691a9c.
+node --input-type=module - "$out/interactive/chunks" <<'JS'
+import fs from 'node:fs';
+import path from 'node:path';
+const dir = process.argv[2];
+const files = fs.readdirSync(dir).filter(f => /^icu-check-.*\.js$/.test(f));
+if (files.length !== 1) throw Error('Expected one ICU chunk');
+const file = path.join(dir, files[0]);
+const src = fs.readFileSync(file, 'utf8');
+const probe = /function icuSmallNeedsProbe\([^)]*\)\s*\{[^{}]*\}/g;
+if (src.match(probe)?.length !== 1) throw Error('Check the ICU probe in this build');
+fs.writeFileSync(file, src.replace(probe, 'function icuSmallNeedsProbe(){return false}'));
+JS
+
+for dir in "$out/plain" "$out/interactive"; do
+  "$canary" compile "$dir/cli.js" --outfile "$dir/qwen-aot"
+  "$canary" build --compile --bytecode --format=esm --external @qwen-code/audio-capture \
+    "$dir/cli.js" --outfile "$dir/qwen-bytecode"
+done
+node scripts/startup-benchmark/bun-aot.mjs --repo "$repo" \
+  --bun "$bun" --canary "$canary" --bin "$out/plain" \
+  --interactive "$out/interactive" --json "$out/results.json"
 ```
 
-The Checkpoint 3–4 measurements additionally need five arms rotated inside one interleaved pass plus direct ACP lifecycle measurements. Those runs used a driver outside this PR that reuses the `lib.mjs` primitives (`makeRunEnvironment`, `runInteractive`, `runHeadless`, `quantiles`) and is not committed here. Each arm is launched the way `resolveLaunchCommand` does it — a `.js` target runs through `process.execPath` unless `--base-runtime` / `--head-runtime` names another interpreter, and an executable target runs directly:
+Each scenario rotates Node, Bun 1.4.5 JIT, Bun canary JIT, bytecode and AOT one position left per round. Each arm gets two warmups and 20 measured rounds. For a 25-run smoke check, add `--rounds 1 --warmup 0` and use a different output file. Warm caches are isolated by scenario and arm. Cold runs start with fresh caches. The CLI probes time a visible keystroke and the first request to a local model stub. Direct ACP workers measure `initialize`, `session/new`, their combined time and initialization RSS in both an empty workspace and a synthetic workspace with 31 resources and 90 skills.
 
-| Arm                   | Target                 | Runtime override                                  |
-| --------------------- | ---------------------- | ------------------------------------------------- |
-| `node`                | `scripts/cli-entry.js` | none (Node)                                       |
-| `bun-1.4.5-jit`       | `scripts/cli-entry.js` | `--base-runtime` / `--head-runtime` = Bun `1.4.5` |
-| `bun-canary-jit`      | `scripts/cli-entry.js` | `--base-runtime` / `--head-runtime` = Bun canary  |
-| `bun-canary-bytecode` | `qwen-bytecode`        | none (standalone executable)                      |
-| `bun-canary-aot`      | `qwen-aot`             | none (standalone executable)                      |
-
-With those arms, reproduce the dataset as follows:
-
-1. Build the compiled arms from the same `dist/` using the exact commands and flags in Checkpoint 2, keeping `qwen-bytecode` and `qwen-aot` next to their sibling assets. Build two artifact sets: unmodified `dist/` for the `-p` and ACP scenarios, and the ICU-bypassed copy of `dist/` (Checkpoint 2) for the interactive scenario, because unmodified `d3691a9c` aborts interactive startup under a standalone executable.
-2. Run 2 warmup plus 20 measured rounds per scenario, rotating all five arms left by one position each round (for example, round `i` starts at arm `i % 5`; the dataset records per-arm round values but not the order used), pinned to `QWEN_TUI_RENDERER=ink`, and apply each scenario's recorded cache policy: a persistent per-arm `BUN_RUNTIME_TRANSPILER_CACHE_PATH` for the warm scenarios, a fresh per-run `TMPDIR` with `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` for `headlessCold`, and a fresh per-run `NODE_COMPILE_CACHE` with `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0` for both ACP scenarios.
-3. Measure the ACP scenarios by spawning each arm directly with `--acp --experimental-acp` and `QWEN_CODE_NO_RELAUNCH=true` (bypassing `spawnChannel.ts`, see Checkpoint 3), timing `initialize`, `session/new` and spawn → `session/new`, and sampling process-tree RSS at `initialize`. The fixture arm builds its workspace with `scripts/benchmarks/acp-first-session/fixture.mjs`; both ACP scenarios run with 0 standby hits.
-4. Reduce every metric with `quantiles()` from `lib.mjs` (P50/P75/P95 over each arm's 20 rounds) and record per-arm failures, running the interactive bytecode and AOT arms against the ICU-bypassed artifacts from step 1.
+The new driver reuses the benchmark helpers and writes `metadata` and `checkpoint4Interleaved20Rounds` with the run order, raw samples, P50/P75/P95 and failure counts. A failed warmup stops the run. Measured failures are recorded in the JSON and cause a nonzero exit. The attachment preserves the separate Checkpoint 1–3 checks and size measurements from the original experiment. Those checks are outside the 500 samples.
 
 ---
 

@@ -10,7 +10,7 @@
   - Bun `1.4.5+a7733435c`（最新稳定版；不含 `--aot` / `bun compile`）
   - Bun `1.5.0-canary.1+9749a871a`（通过 `bun compile` / `bun build --compile --aot` 提供实验性 AOT 编译器）
 - **渲染器：** `ink`（通过 `QWEN_TUI_RENDERER=ink` 固定）
-- **原始数据集：** [bun-aot-evaluation-results.json](bun-aot-evaluation-results.json)
+- **原始数据集：** [bun-aot-evaluation-results.json](https://github.com/user-attachments/files/36580572/bun-aot-evaluation-results.json) · [#21268](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7861813986)
 
 ## 结论摘要与建议
 
@@ -64,34 +64,49 @@ node scripts/startup-benchmark/benchmark.mjs \
 
 基线噪声在全部延迟与 RSS 指标上均 `<= 1%`（两侧 `screenChanged` 均为 0/10）。每轮均验证了交互式按键 `Z` 上屏与 `-p` 首个请求到达本地桩服务。
 
-### 复现已发布的五组数据集
+### 重新生成检查点 4 的 500 条样本
 
-`benchmark.mjs` 一次只比较两个目标并交替其顺序，因此它能复现上面的噪声基线，以及任意单对分组比较：
+在 Linux x64 上，从包含本 PR 脚本且已安装依赖的仓库根目录运行。将 `repo` 指向待测源码的独立检出目录，使用上面的版本，在该目录先完成常规构建和 `npm run bundle`。历史测量基于 `d3691a9c`。脚本不在常规构建或 CI 中运行。
+
+以下命令为该版本分别构建原版和交互实验版。只在临时副本中绕过 ICU 探测，保留原版用于无头模式和 ACP。对于已经修复 ICU 探测的版本，跳过修改副本的步骤，将 `--interactive` 也指向 `"$out/plain"`。
 
 ```bash
-node scripts/startup-benchmark/benchmark.mjs \
-  --base <target> --head <target> \
-  [--base-runtime <bin> --head-runtime <bin>] \
-  --renderer ink --pairs 20 --warmup 2 [--cold] \
-  --json /tmp/cp4-<arm-pair>.json
+set -e
+# Set these to the checkout with a built dist/, Bun 1.4.5 and the AOT canary.
+repo=/absolute/path/to/qwen-code
+bun=/absolute/path/to/bun-1.4.5
+canary=/absolute/path/to/bun-canary
+out=$(mktemp -d "$repo/.aot-bench-XXXXXX")
+cp -R "$repo/dist" "$out/plain"
+cp -R "$repo/dist" "$out/interactive"
+
+# Only in the disposable interactive copy of d3691a9c.
+node --input-type=module - "$out/interactive/chunks" <<'JS'
+import fs from 'node:fs';
+import path from 'node:path';
+const dir = process.argv[2];
+const files = fs.readdirSync(dir).filter(f => /^icu-check-.*\.js$/.test(f));
+if (files.length !== 1) throw Error('Expected one ICU chunk');
+const file = path.join(dir, files[0]);
+const src = fs.readFileSync(file, 'utf8');
+const probe = /function icuSmallNeedsProbe\([^)]*\)\s*\{[^{}]*\}/g;
+if (src.match(probe)?.length !== 1) throw Error('Check the ICU probe in this build');
+fs.writeFileSync(file, src.replace(probe, 'function icuSmallNeedsProbe(){return false}'));
+JS
+
+for dir in "$out/plain" "$out/interactive"; do
+  "$canary" compile "$dir/cli.js" --outfile "$dir/qwen-aot"
+  "$canary" build --compile --bytecode --format=esm --external @qwen-code/audio-capture \
+    "$dir/cli.js" --outfile "$dir/qwen-bytecode"
+done
+node scripts/startup-benchmark/bun-aot.mjs --repo "$repo" \
+  --bun "$bun" --canary "$canary" --bin "$out/plain" \
+  --interactive "$out/interactive" --json "$out/results.json"
 ```
 
-检查点 3–4 的测量还额外需要「五组在同一轮交错序列内轮转」与「直接测量 ACP 生命周期」。这两部分由本 PR 之外的一个驱动脚本完成——它复用 `lib.mjs` 的原语（`makeRunEnvironment`、`runInteractive`、`runHeadless`、`quantiles`），未随本 PR 提交。每组按 `resolveLaunchCommand` 的行为启动——`.js` 目标默认经 `process.execPath` 运行，除非用 `--base-runtime` / `--head-runtime` 指定解释器；可执行文件目标直接运行：
+脚本在每个场景中轮转 Node、Bun 1.4.5 JIT、Bun canary JIT、bytecode 和 AOT 五组，每轮左移一位。每组预热 2 次，再测量 20 次。可先加 `--rounds 1 --warmup 0` 做 25 次冒烟检查，正式测量时换一个输出文件。热缓存按场景和分组隔离，冷缓存每次新建。交互式和无头模式分别测量按键回显与本地模型桩接到请求的时间。ACP 直接启动新 worker，分别在空工作区和 31 项资源、90 个技能的合成工作区测量 `initialize`、`session/new`、两段总耗时和初始化 RSS。
 
-| 分组                  | 目标                   | 运行时覆盖                                        |
-| --------------------- | ---------------------- | ------------------------------------------------- |
-| `node`                | `scripts/cli-entry.js` | 无（Node）                                        |
-| `bun-1.4.5-jit`       | `scripts/cli-entry.js` | `--base-runtime` / `--head-runtime` = Bun `1.4.5` |
-| `bun-canary-jit`      | `scripts/cli-entry.js` | `--base-runtime` / `--head-runtime` = Bun canary  |
-| `bun-canary-bytecode` | `qwen-bytecode`        | 无（独立可执行文件）                              |
-| `bun-canary-aot`      | `qwen-aot`             | 无（独立可执行文件）                              |
-
-按上述分组定义，复现步骤如下：
-
-1. 用检查点 2 中记录的完全相同的命令与参数，从同一份 `dist/` 构建各编译分组，并把 `qwen-bytecode`、`qwen-aot` 放在其同级资源目录旁。需要构建两套产物：`-p` 与 ACP 场景使用未修改的 `dist/`，交互式场景使用做了 ICU 绕过的 `dist/` 副本（见检查点 2），因为未修改的 `d3691a9c` 在独立可执行文件下会直接中止交互式启动。
-2. 每个场景跑 2 轮预热 + 20 轮计数，每轮把五组顺序整体左移一位（例如第 `i` 轮从第 `i % 5` 组开始；数据集只记录各组每轮数值，未记录当轮顺序），固定 `QWEN_TUI_RENDERER=ink`，并按数据集记录的缓存策略执行：热缓存场景使用每组独立且持久的 `BUN_RUNTIME_TRANSPILER_CACHE_PATH`；`headlessCold` 使用每轮全新的 `TMPDIR` 且 `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`；两个 ACP 场景使用每轮全新的 `NODE_COMPILE_CACHE` 且 `BUN_RUNTIME_TRANSPILER_CACHE_PATH=0`。
-3. ACP 场景直接以 `--acp --experimental-acp` 加 `QWEN_CODE_NO_RELAUNCH=true` 启动每组（绕开 `spawnChannel.ts`，见检查点 3），计时 `initialize`、`session/new` 与 spawn → `session/new`，并在 `initialize` 时刻采样进程树 RSS。夹具分组用 `scripts/benchmarks/acp-first-session/fixture.mjs` 构造工作区；两个 ACP 场景均为 0 次 standby 命中。
-4. 所有指标用 `lib.mjs` 的 `quantiles()` 归约（对每组 20 轮取 P50/P75/P95），并记录各组失败数；交互式 bytecode 与 AOT 分组使用第 1 步中做过 ICU 绕过的那套产物。
+新驱动复用现有基准工具，输出 `metadata` 和 `checkpoint4Interleaved20Rounds`，包括每轮顺序、原始样本、P50/P75/P95 和失败数。预热失败立即停止，计入测量的失败会记录到 JSON 并使脚本以非零状态退出。附件保留原实验的检查点 1–3 和体积数据，这些独立检查不计入 500 次测量。
 
 ---
 
