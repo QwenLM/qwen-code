@@ -586,7 +586,12 @@ function childEnv(
   env['QWEN_REVIEW_RUN_ID'] = runId;
   const aot = aotBundleDir();
   if (aot) {
-    env['QWEN_CODE_CLI'] = resolve(aot, '..', 'bin', 'qwen');
+    // An archive is accepted without the installer's launcher, so stamp only a
+    // path a shell can exec; the compiled application always is one.
+    const launcher = resolve(aot, '..', 'bin', 'qwen');
+    env['QWEN_CODE_CLI'] = isUnusableScriptEntry(launcher)
+      ? process.execPath
+      : launcher;
     return env;
   }
   const inherited = env['QWEN_CODE_CLI'];
