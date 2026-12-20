@@ -519,20 +519,127 @@ describe('PrPanelView', () => {
     expect(filesText).not.toContain('new-file.ts');
   });
 
-  it('hides Review while the loaded files snapshot belongs to another head', async () => {
+  it('re-fetches files when overlapping reads both return the stale head after Update branch', async () => {
     const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
-    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockResolvedValueOnce({ updated: true, message: 'Branch updated.' })
+      .mockResolvedValueOnce(
+        makeSampleDecisionResponse({}, { headSha: headB }),
+      );
+    let resolveSharedA!: (
+      value: ReturnType<typeof makeSampleFilesPayload>,
+    ) => void;
+    const sharedReadA = new Promise<ReturnType<typeof makeSampleFilesPayload>>(
+      (resolve) => {
+        resolveSharedA = resolve;
+      },
+    );
+    const payloadA = makeSampleFilesPayload({
+      headSha: SAMPLE_HEAD_SHA,
+      files: [
+        { path: 'packages/web-shell/old-A.ts', additions: 1, deletions: 1 },
+      ],
+    });
+    const payloadB = makeSampleFilesPayload({
+      headSha: headB,
+      additions: 4,
+      deletions: 1,
+      files: [
+        { path: 'packages/web-shell/new-B.ts', additions: 4, deletions: 1 },
+      ],
+    });
+    // Both overlapping reads resolve to A from one shared in-flight load;
+    // a follow-up read after settlement returns B.
+    workspaceGitHubPullRequestFiles
+      .mockReturnValueOnce(sharedReadA)
+      .mockReturnValueOnce(sharedReadA)
+      .mockResolvedValueOnce(payloadB);
+
+    mount();
+    await flush();
+    await clickId('pr-panel-tab-changes');
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
+    await clickId('pr-panel-tab-summary');
+
+    const trigger = byId<HTMLButtonElement>('pr-panel-overflow-trigger')!;
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flush();
+    await act(async () =>
+      document.body
+        .querySelector<HTMLElement>(
+          '[data-testid="pr-panel-menu-update-branch"]',
+        )!
+        .click(),
+    );
+    await flush();
+    expect(byId('pr-panel-meta')?.textContent).toContain(headB.slice(0, 7));
+
+    // Reopen Changes while the first read is still pending; the second read
+    // joins it, then both settle with A.
+    await clickId('pr-panel-tab-changes');
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
+    expect(byId('pr-panel-files-list')).toBeNull();
+
+    await act(async () => {
+      resolveSharedA(payloadA);
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(3);
+    expect(byId('pr-panel-files-head-sha')?.textContent).toContain(
+      headB.slice(0, 7),
+    );
+    const filesText = byId('pr-panel-files-list')?.textContent;
+    expect(filesText).toContain('new-B.ts');
+    expect(filesText).not.toContain('old-A.ts');
+    expect(byId('pr-panel-review-btn')).not.toBeNull();
+    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+  });
+
+  it('blocks Review and Merge and discards files while the files snapshot head keeps mismatching', async () => {
+    const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockResolvedValueOnce(
+        makeSampleDecisionResponse({}, { headSha: headB }),
+      );
     workspaceGitHubPullRequestFiles.mockResolvedValue(
-      makeSampleFilesPayload({ headSha: headB }),
+      makeSampleFilesPayload({
+        headSha: headB,
+        files: [
+          {
+            path: 'packages/web-shell/mismatched.ts',
+            additions: 3,
+            deletions: 1,
+          },
+        ],
+      }),
     );
     mount();
     await flush();
     expect(byId('pr-panel-review-btn')).not.toBeNull();
+    expect(byId('pr-panel-merge-btn')).not.toBeNull();
+
     await clickId('pr-panel-tab-changes');
-    expect(byId('pr-panel-files-head-sha')?.textContent).toContain(
-      headB.slice(0, 7),
-    );
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
+    expect(byId('pr-panel-files-list')).toBeNull();
+    expect(byId('pr-panel-files-error')).not.toBeNull();
     expect(byId('pr-panel-review-btn')).toBeNull();
+    expect(byId('pr-panel-merge-btn')).toBeNull();
+
+    // Retry refreshes decision + files so once both agree on B, files and
+    // actions become available again.
+    await clickId('pr-panel-files-retry');
+    expect(byId('pr-panel-files-list')?.textContent).toContain('mismatched.ts');
+    expect(byId('pr-panel-review-btn')).not.toBeNull();
+    expect(byId('pr-panel-merge-btn')).not.toBeNull();
   });
 
   it('keeps a posted comment when an earlier refresh snapshot settles late', async () => {
@@ -590,6 +697,63 @@ describe('PrPanelView', () => {
     expect(byId('pr-discussion-comment-IC_POSTED_LATE')?.textContent).toContain(
       'Late comment.',
     );
+  });
+
+  it('removes a deleted comment on refreshes started after submission completed', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValueOnce(makeSampleDiscussionResponse())
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          body: 'Updated PR description v2.',
+          commentsHasMore: false,
+          commentsBeforeCursor: undefined,
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeSampleDiscussionResponse({
+          body: 'Updated PR description v3.',
+          commentsHasMore: false,
+          commentsBeforeCursor: undefined,
+        }),
+      );
+    const createComment = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      prNumber: 108,
+      comment: {
+        id: 'IC_DELETED_ON_GH',
+        author: 'maintainer-a',
+        createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
+        body: 'Temporary comment deleted on GitHub.',
+        url: `${SAMPLE_PR_URL}#issuecomment-888`,
+      },
+    });
+    mount({ discussionSupported: true, fetchDiscussion, createComment });
+    await flush();
+
+    act(() =>
+      setControlValue(
+        byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
+        'Temporary comment deleted on GitHub.',
+      ),
+    );
+    await act(async () => byId('pr-discussion-composer-submit')!.click());
+    await flush();
+    expect(
+      byId('pr-discussion-comment-IC_DELETED_ON_GH')?.textContent,
+    ).toContain('Temporary comment deleted on GitHub.');
+
+    // Refresh 1 started after POST completed; the comment was deleted on GitHub.
+    await clickId('pr-panel-refresh');
+    expect(container.textContent).toContain('Updated PR description v2.');
+    expect(byId('pr-discussion-comment-IC_DELETED_ON_GH')).toBeNull();
+
+    // Refresh 2 also must not resurrect the deleted comment.
+    await clickId('pr-panel-refresh');
+    expect(container.textContent).toContain('Updated PR description v3.');
+    expect(byId('pr-discussion-comment-IC_DELETED_ON_GH')).toBeNull();
   });
 
   it('respects permissions, shows Mark ready on draft PRs, confirms Close PR, and handles triage/legacy/repo selectors', async () => {

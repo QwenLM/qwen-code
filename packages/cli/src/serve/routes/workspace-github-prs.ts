@@ -223,7 +223,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     /** Maximum cached `(workspace, query)` entries before oldest-entry eviction. */
     maxCacheEntries?: number;
   },
-): { invalidatePrsCache: (cwd: string) => void } {
+): { invalidatePrsCache: (cwd: string, prNumber?: number) => void } {
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   const maxCacheEntries = Math.max(
     1,
@@ -261,12 +261,28 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   ): string =>
     `${resolvePrCacheKey(workspaceCwd)}\u0000${query.state}\u0000${query.author ?? ''}\u0000${query.search ?? ''}\u0000${query.limit}`;
 
-  const invalidatePrsCache = (cwd: string): void => {
+  interface PrFilesInFlightEntry {
+    rootKey: string;
+    workspaceCwd: string;
+    number: number;
+    promise: Promise<FetchGitHubPullRequestFilesResult>;
+  }
+  const prFilesInFlight = new Map<string, PrFilesInFlightEntry>();
+
+  const invalidatePrsCache = (cwd: string, prNumber?: number): void => {
     const rootKey = resolvePrCacheKey(cwd);
     const prefix = `${rootKey}\u0000`;
     for (const key of Array.from(cache.keys())) {
       if (key === rootKey || key.startsWith(prefix)) {
         cache.delete(key);
+      }
+    }
+    for (const [key, entry] of Array.from(prFilesInFlight.entries())) {
+      if (
+        (entry.rootKey === rootKey || entry.workspaceCwd === cwd) &&
+        (prNumber === undefined || entry.number === prNumber)
+      ) {
+        prFilesInFlight.delete(key);
       }
     }
   };
@@ -354,13 +370,10 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
 
   // In-flight coalescing for the files route: concurrent requests for the same
   // cwd+number+repo share one `gh` spawn, mirroring the PR-list cache's
-  // pending-load reuse. Entries clear once settled so a later open re-reads
-  // fresh data rather than a stale snapshot.
-  const prFilesInFlight = new Map<
-    string,
-    Promise<FetchGitHubPullRequestFilesResult>
-  >();
+  // pending-load reuse. Entries clear once settled or invalidated by a PR
+  // mutation so a later open re-reads fresh data rather than a stale snapshot.
   const getPrFiles = (
+    workspaceCwd: string,
     cwd: string,
     number: number,
     env?: Readonly<Record<string, string | undefined>>,
@@ -368,11 +381,17 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   ): Promise<FetchGitHubPullRequestFilesResult> => {
     const key = `${cwd}\u0000${number}\u0000${repo ?? ''}`;
     const existing = prFilesInFlight.get(key);
-    if (existing) return existing;
+    if (existing) return existing.promise;
     const promise = fetchGitHubPullRequestFiles(cwd, number, env, repo);
-    prFilesInFlight.set(key, promise);
+    const entry: PrFilesInFlightEntry = {
+      rootKey: resolvePrCacheKey(cwd),
+      workspaceCwd,
+      number,
+      promise,
+    };
+    prFilesInFlight.set(key, entry);
     const settle = () => {
-      if (prFilesInFlight.get(key) === promise) prFilesInFlight.delete(key);
+      if (prFilesInFlight.get(key) === entry) prFilesInFlight.delete(key);
     };
     promise.then(settle, settle);
     return promise;
@@ -702,6 +721,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       applyReadHeaders(res);
       try {
         const result = await getPrFiles(
+          runtime.workspaceCwd,
           cwd,
           number,
           runtime.env.effectiveEnv,

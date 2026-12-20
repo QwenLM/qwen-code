@@ -292,7 +292,8 @@ function computeActionFlags(
       actionsSupported &&
       decision?.state === 'open' &&
       !decision.isDraft &&
-      canWrite,
+      canWrite &&
+      !filesHeadMismatch,
     canMarkReadyPrimary:
       actionsSupported &&
       Boolean(decision?.isDraft) &&
@@ -447,8 +448,12 @@ export function PrPanelView({
   const olderAbortRef = useRef<AbortController | null>(null);
   const loadingOlderRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
-  const postedCommentsRef = useRef<PrDiscussionComment[]>([]);
+  const discussionEventSeqRef = useRef(0);
+  const postedCommentsRef = useRef<
+    Array<{ comment: PrDiscussionComment; postedAtSeq: number }>
+  >([]);
   const decisionHeadShaRef = useRef<string | null>(null);
+  const filesHeadShaRef = useRef<string | null>(null);
   const filesGenRef = useRef(0);
   const aliveRef = useRef(true);
   const clientRef = useRef(client);
@@ -497,14 +502,20 @@ export function PrPanelView({
         );
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
         const nextHeadSha = data.decision.headSha ?? null;
+        const prevDecisionHeadSha = decisionHeadShaRef.current;
+        const loadedFilesHeadSha = filesHeadShaRef.current;
+        decisionHeadShaRef.current = nextHeadSha;
         if (
-          decisionHeadShaRef.current !== null &&
-          decisionHeadShaRef.current !== nextHeadSha
+          (prevDecisionHeadSha !== null &&
+            prevDecisionHeadSha !== nextHeadSha) ||
+          (loadedFilesHeadSha !== null &&
+            nextHeadSha !== null &&
+            loadedFilesHeadSha !== nextHeadSha)
         ) {
           filesGenRef.current += 1;
+          filesHeadShaRef.current = null;
           setFilesState({ kind: 'idle' });
         }
-        decisionHeadShaRef.current = nextHeadSha;
         setDecisionResponse(data);
         onMetadataLoadedRef.current?.({
           title: data.decision.title,
@@ -537,6 +548,7 @@ export function PrPanelView({
       const controller = new AbortController();
       discussionAbortRef.current = controller;
       const gen = ++discussionGenRef.current;
+      const startedAtSeq = ++discussionEventSeqRef.current;
       olderAbortRef.current?.abort();
       loadingOlderRef.current = false;
       setLoadingOlder(false);
@@ -548,18 +560,26 @@ export function PrPanelView({
           return;
         }
         const fetched = res.discussion;
-        const missingPosted = postedCommentsRef.current.filter(
-          (posted) => !fetched.comments.some((c) => c.id === posted.id),
+        // Reconcile only comments whose write completed after this GET began;
+        // a refresh started after submission is authoritative and must allow
+        // deletions on GitHub to disappear.
+        const stillNewerPosted = postedCommentsRef.current.filter(
+          (entry) =>
+            entry.postedAtSeq > startedAtSeq &&
+            !fetched.comments.some((c) => c.id === entry.comment.id),
         );
-        postedCommentsRef.current = missingPosted;
+        postedCommentsRef.current = stillNewerPosted;
         const nextDiscussion =
-          missingPosted.length > 0
+          stillNewerPosted.length > 0
             ? {
                 ...fetched,
-                comments: mergeCommentsById(fetched.comments, missingPosted),
+                comments: mergeCommentsById(
+                  fetched.comments,
+                  stillNewerPosted.map((entry) => entry.comment),
+                ),
                 commentsTotalCount:
                   fetched.commentsTotalCount !== undefined
-                    ? fetched.commentsTotalCount + missingPosted.length
+                    ? fetched.commentsTotalCount + stillNewerPosted.length
                     : undefined,
               }
             : fetched;
@@ -581,17 +601,52 @@ export function PrPanelView({
 
   const loadFiles = useCallback(async () => {
     const gen = ++filesGenRef.current;
+    filesHeadShaRef.current = null;
     setFilesState({ kind: 'loading' });
     try {
-      const res = await clientRef.current
-        .workspaceByCwd(workspaceCwd)
-        .workspaceGitHubPullRequestFiles(prNumber, gitCwd, gitSessionId, repo);
-      if (filesGenRef.current !== gen || !aliveRef.current) return;
-      setFilesState(
-        res.available ? { kind: 'ready', data: res } : { kind: 'unavailable' },
-      );
+      for (let attempt = 0; attempt <= 1; attempt += 1) {
+        const res = await clientRef.current
+          .workspaceByCwd(workspaceCwd)
+          .workspaceGitHubPullRequestFiles(
+            prNumber,
+            gitCwd,
+            gitSessionId,
+            repo,
+          );
+        if (filesGenRef.current !== gen || !aliveRef.current) return;
+        if (!res.available) {
+          filesHeadShaRef.current = null;
+          setFilesState({ kind: 'unavailable' });
+          return;
+        }
+        const expectedHeadSha = decisionHeadShaRef.current;
+        if (
+          expectedHeadSha !== null &&
+          Boolean(res.headSha) &&
+          res.headSha !== expectedHeadSha
+        ) {
+          // Discard a files snapshot from a superseded head (for instance from
+          // an overlapping shared read) and re-fetch once; never display stale
+          // files as current.
+          if (attempt < 1) {
+            continue;
+          }
+          filesHeadShaRef.current = null;
+          setFilesState({
+            kind: 'error',
+            cliUnavailable: false,
+            headMismatch: true,
+            detail: `${res.headSha.slice(0, 7)} ≠ ${expectedHeadSha.slice(0, 7)}`,
+          });
+          return;
+        }
+        filesHeadShaRef.current = res.headSha || null;
+        setFilesState({ kind: 'ready', data: res });
+        return;
+      }
     } catch (err) {
       if (filesGenRef.current !== gen || !aliveRef.current) return;
+      filesHeadShaRef.current = null;
       const cliUnavailable =
         getDaemonErrorCode(err) === 'github_cli_unavailable';
       setFilesState({
@@ -616,6 +671,7 @@ export function PrPanelView({
     loadingOlderRef.current = false;
     setLoadingOlder(false);
     decisionHeadShaRef.current = null;
+    filesHeadShaRef.current = null;
     postedCommentsRef.current = [];
     setDecisionResponse(null);
     setDecisionError(null);
@@ -711,9 +767,12 @@ export function PrPanelView({
         ...result.comment,
         kind: 'issue_comment',
       };
+      const postedAtSeq = ++discussionEventSeqRef.current;
       postedCommentsRef.current = [
-        ...postedCommentsRef.current.filter((c) => c.id !== appended.id),
-        appended,
+        ...postedCommentsRef.current.filter(
+          (entry) => entry.comment.id !== appended.id,
+        ),
+        { comment: appended, postedAtSeq },
       ];
       const prev = discussionRef.current;
       if (prev) {
@@ -738,7 +797,11 @@ export function PrPanelView({
     void loadDecision(true);
     void loadDiscussion(true);
     if (activeSection === 'changes') void loadFiles();
-    else if (filesState.kind !== 'idle') setFilesState({ kind: 'idle' });
+    else if (filesState.kind !== 'idle') {
+      filesGenRef.current += 1;
+      filesHeadShaRef.current = null;
+      setFilesState({ kind: 'idle' });
+    }
   }, [activeSection, filesState.kind, loadDecision, loadDiscussion, loadFiles]);
 
   const decision = decisionResponse?.decision;
@@ -972,10 +1035,18 @@ export function PrPanelView({
 
   const decisionHeadSha = decision?.headSha;
   const knownFilesHeadMismatch =
-    filesState.kind === 'ready' &&
-    decisionHeadSha !== undefined &&
-    filesState.data.headSha !== undefined &&
-    filesState.data.headSha !== decisionHeadSha;
+    (filesState.kind === 'error' && filesState.headMismatch === true) ||
+    (filesState.kind === 'ready' &&
+      decisionHeadSha !== undefined &&
+      Boolean(filesState.data.headSha) &&
+      filesState.data.headSha !== decisionHeadSha);
+
+  useEffect(() => {
+    if (!knownFilesHeadMismatch) return;
+    setReviewDialogOpen(false);
+    setMergeDialogOpen(false);
+  }, [knownFilesHeadMismatch]);
+
   const perms = computeActionFlags(
     decision,
     actionsSupported,
@@ -1700,7 +1771,13 @@ export function PrPanelView({
             filesState={filesState}
             fileFilterQuery={fileFilterQuery}
             onFileFilterChange={setFileFilterQuery}
-            onRetry={() => void loadFiles()}
+            onRetry={() => {
+              if (filesState.kind === 'error' && filesState.headMismatch) {
+                handleRefreshAll();
+              } else {
+                void loadFiles();
+              }
+            }}
             onAddToChatText={onAddToChatText}
             formatFileAddToChat={formatFileAddToChat}
           />

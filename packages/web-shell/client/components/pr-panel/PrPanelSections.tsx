@@ -34,7 +34,12 @@ export type FilesLoadState =
   | { kind: 'idle' }
   | { kind: 'loading' }
   | { kind: 'unavailable' }
-  | { kind: 'error'; cliUnavailable: boolean; detail: string | null }
+  | {
+      kind: 'error';
+      cliUnavailable: boolean;
+      detail: string | null;
+      headMismatch?: boolean;
+    }
   | { kind: 'ready'; data: DaemonGitHubPullRequestFiles };
 
 type FileStatusKind = 'added' | 'deleted' | 'modified' | 'neutral';

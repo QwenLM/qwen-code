@@ -15,9 +15,13 @@ import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createGitHubPullRequest,
+  fetchGitHubPullRequestFiles,
   fetchGitHubPullRequests,
+  type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsResult,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import { updateGitHubPullRequestBranch } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
+import { resolveWorkspacePullRequestUrl } from '@qwen-code/qwen-code-core/utils/github-pr-maintainer-actions.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
@@ -25,6 +29,7 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { registerWorkspaceGitHubPrRoutesBundle } from './workspace-github-pr-bundle.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
 
 vi.mock(
@@ -34,12 +39,38 @@ vi.mock(
       typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
     >()),
     createGitHubPullRequest: vi.fn(),
+    fetchGitHubPullRequestFiles: vi.fn(),
     fetchGitHubPullRequests: vi.fn(),
+  }),
+);
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-pr-actions.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-pr-actions.js')
+    >()),
+    updateGitHubPullRequestBranch: vi.fn(),
+  }),
+);
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-pr-maintainer-actions.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-pr-maintainer-actions.js')
+    >()),
+    resolveWorkspacePullRequestUrl: vi.fn(),
   }),
 );
 
 const createGitHubPullRequestMock = vi.mocked(createGitHubPullRequest);
+const fetchGitHubPullRequestFilesMock = vi.mocked(fetchGitHubPullRequestFiles);
 const fetchGitHubPullRequestsMock = vi.mocked(fetchGitHubPullRequests);
+const updateGitHubPullRequestBranchMock = vi.mocked(
+  updateGitHubPullRequestBranch,
+);
+const resolveWorkspacePullRequestUrlMock = vi.mocked(
+  resolveWorkspacePullRequestUrl,
+);
 
 const passthroughMutate = () =>
   ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
@@ -759,5 +790,138 @@ describe('workspace GitHub PR list refresh, cache normalization, and cancellatio
     const res = await request(app).get('/workspaces/primary/github/prs');
     expect(res.status).toBe(500);
     expect(res.body.error).toContain('sync boom');
+  });
+
+  it('clears in-flight PR files coalescing on PR mutations without disrupting other PRs', async () => {
+    const headA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const { repoRoot } = makeTempGitRepo();
+    let resolve42A!: (result: FetchGitHubPullRequestFilesResult) => void;
+    let resolve99!: (result: FetchGitHubPullRequestFilesResult) => void;
+    const files42A = new Promise<FetchGitHubPullRequestFilesResult>((r) => {
+      resolve42A = r;
+    });
+    const files99 = new Promise<FetchGitHubPullRequestFilesResult>((r) => {
+      resolve99 = r;
+    });
+    const files42B: FetchGitHubPullRequestFilesResult = {
+      kind: 'ok',
+      files: {
+        files: [{ path: 'new-B.ts', additions: 4, deletions: 1 }],
+        hiddenCount: 0,
+        additions: 4,
+        deletions: 1,
+        headSha: headB,
+      },
+    };
+    let pr42Calls = 0;
+    let pr99Calls = 0;
+    fetchGitHubPullRequestFilesMock.mockImplementation((_cwd, prNum) => {
+      if (prNum === 42) {
+        pr42Calls += 1;
+        return pr42Calls === 1 ? files42A : Promise.resolve(files42B);
+      }
+      pr99Calls += 1;
+      return files99;
+    });
+    resolveWorkspacePullRequestUrlMock.mockResolvedValue({
+      kind: 'ok',
+      number: 42,
+      url: 'https://github.com/o/r/pull/42',
+      state: 'open',
+      host: 'github.com',
+    });
+    updateGitHubPullRequestBranchMock.mockResolvedValue({
+      kind: 'ok',
+      message: 'Branch updated.',
+    });
+
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceGitHubPrRoutesBundle(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', repoRoot),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+
+    const { server, port } = await startServer(app);
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const first42Promise = fetch(
+        `${base}/workspaces/primary/github/prs/42/files`,
+      );
+      const first99Promise = fetch(
+        `${base}/workspaces/primary/github/prs/99/files`,
+      );
+      await vi.waitFor(() => {
+        expect(pr42Calls).toBe(1);
+        expect(pr99Calls).toBe(1);
+      });
+
+      const updateRes = await fetch(
+        `${base}/workspaces/primary/github/prs/42/update-branch`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ expectedHeadSha: headA }),
+        },
+      );
+      expect(updateRes.status).toBe(200);
+
+      // Reopen Changes while the first read is still pending: PR #42 must not
+      // join the stale head-A read, while untouched PR #99 still coalesces.
+      const second42Promise = fetch(
+        `${base}/workspaces/primary/github/prs/42/files`,
+      );
+      await vi.waitFor(() => expect(pr42Calls).toBe(2), { timeout: 500 });
+      const second42 = await second42Promise;
+      expect(second42.status).toBe(200);
+      expect(await second42.json()).toMatchObject({
+        available: true,
+        headSha: headB,
+        files: [{ path: 'new-B.ts', additions: 4, deletions: 1 }],
+      });
+
+      const second99Promise = fetch(
+        `${base}/workspaces/primary/github/prs/99/files`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(pr99Calls).toBe(1);
+
+      resolve42A({
+        kind: 'ok',
+        files: {
+          files: [{ path: 'old-A.ts', additions: 1, deletions: 1 }],
+          hiddenCount: 0,
+          additions: 1,
+          deletions: 1,
+          headSha: headA,
+        },
+      });
+      resolve99({
+        kind: 'ok',
+        files: {
+          files: [{ path: 'pr99.ts', additions: 2, deletions: 0 }],
+          hiddenCount: 0,
+          additions: 2,
+          deletions: 0,
+          headSha: headA,
+        },
+      });
+      const [res42A, res99A, res99B] = await Promise.all([
+        first42Promise.then((r) => r.json()),
+        first99Promise.then((r) => r.json()),
+        second99Promise.then((r) => r.json()),
+      ]);
+      expect(res42A.headSha).toBe(headA);
+      expect(res99A.headSha).toBe(headA);
+      expect(res99B.headSha).toBe(headA);
+    } finally {
+      resolve42A({ kind: 'not_a_repo' });
+      resolve99({ kind: 'not_a_repo' });
+      await stopServer(server);
+    }
   });
 });

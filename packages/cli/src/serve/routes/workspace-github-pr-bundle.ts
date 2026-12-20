@@ -208,7 +208,7 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     discussionCache.invalidate(workspaceCwd, prNumber);
     decisionCache.invalidate(workspaceCwd, prNumber);
     invalidateReportCache(workspaceCwd, prNumber);
-    invalidatePrsCache(workspaceCwd);
+    invalidatePrsCache(workspaceCwd, prNumber);
   };
 
   registerWorkspaceGitHubPrDiscussionRoutes(app, {
