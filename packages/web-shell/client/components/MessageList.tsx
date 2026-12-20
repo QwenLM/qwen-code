@@ -128,6 +128,7 @@ import {
 } from '../toolRevealContext';
 import {
   deriveDesktopTurnSummary,
+  getTurnLayout,
   isFocusVisibleElement,
   TurnCollapseLabel,
   TurnTooltipProvider,
@@ -2954,16 +2955,6 @@ export function shouldUseVirtualScroll(
   return totalCount > threshold;
 }
 
-/**
- * Matches `@container turn-status (max-width: 599px)` on the normal path
- * (600 px + 40 px `.list` horizontal padding). In deletion mode,
- * `.deletionMode [data-web-shell-message-row]` adds 32 px of inline-start
- * padding on the container itself, so the CSS narrow tier fires 32 px earlier
- * (at list `clientWidth` 640–671 px) while JS keeps wide markup — failing safe
- * because icon markup can never render without the narrow container rules.
- */
-const NARROW_TURN_HEADER_LIST_WIDTH = 640;
-
 function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
   return (
     (collapse.inputTokens !== undefined &&
@@ -2976,7 +2967,7 @@ interface TurnCollapseRowProps {
   tools: ACPToolCall[];
   turnCollapse: TurnCollapseHead;
   onToggleCollapse: (turnId: string, nextExpanded: boolean) => void;
-  narrow?: boolean;
+  layout: ReturnType<typeof getTurnLayout>;
 }
 
 function hasTurnMetadataRow(turn: TurnCollapseHead): boolean {
@@ -2991,9 +2982,12 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   tools,
   turnCollapse,
   onToggleCollapse,
-  narrow = false,
+  layout,
 }: TurnCollapseRowProps) {
-  const { t } = useI18n();
+  const narrow =
+    layout === 'phone' ||
+    (layout === 'compact' && turnCollapse.liveStartedAt !== undefined);
+  const { t, language } = useI18n();
   const hasToggle = turnCollapse.hiddenCount > 0;
   const liveStartedAt = turnCollapse.liveStartedAt;
   const showMetadataRow = hasTurnMetadataRow(turnCollapse);
@@ -3033,7 +3027,13 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   };
   const turnSummaryData =
     !narrow || hasToggle
-      ? deriveDesktopTurnSummary(tools, turnCollapse, displayElapsedMs, t)
+      ? deriveDesktopTurnSummary(
+          tools,
+          turnCollapse,
+          displayElapsedMs,
+          t,
+          language,
+        )
       : undefined;
   const desktopSummaryData = !narrow ? turnSummaryData : undefined;
 
@@ -3103,6 +3103,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
         displayElapsedMs={displayElapsedMs}
         isLive={liveStartedAt !== undefined}
         narrow={narrow}
+        compact={layout === 'compact'}
         interactiveParent={hasToggle}
         rowFocusVisible={!narrow && rowFocusVisible}
         desktopSummaryData={desktopSummaryData}
@@ -4415,11 +4416,11 @@ export const MessageList = memo(
       sessionId: sourceSessionId,
       options: assistantFeedback,
     });
-    const [narrowTurnHeader, setNarrowTurnHeader] = useState(false);
+    const [turnLayout, setTurnLayout] =
+      useState<TurnCollapseRowProps['layout']>('wide');
     const syncNarrowTurnHeader = useCallback((el: HTMLElement | null) => {
       if (!el) return;
-      const width = el.clientWidth;
-      setNarrowTurnHeader(width > 0 && width < NARROW_TURN_HEADER_LIST_WIDTH);
+      setTurnLayout(getTurnLayout(el.clientWidth));
     }, []);
     // Kept in a ref so a host passing the options object inline does not
     // invalidate the handler (and therefore every rendered message) per render.
@@ -6848,7 +6849,7 @@ export const MessageList = memo(
                 tools={displayItem.tools}
                 turnCollapse={displayItem.turnCollapse}
                 onToggleCollapse={handleToggleCollapse}
-                narrow={narrowTurnHeader}
+                layout={turnLayout}
               />
             );
           }
@@ -7114,7 +7115,7 @@ export const MessageList = memo(
         onRetryFailedPrompt,
         onBranchSession,
         handleToggleCollapse,
-        narrowTurnHeader,
+        turnLayout,
         handleToggleBackgroundRoundCollapse,
         sourceSessionId,
         onOpenArtifact,

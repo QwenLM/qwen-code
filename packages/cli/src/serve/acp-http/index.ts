@@ -461,7 +461,11 @@ export interface MountAcpHttpOptions {
    * so a browser extension (`chrome-extension://<id>`) can open the reverse
    * tool channel. Mirrors the REST CORS allowlist (`allowOriginCors`).
    */
-  allowedOrigins?: ParsedAllowOriginPatterns;
+  allowedOrigins?:
+    | ParsedAllowOriginPatterns
+    | {
+        allowsExplicit(origin: string, opts?: { webSocket?: boolean }): boolean;
+      };
   /** Hostname the daemon is listening on; used by local MCP child processes. */
   hostname?: string;
   /** Effective direct session shell policy for ACP initialize/dispatch. */
@@ -1797,7 +1801,9 @@ export function mountAcpHttp(
           // wall. The `*` literal stays REST-only by design.
           const isAllowlistedOrigin =
             opts.allowedOrigins !== undefined &&
-            originIsExplicitlyAllowed(opts.allowedOrigins, origin);
+            ('allowsExplicit' in opts.allowedOrigins
+              ? opts.allowedOrigins.allowsExplicit(origin, { webSocket: true })
+              : originIsExplicitlyAllowed(opts.allowedOrigins, origin));
           const isListenerOrigin =
             upgradeListenerIdentity.kind === 'local-control' &&
             upgradeListenerIdentity.origin === origin.toLowerCase();

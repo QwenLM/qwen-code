@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SettingScope } from '@qwen-code/settings/config/settings.js';
-import { validateBrandSetting } from '../../services/web-shell-brand.js';
+import { validateBrandSetting } from '@qwen-code/serve/support/services/web-shell-brand.js';
 import {
   makeApp,
   makeQualifiedApp,

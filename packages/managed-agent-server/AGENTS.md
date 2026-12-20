@@ -12,8 +12,9 @@ DataWorks and other product-specific integrations outside this module. Preserve
 the ownership boundary between control-plane lifecycle state, Runtime Broker
 execution bindings, and Hosted Harness execution:
 
-- The reactor builds thirteen production modules plus unpublished `verification`;
-  preserve the dependency and package-ownership matrix in the
+- The reactor builds thirteen production modules, the `server-local` slim
+  packaging module, plus unpublished `verification`; preserve the dependency and
+  package-ownership matrix in the
   [README module table](README.md#maven-modules-and-java-packages) and
   `ModuleArchitectureTest` (each production Java package belongs to one module;
   `contracts` and `runtime-*` stay free of Spring and SQL; `control-plane` stays
@@ -105,8 +106,8 @@ changes.
 
 Use JDK 21 and Maven 3.8.9+ from this directory (reactor parent). Checkstyle and
 SpotBugs apply to every production module. Test and aggregate coverage reports
-live under `verification/target`; executable artifacts live under
-`server/target`. Never install or publish `verification`.
+live under `verification/target`; executable artifacts live under `server/target`
+and `server-local/target`. Never install or publish `verification`.
 
 Install a matching build of the sibling Java SDK once into a task-isolated
 `-Dmaven.repo.local` (shared across install and subsequent Maven commands, e.g.

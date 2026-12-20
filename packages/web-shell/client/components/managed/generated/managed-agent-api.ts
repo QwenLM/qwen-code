@@ -3992,7 +3992,7 @@ export interface components {
             turnIds?: string[] | null;
             /** @description Opaque pagination cursor from a previous response. Mutually exclusive with turnIds; supplying both returns HTTP 400 (invalid_cursor). */
             cursor?: string | null;
-            /** @description Maximum items to return. Defaults to 20 when paginating without turnIds. When turnIds is supplied and limit is omitted, all matching requested turnIds (up to 100) are returned; when both turnIds and limit are provided, results are capped at limit with hasMore set and nextCursor omitted. */
+            /** @description Maximum items to return. Defaults to 20 when paginating without turnIds. When turnIds is supplied and limit is omitted, all matching requested turnIds (up to 100) are returned; when both turnIds and limit are provided, results are capped at limit with nextCursor omitted and hasMore set to true only when matches exceed limit. */
             limit?: number | null;
         };
         ManagedTurnPhaseTimings: {
