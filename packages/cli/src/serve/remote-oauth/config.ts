@@ -138,11 +138,7 @@ function rejectDingTalkOnlyFields(
   prefix: string,
   providerType: 'github' | 'oidc',
 ): void {
-  const unexpectedCorpIds = parseStringList(
-    input.allowedCorpIds,
-    `${prefix}.allowedCorpIds`,
-  );
-  if (unexpectedCorpIds.length > 0) {
+  if (input.allowedCorpIds !== undefined) {
     throw new Error(
       `qwen serve: ${prefix} (${providerType}) does not support allowedCorpIds; allowedCorpIds is only valid for dingtalk providers.`,
     );
@@ -162,7 +158,7 @@ function rejectDingTalkOnlyFields(
 function parseStringList(
   value: unknown,
   fieldName: string,
-  options?: { lowerCase?: boolean },
+  options?: { lowerCase?: boolean; rejectControlChars?: boolean },
 ): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) {
@@ -170,12 +166,22 @@ function parseStringList(
   }
   const out: string[] = [];
   for (const item of value) {
-    if (typeof item !== 'string' || item.trim() === '') {
+    if (typeof item !== 'string') {
       throw new Error(
         `qwen serve: ${fieldName} entries must be non-empty strings.`,
       );
     }
+    if (options?.rejectControlChars && hasAsciiControlChar(item)) {
+      throw new Error(
+        `qwen serve: ${fieldName} entries must not contain control characters.`,
+      );
+    }
     const trimmed = item.trim();
+    if (trimmed === '') {
+      throw new Error(
+        `qwen serve: ${fieldName} entries must be non-empty strings.`,
+      );
+    }
     out.push(options?.lowerCase ? trimmed.toLowerCase() : trimmed);
   }
   return out;
@@ -337,22 +343,24 @@ function resolveProvider(
   }
 
   if (input.type === 'dingtalk') {
-    const unsupportedEmails = parseStringList(
-      input.allowedEmails,
-      `${prefix}.allowedEmails`,
-    );
-    if (unsupportedEmails.length > 0) {
+    if (input.allowedEmails !== undefined) {
       throw new Error(
         `qwen serve: ${prefix} (dingtalk) does not support allowedEmails because DingTalk does not attest email_verified; use immutable unionId values in allowedSubjects.`,
       );
     }
-    const unsupportedLogins = parseStringList(
-      input.allowedLogins,
-      `${prefix}.allowedLogins`,
-    );
-    if (unsupportedLogins.length > 0) {
+    if (input.allowedLogins !== undefined) {
       throw new Error(
         `qwen serve: ${prefix} (dingtalk) does not support allowedLogins; use immutable unionId values in allowedSubjects.`,
+      );
+    }
+    if (input.issuer !== undefined) {
+      throw new Error(
+        `qwen serve: ${prefix} (dingtalk) does not support issuer; issuer is only valid for oidc providers.`,
+      );
+    }
+    if (input.webBaseUrl !== undefined) {
+      throw new Error(
+        `qwen serve: ${prefix} (dingtalk) does not support webBaseUrl; use authBaseUrl for dingtalk providers.`,
       );
     }
     if (allowedSubjects.size === 0) {
@@ -363,22 +371,16 @@ function resolveProvider(
     const allowedCorpIdsList = parseStringList(
       input.allowedCorpIds,
       `${prefix}.allowedCorpIds`,
+      { rejectControlChars: true },
     );
-    for (const corp of allowedCorpIdsList) {
-      if (hasAsciiControlChar(corp)) {
-        throw new Error(
-          `qwen serve: ${prefix}.allowedCorpIds entries must not contain control characters.`,
-        );
-      }
-    }
     const allowedCorpIds = new Set(allowedCorpIdsList);
 
     let corpId: string | undefined;
     if (input.corpId !== undefined) {
       if (
         typeof input.corpId !== 'string' ||
-        input.corpId.trim() === '' ||
-        hasAsciiControlChar(input.corpId.trim())
+        hasAsciiControlChar(input.corpId) ||
+        input.corpId.trim() === ''
       ) {
         throw new Error(
           `qwen serve: ${prefix}.corpId must be a non-empty string without control characters.`,
@@ -403,7 +405,9 @@ function resolveProvider(
       DEFAULT_DINGTALK_API_BASE_URL,
     );
 
-    const configuredScopes = parseStringList(input.scopes, `${prefix}.scopes`);
+    const configuredScopes = parseStringList(input.scopes, `${prefix}.scopes`, {
+      rejectControlChars: true,
+    });
     const normalizedScopes: string[] = [];
     const appendScope = (scope: string) => {
       if (scope && !normalizedScopes.includes(scope)) {
@@ -412,11 +416,6 @@ function resolveProvider(
     };
     appendScope('openid');
     for (const rawScope of configuredScopes) {
-      if (hasAsciiControlChar(rawScope)) {
-        throw new Error(
-          `qwen serve: ${prefix}.scopes entries must not contain control characters.`,
-        );
-      }
       for (const token of rawScope.split(/\s+/)) {
         appendScope(token);
       }

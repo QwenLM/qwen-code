@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import {
   createServer,
   type IncomingMessage,
   type Server,
   type ServerResponse,
 } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonLogger } from '../daemon-logger.js';
@@ -176,6 +180,17 @@ describe('DingTalk remote OAuth config edge guards and cross-type symmetry', () 
           {
             enabled: true,
             publicOrigin: 'https://daemon.example.com',
+            providers: [{ ...baseProvider, allowedCorpIds: [] }],
+          },
+          {},
+        ),
+      ).toThrow(/does not support allowedCorpIds/);
+
+      expect(() =>
+        resolveRemoteOAuthConfig(
+          {
+            enabled: true,
+            publicOrigin: 'https://daemon.example.com',
             providers: [{ ...baseProvider, corpId: 'corp-1' }],
           },
           {},
@@ -194,6 +209,31 @@ describe('DingTalk remote OAuth config edge guards and cross-type symmetry', () 
           {},
         ),
       ).toThrow(/does not support authBaseUrl/);
+    }
+
+    const baseDingTalk = {
+      id: 'dingtalk',
+      type: 'dingtalk' as const,
+      clientId: 'ding-id',
+      clientSecret: 'ding-secret',
+      allowedSubjects: ['union-1'],
+    };
+    for (const [override, pattern] of [
+      [{ allowedEmails: [] }, /does not support allowedEmails/],
+      [{ allowedLogins: [] }, /does not support allowedLogins/],
+      [{ issuer: 'https://idp.example.com' }, /does not support issuer/],
+      [{ webBaseUrl: 'https://github.com' }, /does not support webBaseUrl/],
+    ] as const) {
+      expect(() =>
+        resolveRemoteOAuthConfig(
+          {
+            enabled: true,
+            publicOrigin: 'https://daemon.example.com',
+            providers: [{ ...baseDingTalk, ...override }],
+          },
+          {},
+        ),
+      ).toThrow(pattern);
     }
   });
 
@@ -277,23 +317,42 @@ describe('DingTalk remote OAuth config edge guards and cross-type symmetry', () 
       ),
     ).toThrow(/allowedCorpIds/);
 
-    expect(() =>
-      resolveRemoteOAuthConfig(
-        {
-          enabled: true,
-          publicOrigin: 'https://daemon.example.com',
-          providers: [{ ...base, scopes: ['bad\u0000scope'] }],
-        },
-        {},
-      ),
-    ).toThrow(/must not contain control characters/);
+    for (const badScope of [
+      'bad\u0000scope',
+      'bad\nscope',
+      'openid\n',
+      '\tprofile',
+      'openid\r',
+    ]) {
+      expect(() =>
+        resolveRemoteOAuthConfig(
+          {
+            enabled: true,
+            publicOrigin: 'https://daemon.example.com',
+            providers: [{ ...base, scopes: [badScope] }],
+          },
+          {},
+        ),
+      ).toThrow(/must not contain control characters/);
+    }
 
     expect(() =>
       resolveRemoteOAuthConfig(
         {
           enabled: true,
           publicOrigin: 'https://daemon.example.com',
-          providers: [{ ...base, scopes: ['bad\nscope'] }],
+          providers: [{ ...base, corpId: 'ding-corp-1\n' }],
+        },
+        {},
+      ),
+    ).toThrow(/corpId/);
+
+    expect(() =>
+      resolveRemoteOAuthConfig(
+        {
+          enabled: true,
+          publicOrigin: 'https://daemon.example.com',
+          providers: [{ ...base, allowedCorpIds: ['ding-corp-1\r'] }],
         },
         {},
       ),
@@ -727,5 +786,177 @@ describe('DingTalk remote OAuth protocol edge cases and HTTPS_PROXY routing', ()
       }),
     ).rejects.toThrow(/DingTalk token exchange/);
     expect(connects).toEqual(['dingtalk-https-proxy.test:8443']);
+  });
+
+  it('migrates legacy #21517 persisted sessions across GitHub, OIDC, and DingTalk on upgrade without re-login while still failing closed on config changes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-oauth-upgrade-'));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const stateFilePath = join(dir, 'oauth-sessions.json');
+
+    const threeProviderInput = {
+      enabled: true,
+      publicOrigin: 'https://daemon.example.com',
+      persistSessions: true,
+      providers: [
+        {
+          id: 'github',
+          type: 'github' as const,
+          clientId: 'gh-client',
+          clientSecret: 'gh-secret',
+          allowedSubjects: ['123456'],
+        },
+        {
+          id: 'corp',
+          type: 'oidc' as const,
+          issuer: 'https://idp.example.com',
+          clientId: 'oidc-client',
+          clientSecret: 'oidc-secret',
+          allowedSubjects: ['user-sub-1'],
+          allowedEmails: ['alice@example.com'],
+        },
+        {
+          id: 'dingtalk',
+          type: 'dingtalk' as const,
+          clientId: 'ding-client',
+          clientSecret: 'ding-secret',
+          allowedSubjects: ['union-alice-1'],
+          allowedCorpIds: ['ding-corp-1'],
+          corpId: 'ding-corp-1',
+        },
+      ],
+    };
+
+    const config = resolveRemoteOAuthConfig(threeProviderInput, {})!;
+    const writer = createRemoteOAuthRuntime({ config, stateFilePath });
+    const ghCookie = `__Host-qwen_session=${
+      writer.sessionStore.createSession({
+        providerId: 'github',
+        providerType: 'github',
+        subject: '123456',
+        displayName: 'alice-gh',
+      }).cookieValue
+    }`;
+    const oidcCookie = `__Host-qwen_session=${
+      writer.sessionStore.createSession({
+        providerId: 'corp',
+        providerType: 'oidc',
+        subject: 'user-sub-1',
+        displayName: 'Alice Corp',
+      }).cookieValue
+    }`;
+    const dtCookie = `__Host-qwen_session=${
+      writer.sessionStore.createSession({
+        providerId: 'dingtalk',
+        providerType: 'dingtalk',
+        subject: 'union-alice-1',
+        displayName: 'Alice Ding',
+      }).cookieValue
+    }`;
+
+    // Rewrite the on-disk fingerprint to match #21517's pre-upgrade format
+    // (unsorted DingTalk scopes ["openid","corpid"] and included corpId).
+    const legacyFingerprint = createHash('sha256')
+      .update(
+        JSON.stringify({
+          publicOrigin: 'https://daemon.example.com',
+          providers: [
+            {
+              id: 'corp',
+              type: 'oidc',
+              clientId: 'oidc-client',
+              issuer: 'https://idp.example.com',
+              allowedSubjects: ['user-sub-1'],
+              allowedEmails: ['alice@example.com'],
+            },
+            {
+              id: 'dingtalk',
+              type: 'dingtalk',
+              clientId: 'ding-client',
+              authBaseUrl: 'https://login.dingtalk.com',
+              apiBaseUrl: 'https://api.dingtalk.com',
+              scopes: ['openid', 'corpid'],
+              allowedSubjects: ['union-alice-1'],
+              allowedCorpIds: ['ding-corp-1'],
+              corpId: 'ding-corp-1',
+            },
+            {
+              id: 'github',
+              type: 'github',
+              clientId: 'gh-client',
+              webBaseUrl: 'https://github.com',
+              apiBaseUrl: 'https://api.github.com',
+              allowedSubjects: ['123456'],
+              allowedLogins: [],
+            },
+          ],
+        }),
+        'utf8',
+      )
+      .digest('hex');
+
+    const persistedBefore = JSON.parse(readFileSync(stateFilePath, 'utf8')) as {
+      version: number;
+      configFingerprint: string;
+      sessions: unknown[];
+    };
+    const canonicalFingerprint = persistedBefore.configFingerprint;
+    expect(legacyFingerprint).not.toBe(canonicalFingerprint);
+    writeFileSync(
+      stateFilePath,
+      JSON.stringify({
+        ...persistedBefore,
+        configFingerprint: legacyFingerprint,
+      }),
+      { mode: 0o600 },
+    );
+
+    // 1) Upgrading with unchanged config preserves all 3 sessions and migrates disk fingerprint in place
+    const upgraded = createRemoteOAuthRuntime({ config, stateFilePath });
+    expect(upgraded.sessionStore.verifyCookieHeader(ghCookie)).toMatchObject({
+      providerType: 'github',
+      subject: '123456',
+    });
+    expect(upgraded.sessionStore.verifyCookieHeader(oidcCookie)).toMatchObject({
+      providerType: 'oidc',
+      subject: 'user-sub-1',
+    });
+    expect(upgraded.sessionStore.verifyCookieHeader(dtCookie)).toMatchObject({
+      providerType: 'dingtalk',
+      subject: 'union-alice-1',
+    });
+    const persistedAfter = JSON.parse(readFileSync(stateFilePath, 'utf8')) as {
+      configFingerprint: string;
+    };
+    expect(persistedAfter.configFingerprint).toBe(canonicalFingerprint);
+
+    // 2) Upgrading while also changing an allowlist entry still rejects the legacy file (0/3)
+    writeFileSync(
+      stateFilePath,
+      JSON.stringify({
+        ...persistedBefore,
+        configFingerprint: legacyFingerprint,
+      }),
+      { mode: 0o600 },
+    );
+    const tightenedConfig = resolveRemoteOAuthConfig(
+      {
+        ...threeProviderInput,
+        providers: [
+          { ...threeProviderInput.providers[0]!, allowedSubjects: ['999999'] },
+          threeProviderInput.providers[1]!,
+          threeProviderInput.providers[2]!,
+        ],
+      },
+      {},
+    )!;
+    const tightened = createRemoteOAuthRuntime({
+      config: tightenedConfig,
+      stateFilePath,
+    });
+    expect(tightened.sessionStore.verifyCookieHeader(ghCookie)).toBeUndefined();
+    expect(
+      tightened.sessionStore.verifyCookieHeader(oidcCookie),
+    ).toBeUndefined();
+    expect(tightened.sessionStore.verifyCookieHeader(dtCookie)).toBeUndefined();
   });
 });

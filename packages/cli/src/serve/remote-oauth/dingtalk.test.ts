@@ -764,89 +764,8 @@ describe('DingTalk remote OAuth protocol, routes, persistence, and proxy', () =>
     cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
     const stateFilePath = join(dir, 'oauth-sessions.json');
 
-    const baseConfig = resolveRemoteOAuthConfig(
-      {
-        enabled: true,
-        publicOrigin: 'https://daemon.example.com',
-        persistSessions: true,
-        providers: [
-          {
-            id: 'dingtalk',
-            type: 'dingtalk',
-            clientId: 'ding-id',
-            clientSecret: 'ding-secret',
-            allowedSubjects: ['union-alice-1'],
-            allowedCorpIds: ['ding-corp-1'],
-            corpId: 'ding-corp-1',
-          },
-        ],
-      },
-      {},
-    )!;
-
-    const rt1 = createRemoteOAuthRuntime({
-      config: baseConfig,
-      stateFilePath,
-    });
-    const { cookieValue } = rt1.sessionStore.createSession({
-      providerId: 'dingtalk',
-      providerType: 'dingtalk',
-      subject: 'union-alice-1',
-      displayName: 'Alice Ding',
-    });
-    const cookieHeader = `__Host-qwen_session=${cookieValue}`;
-
-    // Same config reloads persisted dingtalk session; reordering scopes or changing UI-only corpId hint also preserves it
-    const rtSame = createRemoteOAuthRuntime({
-      config: baseConfig,
-      stateFilePath,
-    });
-    expect(rtSame.sessionStore.verifyCookieHeader(cookieHeader)).toMatchObject({
-      providerType: 'dingtalk',
-      subject: 'union-alice-1',
-    });
-
-    const reorderedAndHintChanged = resolveRemoteOAuthConfig(
-      {
-        enabled: true,
-        publicOrigin: 'https://daemon.example.com',
-        persistSessions: true,
-        providers: [
-          {
-            id: 'dingtalk',
-            type: 'dingtalk',
-            clientId: 'ding-id',
-            clientSecret: 'ding-secret',
-            allowedSubjects: ['union-alice-1'],
-            allowedCorpIds: ['ding-corp-1'],
-            scopes: ['corpid', 'openid'],
-          },
-        ],
-      },
-      {},
-    )!;
-    const rtCosmetic = createRemoteOAuthRuntime({
-      config: reorderedAndHintChanged,
-      stateFilePath,
-    });
-    expect(
-      rtCosmetic.sessionStore.verifyCookieHeader(cookieHeader),
-    ).toMatchObject({
-      providerType: 'dingtalk',
-      subject: 'union-alice-1',
-    });
-
-    // Any identity/authorization-relevant dingtalk config change invalidates persisted session
-    const mutations: Array<Record<string, unknown>> = [
-      { clientId: 'ding-id-2' },
-      { allowedSubjects: ['union-alice-2'] },
-      { allowedCorpIds: ['ding-corp-2'], corpId: 'ding-corp-2' },
-      { scopes: ['openid', 'extra-scope'] },
-      { authBaseUrl: 'https://exclusive-login.example.com' },
-      { apiBaseUrl: 'https://exclusive-api.example.com' },
-    ];
-    for (const override of mutations) {
-      const changed = resolveRemoteOAuthConfig(
+    const makeConfig = (override?: Record<string, unknown>) =>
+      resolveRemoteOAuthConfig(
         {
           enabled: true,
           publicOrigin: 'https://daemon.example.com',
@@ -860,14 +779,66 @@ describe('DingTalk remote OAuth protocol, routes, persistence, and proxy', () =>
               allowedSubjects: ['union-alice-1'],
               allowedCorpIds: ['ding-corp-1'],
               corpId: 'ding-corp-1',
+              scopes: ['profile', 'email'],
               ...override,
             },
           ],
         },
         {},
       )!;
+    const baseConfig = makeConfig();
+
+    const rt1 = createRemoteOAuthRuntime({
+      config: baseConfig,
+      stateFilePath,
+    });
+    const { cookieValue } = rt1.sessionStore.createSession({
+      providerId: 'dingtalk',
+      providerType: 'dingtalk',
+      subject: 'union-alice-1',
+      displayName: 'Alice Ding',
+    });
+    const cookieHeader = `__Host-qwen_session=${cookieValue}`;
+
+    // Same config reloads persisted dingtalk session; genuine scope reordering and UI-only corpId edits preserve it
+    expect(
+      createRemoteOAuthRuntime({
+        config: baseConfig,
+        stateFilePath,
+      }).sessionStore.verifyCookieHeader(cookieHeader),
+    ).toMatchObject({ providerType: 'dingtalk', subject: 'union-alice-1' });
+
+    const reorderedScopes = makeConfig({ scopes: ['email', 'profile'] });
+    expect(
+      (reorderedScopes.providers[0] as ResolvedDingTalkOAuthProvider).scopes,
+    ).toEqual(['openid', 'email', 'profile', 'corpid']);
+    expect(
+      createRemoteOAuthRuntime({
+        config: reorderedScopes,
+        stateFilePath,
+      }).sessionStore.verifyCookieHeader(cookieHeader),
+    ).toMatchObject({ providerType: 'dingtalk', subject: 'union-alice-1' });
+
+    const hintRemoved = makeConfig({ corpId: undefined });
+    expect(
+      createRemoteOAuthRuntime({
+        config: hintRemoved,
+        stateFilePath,
+      }).sessionStore.verifyCookieHeader(cookieHeader),
+    ).toMatchObject({ providerType: 'dingtalk', subject: 'union-alice-1' });
+
+    // Any identity/authorization-relevant dingtalk config change invalidates persisted session
+    const mutations: Array<Record<string, unknown>> = [
+      { clientId: 'ding-id-2' },
+      { allowedSubjects: ['union-alice-2'] },
+      { allowedCorpIds: ['ding-corp-2'], corpId: 'ding-corp-2' },
+      { scopes: ['profile', 'email', 'extra-scope'] },
+      { authBaseUrl: 'https://exclusive-login.example.com' },
+      { apiBaseUrl: 'https://exclusive-api.example.com' },
+    ];
+    for (const override of mutations) {
       const rtChanged = createRemoteOAuthRuntime({
-        config: changed,
+        config: makeConfig(override),
         stateFilePath,
       });
       expect(

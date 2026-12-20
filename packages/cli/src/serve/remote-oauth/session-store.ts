@@ -64,6 +64,7 @@ export interface RemoteOAuthSessionStoreOptions {
   maxSessions: number;
   stateFilePath?: string;
   configFingerprint?: string;
+  legacyConfigFingerprints?: readonly string[];
   now?: () => number;
   onWarning?: (message: string) => void;
 }
@@ -160,6 +161,7 @@ export class RemoteOAuthSessionStore {
   readonly #maxSessions: number;
   readonly #stateFilePath: string | undefined;
   readonly #configFingerprint: string | undefined;
+  readonly #legacyConfigFingerprints: ReadonlySet<string>;
   readonly #now: () => number;
   readonly #onWarning: ((message: string) => void) | undefined;
 
@@ -183,6 +185,9 @@ export class RemoteOAuthSessionStore {
     this.#maxSessions = options.maxSessions;
     this.#stateFilePath = options.stateFilePath;
     this.#configFingerprint = options.configFingerprint;
+    this.#legacyConfigFingerprints = new Set(
+      options.legacyConfigFingerprints ?? [],
+    );
     this.#now = options.now ?? (() => Date.now());
     this.#onWarning = options.onWarning;
     this.#loadFromDisk();
@@ -527,6 +532,7 @@ export class RemoteOAuthSessionStore {
   #loadFromDisk(): void {
     if (!this.#stateFilePath) return;
     let fd: number | undefined;
+    let migratedFromLegacyFingerprint = false;
     try {
       const noFollow = fsConstants.O_NOFOLLOW ?? 0;
       const nonBlocking = fsConstants.O_NONBLOCK ?? 0;
@@ -551,11 +557,20 @@ export class RemoteOAuthSessionStore {
       const parsed = JSON.parse(raw) as Partial<PersistedSessionFile>;
       if (
         parsed.version !== STORE_SCHEMA_VERSION ||
-        !Array.isArray(parsed.sessions) ||
-        (this.#configFingerprint !== undefined &&
-          parsed.configFingerprint !== this.#configFingerprint)
+        !Array.isArray(parsed.sessions)
       ) {
         return;
+      }
+      if (this.#configFingerprint !== undefined) {
+        const matchesCurrent =
+          parsed.configFingerprint === this.#configFingerprint;
+        const matchesLegacy =
+          typeof parsed.configFingerprint === 'string' &&
+          this.#legacyConfigFingerprints.has(parsed.configFingerprint);
+        if (!matchesCurrent && !matchesLegacy) {
+          return;
+        }
+        migratedFromLegacyFingerprint = !matchesCurrent && matchesLegacy;
       }
       const now = this.#now();
       for (const entry of parsed.sessions) {
@@ -608,6 +623,9 @@ export class RemoteOAuthSessionStore {
           // Best-effort descriptor close.
         }
       }
+    }
+    if (migratedFromLegacyFingerprint) {
+      this.#persistToDisk(true);
     }
   }
 

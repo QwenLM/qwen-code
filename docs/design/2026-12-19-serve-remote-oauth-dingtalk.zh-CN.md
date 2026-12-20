@@ -100,13 +100,13 @@ export type RemoteOAuthProviderType =
 1. `clientId` 与 `clientSecret` / `clientSecretEnv`：与 `github` 和 `oidc` 保持一致的 fail-closed 校验（非空、禁止 ASCII 控制字符；推荐 `clientSecretEnv`）。
 2. `label`：默认 `'DingTalk'`（去首尾空白，上限 64 字符）。
 3. `allowedSubjects`：**必填且非空**的字符串数组（去首尾空白，大小写敏感的钉钉 `unionId`）。即使配置了 `allowedCorpIds`，`allowedSubjects` 为空时启动仍直接失败。
-4. `allowedEmails` 与 `allowedLogins`：若在 `dingtalk` Provider 中传入非空数组，**启动期直接 fail-closed 报错**，明确提示钉钉授权必须使用 `allowedSubjects` 中的不可变 `unionId`（钉钉返回的 `email` 不含 `email_verified`）。
-5. `allowedCorpIds`：可选的非空字符串数组（去首尾空白，大小写敏感的钉钉 `corpId`）。非空时作为 **AND** 约束：仅当 `unionId` 命中 `allowedSubjects` **且** `/v1.0/oauth2/userAccessToken` 返回的 `corpId` 命中 `allowedCorpIds` 时才允许登录。
-6. `corpId`：可选的非空字符串（禁止 ASCII 控制字符），作为授权跳转查询参数预选钉钉登录页组织；仅用于前端引导，绝不替代 `allowedCorpIds` 服务端校验。当同时配置 `allowedCorpIds` 时，若 `corpId` 不属于 `allowedCorpIds`，启动期直接 fail-closed 报错（避免自相矛盾的配置导致全员登录被拒）。对称地，`github` 与 `oidc` Provider 若传入钉钉专属字段（`allowedCorpIds`、`corpId`、`authBaseUrl`）也会在启动期 fail-closed 报错。
+4. `allowedEmails`、`allowedLogins`、`issuer` 与 `webBaseUrl`：若在 `dingtalk` Provider 中传入（含空数组），**启动期直接 fail-closed 报错**，明确提示钉钉授权必须使用 `allowedSubjects` 中的不可变 `unionId`（钉钉返回的 `email` 不含 `email_verified`，`issuer`/`webBaseUrl` 属于 OIDC/GitHub）。
+5. `allowedCorpIds`：可选的非空字符串数组（在去空白前先校验禁止 ASCII 控制字符；大小写敏感的钉钉 `corpId`）。非空时作为 **AND** 约束：仅当 `unionId` 命中 `allowedSubjects` **且** `/v1.0/oauth2/userAccessToken` 返回的 `corpId` 命中 `allowedCorpIds` 时才允许登录。
+6. `corpId`：可选的非空字符串（在去空白前先校验禁止 ASCII 控制字符），作为授权跳转查询参数预选钉钉登录页组织；仅用于前端引导，绝不替代 `allowedCorpIds` 服务端校验。当同时配置 `allowedCorpIds` 时，若 `corpId` 不属于 `allowedCorpIds`，启动期直接 fail-closed 报错（避免自相矛盾的配置导致全员登录被拒）。对称地，`github` 与 `oidc` Provider 若传入钉钉专属字段（含空数组在内的 `allowedCorpIds`、`corpId`、`authBaseUrl`）也会在启动期 fail-closed 报错。
 7. `authBaseUrl` 与 `apiBaseUrl`：可选基础地址，均通过共享的 `parseOptionalBaseUrl`（`parseBaseUrlStrict`；非 loopback 主机强制 `https://`；禁止凭据、查询参数与片段；去除末尾斜杠）校验。默认值：
    - `DEFAULT_DINGTALK_AUTH_BASE_URL = 'https://login.dingtalk.com'`
    - `DEFAULT_DINGTALK_API_BASE_URL = 'https://api.dingtalk.com'`
-8. `scopes`：可选字符串数组（按空格拆分前先对原始项校验 ASCII 控制字符），归一化规则：
+8. `scopes`：可选字符串数组（在去空白或按空格拆分前先对原始项校验 ASCII 控制字符），归一化规则：
    - 默认 `['openid']`。
    - 始终确保包含 `'openid'`（缺失时前置补齐，与 OIDC 行为一致）。
    - 当 `allowedCorpIds.size > 0` 时，自动确保包含 `'corpid'`，使 `/v1.0/oauth2/userAccessToken` 返回 `corpId`。
@@ -169,7 +169,7 @@ export type RemoteOAuthProviderType =
 
 ### 3. 配置指纹与持久化会话恢复
 
-- 在 `packages/cli/src/serve/remote-oauth/routes.ts` 的 `computeOAuthConfigFingerprint` 中补齐 `dingtalk` 分支，纳入 `clientId`、`authBaseUrl`、`apiBaseUrl`、排序后的 `scopes`、排序后的 `allowedSubjects` 与排序后的 `allowedCorpIds`（不包含展示字段 `label` 与纯前端提示 `corpId`）。更换 OAuth 应用 `clientId`、收紧 `allowedSubjects` / `allowedCorpIds`、变更 `scopes` 集合或变更端点后重启均自动失效旧磁盘会话；仅重排相同 `scopes` 顺序或修改 `corpId` 提示不失效会话。
+- 在 `packages/cli/src/serve/remote-oauth/routes.ts` 的 `computeOAuthConfigFingerprint` 中补齐 `dingtalk` 分支，纳入 `clientId`、`authBaseUrl`、`apiBaseUrl`、排序后的 `scopes`、排序后的 `allowedSubjects` 与排序后的 `allowedCorpIds`（不包含展示字段 `label` 与纯前端提示 `corpId`）。更换 OAuth 应用 `clientId`、收紧 `allowedSubjects` / `allowedCorpIds`、变更 `scopes` 集合或变更端点后重启均自动失效旧磁盘会话；仅重排相同 `scopes` 顺序或修改 `corpId` 提示不失效会话。为保证从规范化前的旧版文件平滑升级，`createRemoteOAuthRuntime` 还会按当前配置精确计算旧版规则指纹（未排序 `scopes` + `corpId`）并通过 `legacyConfigFingerprints` 传入；磁盘文件命中该精确旧指纹时，`RemoteOAuthSessionStore.#loadFromDisk` 会保留同文件内所有有效会话（含 GitHub 与 OIDC 会话），并将文件原地迁移写回为新的规范指纹。
 - 在 `packages/cli/src/serve/remote-oauth/session-store.ts` 的 `RemoteOAuthSessionStore.#loadFromDisk` 中改用 `isRemoteOAuthProviderType(entry.providerType)`，替代手写的 `'github'` / `'oidc'` 判断。
 
 ### 4. 路由归属分类与安全边界
