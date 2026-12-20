@@ -530,4 +530,91 @@ describe('session-dir-index-cache', () => {
       ]);
     }
   });
+
+  it('caches a strictly newer directory state even when the wall clock stepped backward since an older fill', async () => {
+    const { activeDir } = makeSettledChatsLayout();
+    fs.writeFileSync(path.join(activeDir, `${SESSION_A}.jsonl`), '{}\n');
+    const st0 = fs.statSync(activeDir);
+    const latest0 = Math.max(st0.mtimeMs, st0.ctimeMs);
+
+    // Older fill observed a higher wall clock (e.g., before an NTP backward step).
+    const first = await readChatsDirIndex(activeDir, () => latest0 + 50_000);
+    expect(first.kind).toBe('indexed');
+
+    // Mutate directory to a strictly newer latestChangeMs.
+    fs.writeFileSync(path.join(activeDir, `${SESSION_B}.jsonl`), '{}\n');
+    const bumped = new Date(latest0 + 2_000);
+    fs.utimesSync(activeDir, bumped, bumped);
+    const st1 = fs.statSync(activeDir);
+    const latest1 = Math.max(st1.mtimeMs, st1.ctimeMs);
+    expect(latest1).toBeGreaterThan(latest0);
+
+    // Fill the newer directory state under a stepped-back clock that is still
+    // settled past latest1 (>1s) yet strictly lower than the prior fill's clock.
+    const steppedClock = latest1 + 10_000;
+    expect(steppedClock).toBeLessThan(latest0 + 50_000);
+    const second = await readChatsDirIndex(activeDir, () => steppedClock);
+    expect(second.kind).toBe('indexed');
+
+    // F6: The newer directory state must now be cached (0 extra readdirs).
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    const probe = await readChatsDirIndex(
+      activeDir,
+      () => steppedClock + 1_000,
+    );
+    expect(readdirSpy).not.toHaveBeenCalled();
+    expect(probe.kind).toBe('indexed');
+    if (probe.kind === 'indexed') {
+      expect(probe.filesByLower.get(`${SESSION_B}.jsonl`)).toEqual([SESSION_B]);
+    }
+  });
+
+  it('prevents an earlier same-timestamp fill from downgrading a newer trusted fill', async () => {
+    const { activeDir } = makeSettledChatsLayout();
+    fs.writeFileSync(path.join(activeDir, `${SESSION_A}.jsonl`), '{}\n');
+    const st = fs.statSync(activeDir);
+    const latestChangeMs = Math.max(st.mtimeMs, st.ctimeMs);
+
+    let releaseEarly!: () => void;
+    const earlyGate = new Promise<void>((resolve) => {
+      releaseEarly = resolve;
+    });
+    const realReaddir = fs.promises.readdir.bind(fs.promises);
+    let calls = 0;
+    const readdirSpy = vi
+      .spyOn(fs.promises, 'readdir')
+      .mockImplementation((async (target: fs.PathLike, options?: unknown) => {
+        if (String(target) === activeDir) {
+          calls += 1;
+          if (calls === 1) {
+            await earlyGate;
+          }
+        }
+        return realReaddir(target, options as never);
+      }) as typeof fs.promises.readdir);
+
+    // Start an earlier read inside the 1s coarse tick (uncoalesced, untrusted filledAtMs).
+    const earlyRead = readChatsDirIndex(activeDir, () => latestChangeMs + 200);
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Complete a later settled read on the exact same directory timestamp (trusted filledAtMs).
+    const settledRead = await readChatsDirIndex(
+      activeDir,
+      () => latestChangeMs + 5_000,
+    );
+    expect(settledRead.kind).toBe('indexed');
+    expect(readdirSpy).toHaveBeenCalledTimes(2);
+
+    // Release the slower earlier read — it must not overwrite the newer filledAtMs.
+    releaseEarly();
+    await earlyRead;
+
+    // Next lookup must still trust the settled fill (0 extra readdirs).
+    const afterEarly = await readChatsDirIndex(
+      activeDir,
+      () => latestChangeMs + 6_000,
+    );
+    expect(afterEarly.kind).toBe('indexed');
+    expect(readdirSpy).toHaveBeenCalledTimes(2);
+  });
 });
