@@ -399,6 +399,75 @@ it('surfaces blocked origins outside Advanced settings, supports Dismiss, and ig
   expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
     origins: ['https://existing.example', 'https://page.example'],
   });
+  // Allow reconciles the newly approved origin into the dirty draft so a later Apply won't drop it.
+  expect(textarea.value).toBe('not-a-valid-origin\nhttps://page.example');
+
+  // Dirty valid draft X → Allow Y → Apply submits BOTH X and Y (never silently drops Y).
+  act(() => root.unmount());
+  container.replaceChildren();
+  root = createRoot(container);
+  request.mockReset();
+  request
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: ['https://existing.example'],
+        rejectedOrigins: [
+          { origin: 'https://y.example', count: 1, lastSeenAt: 2500 },
+        ],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: ['https://existing.example', 'https://y.example'],
+        rejectedOrigins: [],
+      }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({
+        ...on,
+        origins: [
+          'https://existing.example',
+          'https://x.example',
+          'https://y.example',
+        ],
+        rejectedOrigins: [],
+      }),
+    );
+  await mount();
+  const dirtyTextarea = container.querySelector(
+    '#remote-access-origins',
+  ) as HTMLTextAreaElement;
+  await act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value',
+    )!.set!;
+    setter.call(dirtyTextarea, 'https://existing.example\nhttps://x.example');
+    dirtyTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const allowY = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Allow',
+  )!;
+  await act(async () => allowY.click());
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    origins: ['https://existing.example', 'https://y.example'],
+  });
+  expect(dirtyTextarea.value).toBe(
+    'https://existing.example\nhttps://x.example\nhttps://y.example',
+  );
+  const applyAfterAllow = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Apply origins',
+  )!;
+  await act(async () => applyAfterAllow.click());
+  expect(JSON.parse(request.mock.calls[2][1].body)).toEqual({
+    origins: [
+      'https://existing.example',
+      'https://x.example',
+      'https://y.example',
+    ],
+  });
 
   // Dismiss posts dismiss-rejected-origin cleanly.
   act(() => root.unmount());

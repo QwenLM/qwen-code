@@ -15,7 +15,8 @@ export const REMOTE_ACCESS_APPROVAL_MESSAGES_EN: Record<string, MessageValue> =
       'Allowing an origin takes effect immediately and is saved to user settings without restarting or disconnecting active sessions.',
     'remoteAccess.externalOriginsHint':
       'Changes take effect immediately and are saved to user settings (serve.allowedOrigins) across daemon restarts without disconnecting active sessions.',
-    'remoteAccess.staticOrigins': 'Allowed by startup flags (read-only)',
+    'remoteAccess.staticOrigins':
+      'Allowed by startup flags or policy (read-only)',
     'remoteAccess.externalFallbackHint':
       'To allow another Web Shell page across origins, sign in on this daemon or pass --allow-origin <origin> when starting qwen serve.',
   };
@@ -27,7 +28,7 @@ export const REMOTE_ACCESS_APPROVAL_MESSAGES_ZH: Record<string, MessageValue> =
       '允许后立即生效并保存到用户配置，无需重启或断开现有会话。',
     'remoteAccess.externalOriginsHint':
       '保存后立即生效并持久化到用户配置（serve.allowedOrigins），重启后依然有效，且不会断开现有会话。',
-    'remoteAccess.staticOrigins': '启动参数已允许的来源（只读）',
+    'remoteAccess.staticOrigins': '启动参数或策略已允许的来源（只读）',
     'remoteAccess.externalFallbackHint':
       '如需允许其他页面跨源连接，请登录此 daemon 后在此管理，或在启动 qwen serve 时传入 --allow-origin <页面来源>。',
   };
@@ -46,7 +47,7 @@ export const REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW: Record<
     '允許後立即生效並儲存到使用者設定，無需重啟或斷開現有工作階段。',
   'remoteAccess.externalOriginsHint':
     '儲存後立即生效並持久化到使用者設定（serve.allowedOrigins），重啟後依然有效，且不會斷開現有工作階段。',
-  'remoteAccess.staticOrigins': '啟動參數已允許的來源（唯讀）',
+  'remoteAccess.staticOrigins': '啟動參數或策略已允許的來源（唯讀）',
   'remoteAccess.externalFallbackHint':
     '如需允許其他頁面跨來源連線，請登入此 daemon 後在此管理，或在啟動 qwen serve 時傳入 --allow-origin <頁面來源>。',
 };
@@ -65,7 +66,7 @@ export const REMOTE_ACCESS_APPROVAL_MESSAGES_RU: Record<string, MessageValue> =
     'remoteAccess.externalOriginsHint':
       'Изменения вступают в силу сразу и сохраняются в пользовательских настройках (serve.allowedOrigins) между перезапусками без разрыва активных сессий.',
     'remoteAccess.staticOrigins':
-      'Разрешено параметрами запуска (только чтение)',
+      'Разрешено параметрами запуска или политикой (только чтение)',
     'remoteAccess.externalFallbackHint':
       'Чтобы разрешить другой странице Web Shell кросс-доменное подключение, войдите на этом daemon или передайте --allow-origin <origin> при запуске qwen serve.',
   };
@@ -84,7 +85,7 @@ export const REMOTE_ACCESS_APPROVAL_MESSAGES_AR: Record<string, MessageValue> =
     'remoteAccess.externalOriginsHint':
       'تسري التغييرات فورًا وتُحفظ في إعدادات المستخدم (serve.allowedOrigins) عبر عمليات إعادة التشغيل دون قطع الجلسات النشطة.',
     'remoteAccess.staticOrigins':
-      'مسموح به عبر خيارات بدء التشغيل (للقراءة فقط)',
+      'مسموح به عبر خيارات بدء التشغيل أو السياسة (للقراءة فقط)',
     'remoteAccess.externalFallbackHint':
       'للسماح لصفحة Web Shell أخرى بالاتصال عبر المصادر، سجّل الدخول على هذه الخدمة الخلفية أو مرّر --allow-origin <origin> عند تشغيل qwen serve.',
   };

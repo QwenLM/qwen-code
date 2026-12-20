@@ -46,6 +46,7 @@ import {
   writeStdoutLine,
 } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { installStderrTraceDecorator } from './stderr-trace-decorator.js';
+import type { PrimaryOriginBootState } from './primary-origin-approval.js';
 import {
   isHostedHarnessPullMode,
   validateHostedHarnessProfile,
@@ -2425,7 +2426,7 @@ export function createBootstrapServeApp(input: {
   hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
   remoteOAuth?: RemoteOAuthRuntime;
-  persistedAllowedOrigins?: readonly string[];
+  primaryOriginBoot?: PrimaryOriginBootState;
   executionSandboxEnabled?: boolean;
 }): Application {
   const {
@@ -2452,7 +2453,7 @@ export function createBootstrapServeApp(input: {
     hostCapabilities,
     onHealthServed,
     remoteOAuth,
-    persistedAllowedOrigins,
+    primaryOriginBoot,
     executionSandboxEnabled,
   } = input;
   const app = express();
@@ -2466,13 +2467,18 @@ export function createBootstrapServeApp(input: {
   installRemoteSelfOriginMiddleware(app, opts.hostname, authSource);
   const bootstrapOrigins = [
     ...(opts.allowOrigins ?? []),
-    ...(persistedAllowedOrigins ?? []),
+    ...(primaryOriginBoot?.bootstrapOrigins ?? []),
   ];
-  if (bootstrapOrigins.length > 0) {
-    app.use(allowOriginCors(parseAllowOriginPatterns(bootstrapOrigins)));
-  } else {
-    app.use(denyBrowserOriginCors);
-  }
+  app.use(
+    bootstrapOrigins.length > 0 || primaryOriginBoot?.onBootstrapRejected
+      ? allowOriginCors(
+          parseAllowOriginPatterns(bootstrapOrigins),
+          primaryOriginBoot?.onBootstrapRejected
+            ? { onPrimaryRejectedOrigin: primaryOriginBoot.onBootstrapRejected }
+            : undefined,
+        )
+      : denyBrowserOriginCors,
+  );
   if (opts.profile === 'hosted-harness') {
     app.use((req, res, next) => {
       if (req.path === '/health' || req.path === '/capabilities') next();
@@ -4016,18 +4022,20 @@ async function runQwenServeImpl(
               : ''),
     );
   }
-  let persistedAllowedOrigins: string[] = [];
-  if (bootSettings?.serve?.allowedOrigins !== undefined) {
-    const { resolvePersistedAllowedOriginsForBoot } = await import(
-      './primary-origin-approval.js'
-    );
-    persistedAllowedOrigins = resolvePersistedAllowedOriginsForBoot({
-      rawValue: bootSettings.serve.allowedOrigins,
-      externallyConfigured: !isLoopbackBind(opts.hostname),
-      authConfigured: Boolean(token || remoteOAuthRuntime),
-      onMessage: writeStderrLine,
-    });
-  }
+  const externallyConfigured = !isLoopbackBind(opts.hostname);
+  const primaryOriginBoot =
+    externallyConfigured || bootSettings?.serve?.allowedOrigins !== undefined
+      ? (
+          await import('./primary-origin-approval.js')
+        ).createPrimaryOriginBootState({
+          rawValue: bootSettings?.serve?.allowedOrigins,
+          scopes: bootSettings?.serveAllowedOriginScopes,
+          externallyConfigured,
+          authConfigured: Boolean(token || remoteOAuthRuntime),
+          environment: daemonRuntimeBaseEnv,
+          onMessage: writeStderrLine,
+        })
+      : undefined;
   let channelSelectionFromSettings = false;
   // An explicit `--channel` selection bounds what this daemon hosts, at boot
   // and afterwards, so it has to be remembered before the settings restore
@@ -8893,14 +8901,7 @@ async function runQwenServeImpl(
       bridge,
       webShellDir,
       remoteOAuth: remoteOAuthRuntime,
-      persistedAllowedOrigins,
-      persistAllowedOrigins: async (next) => {
-        const { persistUserAllowedOrigins } = await import(
-          './primary-origin-approval.js'
-        );
-        await persistUserAllowedOrigins(next, daemonRuntimeBaseEnv);
-        persistedAllowedOrigins = [...next];
-      },
+      ...primaryOriginBoot?.serveAppDeps(),
       boundWorkspace,
       qwenCodeVersion: resolvedCliVersion,
       startup,
@@ -9709,7 +9710,7 @@ async function runQwenServeImpl(
   let bootstrapWorkspaceGenerationOptions: Promise<boolean> | undefined;
   bootstrapApp = createBootstrapServeApp({
     opts,
-    persistedAllowedOrigins,
+    primaryOriginBoot,
     getPort: () => actualPort,
     boundWorkspace,
     startup,

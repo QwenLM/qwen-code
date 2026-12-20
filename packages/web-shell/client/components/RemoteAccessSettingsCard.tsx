@@ -242,10 +242,21 @@ export function RemoteAccessSettingsCard() {
       .split(/\r?\n/)
       .map((value) => value.trim())
       .filter(Boolean);
-  const allowOrigin = (origin: string) => {
+  const allowOrigin = async (origin: string) => {
     const next = [...(status?.origins ?? [])];
     if (!next.includes(origin)) next.push(origin);
-    void perform('origins', { origins: next });
+    const result = await perform('origins', { origins: next });
+    if (!result) return;
+    const committed = result.origins ?? next;
+    const added = committed.find((entry) => entry === origin) ?? origin;
+    setOrigins((draft) => {
+      const lines = draft
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (lines.includes(added)) return draft;
+      return draft.trim().length > 0 ? `${draft.trimEnd()}\n${added}` : added;
+    });
   };
   const applyOrigins = async () => {
     const result = await perform('origins', { origins: configuredOrigins() });
@@ -358,7 +369,7 @@ export function RemoteAccessSettingsCard() {
                     size="sm"
                     variant="default"
                     disabled={busy}
-                    onClick={() => allowOrigin(entry.origin)}
+                    onClick={() => void allowOrigin(entry.origin)}
                   >
                     {t('remoteAccess.allowOrigin')}
                   </Button>

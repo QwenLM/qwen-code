@@ -67,6 +67,16 @@ export type ServeFastPathSettings = Pick<
     autofixPr?: unknown;
   };
   /**
+   * Operator-only per-scope provenance for `serve.allowedOrigins`, keeping
+   * user-editable entries separate from read-only `system`/`systemDefaults`
+   * policy entries. Populated only when at least one operator scope sets it.
+   */
+  serveAllowedOriginScopes?: {
+    systemDefaults?: unknown;
+    user?: unknown;
+    system?: unknown;
+  };
+  /**
    * Report-only: keys a workspace settings file set that only
    * operator-owned scopes may set (`serve.tokenQr`, `serve.maxSessions` and
    * `serve.sessionPrWatch` are the restricted keys this reader would
@@ -1072,6 +1082,23 @@ export function loadServeFastPathSettings(
   const workspaceEnvKeys = Object.keys(workspaceEnv).filter(
     (key) => merged.env?.[key] === workspaceEnv[key],
   );
+  if (
+    systemDefaults.serve?.allowedOrigins !== undefined ||
+    user.serve?.allowedOrigins !== undefined ||
+    system.serve?.allowedOrigins !== undefined
+  ) {
+    merged.serveAllowedOriginScopes = {
+      ...(systemDefaults.serve?.allowedOrigins !== undefined
+        ? { systemDefaults: systemDefaults.serve.allowedOrigins }
+        : {}),
+      ...(user.serve?.allowedOrigins !== undefined
+        ? { user: user.serve.allowedOrigins }
+        : {}),
+      ...(system.serve?.allowedOrigins !== undefined
+        ? { system: system.serve.allowedOrigins }
+        : {}),
+    };
+  }
   const resolved = resolveEnvVarsInObject(
     merged as Settings,
     homeEnvFallback as Record<string, string>,

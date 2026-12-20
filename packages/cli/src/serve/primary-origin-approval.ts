@@ -12,6 +12,7 @@ export const MAX_REJECTED_ORIGINS = 8;
 export const REJECTED_ORIGIN_TTL_MS = 30 * 60_000;
 export const MAX_REJECTED_ORIGIN_LENGTH = 512;
 const PRIMARY_ORIGIN_ALLOWLIST_KEY = 'primary-origins';
+const POLICY_ORIGIN_ALLOWLIST_KEY = 'policy-origins';
 
 export class RemoteAccessError extends Error {
   constructor(
@@ -134,24 +135,98 @@ export function parsePersistedAllowedOrigins(
   return out;
 }
 
+export interface ResolvedBootAllowedOrigins {
+  userOrigins: string[];
+  policyOrigins: string[];
+}
+
 export function resolvePersistedAllowedOriginsForBoot(input: {
-  rawValue: unknown;
+  rawValue?: unknown;
+  scopes?: {
+    systemDefaults?: unknown;
+    user?: unknown;
+    system?: unknown;
+  };
   externallyConfigured: boolean;
   authConfigured: boolean;
   onMessage?: (message: string) => void;
-}): string[] {
-  const parsed = parsePersistedAllowedOrigins(input.rawValue, input.onMessage);
-  if (parsed.length === 0 || !input.externallyConfigured) return [];
+}): ResolvedBootAllowedOrigins {
+  const userOrigins =
+    input.scopes !== undefined
+      ? parsePersistedAllowedOrigins(input.scopes.user, input.onMessage)
+      : parsePersistedAllowedOrigins(input.rawValue, input.onMessage);
+  const policyOrigins =
+    input.scopes !== undefined
+      ? [
+          ...new Set([
+            ...parsePersistedAllowedOrigins(
+              input.scopes.systemDefaults,
+              input.onMessage,
+            ),
+            ...parsePersistedAllowedOrigins(
+              input.scopes.system,
+              input.onMessage,
+            ),
+          ]),
+        ]
+      : [];
+  const total = new Set([...userOrigins, ...policyOrigins]).size;
+  if (total === 0 || !input.externallyConfigured) {
+    return { userOrigins: [], policyOrigins: [] };
+  }
   if (!input.authConfigured) {
     input.onMessage?.(
       'qwen serve: ignoring persisted serve.allowedOrigins because no bearer token or remote OAuth is configured.',
     );
-    return [];
+    return { userOrigins: [], policyOrigins: [] };
   }
   input.onMessage?.(
-    `qwen serve: loaded ${parsed.length} persisted serve.allowedOrigins`,
+    `qwen serve: loaded ${total} persisted serve.allowedOrigins`,
   );
-  return parsed;
+  return { userOrigins, policyOrigins };
+}
+
+export interface PrimaryOriginBootState {
+  readonly bootstrapOrigins: readonly string[];
+  readonly onBootstrapRejected?: (origin: string) => void;
+  serveAppDeps(): {
+    persistedAllowedOrigins: readonly string[];
+    policyAllowedOrigins: readonly string[];
+    rejectedTracker: RejectedOriginTracker;
+    persistAllowedOrigins: (origins: readonly string[]) => Promise<void>;
+  };
+}
+
+export function createPrimaryOriginBootState(input: {
+  rawValue?: unknown;
+  scopes?: {
+    systemDefaults?: unknown;
+    user?: unknown;
+    system?: unknown;
+  };
+  externallyConfigured: boolean;
+  authConfigured: boolean;
+  environment: Readonly<NodeJS.ProcessEnv>;
+  onMessage?: (message: string) => void;
+}): PrimaryOriginBootState | undefined {
+  let resolved = resolvePersistedAllowedOriginsForBoot(input);
+  if (!input.externallyConfigured || !input.authConfigured) return undefined;
+  const rejectedTracker = new RejectedOriginTracker();
+  return {
+    bootstrapOrigins: [...resolved.userOrigins, ...resolved.policyOrigins],
+    onBootstrapRejected: (origin: string) => {
+      rejectedTracker.record(origin);
+    },
+    serveAppDeps: () => ({
+      persistedAllowedOrigins: resolved.userOrigins,
+      policyAllowedOrigins: resolved.policyOrigins,
+      rejectedTracker,
+      persistAllowedOrigins: async (next: readonly string[]) => {
+        await persistUserAllowedOrigins(next, input.environment);
+        resolved = { ...resolved, userOrigins: [...next] };
+      },
+    }),
+  };
 }
 
 export class RejectedOriginTracker {
@@ -233,18 +308,10 @@ export async function persistUserAllowedOrigins(
           skipLoadEnvironment: true,
           skipWorkspaceSettings: true,
         });
-  const systemDefaultsOrigins =
-    loaded.systemDefaults.settings.serve?.allowedOrigins;
-  const nextValue =
-    origins.length > 0
-      ? [...origins]
-      : Array.isArray(systemDefaultsOrigins) && systemDefaultsOrigins.length > 0
-        ? []
-        : undefined;
   loaded.setValue(
     SettingScope.User,
     'serve.allowedOrigins',
-    nextValue,
+    origins.length > 0 ? [...origins] : undefined,
     undefined,
     { throwOnWriteFailure: true },
   );
@@ -254,20 +321,34 @@ export class PrimaryOriginApprovalManager {
   readonly #originAllowlist: MutableOriginAllowlist;
   readonly #staticOrigins: readonly string[];
   readonly #persist: (origins: readonly string[]) => Promise<void>;
-  readonly #rejected = new RejectedOriginTracker();
+  readonly #rejected: RejectedOriginTracker;
   #origins: string[];
   #transition: Promise<unknown> = Promise.resolve();
 
   constructor(deps: {
     originAllowlist: MutableOriginAllowlist;
     staticOrigins?: readonly string[];
+    policyOrigins?: readonly string[];
     initialOrigins?: readonly string[];
+    rejectedTracker?: RejectedOriginTracker;
     environment?: Readonly<NodeJS.ProcessEnv>;
     persist?: (origins: readonly string[]) => Promise<void>;
   }) {
     this.#originAllowlist = deps.originAllowlist;
+    this.#rejected = deps.rejectedTracker ?? new RejectedOriginTracker();
+    const policyOrigins = parsePersistedAllowedOrigins(
+      deps.policyOrigins ?? [],
+    );
+    if (policyOrigins.length > 0) {
+      this.#originAllowlist.set(POLICY_ORIGIN_ALLOWLIST_KEY, policyOrigins, {
+        webSocket: true,
+      });
+    }
     this.#staticOrigins = [
-      ...new Set((deps.staticOrigins ?? []).filter(Boolean)),
+      ...new Set([
+        ...(deps.staticOrigins ?? []).filter(Boolean),
+        ...policyOrigins,
+      ]),
     ];
     this.#persist =
       deps.persist ??
@@ -278,6 +359,7 @@ export class PrimaryOriginApprovalManager {
         webSocket: true,
       });
     }
+    this.#rejected.pruneAllowed(this.#originAllowlist);
   }
 
   recordRejectedOrigin(origin: string): void {

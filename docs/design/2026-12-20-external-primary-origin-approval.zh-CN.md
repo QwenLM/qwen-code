@@ -19,26 +19,26 @@
 
 - `packages/settings/src/config/settingsSchema.ts` 新增 `serve.allowedOrigins`（`string[]`，默认 `[]`，`requiresRestart: false`，`showInDialog: false`）。
 - `packages/settings/src/config/settingsUtils.ts` 将 `{ section: 'serve', key: 'allowedOrigins' }` 加入 `WORKSPACE_RESTRICTED_SETTINGS`。
-- `packages/cli/src/serve/fast-path-settings.ts` 仅从操作者作用域（`system-defaults`、`user`、`system`）读取 `serve.allowedOrigins`，工作区中的同类键会直接忽略并记入 `ignoredWorkspaceKeys`。
-- `packages/cli/src/serve/run-qwen-serve.ts` 通过 `parsePersistedAllowedOrigins` 严格校验持久化条目（仅接受精确 `http:` / `https:` 来源，上限 32 条，禁止路径、查询串、凭据和通配符），且仅在 `!isLoopbackBind(opts.hostname)` 同时配置了 bearer token 或远程 OAuth 时加载。普通本地回环启动和无鉴权绑定不会加载持久化的远程来源。
+- `packages/cli/src/serve/fast-path-settings.ts` 仅从操作者作用域（`system-defaults`、`user`、`system`）读取 `serve.allowedOrigins` 并保留分作用域来源（`serveAllowedOriginScopes`），工作区中的同类键会直接忽略并记入 `ignoredWorkspaceKeys`。
+- `packages/cli/src/serve/run-qwen-serve.ts` 仅在 `!isLoopbackBind(opts.hostname)` 同时配置了 bearer token 或远程 OAuth 时通过 `createPrimaryOriginBootState` 严格校验持久化条目（仅接受精确 `http:` / `https:` 来源，上限 32 条，禁止路径、查询串、凭据和通配符）。`system` 与 `systemDefaults` 条目保持为只读策略来源与命令行 `--allow-origin` 并列展示，绝不复制写入用户 `settings.json`；UI 仅编辑 `user` 作用域条目。普通本地回环启动和无鉴权绑定不会加载持久化的远程来源。
 
 ### 2. 主入口无重启热生效审批
 
-- `packages/cli/src/serve/primary-origin-approval.ts` 抽离共享的 `exactOrigins`、`RejectedOriginTracker`（最多 8 条、30 分钟过期、仅记录规范 `http:`/`https:` 来源）、`persistUserAllowedOrigins` 与 `PrimaryOriginApprovalManager`。
+- `packages/cli/src/serve/primary-origin-approval.ts` 抽离共享的 `exactOrigins`、`RejectedOriginTracker`（最多 8 条、30 分钟过期、仅记录规范 `http:`/`https:` 来源）、`createPrimaryOriginBootState`、`persistUserAllowedOrigins` 与 `PrimaryOriginApprovalManager`。
 - `packages/cli/src/serve/auth.ts` 为 `MutableOriginAllowlist` 增加分组原子替换 `set(key, origins, { webSocket })` 和 `allowsExplicit(origin, { webSocket })`（始终排除 `*`，保持 WebSocket CSWSH 防护）；`allowOriginCors` 新增 `onPrimaryRejectedOrigin` 回调。
 - `packages/cli/src/serve/acp-http/index.ts` 让 `allowedOrigins` 支持 `MutableOriginAllowlist`，使审批通过的来源同时对 REST、SSE 和 WebSocket 升级立即生效。
-- `packages/cli/src/serve/server.ts` 仅在 `!isLoopbackBind(opts.hostname) && authConfigured` 时创建 `PrimaryOriginApprovalManager`，向 `allowOriginCors` 注入 `onPrimaryRejectedOrigin`，向 `mountAcpHttp` 共享 `originAllowlist`，并将 `primaryOrigins` 传入 `mountLazyRemoteAccessRoutes`。
+- `packages/cli/src/serve/server.ts` 仅在 `!isLoopbackBind(opts.hostname) && authConfigured` 时创建 `PrimaryOriginApprovalManager`，向 `allowOriginCors` 注入 `onPrimaryRejectedOrigin`，向 `mountAcpHttp` 共享 `originAllowlist`，并将 `primaryOrigins` 传入 `mountLazyRemoteAccessRoutes`。`packages/cli/src/serve/run-qwen-serve.ts` 的 `createBootstrapServeApp` 同步放行持久化来源并在启动窗口记录被拒来源，运行态就绪后无缝移交给 `PrimaryOriginApprovalManager`。
 - `packages/cli/src/serve/routes/remote-access.ts` 保持 `canManage` 对开关和 token 操作的既有约束不变，新增 `canManageExternalOrigins`（`externallyConfigured && primaryOrigins !== undefined && listener.kind === 'primary' && requestWasAuthenticated(req)`）：
   - `GET /remote-access`：对已认证的外部主入口操作者返回 `{ active: false, canManage: false, canManageOrigins: true, externallyConfigured: true, origins, staticOrigins, rejectedOrigins }`；未授权或副入口调用方仍返回精简的 `{ active, canManage: false, externallyConfigured }`。
-  - `POST /remote-access/origins`：校验精确来源后先持久化到用户 `settings.json`（若用户配置文件损坏则拒绝覆盖并报错），成功后原子更新 REST/WebSocket 白名单、清理已放行的 `rejectedOrigins`，全程不重启、不断开已有会话。启动参数 `--allow-origin` 保持只读展示在 `staticOrigins` 中。
+  - `POST /remote-access/origins`：校验精确来源后先持久化用户可编辑列表到用户 `settings.json`（若用户配置文件损坏则拒绝覆盖并报错），成功后原子更新 REST/WebSocket 白名单、清理已放行的 `rejectedOrigins`，全程不重启、不断开已有会话。启动参数 `--allow-origin` 以及 `system` / `systemDefaults` 策略来源保持只读展示在 `staticOrigins` 中。
   - `POST /remote-access/dismiss-rejected-origin`：移除单条被拒绝的来源记录而不将其加入白名单，同时支持运行时远程访问与外部主入口模式。
 
 ### 3. Web Shell 审批交互与深链直达
 
 - `packages/web-shell/client/components/RemoteAccessSettingsCard.tsx`：
   - 将「被拒绝的页面来源」从折叠的 `<details>` 提至卡片顶部，只要存在待审批记录即刻可见，提供一键 **允许** 和 **忽略** 按钮。
-  - 点击 **允许** 时基于服务端已提交的 `status.origins` 计算新列表，避免把高级设置文本框里未保存的草稿一并提交。
-  - 在 `externallyConfigured && canManageOrigins` 模式下展示顶部审批区与高级连接设置（隐藏远程开关与端口输入框，并将启动参数 `--allow-origin` 只读展示）。
+  - 点击 **允许** 时基于服务端已提交的 `status.origins` 计算新列表，避免把高级设置文本框里未保存的草稿一并提交；并在允许成功后将新放行的来源合并进脏草稿，避免后续点击 **应用来源** 静默覆盖掉刚批准的来源。
+  - 在 `externallyConfigured && canManageOrigins` 模式下展示顶部审批区与高级连接设置（隐藏远程开关与端口输入框，并将启动参数 `--allow-origin` 与系统策略来源只读展示）。
 - `packages/web-shell/client/components/StandaloneAuth.tsx`：
   - 针对 `origin-denied` 和 `cross-origin-blocked` 失败，动作按钮直接深链到 `${baseUrl}/settings?category=Connections`（文案为「打开目标连接设置」/ `Open target connection settings`）。
   - `network-or-cert` 与 `allowed-probe-failed` 仍保持链接到 `${baseUrl}`。

@@ -27,14 +27,21 @@ import {
 import { CredentialStore, tagListener } from './local-control/index.js';
 import { loadServeFastPathSettings } from './fast-path-settings.js';
 import {
+  createPrimaryOriginBootState,
+  MAX_REJECTED_ORIGINS,
   parsePersistedAllowedOrigins,
   persistUserAllowedOrigins,
   PrimaryOriginApprovalManager,
+  REJECTED_ORIGIN_TTL_MS,
+  RejectedOriginTracker,
   RemoteAccessError,
   resolvePersistedAllowedOriginsForBoot,
 } from './primary-origin-approval.js';
 import { RemoteAccessService } from './remote-access.js';
 import { registerRemoteAccessRoutes } from './routes/remote-access.js';
+import { createServeApp } from './server.js';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
+import { fakeBridge } from './__tests__/server-test-fixture.js';
 
 const tempDirs: string[] = [];
 
@@ -106,7 +113,7 @@ describe('parsePersistedAllowedOrigins', () => {
         authConfigured: false,
         onMessage: (m) => messages.push(m),
       }),
-    ).toEqual([]);
+    ).toEqual({ userOrigins: [], policyOrigins: [] });
     expect(messages).toEqual([]);
 
     // Unauthenticated external bind: ignored with explicit warning.
@@ -117,21 +124,88 @@ describe('parsePersistedAllowedOrigins', () => {
         authConfigured: false,
         onMessage: (m) => messages.push(m),
       }),
-    ).toEqual([]);
+    ).toEqual({ userOrigins: [], policyOrigins: [] });
     expect(messages).toHaveLength(1);
     expect(messages[0]).toContain('no bearer token or remote OAuth');
 
-    // Authenticated external bind: loaded and logged.
+    // Authenticated external bind: loaded and logged, keeping user vs policy scopes separated.
     messages.length = 0;
     expect(
       resolvePersistedAllowedOriginsForBoot({
-        rawValue: ['https://215.192.77.27:4170'],
+        scopes: {
+          systemDefaults: ['https://default-policy.example'],
+          user: ['https://215.192.77.27:4170'],
+          system: ['https://admin-policy.example'],
+        },
         externallyConfigured: true,
         authConfigured: true,
         onMessage: (m) => messages.push(m),
       }),
-    ).toEqual(['https://215.192.77.27:4170']);
-    expect(messages[0]).toContain('loaded 1 persisted serve.allowedOrigins');
+    ).toEqual({
+      userOrigins: ['https://215.192.77.27:4170'],
+      policyOrigins: [
+        'https://default-policy.example',
+        'https://admin-policy.example',
+      ],
+    });
+    expect(messages[0]).toContain('loaded 3 persisted serve.allowedOrigins');
+  });
+});
+
+describe('RejectedOriginTracker', () => {
+  it('enforces LRU cap, count bump recency survival, 30-minute TTL, and invalid origin filtering', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-20T00:00:00Z'));
+      const tracker = new RejectedOriginTracker();
+
+      // Invalid/untrusted Origin values must never enter the tracker.
+      for (const invalid of [
+        '',
+        'null',
+        'ftp://bad.example',
+        'https://bad.example/path',
+        'https://UPPER.example',
+        `https://${'a'.repeat(510)}.example`,
+      ]) {
+        tracker.record(invalid);
+      }
+      expect(tracker.snapshot()).toEqual([]);
+
+      // Recording 9 distinct origins evicts the oldest (origin-0).
+      for (let i = 0; i < MAX_REJECTED_ORIGINS + 1; i += 1) {
+        vi.advanceTimersByTime(1000);
+        tracker.record(`https://origin-${i}.example`);
+      }
+      let snap = tracker.snapshot();
+      expect(snap).toHaveLength(MAX_REJECTED_ORIGINS);
+      expect(snap.map((e) => e.origin)).not.toContain(
+        'https://origin-0.example',
+      );
+      expect(snap[0]!.origin).toBe('https://origin-8.example');
+
+      // Re-recording the oldest surviving origin (origin-1) bumps count and moves it to newest,
+      // so adding a new origin evicts origin-2 instead of origin-1.
+      vi.advanceTimersByTime(1000);
+      tracker.record('https://origin-1.example');
+      vi.advanceTimersByTime(1000);
+      tracker.record('https://origin-9.example');
+      snap = tracker.snapshot();
+      expect(snap).toHaveLength(MAX_REJECTED_ORIGINS);
+      expect(snap.map((e) => e.origin)).toContain('https://origin-1.example');
+      expect(snap.map((e) => e.origin)).not.toContain(
+        'https://origin-2.example',
+      );
+      expect(
+        snap.find((e) => e.origin === 'https://origin-1.example')?.count,
+      ).toBe(2);
+
+      // Advancing past 30-minute TTL expires all entries.
+      vi.advanceTimersByTime(REJECTED_ORIGIN_TTL_MS);
+      expect(tracker.snapshot()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -546,6 +620,232 @@ describe('external primary /remote-access routes', () => {
         new Promise<void>((resolve) => primaryServer.close(() => resolve())),
         new Promise<void>((resolve) => pairingServer.close(() => resolve())),
       ]);
+    }
+  });
+
+  it('keeps system and systemDefaults policy origins read-only without copying them into user settings', async () => {
+    const fakeHome = makeTempDir('qwen-origin-policy-home-');
+    const qwenDir = join(fakeHome, '.qwen');
+    mkdirSync(qwenDir, { recursive: true });
+    const userSettingsPath = join(qwenDir, 'settings.json');
+    writeFileSync(
+      userSettingsPath,
+      JSON.stringify({ serve: { maxSessions: 64 } }, null, 2),
+    );
+    const policyDir = makeTempDir('qwen-origin-policy-sys-');
+    const systemSettingsPath = join(policyDir, 'system-settings.json');
+    const systemDefaultsPath = join(policyDir, 'system-defaults.json');
+    writeFileSync(
+      systemSettingsPath,
+      JSON.stringify({
+        serve: { allowedOrigins: ['https://admin-policy.example'] },
+      }),
+    );
+    writeFileSync(
+      systemDefaultsPath,
+      JSON.stringify({
+        serve: { allowedOrigins: ['https://default-policy.example'] },
+      }),
+    );
+    const workspaceDir = makeTempDir('qwen-origin-policy-ws-');
+
+    const prevHome = process.env['HOME'];
+    const prevQwenHome = process.env['QWEN_HOME'];
+    const prevSys = process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'];
+    const prevDef = process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'];
+    process.env['HOME'] = fakeHome;
+    delete process.env['QWEN_HOME'];
+    process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = systemSettingsPath;
+    process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] = systemDefaultsPath;
+    try {
+      const env = {
+        HOME: fakeHome,
+        QWEN_CODE_SYSTEM_SETTINGS_PATH: systemSettingsPath,
+        QWEN_CODE_SYSTEM_DEFAULTS_PATH: systemDefaultsPath,
+      };
+      const fastPath = loadServeFastPathSettings(workspaceDir);
+      const bootState = createPrimaryOriginBootState({
+        rawValue: fastPath.serve?.allowedOrigins,
+        scopes: fastPath.serveAllowedOriginScopes,
+        externallyConfigured: true,
+        authConfigured: true,
+        environment: env,
+      })!;
+      expect(bootState.bootstrapOrigins).toEqual([
+        'https://default-policy.example',
+        'https://admin-policy.example',
+      ]);
+
+      // Invalid origins during boot cannot crowd out real browser origins.
+      for (let i = 0; i < MAX_REJECTED_ORIGINS + 2; i += 1) {
+        bootState.onBootstrapRejected?.(`ftp://spam-${i}.example`);
+      }
+      // Boot-window rejected origins are handed off into the runtime manager.
+      bootState.onBootstrapRejected?.('https://boot-blocked.example');
+      bootState.onBootstrapRejected?.('https://boot-blocked.example');
+
+      const allowlist = new MutableOriginAllowlist(
+        parseAllowOriginPatterns([]),
+      );
+      const deps = bootState.serveAppDeps();
+      const manager = new PrimaryOriginApprovalManager({
+        originAllowlist: allowlist,
+        policyOrigins: deps.policyAllowedOrigins,
+        initialOrigins: deps.persistedAllowedOrigins,
+        rejectedTracker: deps.rejectedTracker,
+        persist: deps.persistAllowedOrigins,
+      });
+
+      // Policy origins are read-only in staticOrigins, active in REST + WS, and NOT in editable origins.
+      expect(manager.status().origins).toEqual([]);
+      expect(manager.status().staticOrigins).toEqual([
+        'https://default-policy.example',
+        'https://admin-policy.example',
+      ]);
+      expect(manager.status().rejectedOrigins).toHaveLength(1);
+      expect(manager.status().rejectedOrigins[0]).toMatchObject({
+        origin: 'https://boot-blocked.example',
+        count: 2,
+      });
+      expect(
+        allowlist.allowsExplicit('https://admin-policy.example', {
+          webSocket: true,
+        }),
+      ).toBe(true);
+
+      // Clearing editable origins leaves policy origins active and user file clean.
+      await manager.updateOrigins([]);
+      expect(
+        allowlist.allowsExplicit('https://admin-policy.example', {
+          webSocket: true,
+        }),
+      ).toBe(true);
+      expect(readFileSync(userSettingsPath, 'utf-8')).not.toContain(
+        'admin-policy.example',
+      );
+
+      // Adding an operator origin writes ONLY that origin to user settings — never copies policy entries.
+      await manager.updateOrigins(['https://operator-added.example']);
+      const userDisk = JSON.parse(readFileSync(userSettingsPath, 'utf-8'));
+      expect(userDisk.serve.allowedOrigins).toEqual([
+        'https://operator-added.example',
+      ]);
+
+      // Removing the system policy file causes the next boot to drop admin-policy cleanly.
+      rmSync(systemSettingsPath);
+      const afterAdminRemoval = loadServeFastPathSettings(workspaceDir);
+      const nextBoot = createPrimaryOriginBootState({
+        rawValue: afterAdminRemoval.serve?.allowedOrigins,
+        scopes: afterAdminRemoval.serveAllowedOriginScopes,
+        externallyConfigured: true,
+        authConfigured: true,
+        environment: env,
+      })!;
+      expect(nextBoot.serveAppDeps().persistedAllowedOrigins).toEqual([
+        'https://operator-added.example',
+      ]);
+      expect(nextBoot.serveAppDeps().policyAllowedOrigins).toEqual([
+        'https://default-policy.example',
+      ]);
+    } finally {
+      if (prevHome === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = prevHome;
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      if (prevSys === undefined)
+        delete process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'];
+      else process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = prevSys;
+      if (prevDef === undefined)
+        delete process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'];
+      else process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] = prevDef;
+    }
+  });
+
+  it('pins createServeApp call-site gating for loopback/no-auth vs authenticated external binds', async () => {
+    const cases = [
+      {
+        name: 'loopback without auth',
+        hostname: '127.0.0.1',
+        token: undefined,
+        expectAllowed: false,
+        expectCanManageOrigins: undefined,
+      },
+      {
+        name: 'external without auth',
+        hostname: '0.0.0.0',
+        token: undefined,
+        expectAllowed: false,
+        expectCanManageOrigins: undefined,
+      },
+      {
+        name: 'external with auth',
+        hostname: '0.0.0.0',
+        token: 'serve-app-gate-token',
+        expectAllowed: true,
+        expectCanManageOrigins: true,
+      },
+    ] as const;
+
+    for (const c of cases) {
+      let srvPort = 0;
+      const app = createServeApp(
+        {
+          mode: 'http-bridge',
+          port: 0,
+          hostname: c.hostname,
+          workspace: process.cwd(),
+          token: c.token,
+          requireAuth: Boolean(c.token),
+        },
+        () => srvPort,
+        {
+          bridge: fakeBridge(),
+          persistedAllowedOrigins: ['https://215.192.77.27:4170'],
+        },
+      );
+      const srv = createServer(app);
+      tagListener(srv, { kind: 'primary' });
+      await new Promise<void>((resolve) =>
+        srv.listen(0, '127.0.0.1', () => {
+          srvPort = (srv.address() as AddressInfo).port;
+          resolve();
+        }),
+      );
+      try {
+        const baseUrl = `http://127.0.0.1:${srvPort}`;
+        const authHeader: Record<string, string> = c.token
+          ? { Authorization: `Bearer ${c.token}` }
+          : {};
+        const capRes = await fetch(`${baseUrl}/capabilities`, {
+          headers: {
+            Origin: 'https://215.192.77.27:4170',
+            ...authHeader,
+          },
+        });
+        expect(capRes.status).toBe(c.expectAllowed ? 200 : 403);
+
+        const raRes = await fetch(`${baseUrl}/remote-access`, {
+          headers: authHeader,
+        });
+        const raBody = await raRes.json();
+        expect(raBody.canManageOrigins).toBe(c.expectCanManageOrigins);
+        if (!c.token && c.hostname === '0.0.0.0') {
+          expect(raBody).toEqual({
+            active: false,
+            canManage: false,
+            externallyConfigured: true,
+          });
+          const postRes = await fetch(`${baseUrl}/remote-access/origins`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ origins: ['https://215.192.77.27:4170'] }),
+          });
+          expect(postRes.status).toBe(401);
+        }
+      } finally {
+        await getServeAppLifecycle(app)?.close();
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+      }
     }
   });
 });

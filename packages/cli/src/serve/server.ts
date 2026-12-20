@@ -71,7 +71,10 @@ import {
 } from './auth.js';
 import { gzipJsonResponses } from './gzip-response.js';
 import { isLoopbackBind } from './loopback-binds.js';
-import { PrimaryOriginApprovalManager } from './primary-origin-approval.js';
+import {
+  PrimaryOriginApprovalManager,
+  type RejectedOriginTracker,
+} from './primary-origin-approval.js';
 import {
   CredentialStore,
   listenerIdentityOf,
@@ -658,6 +661,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   webShellDir?: string;
   remoteOAuth?: RemoteOAuthRuntime;
   persistedAllowedOrigins?: readonly string[];
+  policyAllowedOrigins?: readonly string[];
+  rejectedTracker?: RejectedOriginTracker;
   persistAllowedOrigins?: (origins: readonly string[]) => Promise<void>;
   /**
    * Qwen Code version advertised to web/SDK clients. Production passes the
@@ -2582,7 +2587,9 @@ export function createServeApp(
       ? new PrimaryOriginApprovalManager({
           originAllowlist,
           staticOrigins: opts.allowOrigins ?? [],
+          policyOrigins: deps.policyAllowedOrigins ?? [],
           initialOrigins: deps.persistedAllowedOrigins ?? [],
+          rejectedTracker: deps.rejectedTracker,
           environment: deps.daemonEnv,
           persist: deps.persistAllowedOrigins,
         })
