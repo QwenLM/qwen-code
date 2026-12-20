@@ -43,7 +43,9 @@ import {
   writePersistedManagedPanelSession,
   type ManagedRightPanelLayout,
 } from './use-managed-right-panel-layout';
+import type { TraceUrlBuilder } from '../artifacts/tool-phase-detail';
 import { managedTrajectoryContribution } from '../../trajectory/managed-trajectory-contribution';
+import type { ManagedTrajectoryNavigation } from '../../trajectory/use-managed-trajectory-navigation';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -76,8 +78,12 @@ export interface ManagedRightPanelHost {
   currentModel?: string;
   compression?: ContextCompressionControls;
   contextRevision?: string;
+  /** Bidirectional chat <-> trajectory navigation bridge for this session. */
+  trajectoryNavigation?: ManagedTrajectoryNavigation;
   /** True while this keep-alive tab is the visible active tab. */
   active?: boolean;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }
 
 export interface ManagedRightPanelTab {
@@ -105,6 +111,7 @@ export interface ManagedRightPanelProps {
   currentModel?: string;
   compression?: ContextCompressionControls;
   contextRevision?: string;
+  trajectoryNavigation?: ManagedTrajectoryNavigation;
   initialItemId?: string;
   /** Monotonic request token so re-requesting the same item refocuses or reopens its tab. */
   openRequestId?: number;
@@ -126,6 +133,8 @@ export interface ManagedRightPanelProps {
   ensureTerminalId?: () => string;
   /** Invoked when the user explicitly closes the Terminal tab and releases the PTY. */
   onTerminalReleased?: () => void;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }
 
 function fallbackTerminalId(): string {
@@ -148,6 +157,7 @@ export function ManagedRightPanel({
   currentModel,
   compression,
   contextRevision,
+  trajectoryNavigation,
   initialItemId,
   openRequestId,
   initialKind,
@@ -160,6 +170,7 @@ export function ManagedRightPanel({
   terminalId,
   ensureTerminalId,
   onTerminalReleased,
+  buildTraceUrl,
 }: ManagedRightPanelProps) {
   const { t, language } = useI18n();
   const isRtl = languageDirection(language) === 'rtl';
@@ -271,6 +282,8 @@ export function ManagedRightPanel({
     currentModel,
     compression,
     contextRevision,
+    trajectoryNavigation,
+    buildTraceUrl,
   };
   const hasOpenTerminalTab = tabs.some((tab) => tab.kind === 'terminal');
 
@@ -329,6 +342,11 @@ export function ManagedRightPanel({
                     clientId={panelHost.clientId}
                     currentModel={panelHost.currentModel}
                     active={panelHost.active}
+                    running={panelHost.running}
+                    revision={panelHost.contextRevision}
+                    componentTimingsEnabled={
+                      panelHost.capabilities?.componentTimings === true
+                    }
                   />
                 ) : null,
             },
@@ -501,6 +519,12 @@ export function ManagedRightPanel({
       // pick a bogus fallback instead of leaving the first close's neighbour.
       if (index === -1) return;
       const closing = current[index];
+      if (closing?.kind === 'trajectory') {
+        // Closing the active Tab unmounts ManagedTrajectoryView without its
+        // active-effect cleanup; cancel any unspent jump so reopening a
+        // Trajectory Tab later never replays an obsolete target.
+        trajectoryNavigation?.consume();
+      }
       if (closing?.kind === 'terminal') {
         // Explicit terminal tab close releases the remote PTY and discards
         // the cached terminalId so a future open starts a fresh shell.
@@ -524,7 +548,7 @@ export function ManagedRightPanel({
         setActiveTabId(fallbackId);
       }
     },
-    [onTerminalReleased, touchTab],
+    [onTerminalReleased, touchTab, trajectoryNavigation],
   );
   const closeTabRef = useRef(closeTab);
   closeTabRef.current = closeTab;

@@ -146,7 +146,6 @@ export default {
   OS: 'OS',
   Model: 'Modèle',
   'Fast Model': 'Modèle rapide',
-  'Agent Loop': 'Boucle agent',
   Sandbox: 'Bac à sable',
   'Session ID': 'ID de session',
   'Base URL': 'Base URL',
@@ -2098,11 +2097,12 @@ export default {
     'Aucune entrée de mémoire automatique gérée ne correspond à : {{query}}',
   'Bind a GitHub pull request to this session':
     'Lier une pull request GitHub à cette session',
-  'Usage: /pr <number | url>': 'Utilisation : /pr <numéro | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url>]',
   'No PRs bound to this session.': 'Aucune PR liée à cette session.',
   'Bound PRs: {{list}}': 'PR liées : {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Référence de PR invalide. Utilisation : /pr <numéro | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Référence de PR invalide. Utilisation : /pr [numéro | url | ~numéro | unbind <numéro | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Impossible de résoudre la PR #{{number}} via gh. Indiquez l’URL complète de la PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -2112,6 +2112,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'Échec de la liaison de la PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'Échec de la liaison de la PR #{{number}} : {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'PR #{{number}} dissociée de cette session : {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'La PR #{{number}} n’est pas liée à cette session.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'La PR #{{number}} est liée à une autre URL dans cette session : {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Échec de la dissociation de la PR #{{number}} : {{message}}',
   'Could not read the PR bindings for this session.':
     'Impossible de lire les liaisons PR de cette session.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

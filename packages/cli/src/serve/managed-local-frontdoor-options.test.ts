@@ -5,6 +5,11 @@
  */
 
 import path from 'node:path';
+import {
+  DEFAULT_RING_MAX_BYTES,
+  DEFAULT_RING_SIZE,
+} from '@qwen-code/acp-bridge/eventBus';
+import { DEFAULT_COMPACTED_REPLAY_MAX_BYTES } from '@qwen-code/acp-bridge/replayWindowLimits';
 import { describe, expect, it } from 'vitest';
 import {
   buildFrontDoorRunQwenServeOptions,
@@ -478,5 +483,154 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         QWEN_SERVE_RATE_LIMIT_WINDOW_MS: '500',
       }),
     ).toThrow(/--rate-limit-window-ms must be an integer >= 1000/u);
+  });
+
+  it('allows pure Managed flags under --managed-only and rejects legacy Local Daemon flags fail-closed', () => {
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
+        '--managed-only',
+        '--managed-data-dir=/private/data',
+        '--managed-approval-mode=auto-edit',
+        '--port=8443',
+        '--hostname=0.0.0.0',
+        '--tls-cert=/etc/tls/cert.pem',
+        '--tls-key=/etc/tls/key.pem',
+        '--allow-origin=https://app.example',
+        '--token=custom-secret',
+        '--require-auth',
+        '--web',
+        '--open',
+        '--no-open',
+        '--open-with-auth',
+        '--no-open-with-auth',
+        '--token-qr',
+        '--no-token-qr',
+      ]),
+    ).not.toThrow();
+
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
+        '--managed-only=false',
+        '--workspace=/repo/one',
+      ]),
+    ).not.toThrow();
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
+        '--no-managed-only',
+        '--workspace=/repo/one',
+      ]),
+    ).not.toThrow();
+    expect(() =>
+      validateManagedLocalFlags(['--managed', '--managed-only=maybe']),
+    ).toThrow(/Invalid --managed-only value/u);
+
+    const legacyFlags = [
+      '--workspace=/repo/one',
+      '--conversations-dir=/tmp/conversations',
+      '--openai-logging-dir=/tmp/openai-logs',
+      '--http-bridge',
+      '--max-sessions=32',
+      '--max-total-sessions=64',
+      '--max-sessions-per-child=4',
+      '--max-pending-prompts-per-session=8',
+      '--max-connections=512',
+      '--max-sse-connections=128',
+      '--event-ring-size=4000',
+      '--event-ring-max-bytes=8388608',
+      '--compacted-replay-max-bytes=8388608',
+      '--max-journal-events=1000',
+      '--max-journal-bytes=4194304',
+      '--load-admission',
+      '--no-load-admission',
+      '--mcp-client-budget=12',
+      '--mcp-budget-mode=enforce',
+      '--memory-budget-mb=4096',
+      '--memory-pressure-mode=off',
+      '--child-heap-mode=admit',
+      '--prompt-deadline-ms=120000',
+      '--writer-idle-timeout-ms=30000',
+      '--channel-idle-timeout-ms=60000',
+      '--idle-acp-reclaim-after-ms=120000',
+      '--initialize-timeout-ms=20000',
+      '--session-restore-timeout-ms=90000',
+      '--session-reap-interval-ms=30000',
+      '--session-idle-timeout-ms=900000',
+      '--session-prompt-settled-close-grace-ms=45000',
+      '--permission-response-timeout-ms=60000',
+      '--rate-limit',
+      '--no-rate-limit',
+      '--rate-limit-prompt=20',
+      '--rate-limit-mutation=40',
+      '--rate-limit-read=200',
+      '--rate-limit-window-ms=60000',
+    ];
+    for (const flag of legacyFlags) {
+      expect(() =>
+        validateManagedLocalFlags(['--managed', '--managed-only', flag]),
+      ).toThrow(/not supported with --managed-only.*legacy Local Daemon/u);
+      expect(() =>
+        validateManagedLocalFlags(['--managed', flag, '--managed-only']),
+      ).toThrow(/not supported with --managed-only.*legacy Local Daemon/u);
+    }
+
+    const managedOnlyBaseArgv = (
+      overrides: Partial<ManagedLocalCliArgv> = {},
+    ) =>
+      baseArgv({
+        'managed-only': true,
+        'event-ring-size': DEFAULT_RING_SIZE,
+        'event-ring-max-bytes': DEFAULT_RING_MAX_BYTES,
+        'compacted-replay-max-bytes': DEFAULT_COMPACTED_REPLAY_MAX_BYTES,
+        'memory-pressure-mode': 'observe',
+        'child-heap-mode': 'observe',
+        ...overrides,
+      });
+
+    const built = buildManagedLocalServeOptionsFromArgv(
+      managedOnlyBaseArgv({
+        port: 8443,
+        hostname: '0.0.0.0',
+        'managed-data-dir': '/private/data',
+        'managed-approval-mode': 'auto-edit',
+        token: 'custom-secret',
+        'tls-cert': '/etc/ssl/cert.pem',
+        'tls-key': '/etc/ssl/key.pem',
+        'allow-origin': ['https://app.example'],
+        'token-qr': false,
+      }),
+      { QWEN_SERVE_RATE_LIMIT: '1', QWEN_SERVE_RATE_LIMIT_PROMPT: 'bad' },
+    );
+    expect(built).toEqual({
+      port: 8443,
+      hostname: '0.0.0.0',
+      managedOnly: true,
+      approvalMode: 'auto-edit',
+      dataDirectory: '/private/data',
+      token: 'custom-secret',
+      tlsCert: '/etc/ssl/cert.pem',
+      tlsKey: '/etc/ssl/key.pem',
+      allowOrigins: ['https://app.example'],
+      tokenQr: false,
+    });
+
+    for (const badArgv of [
+      managedOnlyBaseArgv({ workspace: ['/repo/a'] }),
+      managedOnlyBaseArgv({ 'max-sessions': 16 }),
+      managedOnlyBaseArgv({ 'max-connections': 128 }),
+      managedOnlyBaseArgv({ 'load-admission': false }),
+      managedOnlyBaseArgv({ 'event-ring-size': DEFAULT_RING_SIZE + 1 }),
+      managedOnlyBaseArgv({ 'memory-pressure-mode': 'off' }),
+      managedOnlyBaseArgv({ 'child-heap-mode': 'admit' }),
+      managedOnlyBaseArgv({ 'rate-limit': true }),
+      managedOnlyBaseArgv({ 'rate-limit': false }),
+      managedOnlyBaseArgv({ 'memory-budget-mb': 4096 }),
+    ]) {
+      expect(() => buildManagedLocalServeOptionsFromArgv(badArgv)).toThrow(
+        /not supported with --managed-only.*legacy Local Daemon/u,
+      );
+    }
   });
 });

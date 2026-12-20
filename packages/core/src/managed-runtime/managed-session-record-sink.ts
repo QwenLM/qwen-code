@@ -16,13 +16,20 @@ import {
   HARNESS_MODEL_START_PHASES,
   HARNESS_TURN_COMPLETE_BOUNDARY,
 } from './managed-harness-checkpoint.js';
-import { ManagedSessionMessageProjection } from './managed-session-message-projection.js';
+import {
+  ManagedSessionMessageProjection,
+  type ManagedCompactionSkipOption,
+  type ProjectedManagedTurnRecords,
+} from './managed-session-message-projection.js';
 import { buildSessionHistoryFromConversation } from '../services/session-api-history.js';
 import {
   MANAGED_MESSAGE_INLINE_BYTES,
   publishManagedMessageBody,
 } from './managed-message-chunks.js';
-import type { ManagedSessionDurableRef } from './managed-session-records.js';
+import type {
+  ManagedSessionDurableRef,
+  ManagedSessionEvent,
+} from './managed-session-records.js';
 import type { ManagedSessionResourceStore } from './managed-session-storage.js';
 import { getManagedSessionDiagnostics } from './managed-session-diagnostics.js';
 import type { ManagedInvocationObservation } from './managed-execution-diagnostics.js';
@@ -524,8 +531,19 @@ export class ManagedSessionRecordSink {
     this.projection.rememberBody(ref, body);
   }
 
-  projectModelRecords(throughSequence?: number): Promise<ChatRecord[]> {
-    return this.projection.projectModelRecords(throughSequence);
+  projectModelRecords(
+    throughSequence?: number,
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
+  ): Promise<ChatRecord[]> {
+    return this.projection.projectModelRecords(throughSequence, options);
+  }
+
+  projectTurnRecords(
+    throughSequence?: number,
+    events?: readonly ManagedSessionEvent[],
+    options?: { fromLastCompaction?: ManagedCompactionSkipOption },
+  ): Promise<ProjectedManagedTurnRecords> {
+    return this.projection.projectTurnRecords(throughSequence, events, options);
   }
 
   async projectModelHistory(
@@ -534,7 +552,9 @@ export class ManagedSessionRecordSink {
       includeRecord?: (record: ChatRecord) => boolean;
     } = {},
   ) {
-    const records = await this.projectModelRecords(options.throughSequence);
+    const records = await this.projectModelRecords(options.throughSequence, {
+      fromLastCompaction: true,
+    });
     return buildSessionHistoryFromConversation({
       messages: options.includeRecord
         ? records.filter(

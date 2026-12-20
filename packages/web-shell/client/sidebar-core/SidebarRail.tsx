@@ -70,7 +70,7 @@ export function SidebarPrimaryNav({
           </span>
           {!collapsed && (
             <>
-              <span>{entry.label}</span>
+              <span>{entry.displayLabel ?? entry.label}</span>
               {entry.trailingBadge}
             </>
           )}

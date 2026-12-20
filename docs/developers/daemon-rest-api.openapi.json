@@ -3896,6 +3896,11 @@
             "minimum": 1000,
             "description": "Live-session state poll interval in milliseconds. Defaults to 5000; override with QWEN_SESSION_LIVE_STATE_POLL_INTERVAL_MS."
           },
+          "shell": {
+            "type": "string",
+            "enum": ["bash", "powershell", "cmd"],
+            "description": "Host shell the daemon executes shell commands with. Additive to v1; older daemons omit it and clients must not assume platform-specific quoting without it."
+          },
           "supportedLanguages": {
             "type": "array",
             "items": {
@@ -4222,6 +4227,26 @@
           },
           "pr": {
             "$ref": "#/components/schemas/SessionPrInput"
+          },
+          "unbindPr": {
+            "$ref": "#/components/schemas/SessionPrUnbindInput"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrUnbindInput": {
+        "type": "object",
+        "description": "Remove an existing pull request binding from the session. Mutually exclusive with `pr` in the same request; requires the `session_pr_unbind` capability.",
+        "required": ["number"],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 2048,
+            "pattern": "^[Hh][Tt][Tt][Pp][Ss]?://[^\\u0000-\\u001F\\u007F]*$"
           }
         },
         "additionalProperties": false
@@ -4528,6 +4553,10 @@
             "items": {
               "$ref": "#/components/schemas/SessionPr"
             }
+          },
+          "unboundPr": {
+            "$ref": "#/components/schemas/SessionPr",
+            "description": "Present when an `unbindPr` request matched and removed a binding; omitted when no binding matched."
           }
         },
         "additionalProperties": false

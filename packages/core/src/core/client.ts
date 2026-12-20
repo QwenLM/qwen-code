@@ -108,6 +108,7 @@ import {
   buildWorkingDirectoryChangedContent,
   ClientGitStatusState,
 } from '../utils/git-status-cache.js';
+import { StartupGitStatusCoordinator } from './startup-git-status.js';
 import {
   assembleSystemPrompt,
   getArenaSystemReminder,
@@ -158,6 +159,12 @@ import {
   DEFERRED_TOOL_CALL_REFUSAL_PREFIX,
 } from '../tools/tool-call.js';
 import { ToolMode } from '../tools/code-mode.js';
+
+import {
+  finishTurnTiming,
+  getActiveTurnTiming,
+  startTurnTiming,
+} from './turn-timing-tracker.js';
 
 // Telemetry
 import {
@@ -793,6 +800,9 @@ export class LlmClient {
   private toolCallCount = 0;
   private skillsModifiedInSession = false;
   private readonly gitStatusState = new ClientGitStatusState();
+  private readonly startupGitStatus = new StartupGitStatusCoordinator(
+    this.gitStatusState,
+  );
   private readonly surfacedRelevantAutoMemoryPaths = new Set<string>();
   private shutdownRequested = false;
   private readonly settledSteerInputs = new WeakSet<SteerInput>();
@@ -1932,6 +1942,12 @@ export class LlmClient {
     delivery: MemoryDeliveryResult | null,
   ): void {
     delivery?.commitDeliveryState?.();
+    for (const doc of delivery?.selectedDocs ?? []) {
+      if (doc.scope !== 'team')
+        this.config
+          .getMemoryManager()
+          .usage?.record(this.config, doc.filePath, 'surfaced');
+    }
     if (delivery?.deliveredTreeRevision) {
       this.lastDeliveredMemoryTreeRevision = delivery.deliveredTreeRevision;
     }
@@ -2332,7 +2348,7 @@ export class LlmClient {
 
     this.initializedSessionId = undefined;
     this.surfacedRelevantAutoMemoryPaths.clear();
-    this.gitStatusState.invalidate();
+    this.startupGitStatus.invalidate();
     this.lastApiCompletionTimestamp = null;
     this.lastHookMicrocompactionTimestamp = null;
     this.recentCompletedToolNames = [];
@@ -2403,7 +2419,7 @@ export class LlmClient {
     this.surfacedRelevantAutoMemoryPaths.clear();
     this.lastDeliveredMemoryTreeRevision = undefined;
     this.config.getMemoryManager().resetMemoryBodyStateForSession();
-    this.gitStatusState.invalidate();
+    this.startupGitStatus.invalidate();
     await this.refreshSystemInstruction();
     const gitStatus = await this.gitStatusState.getAsync(this.config, true);
     const context: Content = buildWorkingDirectoryChangedContent(
@@ -2441,6 +2457,12 @@ export class LlmClient {
 
   private getCachedGitStatus(): string | null {
     return this.gitStatusState.getSync(this.config, getRecentGitStatus);
+  }
+
+  private refreshGitStatus(): Promise<string | null> {
+    return this.startupGitStatus.resolveForRefresh(this.chat, () =>
+      this.getCachedGitStatus(),
+    );
   }
 
   // Bound outside startChat() so its V8 Context never pins local `history`.
@@ -2523,7 +2545,7 @@ export class LlmClient {
       undefined,
       {
         agents,
-        gitStatus: this.getCachedGitStatus(),
+        gitStatus: await this.refreshGitStatus(),
         announcedDate:
           remaining.length > 0
             ? (findLastAnnouncedDate(currentHistory.slice(0, startupLength)) ??
@@ -2571,7 +2593,7 @@ export class LlmClient {
     const [[startupContext], snapshotEntries] = await getInitialChatHistory(
       this.config,
       undefined,
-      { agents, gitStatus: this.getCachedGitStatus(), announcedDate: null },
+      { agents, gitStatus: await this.refreshGitStatus(), announcedDate: null },
     );
     this.seedSkillReminderDedupFromSnapshot(snapshotEntries);
     this.rememberAgents(agents);
@@ -3148,6 +3170,7 @@ export class LlmClient {
     this.forceFullIdeContext = true;
     // Clear stale cache params on session reset to prevent cross-session leakage
     clearCacheSafeParams();
+    const startupGitProbe = this.startupGitStatus.begin(this.config);
 
     const profiler = createSessionStartProfiler(sessionStartSource, {
       sessionId: this.config.getSessionId(),
@@ -3241,7 +3264,7 @@ export class LlmClient {
         async () =>
           getInitialChatHistory(this.config, extraHistory, {
             agents,
-            gitStatus: await this.gitStatusState.getAsync(this.config),
+            gitStatus: this.startupGitStatus.takeImmediate(startupGitProbe),
           }),
       );
       this.config
@@ -3282,6 +3305,8 @@ export class LlmClient {
         this.compressionObserverOptions,
       );
       this.chat = chat;
+      const hasPrelude = history.length > (extraHistory?.length ?? 0);
+      this.startupGitStatus.bindChat(chat, startupGitProbe, hasPrelude);
 
       // Repair any dangling `model[functionCall]` whose `functionResponse`
       // never made it back into the transcript before we wrote the JSONL.
@@ -3336,6 +3361,7 @@ export class LlmClient {
       if (sessionStartSource !== SessionStartSource.Compact) {
         this.imageReminder.reset(this.config);
       }
+      this.startupGitStatus.applyIfSettled(chat);
 
       finishProfile(true);
       return this.chat;
@@ -4097,6 +4123,17 @@ export class LlmClient {
     const hasTodoWorkChain = userTurn?.todoWorkChain?.promptId === prompt_id;
     const hasFileHistory = userTurn?.fileHistory?.promptId === prompt_id;
     const hostInteractionSpan = options?.interactionSpan;
+    const existingTurnTiming = options?.isConcurrentSideQuery
+      ? undefined
+      : getActiveTurnTiming(prompt_id);
+    const hostOwnedTurnTiming =
+      existingTurnTiming?.ownerKind === 'host' || Boolean(hostInteractionSpan);
+    let turnTimingOwner = hostOwnedTurnTiming
+      ? existingTurnTiming
+      : startsInteraction
+        ? undefined
+        : existingTurnTiming;
+    turnTimingOwner?.touch();
     let interactionOwner =
       hostInteractionSpan ??
       (startsInteraction ? undefined : getActiveInteractionSpan(prompt_id));
@@ -4113,23 +4150,30 @@ export class LlmClient {
         this.interactionStartTypes.delete(prompt_id);
         return;
       }
+      const interactionStartType = this.interactionStartTypes.get(prompt_id);
+      const ownsStructuredOutputContract =
+        interactionStartType === SendMessageType.UserQuery ||
+        interactionStartType === SendMessageType.Retry;
+      const structuredOutputMissing =
+        status === 'ok' &&
+        ownsStructuredOutputContract &&
+        Boolean(this.config.getJsonSchema?.());
+      if (!hostOwnedTurnTiming && turnTimingOwner) {
+        finishTurnTiming(
+          prompt_id,
+          structuredOutputMissing ? 'error' : status,
+          { expectedOwner: turnTimingOwner },
+        );
+      }
       if (
         interactionOwner &&
         getActiveInteractionSpan(prompt_id) !== interactionOwner
       ) {
         return;
       }
-      const interactionStartType = this.interactionStartTypes.get(prompt_id);
       this.interactionStartTypes.delete(prompt_id);
-      const ownsStructuredOutputContract =
-        interactionStartType === SendMessageType.UserQuery ||
-        interactionStartType === SendMessageType.Retry;
       if (!interactionOwner) return;
-      if (
-        status === 'ok' &&
-        ownsStructuredOutputContract &&
-        this.config.getJsonSchema?.()
-      ) {
+      if (structuredOutputMissing) {
         endInteractionSpan('error', {
           promptId: prompt_id,
           errorMessage: 'model did not produce structured output',
@@ -4511,6 +4555,9 @@ export class LlmClient {
         this.beginTurnBudget(messageType, request, prompt_id);
       } else {
         this.concurrentSideQueryPromptIds.add(prompt_id);
+      }
+      if (!options?.isConcurrentSideQuery && !hostOwnedTurnTiming) {
+        turnTimingOwner = startTurnTiming(prompt_id, { ownerKind: 'client' });
       }
       if (!hostInteractionSpan) {
         startInteractionSpan(this.config, {
@@ -4979,6 +5026,7 @@ export class LlmClient {
           await this.activatePreparedMemoryRecallTransition();
         }
         this.config.getMemoryManager().resetExhaustedBodyRefsForCurrentTurn();
+        this.config.getMemoryManager().usage?.beginTurn();
         this.beginManagedAutoMemoryRecall(
           options?.memoryRecallQuery ??
             preHookUserPromptText ??
@@ -5197,6 +5245,10 @@ export class LlmClient {
           );
           return new Turn(this.getChat(), prompt_id);
         }
+      }
+
+      if (!options?.isConcurrentSideQuery) {
+        await this.startupGitStatus.ensureApplied(this.getChat(), signal);
       }
 
       // Prevent context updates from being sent while a tool call is

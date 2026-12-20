@@ -4,7 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-export type RemoteOAuthProviderType = 'github' | 'oidc';
+export const REMOTE_OAUTH_PROVIDER_TYPES = [
+  'github',
+  'oidc',
+  'dingtalk',
+] as const;
+
+export type RemoteOAuthProviderType =
+  (typeof REMOTE_OAUTH_PROVIDER_TYPES)[number];
+
+const REMOTE_OAUTH_PROVIDER_TYPE_SET: ReadonlySet<string> = new Set(
+  REMOTE_OAUTH_PROVIDER_TYPES,
+);
+
+export function isRemoteOAuthProviderType(
+  value: unknown,
+): value is RemoteOAuthProviderType {
+  return typeof value === 'string' && REMOTE_OAUTH_PROVIDER_TYPE_SET.has(value);
+}
 
 export interface RemoteOAuthProviderInput {
   id: string;
@@ -16,10 +33,13 @@ export interface RemoteOAuthProviderInput {
   issuer?: string;
   scopes?: string[];
   webBaseUrl?: string;
+  authBaseUrl?: string;
   apiBaseUrl?: string;
+  corpId?: string;
   allowedSubjects?: string[];
   allowedLogins?: string[];
   allowedEmails?: string[];
+  allowedCorpIds?: string[];
 }
 
 export interface RemoteOAuthConfigInput {
@@ -58,9 +78,24 @@ export interface ResolvedOidcOAuthProvider {
   allowedEmails: ReadonlySet<string>;
 }
 
+export interface ResolvedDingTalkOAuthProvider {
+  id: string;
+  type: 'dingtalk';
+  label: string;
+  clientId: string;
+  clientSecret: string;
+  authBaseUrl: string;
+  apiBaseUrl: string;
+  scopes: readonly string[];
+  allowedSubjects: ReadonlySet<string>;
+  allowedCorpIds: ReadonlySet<string>;
+  corpId?: string;
+}
+
 export type ResolvedRemoteOAuthProvider =
   | ResolvedGitHubOAuthProvider
-  | ResolvedOidcOAuthProvider;
+  | ResolvedOidcOAuthProvider
+  | ResolvedDingTalkOAuthProvider;
 
 export interface ResolvedRemoteOAuthConfig {
   enabled: true;
@@ -145,3 +180,13 @@ export type RemoteOAuthErrorCode =
   | 'not_authorized'
   | 'provider_error'
   | 'session_unavailable';
+
+export class RemoteOAuthFlowError extends Error {
+  readonly code: RemoteOAuthErrorCode;
+
+  constructor(code: RemoteOAuthErrorCode, message: string) {
+    super(message);
+    this.name = 'RemoteOAuthFlowError';
+    this.code = code;
+  }
+}

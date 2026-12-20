@@ -70,6 +70,8 @@ public enum SurfaceRegistry {
             Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_REPLY)),
     INTERNAL_HARNESS_WORK_ABANDON(Method.POST, "/internal/managed-harness-work/v1/claims:abandon",
             Surface.INTERNAL, RuleClass.INTERNAL_HARNESS_WORK, EnumSet.of(Capability.HARNESS_WORK_ABANDON)),
+    INTERNAL_MANAGED_OPS_STATUS(Method.GET, "/internal/managed-ops/v1/status",
+            Surface.INTERNAL, RuleClass.INTERNAL_MANAGED_OPS, EnumSet.of(Capability.MANAGED_OPS_STATUS)),
     INTERNAL_SIDE_QUERY_INPUT(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/side-queries/{queryId}/input",
             Surface.INTERNAL, RuleClass.INTERNAL_SIDE_QUERY, EnumSet.of(Capability.STORE_SIDE_QUERY)),
@@ -136,6 +138,14 @@ public enum SurfaceRegistry {
             Surface.PUBLIC, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_CONTEXT_USAGE)),
     WEBSHELL_SESSION_CONTEXT_USAGE(Method.POST, "/api/agent/web-shell/v1/session-context-usage/query",
             Surface.WEBSHELL, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_CONTEXT_USAGE)),
+    PUBLIC_SESSION_COMPONENT_TIMINGS(Method.GET, "/v1/agents/sessions/{sessionId}/component-timings",
+            Surface.PUBLIC, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_COMPONENT_TIMINGS)),
+    WEBSHELL_SESSION_COMPONENT_TIMINGS(Method.POST, "/api/agent/web-shell/v1/session-component-timings/query",
+            Surface.WEBSHELL, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_COMPONENT_TIMINGS)),
+    PUBLIC_SESSION_TURN_TIMELINE(Method.GET, "/v1/agents/sessions/{sessionId}/turn-timeline",
+            Surface.PUBLIC, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_TURN_TIMELINE)),
+    WEBSHELL_SESSION_TURN_TIMELINE(Method.POST, "/api/agent/web-shell/v1/session-turn-timeline/query",
+            Surface.WEBSHELL, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_TURN_TIMELINE)),
     PUBLIC_SESSION_MODEL_STATISTICS(Method.GET, "/v1/agents/sessions/{sessionId}/stats",
             Surface.PUBLIC, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_MODEL_STATISTICS)),
     WEBSHELL_SESSION_MODEL_STATISTICS(Method.POST, "/api/agent/web-shell/v1/session-stats/query",
@@ -148,6 +158,10 @@ public enum SurfaceRegistry {
             Surface.PUBLIC, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_AGENT_TRACE)),
     WEBSHELL_SESSION_AGENT_TRACE(Method.POST, "/api/agent/web-shell/v1/session-agent-trace/query",
             Surface.WEBSHELL, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_AGENT_TRACE)),
+    PUBLIC_SESSION_TURN_TIMINGS(Method.GET, "/v1/agents/sessions/{sessionId}/turn-timings",
+            Surface.PUBLIC, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_TURN_TIMINGS)),
+    WEBSHELL_SESSION_TURN_TIMINGS(Method.POST, "/api/agent/web-shell/v1/session-turn-timings/query",
+            Surface.WEBSHELL, RuleClass.READER_ACTOR, EnumSet.of(Capability.SESSION_TURN_TIMINGS)),
     WEBSHELL_WORKTREE_OPTIONS(Method.POST, "/api/agent/web-shell/v1/workspaces/worktrees/options",
             Surface.WEBSHELL, RuleClass.SESSION_WORKTREE, EnumSet.of(Capability.SESSION_WORKTREE)),
     WEBSHELL_WORKTREE_QUERY(Method.POST, "/api/agent/web-shell/v1/workspaces/worktrees/query",
@@ -1056,9 +1070,11 @@ public enum SurfaceRegistry {
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
         INTERNAL_CLIENT_FILES_MCP,
         HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON,
+        MANAGED_OPS_STATUS,
         MEMORY_STORE_CREATE, MEMORY_STORE_LIST, STORE_MEMORY_QUERY,
-        SESSION_CONTEXT_USAGE, SESSION_MODEL_STATISTICS, SESSION_RESOURCES, SESSION_AGENT_TRACE,
-        SESSION_ACTIVITY_STATS, SESSION_ACTIVITY,
+        SESSION_CONTEXT_USAGE, SESSION_COMPONENT_TIMINGS, SESSION_TURN_TIMELINE,
+        SESSION_MODEL_STATISTICS, SESSION_RESOURCES, SESSION_AGENT_TRACE,
+        SESSION_ACTIVITY_STATS, SESSION_ACTIVITY, SESSION_TURN_TIMINGS,
         SESSION_WORKTREE,
         EXTERNAL_STORAGE_REGISTER,
         EXTERNAL_WORKSPACE_MATERIALIZE,
@@ -1258,6 +1274,12 @@ public enum SurfaceRegistry {
          * is the only admission ({@code 403 harness_work_poller_refused} without it).
          */
         INTERNAL_HARNESS_WORK,
+        /**
+         * The internal control-plane operational status probe: no actor or tenant;
+         * the Harness bearer token is its admission ({@code 403 managed_ops_refused}
+         * without it).
+         */
+        INTERNAL_MANAGED_OPS,
         /** Authenticated tenant actor, restricted to that actor's personal Store. */
         PERSONAL_MEMORY,
         /** Authenticated tenant actor, restricted to that actor's own user instructions. */

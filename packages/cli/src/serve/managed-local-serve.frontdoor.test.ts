@@ -41,6 +41,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: mocks.resolveRuntime,
+  readManagedLocalRuntimeMetadata: async () => ({}),
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
@@ -50,6 +51,11 @@ vi.mock('./managed-local-web.js', () => ({
 }));
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
+}));
+// The gateway reaches managed-local-process-rss, which promisifies execFile at
+// module scope — unavailable under the spawn-only child_process mock above.
+vi.mock('./managed-local-gateway.js', () => ({
+  startManagedLocalGateway: vi.fn(),
 }));
 vi.mock('./run-qwen-serve.js', async () => {
   const { existsSync, realpathSync } = await import('node:fs');
@@ -164,6 +170,41 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
     expect(springJson['qwen.managed-agent.harness.approval-mode']).toBe(
       'auto-edit',
     );
+    expect(
+      springJson[
+        'qwen.managed-agent.telemetry.session-component-timings-enabled'
+      ],
+    ).toBe(true);
+  });
+
+  it('lets an explicit QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED env (including Spring Boot relaxed forms) override the default', () => {
+    for (const envKey of [
+      'QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED',
+      'qwen.managed_agent.telemetry.session_component_timings_enabled',
+      'qwen.managed-agent.telemetry.session-component-timings-enabled',
+    ]) {
+      vi.unstubAllEnvs();
+      vi.stubEnv(envKey, 'false');
+      const env = managedLocalJavaEnvironment(
+        sampleState(),
+        '/private/data',
+        {
+          java: '/package/jre/bin/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+        },
+        [],
+        'default',
+      );
+      expect(env[envKey]).toBe('false');
+      const springJson = JSON.parse(env['SPRING_APPLICATION_JSON']!) as Record<
+        string,
+        unknown
+      >;
+      expect(springJson).not.toHaveProperty(
+        'qwen.managed-agent.telemetry.session-component-timings-enabled',
+      );
+    }
   });
 
   it('rejects unsupported approval modes before building Java env', () => {

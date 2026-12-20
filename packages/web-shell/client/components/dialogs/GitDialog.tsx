@@ -27,6 +27,10 @@ import { GitLogContent } from './GitLogDialog';
 import { GitHubPrsContent } from './GitHubPrsDialog';
 import { GitPrCreateForm } from './GitPrCreateForm';
 import { GitWorktreesContent } from './GitWorktreesDialog';
+import {
+  GitWorktreesWorkspaceSwitcher,
+  getSwitchableWorktreesWorkspaces,
+} from './GitWorktreesWorkspaceSwitcher';
 import styles from './GitDialog.module.css';
 
 export type GitDialogView = 'diff' | 'log' | 'prs' | 'worktrees' | 'commit';
@@ -54,7 +58,10 @@ export function GitDialog({
   workspaceCwd,
   gitCwd,
   initialView,
+  initialPrNumber,
+  initialPrUrl,
   sessionId,
+  lockedWorkspaceCwd,
   resolveSessionForWorkspace,
   onOpenSession,
   onNewWorktreeSession,
@@ -63,15 +70,18 @@ export function GitDialog({
   workspaceCwd: string;
   gitCwd?: string;
   initialView: GitDialogView;
+  initialPrNumber?: number;
+  initialPrUrl?: string;
   sessionId?: string;
+  lockedWorkspaceCwd?: string;
   resolveSessionForWorkspace?: (
     cwd: string,
     forceCreate?: boolean,
   ) => Promise<string | undefined>;
-  /** Worktrees tab: switch to a session that lives in a worktree. */
-  onOpenSession?: (sessionId: string) => void;
+  /** Worktrees/PRs tab: switch to a session that lives in a worktree or PR. */
+  onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   /** Worktrees tab: start a new session in a fresh worktree. */
-  onNewWorktreeSession?: () => void;
+  onNewWorktreeSession?: (workspaceCwd?: string) => void;
   onClose: () => void;
 }) {
   const { t, isRtl } = useI18n();
@@ -87,10 +97,14 @@ export function GitDialog({
       (v !== 'worktrees' || worktreesSupported),
   );
   const [view, setView] = useState(initialView);
+  const [worktreesWorkspaceCwd, setWorktreesWorkspaceCwd] = useState<string>();
   const [commitTabVisible, setCommitTabVisible] = useState(
     initialView === 'commit',
   );
   const [subtitle, setSubtitle] = useState<string>();
+  useEffect(() => {
+    setWorktreesWorkspaceCwd(undefined);
+  }, [workspaceCwd]);
   const [commitMsg, setCommitMsg] = useState('');
   const [commitBusy, setCommitBusy] = useState<'commit' | 'push' | null>(null);
   const [generating, setGenerating] = useState(false);
@@ -367,9 +381,34 @@ export function GitDialog({
       ),
     [capabilities?.workspaces],
   );
-  const workspaceLabelText = workspaceCwd
-    ? (labeledWorkspaces.find((ws) => ws.cwd === workspaceCwd)?.label ??
-      workspaceBasename(workspaceCwd))
+  const switchableWorktreesWorkspaces = useMemo(
+    () =>
+      getSwitchableWorktreesWorkspaces(
+        capabilities?.workspaces,
+        lockedWorkspaceCwd,
+      ),
+    [capabilities?.workspaces, lockedWorkspaceCwd],
+  );
+  const effectiveWorktreesWorkspaceCwd =
+    worktreesWorkspaceCwd &&
+    switchableWorktreesWorkspaces.some((ws) => ws.cwd === worktreesWorkspaceCwd)
+      ? worktreesWorkspaceCwd
+      : workspaceCwd;
+  const effectiveWorkspaceCwd =
+    !isCommit && clampedTab === 'worktrees'
+      ? effectiveWorktreesWorkspaceCwd
+      : workspaceCwd;
+  const handleWorktreesWorkspaceChange = useCallback(
+    (nextCwd: string) => {
+      if (nextCwd === effectiveWorktreesWorkspaceCwd) return;
+      setWorktreesWorkspaceCwd(nextCwd);
+      setSubtitle(undefined);
+    },
+    [effectiveWorktreesWorkspaceCwd],
+  );
+  const workspaceLabelText = effectiveWorkspaceCwd
+    ? (labeledWorkspaces.find((ws) => ws.cwd === effectiveWorkspaceCwd)
+        ?.label ?? workspaceBasename(effectiveWorkspaceCwd))
     : undefined;
   const dialogSubtitle =
     workspaceLabelText && subtitle
@@ -385,37 +424,46 @@ export function GitDialog({
       onClose={onClose}
     >
       <div className={styles.content}>
-        <div className={styles.tabBar} role="tablist">
-          {tabViews.map((name) => (
-            <button
-              key={name}
-              id={`git-dialog-tab-${name}`}
-              type="button"
-              role="tab"
-              aria-selected={clampedTab === name && !isCommit}
-              aria-controls="git-dialog-panel"
-              tabIndex={clampedTab === name && !isCommit ? 0 : -1}
-              className={`${styles.tab}${clampedTab === name && !isCommit ? ` ${styles.tabActive}` : ''}`}
-              onClick={() => selectView(name)}
-              onKeyDown={onTabKeyDown}
-            >
-              {t(TITLE_KEYS[name])}
-            </button>
-          ))}
-          {commitTabVisible && (
-            <button
-              id="git-dialog-tab-commit"
-              type="button"
-              role="tab"
-              aria-selected={isCommit}
-              aria-controls="git-dialog-panel"
-              tabIndex={isCommit ? 0 : -1}
-              className={`${styles.tab}${isCommit ? ` ${styles.tabActive}` : ''}`}
-              onKeyDown={onTabKeyDown}
-              onClick={() => selectView('commit')}
-            >
-              {t('gitCommit.title')}
-            </button>
+        <div className={styles.tabBarRow}>
+          <div className={styles.tabBar} role="tablist">
+            {tabViews.map((name) => (
+              <button
+                key={name}
+                id={`git-dialog-tab-${name}`}
+                type="button"
+                role="tab"
+                aria-selected={clampedTab === name && !isCommit}
+                aria-controls="git-dialog-panel"
+                tabIndex={clampedTab === name && !isCommit ? 0 : -1}
+                className={`${styles.tab}${clampedTab === name && !isCommit ? ` ${styles.tabActive}` : ''}`}
+                onClick={() => selectView(name)}
+                onKeyDown={onTabKeyDown}
+              >
+                {t(TITLE_KEYS[name])}
+              </button>
+            ))}
+            {commitTabVisible && (
+              <button
+                id="git-dialog-tab-commit"
+                type="button"
+                role="tab"
+                aria-selected={isCommit}
+                aria-controls="git-dialog-panel"
+                tabIndex={isCommit ? 0 : -1}
+                className={`${styles.tab}${isCommit ? ` ${styles.tabActive}` : ''}`}
+                onKeyDown={onTabKeyDown}
+                onClick={() => selectView('commit')}
+              >
+                {t('gitCommit.title')}
+              </button>
+            )}
+          </div>
+          {!isCommit && clampedTab === 'worktrees' && (
+            <GitWorktreesWorkspaceSwitcher
+              workspaces={switchableWorktreesWorkspaces}
+              value={effectiveWorktreesWorkspaceCwd}
+              onChange={handleWorktreesWorkspaceChange}
+            />
           )}
         </div>
         <div
@@ -440,9 +488,22 @@ export function GitDialog({
             />
           ) : clampedTab === 'worktrees' ? (
             <GitWorktreesContent
-              workspaceCwd={workspaceCwd}
-              onOpenSession={onOpenSession}
-              onNewWorktreeSession={onNewWorktreeSession}
+              key={effectiveWorktreesWorkspaceCwd}
+              workspaceCwd={effectiveWorktreesWorkspaceCwd}
+              onOpenSession={
+                onOpenSession
+                  ? (targetSessionId, targetWorkspaceCwd) =>
+                      onOpenSession(
+                        targetSessionId,
+                        targetWorkspaceCwd ?? effectiveWorktreesWorkspaceCwd,
+                      )
+                  : undefined
+              }
+              onNewWorktreeSession={
+                onNewWorktreeSession
+                  ? () => onNewWorktreeSession(effectiveWorktreesWorkspaceCwd)
+                  : undefined
+              }
               onSubtitleChange={setSubtitle}
             />
           ) : (
@@ -451,6 +512,8 @@ export function GitDialog({
               gitCwd={gitCwd}
               gitSessionId={gitSessionId}
               sessionId={sessionId}
+              initialPrNumber={initialPrNumber}
+              initialPrUrl={initialPrUrl}
               onOpenSession={
                 onOpenSession
                   ? (targetSessionId) => {

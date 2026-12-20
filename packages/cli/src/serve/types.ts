@@ -55,6 +55,7 @@ export interface ServeArgs {
   hostname: string;
   profile: 'default' | 'hosted-harness';
   managed: boolean;
+  'managed-only'?: boolean;
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
   'managed-remote-nodes'?: boolean;
@@ -360,9 +361,9 @@ export interface ServeOptions {
    */
   tlsKey?: string;
   /**
-   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC)
-   * configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and `serve.oauth` in
-   * operator-owned settings.
+   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC /
+   * DingTalk) configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and
+   * `serve.oauth` in operator-owned settings.
    */
   oauthConfig?: string;
   /**
@@ -526,9 +527,16 @@ export interface ServeOptions {
    * a session rebuild, unless released early by hard/critical memory pressure
    * (in `observe` mode), `maxSessions` admission eviction, worktree reset,
    * condemned-channel drain, or explicit close/kill/shutdown.
-   * Default: `90000` for `runQwenServe` (bare Bridge embedders retain `0`).
+   * Default: `300000` (5 min) for `runQwenServe` (bare Bridge embedders retain `0`).
    */
   sessionPromptSettledCloseGraceMs?: number;
+  /**
+   * Maximum detached idle sessions retained hot within
+   * `sessionPromptSettledCloseGraceMs` per workspace bridge. `0` disables
+   * detached retention; `Infinity` allows retention up to `maxSessions - 1`.
+   * Default: adaptive `clamp(Math.floor(maxSessions / 4), 4, 16)`.
+   */
+  maxDetachedRetainedSessions?: number;
   /**
    * Maximum concurrent live sessions hosted by a single ACP child process per
    * workspace before overflowing to a new ACP child shard. `0` disables
@@ -633,6 +641,12 @@ export interface CapabilitiesEnvelope {
    * additive to v=1; older v=1 daemons omit it.
    */
   qwenCodeVersion?: string;
+  /**
+   * Shell chosen by the daemon host for direct shell-command execution.
+   * Optional additive field: older daemons omit it and clients must not
+   * assume a shell quoting contract when it is absent.
+   */
+  shell?: 'bash' | 'powershell' | 'cmd';
   /** Process-wide live-state polling interval in milliseconds; older daemons omit it. */
   sessionLiveStatePollIntervalMs?: number;
   mode: ServeMode;

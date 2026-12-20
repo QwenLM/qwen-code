@@ -936,6 +936,13 @@ export function OverviewMobileList({
                               <SessionPrBadge
                                 prs={card.prs ?? []}
                                 sessionId={card.sessionId}
+                                workspaceCwd={
+                                  isStandalone ? undefined : card.workspaceCwd
+                                }
+                                gitCwd={card.worktree?.path}
+                                gitSessionId={
+                                  card.worktree ? card.sessionId : undefined
+                                }
                                 watchIconOnly
                               />
                             </span>

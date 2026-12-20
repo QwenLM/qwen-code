@@ -423,6 +423,18 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellDiagnosticStatsRequest")),
                     entry(ApiModels.WebShellDiagnosticTraceRequest.class,
                             List.of("WebShellDiagnosticTraceRequest")),
+                    entry(ApiModels.WebShellTurnTimingsQueryRequest.class,
+                            List.of("WebShellTurnTimingsQueryRequest")),
+                    entry(ApiModels.WebShellComponentTimingPhase.class,
+                            List.of("WebShellComponentTimingPhase")),
+                    entry(ApiModels.WebShellComponentTimingGroup.class,
+                            List.of("WebShellComponentTimingGroup")),
+                    entry(ApiModels.WebShellComponentTimingSlowCall.class,
+                            List.of("WebShellComponentTimingSlowCall")),
+                    entry(ApiModels.WebShellComponentTimingTurn.class,
+                            List.of("WebShellComponentTimingTurn")),
+                    entry(ApiModels.WebShellSessionComponentTimings.class,
+                            List.of("WebShellSessionComponentTimings")),
                     entry(WebShellTaskGetRequest.class,
                             List.of("WebShellTaskGetRequest")),
                     entry(WebShellTaskEventQueryRequest.class,
@@ -2127,7 +2139,8 @@ class ManagedAgentApiContractTest {
                 {"context-usage", "session-context-usage", "ContextUsage"},
                 {"stats", "session-stats", "ModelStatistics"},
                 {"resources", "session-resources", "Resources"},
-                {"agent-trace", "session-agent-trace", "AgentTrace"}
+                {"agent-trace", "session-agent-trace", "AgentTrace"},
+                {"turn-timings", "session-turn-timings", "TurnTimings"}
         };
         for (String[] route : routes) {
             String path = "/v1/agents/sessions/{id}/" + route[0];
@@ -2147,7 +2160,7 @@ class ManagedAgentApiContractTest {
             exchange(drift, webOperation, 401, post(webPath).header(TENANT, tenant), body);
             exchange(drift, webOperation, 400,
                     post(webPath).header(TENANT, tenant).principal(principal), "{}");
-            if ("AgentTrace".equals(route[2])) {
+            if ("AgentTrace".equals(route[2]) || "TurnTimings".equals(route[2])) {
                 for (String extra : List.of("\"unexpected\":true", "\"limit\":0", "\"limit\":101",
                         "\"cursor\":\"" + "a".repeat(257) + "\"")) {
                     exchange(drift, webOperation, 400,
@@ -2155,7 +2168,67 @@ class ManagedAgentApiContractTest {
                             body.substring(0, body.length() - 1) + "," + extra + "}");
                 }
             }
+            if ("TurnTimings".equals(route[2])) {
+                exchange(drift, operation, 200,
+                        get(path, session).header(TENANT, tenant).principal(principal)
+                                .param("turn_id", "turn-missing"), null);
+                exchange(drift, webOperation, 200,
+                        post(webPath).header(TENANT, tenant).principal(principal),
+                        "{\"sessionId\":\"" + session + "\",\"turnIds\":[\"turn-missing\"]}");
+                exchange(drift, webOperation, 400,
+                        post(webPath).header(TENANT, tenant).principal(principal),
+                        "{\"sessionId\":\"" + session + "\",\"turnIds\":[\"\"]}");
+            }
         }
+        JsonNode timingsPublic = json(exchange(drift, "getSessionComponentTimings", 200,
+                get("/v1/agents/sessions/{id}/component-timings", session)
+                        .header(TENANT, tenant).principal(principal), null));
+        assertThat(timingsPublic.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timingsPublic.path("scope").asText()).isEqualTo("process_memory");
+        exchange(drift, "getSessionComponentTimings", 401,
+                get("/v1/agents/sessions/{id}/component-timings", session).header(TENANT, tenant), null);
+        exchange(drift, "getSessionComponentTimings", 404,
+                get("/v1/agents/sessions/{id}/component-timings", session)
+                        .header(TENANT, otherTenant).principal(actor(otherTenant)), null);
+        String timingsBody = "{\"sessionId\":\"" + session + "\"}";
+        JsonNode timingsWeb = json(exchange(drift, "queryWebShellSessionComponentTimings", 200,
+                post(WEB_SHELL + "/session-component-timings/query")
+                        .header(TENANT, tenant).principal(principal), timingsBody));
+        assertThat(timingsWeb.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timingsWeb.path("scope").asText()).isEqualTo("process_memory");
+        exchange(drift, "queryWebShellSessionComponentTimings", 401,
+                post(WEB_SHELL + "/session-component-timings/query").header(TENANT, tenant), timingsBody);
+        exchange(drift, "queryWebShellSessionComponentTimings", 400,
+                post(WEB_SHELL + "/session-component-timings/query")
+                        .header(TENANT, tenant).principal(principal), "{}");
+        exchange(drift, "queryWebShellSessionComponentTimings", 400,
+                post(WEB_SHELL + "/session-component-timings/query")
+                        .header(TENANT, tenant).principal(principal),
+                "{\"sessionId\":\"" + session + "\",\"unexpected\":true}");
+        JsonNode timelinePublic = json(exchange(drift, "getSessionTurnTimeline", 200,
+                get("/v1/agents/sessions/{id}/turn-timeline", session)
+                        .header(TENANT, tenant).principal(principal), null));
+        assertThat(timelinePublic.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timelinePublic.path("sessionId").asText()).isEqualTo(session);
+        exchange(drift, "getSessionTurnTimeline", 401,
+                get("/v1/agents/sessions/{id}/turn-timeline", session).header(TENANT, tenant), null);
+        exchange(drift, "getSessionTurnTimeline", 404,
+                get("/v1/agents/sessions/{id}/turn-timeline", session)
+                        .header(TENANT, otherTenant).principal(actor(otherTenant)), null);
+        JsonNode timelineWeb = json(exchange(drift, "queryWebShellSessionTurnTimeline", 200,
+                post(WEB_SHELL + "/session-turn-timeline/query")
+                        .header(TENANT, tenant).principal(principal), timingsBody));
+        assertThat(timelineWeb.path("schemaVersion").asInt()).isEqualTo(1);
+        assertThat(timelineWeb.path("sessionId").asText()).isEqualTo(session);
+        exchange(drift, "queryWebShellSessionTurnTimeline", 401,
+                post(WEB_SHELL + "/session-turn-timeline/query").header(TENANT, tenant), timingsBody);
+        exchange(drift, "queryWebShellSessionTurnTimeline", 400,
+                post(WEB_SHELL + "/session-turn-timeline/query")
+                        .header(TENANT, tenant).principal(principal), "{}");
+        exchange(drift, "queryWebShellSessionTurnTimeline", 400,
+                post(WEB_SHELL + "/session-turn-timeline/query")
+                        .header(TENANT, tenant).principal(principal),
+                "{\"sessionId\":\"" + session + "\",\"unexpected\":true}");
         for (String suffix : List.of("activity-stats", "activity")) {
             boolean statistics = "activity-stats".equals(suffix);
             String operation = statistics ? "SessionActivityStatistics" : "SessionActivity";

@@ -19,10 +19,15 @@ import type {
 } from '../../adapters/types';
 import type { SessionContentGenerator } from './AssistantMessage';
 import {
+  backgroundShellTaskId,
   hasActiveAgents,
   isBackgroundSubAgentToolCall,
   isSubAgentToolCall,
 } from '../../adapters/toolClassification';
+import {
+  BackgroundShellCard,
+  BackgroundShellSummaryBadge,
+} from './BackgroundShellCard';
 // Circular import with SubAgentPanel (its SubToolLine renders ToolLine
 // from this module). Safe only while both modules dereference each
 // other's exports at render time — never in top-level code.
@@ -1840,6 +1845,10 @@ export const ToolLine = memo(function ToolLine({
     ? todoItems.filter((td) => td.status === 'completed').length
     : 0;
   const isShell = isShellToolName(name);
+  const bgShell =
+    import.meta.env.MODE !== 'transcript' &&
+    isShell &&
+    backgroundShellTaskId(tool);
   const isSearch =
     name === 'grep' ||
     name === 'grep_search' ||
@@ -1912,7 +1921,7 @@ export const ToolLine = memo(function ToolLine({
       {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
         <TrajectoryLink
           target={{
-            callId: tool.callId,
+            callId: tool.toolCallId?.trim() || tool.callId,
             records: tool.sourceRecordIds ?? sourceRecordIds,
           }}
           className={styles.trajectoryLink}
@@ -1995,6 +2004,9 @@ export const ToolLine = memo(function ToolLine({
               workspaceCwd,
             }}
           />
+          {import.meta.env.MODE !== 'transcript' && bgShell && (
+            <BackgroundShellSummaryBadge tool={tool} />
+          )}
           {interactive && (
             <span
               className={
@@ -2127,7 +2139,11 @@ export const ToolLine = memo(function ToolLine({
                   </>
                 ) : isShell ? (
                   <>
-                    <ShellToolOutput tool={tool} />
+                    {import.meta.env.MODE !== 'transcript' && bgShell ? (
+                      <BackgroundShellCard tool={tool} />
+                    ) : (
+                      <ShellToolOutput tool={tool} />
+                    )}
                     <ToolDetailsNotes notes={notes} result={false} />
                   </>
                 ) : isRead ? (
@@ -2529,7 +2545,7 @@ export const ToolGroup = memo(function ToolGroup({
         {singleTool && !compactToolLines && !documentMode && (
           <TrajectoryLink
             target={{
-              callId: singleTool.callId,
+              callId: singleTool.toolCallId?.trim() || singleTool.callId,
               records: singleTool.sourceRecordIds ?? sourceRecordIds,
             }}
             className={styles.trajectoryLink}
@@ -2608,6 +2624,11 @@ export const ToolGroup = memo(function ToolGroup({
                 language,
               )
             )}
+            {import.meta.env.MODE !== 'transcript' &&
+              singleTool &&
+              !(compactToolLines && showGroupContent) && (
+                <BackgroundShellSummaryBadge tool={singleTool} />
+              )}
           </span>
           <span
             className={

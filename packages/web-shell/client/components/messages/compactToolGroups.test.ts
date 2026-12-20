@@ -20,6 +20,7 @@ const thought = {
   role: 'thinking',
   content: 'pondering',
   sourceRecordIds: ['rec-think'],
+  segmentId: 'seg-think-1',
   timestamp: 1,
 } as unknown as Message;
 const group = {
@@ -38,6 +39,7 @@ describe('compact fold keeps occurrence identity', () => {
       expect.arrayContaining(['rec-think', 'rec-tool']),
     );
     expect(merged!.thoughts?.[0]?.sourceRecordIds).toEqual(['rec-think']);
+    expect(merged!.thoughts?.[0]?.segmentId).toBe('seg-think-1');
   });
 
   it('resolves a folded thought row back to the summary group id', () => {
@@ -45,7 +47,7 @@ describe('compact fold keeps occurrence identity', () => {
     const row = {
       kind: 'message',
       thought: true,
-      block: { sourceRecordIds: ['rec-think'] },
+      block: { sourceRecordIds: ['rec-think'], segmentId: 'seg-think-1' },
     } as unknown as TrajectoryRow;
     // The standalone thinking row is gone in compact mode; only the summary
     // exists, and it must be the resolve target.

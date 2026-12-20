@@ -322,6 +322,10 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
       slug: 'active-no-pr',
       activity: '2026-01-01T00:00:00.000Z',
     });
+    const activeNoPrSecond = await makeRetainedSession(target, {
+      slug: 'active-no-pr-second',
+      activity: '2026-01-01T12:00:00.000Z',
+    });
     const activeOpenPr = await makeRetainedSession(target, {
       slug: 'active-open-pr',
       activity: '2026-01-02T00:00:00.000Z',
@@ -362,10 +366,12 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
 
     const report = await sweep(target);
     expect(report.issues).toEqual([]);
-    // Both terminal clean sessions evict (older first), preserving both
-    // in-progress sessions despite their older timestamps.
+    // Both terminal clean sessions evict (older first), preserving all
+    // in-progress sessions despite their older timestamps. The open-PR
+    // session is protected and does not consume the active quota.
     expect(report.removed).toEqual([cleanMergedPr.id, cleanClosedPr.id]);
     expect(fs.existsSync(activeNoPr.worktreePath)).toBe(true);
+    expect(fs.existsSync(activeNoPrSecond.worktreePath)).toBe(true);
     expect(fs.existsSync(activeOpenPr.worktreePath)).toBe(true);
     expect(fs.existsSync(cleanMergedPr.worktreePath)).toBe(false);
     expect(fs.existsSync(cleanClosedPr.worktreePath)).toBe(false);
@@ -408,6 +414,10 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
       slug: 'active-oldest',
       activity: '2026-01-01T00:00:00.000Z',
     });
+    const activeOldSecond = await makeRetainedSession(target, {
+      slug: 'active-oldest-second',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
     const mixedPr = await makeRetainedSession(target, {
       slug: 'mixed-pr',
       activity: '2026-01-08T00:00:00.000Z',
@@ -439,17 +449,26 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
     const report = await sweep(target);
     expect(report.issues).toEqual([]);
     expect(report.removed).toEqual([activeOld.id]);
+    expect(fs.existsSync(activeOldSecond.worktreePath)).toBe(true);
     expect(fs.existsSync(mixedPr.worktreePath)).toBe(true);
     expect(fs.existsSync(unknownStatePr.worktreePath)).toBe(true);
   });
 
-  it('fails open on corrupt or unreadable PR sidecars without aborting the sweep', async () => {
+  it('preserves corrupt or unreadable PR sidecars conservatively without aborting the sweep', async () => {
     const target = makeRetentionRepo(root, 'primary');
     configureRetention(target, 2);
 
     const activeOld = await makeRetainedSession(target, {
       slug: 'active-old',
       activity: '2026-01-01T00:00:00.000Z',
+    });
+    const activeOldSecond = await makeRetainedSession(target, {
+      slug: 'active-old-second',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const activeOldThird = await makeRetainedSession(target, {
+      slug: 'active-old-third',
+      activity: '2026-01-03T00:00:00.000Z',
     });
     const corruptPr = await makeRetainedSession(target, {
       slug: 'corrupt-pr',
@@ -469,6 +488,8 @@ describe('worktree retention archive decoupling and PR priority ordering', () =>
     const report = await sweep(target);
     expect(report.issues).toEqual([]);
     expect(report.removed).toEqual([activeOld.id]);
+    expect(fs.existsSync(activeOldSecond.worktreePath)).toBe(true);
+    expect(fs.existsSync(activeOldThird.worktreePath)).toBe(true);
     expect(fs.existsSync(corruptPr.worktreePath)).toBe(true);
     expect(fs.existsSync(dirPr.worktreePath)).toBe(true);
   });

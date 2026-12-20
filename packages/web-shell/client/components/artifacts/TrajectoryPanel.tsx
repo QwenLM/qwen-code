@@ -59,6 +59,10 @@ import { userShellStatusLabel } from '../../trajectory/userShellStatus';
 import { formatTimelinePoint, TrajectoryOverview } from './TrajectoryOverview';
 import { TrajectoryDetail } from './TrajectoryDetail';
 import { formatTurnPhaseNote } from './turn-phase-detail';
+import {
+  formatToolOverheadNote,
+  type TraceUrlBuilder,
+} from './tool-phase-detail';
 import { TrajectoryTrends } from './TrajectoryTrends';
 import {
   trajectoryTarget,
@@ -161,6 +165,8 @@ export interface TrajectoryPanelProps {
    * per-request samples omit input tokens or were truncated to the recent 20).
    */
   summarySupplement?: TrajectorySummarySupplement;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }
 
 /**
@@ -395,6 +401,7 @@ export function TrajectoryPanel({
   refreshRevision,
   requestRecordsAvailable,
   summarySupplement,
+  buildTraceUrl,
 }: TrajectoryPanelProps) {
   const navigation = chat?.loader === loadPage ? chat : undefined;
   const { t, language, isRtl } = useI18n();
@@ -501,6 +508,15 @@ export function TrajectoryPanel({
     loader: loadPage,
     revision: refreshRevision,
   });
+  // Captured before the refresh effect updates `lastRefreshRevision` so a
+  // chat->trajectory jump arriving in the same commit as a reactivation or
+  // settlement bump waits for the pending refresh instead of failing on stale
+  // rows.
+  const refreshPending =
+    refreshRevision !== undefined &&
+    lastRefreshRevision.current.loader === loadPage &&
+    lastRefreshRevision.current.revision !== refreshRevision &&
+    windowMode === 'latest';
   useEffect(() => {
     if (lastRefreshRevision.current.loader !== loadPage) {
       lastRefreshRevision.current = {
@@ -608,8 +624,7 @@ export function TrajectoryPanel({
 
   const [selectedKey, setSelectedKey] = useState<string | undefined>(undefined);
   const [inspectorSelection, setInspectorSelection] = useState<
-    | { of: Trajectory | undefined; loader: TrajectoryPageLoader; key: string }
-    | undefined
+    { loader: TrajectoryPageLoader; key: string } | undefined
   >();
   const executions = useMemo(
     () =>
@@ -637,14 +652,6 @@ export function TrajectoryPanel({
     setInspectorSelection(undefined);
     setExecutionSelection(undefined);
   }, [loadPage]);
-  useEffect(() => {
-    if (
-      inspectorSelection?.of &&
-      trajectory &&
-      inspectorSelection.of !== trajectory
-    )
-      setInspectorSelection({ ...inspectorSelection, of: undefined });
-  }, [inspectorSelection, trajectory]);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const settledOnceRef = useRef(false);
   /** Last offset this panel knows the reader at; see the resize effect. */
@@ -993,7 +1000,7 @@ export function TrajectoryPanel({
       setExecutionSelection(undefined);
       setSelectedKey(key);
       if (inspectorOpen && trajectory && loadPage) {
-        setInspectorSelection({ of: trajectory, loader: loadPage, key });
+        setInspectorSelection({ loader: loadPage, key });
       }
       scrollRowIntoView(clamped);
     },
@@ -1021,7 +1028,7 @@ export function TrajectoryPanel({
       setExecutionSelection(undefined);
       setSelectedKey(key);
       if (inspectorOpen && trajectory && loadPage) {
-        setInspectorSelection({ of: trajectory, loader: loadPage, key });
+        setInspectorSelection({ loader: loadPage, key });
       }
       // In drill-in the grid stays mounted but inert beneath the inspector,
       // and focus() on an inert subtree is ignored; hand focus to the panel
@@ -1041,7 +1048,6 @@ export function TrajectoryPanel({
       pauseFollowing();
       setExecutionSelection(undefined);
       setInspectorSelection({
-        of: trajectory,
         loader: loadPage,
         key,
       });
@@ -1178,16 +1184,20 @@ export function TrajectoryPanel({
         : undefined,
     [trajectory, windowMode, truncated, summarySupplement],
   );
-  const inspectorCurrent =
-    inspectorSelection !== undefined &&
-    inspectorSelection.of === trajectory &&
-    inspectorSelection.loader === loadPage;
-  const inspectorIndex = inspectorCurrent
+  // A refreshed window that still contains the selected key keeps the
+  // inspector open and renders the refreshed record in place; only a window
+  // that dropped the key marks the selection stale.
+  const inspectorLoaderMatches =
+    inspectorSelection !== undefined && inspectorSelection.loader === loadPage;
+  const inspectorIndex = inspectorLoaderMatches
     ? trajectory?.rowIndexByKey.get(inspectorSelection.key)
     : undefined;
-  const inspectorTurn = inspectorCurrent
+  const inspectorTurn = inspectorLoaderMatches
     ? turnsByKey.get(inspectorSelection.key)
     : undefined;
+  const inspectorCurrent =
+    inspectorLoaderMatches &&
+    (inspectorIndex !== undefined || inspectorTurn !== undefined);
   const inspectorRow = inspectorTurn
     ? inspectorTurn.userRowKey === undefined
       ? undefined
@@ -1467,8 +1477,9 @@ export function TrajectoryPanel({
       !trajectory?.rows.length
     )
       return;
-    consumed.current = navigation.target;
     const key = trajectoryTarget(trajectory.rows, navigation.target);
+    if (!key && (status === 'loading' || refreshPending)) return;
+    consumed.current = navigation.target;
     navigation.consume();
     setInspectorOpen(false);
     setMissingTarget(!key);
@@ -1480,7 +1491,7 @@ export function TrajectoryPanel({
       // the table it is the reader's own selection and stays.
       if (!wide) setExecutionSelection(undefined);
     }
-  }, [navigation, trajectory, selectSpan, wide]);
+  }, [navigation, trajectory, status, refreshPending, selectSpan, wide]);
 
   useLayoutEffect(() => {
     const key = pendingRevealRef.current;
@@ -1764,6 +1775,7 @@ export function TrajectoryPanel({
       onClose={closeInspector}
       onStep={(direction) => moveSelection(selectedIndex + direction)}
       onFocusedUnmount={focusGrid}
+      buildTraceUrl={buildTraceUrl}
     />
   ) : undefined;
 
@@ -2297,6 +2309,14 @@ function RecordRow({
   const { t } = useI18n();
   const label = labelOf(row, t);
   const metrics = metricsOf(row, t);
+  const overheadNote =
+    row.kind === 'tool'
+      ? formatToolOverheadNote(row.phaseBreakdown, t)
+      : undefined;
+  const metricsTitle = [
+    ...metrics,
+    ...(overheadNote ? [overheadNote] : []),
+  ].join(' · ');
   // Keep in step with metricsOf: the usage metric is omitted when neither
   // side was reported, so only subtract it when it is actually rendered.
   const hasUsageMetric =
@@ -2385,10 +2405,19 @@ function RecordRow({
       <span
         className={styles.rowMetrics}
         data-testid="trajectory-row-metrics"
-        title={metrics.length > 0 ? metrics.join(' · ') : undefined}
+        title={metricsTitle || undefined}
       >
         {timingCount > 0 && <strong>{metrics[0]}</strong>}
         {timingCount > 1 && ` · ${metrics.slice(1, timingCount).join(' · ')}`}
+        {overheadNote && (
+          <em
+            className={styles.toolOverheadNote}
+            data-testid="trajectory-tool-overhead-note"
+          >
+            {timingCount > 0 ? ' · ' : ''}
+            {overheadNote}
+          </em>
+        )}
         {metrics.length > timingCount && <span>{metrics[timingCount]}</span>}
       </span>
     </div>
