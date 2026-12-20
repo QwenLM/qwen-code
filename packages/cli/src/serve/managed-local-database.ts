@@ -129,6 +129,18 @@ export function isManagedLocalDatabaseEnvKey(
   );
 }
 
+export function managedLocalDatabaseEnvExclusionSpec(
+  database: ManagedLocalDatabaseConfig,
+): { prefixes: string[]; names: string[] } {
+  return {
+    prefixes: ['QWEN_MANAGED_LOCAL_DB_', 'SPRING_DATASOURCE_'],
+    names:
+      database.engine === 'mysql' && database.passwordEnvName
+        ? [database.passwordEnvName]
+        : [],
+  };
+}
+
 export interface ResolveManagedLocalDatabaseDeps {
   env?: NodeJS.ProcessEnv;
   readSettings?: () => unknown;

@@ -114,7 +114,12 @@ settings (`System` > `User` > `SystemDefaults`) > default embedded H2**.
   database credentials. The daemon also applies the same key exclusion to
   effective runtime environment snapshots after loading env files and after
   reloading overrides and scrubs the reloaded process environment, so a home or
-  workspace `.env` cannot reintroduce a configured password into local ACP.
+  workspace `.env` cannot reintroduce a configured password into local ACP. The
+  ACP child also receives a marker carrying the exclusion spec (prefixes plus
+  the configured `passwordEnv` name, even when a CLI password won), and
+  settings environment loading and reloading skip those keys and the marker
+  itself, so the child cannot restore them during ACP initialization or later
+  workspace-settings reloads.
 - **No silent fallback to H2 on partial config**: Providing any username or
   password option/env/setting without a database URL fails fast before touching
   `<dataDir>`, preventing accidental writes into H2 when the operator intended

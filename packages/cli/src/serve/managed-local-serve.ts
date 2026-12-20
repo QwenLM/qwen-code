@@ -28,9 +28,11 @@ import {
   isManagedLocalDatabaseEnvKey,
   isManagedLocalDatabaseSecretEnv,
   MANAGED_LOCAL_MYSQL_DRIVER,
+  managedLocalDatabaseEnvExclusionSpec,
   resolveManagedLocalDatabaseConfig,
   type ManagedLocalDatabaseConfig,
 } from './managed-local-database.js';
+import { serializeManagedLocalEnvExclusions } from '@qwen-code/settings/config/managed-env-exclusions.js';
 import {
   buildFrontDoorRunQwenServeOptions,
   parseManagedLocalApprovalMode,
@@ -372,6 +374,9 @@ export async function runManagedLocalServe(
     database.engine === 'mysql' && database.password.length > 0
       ? [database.password]
       : [];
+  const managedLocalEnvExclusions = serializeManagedLocalEnvExclusions(
+    managedLocalDatabaseEnvExclusionSpec(database),
+  );
   const local = await openManagedLocalState(validated.dataDirectory, {
     serverJarPath: runtime.serverJar,
     ...(database.engine === 'mysql'
@@ -872,6 +877,7 @@ export async function runManagedLocalServe(
             managedLocalWeb,
             excludeChildEnvKey: (name) =>
               isManagedLocalDatabaseEnvKey(name, database),
+            managedLocalEnvExclusions,
           },
         );
     frontDoor.server.once('close', () => {

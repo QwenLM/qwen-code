@@ -129,6 +129,7 @@ import {
   createRuntimeEnvironmentExclusions,
   scrubExcludedChildEnvKeys,
 } from './runtime-env-exclusions.js';
+import { MANAGED_LOCAL_ENV_EXCLUSIONS_ENV } from '@qwen-code/settings/config/managed-env-exclusions.js';
 import {
   resolveMaxRegisteredWorkspaces,
   resolveWorkspaceInputs,
@@ -1861,6 +1862,8 @@ export interface RunQwenServeDeps {
    * or reloaded env files.
    */
   excludeChildEnvKey?: (name: string) => boolean;
+  /** Serialized managed-local database env exclusions propagated to ACP children. */
+  managedLocalEnvExclusions?: string;
   /** Only CLI entrypoints opt into replacing their own daemon process. */
   updateRestartArgv?: readonly string[];
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
@@ -3289,8 +3292,11 @@ async function runQwenServeImpl(
     scrubInheritedLoaderEnv(baseEnv);
   }
   const excludeChildEnvKey = deps.excludeChildEnvKey;
-  if (excludeChildEnvKey) {
-    scrubExcludedChildEnvKeys(baseEnv, excludeChildEnvKey);
+  scrubExcludedChildEnvKeys(baseEnv, excludeChildEnvKey);
+  if (deps.managedLocalEnvExclusions) {
+    baseEnv[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV] = deps.managedLocalEnvExclusions;
+  } else {
+    delete baseEnv[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV];
   }
   const daemonRuntimeBaseEnv: Readonly<NodeJS.ProcessEnv> =
     Object.freeze(baseEnv);

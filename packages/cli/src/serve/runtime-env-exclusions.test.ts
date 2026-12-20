@@ -4,9 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { prepareAcpChildLaunch } from '@qwen-code/acp-bridge/spawnChannel';
 import {
@@ -15,7 +17,12 @@ import {
   resetEnvironmentTrackingForTesting,
 } from '@qwen-code/settings/config/environment.js';
 import {
+  MANAGED_LOCAL_ENV_EXCLUSIONS_ENV,
+  serializeManagedLocalEnvExclusions,
+} from '@qwen-code/settings/config/managed-env-exclusions.js';
+import {
   isManagedLocalDatabaseEnvKey,
+  managedLocalDatabaseEnvExclusionSpec,
   resolveManagedLocalDatabaseConfig,
 } from './managed-local-database.js';
 import {
@@ -109,6 +116,186 @@ describe('managed-local runtime environment database exclusions', () => {
     expect(launch.childEnv['SPRING_DATASOURCE_PASSWORD']).toBeUndefined();
     expect(launch.childEnv['KEEP_ME']).toBe('kept');
   });
+
+  it('skips excluded database keys when ACP settings reloads with the managed marker', async () => {
+    await writeFile(
+      path.join(qwenHome, '.env'),
+      [
+        'OLD_MYSQL_PASSWORD=old-settings-secret',
+        'QWEN_MANAGED_LOCAL_DB_PASSWORD=ambient-db-secret',
+        'SPRING_DATASOURCE_PASSWORD=ambient-spring-secret',
+        'KEEP_ME=kept',
+        '',
+      ].join('\n'),
+    );
+    vi.stubEnv(
+      MANAGED_LOCAL_ENV_EXCLUSIONS_ENV,
+      serializeManagedLocalEnvExclusions({
+        prefixes: ['QWEN_MANAGED_LOCAL_DB_', 'SPRING_DATASOURCE_'],
+        names: ['OLD_MYSQL_PASSWORD'],
+      }),
+    );
+    delete process.env['OLD_MYSQL_PASSWORD'];
+    delete process.env['QWEN_MANAGED_LOCAL_DB_PASSWORD'];
+    delete process.env['SPRING_DATASOURCE_PASSWORD'];
+    delete process.env['KEEP_ME'];
+    resetEnvironmentTrackingForTesting();
+
+    const result = reloadEnvironment({}, workspace, false);
+    expect(process.env['OLD_MYSQL_PASSWORD']).toBeUndefined();
+    expect(process.env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+    expect(process.env['SPRING_DATASOURCE_PASSWORD']).toBeUndefined();
+    expect(process.env['KEEP_ME']).toBe('kept');
+    expect(result.updatedKeys).not.toContain('OLD_MYSQL_PASSWORD');
+    expect(result.updatedKeys).toContain('KEEP_ME');
+  });
+
+  it('keeps excluded database keys out of a real ACP child after initialization', async () => {
+    await writeFile(
+      path.join(qwenHome, '.env'),
+      [
+        'OLD_MYSQL_PASSWORD=old-settings-secret',
+        'QWEN_MANAGED_LOCAL_DB_PASSWORD=ambient-db-secret',
+        'SPRING_DATASOURCE_PASSWORD=ambient-spring-secret',
+        'KEEP_ME=kept',
+        '',
+      ].join('\n'),
+    );
+    const database = await resolveManagedLocalDatabaseConfig(
+      {
+        databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        databaseUsername: 'qwen_user',
+        databasePassword: 'cli-wins-secret',
+      },
+      {
+        env: {},
+        readSettings: () => ({
+          url: 'jdbc:mysql://127.0.0.1:3306/settings_db',
+          username: 'settings_user',
+          passwordEnv: 'OLD_MYSQL_PASSWORD',
+        }),
+      },
+    );
+    expect(database.engine).toBe('mysql');
+    const exclude = (name: string) =>
+      isManagedLocalDatabaseEnvKey(name, database);
+    const exclusions = serializeManagedLocalEnvExclusions(
+      managedLocalDatabaseEnvExclusionSpec(database),
+    );
+    const cliEntry = path.resolve(import.meta.dirname, '../../dist/index.js');
+    const probePath = path.join(root, 'env-probe.cjs');
+    const reportPath = path.join(root, 'env-report.json');
+    await writeFile(
+      probePath,
+      `const fs = require('node:fs');
+const reportPath = process.env['QWEN_ENV_PROBE_REPORT'];
+const keys = ['OLD_MYSQL_PASSWORD', 'QWEN_MANAGED_LOCAL_DB_PASSWORD', 'SPRING_DATASOURCE_PASSWORD', 'KEEP_ME'];
+const snapshot = () => Object.fromEntries(keys.map((key) => [key, Object.hasOwn(process.env, key)]));
+const before = snapshot();
+const writeReport = () => {
+  try {
+    fs.writeFileSync(reportPath, JSON.stringify({ before, after: snapshot() }));
+  } catch {}
+};
+writeReport();
+setInterval(writeReport, 50).unref();
+`,
+    );
+    const baseEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      QWEN_CLI_ENTRY: cliEntry,
+    };
+    delete baseEnv[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV];
+    scrubExcludedChildEnvKeys(baseEnv, exclude);
+    baseEnv[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV] = exclusions;
+    const filtered = filterRuntimeEnvironmentSnapshot(
+      buildRuntimeEnvironment({}, workspace, baseEnv, false),
+      exclude,
+    );
+    expect(filtered.effectiveEnv[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]).toBe(
+      exclusions,
+    );
+    const launch = prepareAcpChildLaunch({ sourceEnv: filtered.effectiveEnv });
+    expect(launch.childEnv[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]).toBe(exclusions);
+
+    const child: ChildProcess = spawn(
+      process.execPath,
+      ['--require', probePath, cliEntry, ...launch.cliArgs],
+      {
+        cwd: workspace,
+        env: { ...launch.childEnv, QWEN_ENV_PROBE_REPORT: reportPath },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr?.setEncoding('utf8');
+    child.stderr?.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    try {
+      child.stdin?.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { protocolVersion: 1, clientCapabilities: {} },
+        })}\n`,
+      );
+      const deadline = Date.now() + 30_000;
+      while (
+        Date.now() < deadline &&
+        !stdout.includes('"id":1') &&
+        child.exitCode === null
+      ) {
+        await delay(50);
+      }
+      if (!stdout.includes('"id":1')) {
+        throw new Error(
+          `ACP child did not answer initialize (code=${child.exitCode} signal=${child.signalCode})\nstdout=${stdout.slice(0, 2000)}\nstderr=${stderr.slice(0, 2000)}`,
+        );
+      }
+      expect(stdout).toContain('"agentInfo"');
+      await delay(75);
+      let report:
+        | {
+            before: Record<string, boolean>;
+            after: Record<string, boolean>;
+          }
+        | undefined;
+      try {
+        report = JSON.parse(await readFile(reportPath, 'utf8'));
+      } catch {
+        report = undefined;
+      }
+      if (!report) {
+        throw new Error(
+          `ACP child probe report missing\nstdout=${stdout.slice(0, 2000)}\nstderr=${stderr.slice(0, 2000)}`,
+        );
+      }
+      const expected = {
+        OLD_MYSQL_PASSWORD: false,
+        QWEN_MANAGED_LOCAL_DB_PASSWORD: false,
+        SPRING_DATASOURCE_PASSWORD: false,
+        KEEP_ME: true,
+      };
+      expect(report.before).toEqual(expected);
+      expect(report.after).toEqual(expected);
+    } finally {
+      if (child.exitCode === null) {
+        child.kill('SIGTERM');
+        const exited = new Promise<void>((resolve) => {
+          child.once('exit', () => resolve());
+        });
+        await Promise.race([exited, delay(3000)]);
+        if (child.exitCode === null) child.kill('SIGKILL');
+      }
+    }
+  }, 45_000);
 
   it('scrubs database credentials reintroduced by reloading overrides', async () => {
     await writeFile(
