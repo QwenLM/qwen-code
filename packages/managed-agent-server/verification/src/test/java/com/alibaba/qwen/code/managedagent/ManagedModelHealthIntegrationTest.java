@@ -198,6 +198,136 @@ class ManagedModelHealthIntegrationTest {
         assertThat(body.path("routes").get(0).path("requests").asInt()).isEqualTo(64);
     }
 
+    @Test
+    void decodesMainAndHookAttemptProjectionsPersistedWithSchemaVersionOne() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String ws = "ws-attempts-" + UUID.randomUUID();
+        long now = System.currentTimeMillis();
+        insertWorkspace(tenant, ws);
+        grantWorkspace(tenant, ws, "owner-1", "OWNER");
+
+        String mainSess = "sess-main-attempt-" + UUID.randomUUID();
+        insertSession(tenant, mainSess, ws, 0, "owner-1", "ACTIVE", null);
+        insertAttemptStatsProjection(tenant, ws, mainSess, ManagedModelDiagnostics.MAIN_KIND,
+                now - 20_000L, "model-main-attempt", "success", now - 20_000L, 1_000L, 320L, 680L, 90L);
+
+        String hookSess = "sess-hook-attempt-" + UUID.randomUUID();
+        insertSession(tenant, hookSess, ws, 0, "owner-1", "ACTIVE", null);
+        insertAttemptStatsProjection(tenant, ws, hookSess, ManagedModelDiagnostics.HOOK_KIND,
+                now - 10_000L, "model-hook-attempt", "success", now - 10_000L, 1_000L, 280L, 720L, 85L);
+
+        MvcResult res = mvc.perform(get("/v1/agents/model-health")
+                        .header(TENANT_HEADER, tenant)
+                        .principal(actor(tenant, "owner-1")))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode routes = JSON.readTree(res.getResponse().getContentAsString()).path("routes");
+        assertThat(routes).hasSize(2);
+        assertThat(List.of(routes.get(0).path("modelId").asText(), routes.get(1).path("modelId").asText()))
+                .containsExactlyInAnyOrder("model-main-attempt", "model-hook-attempt");
+    }
+
+    private void insertAttemptStatsProjection(
+            String tenantId,
+            String workspaceId,
+            String sessionId,
+            String kind,
+            long settledAt,
+            String modelId,
+            String outcome,
+            long sampleAt,
+            long durationMs,
+            Long ttftMs,
+            Long generationMs,
+            Long outputTokens) throws Exception {
+        String resourceId = "res-" + UUID.randomUUID();
+        String modelKey = DigestUtils.sha256Hex("key-" + modelId);
+        ObjectNode envelope = JSON.createObjectNode();
+        envelope.put("version", 2);
+        envelope.put("model", modelId);
+        if (ManagedModelDiagnostics.MAIN_KIND.equals(kind)) {
+            envelope.put("turnId", "turn-" + UUID.randomUUID());
+        } else {
+            envelope.put("operationId", "op-" + UUID.randomUUID());
+            envelope.put("occurrenceId", "occ-" + UUID.randomUUID());
+            envelope.putNull("originTurnId");
+            envelope.put("eventName", "SessionStart");
+        }
+        envelope.putNull("budget");
+        envelope.putNull("context");
+        ObjectNode stats = envelope.putObject("statistics");
+        stats.put("version", 1);
+        stats.put("snapshotRevision", 1);
+        stats.put("observedAt", settledAt);
+        stats.put("rawOutputTokensTotal", outputTokens == null ? 0 : outputTokens);
+        stats.putObject("coverage").putArray("gaps");
+        ObjectNode activeBucket = buildBucket(outcome, durationMs, ttftMs, generationMs, outputTokens, null);
+        ObjectNode emptyBucket = buildEmptyBucket();
+        stats.set("totals", activeBucket.deepCopy());
+        ObjectNode sources = stats.putObject("sources");
+        sources.set("main", activeBucket.deepCopy());
+        sources.set("hook", emptyBucket.deepCopy());
+        sources.set("compression", emptyBucket.deepCopy());
+        stats.set("overflow", emptyBucket.deepCopy());
+        stats.put("modelBreakdownOmitted", false);
+        stats.put("samplesTruncated", false);
+
+        ArrayNode models = stats.putArray("models");
+        ObjectNode model = models.addObject();
+        model.put("key", modelKey);
+        model.put("name", modelId);
+        model.put("nameTruncated", false);
+        model.set("metrics", activeBucket.deepCopy());
+
+        ArrayNode recent = stats.putArray("recent");
+        ObjectNode sample = recent.addObject();
+        sample.put("executionId", UUID.randomUUID().toString());
+        sample.put("modelKey", modelKey);
+        sample.put("source", "main");
+        sample.put("outcome", outcome);
+        sample.put("at", sampleAt);
+        sample.put("durationMs", durationMs);
+        sample.put("ttftMs", ttftMs);
+        sample.put("generationMs", generationMs);
+        sample.put("outputTokens", outputTokens);
+        sample.put("backoffRetryOrdinal", 0);
+        sample.putNull("statusCode");
+        sample.putNull("failureKind");
+
+        ManagedModelDiagnostics.requireBody(kind, envelope);
+
+        byte[] bytes = JSON.writeValueAsBytes(envelope);
+        String sha = DigestUtils.sha256Hex(bytes);
+        jdbc.update("""
+                INSERT INTO ma_resource (
+                    tenant_id, workspace_id, session_id, resource_id, kind, schema_version,
+                    storage_kind, state, byte_length, sha256, inline_bytes, gmt_create
+                ) VALUES (?, ?, ?, ?, ?, 1, 'MYSQL_INLINE', 'REFERENCED', ?, ?, ?, ?)
+                """,
+                tenantId,
+                workspaceId,
+                sessionId,
+                resourceId,
+                kind.getBytes(StandardCharsets.UTF_8),
+                bytes.length,
+                sha,
+                bytes,
+                settledAt);
+        jdbc.update("""
+                INSERT INTO ma_session_record (
+                    tenant_id, workspace_id, session_id, record_kind, domain, record_id,
+                    revision, record_resource_id, settled_at, gmt_create
+                ) VALUES (?, ?, ?, 'DOMAIN', ?, 'latest', 1, ?, ?, ?)
+                """,
+                tenantId,
+                workspaceId,
+                sessionId,
+                ManagedModelDiagnostics.STATS_DOMAIN,
+                resourceId,
+                settledAt,
+                settledAt);
+    }
+
     private void insertWorkspace(String tenantId, String workspaceId) {
         long now = System.currentTimeMillis();
         jdbc.update("""

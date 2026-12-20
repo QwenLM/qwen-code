@@ -132,6 +132,12 @@ function trimRouteTtftSamples(
   maxSamples: number,
 ): void {
   if (buckets.length === 0) return;
+  if (maxSamples <= 0) {
+    for (const bucket of buckets) {
+      bucket.ttfts = [];
+    }
+    return;
+  }
   if (buckets.length === 1) {
     const only = buckets[0]!;
     if (only.ttfts.length > maxSamples) {

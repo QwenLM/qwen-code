@@ -177,11 +177,41 @@ describe('ModelRouteHealthBaselineStore', () => {
     expect([...corruptStore.keys()]).toEqual([]);
     corruptStore.dispose();
 
-    // Wrong schema version
+    const validPersistedRoute = {
+      routeKey: 'openai/victim-route',
+      authType: 'openai',
+      modelId: 'victim-route',
+      endpointHost: 'victim.example.com',
+      updatedAt: now - 1_000,
+      buckets: [
+        {
+          hourStart: Math.floor(now / 3_600_000) * 3_600_000,
+          requests: 4,
+          errors: 0,
+          retries: 0,
+          effectiveTokens: 400,
+          effectiveDurationMs: 4_000,
+          genTokens: 400,
+          genDurationMs: 3_000,
+          promptTokens: 1_000,
+          cachedTokens: 600,
+          cacheObserved: true,
+          sampleCount: 4,
+          ttfts: [250, 300, 350, 400],
+        },
+      ],
+    };
+
+    // Wrong schema version carrying a valid route payload must still be rejected
     const wrongVersionPath = path.join(dir, 'wrong-version.json');
     await fs.writeFile(
       wrongVersionPath,
-      JSON.stringify({ v: 99, savedAt: now, windowMs: 1000, routes: [] }),
+      JSON.stringify({
+        v: 99,
+        savedAt: now,
+        windowMs: DEFAULT_MODEL_HEALTH_BASELINE_WINDOW_MS,
+        routes: [validPersistedRoute],
+      }),
       'utf8',
     );
     const wrongVersionStore = new ModelRouteHealthBaselineStore({
@@ -205,10 +235,16 @@ describe('ModelRouteHealthBaselineStore', () => {
     expect([...oversizedStore.keys()]).toEqual([]);
     oversizedStore.dispose();
 
-    // Symlink must not be followed on read or write
+    // Symlink targeting a valid persisted baseline JSON must not be followed on read or write
     if (process.platform !== 'win32') {
-      const victimPath = path.join(dir, 'victim.txt');
-      await fs.writeFile(victimPath, 'KEEP_INTACT', 'utf8');
+      const victimPath = path.join(dir, 'victim-baseline.json');
+      const victimContent = JSON.stringify({
+        v: 1,
+        savedAt: now,
+        windowMs: DEFAULT_MODEL_HEALTH_BASELINE_WINDOW_MS,
+        routes: [validPersistedRoute],
+      });
+      await fs.writeFile(victimPath, victimContent, 'utf8');
       const linkPath = path.join(dir, 'baseline-link.json');
       await fs.symlink(victimPath, linkPath);
 
@@ -230,7 +266,7 @@ describe('ModelRouteHealthBaselineStore', () => {
       await linkStore.flush();
       linkStore.dispose();
 
-      expect(await fs.readFile(victimPath, 'utf8')).toBe('KEEP_INTACT');
+      expect(await fs.readFile(victimPath, 'utf8')).toBe(victimContent);
       const linkStat = await fs.lstat(linkPath);
       expect(linkStat.isSymbolicLink()).toBe(false);
     }
@@ -276,6 +312,60 @@ describe('ModelRouteHealthBaselineStore', () => {
     expect(parsed.v).toBe(1);
     expect(parsed.routes.length).toBeGreaterThan(0);
     store.dispose();
+  });
+
+  it('clears single-bucket TTFT arrays on the 0-sample pass before evicting route summaries', () => {
+    const now = 1_700_000_000_000;
+    const store = new ModelRouteHealthBaselineStore({
+      now: () => now,
+      maxRoutes: 256,
+    });
+    try {
+      const routeCount = 182;
+      for (let r = 0; r < routeCount; r += 1) {
+        const suffix = String(r).padStart(3, '0');
+        const routeKey = `openai/${'k'.repeat(501)}-${suffix}`;
+        const modelId = `${'m'.repeat(252)}-${suffix}`;
+        const endpointHost = `${'h'.repeat(246)}-${suffix}.test`;
+        for (let s = 0; s < 60; s += 1) {
+          store.recordEvent(
+            makeEvent({
+              kind: 'success',
+              routeKey,
+              authType: 'a'.repeat(64),
+              modelId,
+              endpointHost,
+              timestamp: now - 10_000 + s * 10,
+              durationMs: 1_000,
+              ttftMs: 12_000 + s * 5,
+              generationMs: 800,
+              outputTokens: 80,
+              promptTokens: 500,
+              cachedTokens: 300,
+            }),
+            now - 10_000 + s * 10,
+          );
+        }
+      }
+
+      const serialized = store.serializeBounded(now);
+      expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThanOrEqual(
+        MAX_BASELINE_FILE_BYTES,
+      );
+      const parsed = JSON.parse(serialized) as {
+        routes: Array<{ buckets: Array<{ ttfts: number[] }> }>;
+      };
+      expect(parsed.routes).toHaveLength(routeCount);
+      const maxTtfts = Math.max(
+        0,
+        ...parsed.routes.flatMap((route) =>
+          route.buckets.map((bucket) => bucket.ttfts.length),
+        ),
+      );
+      expect(maxTtfts).toBe(0);
+    } finally {
+      store.dispose();
+    }
   });
 
   it('persists automatically via debounced timer without explicit flush', async () => {

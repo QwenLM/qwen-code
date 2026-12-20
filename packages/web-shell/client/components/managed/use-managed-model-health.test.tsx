@@ -286,10 +286,19 @@ describe('useManagedModelHealth', () => {
         }),
       )
       .mockResolvedValueOnce(
-        new Response(JSON.stringify({ v: 2, routes: [] }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        }),
+        new Response(
+          JSON.stringify({
+            v: 2,
+            generatedAt: snapshot.generatedAt,
+            windowMs: snapshot.windowMs,
+            activeSessionWindowMs: snapshot.activeSessionWindowMs,
+            routes: [],
+          }),
+          {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+        ),
       );
     const provider = createJavaManagedAgentProvider({
       baseUrl: 'https://product.example',

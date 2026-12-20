@@ -155,4 +155,50 @@ describe('ManagedSessionsPage model health wiring', () => {
       activeSessions: 2,
     });
   });
+
+  it('forwards modelHealthById and onRefreshModelHealth through WorkspaceBindingCreator for new sessions', async () => {
+    const query = vi.fn().mockResolvedValue(SAMPLE_SNAPSHOT);
+    const provider: ManagedAgentProvider = {
+      ...createProvider(query),
+      workspaceBinding: {
+        agentId: 'qwen-code',
+        list: vi.fn().mockResolvedValue({
+          data: [
+            {
+              workspaceId: 'ws-a',
+              displayName: 'Project A',
+              state: 'active',
+              canCreateSession: true,
+            },
+          ],
+          supported: true,
+          artifactLibrary: false,
+        }),
+        get: vi.fn(),
+        createEmpty: vi.fn(),
+        createSession: vi.fn(),
+      },
+    };
+
+    await renderPage(true, provider, { sessionId: undefined });
+    expect(
+      container.querySelector('[data-managed-standard-chat]'),
+    ).not.toBeNull();
+    const creatorEditorProps = capturedEditorProps.at(-1);
+    expect(creatorEditorProps?.onRefreshModelHealth).toBeTypeOf('function');
+    expect(creatorEditorProps?.modelHealthById?.size).toBe(0);
+
+    await act(async () => {
+      await creatorEditorProps?.onRefreshModelHealth?.();
+    });
+
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(
+      capturedEditorProps.at(-1)?.modelHealthById?.get('qwen3-coder-plus'),
+    ).toMatchObject({
+      status: 'healthy',
+      outputTokensPerSec: 96.4,
+      ttftP50Ms: 380,
+    });
+  });
 });

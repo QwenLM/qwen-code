@@ -115,8 +115,10 @@ public final class ManagedModelHealthQueries implements ManagedModelHealthStore 
         if (kind == null || !ManagedModelDiagnostics.KINDS.contains(kind)) {
             return null;
         }
-        int expectedSchemaVersion = ManagedModelDiagnostics.STATS_KIND.equals(kind) ? 1 : 2;
-        if (schemaVersion != expectedSchemaVersion || byteLength <= 0 || byteLength > MAX_RESOURCE_BYTES
+        // ma_resource.schema_version is always 1 for all ManagedModelDiagnostics.KINDS;
+        // envelope inner version (1 for STATS_KIND, 2 for MAIN_KIND/HOOK_KIND) is enforced
+        // by ManagedModelDiagnostics.requireBody below.
+        if (schemaVersion != 1 || byteLength <= 0 || byteLength > MAX_RESOURCE_BYTES
                 || inlineBytes == null || inlineBytes.length != byteLength
                 || digest == null || !DigestUtils.sha256Hex(inlineBytes).equals(digest)) {
             LOG.warn("Skipping corrupt hosted_session_statistics resource for session {}", sessionId);

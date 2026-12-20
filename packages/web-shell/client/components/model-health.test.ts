@@ -319,4 +319,39 @@ describe('model-health formatting and sorting', () => {
       'base-slow',
     ]);
   });
+
+  it('shows P50 / P95 when equal across multiple samples and single P50 for a single sample', () => {
+    const multiSampleEqual = makeHealth({
+      source: 'local',
+      status: 'healthy',
+      outputTokensPerSec: 80,
+      ttftP50Ms: 500,
+      ttftP95Ms: 500,
+      sampleCount: 3,
+      requests: 3,
+    });
+    expect(formatModelHealthTooltip(multiSampleEqual, 'en', NOW)).toContain(
+      'TTFT P50: 0.5s / P95: 0.5s',
+    );
+    expect(formatModelHealthTooltip(multiSampleEqual, 'zh-CN', NOW)).toContain(
+      '首字 TTFT P50：0.5s / P95：0.5s',
+    );
+
+    const singleSampleEqual = makeHealth({
+      source: 'local',
+      status: 'healthy',
+      outputTokensPerSec: 80,
+      ttftP50Ms: 500,
+      ttftP95Ms: 500,
+      sampleCount: 1,
+      requests: 1,
+    });
+    const singleTooltip = formatModelHealthTooltip(
+      singleSampleEqual,
+      'en',
+      NOW,
+    );
+    expect(singleTooltip).toContain('TTFT P50: 0.5s');
+    expect(singleTooltip).not.toContain('P95:');
+  });
 });
