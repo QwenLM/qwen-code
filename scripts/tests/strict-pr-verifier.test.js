@@ -113,17 +113,20 @@ describe('strict-pr-verifier', () => {
     });
   });
 
-  it.each(['fix', 'refusal', 'schedule'])(
+  it.each([
+    'commands/autofix-pr/fix',
+    'commands/autofix-pr/refusal',
+    'commands/autofix-pr/schedule',
+    'config/config',
+  ])(
     'selects the retained CLI test when only the moved %s module changes',
     (name) => {
-      const source = `packages/serve/src/support/commands/autofix-pr/${name}.ts`;
+      const source = `packages/serve/src/support/${name}.ts`;
       const { byPackage } = classifyChangedFiles(REPO_ROOT, [source]);
       expect(byPackage.has('packages/serve')).toBe(false);
       expect(byPackage.get('packages/cli')).toMatchObject({
         prodFiles: new Set([source]),
-        collocatedTests: new Set([
-          `packages/cli/src/commands/autofix-pr/${name}.test.ts`,
-        ]),
+        collocatedTests: new Set([`packages/cli/src/${name}.test.ts`]),
       });
     },
   );

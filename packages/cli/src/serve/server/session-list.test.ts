@@ -1999,6 +1999,14 @@ describe('merged session catalog pagination', () => {
         [inFlight, terminal('error', { code: 'daemon_shutdown' })],
       ],
       [
+        'workspace removal flush',
+        [inFlight, terminal('error', { code: 'workspace_removed' })],
+      ],
+      [
+        'workspace trust change flush',
+        [inFlight, terminal('error', { code: 'trust_reconfigured' })],
+      ],
+      [
         'channel exit flush',
         [inFlight, terminal('error', { code: 'channel_closed' })],
       ],
