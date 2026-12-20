@@ -43,6 +43,7 @@ export interface PrSuggestionBarProps {
   readonly watchBusy?: boolean;
   readonly watchError?: string | null;
   readonly watchLabel?: string;
+  readonly watchDisabledReason?: string | null;
   readonly onDismiss: () => void;
 }
 
@@ -59,6 +60,7 @@ export function PrSuggestionBar({
   watchBusy = false,
   watchError,
   watchLabel,
+  watchDisabledReason,
   onDismiss,
 }: PrSuggestionBarProps) {
   const [startingWatch, setStartingWatch] = useState(false);
@@ -86,10 +88,17 @@ export function PrSuggestionBar({
 
   const isSplitFix = Boolean(primaryAction && deepAction);
   const isWatchBusy = watchBusy || startingWatch;
-  const watchDisabled = disabled || isWatchBusy;
+  const isWatchUnavailable = Boolean(watchDisabledReason);
+  const watchDisabled = disabled || isWatchBusy || isWatchUnavailable;
   const displayedWatchError =
     watchError !== undefined ? watchError : localWatchError;
   const effectiveWatchLabel = watchLabel ?? text.bar.watch;
+  const hasWatchControl = Boolean(onWatch || isWatchUnavailable);
+  const watchTitle = isWatchUnavailable
+    ? (watchDisabledReason ?? effectiveWatchLabel)
+    : isWatchBusy
+      ? text.bar.startingWatch
+      : `PR #${prNumber}: ${effectiveWatchLabel}`;
 
   const handleWatch = () => {
     if (!onWatch || watchDisabled || startingWatchRef.current) return;
@@ -282,19 +291,16 @@ export function PrSuggestionBar({
           </Button>
         ) : null}
 
-        {onWatch && (
+        {hasWatchControl && (
           <Button
             type="button"
             variant="ghost"
             size="xs"
             disabled={watchDisabled}
-            title={
-              isWatchBusy
-                ? text.bar.startingWatch
-                : `PR #${prNumber}: ${effectiveWatchLabel}`
-            }
+            title={watchTitle}
             aria-label={`PR #${prNumber}: ${effectiveWatchLabel}`}
             data-web-shell-pr-suggestion-watch=""
+            data-watch-unavailable={isWatchUnavailable ? 'true' : undefined}
             className="font-normal text-muted-foreground hover:text-foreground pointer-coarse:min-h-[44px]"
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
@@ -334,6 +340,16 @@ export function PrSuggestionBar({
           className="w-full text-xs text-destructive"
         >
           {displayedWatchError}
+        </span>
+      )}
+
+      {isWatchUnavailable && (
+        <span
+          role="status"
+          data-web-shell-pr-suggestion-watch-unavailable=""
+          className="w-full text-xs text-muted-foreground"
+        >
+          {watchDisabledReason}
         </span>
       )}
     </div>

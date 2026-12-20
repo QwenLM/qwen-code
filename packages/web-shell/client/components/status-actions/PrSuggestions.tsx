@@ -10,7 +10,10 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type Dispatch,
+  type MutableRefObject,
   type ReactNode,
+  type SetStateAction,
 } from 'react';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import type { EditorHandle } from '../../hooks/useComposerCore';
@@ -55,61 +58,56 @@ export interface PrSuggestionOptions {
   clear: () => void;
 }
 
-export function usePrSuggestions(
-  session: DaemonSessionSummary | undefined,
-  language: WebShellLanguage,
-  options: PrSuggestionOptions | undefined,
-  onInspect?: (button: HTMLButtonElement) => void,
-) {
-  const [handled, setHandled] = useState(new Map<string, string>());
-  const [barPendingOwners, setBarPendingOwners] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const [watchErrors, setWatchErrors] = useState<
-    ReadonlyMap<string, { key: string; message: string }>
-  >(() => new Map());
-  const barPendingOwnersRef = useRef<Set<string>>(new Set());
-  const mountedRef = useRef(true);
+type WatchErrorMap = ReadonlyMap<string, { key: string; message: string }>;
 
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+interface PrSuggestionBarResult {
+  prNumber: number;
+  staleAt?: number;
+  owner: string;
+  key: string;
+  element: ReactNode;
+}
 
-  useSyncExternalStore(
-    subscribePrAttentionAck,
-    getPrAttentionAckVersion,
-    getPrAttentionAckVersion,
-  );
-  useSyncExternalStore(
-    subscribePrSuggestionDismiss,
-    getPrSuggestionDismissVersion,
-    getPrSuggestionDismissVersion,
-  );
-  const eligible =
-    !!options &&
-    !!session &&
-    !session.isArchived &&
-    !session.hasActivePrompt &&
-    !session.prsUnreadable;
-  useEffect(() => {
-    if (!eligible) return;
-    for (const pr of openableSessionPrs(session.prs ?? [])) {
-      if (pr.state === 'open') ensurePrAttentionBaseline(session.sessionId, pr);
-    }
-  }, [eligible, session?.sessionId, session?.prs]);
-  if (!eligible) return;
+interface PrSuggestionComputation {
+  barResult?: PrSuggestionBarResult;
+  detailsResult?: ReactNode;
+  suppressedPrNumbers: Set<number>;
+}
+
+interface ComputePrSuggestionsParams {
+  session: DaemonSessionSummary;
+  options: PrSuggestionOptions;
+  language: WebShellLanguage;
+  handled: ReadonlyMap<string, string>;
+  barPendingOwners: ReadonlySet<string>;
+  watchErrors: WatchErrorMap;
+  onInspect?: (button: HTMLButtonElement) => void;
+  setHandled: Dispatch<SetStateAction<Map<string, string>>>;
+  setBarPendingOwners: Dispatch<SetStateAction<ReadonlySet<string>>>;
+  setWatchErrors: Dispatch<SetStateAction<WatchErrorMap>>;
+  barPendingOwnersRef: MutableRefObject<Set<string>>;
+  mountedRef: MutableRefObject<boolean>;
+}
+
+function computePrSuggestions({
+  session,
+  options,
+  language,
+  handled,
+  barPendingOwners,
+  watchErrors,
+  onInspect,
+  setHandled,
+  setBarPendingOwners,
+  setWatchErrors,
+  barPendingOwnersRef,
+  mountedRef,
+}: ComputePrSuggestionsParams): PrSuggestionComputation {
   const { watch, submit, clear } = options;
   const text = prMessages[language];
-  if (watch && !isAutofixWatchStateReady(watch, session.workspaceCwd)) return;
   const now = Date.now();
   const prs = openableSessionPrs(session.prs ?? []).reverse();
-
-  let barResult:
-    | { prNumber: number; staleAt?: number; element: ReactNode }
-    | undefined;
+  let barResult: PrSuggestionBarResult | undefined;
   let detailsResult: ReactNode | undefined;
   const suppressedPrNumbers = new Set<number>();
 
@@ -283,6 +281,15 @@ export function usePrSuggestions(
         (kind) => kind !== 'analyze' && kind !== 'comment' && kind !== 'behind',
       );
       const watchDecision = hasFixableAction ? getWatchDecision() : null;
+      const watchableDecision =
+        watchDecision?.kind === 'start' || watchDecision?.kind === 'resume'
+          ? watchDecision
+          : null;
+      const resumeUnavailableReason =
+        watchableDecision?.kind === 'resume' &&
+        watch?.fleet?.preferences.strict === true
+          ? text.bar.resumeUnavailable
+          : null;
       const watchErrorRecord = watchErrors.get(owner);
       const currentWatchError =
         watchErrorRecord?.key === key ? watchErrorRecord.message : null;
@@ -292,9 +299,7 @@ export function usePrSuggestions(
       );
 
       const onWatch =
-        watch &&
-        watchDecision &&
-        (watchDecision.kind === 'start' || watchDecision.kind === 'resume')
+        watch && watchableDecision && !resumeUnavailableReason
           ? async (): Promise<string | undefined> => {
               if (barPendingOwnersRef.current.has(owner)) return undefined;
               barPendingOwnersRef.current.add(owner);
@@ -314,17 +319,13 @@ export function usePrSuggestions(
                 );
               };
               try {
-                if (
-                  watch.fleet &&
-                  (watchDecision.kind === 'start' ||
-                    watch.fleet.preferences.strict)
-                ) {
+                if (watch.fleet && watchableDecision.kind === 'start') {
                   const outcome = await watch.fleet.startWatchNonPreemptive({
                     prUrl: target.url,
                     prNumber: target.number,
                     sessionId: session.sessionId,
                     workspaceCwd: session.workspaceCwd,
-                    fallbackPrompt: watchDecision.prompt,
+                    fallbackPrompt: watchableDecision.prompt,
                   });
                   if (outcome.ok) {
                     if (prKey && !outcome.alreadyInFlight) {
@@ -336,7 +337,7 @@ export function usePrSuggestions(
                   return undefined;
                 }
                 await watch.startInSession({
-                  prompt: watchDecision.prompt,
+                  prompt: watchableDecision.prompt,
                   sessionId: session.sessionId,
                   workspaceCwd: session.workspaceCwd,
                   surfaceFailure: true,
@@ -363,6 +364,8 @@ export function usePrSuggestions(
       barResult = {
         prNumber: target.number,
         staleAt: stale ? undefined : staleAt,
+        owner,
+        key,
         element: (
           <PrSuggestionBar
             key={owner + key}
@@ -378,10 +381,11 @@ export function usePrSuggestions(
             watchBusy={isWatchBusy}
             watchError={currentWatchError}
             watchLabel={
-              watchDecision?.kind === 'resume'
+              watchableDecision?.kind === 'resume'
                 ? text.bar.resumeWatch
                 : text.bar.watch
             }
+            watchDisabledReason={resumeUnavailableReason}
             onDismiss={() => {
               setWatchErrors((previous) => {
                 if (!previous.has(owner)) return previous;
@@ -395,16 +399,108 @@ export function usePrSuggestions(
         ),
       };
     }
-
-    if (barResult && detailsResult) break;
   }
 
-  if (!barResult && !detailsResult) return;
+  return { barResult, detailsResult, suppressedPrNumbers };
+}
+
+export function usePrSuggestions(
+  session: DaemonSessionSummary | undefined,
+  language: WebShellLanguage,
+  options: PrSuggestionOptions | undefined,
+  onInspect?: (button: HTMLButtonElement) => void,
+) {
+  const [handled, setHandled] = useState(new Map<string, string>());
+  const [barPendingOwners, setBarPendingOwners] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [watchErrors, setWatchErrors] = useState<WatchErrorMap>(
+    () => new Map(),
+  );
+  const barPendingOwnersRef = useRef<Set<string>>(new Set());
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useSyncExternalStore(
+    subscribePrAttentionAck,
+    getPrAttentionAckVersion,
+    getPrAttentionAckVersion,
+  );
+  useSyncExternalStore(
+    subscribePrSuggestionDismiss,
+    getPrSuggestionDismissVersion,
+    getPrSuggestionDismissVersion,
+  );
+  const eligible =
+    !!options &&
+    !!session &&
+    !session.isArchived &&
+    !session.hasActivePrompt &&
+    !session.prsUnreadable;
+  useEffect(() => {
+    if (!eligible) return;
+    for (const pr of openableSessionPrs(session.prs ?? [])) {
+      if (pr.state === 'open') ensurePrAttentionBaseline(session.sessionId, pr);
+    }
+  }, [eligible, session?.sessionId, session?.prs]);
+
+  const watchReady = eligible
+    ? !options.watch ||
+      isAutofixWatchStateReady(options.watch, session.workspaceCwd)
+    : false;
+  const computation =
+    watchReady && options && session
+      ? computePrSuggestions({
+          session,
+          options,
+          language,
+          handled,
+          barPendingOwners,
+          watchErrors,
+          onInspect,
+          setHandled,
+          setBarPendingOwners,
+          setWatchErrors,
+          barPendingOwnersRef,
+          mountedRef,
+        })
+      : undefined;
+  const activeBarScope = computation?.barResult
+    ? `${computation.barResult.owner}\u0000${computation.barResult.key}`
+    : '';
+  useEffect(() => {
+    setWatchErrors((previous) => {
+      if (previous.size === 0) return previous;
+      const scopeMatches = (owner: string, record: { key: string }) =>
+        `${owner}\u0000${record.key}` === activeBarScope;
+      let hasStale = false;
+      for (const [owner, record] of previous) {
+        if (!scopeMatches(owner, record)) {
+          hasStale = true;
+          break;
+        }
+      }
+      if (!hasStale) return previous;
+      const next = new Map<string, { key: string; message: string }>();
+      for (const [owner, record] of previous) {
+        if (scopeMatches(owner, record)) next.set(owner, record);
+      }
+      return next;
+    });
+  }, [activeBarScope]);
+
+  if (!computation?.barResult && !computation?.detailsResult) return;
   return {
-    barPrNumber: barResult?.prNumber,
-    suppressedPrNumbers,
-    staleAt: barResult?.staleAt,
-    bar: barResult?.element,
-    details: detailsResult,
+    barPrNumber: computation.barResult?.prNumber,
+    suppressedPrNumbers: computation.suppressedPrNumbers,
+    staleAt: computation.barResult?.staleAt,
+    bar: computation.barResult?.element,
+    details: computation.detailsResult,
   };
 }

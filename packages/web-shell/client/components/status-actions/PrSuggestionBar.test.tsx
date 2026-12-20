@@ -534,6 +534,302 @@ describe('PrSuggestionBar', () => {
     }
   });
 
+  it('does not revive a dismissed PR in status intents while another PR shows the bar (binding order [#11 failing, #12 passing])', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const now = Date.parse('2026-12-20T05:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const observedAt = new Date(now).toISOString();
+    const pr11Failing: DaemonSessionPrInfo = {
+      number: 11,
+      url: 'https://github.com/test/repo/pull/11',
+      state: 'open',
+      activity: {
+        observedAt,
+        commentsObservedAt: observedAt,
+        headSha: 'a'.repeat(40),
+        checks: 'failing',
+        failingChecks: ['Unit'],
+      },
+    };
+    const pr12Passing: DaemonSessionPrInfo = {
+      number: 12,
+      url: 'https://github.com/test/repo/pull/12',
+      state: 'open',
+      activity: {
+        observedAt,
+        commentsObservedAt: observedAt,
+        headSha: 'b'.repeat(40),
+        checks: 'passing',
+      },
+    };
+    const pr12Failing: DaemonSessionPrInfo = {
+      ...pr12Passing,
+      activity: {
+        ...pr12Passing.activity!,
+        checks: 'failing',
+        failingChecks: ['Lint'],
+      },
+    };
+
+    function Probe({ prs }: { prs: DaemonSessionPrInfo[] }) {
+      const { intents, prBar, prDetails } = useStatusTail({
+        language: 'en',
+        workspaceCwd: '/repo',
+        connection: { sessionId: 's1', workspaceCwd: '/repo' },
+        summary: { sessionId: 's1', workspaceCwd: '/repo', prs },
+        primary: true,
+        idle: true,
+        showTasks: false,
+        workspaceSettingsState: { status: { settings: [] } },
+        leading: null,
+        sessionKey: 's1',
+        blocked: false,
+        empty: true,
+        editorRef: { current: { getText: () => '', insertText: vi.fn() } },
+        expand: vi.fn(),
+        onGit: vi.fn(),
+        prOptions: {
+          watch: null,
+          fill: vi.fn(() => true),
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+        },
+      });
+      return (
+        <I18nProvider language="en">
+          <div data-bar>{prBar}</div>
+          <div data-details>{prDetails}</div>
+          <div data-intents>
+            <ComposerTaskChips
+              tasks={[]}
+              includeAgents
+              onSelectTask={vi.fn()}
+              intents={intents}
+            />
+          </div>
+        </I18nProvider>
+      );
+    }
+
+    try {
+      act(() => root.render(<Probe prs={[pr11Failing, pr12Passing]} />));
+      expect(
+        host
+          .querySelector('[data-web-shell-pr-suggestion-bar]')
+          ?.getAttribute('data-pr-number'),
+      ).toBe('11');
+
+      // Dismiss #11 (earlier-bound PR).
+      act(() =>
+        host
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-pr-suggestion-dismiss]',
+          )!
+          .click(),
+      );
+      expect(
+        host.querySelector('[data-web-shell-pr-suggestion-bar]'),
+      ).toBeNull();
+
+      // #12 now fails: its bar appears, and dismissed #11 must NOT resurface as a status button.
+      act(() => root.render(<Probe prs={[pr11Failing, pr12Failing]} />));
+      expect(
+        host
+          .querySelector('[data-web-shell-pr-suggestion-bar]')
+          ?.getAttribute('data-pr-number'),
+      ).toBe('12');
+      expect(host.querySelector('[data-intents]')?.textContent).toBe('');
+      expect(host.querySelector('[data-intents]')?.textContent).not.toContain(
+        '#11',
+      );
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      vi.useRealTimers();
+    }
+  });
+
+  it('disables Resume watch in Strict mode and dispatches neither legacy resume nor a new watch start', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const now = Date.parse('2026-12-20T05:00:00Z');
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    const observedAt = new Date(now).toISOString();
+    const pr: DaemonSessionPrInfo = {
+      number: 12,
+      url: 'https://github.com/test/repo/pull/12',
+      state: 'open',
+      activity: {
+        observedAt,
+        commentsObservedAt: observedAt,
+        headSha: 'a'.repeat(40),
+        checks: 'failing',
+        failingChecks: ['Build'],
+      },
+    };
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    const startWatchNonPreemptive = vi.fn().mockResolvedValue({
+      ok: true,
+      transport: 'rest' as const,
+    });
+    const markLocallyStarted = vi.fn();
+
+    function makeStrictIdleWatch(strict: boolean) {
+      const lists = new Map([
+        [
+          '',
+          {
+            available: true as const,
+            root: '/repo',
+            watches: [
+              {
+                pr: 12,
+                repo: 'test/repo',
+                host: 'github.com',
+                url: pr.url,
+                headRefName: 'feature',
+                headSha: 'a'.repeat(40),
+                pushes: 0,
+                maxPushes: 10,
+                session: 's1',
+                preparedAt: observedAt,
+                lastCheck: observedAt,
+                checkedRecently: false,
+                lastRound: observedAt,
+                stopped: null,
+                ended: null,
+                needsHuman: [],
+                worktreeExists: true,
+                fix: null,
+                watch: {
+                  every: 2,
+                  reply: true,
+                  instructions: '',
+                  task: 'feedc0ffee12',
+                },
+              },
+            ],
+          },
+        ],
+      ]);
+      return {
+        loaded: true,
+        lists,
+        watchIndex: indexAutofixPrWatches(lists),
+        error: null,
+        reload: vi.fn(),
+        markLocallyStarted,
+        canStartInWorkspace: vi.fn(() => true),
+        startInNewSession: vi.fn(),
+        startInSession,
+        openWatch: vi.fn(),
+        fleet: {
+          preferences: {
+            mode: 'auto' as const,
+            auditOnStart: false,
+            strict,
+          },
+          setMode: vi.fn(),
+          setAuditOnStart: vi.fn(),
+          setStrict: vi.fn(),
+          snapshot: null,
+          fleetApiAvailable: true,
+          fleetMutationAvailable: true,
+          directStartAvailable: true,
+          pendingPrKeys: new Set<string>(),
+          admittedPrKeys: new Set<string>(),
+          queuedPrKeys: new Set<string>(),
+          busyAction: null,
+          batchProgress: null,
+          lastNotice: null,
+          clearNotice: vi.fn(),
+          startWatchNonPreemptive,
+          startBatchWatch: vi.fn(),
+          pauseFleet: vi.fn(),
+          resumeFleet: vi.fn(),
+          reloadFleet: vi.fn(),
+        },
+      };
+    }
+
+    function Probe({ strict }: { strict: boolean }) {
+      const { prBar } = useStatusTail({
+        language: 'en',
+        workspaceCwd: '/repo',
+        connection: { sessionId: 's1', workspaceCwd: '/repo' },
+        summary: { sessionId: 's1', workspaceCwd: '/repo', prs: [pr] },
+        primary: true,
+        idle: true,
+        showTasks: false,
+        workspaceSettingsState: { status: { settings: [] } },
+        leading: null,
+        sessionKey: 's1',
+        blocked: false,
+        empty: true,
+        editorRef: { current: { getText: () => '', insertText: vi.fn() } },
+        expand: vi.fn(),
+        onGit: vi.fn(),
+        prOptions: {
+          watch: makeStrictIdleWatch(strict),
+          fill: vi.fn(() => true),
+          submit: vi.fn(() => true),
+          clear: vi.fn(),
+        },
+      });
+      return <I18nProvider language="en">{prBar}</I18nProvider>;
+    }
+
+    try {
+      act(() => root.render(<Probe strict />));
+      const watchBtn = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-watch]',
+      )!;
+      expect(watchBtn).not.toBeNull();
+      expect(watchBtn.disabled).toBe(true);
+      expect(watchBtn.getAttribute('title')).toBe(text.bar.resumeUnavailable);
+      expect(watchBtn.getAttribute('data-watch-unavailable')).toBe('true');
+      expect(watchBtn.textContent).toContain(text.bar.resumeWatch);
+      expect(
+        host.querySelector('[data-web-shell-pr-suggestion-watch-unavailable]')
+          ?.textContent,
+      ).toBe(text.bar.resumeUnavailable);
+      await act(async () => {
+        watchBtn.click();
+      });
+      expect(startInSession).not.toHaveBeenCalled();
+      expect(startWatchNonPreemptive).not.toHaveBeenCalled();
+
+      // Turning Strict off restores the working Resume command path.
+      act(() => root.render(<Probe strict={false} />));
+      const resumedBtn = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-watch]',
+      )!;
+      expect(resumedBtn.disabled).toBe(false);
+      expect(
+        host.querySelector('[data-web-shell-pr-suggestion-watch-unavailable]'),
+      ).toBeNull();
+      await act(async () => {
+        resumedBtn.click();
+      });
+      expect(startInSession).toHaveBeenCalledOnce();
+      expect(startInSession.mock.calls[0]![0]).toMatchObject({
+        prompt: '/autofix-pr resume 12',
+        sessionId: 's1',
+        workspaceCwd: '/repo',
+      });
+      expect(startWatchNonPreemptive).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps the bar mounted while real fleet pendingPrKeys updates and surfaces HTTP 409 errors', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -581,7 +877,7 @@ describe('PrSuggestionBar', () => {
       ['', { available: true as const, root: '/repo', watches: [] }],
     ]);
 
-    function Probe() {
+    function Probe({ pr }: { pr: DaemonSessionPrInfo }) {
       const fleet = useAutofixPrFleet({
         enabled: true,
         activeView: false,
@@ -632,7 +928,7 @@ describe('PrSuggestionBar', () => {
 
     try {
       await act(async () => {
-        root.render(<Probe />);
+        root.render(<Probe pr={pr} />);
         await Promise.resolve();
       });
       const watchBtn = host.querySelector<HTMLButtonElement>(
@@ -675,6 +971,37 @@ describe('PrSuggestionBar', () => {
         host.querySelector('[data-web-shell-pr-suggestion-watch-error]')
           ?.textContent,
       ).toBe('Watch already held by another workspace');
+
+      // Re-rendering the same state keeps the visible error.
+      act(() => root.render(<Probe pr={pr} />));
+      expect(
+        host.querySelector('[data-web-shell-pr-suggestion-watch-error]')
+          ?.textContent,
+      ).toBe('Watch already held by another workspace');
+
+      // CI recovers -> bar disappears -> stale error must be cleared.
+      const passingPr: DaemonSessionPrInfo = {
+        ...pr,
+        activity: {
+          ...pr.activity!,
+          mergeable: 'mergeable',
+          checks: 'passing',
+        },
+      };
+      act(() => root.render(<Probe pr={passingPr} />));
+      expect(
+        host.querySelector('[data-web-shell-pr-suggestion-bar]'),
+      ).toBeNull();
+
+      // CI fails again with the same fingerprint -> old 409 must NOT revive.
+      act(() => root.render(<Probe pr={pr} />));
+      expect(
+        host.querySelector('[data-web-shell-pr-suggestion-bar]'),
+      ).not.toBeNull();
+      expect(
+        host.querySelector('[data-web-shell-pr-suggestion-watch-error]'),
+      ).toBeNull();
+      expect(startWatch).toHaveBeenCalledOnce();
     } finally {
       act(() => root.unmount());
       host.remove();

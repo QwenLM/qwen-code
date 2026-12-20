@@ -48,6 +48,7 @@ export interface PrMessages {
   bar: {
     watch: string;
     resumeWatch: string;
+    resumeUnavailable: string;
     startingWatch: string;
     moreOptions: string;
     dismiss: string;
@@ -118,6 +119,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     bar: {
       watch: 'Watch',
       resumeWatch: 'Resume watch',
+      resumeUnavailable: 'Resume unavailable in Strict mode',
       startingWatch: 'Starting…',
       moreOptions: 'More fix options',
       dismiss: 'Dismiss PR suggestion',
@@ -185,6 +187,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     bar: {
       watch: '开启 Watch',
       resumeWatch: '恢复 Watch',
+      resumeUnavailable: 'Strict 模式下无法恢复 Watch',
       startingWatch: '启动中…',
       moreOptions: '更多处理选项',
       dismiss: '忽略此 PR 建议',
@@ -251,6 +254,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     bar: {
       watch: '開啟 Watch',
       resumeWatch: '恢復 Watch',
+      resumeUnavailable: 'Strict 模式下無法恢復 Watch',
       startingWatch: '啟動中…',
       moreOptions: '更多處理選項',
       dismiss: '忽略此 PR 建議',
@@ -320,6 +324,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     bar: {
       watch: 'Наблюдать',
       resumeWatch: 'Возобновить',
+      resumeUnavailable: 'Возобновление недоступно в строгом режиме',
       startingWatch: 'Запуск…',
       moreOptions: 'Другие варианты',
       dismiss: 'Скрыть подсказку PR',
@@ -388,6 +393,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     bar: {
       watch: 'مراقبة',
       resumeWatch: 'استئناف المراقبة',
+      resumeUnavailable: 'الاستئناف غير متاح في الوضع الصارم',
       startingWatch: 'جارٍ البدء…',
       moreOptions: 'خيارات إصلاح إضافية',
       dismiss: 'إخفاء اقتراح طلب السحب',
