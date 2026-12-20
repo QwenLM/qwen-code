@@ -8,8 +8,8 @@ import { expect, it, vi } from 'vitest';
 import { attachToolOutputProvenance } from '../tools/tool-output-size.js';
 import { StalledToolGuard } from './stalled-tool-guard.js';
 
-function sequence() {
-  const guard = new StalledToolGuard();
+function sequence(isCompleted?: () => boolean) {
+  const guard = new StalledToolGuard(isCompleted);
   let serial = 0;
   return (
     name: string,
@@ -157,9 +157,10 @@ it('counts only rapid reads of the running sleep announced by each launch', () =
     const id = `bg_${++serial}`;
     const path = `/tmp/shell-${id}.status`;
     const command = 'sleep 295';
+    const description = `Background launch check ${serial}`;
     send(
       'run_shell_command',
-      { command, is_background: true },
+      { command, is_background: true, description },
       `Background shell started.\nid: ${id}\noutput file: /tmp/shell-${id}.output\nstatus file: ${path}\n`,
     );
     elapse(delay);
@@ -170,6 +171,7 @@ it('counts only rapid reads of the running sleep announced by each launch', () =
         id,
         command,
         status: 'running',
+        description,
         pid: serial,
         toolUseId: `call-${serial}`,
         startTime: Date.now() - delay,
@@ -187,6 +189,8 @@ it('counts only rapid reads of the running sleep announced by each launch', () =
     for (let i = 0; i < 12; i++) expect(poll(100, {}, true)).toBeUndefined();
     for (let i = 0; i < 12; i++)
       expect(poll(100, { progress: i })).toBeUndefined();
+    for (let i = 0; i < 8; i++)
+      expect(poll(100, { description: 'phase ' + i })).toBeUndefined();
     for (let i = 0; i < 6; i++) expect(poll(100)).toBeUndefined();
     expect(poll(100, { status: 'completed' })).toBeUndefined();
     expect(Array.from({ length: 11 }, () => poll(100)).filter(Boolean)).toEqual(
@@ -195,6 +199,77 @@ it('counts only rapid reads of the running sleep announced by each launch', () =
   } finally {
     clock.mockRestore();
   }
+});
+
+it('only counts fast unchanged reads after the same sleep has completed', () => {
+  const { send, clock, elapse } = waitSequence();
+  const path = '/tmp/shell-bg_1.status';
+  const command = 'sleep 40';
+  const read = (status: string, limit: number, truncated = false) =>
+    send(
+      'read_file',
+      { file_path: path, limit },
+      JSON.stringify({ id: 'bg_1', command, status }),
+      truncated,
+    );
+  try {
+    send(
+      'run_shell_command',
+      { command, is_background: true },
+      `Background shell started.\nid: bg_1\nstatus file: ${path}\n`,
+    );
+    for (let i = 0; i < 12; i++)
+      expect(read('running', i + 20)).toBeUndefined();
+    for (let i = 0; i < 12; i++) {
+      elapse(10_000);
+      expect(read('completed', i + 20)).toBeUndefined();
+    }
+    for (let i = 0; i < 5; i++)
+      expect(read('completed', i + 20)).toBeUndefined();
+    expect(read('completed', 25, true)).toBeUndefined();
+    expect(
+      Array.from({ length: 9 }, (_, i) => read('completed', i + 20)).filter(
+        Boolean,
+      ),
+    ).toEqual(['warn', 'compact']);
+    elapse(30_000);
+    expect(
+      send(
+        'read_file',
+        { file_path: path, limit: 28 },
+        'Wasted call — file shell-bg_1.status unchanged since it was last read in this conversation.',
+      ),
+    ).toBeUndefined();
+    expect(read('completed', 30)).toBe('stop');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it('requires a completed job and previously seen lines for status windows', () => {
+  let completed = false;
+  const send = sequence(() => completed);
+  send(
+    'run_shell_command',
+    { command: 'sleep 40', is_background: true },
+    'Background shell started.\nid: bg_1\nstatus file: /tmp/job.status\n',
+  );
+  const read = (limit: number) =>
+    send(
+      'read_file',
+      { file_path: '/tmp/job.status', limit },
+      `Showing lines 1-${limit} of 13 total lines.\n\n---\n\n` +
+        ['{', '  "id": "bg_1",', '  "status": "completed",']
+          .slice(0, limit)
+          .join('\n'),
+      true,
+    );
+  for (let i = 0; i < 12; i++) expect(read(2)).toBeUndefined();
+  completed = true;
+  for (let i = 0; i < 6; i++) expect(read(2)).toBeUndefined();
+  expect(read(3)).toBeUndefined();
+  for (let i = 0; i < 5; i++) expect(read(1)).toBeUndefined();
+  expect(read(2)).toBe('warn');
 });
 
 it('leaves a productive shell command after a rapid wait alone', () => {
