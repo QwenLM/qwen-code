@@ -662,6 +662,111 @@ cp "${releaseDir}/$name" "$out"
       );
       expect(live.stderr).not.toContain('this activation was interrupted');
     });
+
+    it('refuses --rollback against a stale snapshot when A -> B -> C rotation fails', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-dir');
+      const target = hostTarget;
+      const archiveA = buildArchive(root, 'rot-a', {
+        version: '0.30.8-preview.0',
+        target,
+      });
+      const archiveB = buildArchive(root, 'rot-b', {
+        version: '0.30.9-preview.0',
+        target,
+      });
+      const archiveC = buildArchive(root, 'rot-c', {
+        version: '0.30.10-preview.0',
+        target,
+      });
+
+      expect(
+        runInstaller(
+          ['--archive', archiveA, '--target', target, '--dir', installDir],
+          { HOME: home },
+        ).status,
+      ).toBe(0);
+      expect(
+        runInstaller(
+          ['--archive', archiveB, '--target', target, '--dir', installDir],
+          { HOME: home },
+        ).status,
+      ).toBe(0);
+
+      // Simulate snapshot-rotation failure while installing C: both mv and rm
+      // reject touching qwen-code.previous, leaving A there while B stays in
+      // staging and C activates.
+      const failBin = path.join(root, 'fail-rot-bin');
+      const realMv = execFileSync('sh', ['-c', 'command -v mv'], {
+        encoding: 'utf8',
+      }).trim();
+      const realRm = execFileSync('sh', ['-c', 'command -v rm'], {
+        encoding: 'utf8',
+      }).trim();
+      put(
+        path.join(failBin, 'mv'),
+        `#!/usr/bin/env sh
+for arg in "$@"; do
+  case "$arg" in
+    *qwen-code.previous) exit 1 ;;
+  esac
+done
+exec "${realMv}" "$@"
+`,
+        true,
+      );
+      put(
+        path.join(failBin, 'rm'),
+        `#!/usr/bin/env sh
+for arg in "$@"; do
+  case "$arg" in
+    *qwen-code.previous) exit 1 ;;
+  esac
+done
+exec "${realRm}" "$@"
+`,
+        true,
+      );
+
+      const installC = runInstaller(
+        ['--archive', archiveC, '--target', target, '--dir', installDir],
+        { HOME: home, PATH: `${failBin}:${process.env.PATH}` },
+      );
+      expect(installC.status, installC.stderr).toBe(0);
+      expect(installC.stderr).toContain(
+        'could not preserve the previous build',
+      );
+      expect(installC.stdout).not.toContain('--rollback');
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          {
+            encoding: 'utf8',
+          },
+        ).trim(),
+      ).toBe('0.30.10-preview.0');
+      expect(
+        existsSync(path.join(installDir, '.qwen-aot-rollback-stale')),
+      ).toBe(true);
+
+      // A subsequent --rollback must refuse the stale snapshot A and keep C intact.
+      const rb = runInstaller(['--rollback', '--dir', installDir], {
+        HOME: home,
+      });
+      expect(rb.status).not.toBe(0);
+      expect(rb.stderr).toContain('stale after a failed snapshot rotation');
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          {
+            encoding: 'utf8',
+          },
+        ).trim(),
+      ).toBe('0.30.10-preview.0');
+    });
   },
 );
 

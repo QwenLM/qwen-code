@@ -271,6 +271,10 @@ if [ "${rollback}" -eq 1 ]; then
         check_linux_glibc
     fi
     acquire_lock
+    if [ -e "${dir}/.qwen-aot-rollback-stale" ]; then
+        stale_kept=$(cat "${dir}/.qwen-aot-rollback-stale" 2>/dev/null || true)
+        fail "rollback aborted: ${dir}/qwen-code.previous is stale after a failed snapshot rotation${stale_kept:+ (the displaced previous build was left at ${stale_kept})}; current installation left unchanged"
+    fi
     [ -d "${dir}/qwen-code.previous" ] ||
         fail "no previous AOT preview found at ${dir}/qwen-code.previous"
     validate_aot_tree "${dir}/qwen-code.previous" "${host_target}" ""
@@ -432,13 +436,20 @@ if ! mv "${stage}/qwen-code" "${dir}/"; then
 fi
 snapshot_stale=""
 if [ -d "${stage}/previous" ]; then
-    # The snapshot being replaced was already superseded; only this move
-    # decides whether --rollback has anything to restore.
-    rm -rf "${dir}/qwen-code.previous" || true
+    # Move the superseded snapshot aside inside the staging dir before
+    # falling back to rm -rf; if rotation still fails, persist a stale marker
+    # so a later --rollback refuses to skip the displaced build.
+    if [ -e "${dir}/qwen-code.previous" ]; then
+        mv "${dir}/qwen-code.previous" "${stage}/superseded" 2>/dev/null ||
+            rm -rf "${dir}/qwen-code.previous" 2>/dev/null || true
+    fi
     if [ -e "${dir}/qwen-code.previous" ] ||
         ! mv "${stage}/previous" "${dir}/qwen-code.previous"; then
+        printf '%s\n' "${stage}/previous" > "${dir}/.qwen-aot-rollback-stale" || true
         printf 'warning: could not preserve the previous build at %s/qwen-code.previous; it stays at %s/previous\n' "${dir}" "${stage}" >&2
         snapshot_stale=1
+    else
+        rm -f "${dir}/.qwen-aot-rollback-stale" || true
     fi
 fi
 trap 'exit 130' INT
