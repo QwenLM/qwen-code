@@ -20,6 +20,9 @@ import {
 
 export const MANAGED_LOCAL_APPROVAL_MODES = ['default', 'auto-edit'] as const;
 
+export const MANAGED_LOCAL_MIN_HARNESS_WORKERS = 1;
+export const MANAGED_LOCAL_MAX_HARNESS_WORKERS = 8;
+
 export type ManagedLocalApprovalMode =
   (typeof MANAGED_LOCAL_APPROVAL_MODES)[number];
 
@@ -68,6 +71,7 @@ export interface ManagedLocalServeOptions
   dataDirectory?: string;
   approvalMode?: ManagedLocalApprovalMode;
   remoteNodes?: boolean;
+  harnessWorkers?: number;
   token?: string;
   tlsCert?: string;
   tlsKey?: string;
@@ -90,6 +94,7 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--managed-approval-mode',
   '--managed-remote-nodes',
   '--no-managed-remote-nodes',
+  '--managed-harness-workers',
   '--port',
   '--hostname',
   '--tls-cert',
@@ -294,12 +299,30 @@ export function normalizeManagedLocalDataDirectory(
   return trimmed;
 }
 
+export function parseManagedLocalHarnessWorkers(
+  raw: number | undefined,
+): number {
+  if (raw === undefined) return MANAGED_LOCAL_MIN_HARNESS_WORKERS;
+  if (
+    typeof raw !== 'number' ||
+    !Number.isInteger(raw) ||
+    raw < MANAGED_LOCAL_MIN_HARNESS_WORKERS ||
+    raw > MANAGED_LOCAL_MAX_HARNESS_WORKERS
+  ) {
+    throw new Error(
+      `Invalid --managed-harness-workers "${String(raw)}": expected an integer between ${MANAGED_LOCAL_MIN_HARNESS_WORKERS} and ${MANAGED_LOCAL_MAX_HARNESS_WORKERS}.`,
+    );
+  }
+  return raw;
+}
+
 export function validateManagedLocalFrontDoorConfig(
   options: ManagedLocalServeOptions,
   fallbackCwd: string = process.cwd(),
 ): {
   hostname: string;
   approvalMode: ManagedLocalApprovalMode;
+  harnessWorkers: number;
   tlsCert?: string;
   tlsKey?: string;
   explicitToken?: string;
@@ -309,6 +332,9 @@ export function validateManagedLocalFrontDoorConfig(
   const hostname = normalizeManagedLocalHostname(options.hostname);
   assertServeHostnameSyntax(hostname);
   const approvalMode = parseManagedLocalApprovalMode(options.approvalMode);
+  const harnessWorkers = parseManagedLocalHarnessWorkers(
+    options.harnessWorkers,
+  );
   const dataDirectory = normalizeManagedLocalDataDirectory(
     options.dataDirectory,
   );
@@ -332,6 +358,7 @@ export function validateManagedLocalFrontDoorConfig(
   return {
     hostname,
     approvalMode,
+    harnessWorkers,
     ...(tlsCert !== undefined ? { tlsCert } : {}),
     ...(tlsKey !== undefined ? { tlsKey } : {}),
     ...(explicitToken !== undefined ? { explicitToken } : {}),
@@ -434,6 +461,7 @@ export function buildManagedLocalServeOptionsFromArgv(
     ['--tls-key', argv['tls-key']],
     ['--managed-approval-mode', argv['managed-approval-mode']],
     ['--managed-data-dir', argv['managed-data-dir']],
+    ['--managed-harness-workers', argv['managed-harness-workers']],
   ] as const) {
     if (Array.isArray(value)) {
       throw new Error(`pass ${flag} once.`);
@@ -442,6 +470,9 @@ export function buildManagedLocalServeOptionsFromArgv(
 
   const approvalMode = parseManagedLocalApprovalMode(
     argv['managed-approval-mode'],
+  );
+  const harnessWorkers = parseManagedLocalHarnessWorkers(
+    argv['managed-harness-workers'],
   );
 
   const rawOpenAILoggingDir = argv['openai-logging-dir'];
@@ -479,6 +510,9 @@ export function buildManagedLocalServeOptionsFromArgv(
     approvalMode,
     ...(argv['managed-remote-nodes'] !== undefined
       ? { remoteNodes: argv['managed-remote-nodes'] }
+      : {}),
+    ...(argv['managed-harness-workers'] !== undefined
+      ? { harnessWorkers }
       : {}),
     ...(argv['managed-data-dir'] !== undefined
       ? { dataDirectory: argv['managed-data-dir'] }

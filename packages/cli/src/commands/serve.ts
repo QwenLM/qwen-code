@@ -327,6 +327,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Enable dynamic remote SSH compute nodes under --managed while keeping Java listeners on loopback.',
       })
+      .option('managed-harness-workers', {
+        type: 'number',
+        requiresArg: true,
+        description:
+          'Number of local loopback Hosted Harness worker processes to start under --managed (1-8, default 1) to scale control-plane concurrency.',
+      })
       .option('managed-web-config', {
         type: 'string',
         requiresArg: true,

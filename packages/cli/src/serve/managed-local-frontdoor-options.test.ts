@@ -422,12 +422,36 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       ['tls-key', ['/k1.pem', '/k2.pem']],
       ['managed-approval-mode', ['default', 'auto-edit']],
       ['managed-data-dir', ['/d1', '/d2']],
+      ['managed-harness-workers', [2, 4]],
     ] as const) {
       expect(() =>
         buildManagedLocalServeOptionsFromArgv(
           baseArgv({ [flag]: value } as never),
         ),
       ).toThrow(new RegExp(`pass --${flag} once\\.`, 'u'));
+    }
+  });
+
+  it('validates --managed-harness-workers bounds (1..8)', () => {
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
+        '--managed-remote-nodes',
+        '--managed-harness-workers=4',
+      ]),
+    ).not.toThrow();
+
+    const parsed = buildManagedLocalServeOptionsFromArgv(
+      baseArgv({ 'managed-harness-workers': 4 }),
+    );
+    expect(parsed.harnessWorkers).toBe(4);
+
+    for (const bad of [0, -1, 1.5, 9, Number.NaN]) {
+      expect(() =>
+        buildManagedLocalServeOptionsFromArgv(
+          baseArgv({ 'managed-harness-workers': bad }),
+        ),
+      ).toThrow(/Invalid --managed-harness-workers/u);
     }
   });
 
