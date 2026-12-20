@@ -531,4 +531,103 @@ describe('PromptLinkStore', () => {
     expect(ids?.[0]).toBe('seed-p-1');
     expect(ids?.at(-1)).toBe('new-p-1001');
   });
+
+  it('keeps concurrent store instances coherent across revokes and creates without clobbering disk state', async () => {
+    let clock = 1_700_000_000_000;
+    const { storagePath, store: storeA } = await makeStore(() => clock);
+    const storeB = new PromptLinkStore({ storagePath, now: () => clock });
+    const storeC = new PromptLinkStore({ storagePath, now: () => clock });
+
+    const linkA = await storeA.create({ text: 'From daemon A' }, ALICE);
+    expect((await storeB.getForRecipient(linkA.id)).ok).toBe(true);
+
+    // Store A revokes; Store B must immediately see revoked without stale cache.
+    const revoked = await storeA.revoke(linkA.id, ALICE);
+    expect(revoked.ok).toBe(true);
+    expect(await storeB.getForRecipient(linkA.id)).toMatchObject({
+      ok: false,
+      code: 'prompt_link_revoked',
+    });
+
+    // Store B creates an unrelated link; Store A's revocation must survive on disk.
+    clock += 10;
+    const linkB = await storeB.create({ text: 'From daemon B' }, ALICE);
+    expect(await storeC.getForRecipient(linkA.id)).toMatchObject({
+      ok: false,
+      code: 'prompt_link_revoked',
+    });
+    expect((await storeC.getForRecipient(linkB.id)).ok).toBe(true);
+
+    // Concurrent creates across two store instances must preserve both links.
+    clock += 10;
+    const [concurrentA, concurrentB] = await Promise.all([
+      storeA.create({ text: 'Concurrent A' }, ALICE),
+      storeB.create({ text: 'Concurrent B' }, ALICE),
+    ]);
+    const finalIds = new Set((await storeC.list(ALICE)).map((item) => item.id));
+    expect(finalIds.has(linkA.id)).toBe(true);
+    expect(finalIds.has(linkB.id)).toBe(true);
+    expect(finalIds.has(concurrentA.id)).toBe(true);
+    expect(finalIds.has(concurrentB.id)).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'does not leave stale in-memory revocation on failed write and persists on retry',
+    async () => {
+      const { storagePath, store } = await makeStore();
+      const dir = path.dirname(storagePath);
+      const created = await store.create(
+        { text: 'Must persist revoke' },
+        ALICE,
+      );
+
+      await fs.chmod(dir, 0o500);
+      try {
+        await expect(store.revoke(created.id, ALICE)).rejects.toThrow();
+      } finally {
+        await fs.chmod(dir, 0o700);
+      }
+
+      // Disk must still have the link active before retry.
+      const beforeRetry = new PromptLinkStore({ storagePath });
+      expect((await beforeRetry.getForRecipient(created.id)).ok).toBe(true);
+
+      // Retrying revoke on the same store instance must write revokedAt to disk.
+      const retryResult = await store.revoke(created.id, ALICE);
+      expect(retryResult.ok).toBe(true);
+      const afterRetry = new PromptLinkStore({ storagePath });
+      expect(await afterRetry.getForRecipient(created.id)).toMatchObject({
+        ok: false,
+        code: 'prompt_link_revoked',
+      });
+    },
+  );
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'propagates non-ENOENT read errors instead of caching empty state and clobbering existing links',
+    async () => {
+      const { storagePath, store: storeA } = await makeStore();
+      const existing = await storeA.create({ text: 'Existing link' }, ALICE);
+
+      const storeB = new PromptLinkStore({ storagePath });
+      await fs.chmod(storagePath, 0o000);
+      try {
+        await expect(storeB.list(ALICE)).rejects.toThrow();
+        await expect(
+          storeB.create({ text: 'Blocked while unreadable' }, ALICE),
+        ).rejects.toThrow();
+      } finally {
+        await fs.chmod(storagePath, 0o600);
+      }
+
+      // Once readable again, subsequent create preserves the pre-existing link.
+      const added = await storeB.create(
+        { text: 'Added after recovery' },
+        ALICE,
+      );
+      const allIds = new Set((await storeB.list(ALICE)).map((item) => item.id));
+      expect(allIds.has(existing.id)).toBe(true);
+      expect(allIds.has(added.id)).toBe(true);
+    },
+  );
 });

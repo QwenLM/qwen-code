@@ -180,4 +180,160 @@ describe('PromptLinksManagerDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
     expect(onOpenSession).toHaveBeenCalledWith('sess-77', '/repo/a');
   });
+
+  it('hides the current-session target when the active session has no workspace cwd', async () => {
+    const createdAny: DaemonPromptLinkRecord = {
+      id: 'anyLinkId123456789012',
+      text: 'General check',
+      createdAt: 1_700_000_100_000,
+      maxUses: 1,
+      createdBy: { kind: 'local' },
+      status: 'active',
+      usageStage: 'unused',
+      openCount: 0,
+      applyCount: 0,
+      dismissCount: 0,
+      sentCount: 0,
+      events: [],
+    };
+    const transport: PromptLinkTransport = {
+      list: vi.fn(async () => ({
+        links: [],
+        currentActor: { kind: 'local' },
+      })),
+      create: vi.fn(async () => ({ link: createdAny })),
+      get: vi.fn(),
+      recordEvent: vi.fn(),
+      revoke: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <PromptLinksManagerDialog
+            open
+            onOpenChange={() => {}}
+            transport={transport}
+            initialDraft="General check"
+            sessionId="standalone-sess-1"
+            cwd={undefined}
+            workspaceId={undefined}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const scopeSelect = document.body.querySelector(
+      '[data-testid="prompt-links-scope-select"]',
+    ) as HTMLSelectElement | null;
+    expect(scopeSelect).toBeTruthy();
+    const optionValues = Array.from(scopeSelect!.options).map((o) => o.value);
+    expect(optionValues).not.toContain('session');
+    expect(optionValues).not.toContain('workspace');
+    expect(scopeSelect!.value).toBe('any');
+
+    clickTestId('prompt-links-create-submit');
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(transport.create).toHaveBeenCalledTimes(1);
+    const createdPayload = (transport.create as ReturnType<typeof vi.fn>).mock
+      .calls[0][0] as {
+      text: string;
+      workspaceId?: string;
+      sessionId?: string;
+    };
+    expect(createdPayload.text).toBe('General check');
+    expect(createdPayload.workspaceId).toBeUndefined();
+    expect(createdPayload.sessionId).toBeUndefined();
+  });
+
+  it('refuses session-scoped creation and resets scope if workspace cwd disappears while open', async () => {
+    const transport: PromptLinkTransport = {
+      list: vi.fn(async () => ({
+        links: [],
+        currentActor: { kind: 'local' },
+      })),
+      create: vi.fn(),
+      get: vi.fn(),
+      recordEvent: vi.fn(),
+      revoke: vi.fn(),
+      remove: vi.fn(),
+    };
+
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <PromptLinksManagerDialog
+            open
+            onOpenChange={() => {}}
+            transport={transport}
+            initialDraft="Run workspace audit"
+            sessionId="sess-ws-1"
+            cwd="/repo/a"
+            workspaceId="ws-1"
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const scopeSelect = document.body.querySelector(
+      '[data-testid="prompt-links-scope-select"]',
+    ) as HTMLSelectElement;
+    expect(Array.from(scopeSelect.options).map((o) => o.value)).toContain(
+      'session',
+    );
+    act(() => {
+      scopeSelect.value = 'session';
+      scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    // Context switches to a standalone session without cwd while dialog stays open.
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <PromptLinksManagerDialog
+            open
+            onOpenChange={() => {}}
+            transport={transport}
+            initialDraft="Run workspace audit"
+            sessionId="sess-standalone-2"
+            cwd={undefined}
+            workspaceId={undefined}
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // While still selected, the stale session option stays visible as disabled
+    // instead of displaying "Any workspace" while state is still "session".
+    expect(scopeSelect.value).toBe('session');
+    const staleOption = Array.from(scopeSelect.options).find(
+      (o) => o.value === 'session',
+    );
+    expect(staleOption?.disabled).toBe(true);
+
+    clickTestId('prompt-links-create-submit');
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(transport.create).not.toHaveBeenCalled();
+    expect(
+      document.body.querySelector('[role="alert"]')?.textContent,
+    ).toContain('cannot receive prompt links');
+    expect(scopeSelect.value).toBe('any');
+    expect(Array.from(scopeSelect.options).map((o) => o.value)).not.toContain(
+      'session',
+    );
+  });
 });

@@ -7,6 +7,7 @@
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
+import lockfile from 'proper-lockfile';
 import type {
   DaemonCreatePromptLinkRequest,
   DaemonPromptLinkActor,
@@ -30,6 +31,72 @@ export const MAX_SENT_PROMPT_IDS_PER_LINK = MAX_PROMPT_LINK_USES;
 export const PROMPT_LINK_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const MAX_SCOPE_ID_LENGTH = 200;
 const SCHEMA_VERSION = 1;
+const LOCK_STALE_MS = 10_000;
+const LOCK_WAIT_MS = 12_000;
+const LOCK_HOLD_LIMIT_MS = LOCK_STALE_MS - 2_000;
+
+const pathQueues = new Map<string, Promise<void>>();
+
+function isTransientLockError(code: string | undefined): boolean {
+  return (
+    code === 'ELOCKED' ||
+    code === 'ENOENT' ||
+    (process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY'))
+  );
+}
+
+interface PromptLinksFileLock {
+  assertHeld(): void;
+  release(): Promise<void>;
+}
+
+async function acquirePromptLinksLock(
+  storagePath: string,
+  onWarn?: (message: string, detail?: Record<string, unknown>) => void,
+): Promise<PromptLinksFileLock> {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (let wait = 50; ; wait = Math.min(wait * 2, 500)) {
+    let compromised: Error | undefined;
+    const attemptedAt = Date.now();
+    try {
+      const release = await lockfile.lock(storagePath, {
+        realpath: false,
+        stale: LOCK_STALE_MS,
+        onCompromised: (error) => {
+          compromised = error;
+          onWarn?.('lost prompt-links lock', {
+            storagePath,
+            error: error.message,
+          });
+        },
+      });
+      return {
+        assertHeld: () => {
+          if (compromised) throw compromised;
+          if (Date.now() - attemptedAt >= LOCK_HOLD_LIMIT_MS) {
+            throw Object.assign(
+              new Error(
+                `Held prompt-links lock on ${storagePath} too long; another writer may have taken over`,
+              ),
+              { code: 'ECOMPROMISED' },
+            );
+          }
+        },
+        release: () => (compromised ? Promise.resolve() : release()),
+      };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (!isTransientLockError(code) || Date.now() >= deadline) throw error;
+      if (code === 'ENOENT') {
+        await fs
+          .mkdir(path.dirname(storagePath), { recursive: true, mode: 0o700 })
+          .catch(() => undefined);
+      }
+      const pause = wait * (0.5 + Math.random());
+      await new Promise((resolve) => setTimeout(resolve, pause));
+    }
+  }
+}
 
 export class PromptLinkValidationError extends Error {
   readonly code: string;
@@ -319,74 +386,95 @@ export class PromptLinkStore {
     message: string,
     detail?: Record<string, unknown>,
   ) => void;
-  private entries = new Map<string, StoredPromptLink>();
-  private loaded = false;
-  private queue: Promise<void> = Promise.resolve();
 
   constructor(options: PromptLinkStoreOptions = {}) {
-    this.storagePath = options.storagePath ?? defaultPromptLinksStoragePath();
+    this.storagePath = path.resolve(
+      options.storagePath ?? defaultPromptLinksStoragePath(),
+    );
     this.now = options.now ?? (() => Date.now());
     this.onWarn = options.onWarn;
   }
 
   private runSerialized<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.queue.then(fn, fn);
-    this.queue = next.then(
+    const prev = pathQueues.get(this.storagePath) ?? Promise.resolve();
+    const next = prev.then(fn, fn);
+    const settled = next.then(
       () => undefined,
       () => undefined,
     );
+    pathQueues.set(this.storagePath, settled);
+    void settled.then(() => {
+      if (pathQueues.get(this.storagePath) === settled) {
+        pathQueues.delete(this.storagePath);
+      }
+    });
     return next;
   }
 
-  private async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
+  private async readEntriesFromDisk(): Promise<Map<string, StoredPromptLink>> {
+    const entries = new Map<string, StoredPromptLink>();
+    let raw: string;
     try {
-      const raw = await fs.readFile(this.storagePath, 'utf8');
-      const parsed: unknown = JSON.parse(raw);
-      if (
-        typeof parsed !== 'object' ||
-        parsed === null ||
-        Array.isArray(parsed) ||
-        (parsed as Record<string, unknown>)['schemaVersion'] !==
-          SCHEMA_VERSION ||
-        !Array.isArray((parsed as Record<string, unknown>)['links'])
-      ) {
-        this.onWarn?.('ignoring malformed prompt-links store file', {
-          storagePath: this.storagePath,
-        });
-        return;
-      }
-      for (const item of (parsed as StoredPromptLinksFile).links) {
-        if (isStoredEntry(item)) {
-          hydrateSentPromptIds(item);
-          this.entries.set(item.id, item);
-        }
-      }
+      raw = await fs.readFile(this.storagePath, 'utf8');
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (code !== 'ENOENT') {
-        this.onWarn?.('failed to load prompt-links store', {
-          storagePath: this.storagePath,
-          error: error instanceof Error ? error.message : String(error),
-        });
+      if (code === 'ENOENT') {
+        return entries;
+      }
+      throw error;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      this.onWarn?.('ignoring malformed prompt-links store file', {
+        storagePath: this.storagePath,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return entries;
+    }
+
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      Array.isArray(parsed) ||
+      (parsed as Record<string, unknown>)['schemaVersion'] !== SCHEMA_VERSION ||
+      !Array.isArray((parsed as Record<string, unknown>)['links'])
+    ) {
+      this.onWarn?.('ignoring malformed prompt-links store file', {
+        storagePath: this.storagePath,
+      });
+      return entries;
+    }
+    for (const item of (parsed as StoredPromptLinksFile).links) {
+      if (isStoredEntry(item)) {
+        hydrateSentPromptIds(item);
+        entries.set(item.id, item);
       }
     }
+    return entries;
   }
 
-  private async persist(): Promise<void> {
+  private async persist(
+    entries: ReadonlyMap<string, StoredPromptLink>,
+    lock: PromptLinksFileLock,
+  ): Promise<void> {
     const dir = path.dirname(this.storagePath);
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     const payload: StoredPromptLinksFile = {
       schemaVersion: SCHEMA_VERSION,
-      links: Array.from(this.entries.values()),
+      links: Array.from(entries.values()),
     };
     const tmpPath = `${this.storagePath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
     try {
+      lock.assertHeld();
       await fs.writeFile(tmpPath, JSON.stringify(payload, null, 2), {
         encoding: 'utf8',
         mode: 0o600,
+        flag: 'wx',
       });
+      lock.assertHeld();
       await fs.rename(tmpPath, this.storagePath);
     } catch (error) {
       await fs.unlink(tmpPath).catch(() => {});
@@ -394,7 +482,36 @@ export class PromptLinkStore {
     }
   }
 
-  private makeRoomForCreate(now: number, creatingOwnerKey: string): void {
+  private async updateLocked<T>(
+    mutate: (entries: Map<string, StoredPromptLink>) => {
+      result: T;
+      dirty: boolean;
+    },
+  ): Promise<T> {
+    return this.runSerialized(async () => {
+      await fs.mkdir(path.dirname(this.storagePath), {
+        recursive: true,
+        mode: 0o700,
+      });
+      const lock = await acquirePromptLinksLock(this.storagePath, this.onWarn);
+      try {
+        const entries = await this.readEntriesFromDisk();
+        const { result, dirty } = mutate(entries);
+        if (dirty) {
+          await this.persist(entries, lock);
+        }
+        return result;
+      } finally {
+        await lock.release().catch(() => undefined);
+      }
+    });
+  }
+
+  private makeRoomForCreate(
+    entries: Map<string, StoredPromptLink>,
+    now: number,
+    creatingOwnerKey: string,
+  ): void {
     const toDelete = new Set<string>();
     const byInactiveThenOldest = (a: StoredPromptLink, b: StoredPromptLink) => {
       const aInactive = deriveStatus(a, now) !== 'active' ? 0 : 1;
@@ -403,7 +520,7 @@ export class PromptLinkStore {
       return a.createdAt - b.createdAt;
     };
 
-    const ownerEntries = Array.from(this.entries.values())
+    const ownerEntries = Array.from(entries.values())
       .filter((entry) => entry.createdByKey === creatingOwnerKey)
       .sort(byInactiveThenOldest);
     const ownerExcess = ownerEntries.length - (MAX_STORED_LINKS_PER_OWNER - 1);
@@ -411,14 +528,14 @@ export class PromptLinkStore {
       toDelete.add(ownerEntries[i].id);
     }
 
-    const remainingAfterOwnerPrune = this.entries.size - toDelete.size;
+    const remainingAfterOwnerPrune = entries.size - toDelete.size;
     const globalExcess =
       remainingAfterOwnerPrune - (MAX_STORED_PROMPT_LINKS - 1);
     if (globalExcess > 0) {
       // Globally, evict inactive entries from any owner first, then older
       // active entries belonging to the creating owner — never evict another
       // owner's active link and never silently drop the new link.
-      const globalCandidates = Array.from(this.entries.values())
+      const globalCandidates = Array.from(entries.values())
         .filter(
           (entry) =>
             !toDelete.has(entry.id) &&
@@ -438,7 +555,7 @@ export class PromptLinkStore {
     }
 
     for (const id of toDelete) {
-      this.entries.delete(id);
+      entries.delete(id);
     }
   }
 
@@ -455,10 +572,10 @@ export class PromptLinkStore {
 
   async list(actor: DaemonPromptLinkActor): Promise<DaemonPromptLinkRecord[]> {
     return this.runSerialized(async () => {
-      await this.ensureLoaded();
+      const entries = await this.readEntriesFromDisk();
       const now = this.now();
       const ownerKey = promptLinkOwnerKey(actor);
-      return Array.from(this.entries.values())
+      return Array.from(entries.values())
         .filter((entry) => entry.createdByKey === ownerKey)
         .sort((a, b) => b.createdAt - a.createdAt)
         .map((entry) => toRecord(entry, now));
@@ -469,56 +586,55 @@ export class PromptLinkStore {
     input: DaemonCreatePromptLinkRequest,
     actor: DaemonPromptLinkActor,
   ): Promise<DaemonPromptLinkRecord> {
-    return this.runSerialized(async () => {
-      await this.ensureLoaded();
-      const text = normalizePromptText(input.text);
-      const workspaceId = normalizeOptionalScopeId(
-        input.workspaceId,
-        'workspaceId',
+    const text = normalizePromptText(input.text);
+    const workspaceId = normalizeOptionalScopeId(
+      input.workspaceId,
+      'workspaceId',
+    );
+    const sessionId = normalizeOptionalScopeId(input.sessionId, 'sessionId');
+
+    let expiresInMs: number | undefined;
+    if (input.expiresInMs === null) {
+      expiresInMs = undefined;
+    } else if (input.expiresInMs === undefined) {
+      expiresInMs = DEFAULT_PROMPT_LINK_TTL_MS;
+    } else if (
+      typeof input.expiresInMs !== 'number' ||
+      !Number.isFinite(input.expiresInMs) ||
+      !Number.isInteger(input.expiresInMs) ||
+      input.expiresInMs <= 0 ||
+      input.expiresInMs > MAX_PROMPT_LINK_TTL_MS
+    ) {
+      throw new PromptLinkValidationError(
+        'invalid_expires_in_ms',
+        `\`expiresInMs\` must be an integer between 1 and ${MAX_PROMPT_LINK_TTL_MS}`,
       );
-      const sessionId = normalizeOptionalScopeId(input.sessionId, 'sessionId');
+    } else {
+      expiresInMs = input.expiresInMs;
+    }
 
-      let expiresInMs: number | undefined;
-      if (input.expiresInMs === null) {
-        expiresInMs = undefined;
-      } else if (input.expiresInMs === undefined) {
-        expiresInMs = DEFAULT_PROMPT_LINK_TTL_MS;
-      } else if (
-        typeof input.expiresInMs !== 'number' ||
-        !Number.isFinite(input.expiresInMs) ||
-        !Number.isInteger(input.expiresInMs) ||
-        input.expiresInMs <= 0 ||
-        input.expiresInMs > MAX_PROMPT_LINK_TTL_MS
-      ) {
-        throw new PromptLinkValidationError(
-          'invalid_expires_in_ms',
-          `\`expiresInMs\` must be an integer between 1 and ${MAX_PROMPT_LINK_TTL_MS}`,
-        );
-      } else {
-        expiresInMs = input.expiresInMs;
-      }
+    let maxUses: number | undefined;
+    if (input.maxUses === null || input.maxUses === undefined) {
+      maxUses = undefined;
+    } else if (
+      typeof input.maxUses !== 'number' ||
+      !Number.isFinite(input.maxUses) ||
+      !Number.isInteger(input.maxUses) ||
+      input.maxUses < 1 ||
+      input.maxUses > MAX_PROMPT_LINK_USES
+    ) {
+      throw new PromptLinkValidationError(
+        'invalid_max_uses',
+        `\`maxUses\` must be an integer between 1 and ${MAX_PROMPT_LINK_USES}`,
+      );
+    } else {
+      maxUses = input.maxUses;
+    }
 
-      let maxUses: number | undefined;
-      if (input.maxUses === null || input.maxUses === undefined) {
-        maxUses = undefined;
-      } else if (
-        typeof input.maxUses !== 'number' ||
-        !Number.isFinite(input.maxUses) ||
-        !Number.isInteger(input.maxUses) ||
-        input.maxUses < 1 ||
-        input.maxUses > MAX_PROMPT_LINK_USES
-      ) {
-        throw new PromptLinkValidationError(
-          'invalid_max_uses',
-          `\`maxUses\` must be an integer between 1 and ${MAX_PROMPT_LINK_USES}`,
-        );
-      } else {
-        maxUses = input.maxUses;
-      }
-
+    return this.updateLocked((entries) => {
       const now = this.now();
       let id = randomBytes(16).toString('base64url');
-      while (this.entries.has(id)) {
+      while (entries.has(id)) {
         id = randomBytes(16).toString('base64url');
       }
 
@@ -539,20 +655,19 @@ export class PromptLinkStore {
         events: [],
       };
 
-      this.makeRoomForCreate(now, entry.createdByKey);
-      this.entries.set(id, entry);
-      await this.persist();
-      return toRecord(entry, now);
+      this.makeRoomForCreate(entries, now, entry.createdByKey);
+      entries.set(id, entry);
+      return { result: toRecord(entry, now), dirty: true };
     });
   }
 
   async getForRecipient(id: string): Promise<PromptLinkLookupResult> {
+    if (!isValidPromptLinkId(id)) {
+      return { ok: false, code: 'prompt_link_not_found' };
+    }
     return this.runSerialized(async () => {
-      await this.ensureLoaded();
-      if (!isValidPromptLinkId(id)) {
-        return { ok: false, code: 'prompt_link_not_found' };
-      }
-      const entry = this.entries.get(id);
+      const entries = await this.readEntriesFromDisk();
+      const entry = entries.get(id);
       if (!entry) {
         return { ok: false, code: 'prompt_link_not_found' };
       }
@@ -576,14 +691,31 @@ export class PromptLinkStore {
         status?: DaemonPromptLinkStatus;
       }
   > {
-    return this.runSerialized(async () => {
-      await this.ensureLoaded();
-      if (!isValidPromptLinkId(id)) {
-        return { ok: false, code: 'prompt_link_not_found' };
-      }
-      const entry = this.entries.get(id);
+    if (!isValidPromptLinkId(id)) {
+      return { ok: false, code: 'prompt_link_not_found' };
+    }
+    const sessionId = normalizeOptionalScopeId(input.sessionId, 'sessionId');
+    const workspaceId = normalizeOptionalScopeId(
+      input.workspaceId,
+      'workspaceId',
+    );
+    return this.updateLocked<
+      | { ok: true }
+      | {
+          ok: false;
+          code: PromptLinkEventFailureCode;
+          status?: DaemonPromptLinkStatus;
+        }
+    >((entries) => {
+      const entry = entries.get(id);
       if (!entry) {
-        return { ok: false, code: 'prompt_link_not_found' };
+        return {
+          result: {
+            ok: false,
+            code: 'prompt_link_not_found',
+          },
+          dirty: false,
+        };
       }
       const now = this.now();
       const status = deriveStatus(entry, now);
@@ -591,18 +723,26 @@ export class PromptLinkStore {
         status !== 'active' &&
         !(input.kind === 'dismissed' && status === 'exhausted')
       ) {
-        return { ok: false, code: statusToFailureCode(status), status };
+        return {
+          result: {
+            ok: false,
+            code: statusToFailureCode(status),
+            status,
+          },
+          dirty: false,
+        };
       }
-      const sessionId = normalizeOptionalScopeId(input.sessionId, 'sessionId');
-      const workspaceId = normalizeOptionalScopeId(
-        input.workspaceId,
-        'workspaceId',
-      );
       if (
         (entry.workspaceId && workspaceId !== entry.workspaceId) ||
         (entry.sessionId && sessionId !== entry.sessionId)
       ) {
-        return { ok: false, code: 'prompt_link_scope_mismatch' };
+        return {
+          result: {
+            ok: false,
+            code: 'prompt_link_scope_mismatch',
+          },
+          dirty: false,
+        };
       }
       if (input.kind === 'opened') entry.openCount += 1;
       else if (input.kind === 'applied') entry.applyCount += 1;
@@ -614,8 +754,7 @@ export class PromptLinkStore {
         ...(sessionId ? { sessionId } : {}),
         ...(workspaceId ? { workspaceId } : {}),
       });
-      await this.persist();
-      return { ok: true };
+      return { result: { ok: true }, dirty: true };
     });
   }
 
@@ -628,11 +767,10 @@ export class PromptLinkStore {
     promptId?: string;
     edited?: boolean;
   }): Promise<boolean> {
-    return this.runSerialized(async () => {
-      await this.ensureLoaded();
-      if (!isValidPromptLinkId(input.id)) return false;
-      const entry = this.entries.get(input.id);
-      if (!entry) return false;
+    if (!isValidPromptLinkId(input.id)) return false;
+    return this.updateLocked((entries) => {
+      const entry = entries.get(input.id);
+      if (!entry) return { result: false, dirty: false };
       if (
         input.promptId &&
         (entry.sentPromptIds?.includes(input.promptId) ||
@@ -641,15 +779,17 @@ export class PromptLinkStore {
               event.kind === 'sent' && event.promptId === input.promptId,
           ))
       ) {
-        return true;
+        return { result: true, dirty: false };
       }
       const now = this.now();
-      if (deriveStatus(entry, now) !== 'active') return false;
+      if (deriveStatus(entry, now) !== 'active') {
+        return { result: false, dirty: false };
+      }
       if (
         (entry.workspaceId && input.workspaceId !== entry.workspaceId) ||
         (entry.sessionId && input.sessionId !== entry.sessionId)
       ) {
-        return false;
+        return { result: false, dirty: false };
       }
       entry.sentCount += 1;
       if (input.promptId) {
@@ -672,8 +812,7 @@ export class PromptLinkStore {
         ...(input.promptId ? { promptId: input.promptId } : {}),
         ...(input.edited !== undefined ? { edited: input.edited } : {}),
       });
-      await this.persist();
-      return true;
+      return { result: true, dirty: true };
     });
   }
 
@@ -684,24 +823,41 @@ export class PromptLinkStore {
     | { ok: true; link: DaemonPromptLinkRecord }
     | { ok: false; code: PromptLinkMutationFailureCode }
   > {
-    return this.runSerialized(async () => {
-      await this.ensureLoaded();
-      if (!isValidPromptLinkId(id)) {
-        return { ok: false, code: 'prompt_link_not_found' };
-      }
-      const entry = this.entries.get(id);
+    if (!isValidPromptLinkId(id)) {
+      return { ok: false, code: 'prompt_link_not_found' };
+    }
+    return this.updateLocked<
+      | { ok: true; link: DaemonPromptLinkRecord }
+      | { ok: false; code: PromptLinkMutationFailureCode }
+    >((entries) => {
+      const entry = entries.get(id);
       if (!entry) {
-        return { ok: false, code: 'prompt_link_not_found' };
+        return {
+          result: {
+            ok: false,
+            code: 'prompt_link_not_found',
+          },
+          dirty: false,
+        };
       }
       if (entry.createdByKey !== promptLinkOwnerKey(actor)) {
-        return { ok: false, code: 'prompt_link_forbidden' };
+        return {
+          result: {
+            ok: false,
+            code: 'prompt_link_forbidden',
+          },
+          dirty: false,
+        };
       }
       const now = this.now();
-      if (entry.revokedAt === undefined) {
+      const dirty = entry.revokedAt === undefined;
+      if (dirty) {
         entry.revokedAt = now;
-        await this.persist();
       }
-      return { ok: true, link: toRecord(entry, now) };
+      return {
+        result: { ok: true, link: toRecord(entry, now) },
+        dirty,
+      };
     });
   }
 
@@ -711,21 +867,33 @@ export class PromptLinkStore {
   ): Promise<
     { ok: true } | { ok: false; code: PromptLinkMutationFailureCode }
   > {
-    return this.runSerialized(async () => {
-      await this.ensureLoaded();
-      if (!isValidPromptLinkId(id)) {
-        return { ok: false, code: 'prompt_link_not_found' };
-      }
-      const entry = this.entries.get(id);
+    if (!isValidPromptLinkId(id)) {
+      return { ok: false, code: 'prompt_link_not_found' };
+    }
+    return this.updateLocked<
+      { ok: true } | { ok: false; code: PromptLinkMutationFailureCode }
+    >((entries) => {
+      const entry = entries.get(id);
       if (!entry) {
-        return { ok: false, code: 'prompt_link_not_found' };
+        return {
+          result: {
+            ok: false,
+            code: 'prompt_link_not_found',
+          },
+          dirty: false,
+        };
       }
       if (entry.createdByKey !== promptLinkOwnerKey(actor)) {
-        return { ok: false, code: 'prompt_link_forbidden' };
+        return {
+          result: {
+            ok: false,
+            code: 'prompt_link_forbidden',
+          },
+          dirty: false,
+        };
       }
-      this.entries.delete(id);
-      await this.persist();
-      return { ok: true };
+      entries.delete(id);
+      return { result: { ok: true }, dirty: true };
     });
   }
 }

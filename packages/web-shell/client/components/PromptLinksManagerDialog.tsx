@@ -61,6 +61,7 @@ interface ManagerCopy {
   readonly validationEmpty: string;
   readonly validationCommand: string;
   readonly validationTooLong: string;
+  readonly validationUnsupportedTarget: string;
   readonly actorLocal: string;
   readonly actorBearer: string;
   readonly oauthScopeHint: string;
@@ -118,6 +119,8 @@ const COPY: Record<WebShellLanguage, ManagerCopy> = {
     validationEmpty: 'Prompt text cannot be empty.',
     validationCommand: 'Prompt links cannot start with `/` or `!`.',
     validationTooLong: 'Prompt text exceeds 8,000 characters.',
+    validationUnsupportedTarget:
+      'The selected target session or workspace cannot receive prompt links.',
     actorLocal: 'Local session',
     actorBearer: 'Token session',
     oauthScopeHint: 'Showing links created by',
@@ -174,6 +177,7 @@ const COPY: Record<WebShellLanguage, ManagerCopy> = {
     validationEmpty: '提示词内容不能为空。',
     validationCommand: '提示词链接不能以 `/` 或 `!` 开头。',
     validationTooLong: '提示词内容不能超过 8,000 个字符。',
+    validationUnsupportedTarget: '当前目标会话或工作区不支持接收提示词链接。',
     actorLocal: '本机会话',
     actorBearer: '令牌会话',
     oauthScopeHint: '仅显示当前账号创建的链接：',
@@ -230,6 +234,8 @@ const COPY: Record<WebShellLanguage, ManagerCopy> = {
     validationEmpty: '提示詞內容不可為空。',
     validationCommand: '提示詞連結不可用 `/` 或 `!` 開頭。',
     validationTooLong: '提示詞內容不可超過 8,000 個字元。',
+    validationUnsupportedTarget:
+      '目前目標工作階段或工作區不支援接收提示詞連結。',
     actorLocal: '本機工作階段',
     actorBearer: '權杖工作階段',
     oauthScopeHint: '僅顯示目前帳號建立的連結：',
@@ -286,6 +292,8 @@ const COPY: Record<WebShellLanguage, ManagerCopy> = {
     validationEmpty: 'Текст запроса не может быть пустым.',
     validationCommand: 'Ссылка не может начинаться с `/` или `!`.',
     validationTooLong: 'Текст превышает 8 000 символов.',
+    validationUnsupportedTarget:
+      'Выбранная сессия или рабочее пространство не поддерживает ссылки на запросы.',
     actorLocal: 'Локальная сессия',
     actorBearer: 'Сессия по токену',
     oauthScopeHint: 'Показаны ссылки автора:',
@@ -342,6 +350,8 @@ const COPY: Record<WebShellLanguage, ManagerCopy> = {
     validationEmpty: 'لا يمكن أن يكون نص الطلب فارغاً.',
     validationCommand: 'لا يمكن أن تبدأ روابط الطلبات بـ `/` أو `!`.',
     validationTooLong: 'يتجاوز نص الطلب 8,000 حرف.',
+    validationUnsupportedTarget:
+      'الجلسة أو مساحة العمل المحددة لا تدعم استقبال روابط الطلبات.',
     actorLocal: 'جلسة محلية',
     actorBearer: 'جلسة رمز',
     oauthScopeHint: 'عرض الروابط المنشأة بواسطة:',
@@ -410,6 +420,7 @@ export interface PromptLinksManagerDialogProps {
   onOpenChange: (open: boolean) => void;
   transport: PromptLinkTransport;
   initialDraft?: string;
+  cwd?: string;
   workspaceId?: string;
   sessionId?: string;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
@@ -420,12 +431,14 @@ export function PromptLinksManagerDialog({
   onOpenChange,
   transport,
   initialDraft,
+  cwd,
   workspaceId,
   sessionId,
   onOpenSession,
 }: PromptLinksManagerDialogProps) {
   const { language } = useI18n();
   const copy = COPY[language];
+  const canTargetSession = Boolean(sessionId && cwd);
 
   const [tab, setTab] = useState<'create' | 'shared'>('create');
   const [text, setText] = useState('');
@@ -505,12 +518,21 @@ export function PromptLinksManagerDialog({
       setFormError(copy.validationCommand);
       return;
     }
+    if (
+      (scope === 'session' && !canTargetSession) ||
+      (scope === 'workspace' && !workspaceId)
+    ) {
+      setScope(workspaceId ? 'workspace' : 'any');
+      setFormError(copy.validationUnsupportedTarget);
+      return;
+    }
     setFormError(undefined);
     setSubmitting(true);
     try {
       const targetWorkspaceId =
         scope === 'workspace' || scope === 'session' ? workspaceId : undefined;
-      const targetSessionId = scope === 'session' ? sessionId : undefined;
+      const targetSessionId =
+        scope === 'session' && canTargetSession ? sessionId : undefined;
       const { link } = await transport.create({
         text: trimmed,
         ...(targetWorkspaceId ? { workspaceId: targetWorkspaceId } : {}),
@@ -701,11 +723,15 @@ export function PromptLinksManagerDialog({
                   className="rounded-md border border-border bg-background px-2 py-1.5 text-sm text-foreground"
                   data-testid="prompt-links-scope-select"
                 >
-                  {workspaceId && (
-                    <option value="workspace">{copy.scopeWorkspace}</option>
+                  {(workspaceId || scope === 'workspace') && (
+                    <option value="workspace" disabled={!workspaceId}>
+                      {copy.scopeWorkspace}
+                    </option>
                   )}
-                  {sessionId && (
-                    <option value="session">{copy.scopeSession}</option>
+                  {(canTargetSession || scope === 'session') && (
+                    <option value="session" disabled={!canTargetSession}>
+                      {copy.scopeSession}
+                    </option>
                   )}
                   <option value="any">{copy.scopeAny}</option>
                 </select>

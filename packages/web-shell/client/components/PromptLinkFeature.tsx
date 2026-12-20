@@ -14,7 +14,8 @@ import {
 } from 'react';
 import { PromptLinkManagerContext } from '../config/standalone';
 import type { EditorHandle } from '../hooks/useComposerCore';
-import type { PromptLinkDraftAttribution } from '../hooks/use-prompt-link-attribution';
+import type { PromptLinkAttributionController } from '../hooks/use-prompt-link-attribution';
+import { promptLinkWorkspaceId } from '../utils/prompt-link';
 import {
   createDaemonPromptLinkTransport,
   type DaemonPromptLinksClient,
@@ -24,38 +25,38 @@ import { PromptLinksManagerDialog } from './PromptLinksManagerDialog';
 
 export interface PromptLinkFeatureProps {
   enabled: boolean;
-  sameOrigin: boolean;
+  baseUrl?: string;
   client?: { promptLinks?: () => DaemonPromptLinksClient };
   editor: RefObject<EditorHandle | null>;
   sessionId?: string;
   cwd?: string;
-  workspaceId?: string;
+  workspaces: ReadonlyArray<{ id: string; cwd: string }>;
   version: number;
   getCurrentSourceVersion: () => number;
   ready: boolean;
-  onAppliedTrackedLink: (attribution: PromptLinkDraftAttribution) => void;
-  onClearTrackedAttribution: () => void;
+  attribution: PromptLinkAttributionController;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   children: ReactNode;
 }
 
 export function PromptLinkFeature({
   enabled,
-  sameOrigin,
+  baseUrl,
   client,
   editor,
   sessionId,
   cwd,
-  workspaceId,
+  workspaces,
   version,
   getCurrentSourceVersion,
   ready,
-  onAppliedTrackedLink,
-  onClearTrackedAttribution,
+  attribution,
   onOpenSession,
   children,
 }: PromptLinkFeatureProps) {
   const [managerOpen, setManagerOpen] = useState(false);
+  const sameOrigin = !baseUrl || baseUrl === window.location.origin;
+  const workspaceId = promptLinkWorkspaceId(workspaces, cwd);
   const transport = useMemo(
     () =>
       enabled && sameOrigin
@@ -84,10 +85,10 @@ export function PromptLinkFeature({
           workspaceId={workspaceId}
           version={version}
           getCurrentSourceVersion={getCurrentSourceVersion}
-          ready={ready}
+          ready={ready && sameOrigin}
           transport={transport}
-          onAppliedTrackedLink={onAppliedTrackedLink}
-          onClearTrackedAttribution={onClearTrackedAttribution}
+          onAppliedTrackedLink={attribution.arm}
+          onClearTrackedAttribution={attribution.clear}
         />
       )}
       {transport && managerOpen && (
@@ -96,6 +97,7 @@ export function PromptLinkFeature({
           onOpenChange={setManagerOpen}
           transport={transport}
           initialDraft={editor.current?.getText()}
+          cwd={cwd}
           workspaceId={workspaceId}
           sessionId={sessionId}
           onOpenSession={onOpenSession}

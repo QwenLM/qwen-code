@@ -661,8 +661,10 @@ import { WorkspaceExecutionSelect } from './components/workspaces/WorkspaceExecu
 import { WorkspaceAddStatusDialog } from './components/dialogs/WorkspaceAddStatusDialog';
 import { StandaloneContext } from './config/standalone';
 import { PromptLinkFeature } from './components/PromptLinkFeature';
-import { usePromptLinkAttribution } from './hooks/use-prompt-link-attribution';
-import { promptLinkWorkspaceId } from './utils/prompt-link';
+import {
+  usePromptLinkAttribution,
+  type PromptLinkSubmissionMeta,
+} from './hooks/use-prompt-link-attribution';
 import {
   WorkspaceHostsEnabled,
   rememberWorkspaceHost,
@@ -14356,6 +14358,7 @@ export function App({
         bindBlockId?: string;
         retry?: boolean;
         idempotencyKey?: string;
+        promptLink?: PromptLinkSubmissionMeta;
         // Skips prepareSubmit without daemon retry semantics; used
         // by the failed-prompt retry, whose user message was never
         // recorded.
@@ -14452,17 +14455,6 @@ export function App({
         sourceVersion: composerSourceVersionRef.current,
         writeBlockGeneration: sessionWriteBlockGenerationRef.current,
       };
-      const promptLinkMeta =
-        !opts?.suppressInputHistory && !opts?.source
-          ? promptLinkAttribution.resolveForSubmit(
-              opts?.submittedPrompt ?? text,
-              {
-                sourceVersion: admissionSource.sourceVersion,
-                sessionId: admissionSource.sessionId,
-                cwd: admissionSource.workspaceCwd,
-              },
-            )
-          : undefined;
       const admissionOwnerIsCurrent = (allocatedSessionId?: string) => {
         if (!appMountedRef.current) return false;
         const currentSessionId = connectionRef.current.sessionId;
@@ -14756,7 +14748,7 @@ export function App({
                 ...(opts?.idempotencyKey
                   ? { idempotencyKey: opts.idempotencyKey }
                   : {}),
-                ...(promptLinkMeta ?? {}),
+                ...(opts?.promptLink ?? {}),
                 ...(wrappedBeforeDetachedDispatch
                   ? {
                       beforeDetachedDispatch: wrappedBeforeDetachedDispatch,
@@ -14767,7 +14759,7 @@ export function App({
                 },
                 onAdmitted: (admission) => {
                   promptLinkAttribution.clearIfMatches(
-                    promptLinkMeta?.promptLinkId,
+                    opts?.promptLink?.promptLinkId,
                   );
                   if (detachedWorkspaceCwd) {
                     sessionCatalogController.promptAdmitted(
@@ -14978,7 +14970,7 @@ export function App({
           ...(opts?.idempotencyKey
             ? { idempotencyKey: opts.idempotencyKey }
             : {}),
-          ...(promptLinkMeta ?? {}),
+          ...(opts?.promptLink ?? {}),
           ...(wrappedBeforeDispatch
             ? { beforeDispatch: wrappedBeforeDispatch }
             : {}),
@@ -14990,7 +14982,9 @@ export function App({
           },
           onAdmitted: (admission) => {
             admitted = true;
-            promptLinkAttribution.clearIfMatches(promptLinkMeta?.promptLinkId);
+            promptLinkAttribution.clearIfMatches(
+              opts?.promptLink?.promptLinkId,
+            );
             if (preserveComposer && admissionOwnerIsCurrent()) {
               disarmSubmittedPromptRetry();
               setShowRetryHint(false);
@@ -15591,6 +15585,7 @@ export function App({
       bindBlockId: failed.messageId,
       skipPrepareSubmit: true,
       idempotencyKey: retryIdempotencyKey,
+      promptLink: failed.promptLink,
       ...(failed.extraBlocks ? { extraBlocks: failed.extraBlocks } : {}),
       inputAnnotations: failed.inputAnnotations,
       ...(lastSubmittedSuppressInputHistoryRef.current &&
@@ -22738,6 +22733,10 @@ export function App({
         const clearOnPromptStart =
           clearComposerOnPromptStart && !earlyCommit.committed;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
+        const composerPromptLink = promptLinkAttribution.resolveForSubmit(
+          promptText,
+          admissionOwner,
+        );
         const releaseUnusedImages = () =>
           discardSubmittedPastedImages(promptImages);
         const attempt = (
@@ -22754,6 +22753,7 @@ export function App({
               ...sendOptions,
               inputAnnotations: submittedInputAnnotations,
               idempotencyKey: submissionIdempotencyKey,
+              promptLink: composerPromptLink,
               clearComposerOnPromptStart: !recovering && clearOnPromptStart,
               onCancelledBeforeAdmission: earlyCommit.restoreIfCommitted,
               ...(recovering
@@ -22872,8 +22872,12 @@ export function App({
                 extraBlocks: submittedExtraBlocks,
                 inputAnnotations: submittedInputAnnotations,
                 idempotencyKey: submissionIdempotencyKey,
+                promptLink: composerPromptLink,
                 reason: admissionUncertain ? 'uncertain' : 'failed',
               });
+              promptLinkAttribution.clearIfMatches(
+                composerPromptLink?.promptLinkId,
+              );
             }
             if (admissionUncertain) {
               pushToast(
@@ -24197,7 +24201,7 @@ export function App({
         return !needsSession;
       } else {
         if (sessionActive) {
-          return enqueuePrompt(
+          const queued = enqueuePrompt(
             text,
             images,
             files,
@@ -24205,6 +24209,8 @@ export function App({
             commitComposerAccepted,
             metadata?.inputAnnotations,
           );
+          if (queued !== false) promptLinkAttribution.clear();
+          return queued;
         }
         return submitPromptFromEditor(
           text,
@@ -24223,6 +24229,7 @@ export function App({
       beginPromptPreparation,
       refuseModelSetup,
       sendPrompt,
+      promptLinkAttribution,
       sessionActions,
       sessionOwnerGuard,
       store,
@@ -28163,17 +28170,12 @@ export function App({
           <GeneratedUiRuntimeProvider>
           <PromptLinkFeature
             enabled={standalone && !managedMode}
-            sameOrigin={
-              !workspace.baseUrl || workspace.baseUrl === window.location.origin
-            }
+            baseUrl={workspace.baseUrl}
             client={workspace.client}
             editor={editorRef}
             sessionId={connection.sessionId}
             cwd={composerWorkspaceCwd}
-            workspaceId={promptLinkWorkspaceId(
-              ordinaryWorkspaces,
-              composerWorkspaceCwd,
-            )}
+            workspaces={ordinaryWorkspaces}
             version={composerSourceVersionRef.current}
             getCurrentSourceVersion={() => composerSourceVersionRef.current}
             ready={
@@ -28186,12 +28188,9 @@ export function App({
               !sessionWriteBlocked &&
               hasComposerAttachments === false &&
               !hasQueuedPrompts &&
-              (!workspace.baseUrl ||
-                workspace.baseUrl === window.location.origin) &&
               (Boolean(connection.sessionId) || isChatEmptyState)
             }
-            onAppliedTrackedLink={promptLinkAttribution.arm}
-            onClearTrackedAttribution={promptLinkAttribution.clear}
+            attribution={promptLinkAttribution}
             onOpenSession={(sid, scwd) => void loadSidebarSession(sid, scwd)}
           >
           {mcpAppMessages.review}

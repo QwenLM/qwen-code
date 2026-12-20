@@ -19,34 +19,34 @@ export interface PromptLinkSubmissionMeta {
   readonly promptLinkEdited: boolean;
 }
 
+export interface PromptLinkSubmitTarget {
+  readonly sourceVersion: number;
+  readonly sessionId?: string;
+  readonly cwd?: string;
+  readonly workspaceCwd?: string;
+}
+
 export interface PromptLinkAttributionController {
   arm(attribution: PromptLinkDraftAttribution): void;
   clear(): void;
   clearIfMatches(linkId: string | undefined): void;
   resolveForSubmit(
     submittedText: string,
-    current: {
-      sourceVersion: number;
-      sessionId?: string;
-      cwd?: string;
-    },
+    current: PromptLinkSubmitTarget,
   ): PromptLinkSubmissionMeta | undefined;
 }
 
 export function resolvePromptLinkAttribution(
   attribution: PromptLinkDraftAttribution | null,
   submittedText: string,
-  current: {
-    sourceVersion: number;
-    sessionId?: string;
-    cwd?: string;
-  },
+  current: PromptLinkSubmitTarget,
 ): PromptLinkSubmissionMeta | undefined {
   if (!attribution) return undefined;
   const trimmed = submittedText.trim();
   if (!trimmed) return undefined;
   if (current.sourceVersion !== attribution.sourceVersion) return undefined;
-  if (current.cwd !== attribution.cwd) return undefined;
+  const currentCwd = current.cwd ?? current.workspaceCwd;
+  if (currentCwd !== attribution.cwd) return undefined;
   if (
     attribution.sessionId !== undefined &&
     current.sessionId !== attribution.sessionId
@@ -77,14 +77,8 @@ export function usePromptLinkAttribution(): PromptLinkAttributionController {
   }, []);
 
   const resolveForSubmit = useCallback(
-    (
-      submittedText: string,
-      current: {
-        sourceVersion: number;
-        sessionId?: string;
-        cwd?: string;
-      },
-    ) => resolvePromptLinkAttribution(ref.current, submittedText, current),
+    (submittedText: string, current: PromptLinkSubmitTarget) =>
+      resolvePromptLinkAttribution(ref.current, submittedText, current),
     [],
   );
 
