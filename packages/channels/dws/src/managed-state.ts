@@ -16,6 +16,10 @@ import type {
   ManagedInboundEvent,
   ManagedReceipt,
 } from '@qwen-code/channel-base';
+import {
+  DWS_MAX_SELF_SENDER_IDS,
+  hasDwsControlCharacters,
+} from './dws-protocol.js';
 
 export type { ManagedReceipt };
 
@@ -57,6 +61,7 @@ export interface ManagedDwsState {
   version: 1;
   generation: number;
   instanceRefusals?: number;
+  selfSenderIds?: string[];
   pending: ManagedDwsPendingEvent[];
   outbound: ManagedDwsOutboundSegment[];
   recent: string[];
@@ -92,6 +97,15 @@ export function validManagedDwsState(value: unknown): value is ManagedDwsState {
     (state.instanceRefusals === undefined ||
       (Number.isSafeInteger(state.instanceRefusals) &&
         state.instanceRefusals >= 0)) &&
+    (state.selfSenderIds === undefined ||
+      (Array.isArray(state.selfSenderIds) &&
+        state.selfSenderIds.length <= DWS_MAX_SELF_SENDER_IDS &&
+        state.selfSenderIds.every(
+          (id) =>
+            typeof id === 'string' &&
+            id.trim().length > 0 &&
+            !hasDwsControlCharacters(id),
+        ))) &&
     Array.isArray(state.pending) &&
     state.pending.length <= MANAGED_DWS_PENDING_LIMIT &&
     state.pending.every(

@@ -15,6 +15,7 @@ import {
   validManagedDwsState,
   type ManagedDwsState,
 } from './managed-state.js';
+import { DWS_MAX_SELF_SENDER_IDS } from './dws-protocol.js';
 
 function makeEvent(id: string, replyMessageId?: string) {
   return {
@@ -81,6 +82,7 @@ describe('ManagedDwsStateStore', () => {
     const state: ManagedDwsState = {
       version: 1,
       generation: 1,
+      selfSenderIds: ['ding-self-1'],
       pending: [
         { eventId: 'dws:e1', event: makeEvent('dws:e1', 'msg-1'), held: true },
         { eventId: 'dws:e2', event: makeEvent('dws:e2') },
@@ -187,6 +189,21 @@ describe('ManagedDwsStateStore', () => {
             event: makeEvent('dws:e1', ''),
           },
         ],
+      }),
+    ).toBe(false);
+
+    // Invalid selfSenderIds (empty, control char, or over-cap)
+    expect(validManagedDwsState({ ...valid, selfSenderIds: [''] })).toBe(false);
+    expect(validManagedDwsState({ ...valid, selfSenderIds: ['bad\nid'] })).toBe(
+      false,
+    );
+    expect(
+      validManagedDwsState({
+        ...valid,
+        selfSenderIds: Array.from(
+          { length: DWS_MAX_SELF_SENDER_IDS + 1 },
+          (_, i) => `self-${i}`,
+        ),
       }),
     ).toBe(false);
   });

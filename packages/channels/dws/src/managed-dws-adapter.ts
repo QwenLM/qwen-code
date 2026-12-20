@@ -34,6 +34,8 @@ import {
 import {
   DWS_EVENT_RESTART_DELAY_MS,
   DWS_EVENT_RESTART_MAX_DELAY_MS,
+  DWS_EVENT_STABLE_RESET_MS,
+  DWS_MAX_SELF_SENDER_IDS,
   deriveDwsAccountId,
   hasDwsControlCharacters,
   isDefinitiveDwsSendFailure,
@@ -79,6 +81,7 @@ export interface ManagedDwsAdapterDeps {
     target: DwsReplyContext,
     text: string,
     idempotencyKey: string,
+    signal?: AbortSignal,
   ) => Promise<void>;
   readonly lock: (
     directory: string,
@@ -153,7 +156,9 @@ export function dwsSettings(
 export class ManagedDwsAdapter {
   readonly settings: DwsSettings;
   readonly policy: ManagedChannelPolicy;
-  private readonly store: ManagedDwsStateStore;
+  private readonly name: string;
+  private readonly cwd: string;
+  private readonly destinationKey: string;
   private readonly controlPlane: ManagedChannelControlPlane;
   private readonly deps: ManagedDwsAdapterDeps;
   private readonly log: (line: string) => void;
@@ -162,6 +167,7 @@ export class ManagedDwsAdapter {
     ManagedDwsPendingEvent,
     ManagedDwsOutboundSegment
   >;
+  private store?: ManagedDwsStateStore;
   private state?: ManagedDwsState;
   private client?: ManagedDwsClient;
   private accountId?: string;
@@ -172,6 +178,7 @@ export class ManagedDwsAdapter {
   private streamRestartAttempts = 0;
   private lastStreamError?: DwsEventProcessError;
   private releaseLock?: () => Promise<void>;
+  private connecting = false;
   private running = false;
   private ownershipLost = false;
   private loop?: Promise<void>;
@@ -181,14 +188,11 @@ export class ManagedDwsAdapter {
   private loggedAcceptFailure = false;
 
   constructor(options: ManagedDwsAdapterOptions) {
+    this.name = options.name;
+    this.cwd = options.cwd;
+    this.destinationKey = options.controlPlane.destinationKey ?? '';
     this.settings = dwsSettings(options.config);
     this.policy = resolveManagedPrivatePolicy('dws', options.config, 'DWS');
-    this.store = new ManagedDwsStateStore(
-      options.name,
-      options.cwd,
-      this.settings.profile ?? 'default',
-      options.controlPlane.destinationKey ?? '',
-    );
     this.controlPlane = options.controlPlane;
     this.deps = options.deps;
     this.log =
@@ -212,8 +216,8 @@ export class ManagedDwsAdapter {
     });
   }
 
-  get stateFile(): string {
-    return this.store.file;
+  get stateFile(): string | undefined {
+    return this.store?.file;
   }
 
   get generation(): number | undefined {
@@ -225,23 +229,64 @@ export class ManagedDwsAdapter {
   }
 
   async connect(): Promise<void> {
-    if (this.running || this.releaseLock) {
+    if (this.running || this.connecting || this.releaseLock) {
       throw new Error('Managed DWS adapter is already connected.');
     }
+    this.connecting = true;
+    this.ownershipLost = false;
+    this.abort = new AbortController();
+    this.accountId = undefined;
+    this.selfSenderIds.clear();
+    this.loggedNoClaimSlot = false;
+    this.lastDropCause = undefined;
+    this.loggedAcceptFailure = false;
+    this.streamRestartAttempts = 0;
+    this.lastStreamError = undefined;
+    this.driver.resetSessionState();
+
     try {
-      this.releaseLock = await this.deps.lock(this.store.directory, () => {
-        this.ownershipLost = true;
-        this.log(
-          'Managed DWS state ownership was lost to another process; adapter stopped.',
+      // Resolve the authenticated profile first (read-only) so omitted-profile
+      // and explicit-profile configs targeting the same DWS account share one
+      // lock directory and one registration-scoped ledger.
+      this.client = this.deps.createClient(this.settings);
+      await this.client.assertCompatible?.(this.abort.signal);
+      if (!this.connecting || this.abort.signal.aborted) {
+        throw new Error('Managed DWS adapter stopped during connection.');
+      }
+      const identity = await this.client.assertAuthenticated(this.abort.signal);
+      if (!this.connecting || this.abort.signal.aborted) {
+        throw new Error('Managed DWS adapter stopped during connection.');
+      }
+      if (identity.profile?.includes(',')) {
+        throw new Error(
+          'DWS authenticated identity must resolve to exactly one profile.',
         );
-        this.stop();
-      });
-    } catch {
-      throw new Error(
-        'DWS state is owned by another process; managed adapter not started.',
+      }
+      const accountId = deriveDwsAccountId(identity, this.settings.profile);
+      this.store = new ManagedDwsStateStore(
+        this.name,
+        this.cwd,
+        accountId,
+        this.destinationKey,
       );
-    }
-    try {
+
+      try {
+        this.releaseLock = await this.deps.lock(this.store.directory, () => {
+          this.ownershipLost = true;
+          this.log(
+            'Managed DWS state ownership was lost to another process; adapter stopped.',
+          );
+          this.stop();
+        });
+      } catch {
+        throw new Error(
+          'DWS state is owned by another process; managed adapter not started.',
+        );
+      }
+      if (!this.connecting || this.ownershipLost || this.abort.signal.aborted) {
+        throw new Error('Managed DWS adapter stopped during connection.');
+      }
+
       this.state = this.store.load() ?? {
         version: 1,
         generation: 1,
@@ -249,34 +294,45 @@ export class ManagedDwsAdapter {
         outbound: [],
         recent: [],
       };
+      const freshSelfSenderIds = [
+        ...new Set(
+          (identity.selfSenderIds ?? [])
+            .map((id) => id.trim())
+            .filter((id) => id.length > 0 && !hasDwsControlCharacters(id)),
+        ),
+      ].slice(-DWS_MAX_SELF_SENDER_IDS);
+      const previousSelfSenderIds = this.state.selfSenderIds ?? [];
+      const mergedSelfSenderIds =
+        freshSelfSenderIds.length > 0
+          ? [
+              ...previousSelfSenderIds.filter(
+                (id) => !freshSelfSenderIds.includes(id),
+              ),
+              ...freshSelfSenderIds,
+            ].slice(-DWS_MAX_SELF_SENDER_IDS)
+          : previousSelfSenderIds;
+
+      // When direct messages are enabled, refuse to register or subscribe
+      // without a trusted self sender ID for this profile so bot reply echoes
+      // can never re-trigger turns.
+      if (
+        this.policy.senderPolicy !== 'disabled' &&
+        mergedSelfSenderIds.length === 0
+      ) {
+        throw new Error(
+          'DWS direct messages require the authenticated identity to expose an openDingTalkId.',
+        );
+      }
+
+      this.selfSenderIds = new Set(mergedSelfSenderIds);
+      if (freshSelfSenderIds.length > 0) {
+        this.state.selfSenderIds = mergedSelfSenderIds;
+      }
+      this.accountId = accountId;
       this.driver.rearmStallIfHeld(this.state);
       this.persist();
-      this.abort = new AbortController();
       this.running = true;
-      this.loggedNoClaimSlot = false;
-      this.lastDropCause = undefined;
-      this.loggedAcceptFailure = false;
-      this.accountId = undefined;
-      this.selfSenderIds.clear();
-      this.streamRestartAttempts = 0;
-      this.lastStreamError = undefined;
-      this.driver.resetSessionState();
-
-      this.client = this.deps.createClient(this.settings);
-      await this.client.assertCompatible?.(this.abort.signal);
-      if (!this.running || this.ownershipLost) {
-        throw new Error('Managed DWS adapter stopped during connection.');
-      }
-      const identity = await this.client.assertAuthenticated(this.abort.signal);
-      if (!this.running || this.ownershipLost) {
-        throw new Error('Managed DWS adapter stopped during connection.');
-      }
-      this.accountId = deriveDwsAccountId(identity, this.settings.profile);
-      this.selfSenderIds = new Set(
-        (identity.selfSenderIds ?? [])
-          .map((id) => id.trim())
-          .filter((id) => id.length > 0),
-      );
+      this.connecting = false;
 
       await this.driver.ensureRegistered(
         'dws',
@@ -288,9 +344,11 @@ export class ManagedDwsAdapter {
         throw new Error('Managed DWS adapter stopped during connection.');
       }
 
-      await this.startImSubscription();
-      if (!this.running || this.ownershipLost) {
-        throw new Error('Managed DWS adapter stopped during connection.');
+      if (this.policy.senderPolicy !== 'disabled') {
+        await this.startImSubscription();
+        if (!this.running || this.ownershipLost) {
+          throw new Error('Managed DWS adapter stopped during connection.');
+        }
       }
 
       if (this.pollLoop) {
@@ -310,6 +368,7 @@ export class ManagedDwsAdapter {
       if (wasRegistered) {
         await this.controlPlane.disconnect().catch(() => undefined);
       }
+      this.driver.resetSessionState();
       await this.release();
       throw error;
     }
@@ -318,6 +377,10 @@ export class ManagedDwsAdapter {
   async disconnect(): Promise<void> {
     const closingSubscription = this.subscription?.closed;
     const pendingReconnect = this.reconnectInFlight;
+    const wasRegistered =
+      !this.ownershipLost &&
+      this.driver.registeredGeneration !== undefined &&
+      this.driver.registeredGeneration > 0;
     this.stop();
     await this.loop;
     if (pendingReconnect) {
@@ -326,15 +389,18 @@ export class ManagedDwsAdapter {
     if (closingSubscription) {
       await closingSubscription.catch(() => undefined);
     }
-    if (!this.ownershipLost) {
+    if (wasRegistered && !this.ownershipLost) {
       await this.controlPlane.disconnect().catch(() => undefined);
     }
+    this.driver.resetSessionState();
     await this.release();
   }
 
   /** One admission re-drive and one outbound pull, for callers that drive it. */
   async tick(): Promise<void> {
-    if (!this.state || !this.accountId) return;
+    if (!this.running || this.ownershipLost || !this.state || !this.accountId) {
+      return;
+    }
     await this.driver.ensureRegistered(
       'dws',
       this.accountId,
@@ -346,6 +412,8 @@ export class ManagedDwsAdapter {
       DwsReplyContext,
       { readonly messageId: string }
     >(this.state, {
+      canClaim: () => this.running && !this.ownershipLost,
+      canSendSegment: () => this.running && !this.ownershipLost,
       resolveTarget: (delivery) => {
         const context =
           delivery.replyContext as Partial<DwsReplyContext> | null;
@@ -388,8 +456,16 @@ export class ManagedDwsAdapter {
         if (!segment.text.trim()) {
           return { outcome: 'rejected' };
         }
+        if (!this.running || this.ownershipLost || this.abort?.signal.aborted) {
+          return { outcome: 'unknown' };
+        }
         try {
-          await this.deps.sendMessage(target, segment.text, prepared.messageId);
+          await this.deps.sendMessage(
+            target,
+            segment.text,
+            prepared.messageId,
+            this.abort?.signal,
+          );
           return {
             outcome: 'accepted',
             ordinal: segment.ordinal,
@@ -409,6 +485,7 @@ export class ManagedDwsAdapter {
     if (!this.client) {
       throw new Error('Managed DWS client is not initialized.');
     }
+    const now = this.deps.now ?? Date.now;
     const subscription = await this.client.subscribeToIm(
       { kind: 'direct' },
       (message) => {
@@ -433,12 +510,15 @@ export class ManagedDwsAdapter {
       }
       return;
     }
+    const readyAt = now();
     this.subscription = subscription;
     this.lastStreamError = undefined;
-    this.streamRestartAttempts = 0;
     void subscription.closed.then(() => {
       if (this.subscription !== subscription) return;
       this.subscription = undefined;
+      if (now() - readyAt >= DWS_EVENT_STABLE_RESET_MS) {
+        this.streamRestartAttempts = 0;
+      }
       if (this.running && !this.ownershipLost) {
         this.scheduleReconnect(this.lastStreamError);
       }
@@ -446,7 +526,14 @@ export class ManagedDwsAdapter {
   }
 
   private scheduleReconnect(error?: DwsEventProcessError): void {
-    if (!this.running || this.ownershipLost || this.reconnectTimer) return;
+    if (
+      this.policy.senderPolicy === 'disabled' ||
+      !this.running ||
+      this.ownershipLost ||
+      this.reconnectTimer
+    ) {
+      return;
+    }
     if (error?.retryable === false) {
       this.log(
         `Managed DWS direct event stream is permanently unavailable; not reconnecting: ${sanitizeLogText(error.message, 300)}`,
@@ -499,7 +586,13 @@ export class ManagedDwsAdapter {
   }
 
   private onMessage(raw: DwsImMessage): void {
-    if (!this.running || this.ownershipLost) return;
+    if (
+      this.policy.senderPolicy === 'disabled' ||
+      !this.running ||
+      this.ownershipLost
+    ) {
+      return;
+    }
     if (!raw || typeof raw !== 'object') {
       this.log('Managed DWS received a malformed event; skipped.');
       return;
@@ -680,10 +773,11 @@ export class ManagedDwsAdapter {
 
   private persist(): void {
     if (this.ownershipLost) return;
-    if (this.state) this.store.save(this.state);
+    if (this.store && this.state) this.store.save(this.state);
   }
 
   private stop(): void {
+    this.connecting = false;
     this.running = false;
     this.abort?.abort();
     if (this.reconnectTimer) {

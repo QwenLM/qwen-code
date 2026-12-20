@@ -8,11 +8,12 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type {
-  ManagedChannelControlPlane,
-  ManagedClaimedDelivery,
-  ManagedInboundEvent,
-  ManagedReceipt,
+import {
+  acquireManagedChannelLock,
+  type ManagedChannelControlPlane,
+  type ManagedClaimedDelivery,
+  type ManagedInboundEvent,
+  type ManagedReceipt,
 } from '@qwen-code/channel-base';
 import {
   DwsCommandError,
@@ -27,6 +28,7 @@ import {
   type DwsReplyContext,
   type ManagedDwsAdapterDeps,
 } from './managed-dws-adapter.js';
+import { createManagedDwsSender } from './managed-dws-deps.js';
 import { MANAGED_DWS_PENDING_LIMIT } from './managed-state.js';
 
 function makeDwsMessage(overrides: Partial<DwsImMessage> = {}): DwsImMessage {
@@ -130,6 +132,9 @@ describe('ManagedDwsAdapter', () => {
       identity?: DwsIdentity;
       reconnectBaseDelayMs?: number;
       reconnectMaxDelayMs?: number;
+      useRealLock?: boolean;
+      sendMessage?: ManagedDwsAdapterDeps['sendMessage'];
+      now?: () => number;
     } = {},
   ) {
     const plane = new FakeControlPlane();
@@ -147,6 +152,7 @@ describe('ManagedDwsAdapter', () => {
     let subscribeCount = 0;
     let triggerCompromise: (() => void) | undefined;
     let sendFail: unknown;
+    let releasedLocks = 0;
 
     const deps: ManagedDwsAdapterDeps = {
       createClient: () => ({
@@ -183,16 +189,26 @@ describe('ManagedDwsAdapter', () => {
           };
         },
       }),
-      sendMessage: async (target, text, idempotencyKey) => {
-        if (sendFail) throw sendFail;
-        sent.push({ target, text, idempotencyKey });
-      },
-      lock: async (_dir, onCompromised) => {
-        callOrder.push('lock');
-        triggerCompromise = onCompromised;
-        return async () => {};
-      },
-      now: () => 1_700_000_000_000,
+      sendMessage:
+        options.sendMessage ??
+        (async (target, text, idempotencyKey) => {
+          if (sendFail) throw sendFail;
+          sent.push({ target, text, idempotencyKey });
+        }),
+      lock: options.useRealLock
+        ? (dir, onCompromised) => {
+            callOrder.push('lock');
+            triggerCompromise = onCompromised;
+            return acquireManagedChannelLock(dir, onCompromised);
+          }
+        : async (_dir, onCompromised) => {
+            callOrder.push('lock');
+            triggerCompromise = onCompromised;
+            return async () => {
+              releasedLocks += 1;
+            };
+          },
+      now: options.now ?? (() => 1_700_000_000_000),
       log: (line) => logs.push(line),
       reconnectBaseDelayMs: options.reconnectBaseDelayMs,
       reconnectMaxDelayMs: options.reconnectMaxDelayMs,
@@ -204,15 +220,23 @@ describe('ManagedDwsAdapter', () => {
       return origRegister(req);
     };
 
+    const config: Record<string, unknown> = {
+      type: 'dws',
+      profile: 'corp-a',
+      allowedUsers: ['ding-alice'],
+      ...configOverrides,
+    };
+    if (
+      Object.prototype.hasOwnProperty.call(configOverrides, 'profile') &&
+      configOverrides['profile'] === undefined
+    ) {
+      delete config['profile'];
+    }
+
     const adapter = new ManagedDwsAdapter({
       name: 'work',
       cwd,
-      config: {
-        type: 'dws',
-        profile: 'corp-a',
-        allowedUsers: ['ding-alice'],
-        ...configOverrides,
-      },
+      config,
       controlPlane: plane,
       deps,
       pollLoop: false,
@@ -229,6 +253,7 @@ describe('ManagedDwsAdapter', () => {
       closeStream: () => closeCurrentStream!(),
       getStopCount: () => stopCount,
       getSubscribeCount: () => subscribeCount,
+      getReleasedLocks: () => releasedLocks,
       compromise: () => triggerCompromise!(),
       setSendFail: (err?: unknown) => {
         sendFail = err;
@@ -280,9 +305,9 @@ describe('ManagedDwsAdapter', () => {
     await adapter.connect();
 
     expect(callOrder).toEqual([
-      'lock',
       'assertCompatible',
       'assertAuthenticated',
+      'lock',
       'register:dws:corp-a',
       'subscribeToIm:direct',
     ]);
@@ -507,7 +532,7 @@ describe('ManagedDwsAdapter', () => {
     push(makeDwsMessage({ eventId: 's2' }));
     plane.refuseSubmit = { status: 404, code: 'workspace_not_found' };
     await adapter.tick();
-    const afterStall = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
+    const afterStall = JSON.parse(readFileSync(adapter.stateFile!, 'utf8'));
     expect(afterStall.pending).toHaveLength(1);
     expect(afterStall.pending[0].eventId).toBe('dws:s2');
     expect(afterStall.pending[0].held).toBe(true);
@@ -523,13 +548,17 @@ describe('ManagedDwsAdapter', () => {
       logs.filter((l) => l.includes('no durable claim slot')),
     ).toHaveLength(1);
 
-    const beforeCompromise = readFileSync(adapter.stateFile, 'utf8');
+    const beforeCompromise = readFileSync(adapter.stateFile!, 'utf8');
+    const registrationsBeforeCompromise = plane.registrations.length;
     compromise();
     expect(getStopCount()).toBe(1);
     push(makeDwsMessage({ eventId: 'after-compromise' }));
+    await adapter.tick();
+    expect(plane.registrations.length).toBe(registrationsBeforeCompromise);
+    await adapter.disconnect();
     await adapter.disconnect();
     expect(plane.disconnected).toBe(0);
-    expect(readFileSync(adapter.stateFile, 'utf8')).toBe(beforeCompromise);
+    expect(readFileSync(adapter.stateFile!, 'utf8')).toBe(beforeCompromise);
   });
 
   it('reconnects direct event stream with backoff after disconnect and clears timer on disconnect()', async () => {
@@ -629,5 +658,199 @@ describe('ManagedDwsAdapter', () => {
       'd-stuck',
     ]);
     await second.adapter.disconnect();
+  });
+
+  it('refuses to register or subscribe for direct messages when selfSenderIds cannot be resolved, and reuses persisted selfSenderIds on restart', async () => {
+    const blocked = setup(
+      { privatePolicy: 'open' },
+      { identity: { profile: 'corp-a', selfSenderIds: [] } },
+    );
+    await expect(blocked.adapter.connect()).rejects.toThrow(/openDingTalkId/);
+    expect(blocked.plane.registrations).toHaveLength(0);
+    expect(blocked.getSubscribeCount()).toBe(0);
+    expect(blocked.getReleasedLocks()).toBe(1);
+
+    // First healthy run persists selfSenderIds under this profile's ledger.
+    const healthy = setup(
+      { privatePolicy: 'open' },
+      { identity: { profile: 'corp-a', selfSenderIds: ['ding-self'] } },
+    );
+    await healthy.adapter.connect();
+    await healthy.adapter.disconnect();
+
+    // Subsequent restart with transient missing selfSenderIds reuses persisted IDs
+    // and still filters self-sent reply echoes.
+    const resumed = setup(
+      { privatePolicy: 'open' },
+      { identity: { profile: 'corp-a', selfSenderIds: [] } },
+    );
+    await resumed.adapter.connect();
+    resumed.push(
+      makeDwsMessage({
+        eventId: 'e-echo',
+        senderId: 'ding-self',
+        content: 'echoed reply',
+      }),
+    );
+    resumed.push(
+      makeDwsMessage({
+        eventId: 'e-user',
+        senderId: 'ding-alice',
+        content: 'real prompt',
+      }),
+    );
+    await resumed.adapter.tick();
+    expect(resumed.plane.admitted.map((e) => e.platformEventId)).toEqual([
+      'dws:e-user',
+    ]);
+    await resumed.adapter.disconnect();
+  });
+
+  it('shares the same real file lock and ledger between omitted-profile and explicit-profile configs for the same account', async () => {
+    const omitted = setup(
+      { profile: undefined },
+      {
+        identity: { profile: 'corp-a', selfSenderIds: ['ding-self'] },
+        useRealLock: true,
+      },
+    );
+    await omitted.adapter.connect();
+    const omittedStateFile = omitted.adapter.stateFile!;
+
+    // Contender explicitly naming the same resolved profile must hit the same real lock.
+    const explicitContender = setup(
+      { profile: 'corp-a' },
+      {
+        identity: { profile: 'corp-a', selfSenderIds: ['ding-self'] },
+        useRealLock: true,
+      },
+    );
+    await expect(explicitContender.adapter.connect()).rejects.toThrow(
+      /owned by another process/,
+    );
+    expect(explicitContender.plane.registrations).toHaveLength(0);
+    expect(explicitContender.getSubscribeCount()).toBe(0);
+    // Calling disconnect() on a contender that never registered must NOT deregister the shared row.
+    await explicitContender.adapter.disconnect();
+    expect(explicitContender.plane.disconnected).toBe(0);
+
+    // Stage an unsubmitted pending message, stop omitted-profile instance,
+    // then restart with explicit profile and confirm pending recovery.
+    omitted.push(
+      makeDwsMessage({ eventId: 'e-cross-config', content: 'recover me' }),
+    );
+    await omitted.adapter.disconnect();
+
+    const explicitRecovered = setup(
+      { profile: 'corp-a' },
+      {
+        identity: { profile: 'corp-a', selfSenderIds: ['ding-self'] },
+        useRealLock: true,
+      },
+    );
+    await explicitRecovered.adapter.connect();
+    expect(explicitRecovered.adapter.stateFile).toBe(omittedStateFile);
+    await explicitRecovered.adapter.tick();
+    expect(
+      explicitRecovered.plane.admitted.map((e) => e.platformEventId),
+    ).toEqual(['dws:e-cross-config']);
+    await explicitRecovered.adapter.disconnect();
+  });
+
+  it('aborts remaining chunks and reports unknown when lock ownership is lost mid-send', async () => {
+    const sentChunks: string[] = [];
+    const hook: { compromise?: () => void } = {};
+    const sender = createManagedDwsSender({
+      sendImMessage: async (_target, content) => {
+        sentChunks.push(content);
+        if (sentChunks.length === 1) {
+          hook.compromise!();
+        }
+      },
+    });
+    const ctx = setup({}, { sendMessage: sender });
+    hook.compromise = ctx.compromise;
+    await ctx.adapter.connect();
+
+    ctx.plane.outbox.push({
+      deliveryId: 'd-multi-compromise',
+      replyContext: {
+        conversationId: 'cid-1',
+        senderId: 'ding-alice',
+        accountId: 'corp-a',
+      },
+      segments: [{ ordinal: 0, segmentId: 's0', text: 'a'.repeat(24_010) }],
+    });
+    await ctx.adapter.tick();
+
+    expect(sentChunks).toHaveLength(1);
+    expect(sentChunks[0]!.length).toBe(12_000);
+    expect(ctx.plane.receipts).toEqual([
+      { deliveryId: 'd-multi-compromise', receipt: { outcome: 'unknown' } },
+    ]);
+    await ctx.adapter.disconnect();
+  });
+
+  it('does not subscribe to direct events when privatePolicy is disabled', async () => {
+    const disabled = setup(
+      { privatePolicy: 'disabled' },
+      { identity: { profile: 'corp-a', selfSenderIds: [] } },
+    );
+    await disabled.adapter.connect();
+    expect(disabled.plane.registrations).toEqual([
+      { platform: 'dws', accountId: 'corp-a', gen: 1 },
+    ]);
+    expect(disabled.getSubscribeCount()).toBe(0);
+    await disabled.adapter.tick();
+    const state = JSON.parse(readFileSync(disabled.adapter.stateFile!, 'utf8'));
+    expect(state.recent).toEqual([]);
+    await disabled.adapter.disconnect();
+  });
+
+  it('grows reconnect backoff exponentially when subscriptions exit right after ready without delivering a message, and resets after a message', async () => {
+    vi.useFakeTimers();
+    try {
+      let clock = 1_700_000_000_000;
+      const ctx = setup(
+        {},
+        {
+          reconnectBaseDelayMs: 8,
+          reconnectMaxDelayMs: 64,
+          now: () => clock,
+        },
+      );
+      await ctx.adapter.connect();
+      expect(ctx.getSubscribeCount()).toBe(1);
+
+      const delays: number[] = [];
+      const extractLastDelay = () => {
+        const line = [...ctx.logs]
+          .reverse()
+          .find((l) => l.includes('reconnecting in '));
+        const match = line?.match(/reconnecting in (\d+)ms/);
+        return match ? Number(match[1]) : -1;
+      };
+
+      // Four immediate ready -> exit cycles without messages: 8, 16, 32, 64 ms
+      for (const expectedDelay of [8, 16, 32, 64]) {
+        ctx.closeStream();
+        await Promise.resolve();
+        delays.push(extractLastDelay());
+        clock += expectedDelay;
+        await vi.advanceTimersByTimeAsync(expectedDelay);
+      }
+      expect(delays).toEqual([8, 16, 32, 64]);
+      expect(ctx.getSubscribeCount()).toBe(5);
+
+      // Receive one message -> backoff resets to 8 ms on next disconnect
+      ctx.push(makeDwsMessage({ eventId: 'e-healthy', content: 'ok' }));
+      ctx.closeStream();
+      await Promise.resolve();
+      expect(extractLastDelay()).toBe(8);
+
+      await ctx.adapter.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

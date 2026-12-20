@@ -16,6 +16,8 @@ import { DwsCommandError, type DwsIdentity } from './dws-client.js';
 export const DWS_MAX_IM_DELIVERY_CONTENT_CHARS = 12_000;
 export const DWS_EVENT_RESTART_DELAY_MS = 2_000;
 export const DWS_EVENT_RESTART_MAX_DELAY_MS = 5 * 60_000;
+export const DWS_EVENT_STABLE_RESET_MS = 60_000;
+export const DWS_MAX_SELF_SENDER_IDS = 20;
 
 export const DWS_DIRECT_EVENT_TYPES: ReadonlySet<string> = new Set([
   'user_im_message_receive_o2o',

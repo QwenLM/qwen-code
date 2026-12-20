@@ -41,11 +41,13 @@ export function createManagedDwsSender(
   target: DwsReplyContext,
   text: string,
   idempotencyKey: string,
+  signal?: AbortSignal,
 ) => Promise<void> {
   return async (
     target: DwsReplyContext,
     text: string,
     idempotencyKey: string,
+    signal?: AbortSignal,
   ): Promise<void> => {
     const senderId = target.senderId?.trim() ?? '';
     if (!senderId || hasDwsControlCharacters(senderId)) {
@@ -61,6 +63,14 @@ export function createManagedDwsSender(
 
     const chunks = splitDwsImText(text, DWS_MAX_IM_DELIVERY_CONTENT_CHARS);
     for (let chunkIndex = 0; chunkIndex < chunks.length; chunkIndex++) {
+      if (signal?.aborted) {
+        throw createDwsSendFailure(
+          chunkIndex > 0
+            ? 'DWS send aborted after partial delivery.'
+            : 'DWS send aborted before dispatch.',
+          false,
+        );
+      }
       const chunk = chunks[chunkIndex]!;
       const chunkKey =
         chunks.length === 1
@@ -100,6 +110,7 @@ export function createManagedDwsDeps(
         target: DwsReplyContext,
         text: string,
         idempotencyKey: string,
+        signal?: AbortSignal,
       ) => Promise<void>)
     | undefined = activeClient
     ? createManagedDwsSender(activeClient)
@@ -116,11 +127,11 @@ export function createManagedDwsDeps(
       }
       return activeClient;
     },
-    sendMessage: async (target, text, idempotencyKey) => {
+    sendMessage: async (target, text, idempotencyKey, signal) => {
       if (!activeSender) {
         throw createDwsSendFailure('DWS sender is not initialized.', false);
       }
-      await activeSender(target, text, idempotencyKey);
+      await activeSender(target, text, idempotencyKey, signal);
     },
     lock: (directory, onCompromised) =>
       acquireManagedChannelLock(directory, onCompromised),

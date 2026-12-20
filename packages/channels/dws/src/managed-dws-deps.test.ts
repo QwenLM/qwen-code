@@ -315,5 +315,33 @@ if (cmd[0] === 'version') {
     await expect(
       partialDefSender(target, longText, 'id-partial-downgrade'),
     ).rejects.toMatchObject({ definitive: false });
+
+    // Pre-aborted signal stops dispatch before chunk 0 with definitive: false
+    const preAborted = new AbortController();
+    preAborted.abort();
+    let preCalls = 0;
+    const abortableSender = createManagedDwsSender({
+      sendImMessage: async () => {
+        preCalls += 1;
+      },
+    });
+    await expect(
+      abortableSender(target, 'hello', 'id-pre-abort', preAborted.signal),
+    ).rejects.toMatchObject({ definitive: false });
+    expect(preCalls).toBe(0);
+
+    // Mid-send abort after chunk 0 stops chunks 1 and 2 and returns definitive: false
+    const midAbort = new AbortController();
+    const sentLengths: number[] = [];
+    const midSender = createManagedDwsSender({
+      sendImMessage: async (_t, content) => {
+        sentLengths.push(content.length);
+        if (sentLengths.length === 1) midAbort.abort();
+      },
+    });
+    await expect(
+      midSender(target, 'x'.repeat(24_010), 'id-mid-abort', midAbort.signal),
+    ).rejects.toMatchObject({ definitive: false });
+    expect(sentLengths).toEqual([12_000]);
   });
 });
