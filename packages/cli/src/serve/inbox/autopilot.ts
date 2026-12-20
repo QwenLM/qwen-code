@@ -132,14 +132,17 @@ export function createInboxAutopilot(
   let inFlight: Promise<InboxAuditEntry[]> | undefined;
   let inFlightController: AbortController | undefined;
   let toggleChain: Promise<void> = Promise.resolve();
-  let autoArchivedCount = deps.executor
-    .listAudit()
-    .filter(
-      (entry) =>
-        entry.source === 'autopilot' &&
-        entry.kind === 'archive_session' &&
-        entry.status === 'succeeded',
-    ).length;
+
+  function countActiveAutoArchives(): number {
+    return deps.executor
+      .listAudit()
+      .filter(
+        (entry) =>
+          entry.source === 'autopilot' &&
+          entry.kind === 'archive_session' &&
+          entry.status === 'succeeded',
+      ).length;
+  }
 
   function currentConfig(): InboxAutopilotConfig {
     const resolved = resolveInboxAutopilotConfig(deps.getConfig());
@@ -295,17 +298,19 @@ export function createInboxAutopilot(
       });
       const succeeded = results.filter((r) => r.status === 'succeeded').length;
       if (succeeded > 0) {
-        autoArchivedCount += succeeded;
         deps.onLog?.(
           `Event Inbox Autopilot auto-archived ${succeeded} merged session(s)`,
         );
       }
       lastTickAt = now();
       return results;
-    } catch {
+    } catch (err) {
       if (!controller.signal.aborted) {
         lastError = 'Autopilot tick failed';
         lastTickAt = now();
+        const reason =
+          err instanceof Error && err.name ? err.name : 'UnknownError';
+        deps.onLog?.(`Event Inbox Autopilot tick failed (${reason})`);
       }
       return [];
     } finally {
@@ -340,7 +345,7 @@ export function createInboxAutopilot(
       maxActionsPerTick: cfg.maxActionsPerTick,
       ...(lastTickAt !== undefined ? { lastTickAt } : {}),
       ...(nextTickAt !== undefined ? { nextTickAt } : {}),
-      autoArchivedCount,
+      autoArchivedCount: countActiveAutoArchives(),
       ...(lastError !== undefined ? { lastError } : {}),
     };
   }

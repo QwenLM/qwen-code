@@ -265,6 +265,38 @@
               }
             }
           }
+        },
+        "inboxAutopilot": {
+          "description": "Opt-in daemon-wide background Layer 0 auto-archive settings for Event Inbox merged pull requests. Honored from operator scopes only.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Automatically archive settled Layer 0 merged-PR sessions (idle, unwatched, no active worktree, no open PR) in the background without calling an LLM. Defaults to false.",
+              "type": "boolean",
+              "default": false
+            },
+            "intervalMs": {
+              "description": "Milliseconds between background Event Inbox Autopilot ticks (15000-3600000, default 60000).",
+              "type": "integer",
+              "default": 60000,
+              "minimum": 15000,
+              "maximum": 3600000
+            },
+            "settleMs": {
+              "description": "Minimum milliseconds after an event occurs before Autopilot may auto-archive the merged session (0-86400000, default 120000).",
+              "type": "integer",
+              "default": 120000,
+              "minimum": 0,
+              "maximum": 86400000
+            },
+            "maxActionsPerTick": {
+              "description": "Maximum Layer 0 archive actions Autopilot may execute in a single background tick (1-50, default 10).",
+              "type": "integer",
+              "default": 10,
+              "minimum": 1,
+              "maximum": 50
+            }
+          }
         }
       }
     },

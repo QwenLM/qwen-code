@@ -292,9 +292,29 @@ describe('createInboxAutopilot', () => {
     expect(autopilot.status().autoArchivedCount).toBe(1);
 
     // Undo prevents Autopilot from re-archiving s-ok on the next tick (anti-bounce)
+    // and keeps autoArchivedCount aligned with persisted non-undone audit entries
     await executor.undo(results[0]!.executionId);
+    expect(autopilot.status().autoArchivedCount).toBe(0);
     expect(await autopilot.runTick()).toEqual([]);
     expect(archiveSession).toHaveBeenCalledTimes(1);
+
+    // Tick failure logs sanitized error name via onLog and records generic lastError
+    const onLog = vi.fn();
+    const failAuto = createInboxAutopilot({
+      getConfig: () => ({ enabled: true }),
+      events: () => {
+        throw new RangeError('boom');
+      },
+      trustedWorkspaceIds: () => new Set(['w1']),
+      inspect: async () => undefined,
+      executor,
+      onLog,
+    });
+    expect(await failAuto.runTick()).toEqual([]);
+    expect(failAuto.status().lastError).toBe('Autopilot tick failed');
+    expect(onLog).toHaveBeenCalledWith(
+      'Event Inbox Autopilot tick failed (RangeError)',
+    );
   });
 
   it('caps actions per tick, enforces single-flight, fails closed on persist error, and cleans timers on stop', async () => {
