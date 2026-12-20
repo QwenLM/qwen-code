@@ -532,6 +532,7 @@ export function InboxAgent({
           <InboxAutopilotControl
             client={client}
             initialStatus={initial.autopilot}
+            audit={audit}
             onUpdated={initial.setAutopilot}
           />
         </header>

@@ -561,6 +561,37 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     }
   }
 
+  function isAutopilotSuppressed(target: {
+    workspaceId: string;
+    sessionId: string;
+    eventId: string;
+    eventVersion: string;
+  }): boolean {
+    let sawLatestForSession = false;
+    for (const entry of auditEntries) {
+      if (entry.kind !== 'archive_session') continue;
+      if (
+        entry.status === 'undone' &&
+        entry.eventId === target.eventId &&
+        entry.eventVersion === target.eventVersion
+      ) {
+        return true;
+      }
+      if (
+        !sawLatestForSession &&
+        entry.workspaceId === target.workspaceId &&
+        entry.sessionId === target.sessionId &&
+        (entry.status === 'succeeded' || entry.status === 'undone')
+      ) {
+        sawLatestForSession = true;
+        if (entry.status === 'undone') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   async function executeOne(
     actionId: string,
     modelServiceId?: string,
@@ -603,6 +634,21 @@ export function createInboxActionExecutor<TRuntime = unknown>(
 
     inFlightTargets.add(targetKey);
     try {
+      if (
+        candidate.source === 'autopilot' &&
+        isAutopilotSuppressed({
+          workspaceId: candidate.workspaceId,
+          sessionId: candidate.sessionId,
+          eventId: candidate.eventId,
+          eventVersion: candidate.eventVersion,
+        })
+      ) {
+        return finish(
+          'skipped_stale',
+          'Session was previously undone by operator',
+        );
+      }
+
       let runtime: TRuntime | undefined;
       try {
         runtime = deps.getTrustedRuntime(candidate.workspaceId);
@@ -873,35 +919,6 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       return auditEntries.map((entry) => ({ ...entry }));
     },
 
-    isAutopilotSuppressed(target: {
-      workspaceId: string;
-      sessionId: string;
-      eventId: string;
-      eventVersion: string;
-    }): boolean {
-      let sawLatestForSession = false;
-      for (const entry of auditEntries) {
-        if (entry.kind !== 'archive_session') continue;
-        if (
-          entry.status === 'undone' &&
-          entry.eventId === target.eventId &&
-          entry.eventVersion === target.eventVersion
-        ) {
-          return true;
-        }
-        if (
-          !sawLatestForSession &&
-          entry.workspaceId === target.workspaceId &&
-          entry.sessionId === target.sessionId &&
-          (entry.status === 'succeeded' || entry.status === 'undone')
-        ) {
-          sawLatestForSession = true;
-          if (entry.status === 'undone') {
-            return true;
-          }
-        }
-      }
-      return false;
-    },
+    isAutopilotSuppressed,
   };
 }

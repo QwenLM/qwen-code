@@ -7,29 +7,60 @@
 import { useEffect, useRef, useState } from 'react';
 import type {
   DaemonClient,
+  DaemonInboxAuditEntry,
   DaemonInboxAutopilotStatus,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 
+function activeAutoArchiveIds(
+  audit?: readonly DaemonInboxAuditEntry[],
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (!audit) return ids;
+  for (const entry of audit) {
+    if (
+      entry.source === 'autopilot' &&
+      entry.kind === 'archive_session' &&
+      entry.status === 'succeeded'
+    ) {
+      ids.add(entry.executionId);
+    }
+  }
+  return ids;
+}
+
 export function InboxAutopilotControl({
   client,
   initialStatus,
+  audit,
   onUpdated,
 }: {
   client: DaemonClient;
   initialStatus?: DaemonInboxAutopilotStatus;
+  audit?: readonly DaemonInboxAuditEntry[];
   onUpdated?: (status: DaemonInboxAutopilotStatus) => void;
 }) {
   const { t } = useI18n();
-  const [status, setStatus] = useState(initialStatus);
+  const auditRef = useRef(audit);
+  auditRef.current = audit;
+  const [snapshot, setSnapshot] = useState<{
+    status: DaemonInboxAutopilotStatus | undefined;
+    activeIds: ReadonlySet<string>;
+  }>(() => ({
+    status: initialStatus,
+    activeIds: activeAutoArchiveIds(audit),
+  }));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(false);
   const savingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    setStatus(initialStatus);
+    setSnapshot({
+      status: initialStatus,
+      activeIds: activeAutoArchiveIds(auditRef.current),
+    });
   }, [initialStatus]);
 
   useEffect(() => {
@@ -38,7 +69,24 @@ export function InboxAutopilotControl({
     };
   }, []);
 
+  const status = snapshot.status;
   if (!status) return null;
+
+  let undoneSinceStatus = 0;
+  if (audit && snapshot.activeIds.size > 0) {
+    for (const entry of audit) {
+      if (
+        entry.status === 'undone' &&
+        snapshot.activeIds.has(entry.executionId)
+      ) {
+        undoneSinceStatus++;
+      }
+    }
+  }
+  const displayCount = Math.max(
+    0,
+    status.autoArchivedCount - undoneSinceStatus,
+  );
 
   const canToggle = typeof client.setInboxAutopilot === 'function';
 
@@ -55,7 +103,10 @@ export function InboxAutopilotControl({
         controller.signal,
       );
       if (!controller.signal.aborted) {
-        setStatus(response.autopilot);
+        setSnapshot({
+          status: response.autopilot,
+          activeIds: activeAutoArchiveIds(auditRef.current),
+        });
         onUpdated?.(response.autopilot);
       }
     } catch {
@@ -65,19 +116,21 @@ export function InboxAutopilotControl({
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
       savingRef.current = false;
-      setSaving(false);
+      if (!controller.signal.aborted) {
+        setSaving(false);
+      }
     }
   }
 
   return (
     <div className="ms-auto flex min-w-0 items-center gap-1.5">
-      {status.autoArchivedCount > 0 && (
+      {displayCount > 0 && (
         <span
           className="hidden text-xs text-muted-foreground sm:inline"
           data-testid="inbox-autopilot-count"
         >
           {t('eventInbox.agent.autopilotCount', {
-            count: status.autoArchivedCount,
+            count: displayCount,
           })}
         </span>
       )}

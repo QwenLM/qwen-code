@@ -12,6 +12,7 @@ import {
 } from './autopilot.js';
 import { createInboxActionExecutor, InboxExecutionError } from './executor.js';
 import * as fx from './inbox-fixtures.test-helper.js';
+import { computeActionId } from './plan.js';
 import type { TriageEvent } from './triage.js';
 
 const { deferred, gh, mkEv, mkEvent, mkPr } = fx;
@@ -203,6 +204,44 @@ describe('createInboxAutopilot', () => {
         sessionId: 's-att',
         occurredAt: 100_000,
       }),
+      // Settled merged PR paired with unresolved turn_errored on same session -> blocked fail-closed
+      mkEvent({
+        id: 'err-merge',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'w1',
+        sessionId: 's-err',
+        occurredAt: 100_000,
+      }),
+      mkEvent({
+        id: 'err-sib',
+        kind: 'turn_errored',
+        workspaceId: 'w1',
+        sessionId: 's-err',
+        occurredAt: 100_000,
+      }),
+      // Settled merged PR paired with recent turn_completed within settleMs -> waits cooldown
+      mkEvent({
+        id: 'act-merge',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'w1',
+        sessionId: 's-recent-turn',
+        occurredAt: 100_000,
+      }),
+      mkEvent({
+        id: 'act-turn',
+        kind: 'turn_completed',
+        workspaceId: 'w1',
+        sessionId: 's-recent-turn',
+        occurredAt: 490_000,
+      }),
+      // Settled merged PR paired with settled benign turn_completed -> still eligible (s-ok)
+      mkEvent({
+        id: 'ok-turn',
+        kind: 'turn_completed',
+        workspaceId: 'w1',
+        sessionId: 's-ok',
+        occurredAt: 100_000,
+      }),
     ];
 
     const disabled = setup({ config: { enabled: false }, events });
@@ -333,11 +372,8 @@ describe('createInboxAutopilot', () => {
       .fn<(enabled: boolean) => Promise<void>>()
       .mockRejectedValueOnce(new Error('disk full'))
       .mockResolvedValue(undefined);
-    const { autopilot, archiveSession } = setup({
-      config: { enabled: false, intervalMs: 15_000, maxActionsPerTick: 2 },
-      events,
-      persistEnabled,
-      inspect: async ({ sessionId }) => {
+    const inspect = vi.fn(
+      async ({ sessionId }: { workspaceId: string; sessionId: string }) => {
         const idx = Number(sessionId.slice(2));
         if (idx === 0) await gate.promise;
         return mkEv({
@@ -353,6 +389,12 @@ describe('createInboxAutopilot', () => {
           ],
         });
       },
+    );
+    const { autopilot, archiveSession } = setup({
+      config: { enabled: false, intervalMs: 15_000, maxActionsPerTick: 2 },
+      events,
+      persistEnabled,
+      inspect,
     });
     autopilot.start();
 
@@ -365,10 +407,10 @@ describe('createInboxAutopilot', () => {
     expect(onStatus.enabled).toBe(true);
     expect(onStatus.nextTickAt).toBeDefined();
 
-    // External settings edit still takes effect after a UI toggle
-    let extEnabled = true;
+    // External settings edit still takes effect after a UI toggle and reconciles timers
+    let extEnabled = false;
     const extAutopilot = createInboxAutopilot({
-      getConfig: () => ({ enabled: extEnabled }),
+      getConfig: () => ({ enabled: extEnabled, intervalMs: 15_000 }),
       persistEnabled: async (next) => {
         extEnabled = next;
       },
@@ -377,12 +419,21 @@ describe('createInboxAutopilot', () => {
       inspect: async () => undefined,
       executor: setup().executor,
     });
-    await extAutopilot.setEnabled(true);
-    expect(extAutopilot.status().enabled).toBe(true);
+    extAutopilot.start();
+    expect(extAutopilot.status().nextTickAt).toBeUndefined();
+    extEnabled = true;
+    expect(extAutopilot.status()).toMatchObject({
+      enabled: true,
+      nextTickAt: expect.any(Number),
+    });
     extEnabled = false;
-    expect(extAutopilot.status().enabled).toBe(false);
+    const extOff = extAutopilot.status();
+    expect(extOff.enabled).toBe(false);
+    expect(extOff.nextTickAt).toBeUndefined();
+    await extAutopilot.stop();
 
-    // Single-flight: concurrent runTick calls share one in-flight execution
+    // Single-flight: concurrent runTick calls share one in-flight execution,
+    // and bounded inspection stops after reaching maxActionsPerTick (2 of 5)
     const p1 = autopilot.runTick();
     const p2 = autopilot.runTick();
     expect(autopilot.status().running).toBe(true);
@@ -390,6 +441,7 @@ describe('createInboxAutopilot', () => {
     const [r1, r2] = await Promise.all([p1, p2]);
     expect(r1).toHaveLength(2);
     expect(r2).toBe(r1);
+    expect(inspect).toHaveBeenCalledTimes(2);
     expect(archiveSession).toHaveBeenCalledTimes(2);
     expect(autopilot.status().autoArchivedCount).toBe(2);
 
@@ -400,5 +452,155 @@ describe('createInboxAutopilot', () => {
     await expect(autopilot.setEnabled(false)).rejects.toThrow(
       InboxExecutionError,
     );
+  });
+
+  it('reuses boot initialConfig without calling getConfig, fails closed on throwing getConfig, isolates actionId namespace, and blocks concurrent undo TOCTOU', async () => {
+    vi.useFakeTimers();
+    const getConfig = vi.fn(() => {
+      throw new Error('settings unavailable');
+    });
+    const bootOff = createInboxAutopilot({
+      initialConfig: undefined,
+      getConfig,
+      events: () => [],
+      trustedWorkspaceIds: () => new Set(['w1']),
+      inspect: async () => undefined,
+      executor: setup().executor,
+    });
+    bootOff.start();
+    expect(getConfig).not.toHaveBeenCalled();
+    // Subsequent live call fails closed without throwing
+    expect(bootOff.status().enabled).toBe(false);
+    expect(getConfig).toHaveBeenCalledTimes(1);
+    await bootOff.stop();
+
+    const getConfigOn = vi.fn(() => ({ enabled: true, intervalMs: 15_000 }));
+    const bootOn = createInboxAutopilot({
+      initialConfig: { enabled: true, intervalMs: 15_000 },
+      getConfig: getConfigOn,
+      events: () => [],
+      trustedWorkspaceIds: () => new Set(['w1']),
+      inspect: async () => undefined,
+      executor: setup().executor,
+    });
+    bootOn.start();
+    expect(getConfigOn).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(1);
+    await bootOn.stop();
+
+    // Disjoint actionId namespace: an autopilot tick does not evict a pending manual candidate
+    const ev = mkEvent({
+      id: 'shared-1',
+      kind: 'pr_merged_cleanup',
+      workspaceId: 'w1',
+      sessionId: 's-shared',
+      occurredAt: 100_000,
+    });
+    const archiveFailOnce = vi
+      .fn<
+        (
+          rt: unknown,
+          sessionId: string,
+        ) => Promise<{ ok: true } | { ok: false; reason: string }>
+      >()
+      .mockResolvedValueOnce({ ok: false, reason: 'momentarily busy' })
+      .mockResolvedValueOnce({ ok: true });
+    const shared = setup({
+      events: [ev],
+      archiveSession: archiveFailOnce,
+    });
+    const manualId = computeActionId({
+      kind: 'archive_session',
+      workspaceId: 'w1',
+      sessionId: 's-shared',
+      eventId: 'shared-1',
+      eventVersion: ev.version,
+    });
+    shared.executor.registerCandidates([
+      {
+        actionId: manualId,
+        kind: 'archive_session',
+        workspaceId: 'w1',
+        sessionId: 's-shared',
+        eventId: 'shared-1',
+        eventVersion: ev.version,
+        title: 'Manual archive',
+        reason: 'User approved',
+        issuedAt: 500_000,
+      },
+    ]);
+    const autoRes = await shared.autopilot.runTick();
+    expect(autoRes[0]).toMatchObject({ status: 'failed', source: 'autopilot' });
+    expect(autoRes[0]!.actionId).not.toBe(manualId);
+    const [manualRes] = await shared.executor.execute({
+      actionIds: [manualId],
+      confirmed: true,
+    });
+    expect(manualRes).toMatchObject({ status: 'succeeded' });
+
+    // Concurrent undo during inspect() await prevents autopilot from re-archiving
+    const inspectGate = deferred<void>();
+    const race = setup({
+      events: [ev],
+      inspect: async ({ workspaceId, sessionId }) => {
+        await inspectGate.promise;
+        return mkEv({
+          workspaceId,
+          sessionId,
+          hasWorktree: false,
+          prs: [
+            mkPr('shared-1', {
+              number: 300,
+              url: gh(300),
+              status: 'clear',
+              signal: 'merged',
+            }),
+          ],
+        });
+      },
+    });
+    // Pre-archive manually so user can undo while autopilot inspect() is suspended
+    race.executor.registerCandidates([
+      {
+        actionId: 'pre-arch',
+        kind: 'archive_session',
+        workspaceId: 'w1',
+        sessionId: 's-shared',
+        eventId: 'shared-1',
+        eventVersion: ev.version,
+        title: 'Pre-archive',
+        reason: 'test',
+        issuedAt: 500_000,
+      },
+    ]);
+    const [pre] = await race.executor.execute({
+      actionIds: ['pre-arch'],
+      confirmed: true,
+    });
+    const tickPromise = race.autopilot.runTick();
+    await race.executor.undo(pre!.executionId);
+    inspectGate.resolve();
+    expect(await tickPromise).toEqual([]);
+    expect(race.archiveSession).toHaveBeenCalledTimes(1);
+
+    // Toggle Off -> On while a tick is in flight re-arms the timer once the tick settles
+    const rearmGate = deferred<void>();
+    const rearm = setup({
+      config: { enabled: true, intervalMs: 15_000 },
+      events: [ev],
+      persistEnabled: async () => undefined,
+      inspect: async ({ workspaceId, sessionId }) => {
+        await rearmGate.promise;
+        return mkEv({ workspaceId, sessionId, hasWorktree: true });
+      },
+    });
+    rearm.autopilot.start();
+    const flying = rearm.autopilot.runTick();
+    await rearm.autopilot.setEnabled(false);
+    await rearm.autopilot.setEnabled(true);
+    rearmGate.resolve();
+    await flying;
+    expect(rearm.autopilot.status().nextTickAt).toBeDefined();
+    await rearm.autopilot.stop();
   });
 });

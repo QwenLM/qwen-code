@@ -147,12 +147,15 @@ describe('InboxAgent Autopilot UI', () => {
     await screen.findByTestId('inbox-autopilot-error');
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
 
-    // Existing Undo still works on autopilot audit entry
+    // Existing Undo still works on autopilot audit entry and decrements header count immediately
     fireEvent.click(screen.getByTestId('inbox-audit-undo-ex-auto-1'));
     await waitFor(() =>
       expect(
         screen.getByTestId('inbox-audit-status-ex-auto-1').textContent,
       ).toBe('Undone'),
+    );
+    expect(screen.getByTestId('inbox-autopilot-count').textContent).toBe(
+      '3 auto-archived',
     );
     expect(undoInboxAction).toHaveBeenCalledWith(
       { executionId: 'ex-auto-1' },

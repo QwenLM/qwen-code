@@ -50,6 +50,7 @@ export interface InboxAgentDeps {
   executorDeps?: InboxExecutorDeps<WorkspaceRuntime>;
   inspectorOptions?: InboxRuntimeInspectorOptions;
   autopilot?: {
+    initialConfig?: Partial<InboxAutopilotConfig> | undefined;
     getConfig: () => Partial<InboxAutopilotConfig> | undefined;
     persistEnabled?: (enabled: boolean) => Promise<void>;
     isClosing?: () => boolean;

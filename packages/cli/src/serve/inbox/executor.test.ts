@@ -928,6 +928,22 @@ describe('createInboxActionExecutor', () => {
       }),
     ).toBe(true);
 
+    // Direct executor-level TOCTOU guard: a pre-registered autopilot candidate for a
+    // suppressed session/event is rejected with skipped_stale inside executeOne
+    reg(
+      ex2,
+      c('auto-race', 's1', {
+        eventId: 'evt-1',
+        eventVersion: 'v1',
+        source: 'autopilot',
+      }),
+    );
+    const [rRace] = await run(ex2, ['auto-race']);
+    expect(rRace).toMatchObject({
+      status: 'skipped_stale',
+      source: 'autopilot',
+    });
+
     // Manual archive still works and clears session-level suppression for future new events,
     // while keeping the previously undone (evt-1, v1) suppressed
     reg(

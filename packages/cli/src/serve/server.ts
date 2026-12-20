@@ -3203,6 +3203,7 @@ export function createServeApp(
           : {}),
       }),
       autopilot: {
+        initialConfig: liveSettingsAtBoot?.serve?.inboxAutopilot,
         getConfig: () => loadLiveSettings().serve?.inboxAutopilot,
         ...(deps.persistSetting
           ? {

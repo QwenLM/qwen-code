@@ -55,6 +55,8 @@ export type InboxAutopilotInspector = (target: {
 }) => Promise<InboxSessionEvidence | undefined>;
 
 export interface InboxAutopilotDeps {
+  /** Optional boot-time snapshot reused by start() so daemon startup avoids extra disk reads. */
+  initialConfig?: Partial<InboxAutopilotConfig> | undefined;
   getConfig: () => Partial<InboxAutopilotConfig> | undefined;
   persistEnabled?: (enabled: boolean) => Promise<void>;
   events: () => readonly TriageEvent[];
@@ -67,6 +69,13 @@ export interface InboxAutopilotDeps {
   now?: () => number;
   onLog?: (message: string) => void;
 }
+
+const AUTOPILOT_BENIGN_SIBLING_KINDS = new Set([
+  'pr_merged_cleanup',
+  'turn_completed',
+  'sub_session_completed',
+  'session_idle_resident',
+]);
 
 export interface InboxAutopilotHandle {
   start(): void;
@@ -121,9 +130,11 @@ export function createInboxAutopilot(
   const now = deps.now ?? Date.now;
   let stopped = false;
   let started = false;
-  let lastObservedConfigEnabled = resolveInboxAutopilotConfig(
-    deps.getConfig(),
-  ).enabled;
+  let bootSnapshotPending = Object.prototype.hasOwnProperty.call(
+    deps,
+    'initialConfig',
+  );
+  let lastObservedConfigEnabled: boolean | undefined;
   let enabledOverride: boolean | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let nextTickAt: number | undefined;
@@ -144,12 +155,27 @@ export function createInboxAutopilot(
       ).length;
   }
 
+  function readRawConfig(): Partial<InboxAutopilotConfig> | undefined {
+    if (bootSnapshotPending) {
+      bootSnapshotPending = false;
+      return deps.initialConfig;
+    }
+    try {
+      return deps.getConfig();
+    } catch {
+      return undefined;
+    }
+  }
+
   function currentConfig(): InboxAutopilotConfig {
-    const resolved = resolveInboxAutopilotConfig(deps.getConfig());
-    if (resolved.enabled !== lastObservedConfigEnabled) {
-      lastObservedConfigEnabled = resolved.enabled;
+    const resolved = resolveInboxAutopilotConfig(readRawConfig());
+    if (
+      lastObservedConfigEnabled !== undefined &&
+      resolved.enabled !== lastObservedConfigEnabled
+    ) {
       enabledOverride = undefined;
     }
+    lastObservedConfigEnabled = resolved.enabled;
     return enabledOverride !== undefined
       ? { ...resolved, enabled: enabledOverride }
       : resolved;
@@ -163,17 +189,15 @@ export function createInboxAutopilot(
     nextTickAt = undefined;
   }
 
-  function scheduleNext(intervalMs: number): void {
+  function scheduleNext(cfg: InboxAutopilotConfig): void {
     clearTimer();
-    if (stopped || !started || deps.isClosing?.()) return;
-    const cfg = currentConfig();
-    if (!cfg.enabled) return;
-    nextTickAt = now() + intervalMs;
+    if (stopped || !started || deps.isClosing?.() || !cfg.enabled) return;
+    nextTickAt = now() + cfg.intervalMs;
     timer = setTimeout(() => {
       timer = undefined;
       nextTickAt = undefined;
       void runTick();
-    }, intervalMs);
+    }, cfg.intervalMs);
     timer.unref?.();
   }
 
@@ -187,11 +211,24 @@ export function createInboxAutopilot(
     try {
       const trusted = deps.trustedWorkspaceIds();
       const events = dedupeInboxEvents(deps.events());
-      const prefiltered = events.filter((event) => {
-        if (event.kind !== 'pr_merged_cleanup') return false;
-        if (!event.workspaceId || !event.sessionId) return false;
-        if (!trusted.has(event.workspaceId)) return false;
-        if (tickNow - event.occurredAt < cfg.settleMs) return false;
+      const blockedTargets = new Set<string>();
+      for (const event of events) {
+        if (!event.workspaceId || !event.sessionId) continue;
+        if (
+          !AUTOPILOT_BENIGN_SIBLING_KINDS.has(event.kind) ||
+          tickNow - event.occurredAt < cfg.settleMs
+        ) {
+          blockedTargets.add(`${event.workspaceId}\0${event.sessionId}`);
+        }
+      }
+
+      const eventsByTarget = new Map<string, TriageEvent[]>();
+      for (const event of events) {
+        if (event.kind !== 'pr_merged_cleanup') continue;
+        if (!event.workspaceId || !event.sessionId) continue;
+        if (!trusted.has(event.workspaceId)) continue;
+        const targetKey = `${event.workspaceId}\0${event.sessionId}`;
+        if (blockedTargets.has(targetKey)) continue;
         if (
           deps.executor.isAutopilotSuppressed({
             workspaceId: event.workspaceId,
@@ -200,11 +237,13 @@ export function createInboxAutopilot(
             eventVersion: event.version,
           })
         ) {
-          return false;
+          continue;
         }
-        return true;
-      });
-      if (prefiltered.length === 0) {
+        const bucket = eventsByTarget.get(targetKey);
+        if (bucket) bucket.push(event);
+        else eventsByTarget.set(targetKey, [event]);
+      }
+      if (eventsByTarget.size === 0) {
         lastTickAt = now();
         return [];
       }
@@ -216,68 +255,69 @@ export function createInboxAutopilot(
         lastTickAt = now();
         return [];
       }
-      const evidenceByTarget = new Map<
-        string,
-        InboxSessionEvidence | undefined
-      >();
-      const evidenceByEventId = new Map<string, InboxSessionEvidence>();
-      for (const event of prefiltered) {
+
+      const candidates: InboxActionCandidate[] = [];
+      for (const targetEvents of eventsByTarget.values()) {
         if (controller.signal.aborted || stopped || deps.isClosing?.()) {
           return [];
         }
-        const workspaceId = event.workspaceId!;
-        const sessionId = event.sessionId!;
-        const targetKey = `${workspaceId}\0${sessionId}`;
-        if (!evidenceByTarget.has(targetKey)) {
-          try {
-            const ev = await inspect({
+        const first = targetEvents[0]!;
+        const workspaceId = first.workspaceId!;
+        const sessionId = first.sessionId!;
+        let ev: InboxSessionEvidence | undefined;
+        try {
+          ev = await inspect({
+            workspaceId,
+            sessionId,
+            signal: controller.signal,
+          });
+        } catch {
+          if (controller.signal.aborted) return [];
+          ev = undefined;
+        }
+        if (controller.signal.aborted || stopped || deps.isClosing?.()) {
+          return [];
+        }
+        if (!ev) continue;
+
+        const evidenceByEventId = new Map<string, InboxSessionEvidence>();
+        for (const event of targetEvents) {
+          evidenceByEventId.set(event.id, ev);
+        }
+        const clustered = clusterInboxEvents(targetEvents, evidenceByEventId);
+        const eligible = clustered.autoCleanEvents.find(
+          (event) =>
+            event.workspaceId === workspaceId &&
+            event.sessionId === sessionId &&
+            trusted.has(workspaceId) &&
+            !deps.executor.isAutopilotSuppressed({
               workspaceId,
               sessionId,
-              signal: controller.signal,
-            });
-            evidenceByTarget.set(targetKey, ev);
-          } catch {
-            if (controller.signal.aborted) return [];
-            evidenceByTarget.set(targetKey, undefined);
-          }
-        }
-        const ev = evidenceByTarget.get(targetKey);
-        if (ev) evidenceByEventId.set(event.id, ev);
-      }
+              eventId: event.id,
+              eventVersion: event.version,
+            }),
+        );
+        if (!eligible) continue;
 
-      if (controller.signal.aborted || stopped || deps.isClosing?.()) {
-        return [];
-      }
-
-      const clustered = clusterInboxEvents(prefiltered, evidenceByEventId);
-      const seenTargets = new Set<string>();
-      const candidates: InboxActionCandidate[] = [];
-      const issuedAt = now();
-      for (const event of clustered.autoCleanEvents) {
-        if (!event.workspaceId || !event.sessionId) continue;
-        if (!trusted.has(event.workspaceId)) continue;
-        const targetKey = `${event.workspaceId}\0${event.sessionId}`;
-        if (seenTargets.has(targetKey)) continue;
-        seenTargets.add(targetKey);
-        const actionId = computeActionId({
+        const actionId = `auto:${computeActionId({
           kind: 'archive_session',
-          workspaceId: event.workspaceId,
-          sessionId: event.sessionId,
-          eventId: event.id,
-          eventVersion: event.version,
-        });
+          workspaceId,
+          sessionId,
+          eventId: eligible.id,
+          eventVersion: eligible.version,
+        })}`;
         candidates.push({
           actionId,
           kind: 'archive_session',
-          workspaceId: event.workspaceId,
-          sessionId: event.sessionId,
-          eventId: event.id,
-          eventVersion: event.version,
+          workspaceId,
+          sessionId,
+          eventId: eligible.id,
+          eventVersion: eligible.version,
           source: 'autopilot',
           title: 'Auto-archive merged session',
           reason:
             'Merged pull request with idle session and no active worktree',
-          issuedAt,
+          issuedAt: now(),
         });
         if (candidates.length >= cfg.maxActionsPerTick) break;
       }
@@ -317,9 +357,6 @@ export function createInboxAutopilot(
       if (inFlightController === controller) {
         inFlightController = undefined;
       }
-      if (!stopped && started && currentConfig().enabled) {
-        scheduleNext(currentConfig().intervalMs);
-      }
     }
   }
 
@@ -328,15 +365,32 @@ export function createInboxAutopilot(
     if (stopped || !currentConfig().enabled || deps.isClosing?.()) {
       return Promise.resolve([]);
     }
+    let settled = false;
     const p = executeTick().finally(() => {
+      settled = true;
       if (inFlight === p) inFlight = undefined;
+      if (!stopped && started && timer === undefined) {
+        const nextCfg = currentConfig();
+        if (nextCfg.enabled) {
+          scheduleNext(nextCfg);
+        }
+      }
     });
-    inFlight = p;
+    if (!settled) {
+      inFlight = p;
+    }
     return p;
   }
 
   function status(): InboxAutopilotStatus {
     const cfg = currentConfig();
+    if (started && !stopped && !deps.isClosing?.()) {
+      if (cfg.enabled && timer === undefined && inFlight === undefined) {
+        scheduleNext(cfg);
+      } else if (!cfg.enabled && timer !== undefined) {
+        clearTimer();
+      }
+    }
     return {
       enabled: cfg.enabled,
       running: inFlight !== undefined,
@@ -356,7 +410,7 @@ export function createInboxAutopilot(
       started = true;
       const cfg = currentConfig();
       if (cfg.enabled) {
-        scheduleNext(cfg.intervalMs);
+        scheduleNext(cfg);
       }
     },
 
@@ -383,14 +437,14 @@ export function createInboxAutopilot(
           );
         }
         await deps.persistEnabled(enabled);
-        lastObservedConfigEnabled = resolveInboxAutopilotConfig(
-          deps.getConfig(),
-        ).enabled;
+        bootSnapshotPending = false;
+        const fresh = resolveInboxAutopilotConfig(readRawConfig());
+        lastObservedConfigEnabled = fresh.enabled;
         enabledOverride = enabled;
         lastError = undefined;
         if (enabled) {
           if (started && !inFlight) {
-            scheduleNext(currentConfig().intervalMs);
+            scheduleNext({ ...fresh, enabled: true });
           }
         } else {
           clearTimer();
