@@ -830,6 +830,8 @@ describe('serve fast path argument parsing', () => {
       ['managed-only', ['--managed-only']],
       ['managed-data-dir', ['--managed-data-dir', '/tmp/qwen-managed-data']],
       ['managed-approval-mode', ['--managed-approval-mode', 'auto-edit']],
+      ['managed-harness-workers', ['--managed-harness-workers', '2']],
+      ['managed-remote-nodes', ['--managed-remote-nodes']],
       [
         'managed-web-config',
         ['--managed-web-config', '/etc/qwen-web/gateway.json'],
@@ -978,6 +980,8 @@ describe('serve fast path argument parsing', () => {
       'managed-only',
       'managed-data-dir',
       'managed-approval-mode',
+      'managed-harness-workers',
+      'managed-remote-nodes',
       'managed-web-config',
       'profile',
       'hosted-harness-capability-digest',
