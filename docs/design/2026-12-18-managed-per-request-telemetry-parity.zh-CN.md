@@ -122,7 +122,7 @@ Web Shell 在 Legacy Daemon 会话与 Managed Agent 会话间复用了同一套�
    - `managed-model-statistics.test.ts` 与 `managed-session-diagnostics.test.ts` 验证既有 `managed-model-statistics-v1.fixtures.json`（零改动通过）与新增 `managed-model-statistics-v2.fixtures.json`、v1 -> v2 升级、与 `uiTelemetry.ts` 一致的输出速度累加公式以及 `turnId`/`attemptId` 透传。
 2. **Java 验证：**
    - `ManagedModelDiagnosticsTest` 校验 v1 与 v2 两套共享夹具。
-   - `ManagedModelAttemptProjectionTest` 验证幂等投影、批量去重、v1 -> v2 升级、v2 -> v1 拒绝、超过 20 条观测完整保留并分页、`turnId`/`source` 过滤、游标篡改拒绝，以及 `ManagedModelHistoryAggregator` 聚合结果。
+   - `ManagedModelAttemptProjectionTest` 验证幂等投影、批量去重、分块批量资源读取、v1 -> v2 升级（含 v1 模型名解析）、v2 -> v1 拒绝、超过 20 条观测完整保留并分页、`turnId`/`source` 过滤以及 keyset 分页压缩时间戳扫描；`ManagedModelHistoryAggregatorTest` 直接验证截断上限、失败类型分类、回合合并与分钟标记。
    - `ManagedSessionDiagnosticsServiceTest` 使用 `OpenApiContract` 校验 `ManagedDiagnosticStats` 与 `ManagedDiagnosticModelAttemptsPage`，覆盖先鉴权后读库、`promptCount`、`recentSamples`、`recentFailures`、`failuresByKind` 与 `usageHistory`。
    - `SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`OpenApiContractTest`、`ModuleArchitectureTest`、`ClassSizeRatchetTest` 及双 Checkstyle（`checkstyle:check`、`checkstyle:check@runtime-broker-checkstyle`）全部通过。
    - 在真实 MySQL（`READ-COMMITTED`）上验证 `hosted_model_attempts` 分页与 `ma_turn` 索引查询。

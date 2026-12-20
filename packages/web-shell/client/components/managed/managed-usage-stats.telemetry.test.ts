@@ -416,4 +416,182 @@ describe('managed-usage-stats P0-2 telemetry parity', () => {
       0,
     );
   });
+
+  it('refines per-model and overflow HTTP failures independently in multi-model sessions', () => {
+    const base = diagnosticStats.statistics!;
+    const modelAKey = 'a'.repeat(64);
+    const modelBKey = 'b'.repeat(64);
+    const overflowKey = 'c'.repeat(64);
+    const makeBucket = (http: number, timeout: number) => ({
+      ...base.totals,
+      requests: {
+        total: http + timeout + 1,
+        success: 1,
+        error: http + timeout,
+        cancelled: 0,
+        interrupted: 0,
+      },
+      failures: { http, transport: 0, timeout, other: 0 },
+    });
+    const multi: ManagedDiagnosticStats = {
+      ...diagnosticStats,
+      recentFailures: [
+        {
+          executionId: '00000000-0000-4000-8000-000000000101',
+          at: 1_766_000_010_000,
+          source: 'main',
+          model: 'model-a',
+          modelKey: modelAKey,
+          turnId: 'turn-1',
+          outcome: 'error',
+          failureKind: 'http',
+          statusCode: 429,
+          kind: 'http_429',
+        },
+        {
+          executionId: '00000000-0000-4000-8000-000000000102',
+          at: 1_766_000_020_000,
+          source: 'main',
+          model: 'model-overflow',
+          modelKey: overflowKey,
+          turnId: 'turn-1',
+          outcome: 'error',
+          failureKind: 'http',
+          statusCode: 503,
+          kind: 'http_503',
+        },
+      ],
+      failuresByKind: { http_429: 1, http_503: 1, timeout: 1 },
+      statistics: {
+        ...base,
+        models: [
+          {
+            key: modelAKey,
+            name: 'model-a',
+            nameTruncated: false,
+            metrics: makeBucket(1, 0),
+          },
+          {
+            key: modelBKey,
+            name: 'model-b',
+            nameTruncated: false,
+            metrics: makeBucket(0, 1),
+          },
+        ],
+        overflow: makeBucket(1, 0),
+        recent: [],
+      },
+    };
+    const panel = managedDiagnosticStatsToPanelSnapshot(multi);
+    expect(panel.models[modelAKey]?.failures?.byKind).toEqual({ '429': 1 });
+    expect(panel.models[modelBKey]?.failures?.byKind).toEqual({ timeout: 1 });
+    expect(panel.models.overflow?.failures?.byKind).toEqual({ '503': 1 });
+  });
+
+  it('keeps self telemetry when subtree rollup has zero children and withholds it when children are included', () => {
+    const base = diagnosticStats.statistics!;
+    const modelKey = base.models[0]!.key;
+    const sample1 = {
+      executionId: '00000000-0000-4000-8000-000000000200',
+      source: 'main' as const,
+      modelKey,
+      startedAt: 1_766_000_000_000,
+      at: 1_766_000_001_000,
+      outcome: 'success' as const,
+      durationMs: 1_000,
+      ttftMs: 200,
+      generationMs: 800,
+      firstVisibleOffsetMs: 220,
+      model: 'qwen-test',
+      turnId: 'turn-1',
+      attemptId: 'att-1',
+      inputTokens: 100,
+      outputTokens: 50,
+      cachedTokens: 20,
+      thoughtsTokens: 0,
+      totalTokens: 150,
+      failureKind: null,
+      statusCode: null,
+      backoffRetryOrdinal: 0,
+    };
+    const sample2 = {
+      ...sample1,
+      executionId: '00000000-0000-4000-8000-000000000201',
+      startedAt: 1_766_000_002_000,
+      at: 1_766_000_003_000,
+    };
+    const withRollup = (
+      childSessionsIncluded: number,
+    ): ManagedDiagnosticStats => ({
+      ...diagnosticStats,
+      promptCount: 2,
+      recentSamples: [sample1, sample2],
+      recentSamplesTruncated: false,
+      recentFailures: [
+        {
+          executionId: '00000000-0000-4000-8000-000000000202',
+          at: 1_766_000_020_000,
+          source: 'main',
+          model: 'qwen-test',
+          modelKey,
+          turnId: 'turn-1',
+          outcome: 'error',
+          failureKind: 'http',
+          statusCode: 429,
+          kind: 'http_429',
+        },
+      ],
+      failuresByKind: { http_429: 1 },
+      usageHistory: {
+        truncated: false,
+        minutes: [
+          {
+            startMs: 1_766_000_000_000,
+            requests: 2,
+            errors: 0,
+            durationMs: 1_000,
+            cacheInput: 100,
+            cached: 50,
+            contextTokens: 100,
+            retry: false,
+            compression: false,
+            modelChange: false,
+          },
+        ],
+        turns: [
+          {
+            turnId: 'turn-1',
+            startMs: 1_766_000_000_000,
+            requests: 2,
+            errors: 0,
+            slowestMs: 500,
+          },
+        ],
+      },
+      rollup: {
+        scope: 'subtree',
+        availability: 'available',
+        childSessionsIncluded,
+        childSessionsOmitted: 0,
+        truncated: false,
+        coverageReasons: [],
+        sources: [],
+        statistics: { ...base, recent: [sample1] },
+      },
+    });
+    const zeroChildren = managedDiagnosticStatsToPanelSnapshot(
+      withRollup(0),
+      undefined,
+      { includeChildren: true },
+    );
+    expect(zeroChildren.usageHistory?.turns).toHaveLength(1);
+    expect(zeroChildren.models[modelKey]?.timingSamples).toHaveLength(2);
+    const withChild = managedDiagnosticStatsToPanelSnapshot(
+      withRollup(1),
+      undefined,
+      { includeChildren: true },
+    );
+    expect(withChild.usageHistory).toBeUndefined();
+    expect(withChild.models[modelKey]?.timingSamples).toHaveLength(1);
+  });
 });

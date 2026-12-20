@@ -3,7 +3,9 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedModelDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.repository.ManagedModelAttemptStore;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.fasterxml.jackson.databind.JsonNode;
+import org.apache.commons.codec.digest.DigestUtils;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -18,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 
 import static com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore.readBody;
+import static com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore.rejected;
 import static com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore.require;
 
 @Repository
@@ -26,15 +29,13 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
     private static final int MAX_PAGE_BYTES = 1024 * 1024 - 16 * 1024;
     private static final int MAX_PROJECTION_BYTES = 65_536;
     private static final int LOOKUP_CHUNK = 200;
+    private static final int RESOURCE_BATCH = 64;
     private static final int MAX_COMPACTION_BATCH = 64;
     private static final int MAX_COMPACTION_SCAN = 512;
     private final JdbcTemplate jdbc;
-    private final JdbcManagedExtensionRecordStore recordStore;
 
-    public JdbcManagedModelAttemptStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
-            JdbcManagedExtensionRecordStore recordStore) {
+    public JdbcManagedModelAttemptStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
         this.jdbc = jdbc;
-        this.recordStore = recordStore;
     }
 
     @Override
@@ -71,29 +72,39 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
         String lastKey = beforeExecutionId;
         boolean more = false;
         boolean partial = false;
-        for (AttemptRow row : rows) {
-            StoredResource resource = recordStore.readResource(tenantId, sessionId, row.resourceId());
-            require(ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND.equals(resource.kind())
-                            && resource.schemaVersion() == 1 && resource.byteLength() <= MAX_PROJECTION_BYTES,
-                    "Invalid model attempt projection resource.");
-            JsonNode body = readBody(resource);
-            ManagedModelDiagnostics.requireAttemptRecord(body);
-            if (source == null || source.equals(body.get("source").textValue())) {
-                if (items.size() == limit) {
-                    more = true;
-                    break;
+        for (int from = 0; from < rows.size() && !more; ) {
+            int sliceSize = (from == 0 && source == null)
+                    ? Math.min(rows.size(), limit + 1)
+                    : Math.min(rows.size() - from, RESOURCE_BATCH);
+            int to = from + sliceSize;
+            Map<String, JournalStoreRows.ResourceRow> fetched = fetchResourceRows(tenantId, sessionId,
+                    rows.subList(from, to).stream().map(AttemptRow::resourceId).toList());
+            for (int index = from; index < to; index++) {
+                AttemptRow row = rows.get(index);
+                StoredResource resource = toVerifiedResource(fetched, row.resourceId());
+                require(ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND.equals(resource.kind())
+                                && resource.schemaVersion() == 1 && resource.byteLength() <= MAX_PROJECTION_BYTES,
+                        "Invalid model attempt projection resource.");
+                JsonNode body = readBody(resource);
+                ManagedModelDiagnostics.requireAttemptRecord(body);
+                if (source == null || source.equals(body.get("source").textValue())) {
+                    if (items.size() == limit) {
+                        more = true;
+                        break;
+                    }
+                    if (bytes + resource.byteLength() > MAX_PAGE_BYTES) {
+                        more = true;
+                        partial = true;
+                        break;
+                    }
+                    items.add(body);
+                    bytes += Math.toIntExact(resource.byteLength());
                 }
-                if (bytes + resource.byteLength() > MAX_PAGE_BYTES) {
-                    more = true;
-                    partial = true;
-                    break;
-                }
-                items.add(body);
-                bytes += Math.toIntExact(resource.byteLength());
+                checked++;
+                lastTime = row.createdAt();
+                lastKey = row.recordId();
             }
-            checked++;
-            lastTime = row.createdAt();
-            lastKey = row.recordId();
+            from = to;
         }
         if (!more && checked == MAX_PAGE_SCAN) {
             more = true;
@@ -113,14 +124,13 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
                         + " ORDER BY gmt_create DESC, record_id DESC LIMIT ?",
                 (row, index) -> new AttemptRow(row.getString(1), row.getLong(2), row.getString(3), row.getLong(4)),
                 tenantId, sessionId, ManagedModelDiagnostics.ATTEMPTS_DOMAIN, upperSequence, fetchLimit);
-        List<JsonNode> items = new ArrayList<>();
-        boolean truncated = false;
-        for (AttemptRow row : rows) {
-            if (items.size() == capped) {
-                truncated = true;
-                break;
-            }
-            StoredResource resource = recordStore.readResource(tenantId, sessionId, row.resourceId());
+        boolean truncated = rows.size() > capped;
+        List<AttemptRow> kept = truncated ? rows.subList(0, capped) : rows;
+        Map<String, JournalStoreRows.ResourceRow> fetched = fetchResourceRows(tenantId, sessionId,
+                kept.stream().map(AttemptRow::resourceId).toList());
+        List<JsonNode> items = new ArrayList<>(kept.size());
+        for (AttemptRow row : kept) {
+            StoredResource resource = toVerifiedResource(fetched, row.resourceId());
             require(ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND.equals(resource.kind())
                             && resource.schemaVersion() == 1 && resource.byteLength() <= MAX_PROJECTION_BYTES,
                     "Invalid model attempt projection resource.");
@@ -187,9 +197,11 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
             if (rows.isEmpty()) {
                 break;
             }
+            Map<String, JournalStoreRows.ResourceRow> fetched = fetchResourceRows(tenantId, sessionId,
+                    rows.stream().map(CompactionRow::resourceId).toList());
             for (CompactionRow row : rows) {
                 scanned++;
-                StoredResource resource = recordStore.readResource(tenantId, sessionId, row.resourceId());
+                StoredResource resource = toVerifiedResource(fetched, row.resourceId());
                 if (resource.byteLength() <= MAX_PROJECTION_BYTES
                         && "compressed".equals(readBody(resource).path("outcome").textValue())) {
                     timestamps.add(row.settledAt());
@@ -233,6 +245,51 @@ public class JdbcManagedModelAttemptStore implements ManagedModelAttemptStore {
                 "SELECT prompt_id FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
                 String.class, tenantId, sessionId, turnId);
         return found.isEmpty() ? null : found.get(0);
+    }
+
+    private Map<String, JournalStoreRows.ResourceRow> fetchResourceRows(
+            String tenantId, String sessionId, Collection<String> resourceIds) {
+        Map<String, JournalStoreRows.ResourceRow> result = new HashMap<>();
+        List<String> distinct = resourceIds.stream().filter(Objects::nonNull).distinct().toList();
+        for (int from = 0; from < distinct.size(); from += LOOKUP_CHUNK) {
+            List<String> chunk = distinct.subList(from, Math.min(distinct.size(), from + LOOKUP_CHUNK));
+            List<Object> args = new ArrayList<>(chunk.size() + 2);
+            args.add(tenantId);
+            args.add(sessionId);
+            args.addAll(chunk);
+            List<JournalStoreRows.ResourceRow> rows = jdbc.query(
+                    "SELECT " + ManagedSchemaProjection.RESOURCE.columns()
+                            + " FROM ma_resource WHERE tenant_id = ? AND session_id = ?"
+                            + " AND resource_id IN (" + String.join(", ", Collections.nCopies(chunk.size(), "?")) + ")"
+                            + " AND (state = 'REFERENCED' OR state = 'PUBLISHED')"
+                            + " AND storage_kind = 'MYSQL_INLINE' AND object_key IS NULL"
+                            + " AND object_version_id IS NULL AND encryption_key_id IS NULL"
+                            + " AND (capture_state IS NULL OR capture_state = 'VERIFIED')"
+                            + " AND deletion_operation_ref IS NULL",
+                    (row, index) -> JournalStoreRows.resourceRow(row), args.toArray());
+            for (JournalStoreRows.ResourceRow candidate : rows) {
+                if ("REFERENCED".equals(candidate.state())
+                        || JournalStoreRows.settledPublishedConfiguration(candidate)) {
+                    result.put(candidate.resourceId(), candidate);
+                }
+            }
+        }
+        return result;
+    }
+
+    private static StoredResource toVerifiedResource(
+            Map<String, JournalStoreRows.ResourceRow> fetched, String resourceId) {
+        JournalStoreRows.ResourceRow resource = fetched.get(resourceId);
+        if (resource == null) {
+            throw rejected("Missing committed MCP resource.");
+        }
+        require(resource.bytes() != null
+                        && resource.bytes().length == resource.byteLength()
+                        && DigestUtils.sha256Hex(resource.bytes()).equals(resource.digest()),
+                "The committed MCP resource is corrupt.");
+        return new StoredResource(resource.resourceId(), resource.kind(),
+                resource.schemaVersion(), resource.byteLength(),
+                resource.digest(), resource.bytes());
     }
 
     private record AttemptRow(String resourceId, long createdAt, String recordId, long firstSequence) { }

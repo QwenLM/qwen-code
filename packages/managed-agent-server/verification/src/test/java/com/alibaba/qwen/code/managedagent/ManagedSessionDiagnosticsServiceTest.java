@@ -10,11 +10,14 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedModelAttemptStore.Re
 import com.alibaba.qwen.code.managedagent.repository.ManagedModelAttemptStore.TurnWindow;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 
@@ -220,5 +223,97 @@ class ManagedSessionDiagnosticsServiceTest {
                 .isEmpty();
         verify(attempts, never()).listAttempts(eq("tenant"), eq("session"), eq("turn_unknown"), isNull(),
                 eq(20L), isNull(), isNull(), eq(5));
+    }
+
+    @Test
+    void roundTripsAttemptCursorAndMarksPartialPages() throws Exception {
+        var mapper = new ObjectMapper();
+        ObjectNode first = mapper.readTree(VerificationFixtures.moduleRoot()
+                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
+                .get("valid").get(0).get("body").at("/statistics/recent/0").deepCopy();
+        ObjectNode second = first.deepCopy()
+                .put("executionId", "22222222-2222-4222-8222-222222222222")
+                .put("at", 1766000001000L);
+        var session = mock(SessionRecord.class);
+        when(session.sessionId()).thenReturn("session");
+        when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(session);
+        when(records.diagnosticReadRevision("tenant", "session")).thenReturn("25");
+        when(records.diagnosticCommittedSequence("tenant", "session")).thenReturn("25");
+        when(attempts.publicTurnIds(eq("tenant"), eq("session"), anyCollection()))
+                .thenReturn(Map.of("turn-1", "turn_pub_1"));
+        when(attempts.listAttempts("tenant", "session", null, "main", 25L, null, null, 1))
+                .thenReturn(new AttemptPage(List.of(first), true, true,
+                        1766000002450L, "11111111-1111-4111-8111-111111111111"));
+        when(attempts.listAttempts("tenant", "session", null, "main", 25L,
+                1766000002450L, "11111111-1111-4111-8111-111111111111", 1))
+                .thenReturn(new AttemptPage(List.of(second), false, false,
+                        1766000001000L, "22222222-2222-4222-8222-222222222222"));
+
+        JsonNode page1 = service.modelAttempts("tenant", "actor", "session", null, "main", null, 1);
+        assertThat(page1.path("availability").asText()).isEqualTo("partial");
+        assertThat(page1.path("coverageReasons").get(0).asText()).isEqualTo("page_budget_exhausted");
+        String nextCursor = page1.path("nextCursor").asText();
+        assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticModelAttemptsPage", page1))
+                .isEmpty();
+
+        JsonNode page2 = service.modelAttempts("tenant", "actor", "session", null, "main", nextCursor, 1);
+        assertThat(page2.path("availability").asText()).isEqualTo("available");
+        assertThat(page2.path("hasMore").asBoolean()).isFalse();
+        assertThat(page2.path("items").get(0).path("executionId").asText())
+                .isEqualTo("22222222-2222-4222-8222-222222222222");
+        assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticModelAttemptsPage", page2))
+                .isEmpty();
+        verify(attempts).listAttempts("tenant", "session", null, "main", 25L,
+                1766000002450L, "11111111-1111-4111-8111-111111111111", 1);
+    }
+
+    @Test
+    void handlesAbsentHeadEmptyFirstPageAndRejectsInvalidAttemptInputs() throws Exception {
+        var workspace = mock(ContextBinding.class);
+        var bound = mock(SessionRecord.class);
+        when(bound.sessionId()).thenReturn("bound");
+        when(bound.workspace()).thenReturn(workspace);
+        var unbound = mock(SessionRecord.class);
+        when(unbound.sessionId()).thenReturn("unbound");
+        when(unbound.workspace()).thenReturn(null);
+        when(sessions.requireReadableSession("tenant", "actor", "bound")).thenReturn(bound);
+        when(sessions.requireReadableSession("tenant", "actor", "unbound")).thenReturn(unbound);
+
+        // head == null: not_recorded for bound sessions, unsupported for unbound, rejects cursor.
+        JsonNode boundAbsent = service.modelAttempts("tenant", "actor", "bound", null, null, null, 10);
+        assertThat(boundAbsent.path("availability").asText()).isEqualTo("not_recorded");
+        assertThat(boundAbsent.path("coverageReasons").get(0).asText()).isEqualTo("not_recorded");
+        JsonNode unboundAbsent = service.modelAttempts("tenant", "actor", "unbound", null, null, null, 10);
+        assertThat(unboundAbsent.path("availability").asText()).isEqualTo("unsupported");
+        assertThat(unboundAbsent.path("coverageReasons")).isEmpty();
+        assertThatThrownBy(() -> service.modelAttempts("tenant", "actor", "bound", null, null, "any-cursor", 10))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("cursor");
+
+        // Empty unfiltered first page when head exists.
+        when(records.diagnosticReadRevision("tenant", "bound")).thenReturn("10");
+        when(records.diagnosticCommittedSequence("tenant", "bound")).thenReturn("10");
+        when(attempts.listAttempts("tenant", "bound", null, null, 10L, null, null, 10))
+                .thenReturn(new AttemptPage(List.of(), false, false, null, null));
+        JsonNode emptyFirst = service.modelAttempts("tenant", "actor", "bound", null, null, null, 10);
+        assertThat(emptyFirst.path("availability").asText()).isEqualTo("not_recorded");
+        assertThat(emptyFirst.path("coverageReasons").get(0).asText()).isEqualTo("not_recorded");
+
+        // Invalid turnId values.
+        for (String badTurn : List.of("   ", "t".repeat(129), "turn\n1")) {
+            assertThatThrownBy(() -> service.modelAttempts("tenant", "actor", "bound", badTurn, null, null, 10))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .hasMessageContaining("Turn id");
+        }
+
+        // Invalid cursor shapes (oversized, invalid base64, wrong part count, upper > head).
+        String overHead = Base64.getUrlEncoder().withoutPadding().encodeToString(
+                ("0".repeat(64) + ":99:1000:11111111-1111-4111-8111-111111111111")
+                        .getBytes(StandardCharsets.UTF_8));
+        for (String badCursor : List.of("a".repeat(513), "!!!not-base64!!!", "YWJj", overHead)) {
+            assertThatThrownBy(() -> service.modelAttempts("tenant", "actor", "bound", null, null, badCursor, 10))
+                    .isInstanceOf(ManagedAgentException.class)
+                    .hasMessageContaining("cursor");
+        }
     }
 }

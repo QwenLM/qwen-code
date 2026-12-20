@@ -598,6 +598,30 @@ describe('Managed invocation observation', () => {
       usage: { candidatesTokenCount: 2 },
     });
   });
+
+  it('propagates firstVisibleOffsetMs from startTime separately from dispatchedAt TTFT', async () => {
+    let now = 1_000;
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const observe = vi.fn();
+    try {
+      await scope(observe, () =>
+        runStream(async () => {
+          now = 1_250;
+          markRequestDispatched();
+          return (async function* () {
+            now = 1_400;
+            yield resp('visible');
+          })();
+        }, 'managed-visible'),
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect(observe.mock.calls[0][0]).toMatchObject({
+      ttftMs: 150,
+      firstVisibleOffsetMs: 400,
+    });
+  });
 });
 
 /** Opens a stream through a fresh generator wrapping `stream`. */

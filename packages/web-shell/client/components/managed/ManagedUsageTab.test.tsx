@@ -545,6 +545,18 @@ describe('ManagedUsageTab', () => {
     const getStatistics = vi.fn().mockResolvedValue({
       ...diagnosticStats,
       promptCount: 4,
+      // Real Managed servers always return a subtree rollup when
+      // includeChildren is true, even with zero child sessions.
+      rollup: {
+        scope: 'subtree' as const,
+        availability: 'available' as const,
+        childSessionsIncluded: 0,
+        childSessionsOmitted: 0,
+        truncated: false,
+        coverageReasons: [],
+        sources: [],
+        statistics: diagnosticStats.statistics,
+      },
       usageHistory: {
         truncated: false,
         minutes: [

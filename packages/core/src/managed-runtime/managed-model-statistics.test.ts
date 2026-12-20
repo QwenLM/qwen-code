@@ -12,6 +12,7 @@ import {
   boundManagedCommittedContext,
   boundManagedModelStatistics,
   createManagedModelStatistics,
+  MANAGED_MODEL_STATISTICS_KINDS,
   type ManagedModelStatistics,
   parseManagedStatisticsEnvelope,
   recordManagedModelObservation,
@@ -348,6 +349,68 @@ describe('bounded Managed model statistics', () => {
     expect(upgraded.totals.timing.totalOutputSpeedDurationMs).toBe(0);
     expect(() =>
       parseManagedStatisticsEnvelope(fixtures.valid[0].kind, v1Body),
+    ).not.toThrow();
+  });
+
+  it('backfills v1 recent samples with startedAt, resolved model name, and nullable v2 keys', () => {
+    const statistics = createManagedModelStatistics();
+    recordManagedModelObservation(
+      statistics,
+      observation({
+        model: 'qwen-v1',
+        startedAt: 100,
+        at: 350,
+        durationMs: 250,
+        usage: { promptTokenCount: 20, candidatesTokenCount: 10 },
+      }),
+    );
+    const knownKey = statistics.models[0]!.key;
+    const unknownKey = 'f'.repeat(64);
+    const v1Sample = (modelKey: string, at: number, durationMs: number) => ({
+      executionId: randomUUID(),
+      source: 'main' as const,
+      modelKey,
+      at,
+      outcome: 'success' as const,
+      durationMs,
+      ttftMs: 50,
+      generationMs: 200,
+      outputTokens: 10,
+      failureKind: null,
+      statusCode: null,
+      backoffRetryOrdinal: 0,
+    });
+    statistics.version = 1;
+    statistics.recent = [
+      v1Sample(knownKey, 350, 250),
+      v1Sample(unknownKey, 100, 250),
+    ] as unknown as typeof statistics.recent;
+
+    upgradeManagedModelStatisticsToV2(statistics);
+
+    expect(statistics.recent[0]).toMatchObject({
+      startedAt: 100,
+      model: 'qwen-v1',
+      turnId: null,
+      attemptId: null,
+      firstVisibleOffsetMs: null,
+      inputTokens: null,
+      cachedTokens: null,
+      thoughtsTokens: null,
+      totalTokens: null,
+    });
+    expect(statistics.recent[1]).toMatchObject({
+      startedAt: 0,
+      model: null,
+      turnId: null,
+    });
+    expect(() =>
+      parseManagedStatisticsEnvelope(MANAGED_MODEL_STATISTICS_KINDS.snapshot, {
+        version: 1,
+        budget: null,
+        statistics,
+        context: null,
+      }),
     ).not.toThrow();
   });
 

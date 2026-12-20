@@ -290,10 +290,10 @@ function bucketGenerationMetrics(
  *
  * Fails closed when statistics are unsupported, unrecorded, or carry no known
  * token counts. Uses `statistics.totals` so truncated or omitted per-model
- * breakdowns still report complete session totals, leaves `promptCount` at `0`
- * (Managed tracks LLM requests rather than user turns), and marks
- * `cacheHitUnknown` when cache counts are absent or only cover part of the
- * session's input tokens (matching {@link TokenUsagePanel}).
+ * breakdowns still report complete session totals, carries authoritative
+ * `promptCount` when recorded, and marks `cacheHitUnknown` when cache counts
+ * are absent or only cover part of the session's input tokens (matching
+ * {@link TokenUsagePanel}).
  */
 export function managedDiagnosticStatsToUsageSnapshot(
   stats: ManagedDiagnosticStats,
@@ -1065,15 +1065,19 @@ export function managedDiagnosticStatsToPanelSnapshot(
   if (totals.requests.total <= 0) {
     return { ...empty, promptCount };
   }
-  // A subtree rollup carries its own recent window; the persisted attempt
-  // window and usage history are self-only.
-  const sampleWindow = usableModelRollup
+  // Only when the subtree rollup actually folded in child sessions does its
+  // request population diverge from the self-only attempt window, failure tail
+  // and usage history; zero-child sessions still return a subtree rollup.
+  const rollupHasChildren =
+    usableModelRollup !== undefined &&
+    usableModelRollup.childSessionsIncluded > 0;
+  const sampleWindow = rollupHasChildren
     ? { samples: statistics.recent, truncated: statistics.samplesTruncated }
     : resolveRecentSampleWindow(stats, statistics);
-  const persistedFailures = usableModelRollup
+  const persistedFailures = rollupHasChildren
     ? undefined
     : stats.recentFailures;
-  const failuresByKind = usableModelRollup ? undefined : stats.failuresByKind;
+  const failuresByKind = rollupHasChildren ? undefined : stats.failuresByKind;
   const models = projectModelBuckets(
     statistics,
     sampleWindow,
@@ -1094,7 +1098,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
       ...(labels?.aggregate ? { label: labels.aggregate } : {}),
     };
   }
-  const usageHistory = usableModelRollup
+  const usageHistory = rollupHasChildren
     ? undefined
     : projectUsageHistory(stats.usageHistory);
   const sources = usableModelRollup

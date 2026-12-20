@@ -896,4 +896,66 @@ describe('Managed Hook model activation', () => {
       status: 'initial',
     });
   });
+
+  it('stamps turnId and attemptId on observations across main and hook activations and clears on exit', async () => {
+    const { session, controller, options } = await fixture();
+    await enableManagedSessionDiagnostics(session);
+    await createManagedHarnessHandle(session).ensureRunnable();
+    const record = (model: string) => {
+      const obs = startModelInvocationObservation({
+        sessionId: options.sessionId,
+        executionId: randomUUID(),
+        model,
+        startedAt: Date.now(),
+        retryAttempt: 1,
+      });
+      obs!.update({ promptTokenCount: 10, candidatesTokenCount: 5 });
+      obs!.finish('success');
+    };
+    await controller.runTurn('turn-1', async (scope) => {
+      const complete = await scope.beginMainAttempt('model-1');
+      record('model-1');
+      await complete(true, []);
+      record('model-1');
+      await scope.evaluate(
+        { ...evaluation, originTurnId: 'turn-1' },
+        async () => {
+          record('model-hook');
+          return result;
+        },
+      );
+    });
+    await expect(
+      controller.runTurn('turn-2', async (scope) => {
+        await scope.beginMainAttempt('model-2');
+        throw new Error('aborted before complete');
+      }),
+    ).rejects.toThrow('aborted before complete');
+    let lastRecent: Array<{ turnId: string | null; attemptId: string | null }> =
+      [];
+    await controller.runTurn('turn-3', async (scope) => {
+      record('model-3');
+      const complete = await scope.beginMainAttempt('model-3');
+      await complete(true, []);
+      const usageRef = session.authority.lastEventOfKind('model.attempt')!
+        .payload['usageRef'] as never;
+      lastRecent = JSON.parse(
+        (await session.resources.read(usageRef)).toString(),
+      ).statistics.recent;
+    });
+    const attempts = session.authority
+      .eventsInSequenceRange(1, session.authority.committedSequence)
+      .filter(
+        (event) =>
+          event.kind === 'model.attempt' &&
+          event.payload['state'] === 'started',
+      )
+      .map((event) => event.payload['attemptId']);
+    expect(lastRecent.map((s) => [s.turnId, s.attemptId])).toEqual([
+      ['turn-1', attempts[0]],
+      ['turn-1', null],
+      ['turn-1', attempts[1]],
+      ['turn-3', null],
+    ]);
+  });
 });

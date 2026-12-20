@@ -17,6 +17,9 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.jdbc.core.PreparedStatementSetter;
+import org.springframework.jdbc.core.ResultSetExtractor;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -35,7 +38,7 @@ class ManagedModelAttemptProjectionTest {
     private static final String WORKSPACE = "attempt-proj-workspace";
     private static final String MODEL_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     private final ObjectMapper json = new ObjectMapper();
-    private ManagedSchemaJdbcTemplate jdbc;
+    private ObservedJdbc jdbc;
     private JdbcManagedSessionStore sessions;
     private JdbcManagedExtensionRecordStore records;
     private JdbcManagedModelAttemptStore attempts;
@@ -44,9 +47,9 @@ class ManagedModelAttemptProjectionTest {
     @BeforeEach
     void setUp() {
         DataSource source = dataSource();
-        jdbc = new ManagedSchemaJdbcTemplate(source);
+        jdbc = new ObservedJdbc(source);
         records = new JdbcManagedExtensionRecordStore(jdbc);
-        attempts = new JdbcManagedModelAttemptStore(jdbc, records);
+        attempts = new JdbcManagedModelAttemptStore(jdbc);
         sessions = VerificationFixtures.managedSessionStore(jdbc, records);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
     }
@@ -116,11 +119,21 @@ class ManagedModelAttemptProjectionTest {
                 .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v1.fixtures.json").toFile())
                 .get("valid").get(0).get("body").deepCopy();
         v1.withObject("/statistics").put("snapshotRevision", 1);
-        ObjectNode v1Sample = v1.withObject("/statistics").withArray("recent").addObject();
-        v1Sample.put("executionId", "00000000-0000-4000-8000-000000000001")
+        String unknownModelKey = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
+        ObjectNode namedModel = v1.withObject("/statistics").withArray("models").addObject()
+                .put("key", MODEL_KEY).put("name", "qwen-v1-named").put("nameTruncated", false);
+        namedModel.set("metrics", v1.at("/statistics/totals").deepCopy());
+        ObjectNode v1NamedSample = v1.withObject("/statistics").withArray("recent").addObject();
+        v1NamedSample.put("executionId", "00000000-0000-4000-8000-000000000001")
                 .put("source", "main").put("modelKey", MODEL_KEY).put("at", 5000)
                 .put("outcome", "success").put("durationMs", 200).putNull("ttftMs")
                 .putNull("generationMs").put("outputTokens", 12).putNull("failureKind")
+                .putNull("statusCode").put("backoffRetryOrdinal", 0);
+        ObjectNode v1UnknownSample = v1.withObject("/statistics").withArray("recent").addObject();
+        v1UnknownSample.put("executionId", "00000000-0000-4000-8000-000000000099")
+                .put("source", "main").put("modelKey", unknownModelKey).put("at", 5100)
+                .put("outcome", "success").put("durationMs", 150).putNull("ttftMs")
+                .putNull("generationMs").put("outputTokens", 8).putNull("failureKind")
                 .putNull("statusCode").put("backoffRetryOrdinal", 0);
         commit(journal, mainRequest(journal, "v1-main", v1));
 
@@ -129,10 +142,13 @@ class ManagedModelAttemptProjectionTest {
 
         long head = Long.parseLong(records.diagnosticCommittedSequence(TENANT, sessionId));
         var projected = attempts.listAttempts(TENANT, sessionId, null, null, head, null, null, 10);
-        assertThat(projected.items()).hasSize(2);
-        // Legacy v1 sample is backfilled with startedAt = at - durationMs and nullable v2 fields.
-        JsonNode legacySample = projected.items().get(1);
+        assertThat(projected.items()).hasSize(3);
+        // Legacy v1 sample is backfilled with startedAt = at - durationMs, resolved model name, and nullable v2 fields.
+        JsonNode unknownLegacySample = projected.items().get(1);
+        assertThat(unknownLegacySample.get("model").isNull()).isTrue();
+        JsonNode legacySample = projected.items().get(2);
         assertThat(legacySample.get("startedAt").longValue()).isEqualTo(4800L);
+        assertThat(legacySample.get("model").textValue()).isEqualTo("qwen-v1-named");
         assertThat(legacySample.get("inputTokens").isNull()).isTrue();
 
         // Attempting a v2 -> v1 downgrade must be rejected.
@@ -185,10 +201,63 @@ class ManagedModelAttemptProjectionTest {
 
         assertThat(attempts.listCompactionTimestamps(TENANT, sessionId, head, 60))
                 .containsExactly(3_000L, 1_000L);
+        jdbc.queries.clear();
+        assertThat(attempts.listCompactionTimestamps(TENANT, sessionId, head, 60))
+                .containsExactly(3_000L, 1_000L);
+        assertThat(jdbc.queries).filteredOn(sql -> sql.contains("FROM ma_resource")).hasSize(2);
         assertThat(attempts.listCompactionTimestamps(TENANT, sessionId, head, 1))
                 .containsExactly(3_000L);
         assertThat(attempts.listCompactionTimestamps(TENANT, sessionId, 1_500L, 60))
                 .containsExactly(1_000L);
+    }
+
+    @Test
+    void batchesResourceReadsAcrossChunkBoundariesAndFailsClosedWhenMissing() throws Exception {
+        String sessionId = "batched-attempts-" + UUID.randomUUID().toString().substring(0, 8);
+        open(TENANT, sessionId);
+        // 205 rows strictly exceeds LOOKUP_CHUNK (200), exercising the second chunk.
+        String lastResourceId = null;
+        for (int i = 1; i <= 205; i++) {
+            ObjectNode sample = v2Sample(i, "turn-1", "main");
+            byte[] bytes = ExtensionRecordJournal.bytes(sample);
+            String resourceId = ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND + ":"
+                    + ExtensionRecordJournal.sha256(bytes);
+            lastResourceId = resourceId;
+            jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                            + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes,"
+                            + " publish_command_id, state, gmt_create) VALUES (?, ?, ?, ?, ?,"
+                            + " 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'REFERENCED', ?)",
+                    TENANT, WORKSPACE, sessionId, resourceId, ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND,
+                    bytes.length, ExtensionRecordJournal.sha256(bytes), bytes, "pub-" + i,
+                    sample.get("at").longValue());
+            jdbc.update("INSERT INTO ma_session_record (record_kind, tenant_id, workspace_id, session_id,"
+                            + " domain, record_id, revision, record_resource_id, gmt_create, started_at,"
+                            + " settled_at, first_sequence) VALUES ('DOMAIN', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    TENANT, WORKSPACE, sessionId, ManagedModelDiagnostics.ATTEMPTS_DOMAIN,
+                    sample.get("executionId").textValue(), i, resourceId, sample.get("at").longValue(),
+                    sample.get("startedAt").longValue(), sample.get("at").longValue(), i);
+        }
+
+        jdbc.queries.clear();
+        var recent = attempts.listRecentAttempts(TENANT, sessionId, 1_000L, 205);
+        assertThat(recent.items()).hasSize(205);
+        assertThat(recent.truncated()).isFalse();
+        assertThat(recent.items().get(204).get("executionId").asText())
+                .isEqualTo("00000000-0000-4000-8000-000000000001");
+        assertThat(jdbc.queries).filteredOn(sql -> sql.contains("FROM ma_resource")).hasSize(2);
+
+        jdbc.queries.clear();
+        var page = attempts.listAttempts(TENANT, sessionId, null, null, 1_000L, null, null, 20);
+        assertThat(page.items()).hasSize(20);
+        assertThat(page.hasMore()).isTrue();
+        assertThat(jdbc.queries).filteredOn(sql -> sql.contains("FROM ma_resource")).hasSize(1);
+
+        // Deleting a referenced resource must still fail closed.
+        jdbc.update("DELETE FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
+                TENANT, sessionId, lastResourceId);
+        assertThatThrownBy(() -> attempts.listRecentAttempts(TENANT, sessionId, 1_000L, 5))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("Missing committed MCP resource");
     }
 
     private void insertHistoryMaintenance(String sessionId, String recordId, long createdAt,
@@ -326,5 +395,25 @@ class ManagedModelAttemptProjectionTest {
     private void commit(ExtensionRecordJournal journal, CommitTransactionRequest request) {
         transactions.executeWithoutResult(status -> journal.commit(request));
         journal.committed(request);
+    }
+
+    private static final class ObservedJdbc extends ManagedSchemaJdbcTemplate {
+        private final List<String> queries = new ArrayList<>();
+
+        private ObservedJdbc(DataSource source) {
+            super(source);
+        }
+
+        @Override
+        public <T> T query(String sql, PreparedStatementSetter setter, ResultSetExtractor<T> extractor) {
+            queries.add(sql);
+            return super.query(sql, setter, extractor);
+        }
+
+        @Override
+        public void query(String sql, PreparedStatementSetter setter, RowCallbackHandler handler) {
+            queries.add(sql);
+            super.query(sql, setter, handler);
+        }
     }
 }
