@@ -50,6 +50,13 @@ const ROOT_DOC_FILES = new Set([
   'CLAUDE.md',
   '.github/PULL_REQUEST_TEMPLATE.md',
 ]);
+const CLI_AUTOFIX_DIR = 'packages/cli/src/commands/autofix-pr/';
+const SERVE_AUTOFIX_DIR = 'packages/serve/src/support/commands/autofix-pr/';
+const AUTOFIX_MODULES_TESTED_IN_CLI = new Set([
+  'fix.ts',
+  'refusal.ts',
+  'schedule.ts',
+]);
 
 // Topological order for rebuilding affected workspace packages before probes.
 const PACKAGE_BUILD_ORDER = [
@@ -184,6 +191,14 @@ function findVitestConfig(pkgDir, isScripts) {
   return null;
 }
 
+function autofixCliPathForTests(relPath) {
+  if (!relPath.startsWith(SERVE_AUTOFIX_DIR)) return null;
+  const file = relPath.slice(SERVE_AUTOFIX_DIR.length);
+  return AUTOFIX_MODULES_TESTED_IN_CLI.has(file)
+    ? CLI_AUTOFIX_DIR + file
+    : null;
+}
+
 function discoverCollocatedTests(
   checkout,
   relPath,
@@ -191,18 +206,20 @@ function discoverCollocatedTests(
   { includeTopicSplits = false } = {},
 ) {
   const found = [];
+  const stem = basename(relPath, extname(relPath));
   if (pkgInfo.isScripts) {
-    const stem = basename(relPath, extname(relPath));
     for (const ext of ['.test.js', '.test.ts', '.test.mjs']) {
       const candidate = `scripts/tests/${stem}${ext}`;
       if (existsSync(join(checkout, candidate))) found.push(candidate);
     }
     return found;
   }
-  const absPath = join(checkout, relPath);
-  const dir = dirname(absPath);
+  const sourcePath =
+    pkgInfo.pkgRel === 'packages/cli'
+      ? (autofixCliPathForTests(relPath) ?? relPath)
+      : relPath;
+  const dir = dirname(join(checkout, sourcePath));
   if (!existsSync(dir)) return found;
-  const stem = basename(relPath, extname(relPath));
   let entries;
   try {
     entries = readdirSync(dir);
@@ -240,6 +257,30 @@ export function classifyChangedFiles(checkout, changedFiles) {
   let touchesCliOrCore = false;
   let touchesWebShell = false;
 
+  function packageBucket(relPath) {
+    const pkgInfo = resolvePackageRoot(checkout, relPath);
+    if (!pkgInfo) return null;
+    let bucket = byPackage.get(pkgInfo.pkgRel);
+    if (!bucket) {
+      bucket = {
+        ...pkgInfo,
+        vitestConfig: findVitestConfig(pkgInfo.pkgDir, pkgInfo.isScripts),
+        prodFiles: new Set(),
+        changedTests: new Set(),
+        collocatedTests: new Set(),
+      };
+      byPackage.set(pkgInfo.pkgRel, bucket);
+    }
+    return bucket;
+  }
+
+  function addProductionFile(bucket, relPath) {
+    bucket.prodFiles.add(relPath);
+    for (const testPath of discoverCollocatedTests(checkout, relPath, bucket)) {
+      bucket.collocatedTests.add(testPath);
+    }
+  }
+
   for (const relPath of changedFiles) {
     if (relPath.startsWith('packages/managed-agent-server/')) {
       touchesManagedJava = true;
@@ -252,8 +293,8 @@ export function classifyChangedFiles(checkout, changedFiles) {
       touchesServeRuntime = true;
     }
     if (
-      relPath.startsWith('packages/cli/src/commands/autofix-pr/') ||
-      relPath.startsWith('packages/serve/src/support/commands/autofix-pr/')
+      relPath.startsWith(CLI_AUTOFIX_DIR) ||
+      relPath.startsWith(SERVE_AUTOFIX_DIR)
     ) {
       touchesAutofixCli = true;
     }
@@ -277,19 +318,8 @@ export function classifyChangedFiles(checkout, changedFiles) {
       changedJsScripts.push(relPath);
     }
 
-    const pkgInfo = resolvePackageRoot(checkout, relPath);
-    if (!pkgInfo) continue;
-    let bucket = byPackage.get(pkgInfo.pkgRel);
-    if (!bucket) {
-      bucket = {
-        ...pkgInfo,
-        vitestConfig: findVitestConfig(pkgInfo.pkgDir, pkgInfo.isScripts),
-        prodFiles: new Set(),
-        changedTests: new Set(),
-        collocatedTests: new Set(),
-      };
-      byPackage.set(pkgInfo.pkgRel, bucket);
-    }
+    const bucket = packageBucket(relPath);
+    if (!bucket) continue;
 
     if (isTestPath(relPath)) {
       if (
@@ -300,10 +330,11 @@ export function classifyChangedFiles(checkout, changedFiles) {
         bucket.changedTests.add(relPath);
       }
     } else if (SOURCE_CODE_RE.test(relPath)) {
-      bucket.prodFiles.add(relPath);
-      for (const t of discoverCollocatedTests(checkout, relPath, pkgInfo)) {
-        bucket.collocatedTests.add(t);
-      }
+      addProductionFile(bucket, relPath);
+      const cliPath = autofixCliPathForTests(relPath);
+      const cliBucket = cliPath && packageBucket(cliPath);
+      // The CLI suites load the serve implementation through the re-export.
+      if (cliBucket) addProductionFile(cliBucket, relPath);
     }
   }
 

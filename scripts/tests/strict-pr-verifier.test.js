@@ -100,6 +100,23 @@ describe('strict-pr-verifier', () => {
     });
   });
 
+  it.each(['fix', 'refusal', 'schedule'])(
+    'selects the retained CLI test when only the moved %s module changes',
+    (name) => {
+      const source = `packages/serve/src/support/commands/autofix-pr/${name}.ts`;
+      const { byPackage } = classifyChangedFiles(REPO_ROOT, [source]);
+      expect(byPackage.get('packages/serve')?.prodFiles).toEqual(
+        new Set([source]),
+      );
+      expect(byPackage.get('packages/cli')).toMatchObject({
+        prodFiles: new Set([source]),
+        collocatedTests: new Set([
+          `packages/cli/src/commands/autofix-pr/${name}.test.ts`,
+        ]),
+      });
+    },
+  );
+
   it('strips ANSI escapes before parsing vitest summary lines', () => {
     const out =
       '\x1B[2m Test Files \x1B[22m \x1B[1m\x1B[32m2 passed\x1B[39m\x1B[22m\n' +
