@@ -109,7 +109,7 @@ describe('TodoPanel detail tooltip', () => {
       />,
     );
 
-    const detail = container.querySelector('div[role="button"]') as HTMLElement;
+    const detail = container.querySelector('div[role="group"]') as HTMLElement;
     expect(detail).not.toBeNull();
     expect(detail.getAttribute('tabindex')).toBe('0');
     // The card names itself, not the pill: two adjacent controls must not
@@ -131,7 +131,7 @@ describe('TodoPanel detail tooltip', () => {
       <TodoPanel todos={[todo('1', 'pending')]} onOpen={onOpen} />,
     );
 
-    const detail = container.querySelector('div[role="button"]') as HTMLElement;
+    const detail = container.querySelector('div[role="group"]') as HTMLElement;
     act(() => detail.focus());
     act(() => {
       detail.dispatchEvent(
@@ -152,7 +152,7 @@ describe('TodoPanel detail tooltip', () => {
       <TodoPanel todos={[todo('1', 'pending')]} onOpen={vi.fn()} />,
     );
 
-    const detail = container.querySelector('div[role="button"]') as HTMLElement;
+    const detail = container.querySelector('div[role="group"]') as HTMLElement;
     expect(detail.classList.contains(styles.detailClickable)).toBe(true);
   });
 
@@ -176,7 +176,7 @@ describe('TodoPanel detail tooltip', () => {
       />,
     );
 
-    const detail = container.querySelector('div[role="button"]') as HTMLElement;
+    const detail = container.querySelector('div[role="group"]') as HTMLElement;
     const range = document.createRange();
     range.selectNodeContents(detail);
     const selection = window.getSelection();
@@ -193,7 +193,7 @@ describe('TodoPanel detail tooltip', () => {
       <TodoPanel todos={[todo('1', 'pending')]} onOpen={onOpen} />,
     );
 
-    const detail = container.querySelector('div[role="button"]') as HTMLElement;
+    const detail = container.querySelector('div[role="group"]') as HTMLElement;
     act(() => {
       detail.dispatchEvent(
         new MouseEvent('click', {

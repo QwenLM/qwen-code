@@ -170,17 +170,35 @@ export function stripLeadingSystemReminders(text: string): string {
   return rest.trim() === '' ? text : rest.trim();
 }
 
+/** Returns the recall text if `item` is a real (non-steer) user prompt. */
+export function getRealUserPromptText(
+  item: Pick<HistoryItem, 'type'> & {
+    text?: string;
+    sentToModel?: boolean;
+    recallText?: string;
+  },
+): string | undefined {
+  if (
+    item.type === 'user' &&
+    item.sentToModel !== false &&
+    typeof item.text === 'string' &&
+    item.text.trim() !== ''
+  ) {
+    return item.recallText ?? item.text;
+  }
+  return undefined;
+}
+
 /** Texts of real (non-steer) user prompts in `history`, oldest-first. */
 export function realUserPromptTexts(history: readonly HistoryItem[]): string[] {
-  return history
-    .filter(
-      (item): item is HistoryItem & { type: 'user'; text: string } =>
-        item.type === 'user' &&
-        item.sentToModel !== false &&
-        typeof item.text === 'string' &&
-        item.text.trim() !== '',
-    )
-    .map((item) => item.recallText ?? item.text);
+  const texts: string[] = [];
+  for (const item of history) {
+    const text = getRealUserPromptText(item);
+    if (text !== undefined) {
+      texts.push(text);
+    }
+  }
+  return texts;
 }
 
 /**

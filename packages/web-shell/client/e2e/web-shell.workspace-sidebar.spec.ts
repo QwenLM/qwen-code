@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -78,11 +78,16 @@ async function startDrag(page: Page, index: number) {
   await expect(header(page, 2)).toHaveAttribute('aria-expanded', 'false');
 }
 
-test.beforeEach(async ({ page }, testInfo) => {
+async function bootSidebar(
+  page: Page,
+  testInfo: TestInfo,
+  workspaceOrder: string[] = [],
+) {
   await page.setViewportSize({ width: 1440, height: 1200 });
   scenario = createWebShellDaemonScenario({
     workspaceCwd: workspaces[0]!.cwd,
     sessionId: 'sidebar-primary-0',
+    workspaceOrder,
     capabilities: {
       features: [
         'multi_workspace_sessions',
@@ -114,11 +119,12 @@ test.beforeEach(async ({ page }, testInfo) => {
   );
   await expect(header(page, 2)).toBeVisible();
   await expect(header(page, 0)).toHaveAttribute('draggable', 'true');
-});
+}
 
 test('workspace filtering survives reload and restores defaults', async ({
   page,
 }, testInfo) => {
+  await bootSidebar(page, testInfo);
   const secondLabel = workspaces[1]!.cwd.split('/').at(-1)!;
   await openWorkspaceFilter(page);
   await expect(
@@ -152,6 +158,7 @@ test('workspace filtering survives reload and restores defaults', async ({
 test('activity date grouping filters, persists, and restores workspace grouping', async ({
   page,
 }, testInfo) => {
+  await bootSidebar(page, testInfo);
   await page.clock.setFixedTime(new Date(2026, 0, 2, 12));
   await openGroupBy(page);
   await expect(
@@ -224,6 +231,7 @@ test('activity date grouping filters, persists, and restores workspace grouping'
 test('bulk collapse/expand retains headers and five-session previews', async ({
   page,
 }, testInfo) => {
+  await bootSidebar(page, testInfo);
   await page
     .getByRole('button', { name: 'Collapse all workspaces', exact: true })
     .locator('../..')
@@ -256,6 +264,7 @@ test('bulk collapse/expand retains headers and five-session previews', async ({
 test('drag sorts, temporarily collapses and restores mixed expansion and Show more @smoke', async ({
   page,
 }, testInfo) => {
+  await bootSidebar(page, testInfo);
   await workspaceRow(page, 0)
     .getByRole('button', { name: 'Show 2 more', exact: true })
     .click();
@@ -279,7 +288,6 @@ test('drag sorts, temporarily collapses and restores mixed expansion and Show mo
   const target = await header(page, 0).boundingBox();
   if (!target) throw new Error('Missing drop target');
   await page.mouse.move(target.x + 80, target.y + 2, { steps: 8 });
-  await page.screenshot({ path: testInfo.outputPath('dragging.png') });
   await page.mouse.up();
   await expect
     .poll(() => order(page))
@@ -293,32 +301,54 @@ test('drag sorts, temporarily collapses and restores mixed expansion and Show mo
   await expect(
     workspaceRow(page, 1).locator('[data-web-shell-session-title]:visible'),
   ).toHaveCount(7);
-  await page.screenshot({ path: testInfo.outputPath('dropped.png') });
   await expect
     .poll(() => scenario.workspaceOrder)
     .toEqual([workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd]);
-  await page.evaluate(() => localStorage.clear());
-  await page.reload();
-  await expect
-    .poll(() => order(page))
-    .toEqual([workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd]);
-  await page.evaluate(
+});
+
+test('saved server workspace order loads when local storage is empty @smoke', async ({
+  page,
+}, testInfo) => {
+  const saved = [workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd];
+  await bootSidebar(page, testInfo, saved);
+  await expect.poll(() => order(page)).toEqual(saved);
+  expect(
+    await page.evaluate(() =>
+      window.localStorage.getItem(
+        `qwen.web-shell.sidebar.workspace-order:${window.location.origin}`,
+      ),
+    ),
+  ).toBeNull();
+});
+
+test('saved server workspace order overrides conflicting local storage @smoke', async ({
+  page,
+}, testInfo) => {
+  const saved = [workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd];
+  const conflicting = workspaces.map((entry) => entry.cwd).reverse();
+  await page.addInitScript(
     (cwds) =>
-      localStorage.setItem(
-        `qwen.web-shell.sidebar.workspace-order:${location.origin}`,
+      window.localStorage.setItem(
+        `qwen.web-shell.sidebar.workspace-order:${window.location.origin}`,
         JSON.stringify(cwds),
       ),
-    workspaces.map((entry) => entry.cwd).reverse(),
+    conflicting,
   );
-  await page.reload();
-  await expect
-    .poll(() => order(page))
-    .toEqual([workspaces[1]!.cwd, workspaces[0]!.cwd, workspaces[2]!.cwd]);
+  await bootSidebar(page, testInfo, saved);
+  await expect.poll(() => order(page)).toEqual(saved);
+  expect(
+    await page.evaluate(() =>
+      window.localStorage.getItem(
+        `qwen.web-shell.sidebar.workspace-order:${window.location.origin}`,
+      ),
+    ),
+  ).toBe(JSON.stringify(conflicting));
 });
 
 test('menu sorting saves on the server and a failed save restores the previous order @smoke', async ({
   page,
-}) => {
+}, testInfo) => {
+  await bootSidebar(page, testInfo);
   await header(page, 0).hover();
   await workspaceRow(page, 0)
     .getByRole('button', { name: 'Workspace actions', exact: true })
@@ -346,7 +376,8 @@ test('menu sorting saves on the server and a failed save restores the previous o
 
 test('cancelling and dropping outside restore display without persisting an order', async ({
   page,
-}) => {
+}, testInfo) => {
+  await bootSidebar(page, testInfo);
   await header(page, 2).click();
   await startDrag(page, 0);
   await page.keyboard.press('Escape');

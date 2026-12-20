@@ -165,11 +165,10 @@ export const TodoPanel = memo(function TodoPanel({
               : styles.detail
           }
           data-testid="todo-panel-detail"
-          role={onOpen ? 'button' : 'tooltip'}
+          role={onOpen ? 'group' : 'tooltip'}
           tabIndex={onOpen ? 0 : undefined}
-          // Its own name, not the pill's: two adjacent controls must not
-          // announce identically, and todo.detail.show is the catalog string
-          // TodoView/PlanExecutionView already use for this action.
+          // The pill is the native button. Keep the task text exposed to
+          // assistive technology even when the whole card is clickable.
           aria-label={onOpen ? t('todo.detail.show') : undefined}
           onClick={onOpen ? openDetail : undefined}
           onKeyDown={onOpen ? activateDetail : undefined}

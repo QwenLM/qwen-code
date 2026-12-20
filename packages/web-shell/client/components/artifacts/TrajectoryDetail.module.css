@@ -107,6 +107,7 @@
 
 .iconButton:focus-visible,
 .more:focus-visible,
+.chatLink button:focus-visible,
 .callout button:focus-visible,
 .sectionTitle:focus-visible {
   outline: 2px solid var(--ring);
@@ -142,6 +143,26 @@
   cursor: pointer;
 }
 
+.chatLink {
+  margin-bottom: 12px;
+  color: var(--traj-text-secondary, var(--muted-foreground));
+  font-size: var(--web-shell-text-xs, 12px);
+}
+
+.chatLink button {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.chatLink button:hover {
+  background: var(--muted);
+}
+
 .facts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -149,8 +170,24 @@
   margin: 0 0 14px;
 }
 
+.facts[data-kind='tool'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .fact {
   min-width: 0;
+}
+
+.factWide {
+  grid-column: 1 / -1;
+}
+
+.facts[data-kind='tool'] .fact {
+  display: grid;
+  grid-template-columns: 28% minmax(0, 1fr);
+  gap: 8px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
 }
 
 .fact dt {
@@ -192,6 +229,81 @@
 .ttftBar i:last-child {
   flex: 1;
   background: #2a78d6;
+}
+
+.phaseBar {
+  --phase-dispatch: color-mix(in srgb, #2a78d6 38%, var(--muted-foreground));
+  --phase-env: #7c5cdb;
+  --phase-model: #2a78d6;
+  display: flex;
+  height: 5px;
+  margin-top: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--muted);
+}
+
+:global(.dark) .phaseBar,
+:global(.dark) .phaseLegend {
+  --phase-dispatch: color-mix(in srgb, #3987e5 42%, var(--muted-foreground));
+  --phase-env: #9b7ef0;
+  --phase-model: #3987e5;
+}
+
+.phaseSegment {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  overflow: hidden;
+  background: var(--phase-model);
+}
+
+.phaseSegment[data-phase-kind='dispatch'],
+.phaseDot[data-phase-kind='dispatch'] {
+  background: var(--phase-dispatch);
+}
+
+.phaseSegment[data-phase-kind='environment'],
+.phaseDot[data-phase-kind='environment'] {
+  background: var(--phase-env);
+}
+
+.phaseSegment[data-phase-kind='model'],
+.phaseDot[data-phase-kind='model'] {
+  background: var(--phase-model);
+}
+
+.phaseSegment[data-error='true'],
+.phaseDot[data-error='true'] {
+  background: var(--destructive);
+}
+
+.phaseLegend {
+  --phase-dispatch: color-mix(in srgb, #2a78d6 38%, var(--muted-foreground));
+  --phase-env: #7c5cdb;
+  --phase-model: #2a78d6;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-top: 5px;
+  color: var(--traj-text-secondary, var(--muted-foreground));
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 1.35;
+}
+
+.phaseLegendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.phaseDot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex: none;
+  background: var(--phase-model);
 }
 
 .section {

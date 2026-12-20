@@ -180,6 +180,17 @@ test('the card is a real tab stop that activates on Enter', async ({
       document.activeElement?.getAttribute('data-testid'),
     ),
   ).toBe('todo-panel-detail');
+  const card = detail(page);
+  await expect(card).toHaveRole('group');
+  await expect(card).toHaveAccessibleName('Show task detail');
+  const snapshot = await card.ariaSnapshot();
+  for (const row of [
+    'First todo row one',
+    'Second todo row two',
+    'Third todo row three',
+  ]) {
+    expect(snapshot).toContain(row);
+  }
   await page.keyboard.press('Enter');
   const after = await stats(page);
   expect(after.opened).toBe(1);
