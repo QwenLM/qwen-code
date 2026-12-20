@@ -50,8 +50,9 @@ const ROOT_DOC_FILES = new Set([
   'CLAUDE.md',
   '.github/PULL_REQUEST_TEMPLATE.md',
 ]);
-const CLI_AUTOFIX_DIR = 'packages/cli/src/commands/autofix-pr/';
-const SERVE_AUTOFIX_DIR = 'packages/serve/src/support/commands/autofix-pr/';
+
+// Moved to the serve package while their tests stayed in the CLI, whose suites
+// load them through the re-exports at their old paths.
 const AUTOFIX_MODULES_TESTED_IN_CLI = new Set([
   'fix.ts',
   'refusal.ts',
@@ -191,11 +192,13 @@ function findVitestConfig(pkgDir, isScripts) {
   return null;
 }
 
+/** The old CLI path of a moved autofix module whose tests stayed there. */
 function autofixCliPathForTests(relPath) {
-  if (!relPath.startsWith(SERVE_AUTOFIX_DIR)) return null;
-  const file = relPath.slice(SERVE_AUTOFIX_DIR.length);
+  const dir = 'packages/serve/src/support/commands/autofix-pr/';
+  if (!relPath.startsWith(dir)) return null;
+  const file = relPath.slice(dir.length);
   return AUTOFIX_MODULES_TESTED_IN_CLI.has(file)
-    ? CLI_AUTOFIX_DIR + file
+    ? `packages/cli/src/commands/autofix-pr/${file}`
     : null;
 }
 
@@ -206,20 +209,18 @@ function discoverCollocatedTests(
   { includeTopicSplits = false } = {},
 ) {
   const found = [];
-  const stem = basename(relPath, extname(relPath));
   if (pkgInfo.isScripts) {
+    const stem = basename(relPath, extname(relPath));
     for (const ext of ['.test.js', '.test.ts', '.test.mjs']) {
       const candidate = `scripts/tests/${stem}${ext}`;
       if (existsSync(join(checkout, candidate))) found.push(candidate);
     }
     return found;
   }
-  const sourcePath =
-    pkgInfo.pkgRel === 'packages/cli'
-      ? (autofixCliPathForTests(relPath) ?? relPath)
-      : relPath;
-  const dir = dirname(join(checkout, sourcePath));
+  const absPath = join(checkout, autofixCliPathForTests(relPath) ?? relPath);
+  const dir = dirname(absPath);
   if (!existsSync(dir)) return found;
+  const stem = basename(relPath, extname(relPath));
   let entries;
   try {
     entries = readdirSync(dir);
@@ -257,30 +258,6 @@ export function classifyChangedFiles(checkout, changedFiles) {
   let touchesCliOrCore = false;
   let touchesWebShell = false;
 
-  function packageBucket(relPath) {
-    const pkgInfo = resolvePackageRoot(checkout, relPath);
-    if (!pkgInfo) return null;
-    let bucket = byPackage.get(pkgInfo.pkgRel);
-    if (!bucket) {
-      bucket = {
-        ...pkgInfo,
-        vitestConfig: findVitestConfig(pkgInfo.pkgDir, pkgInfo.isScripts),
-        prodFiles: new Set(),
-        changedTests: new Set(),
-        collocatedTests: new Set(),
-      };
-      byPackage.set(pkgInfo.pkgRel, bucket);
-    }
-    return bucket;
-  }
-
-  function addProductionFile(bucket, relPath) {
-    bucket.prodFiles.add(relPath);
-    for (const testPath of discoverCollocatedTests(checkout, relPath, bucket)) {
-      bucket.collocatedTests.add(testPath);
-    }
-  }
-
   for (const relPath of changedFiles) {
     if (relPath.startsWith('packages/managed-agent-server/')) {
       touchesManagedJava = true;
@@ -293,8 +270,8 @@ export function classifyChangedFiles(checkout, changedFiles) {
       touchesServeRuntime = true;
     }
     if (
-      relPath.startsWith(CLI_AUTOFIX_DIR) ||
-      relPath.startsWith(SERVE_AUTOFIX_DIR)
+      relPath.startsWith('packages/cli/src/commands/autofix-pr/') ||
+      relPath.startsWith('packages/serve/src/support/commands/autofix-pr/')
     ) {
       touchesAutofixCli = true;
     }
@@ -318,8 +295,22 @@ export function classifyChangedFiles(checkout, changedFiles) {
       changedJsScripts.push(relPath);
     }
 
-    const bucket = packageBucket(relPath);
-    if (!bucket) continue;
+    const pkgInfo = resolvePackageRoot(
+      checkout,
+      autofixCliPathForTests(relPath) ?? relPath,
+    );
+    if (!pkgInfo) continue;
+    let bucket = byPackage.get(pkgInfo.pkgRel);
+    if (!bucket) {
+      bucket = {
+        ...pkgInfo,
+        vitestConfig: findVitestConfig(pkgInfo.pkgDir, pkgInfo.isScripts),
+        prodFiles: new Set(),
+        changedTests: new Set(),
+        collocatedTests: new Set(),
+      };
+      byPackage.set(pkgInfo.pkgRel, bucket);
+    }
 
     if (isTestPath(relPath)) {
       if (
@@ -330,11 +321,10 @@ export function classifyChangedFiles(checkout, changedFiles) {
         bucket.changedTests.add(relPath);
       }
     } else if (SOURCE_CODE_RE.test(relPath)) {
-      addProductionFile(bucket, relPath);
-      const cliPath = autofixCliPathForTests(relPath);
-      const cliBucket = cliPath && packageBucket(cliPath);
-      // The CLI suites load the serve implementation through the re-export.
-      if (cliBucket) addProductionFile(cliBucket, relPath);
+      bucket.prodFiles.add(relPath);
+      for (const t of discoverCollocatedTests(checkout, relPath, pkgInfo)) {
+        bucket.collocatedTests.add(t);
+      }
     }
   }
 
@@ -1476,56 +1466,13 @@ export async function verifyCheckout(input) {
   if (totalProdFiles === 0) {
     mutationSummary = 'Test-only diff: no changed production branch to mutate';
   } else if (overlayCandidates.length > 0) {
-    const attempted = new Set();
-    const killed = new Set();
-    const followUpProbes = [];
+    let attempted = 0;
     let probesRun = 0;
+    let killed = 0;
     let firstKilled = '';
     let firstSurvived = '';
-
-    async function runMutationProbe({
-      bucket,
-      testRelPaths,
-      vitestBin,
-      candidate,
-      key,
-    }) {
-      probesRun += 1;
-      const directTests = discoverCollocatedTests(
-        checkout,
-        candidate.relPath,
-        bucket,
-        { includeTopicSplits: true },
-      ).filter((t) => testRelPaths.includes(t));
-      const mutTests =
-        directTests.length > 0
-          ? directTests.slice(0, 3)
-          : testRelPaths.slice(0, 3);
-      const t0 = Date.now();
-      logStep(`mutation ${candidate.label} on ${mutTests.length} test(s)...`);
-      const mutRun = await runVitestOverlay({
-        checkout,
-        bucket,
-        testRelPaths: mutTests,
-        vitestBin,
-        mode: 'mutate',
-        mutation: candidate,
-      });
-      logStep(
-        `mutation ${candidate.label} exit=${mutRun.code} intercepted=${mutRun.intercepted.length} (${Date.now() - t0}ms)`,
-      );
-      if (mutRun.intercepted.length === 0) return;
-      attempted.add(key);
-      if (mutRun.code !== 0) {
-        killed.add(key);
-        if (!firstKilled) firstKilled = candidate.label;
-      } else if (!firstSurvived) {
-        firstSurvived = candidate.label;
-      }
-    }
-
     for (const { bucket, testRelPaths } of overlayCandidates) {
-      if (killed.size >= MAX_MUTANTS || probesRun >= MAX_MUTATION_PROBES) break;
+      if (attempted >= MAX_MUTANTS || probesRun >= MAX_MUTATION_PROBES) break;
       const vitestBin = findVitestBin(checkout, bucket.pkgDir);
       if (!vitestBin) continue;
       const candidates = extractMutationCandidates(
@@ -1535,28 +1482,48 @@ export async function verifyCheckout(input) {
         [...bucket.prodFiles],
       );
       for (const candidate of candidates) {
-        if (probesRun >= MAX_MUTATION_PROBES) break;
-        const key = `${candidate.absPath}:${candidate.lineNumber}`;
-        const probe = { bucket, testRelPaths, vitestBin, candidate, key };
-        if (attempted.has(key)) {
-          if (!killed.has(key)) followUpProbes.push(probe);
-        } else if (attempted.size < MAX_MUTANTS) {
-          await runMutationProbe(probe);
+        if (attempted >= MAX_MUTANTS || probesRun >= MAX_MUTATION_PROBES) break;
+        probesRun += 1;
+        const directTests = discoverCollocatedTests(
+          checkout,
+          candidate.relPath,
+          bucket,
+          { includeTopicSplits: true },
+        ).filter((t) => testRelPaths.includes(t));
+        const mutTests =
+          directTests.length > 0
+            ? directTests.slice(0, 3)
+            : testRelPaths.slice(0, 3);
+        const t0 = Date.now();
+        logStep(`mutation ${candidate.label} on ${mutTests.length} test(s)...`);
+        const mutRun = await runVitestOverlay({
+          checkout,
+          bucket,
+          testRelPaths: mutTests,
+          vitestBin,
+          mode: 'mutate',
+          mutation: candidate,
+        });
+        logStep(
+          `mutation ${candidate.label} exit=${mutRun.code} intercepted=${mutRun.intercepted.length} (${Date.now() - t0}ms)`,
+        );
+        if (mutRun.intercepted.length === 0) continue;
+        attempted += 1;
+        if (mutRun.code !== 0) {
+          killed += 1;
+          if (!firstKilled) firstKilled = candidate.label;
+        } else if (!firstSurvived) {
+          firstSurvived = candidate.label;
         }
       }
     }
-    // Give distinct mutations the first chance at the shared probe budget.
-    for (const probe of followUpProbes) {
-      if (probesRun >= MAX_MUTATION_PROBES) break;
-      if (!killed.has(probe.key)) await runMutationProbe(probe);
-    }
-    if (attempted.size > 0) {
-      if (killed.size === 0) {
+    if (attempted > 0) {
+      if (killed === 0) {
         return reply('inconclusive', {
-          evidence: `Load-bearing mutation survived (0/${attempted.size} killed, e.g. ${firstSurvived}); tests did not catch injected fault.`,
+          evidence: `Load-bearing mutation survived (0/${attempted} killed, e.g. ${firstSurvived}); tests did not catch injected fault.`,
         });
       }
-      mutationSummary = `killed ${killed.size}/${attempted.size} (${firstKilled})`;
+      mutationSummary = `killed ${killed}/${attempted} (${firstKilled})`;
     } else {
       return reply('inconclusive', {
         evidence:
