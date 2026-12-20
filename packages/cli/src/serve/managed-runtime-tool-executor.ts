@@ -62,6 +62,7 @@ import {
   sessionIdContext,
 } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import {
+  hasAny,
   hasPendingSession,
   ManagedSessionRegistrationTracker,
   ManagedToolEntryIndex,
@@ -1113,40 +1114,49 @@ export class ManagedToolExecutor {
         settled.captureIdentity = settled.captureSink.identity;
         settled.captureSink = undefined;
       }
+      const sid = settled.reference.sessionId;
+      if (this.sessionRegistrations.hasPendingRelease(sid))
+        this.releaseSessionRegistrations(sid);
     });
   }
 
   releaseSessionRegistrations(sessionId: string): void {
-    this.sessionRegistrations.markReleased(sessionId);
-    if (
-      !this.hasActiveSession(sessionId) &&
-      !hasPendingSession(this.pendingStarts, sessionId)
-    )
-      this.sessionRegistrations.releaseSession(sessionId);
+    this.tryReleaseRegistrations(sessionId, true);
+  }
+
+  private tryReleaseRegistrations(sessionId: string, defer: boolean): void {
+    this.sessionRegistrations.releaseOrDefer(
+      sessionId,
+      this.hasActiveSession(sessionId) ||
+        hasPendingSession(this.pendingStarts, sessionId),
+      defer,
+    );
   }
 
   private shouldReleaseRegistrations(sessionId: string): boolean {
     return (
       this.closing ||
       this.closedSessions.has(sessionId) ||
-      this.sessionRegistrations.isReleased(sessionId)
+      this.sessionRegistrations.hasPendingRelease(sessionId)
     );
   }
 
-  private async resolveTools(
+  private resolveTools(
     reference: ManagedToolReference,
     invocation?: Parameters<ManagedToolExecutor['toolsFor']>[1],
   ): Promise<ManagedToolSet | undefined> {
-    const tools = invocation
-      ? await this.toolsFor(reference, invocation)
-      : await this.toolsFor(reference);
-    this.sessionRegistrations.recordSessionKeys(
+    return this.sessionRegistrations.trackResolve(
       reference.sessionId,
-      tools?.sessionRegistrationKeys,
+      () =>
+        invocation
+          ? this.toolsFor(reference, invocation)
+          : this.toolsFor(reference),
+      (inactive) => {
+        const defer = this.shouldReleaseRegistrations(reference.sessionId);
+        if (defer || inactive)
+          this.tryReleaseRegistrations(reference.sessionId, defer);
+      },
     );
-    if (this.shouldReleaseRegistrations(reference.sessionId))
-      this.releaseSessionRegistrations(reference.sessionId);
-    return tools;
   }
 
   get isConfined(): boolean {
@@ -2489,9 +2499,8 @@ export class ManagedToolExecutor {
     await Promise.all([this.mcp?.close(), this.hooks?.close()]);
     const inFlightPromises: Array<Promise<unknown>> = [];
     for (const entry of this.entryIndex.activeEntries) {
-      if (entry.state === 'executing' || entry.state === 'cancel_requested') {
+      if (entry.state === 'executing' || entry.state === 'cancel_requested')
         entry.controller.abort();
-      }
       if (entry.promise) inFlightPromises.push(entry.promise);
     }
     await Promise.allSettled([
@@ -2543,19 +2552,6 @@ export class ManagedToolExecutor {
       throw new ManagedToolUnavailableError(
         'Runtime ledger integrity is unverified.',
       );
-    let hasUnacknowledgedEntry = false;
-    for (const entry of this.entries.values()) {
-      if (
-        entry.version === 3
-          ? entry.state !== 'settled' ||
-            (!entry.capturePublisher?.retiresOnDrainProof &&
-              entry.acknowledgement?.deliveryStatus !== 'committed')
-          : entry.state !== 'acknowledged'
-      ) {
-        hasUnacknowledgedEntry = true;
-        break;
-      }
-    }
     if (
       this.pendingStarts.size > 0 ||
       this.historyControls.size > 0 ||
@@ -2567,7 +2563,13 @@ export class ManagedToolExecutor {
       (this.extensionLifecycle &&
         (this.mcp?.hasUnsettledExtensionOperations() ||
           this.hooks?.hasUnsettledExtensionOperations())) ||
-      hasUnacknowledgedEntry
+      hasAny(this.entries.values(), (entry) =>
+        entry.version === 3
+          ? entry.state !== 'settled' ||
+            (!entry.capturePublisher?.retiresOnDrainProof &&
+              entry.acknowledgement?.deliveryStatus !== 'committed')
+          : entry.state !== 'acknowledged',
+      )
     ) {
       throw new ManagedToolUnavailableError(
         'Original Runtime work is not settled and acknowledged.',

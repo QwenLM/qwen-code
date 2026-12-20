@@ -632,10 +632,115 @@ describe('ManagedToolExecutor O(1) tracking & memory release', () => {
       await expect(inflight).rejects.toThrow(ManagedToolConflictError);
       await new Promise((resolve) => setTimeout(resolve, 10));
 
-      // Must already be cleaned BEFORE executor.close() runs.
+      // Must already be cleaned BEFORE executor.close() runs, with zero leftover
+      // deferred release markers.
       expect(getSessionProjectDir(regKey)).toBeUndefined();
       expect(getSessionModel(regKey)).toBeUndefined();
+      const tracker = (
+        executor as unknown as {
+          sessionRegistrations: ManagedSessionRegistrationTracker;
+        }
+      ).sessionRegistrations;
+      expect(tracker.pendingReleaseCount).toBe(0);
     }
+  });
+
+  it('does not retain release markers across 10,000 idle sessions and still cleans late readDeliverableFileChunk races', async () => {
+    const dir = tempWorkspace();
+    fs.writeFileSync(path.join(dir, 'report.txt'), 'deliverable');
+
+    let entered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    let releaseGate!: () => void;
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    onTestFinished(() => releaseGate());
+
+    let gateDeliverable = false;
+    let sessionActive = true;
+    const executor = new ManagedToolExecutor(async (ref) => {
+      if (gateDeliverable && ref.sessionId === 'deliv-mid') {
+        gateDeliverable = false;
+        entered();
+        await gatePromise;
+      }
+      return {
+        ...createManagedToolSet(dir, `deliv-key:${ref.sessionId}`, dir),
+        isActive: () => sessionActive,
+      };
+    });
+    openExecutors.add(executor);
+
+    // 1. Releasing 10,000 distinct idle sessions leaves zero retained markers or maps.
+    for (let i = 0; i < 10_000; i += 1) {
+      executor.releaseSessionRegistrations(`idle-session-${i}`);
+    }
+    const internals = executor as unknown as {
+      pendingStarts: Map<unknown, string>;
+      sessionRegistrations: {
+        pendingReleaseCount: number;
+        sessionKeys: Map<string, Set<string>>;
+        keySessions: Map<string, Set<string>>;
+        inFlightResolutions: Map<string, number>;
+        pendingReleases: Set<string>;
+      };
+    };
+    expect(internals.pendingStarts.size).toBe(0);
+    expect(internals.sessionRegistrations.sessionKeys.size).toBe(0);
+    expect(internals.sessionRegistrations.keySessions.size).toBe(0);
+    expect(internals.sessionRegistrations.inFlightResolutions.size).toBe(0);
+    expect(internals.sessionRegistrations.pendingReleases.size).toBe(0);
+    expect(internals.sessionRegistrations.pendingReleaseCount).toBe(0);
+
+    // 2. Concurrent readDeliverableFileChunk (non-trackStart) racing with release:
+    // release defers while toolsFor is in flight, then cleans up and removes the marker.
+    gateDeliverable = true;
+    const midRace = executor.readDeliverableFileChunk('deliv-mid', {
+      kind: 'deliverable-file-chunk',
+      path: 'report.txt',
+      offset: 0,
+      maxBytes: 64,
+      maxTotalBytes: 64,
+    });
+    await enteredPromise;
+    sessionActive = false;
+    executor.releaseSessionRegistrations('deliv-mid');
+    expect(internals.sessionRegistrations.pendingReleaseCount).toBe(1);
+    releaseGate();
+    await expect(midRace).rejects.toThrow();
+    expect(getSessionProjectDir('deliv-key:deliv-mid')).toBeUndefined();
+    expect(getSessionModel('deliv-key:deliv-mid')).toBeUndefined();
+    expect(internals.sessionRegistrations.pendingReleaseCount).toBe(0);
+
+    // 3. Late readDeliverableFileChunk arriving AFTER release already finished
+    // (pendingReleaseCount === 0): inactive toolset still cleans immediately without leaking.
+    await expect(
+      executor.readDeliverableFileChunk('deliv-late', {
+        kind: 'deliverable-file-chunk',
+        path: 'report.txt',
+        offset: 0,
+        maxBytes: 64,
+        maxTotalBytes: 64,
+      }),
+    ).rejects.toThrow();
+    expect(getSessionProjectDir('deliv-key:deliv-late')).toBeUndefined();
+    expect(getSessionModel('deliv-key:deliv-late')).toBeUndefined();
+    expect(internals.sessionRegistrations.pendingReleaseCount).toBe(0);
+
+    // 4. Transient inactive (e.g. extension hot-reload) while session is busy
+    // must NOT enqueue pendingReleases and must NOT unregister on settle.
+    const tracker = new ManagedSessionRegistrationTracker();
+    const busyKey = 'transient-inactive-busy-key';
+    createManagedToolSet(dir, busyKey, dir);
+    tracker.recordSessionKeys('busy-s', [busyKey]);
+    tracker.releaseOrDefer('busy-s', true, false);
+    expect(tracker.pendingReleaseCount).toBe(0);
+    expect(getSessionProjectDir(busyKey)).toBeDefined();
+    tracker.releaseAll();
+    expect(getSessionProjectDir(busyKey)).toBeUndefined();
   });
 
   it('pairs sessionProjectDir and sessionModel cleanup with closeSessionAdmission, closeConfinedSessionAdmission, and executor.close()', async () => {

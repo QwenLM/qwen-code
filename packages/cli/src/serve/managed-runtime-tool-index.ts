@@ -40,6 +40,16 @@ function addToSetMap(
   set.add(value);
 }
 
+export function hasAny<T>(
+  items: Iterable<T>,
+  predicate: (item: T) => boolean,
+): boolean {
+  for (const item of items) {
+    if (predicate(item)) return true;
+  }
+  return false;
+}
+
 export function hasPendingSession(
   pendingStarts: ReadonlyMap<unknown, string>,
   sessionId: string,
@@ -142,7 +152,8 @@ export class ManagedSessionRegistrationTracker {
   private readonly sessionKeys = new Map<string, Set<string>>();
   private readonly keySessions = new Map<string, Set<string>>();
   private readonly executorKeys = new Set<string>();
-  private readonly releasedSessions = new Set<string>();
+  private readonly inFlightResolutions = new Map<string, number>();
+  private readonly pendingReleases = new Set<string>();
 
   addExecutorKeys(keys?: readonly string[]): void {
     for (const key of keys ?? []) {
@@ -150,12 +161,12 @@ export class ManagedSessionRegistrationTracker {
     }
   }
 
-  markReleased(sessionId: string): void {
-    this.releasedSessions.add(sessionId);
+  get pendingReleaseCount(): number {
+    return this.pendingReleases.size;
   }
 
-  isReleased(sessionId: string): boolean {
-    return this.releasedSessions.has(sessionId);
+  hasPendingRelease(sessionId: string): boolean {
+    return this.pendingReleases.size > 0 && this.pendingReleases.has(sessionId);
   }
 
   recordSessionKeys(sessionId: string, keys?: readonly string[]): void {
@@ -165,7 +176,41 @@ export class ManagedSessionRegistrationTracker {
     }
   }
 
+  async trackResolve<
+    T extends
+      | {
+          readonly sessionRegistrationKeys?: readonly string[];
+          readonly isActive?: () => boolean;
+        }
+      | undefined,
+  >(
+    sessionId: string,
+    resolve: () => Promise<T>,
+    onFinish: (inactive: boolean) => void,
+  ): Promise<T> {
+    adjustSessionCount(this.inFlightResolutions, sessionId, 1);
+    let inactive = false;
+    try {
+      const tools = await resolve();
+      this.recordSessionKeys(sessionId, tools?.sessionRegistrationKeys);
+      inactive = tools?.isActive?.() === false;
+      return tools;
+    } finally {
+      adjustSessionCount(this.inFlightResolutions, sessionId, -1);
+      onFinish(inactive);
+    }
+  }
+
+  releaseOrDefer(sessionId: string, busy: boolean, defer = true): void {
+    if (busy || this.inFlightResolutions.has(sessionId)) {
+      if (defer) this.pendingReleases.add(sessionId);
+      return;
+    }
+    this.releaseSession(sessionId);
+  }
+
   releaseSession(sessionId: string): void {
+    this.pendingReleases.delete(sessionId);
     const keys = this.sessionKeys.get(sessionId);
     if (!keys) return;
     this.sessionKeys.delete(sessionId);
@@ -190,7 +235,8 @@ export class ManagedSessionRegistrationTracker {
     this.sessionKeys.clear();
     this.keySessions.clear();
     this.executorKeys.clear();
-    this.releasedSessions.clear();
+    this.inFlightResolutions.clear();
+    this.pendingReleases.clear();
     for (const key of keys) {
       unregisterSessionProjectDir(key);
       unregisterSessionModel(key);
