@@ -280,7 +280,10 @@ export class MutableOriginAllowlist implements OriginMatcher {
   readonly #allowAny: boolean;
   readonly #static: ReadonlySet<string>;
   readonly #wildcards: readonly LoopbackPortWildcard[];
-  readonly #dynamic = new Map<string, string>();
+  readonly #dynamic = new Map<
+    string,
+    { origins: ReadonlySet<string>; webSocket: boolean }
+  >();
 
   constructor(base: ParsedAllowOriginPatterns) {
     this.#allowAny = base.allowAny;
@@ -288,20 +291,43 @@ export class MutableOriginAllowlist implements OriginMatcher {
     this.#wildcards = base.loopbackPortWildcards ?? [];
   }
 
-  allows(origin: string): boolean {
-    if (this.#allowAny) return true;
+  allowsExplicit(origin: string, opts?: { webSocket?: boolean }): boolean {
     const normalized = origin.toLowerCase();
     if (this.#static.has(normalized)) return true;
     if (matchesLoopbackPortWildcard(normalized, this.#wildcards)) return true;
-    for (const value of this.#dynamic.values()) {
-      if (value === normalized) return true;
+    for (const group of this.#dynamic.values()) {
+      if (opts?.webSocket && !group.webSocket) continue;
+      if (group.origins.has(normalized)) return true;
     }
     return false;
   }
 
+  allows(origin: string): boolean {
+    return this.#allowAny || this.allowsExplicit(origin);
+  }
+
   /** Add a runtime origin under `key`; re-adding the same key replaces it. */
-  add(key: string, origin: string): void {
-    this.#dynamic.set(key, origin.toLowerCase());
+  add(key: string, origin: string, opts?: { webSocket?: boolean }): void {
+    this.#dynamic.set(key, {
+      origins: new Set([origin.toLowerCase()]),
+      webSocket: opts?.webSocket === true,
+    });
+  }
+
+  /** Replace a runtime origin group atomically without affecting static entries. */
+  set(
+    key: string,
+    origins: readonly string[],
+    opts?: { webSocket?: boolean },
+  ): void {
+    if (origins.length === 0) {
+      this.#dynamic.delete(key);
+      return;
+    }
+    this.#dynamic.set(key, {
+      origins: new Set(origins.map((origin) => origin.toLowerCase())),
+      webSocket: opts?.webSocket === true,
+    });
   }
 
   remove(key: string): void {
@@ -342,7 +368,10 @@ function toMatcher(
  */
 export function allowOriginCors(
   patterns: ParsedAllowOriginPatterns | OriginMatcher,
-  options?: { includeAcpHeaders?: boolean },
+  options?: {
+    includeAcpHeaders?: boolean;
+    onPrimaryRejectedOrigin?: (origin: string) => void;
+  },
 ): RequestHandler {
   const matcher = toMatcher(patterns);
   const allowedMethods = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
@@ -422,6 +451,8 @@ export function allowOriginCors(
     }
     if (listener.kind === 'remote-access') {
       listener.onRejectedOrigin?.(origin);
+    } else if (listener.kind === 'primary') {
+      options?.onPrimaryRejectedOrigin?.(origin);
     }
     // `Vary: Origin` on the reject path too — the daemon now returns
     // different status codes for the same URL depending on Origin, and
