@@ -8,6 +8,7 @@ import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.TimeUnit;
@@ -122,6 +123,164 @@ class ProcessTransportTest {
             assertTrue(inputClosed.get());
             assertFalse(resultConsumed.get());
             assertFalse(transport.isReading());
+        } finally {
+            transport.close();
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
+    void closeBreaksBlockedStdinPipe() throws Exception {
+        Path script = tempDir.resolve("no-stdin.sh");
+        Files.writeString(script, "#!/bin/sh\necho ready\nexec sleep 60\n");
+        assertTrue(script.toFile().setExecutable(true));
+        CountDownLatch writing = new CountDownLatch(1);
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        assertEquals("ready", transport.processOutput.readLine());
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            java.util.concurrent.Future<?> writer = pool.submit(() -> {
+                writing.countDown();
+                assertThrows(IOException.class, () -> transport.inputNoWaitResponse("x".repeat(1024 * 1024)));
+            });
+            assertTrue(writing.await(2, TimeUnit.SECONDS));
+            assertThrows(TimeoutException.class, () -> writer.get(300, TimeUnit.MILLISECONDS));
+            transport.close();
+            writer.get(3, TimeUnit.SECONDS);
+            assertTrue(transport.process.waitFor(2, TimeUnit.SECONDS));
+        } finally {
+            transport.process.toHandle().destroyForcibly();
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void blockedWriteDoesNotStopReadDeadline() throws Exception {
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        java.io.PipedWriter pipe = new java.io.PipedWriter();
+        ProcessTransport transport = new ProcessTransport() {
+            @Override
+            public void start() throws IOException {
+                turnTimeout = new Timeout(5L, TimeUnit.SECONDS);
+                messageTimeout = new Timeout(200L, TimeUnit.MILLISECONDS);
+                processOutput = new java.io.BufferedReader(new java.io.PipedReader(pipe));
+                processInput = new java.io.BufferedWriter(new java.io.StringWriter()) {
+                    @Override
+                    public void write(String value, int offset, int length) throws IOException {
+                        if ("blocked".equals(value)) {
+                            writing.countDown();
+                            try {
+                                release.await();
+                            } catch (InterruptedException e) {
+                                throw new IOException(e);
+                            }
+                        }
+                    }
+                };
+            }
+        };
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            pipe.write("ready\n");
+            pipe.flush();
+            java.util.concurrent.Future<IOException> read = pool.submit(() -> assertThrows(IOException.class,
+                    () -> transport.inputWaitForMultiLine("start", line -> {
+                        pool.submit(() -> {
+                            transport.inputNoWaitResponse("blocked");
+                            return null;
+                        });
+                        try {
+                            assertTrue(writing.await(2, TimeUnit.SECONDS));
+                        } catch (InterruptedException e) {
+                            throw new AssertionError(e);
+                        }
+                        return false;
+                    })));
+            assertTrue(writing.await(3, TimeUnit.SECONDS));
+            assertTrue(read.get(2, TimeUnit.SECONDS).getCause() instanceof TimeoutException);
+        } finally {
+            release.countDown();
+            pipe.close();
+            pool.shutdownNow();
+            transport.close();
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(4)
+    void startupUsesShorterTurnBudgetAndEofStaysTerminal() throws Exception {
+        assertEquals(25, ProcessTransport.STARTUP_SECONDS);
+        java.io.PipedWriter pipe = new java.io.PipedWriter();
+        ProcessTransport transport = new ProcessTransport() {
+            @Override
+            public void start() throws IOException {
+                turnTimeout = new Timeout(200L, TimeUnit.MILLISECONDS);
+                processOutput = new java.io.BufferedReader(new java.io.PipedReader(pipe));
+                processInput = new java.io.BufferedWriter(new java.io.StringWriter());
+            }
+        };
+        try {
+            IOException failure = assertThrows(IOException.class, () -> transport.exchangeControl("init", line -> true, true));
+            assertTrue(failure.getCause() instanceof TimeoutException);
+            pipe.close();
+            for (int i = 0; i < 2; i++) {
+                assertThrows(java.io.EOFException.class, () -> transport.inputWaitForOneLine("read"));
+            }
+        } finally {
+            pipe.close();
+            transport.close();
+        }
+    }
+
+    @Test
+    @org.junit.jupiter.api.Timeout(5)
+    void closeReleasesReaderWhenQueueIsFullAfterExit() throws Exception {
+        CountDownLatch full = new CountDownLatch(1);
+        java.util.concurrent.atomic.AtomicReference<Thread> reader = new java.util.concurrent.atomic.AtomicReference<>();
+        ProcessTransport transport = new ProcessTransport() {
+            @Override
+            public void start() {
+                turnTimeout = new Timeout(2L, TimeUnit.SECONDS);
+                processInput = new java.io.BufferedWriter(new java.io.StringWriter());
+                processOutput = new java.io.BufferedReader(new java.io.StringReader("")) {
+                    int count;
+
+                    @Override
+                    public String readLine() {
+                        reader.set(Thread.currentThread());
+                        if (++count == 66) {
+                            full.countDown();
+                        }
+                        return count <= 70 ? "line" : null;
+                    }
+                };
+            }
+        };
+        try {
+            assertEquals("line", transport.inputWaitForOneLine("read"));
+            assertTrue(full.await(2, TimeUnit.SECONDS));
+        } finally {
+            transport.close();
+        }
+        reader.get().join(1000);
+        assertFalse(reader.get().isAlive());
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    @org.junit.jupiter.api.Timeout(10)
+    void restartReadsFromNewProcess() throws Exception {
+        Path script = tempDir.resolve("restart.sh");
+        Files.writeString(script, "#!/bin/sh\nread value\necho \"$value\"\n");
+        assertTrue(script.toFile().setExecutable(true));
+        ProcessTransport transport = new ProcessTransport(new TransportOptions().setPathToQwenExecutable(script.toString()));
+        try {
+            assertEquals("first", transport.inputWaitForOneLine("first"));
+            transport.close();
+            transport.start();
+            assertEquals("second", transport.inputWaitForOneLine("second"));
         } finally {
             transport.close();
         }

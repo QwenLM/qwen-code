@@ -29,6 +29,112 @@ class McpRuntimeTest {
     private final JSONObject schema = JSON.parseObject("{'type':'object'}");
 
     @Test
+    void blockedReplyDoesNotFreezeRuntime() throws Exception {
+        assertTrue(McpRuntime.DEFAULT_CALL_TIMEOUT_MILLIS <= 25000L);
+        CountDownLatch writing = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Wire blocked = new Wire() {
+            @Override
+            public void inputNoWaitResponse(String message) throws IOException {
+                writing.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+        server.tool("echo", "Echo", schema, args -> "ok");
+        CountDownLatch stopped = new CountDownLatch(2);
+        server.tool("wait", "Wait", schema, args -> {
+            try {
+                release.await();
+            } finally {
+                stopped.countDown();
+            }
+            return "late";
+        });
+        McpRuntime runtime = new McpRuntime(blocked, new SdkMcpServer[] {server}, 750L);
+        try {
+            runtime.dispatch(call("echo"));
+            assertTrue(writing.await(3, TimeUnit.SECONDS));
+            assertFalse(java.util.concurrent.CompletableFuture.supplyAsync(runtime::hasPending).get(2, TimeUnit.SECONDS));
+            for (int i = 1; i <= 2; i++) {
+                JSONObject frame = call("wait");
+                frame.put("request_id", "wait-" + i);
+                frame.getJSONObject("request").getJSONObject("message").put("id", i);
+                assertTrue(runtime.dispatch(frame));
+            }
+            assertTrue(stopped.await(3, TimeUnit.SECONDS));
+        } finally {
+            release.countDown();
+            runtime.close();
+        }
+    }
+
+    @Test
+    void restartAfterProcessLossStopsPreviousRuntime() throws Exception {
+        CountDownLatch started = new CountDownLatch(1);
+        CountDownLatch stopped = new CountDownLatch(1);
+        server.tool("echo", "Echo", schema, args -> {
+            started.countDown();
+            try {
+                new CountDownLatch(1).await();
+            } finally {
+                stopped.countDown();
+            }
+            return "late";
+        });
+        Wire lost = new Wire() {
+            @Override
+            public void inputWaitForMultiLine(String message, Function<String, Boolean> read) {
+                if (handshakes == 0) {
+                    JSONObject active = call("echo");
+                    active.put("request_id", "old-call");
+                    assertFalse(read.apply(active.toJSONString()));
+                }
+                super.inputWaitForMultiLine(message, read);
+            }
+        };
+        Session session = new Session(lost, server);
+        try {
+            assertTrue(started.await(3, TimeUnit.SECONDS));
+            lost.closed = true;
+            session.start();
+            assertTrue(stopped.await(2, TimeUnit.SECONDS));
+            assertEquals(2, lost.handshakes);
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void switchingSessionClearsOldSystemMessage() throws Exception {
+        Wire sessions = new Wire() {
+            @Override
+            public void inputWaitForMultiLine(String message, Function<String, Boolean> read) {
+                if ("user".equals(JSON.parseObject(message).getString("type"))) {
+                    read.apply("{'type':'system','subtype':'init','session_id':'old'}");
+                    read.apply("{'type':'result','subtype':'success','is_error':false}");
+                } else {
+                    super.inputWaitForMultiLine(message, read);
+                }
+            }
+        };
+        server.tool("echo", "Echo", schema, args -> "ok");
+        Session session = new Session(sessions, server);
+        try {
+            session.sendPrompt("identify", new com.alibaba.qwen.code.cli.session.event.consumers.SessionEventSimpleConsumers());
+            assertEquals("old", session.getSessionId());
+            session.resumeSession("new");
+            org.junit.jupiter.api.Assertions.assertNull(session.getSessionId());
+            assertEquals(2, sessions.handshakes);
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
     void handshakeBeforeControlResponse() throws Exception {
         server.tool("echo", "Echo", schema, args -> args.getString("value"));
         Session session = new Session(wire, server);
@@ -411,7 +517,7 @@ class McpRuntimeTest {
                 Map.of("method", method, "id", 0, "jsonrpc", "2.0", "params", params)))));
     }
 
-    private static final class Wire implements Transport {
+    private static class Wire implements Transport {
         final BlockingQueue<JSONObject> output = new LinkedBlockingQueue<>();
         boolean closed;
         boolean multiple;

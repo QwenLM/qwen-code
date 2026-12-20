@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.cli.utils.Timeout;
 import java.io.EOFException;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.function.BooleanSupplier;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -47,6 +48,8 @@ public class ProcessTransport implements Transport {
     protected BufferedReader processError;
     protected final Consumer<String> errorHandler;
 
+    static final long STARTUP_SECONDS = 25;
+    private final ReentrantLock writeLock = new ReentrantLock();
     private final AtomicBoolean reading = new AtomicBoolean(false);
 
     /**
@@ -117,7 +120,10 @@ public class ProcessTransport implements Transport {
             processEnv.putAll(env);
         }
 
-        stdout = null;
+        if (stdout != null) {
+            stdout.drain();
+            stdout = null;
+        }
         process = processBuilder.start();
         processInput = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
         processOutput = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8));
@@ -131,14 +137,26 @@ public class ProcessTransport implements Transport {
         // Signal EOF before terminating a launcher (e.g. qwen.cmd) that owns CLI children.
         try (BufferedReader output = processOutput; BufferedReader error = processError) {
             try {
-                if (processInput != null) {
-                    processInput.close();
+                // A blocked pipe writer holds the BufferedWriter lock. Stop the child first in that case.
+                if (writeLock.tryLock()) {
+                    try {
+                        if (processInput != null) {
+                            processInput.close();
+                        }
+                    } finally {
+                        writeLock.unlock();
+                    }
+                } else if (process != null && process.isAlive()) {
+                    process.descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.toHandle().destroyForcibly();
                 }
             } finally {
-                if (process != null && process.isAlive()) {
-                    try {
+                try {
+                    if (stdout != null || (process != null && process.isAlive())) {
                         output().drain();
-                    } finally {
+                    }
+                } finally {
+                    if (process != null && process.isAlive()) {
                         stopProcess();
                     }
                 }
@@ -220,13 +238,14 @@ public class ProcessTransport implements Transport {
                 throw new TimeoutException("CLI response deadline exceeded");
             }
             if (next instanceof IOException) {
+                lines.offer(next);
                 throw (IOException) next;
             }
             return (String) next;
         }
     }
 
-    private Output stdout;
+    private volatile Output stdout;
 
     private synchronized Output output() {
         if (stdout == null) {
@@ -264,7 +283,7 @@ public class ProcessTransport implements Transport {
 
     @Override
     public void exchangeControl(String message, Function<String, Boolean> callback, boolean initialize) throws IOException {
-        readUntil(message, callback, Long.MAX_VALUE, initialize ? TimeUnit.SECONDS.toNanos(25) : Long.MAX_VALUE, () -> false);
+        readUntil(message, callback, Long.MAX_VALUE, initialize ? TimeUnit.SECONDS.toNanos(STARTUP_SECONDS) : Long.MAX_VALUE, () -> false);
     }
 
     private void readUntil(String message, Function<String, Boolean> callback, long perMessage, long limit, BooleanSupplier toolRunning) throws IOException {
@@ -304,11 +323,17 @@ public class ProcessTransport implements Transport {
 
     /** {@inheritDoc} */
     @Override
-    public synchronized void inputNoWaitResponse(String message) throws IOException {
+    public void inputNoWaitResponse(String message) throws IOException {
         log.debug("input message to process: {}", message);
-        processInput.write(message);
-        processInput.newLine();
-        processInput.flush();
+        BufferedWriter writer = processInput;
+        writeLock.lock();
+        try {
+            writer.write(message);
+            writer.newLine();
+            writer.flush();
+        } finally {
+            writeLock.unlock();
+        }
     }
 
     private void startErrorReading() {

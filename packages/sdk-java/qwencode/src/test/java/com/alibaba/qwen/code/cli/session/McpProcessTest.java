@@ -32,10 +32,54 @@ class McpProcessTest {
         Cli cli = new Cli();
         Session session = new Session(cli, server);
         try {
+            cli.lines.add("{'type':'system','subtype':'init','session_id':'live'}");
+            cli.lines.add("{'type':'result','subtype':'success','is_error':false}");
+            session.sendPrompt("hello", new SessionEventSimpleConsumers());
+            assertEquals("live", session.getSessionId());
             cli.noRediscovery = true;
             session.continueSession();
             session.resumeSession(null);
+            assertEquals(1, cli.initializations);
             assertTrue(session.isAvailable());
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void plainSessionClosesOnTimeoutOrInterruption() throws Exception {
+        for (boolean interrupt : new boolean[] {false, true}) {
+            Cli cli = new Cli();
+            cli.noRediscovery = true;
+            Session session = new Session(cli);
+            cli.shortTimeout();
+            try {
+                if (interrupt) {
+                    Thread.currentThread().interrupt();
+                }
+                assertThrows(SessionSendPromptException.class,
+                        () -> session.sendPrompt("silent", new SessionEventSimpleConsumers()));
+                assertTrue(cli.closed);
+            } finally {
+                Thread.interrupted();
+                session.close();
+            }
+        }
+    }
+
+    @Test
+    void eachLineGetsItsOwnIdleBudget() throws Exception {
+        Cli cli = new Cli();
+        Session session = new Session(cli, server);
+        try {
+            cli.shortTimeout();
+            cli.lineDelay = 75;
+            for (int i = 0; i < 6; i++) {
+                cli.lines.add("{'type':'system','subtype':'init','session_id':'chatty'}");
+            }
+            cli.lines.add("{'type':'result','subtype':'success','is_error':false}");
+            session.sendPrompt("chatty", new SessionEventSimpleConsumers());
+            assertEquals("chatty", session.getSessionId());
         } finally {
             session.close();
         }
@@ -227,8 +271,10 @@ class McpProcessTest {
     private static final class Cli extends ProcessTransport {
         final BlockingQueue<String> lines = new LinkedBlockingQueue<>();
         volatile String toolText;
+        int lineDelay;
         int delay;
         boolean deferEof;
+        int initializations;
         boolean noRediscovery;
         boolean responseFirst;
         boolean discovered;
@@ -247,7 +293,7 @@ class McpProcessTest {
                 public String readLine() throws IOException {
                     try {
                         String line = lines.take();
-                        Thread.sleep(delay);
+                        Thread.sleep(delay + lineDelay);
                         delay = 0;
                         return line.isEmpty() ? null : line;
                     } catch (InterruptedException e) {
@@ -286,6 +332,7 @@ class McpProcessTest {
                 if ("interrupt".equals(frame.getJSONObject("request").getString("subtype"))) {
                     return;
                 }
+                initializations++;
                 String response = "{'type':'control_response','response':{'request_id':'" + frame.getString("request_id")
                         + "','subtype':'success','response':{'subtype':'initialize','capabilities':{'can_handle_mcp_message':true}}}}";
                 if (noRediscovery) {

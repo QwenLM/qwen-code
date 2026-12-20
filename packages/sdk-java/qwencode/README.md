@@ -404,7 +404,7 @@ try {
 }
 ```
 
-With the process transport, startup waits for both the CLI acknowledgement and tool discovery for every registered server. The startup deadline is the shorter of 25 seconds and the configured turn timeout. During a prompt, the message timeout applies separately to each wait for a line. While a local tool is pending, its 29-second deadline and the overall turn deadline apply. This leaves a margin before the CLI’s 30-second MCP timeout. Continuing the current live session reuses its discovered tools. Switching to another session ID starts a new CLI process.
+With the process transport, startup waits for both the CLI acknowledgement and tool discovery for every registered server. The startup deadline is the shorter of 25 seconds and the configured turn timeout. During a prompt, the message timeout applies separately to each wait for a line. While a local tool is pending, the SDK allows 25 seconds from dispatch, subject to the remaining turn budget. The CLI starts its 30-second timer earlier, so delivery and queueing can consume the five-second margin. Continuing the current live session reuses its discovered tools. Switching to another session ID starts a new CLI process.
 
 Pass additional servers as separate constructor arguments. Each session snapshots registrations at startup and requires a CLI advertising `can_handle_mcp_message`. Up to four handlers run at once, with a limit of 64 outstanding calls per session. Only tools with text results are supported. Handlers may run concurrently and should finish within the CLI's 30-second MCP timeout. Exceptions return a generic tool error. Cancellation and session close interrupt handlers and discard late results. Handlers should cooperate with interruption.
 

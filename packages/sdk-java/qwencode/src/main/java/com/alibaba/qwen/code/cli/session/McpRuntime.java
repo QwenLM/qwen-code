@@ -25,6 +25,7 @@ final class McpRuntime {
     private volatile IOException writeFailure;
     private final Map<String, SdkMcpServer> servers = new HashMap<>();
     private final Map<String, Call> pending = new HashMap<>();
+    static final long DEFAULT_CALL_TIMEOUT_MILLIS = 25000L;
     private final long callTimeoutMillis;
     private final ScheduledThreadPoolExecutor deadlines = new ScheduledThreadPoolExecutor(1, task -> {
         Thread thread = new Thread(task, "sdk-mcp-deadline");
@@ -32,6 +33,13 @@ final class McpRuntime {
         return thread;
     });
     private static final int MAX_PENDING = 64;
+    // A blocked timeout reply must not stall the single deadline scheduler.
+    private final ThreadPoolExecutor timeoutReplies = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+            new ArrayBlockingQueue<>(MAX_PENDING), task -> {
+                Thread thread = new Thread(task, "sdk-mcp-timeout-reply");
+                thread.setDaemon(true);
+                return thread;
+            });
     private final ThreadPoolExecutor workers = new ThreadPoolExecutor(4, 4, 0, TimeUnit.MILLISECONDS,
             new ArrayBlockingQueue<>(MAX_PENDING), task -> {
                 Thread thread = new Thread(task, "sdk-mcp-tool");
@@ -40,7 +48,7 @@ final class McpRuntime {
             });
 
     McpRuntime(Transport transport, SdkMcpServer[] registrations) {
-        this(transport, registrations, 29000L);
+        this(transport, registrations, DEFAULT_CALL_TIMEOUT_MILLIS);
     }
 
     McpRuntime(Transport transport, SdkMcpServer[] registrations, long callTimeoutMillis) {
@@ -105,29 +113,40 @@ final class McpRuntime {
         return capabilities != null && capabilities.getBooleanValue("can_handle_mcp_message");
     }
 
-    synchronized boolean dispatch(JSONObject frame) {
+    boolean dispatch(JSONObject frame) {
+        Runnable response = route(frame);
+        if (response == null) {
+            return false;
+        }
+        response.run();
+        return true;
+    }
+
+    private static final Runnable CONSUMED = () -> {};
+
+    // Select the response under the state lock, then write without holding it.
+    private synchronized Runnable route(JSONObject frame) {
         String id = frame.getString("request_id");
         if ("control_cancel_request".equals(frame.getString("type"))) {
             Call call = pending.remove(id);
             if (call != null) {
                 call.cancel();
             }
-            return call != null;
+            return call == null ? null : CONSUMED;
         }
         if (!"control_request".equals(frame.getString("type"))) {
-            return false;
+            return null;
         }
         JSONObject request = frame.getJSONObject("request");
         if (request == null || !"mcp_message".equals(request.getString("subtype"))) {
-            return false;
+            return null;
         }
         if (workers.isShutdown() || id == null || pending.containsKey(id)) {
-            return true;
+            return CONSUMED;
         }
         SdkMcpServer server = servers.get(request.getString("server_name"));
         if (!(request.get("message") instanceof JSONObject)) {
-            invalid(id);
-            return true;
+            return () -> invalid(id);
         }
         JSONObject message = request.getJSONObject("message");
         Object rpcId = message.get("id");
@@ -135,16 +154,14 @@ final class McpRuntime {
         if (!"2.0".equals(message.get("jsonrpc")) || !(message.get("method") instanceof String)
                 || (message.containsKey("id") && !(rpcId instanceof String) && !(rpcId instanceof Integer)
                 && !(rpcId instanceof Long))) {
-            invalid(id);
-            return true;
+            return () -> invalid(id);
         }
         if (message.containsKey("params") && !(message.get("params") instanceof JSONObject)) {
             if (rpcId != null) {
-                error(id, rpcId, -32602, "Invalid parameters");
+                return () -> error(id, rpcId, -32602, "Invalid parameters");
             } else {
-                send(id, Map.of("mcp_response", Map.of()));
+                return () -> send(id, Map.of("mcp_response", Map.of()));
             }
-            return true;
         }
         JSONObject params = message.getJSONObject("params");
         if (rpcId == null) {
@@ -158,31 +175,29 @@ final class McpRuntime {
                 });
             }
             // Acknowledge the outer control request only. JSON-RPC notifications have no reply.
-            send(id, Map.of("mcp_response", Map.of()));
+            return () -> send(id, Map.of("mcp_response", Map.of()));
         } else if (server == null) {
-            error(id, rpcId, -32602, "Unknown server");
+            return () -> error(id, rpcId, -32602, "Unknown server");
         } else if ("initialize".equals(method)) {
             String version = params == null ? null : params.getString("protocolVersion");
-            reply(id, rpcId, Map.of("protocolVersion", version != null && VERSIONS.contains(version) ? version : "2025-11-25",
+            return () -> reply(id, rpcId, Map.of("protocolVersion", version != null && VERSIONS.contains(version) ? version : "2025-11-25",
                     "capabilities", Map.of("tools", Map.of()),
                     "serverInfo", Map.of("name", server.name, "version", "1.0.0")));
         } else if ("ping".equals(method)) {
-            reply(id, rpcId, Map.of());
+            return () -> reply(id, rpcId, Map.of());
         } else if ("tools/list".equals(method)) {
-            reply(id, rpcId, Map.of("tools", server.tools()));
             discovered.add(server.name);
+            return () -> reply(id, rpcId, Map.of("tools", server.tools()));
         } else if ("tools/call".equals(method)) {
             if (params == null || !(params.get("name") instanceof String)
                     || (params.containsKey("arguments") && !(params.get("arguments") instanceof JSONObject))) {
-                error(id, rpcId, -32602, "Invalid tool parameters");
+                return () -> error(id, rpcId, -32602, "Invalid tool parameters");
             } else {
                 if (pending.values().stream().anyMatch(c -> c.server == server && c.rpcId.equals(rpcId))) {
-                    error(id, rpcId, -32600, "Duplicate request id");
-                    return true;
+                    return () -> error(id, rpcId, -32600, "Duplicate request id");
                 }
                 if (pending.size() >= MAX_PENDING) {
-                    error(id, rpcId, -32000, "Too many pending calls");
-                    return true;
+                    return () -> error(id, rpcId, -32000, "Too many pending calls");
                 }
                 workers.purge();
                 Call call = new Call(server, rpcId);
@@ -199,26 +214,34 @@ final class McpRuntime {
                         throw fatal;
                     }
                     synchronized (McpRuntime.this) {
-                        if (pending.remove(id, call)) {
-                            call.deadline.cancel(false);
-                            reply(id, rpcId, result);
+                        if (!pending.remove(id, call)) {
+                            return;
                         }
+                        call.deadline.cancel(false);
                     }
+                    reply(id, rpcId, result);
                 });
                 call.deadline = deadlines.schedule(() -> {
                     synchronized (McpRuntime.this) {
-                        if (pending.remove(id, call)) {
-                            call.future.cancel(true);
-                            reply(id, rpcId, Map.of("isError", true, "content",
-                                    java.util.List.of(Map.of("type", "text", "text", "Tool timed out"))));
+                        if (!pending.remove(id, call)) {
+                            return;
+                        }
+                        call.future.cancel(true);
+                    }
+                    try {
+                        timeoutReplies.execute(() -> reply(id, rpcId, Map.of("isError", true, "content",
+                                java.util.List.of(Map.of("type", "text", "text", "Tool timed out")))));
+                    } catch (java.util.concurrent.RejectedExecutionException e) {
+                        if (!timeoutReplies.isShutdown()) {
+                            failWrite(new IOException("MCP timeout reply queue full", e));
                         }
                     }
                 }, callTimeoutMillis, TimeUnit.MILLISECONDS);
             }
         } else {
-            error(id, rpcId, -32601, "Method not found");
+            return () -> error(id, rpcId, -32601, "Method not found");
         }
-        return true;
+        return CONSUMED;
     }
 
     private void invalid(String id) {
@@ -243,15 +266,21 @@ final class McpRuntime {
             transport.inputNoWaitResponse(JSON.toJSONString(Map.of("type", "control_response",
                     "response", Map.of("subtype", "success", "request_id", id, "response", payload)), JSONWriter.Feature.WriteMapNullValue));
         } catch (IOException e) {
-            writeFailure = e;
-            close();
-            try {
-                transport.close();
-            } catch (IOException cleanup) {
-                e.addSuppressed(cleanup);
+            if (!workers.isShutdown()) {
+                failWrite(e);
             }
-            throw new UncheckedIOException(e);
         }
+    }
+
+    private void failWrite(IOException e) {
+        writeFailure = e;
+        close();
+        try {
+            transport.close();
+        } catch (IOException cleanup) {
+            e.addSuppressed(cleanup);
+        }
+        throw new UncheckedIOException(e);
     }
 
     void checkWrite() throws IOException {
@@ -277,6 +306,7 @@ final class McpRuntime {
     synchronized void close() {
         cancelAll();
         deadlines.shutdownNow();
+        timeoutReplies.shutdownNow();
         workers.shutdownNow();
     }
 
