@@ -23,7 +23,7 @@ import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session
 import type { Application, Request, Response } from 'express';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   type HostedActionParkRegistration,
   registerHostedActionPark,
@@ -79,6 +79,7 @@ import {
 } from '../hosted-question-wait.js';
 import { HostedRecoveryQuiescingError } from '../hosted-runtime-recovery.js';
 import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
+import { ensureHostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import {
   endHostedAction,
@@ -96,9 +97,11 @@ import {
 } from '../hosted-turn-timing.js';
 import {
   consumedHostedModelRounds,
+  excludedHostedPrompts,
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
+import type { HostedTurnTokenCounts } from '../hosted-turn-token-counts.js';
 import { readHostedQuestionDecision } from '../hosted-user-question.js';
 import { isHostedWakeContinuationId } from '../hosted-wake-continuation.js';
 import {
@@ -118,7 +121,6 @@ import {
 import {
   type HostedApprovalTurnOptions,
   HostedToolRecoveryRequiredError,
-  type HostedWorkspaceContextSlot,
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
@@ -200,6 +202,7 @@ interface AdmittedHostedPrompt {
   readonly input?: ReturnType<typeof parseHostedInput>;
   readonly modelSelection?: HostedModelSelection;
   readonly approvalSelection?: HostedApprovalSelection;
+  readonly eventDelivery?: 'ingest';
 }
 
 export async function hostedApprovalForTurn(
@@ -508,12 +511,15 @@ export async function executeHostedTurn(
       (await readHostedInput(session.managed, promptId, text)));
   const harness = createManagedHarnessHandle(session.managed);
   let questionRecoveryBroker: HostedWorkspaceBroker | undefined;
+  const ephemeralDeltasEnabled =
+    (admitted === undefined || admitted.eventDelivery === 'ingest') &&
+    session.stores?.supportsEphemeralTextDeltas?.() === true;
   if (resumeModel) {
     await harness.adoptPreparedContinuation(promptId, true);
-    session.workspaceContext = resumeModel.workspaceContext ?? undefined;
     await new HostedTextDeltaStream(session.managed, promptId).retractOriginal(
       resumeModel.messageId,
       resumeModel,
+      ephemeralDeltasEnabled,
     );
     const attempt = authority
       .eventsInSequenceRange(1, authority.committedSequence)
@@ -555,8 +561,12 @@ export async function executeHostedTurn(
       );
     }
   }
+  let approvalRecoveryDriverStart: number | undefined;
   if (resumeApproval) {
     const plan = resumeApproval.plan;
+    if (plan.stage !== 'approval') {
+      approvalRecoveryDriverStart = Date.now();
+    }
     if (plan.runtime?.provisionerKind) {
       if (
         !brokerOptions ||
@@ -670,6 +680,7 @@ export async function executeHostedTurn(
         if (parkRegistration)
           registerHostedActionPark(session.managed, undefined);
       }
+      approvalRecoveryDriverStart = Date.now();
       if (authority.action(actionId)?.state === 'requested')
         await endHostedAction(
           session.managed,
@@ -783,20 +794,35 @@ export async function executeHostedTurn(
     promptId,
     async (modelScope) =>
       harness.run(async () => {
-        const projected = await session.managed.sink.project();
-        const rawModelRecords =
-          await session.managed.sink.projectModelRecords();
-        const unanswered = unansweredPrompts(session, projected);
+        const committedSequence = authority.committedSequence;
+        const turnEvents = authority.eventsInSequenceRange(
+          1,
+          committedSequence,
+        );
+        const { records: projected, modelRecords: rawModelRecords } =
+          await session.managed.sink.projectTurnRecords(
+            committedSequence,
+            turnEvents,
+          );
+        const unanswered = excludedHostedPrompts(turnEvents, projected);
         const modelRecords = normalizeHostedTurnRecords(
           rawModelRecords,
           unanswered,
         );
-        const settledPrompts = new Set(
-          authority
-            .eventsInSequenceRange(1, authority.committedSequence)
-            .filter((event) => event.kind === 'turn.settled')
-            .map((event) => event.payload['turnId']),
-        );
+        const settledPrompts = new Set<unknown>();
+        let isUserPrompt = false;
+        for (const event of turnEvents) {
+          if (event.kind === 'turn.settled') {
+            settledPrompts.add(event.payload['turnId']);
+          } else if (
+            !isUserPrompt &&
+            event.kind === 'input.accepted' &&
+            event.payload['inputId'] === promptId &&
+            event.payload['source'] === 'hosted-harness'
+          ) {
+            isUserPrompt = true;
+          }
+        }
         const history = (
           session.toolProfile
             ? modelRecords.filter(
@@ -848,7 +874,16 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
-        const deltas = new HostedTextDeltaStream(session.managed, promptId);
+        const wakeIngest = () => session.eventIngests?.get(promptId)?.wake();
+        const deltas = new HostedTextDeltaStream(
+          session.managed,
+          promptId,
+          wakeIngest,
+          ephemeralDeltasEnabled
+            ? ensureHostedPromptDeltaBuffer(session, promptId)
+            : undefined,
+          wakeIngest,
+        );
         const commit = async (
           type: 'assistant' | 'tool_result',
           parts: Part[],
@@ -868,15 +903,7 @@ export async function executeHostedTurn(
           parentUuid = message.uuid;
           return message.uuid;
         };
-        const workspaceContext: HostedWorkspaceContextSlot = {
-          read: () => session.workspaceContext,
-          write: (context) => {
-            session.workspaceContext = context;
-          },
-          invalidate: () => {
-            session.workspaceContext = undefined;
-          },
-        };
+        const workspaceContext = { read: () => session.workspaceContext };
         // #13803: a workflow Turn owns no tool turn — its work is the
         // runner's own dispatch, and the Session's broker-backed tool
         // surface belongs to model turns.
@@ -914,9 +941,20 @@ export async function executeHostedTurn(
                     : undefined,
                   extensionAgents: extensionAgentsOf(session),
                   allowedToolNames: session.extensionAgentTools,
+                  processChildMember: !!(
+                    session.externalPackageChildren &&
+                    session.publicChildExtensionAgent
+                  ),
+                  extensionChild: session.externalPackageChildren
+                    ? session.publicChildExtensionAgent?.extensionAgent
+                    : undefined,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
-                  context: workspaceContext,
+                  deliverables: session.stores?.deliverables,
+                  deliverableTracking: (() => {
+                    session.deliverableTracking?.untrackedWorkspacePaths.clear();
+                    return session.deliverableTracking;
+                  })(),
                   childRuns: session.childRuns,
                   monitors: session.monitors,
                   loops: session.loops,
@@ -956,6 +994,13 @@ export async function executeHostedTurn(
             resumeApproval,
             resumeApproval.plan.approvalOrdinal + 1,
             abort.signal,
+            () => {
+              if (approvalRecoveryDriverStart !== undefined) {
+                session.onApprovalRecoveryStart?.(
+                  Math.max(0, Date.now() - approvalRecoveryDriverStart),
+                );
+              }
+            },
           );
           resumeFromToolResults = parts;
           onResumeReady?.();
@@ -976,7 +1021,31 @@ export async function executeHostedTurn(
         if (resumeModel && !resumeModel.pendingToolResults) onResumeReady?.();
         let state: 'completed' | 'cancelled' | 'error' = 'completed';
         let stopReason = 'end_turn';
+        const resumeTokenCounts = session.lastTurnTokenCounts;
+        session.lastTurnTokenCounts = undefined;
+        let finalTokenCounts: HostedTurnTokenCounts | undefined;
         try {
+          const deltaEvents =
+            authority.committedSequence > committedSequence
+              ? authority.eventsInSequenceRange(
+                  committedSequence + 1,
+                  authority.committedSequence,
+                )
+              : undefined;
+          const excludedPromptIds = deltaEvents?.some(
+            (event) => event.kind === 'turn.settled',
+          )
+            ? unansweredPrompts(session, projected)
+            : unanswered;
+          const userPrompt =
+            isUserPrompt ||
+            (deltaEvents?.some(
+              (event) =>
+                event.kind === 'input.accepted' &&
+                event.payload['inputId'] === promptId &&
+                event.payload['source'] === 'hosted-harness',
+            ) ??
+              false);
           const result =
             workflowLaunch !== undefined
               ? await runHostedWorkflowTurn({
@@ -986,12 +1055,14 @@ export async function executeHostedTurn(
                   signal: abort.signal,
                   agentDefinition: session.agentDefinition,
                   modelConfig: session.modelConfig,
+                  userInstructions: session.userInstructions,
+                  workspaceInstructions: session.workspaceContext,
                 })
               : await runHostedHarnessTextTurn({
                   sessionId,
                   cwd,
                   history,
-                  excludedPromptIds: unansweredPrompts(session, projected),
+                  excludedPromptIds,
                   classifierUserText: () =>
                     readHostedClassifierUserText(session),
                   setLoopClassifier: (classify) => {
@@ -1052,14 +1123,11 @@ export async function executeHostedTurn(
                   agentDefinition: session.agentDefinition,
                   modelConfig: session.modelConfig,
                   memory: session.memory,
-                  userPrompt: authority
-                    .eventsInSequenceRange(1, authority.committedSequence)
-                    .some(
-                      (event) =>
-                        event.kind === 'input.accepted' &&
-                        event.payload['inputId'] === promptId &&
-                        event.payload['source'] === 'hosted-harness',
-                    ),
+                  userPrompt,
+                  ...(resumeTokenCounts ? { resumeTokenCounts } : {}),
+                  onFinalTokenCounts: (counts) => {
+                    finalTokenCounts = counts;
+                  },
                   publicChildModelRoute: session.publicChildModelRoute,
                   modelSelection: admitted
                     ? admitted.modelSelection
@@ -1072,6 +1140,7 @@ export async function executeHostedTurn(
                     session.agentDefinition,
                     session.managed.resources,
                   ),
+                  userInstructions: session.userInstructions,
                   skills: session.skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
@@ -1119,10 +1188,18 @@ export async function executeHostedTurn(
                       }
                     : {}),
                   ...(deltas ? { textDeltas: deltas } : {}),
+                  completeFinalOutput: async (attempt, usage, parts, model) => {
+                    const message = messageRecord('assistant', parts, model);
+                    const streamed = await deltas.takeMessageId();
+                    if (streamed !== undefined) message.uuid = streamed;
+                    await attempt(true, usage, message);
+                    parentUuid = message.uuid;
+                  },
                 });
           if (
             crashBeforeCommitSession === sessionId &&
-            !crashBeforeCommitFired
+            !crashBeforeCommitFired &&
+            !result.outputCommitted
           ) {
             // The stream's Finished marker is already durable (the model layer's
             // finally committed a usage-only output_committed); the assistant
@@ -1143,11 +1220,16 @@ export async function executeHostedTurn(
                 abort.signal.addEventListener('abort', release, { once: true });
             });
           }
-          await commit(
-            'assistant',
-            result.parts ?? [{ text: result.text }],
-            result.model,
-          );
+          if (!result.outputCommitted)
+            await commit(
+              'assistant',
+              result.parts ?? [{ text: result.text }],
+              result.model,
+            );
+          session.lastTurnTokenCounts =
+            finalTokenCounts && parentUuid !== null
+              ? { ...finalTokenCounts, lastRecordUuid: parentUuid }
+              : undefined;
         } catch (cause) {
           if (monitorWakeNeedsRecovery(cause)) throw cause;
           const outcome = settledTurnOutcome(abort);
@@ -1210,6 +1292,7 @@ export async function executeHostedTurn(
         });
         onTurnResult?.(turnResult);
         await session.managed.sink.write(turnResult);
+        session.eventIngests?.get(promptId)?.wake();
         try {
           session.cleanupHolds?.delete(promptId);
           retainHostedCleanupHolds(session, await toolTurn?.cleanup());
@@ -1908,7 +1991,12 @@ export function registerHostedPromptRoute({
               undefined,
               undefined,
               workflowLaunch,
-              { input: promptInput, modelSelection, approvalSelection },
+              {
+                input: promptInput,
+                modelSelection,
+                approvalSelection,
+                ...(eventDelivery ? { eventDelivery: 'ingest' as const } : {}),
+              },
             ),
           (result) => {
             const state = (
@@ -1947,6 +2035,7 @@ export function registerHostedPromptRoute({
                   storeFailure ?? outcome.stopReason,
                 ),
             );
+            session.eventIngests?.get(promptId)?.wake();
           } catch (settleCause) {
             // The settlement write couldn't commit (#13800): keep the named
             // failure for the status surface instead of a bare boolean. The

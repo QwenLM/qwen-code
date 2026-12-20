@@ -7,7 +7,7 @@
 import * as os from 'node:os';
 import { readFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
-import { getHeapStatistics } from 'node:v8';
+import { getHeapSizeLimit } from '../utils/heap-size-limit.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import type { Config } from '../config/config.js';
@@ -271,7 +271,7 @@ export class MemoryPressureMonitor extends EventEmitter {
     validateMemoryPressureConfig(this.config);
     this.effectiveMemoryLimit = this.computeEffectiveMemoryLimit();
     this.diagnosticsDumper = new MemoryDiagnosticsDumper(coreConfig);
-    const heapSizeLimit = getHeapStatistics().heap_size_limit;
+    const heapSizeLimit = getHeapSizeLimit();
     debugLogger.info(
       `Effective memory limit: ${formatMiB(this.effectiveMemoryLimit)} MiB; ` +
         `V8 heap limit: ${formatMiB(heapSizeLimit)} MiB`,
@@ -436,7 +436,7 @@ export class MemoryPressureMonitor extends EventEmitter {
 
     const rssRatio =
       this.effectiveMemoryLimit > 0 ? mem.rss / this.effectiveMemoryLimit : 0;
-    const heapSizeLimit = getHeapStatistics().heap_size_limit;
+    const heapSizeLimit = getHeapSizeLimit();
     const heapRatio = heapSizeLimit > 0 ? mem.heapUsed / heapSizeLimit : 0;
     const ratio = Math.max(rssRatio, heapRatio);
 

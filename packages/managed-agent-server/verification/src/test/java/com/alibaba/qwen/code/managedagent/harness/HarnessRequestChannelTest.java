@@ -45,9 +45,15 @@ import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 class HarnessRequestChannelTest {
     private static final String TENANT = "tenant";
@@ -340,6 +346,72 @@ class HarnessRequestChannelTest {
     }
 
     @Test
+    void aQueuedExchangeReadsItsItemBeforeEachRenewalButNotAfterQueuingOrRenewing() throws Exception {
+        var counting = spy(requests);
+        var countingChannel = new HarnessRequestChannel("pod-a", "boot-a", placements, counting, waits,
+                queued::incrementAndGet, polled::get);
+        try {
+            var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                    .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+            var pending = countingChannel.whileLeased(() -> true,
+                    () -> countingChannel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+            awaitItems(1);
+            Thread.sleep(1_300);
+            long renewals = calls(counting, "extendQueued");
+            assertThat(renewals).isPositive();
+            assertThat(calls(counting, "find")).isBetween(renewals, renewals + 1);
+
+            holder(item -> new Reply(202, Map.of(), bytes("{}")));
+            assertThat(pending.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(202);
+        } finally {
+            countingChannel.close();
+        }
+    }
+
+    @Test
+    void aWaitingCallerChecksOnItsOwnOnlyWhenNoTickCheckedItsItem() throws Exception {
+        var checked = spy(requests);
+        var checkedPlacements = spy(placements);
+        var checkedChannel = new HarnessRequestChannel("pod-a", "boot-a", checkedPlacements, checked, waits,
+                queued::incrementAndGet, polled::get);
+        var failing = spy(requests);
+        doThrow(new IllegalStateException("tick read failed")).when(failing).findOpen(any());
+        var failingWaits = new HolderWaits(placements, () -> failing);
+        var unchecked = spy(requests);
+        var uncheckedPlacements = spy(placements);
+        var uncheckedChannel = new HarnessRequestChannel("pod-a", "boot-a", uncheckedPlacements, unchecked,
+                failingWaits, queued::incrementAndGet, polled::get);
+        try {
+            var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
+                    .timeout(Duration.ofSeconds(30)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
+            var ticked = checkedChannel.whileLeased(() -> true,
+                    () -> checkedChannel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+            var unticked = uncheckedChannel.whileLeased(() -> true,
+                    () -> uncheckedChannel.sendAsync(request, HttpResponse.BodyHandlers.ofString()));
+            awaitItems(2);
+            Thread.sleep(6_000);
+            // Past the 5 s safety interval, only the caller whose ticks fail has read its item and its holder.
+            verify(checked, never()).find(anyString(), anyString());
+            verify(checkedPlacements, never()).holder(anyString(), anyString());
+            verify(unchecked).find(eq(TENANT), anyString());
+            verify(uncheckedPlacements).holder(TENANT, SESSION);
+
+            for (Request item : requests.deliver("boot-a", 32, 16L << 20, null)) {
+                requests.reply(item.tenantId(), item.requestId(), "boot-a", new Reply(202, Map.of(), bytes("{}")));
+                // No tick reaches the second caller, so it learns of its reply only from this instance.
+                failingWaits.answered(item.tenantId(), item.requestId());
+            }
+            assertThat(ticked.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(202);
+            assertThat(unticked.get(5, TimeUnit.SECONDS).statusCode()).isEqualTo(202);
+            verify(checked).find(eq(TENANT), anyString());
+        } finally {
+            checkedChannel.close();
+            uncheckedChannel.close();
+            failingWaits.close();
+        }
+    }
+
+    @Test
     void aLeasedExchangeLapsesUndeliveredOnceItsLeaseIsLost() throws Exception {
         var request = HttpRequest.newBuilder(BASE.resolve("/session/" + SESSION + "/prompt"))
                 .timeout(Duration.ofSeconds(1)).POST(HttpRequest.BodyPublishers.ofString("{}")).build();
@@ -575,6 +647,11 @@ class HarnessRequestChannelTest {
             assertThat(System.nanoTime()).isLessThan(deadline);
             Thread.sleep(20);
         }
+    }
+
+    private static long calls(Object spy, String method) {
+        return mockingDetails(spy).getInvocations().stream()
+                .filter(call -> call.getMethod().getName().equals(method)).count();
     }
 
     private static byte[] bytes(String text) {

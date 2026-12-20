@@ -12,6 +12,7 @@ import {
   getServeAppLifecycle,
   installServeAppLifecycle,
 } from './serve-app-lifecycle.js';
+import { WorktreeRetentionFlushError } from './server/workspace-shutdown.js';
 
 const servers = new Set<ReturnType<typeof createServer>>();
 
@@ -274,6 +275,32 @@ describe('ServeAppLifecycle', () => {
     expect(server.listening).toBe(false);
   });
 
+  it('keeps the listener and retries after pending ownership capture fails', async () => {
+    const app = express();
+    const lifecycle = installServeAppLifecycle(app);
+    const server = createServer(app);
+    servers.add(server);
+    const hostDrain = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(
+        new WorktreeRetentionFlushError([new Error('capture refused')]),
+      )
+      .mockResolvedValue(undefined);
+    lifecycle.bindServer(server, { drainHost: hostDrain });
+    server.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const options = { deferCloseUntilDrain: () => true };
+
+    await expect(lifecycle.close(options)).rejects.toBeInstanceOf(
+      WorktreeRetentionFlushError,
+    );
+    expect(server.listening).toBe(true);
+
+    await expect(lifecycle.close(options)).resolves.toBeUndefined();
+    expect(server.listening).toBe(false);
+    expect(hostDrain).toHaveBeenCalledTimes(2);
+  });
+
   it('tracks an explicit boot retry after the automatic attempt fails', async () => {
     const app = express();
     const lifecycle = installServeAppLifecycle(app);
@@ -441,5 +468,70 @@ describe('ServeAppLifecycle', () => {
     await admission;
     await lifecycle.close();
     expect(events).toEqual(['app-drain', 'host-drain']);
+  });
+
+  it('reports listener closure accurately after drain errors, listener errors, and listener-less close', async () => {
+    const app1 = express();
+    const lifecycle1 = installServeAppLifecycle(app1);
+    const server1 = createServer(app1);
+    servers.add(server1);
+    lifecycle1.bindServer(server1, {
+      drainHost: async () => {
+        throw new Error('ACP child process shutdown failed');
+      },
+    });
+    await new Promise<void>((resolve) =>
+      server1.listen(0, '127.0.0.1', resolve),
+    );
+    expect(lifecycle1.isListenerClosed()).toBe(false);
+    await expect(lifecycle1.close()).rejects.toThrow(
+      'ACP child process shutdown failed',
+    );
+    expect(lifecycle1.isListenerClosed()).toBe(true);
+
+    const app2 = express();
+    const lifecycle2 = installServeAppLifecycle(app2);
+    const server2 = createServer(app2);
+    servers.add(server2);
+    lifecycle2.bindServer(server2);
+    await new Promise<void>((resolve) =>
+      server2.listen(0, '127.0.0.1', resolve),
+    );
+    const originalClose = server2.close.bind(server2);
+    vi.spyOn(server2, 'close').mockImplementation(((
+      cb?: (err?: Error) => void,
+    ) => {
+      cb?.(new Error('listener close error'));
+      return server2;
+    }) as typeof server2.close);
+    await expect(lifecycle2.close()).rejects.toThrow('listener close error');
+    expect(lifecycle2.isListenerClosed()).toBe(false);
+    await new Promise<void>((resolve) => originalClose(() => resolve()));
+
+    const app3 = express();
+    const lifecycle3 = installServeAppLifecycle(app3);
+    lifecycle3.bindListenerless({
+      drainHost: async () => {
+        throw new Error('host drain failed');
+      },
+    });
+    expect(lifecycle3.isListenerClosed()).toBe(false);
+    await expect(lifecycle3.close()).rejects.toThrow('host drain failed');
+    expect(lifecycle3.isListenerClosed()).toBe(true);
+  });
+
+  it('treats a bound server that never listened as closed once sealed', async () => {
+    const app = express();
+    const lifecycle = installServeAppLifecycle(app);
+    const server = createServer(app);
+    servers.add(server);
+    lifecycle.bindServer(server);
+
+    expect(lifecycle.isListenerClosed()).toBe(false);
+    lifecycle.sealBoot();
+    expect(lifecycle.isListenerClosed()).toBe(true);
+    // closeListener() shares this predicate, so the same controller must also
+    // resolve without ever touching the never-opened socket.
+    await expect(lifecycle.close()).resolves.toBeUndefined();
   });
 });

@@ -19,7 +19,7 @@ import type { Application, Request, Response } from 'express';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   HostedModelUnavailableError,
   readHostedAgentInstructions,
@@ -57,6 +57,7 @@ import {
   settleParkedTurnCancelled,
   stopParkedRuntimeExecutions,
 } from '../hosted-runtime-recovery.js';
+import { ensureHostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import {
@@ -70,7 +71,6 @@ import {
   HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
   hostedRuntimeSessionId,
   HostedToolRecoveryRequiredError,
-  type HostedWorkspaceContextSlot,
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
@@ -470,7 +470,17 @@ export function registerHostedTakeoverRoutes({
                 },
                 ...identity,
               });
-            const deltas = new HostedTextDeltaStream(session.managed, promptId);
+            const wakeIngest = () =>
+              session.eventIngests?.get(promptId)?.wake();
+            const deltas = new HostedTextDeltaStream(
+              session.managed,
+              promptId,
+              wakeIngest,
+              session.stores?.supportsEphemeralTextDeltas?.() === true
+                ? ensureHostedPromptDeltaBuffer(session, promptId)
+                : undefined,
+              wakeIngest,
+            );
             const commit = async (
               type: 'assistant' | 'tool_result',
               parts: Part[],
@@ -493,15 +503,7 @@ export function registerHostedTakeoverRoutes({
               parentUuid = message.uuid;
               return message.uuid;
             };
-            const workspaceContext: HostedWorkspaceContextSlot = {
-              read: () => session.workspaceContext,
-              write: (context) => {
-                session.workspaceContext = context;
-              },
-              invalidate: () => {
-                session.workspaceContext = undefined;
-              },
-            };
+            const workspaceContext = { read: () => session.workspaceContext };
             toolTurn = new HostedWorkspaceToolTurn(
               brokerOptions,
               session.managed,
@@ -537,9 +539,20 @@ export function registerHostedTakeoverRoutes({
                   : undefined,
                 extensionAgents: extensionAgentsOf(session),
                 allowedToolNames: session.extensionAgentTools,
+                processChildMember: !!(
+                  session.externalPackageChildren &&
+                  session.publicChildExtensionAgent
+                ),
+                extensionChild: session.externalPackageChildren
+                  ? session.publicChildExtensionAgent?.extensionAgent
+                  : undefined,
                 profile: session.toolProfile,
                 foregroundOnly: session.foregroundOnly,
-                context: workspaceContext,
+                deliverables: session.stores?.deliverables,
+                deliverableTracking: (() => {
+                  session.deliverableTracking?.untrackedWorkspacePaths.clear();
+                  return session.deliverableTracking;
+                })(),
                 childRuns: session.childRuns,
                 monitors: session.monitors,
                 loops: session.loops,
@@ -865,6 +878,7 @@ export function registerHostedTakeoverRoutes({
                   session.agentDefinition,
                   session.managed.resources,
                 ),
+                userInstructions: session.userInstructions,
                 skills: session.skills,
                 toolTurn,
                 resumeFromToolResults: resumeParts,
@@ -945,6 +959,7 @@ export function registerHostedTakeoverRoutes({
               }
             }
             await session.managed.sink.write(turnResultRecord(state));
+            session.eventIngests?.get(promptId)?.wake();
             if (state === 'cancelled') interactionStatus = 'cancelled';
             else if (state === 'error') interactionStatus = 'error';
             // A Turn that never resumes never reconciles its pending file
@@ -1053,6 +1068,7 @@ export function registerHostedTakeoverRoutes({
             interactionStatus = 'error';
             try {
               await session.managed.sink.write(turnResultRecord('error'));
+              session.eventIngests?.get(promptId)?.wake();
               // The direct settle above retired the pending file-history marker
               // after its terminal record; the compensating path settles the
               // same deadline, so it retires the marker the same way.
@@ -1450,6 +1466,7 @@ export function registerHostedTakeoverRoutes({
             },
           }),
         );
+        session.eventIngests?.get(promptId)?.wake();
         // The recovered Turn settled, so /prompt stops refusing the Session.
         // The refusal stays armed on the retryable failure path, where the
         // coordinator's retry re-drives the same Turn.
@@ -1566,6 +1583,7 @@ export function registerHostedTakeoverRoutes({
                   },
                 }),
               );
+              session.eventIngests?.get(promptId)?.wake();
               landed = true;
             } catch (writeCause) {
               writeStderrLineSafe(

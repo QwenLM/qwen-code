@@ -33,6 +33,7 @@
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { isDeepStrictEqual } from 'node:util';
 import { access } from 'node:fs/promises';
+import { changeLink, lifecycleView } from './pr-link-lifecycle.js';
 import type {
   CronGateStatus,
   CronRunSessionOutcome,
@@ -82,7 +83,7 @@ import type {
   CloseSessionOpts,
 } from '@qwen-code/acp-bridge';
 import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import type {
   WorkspaceRegistry,
@@ -131,6 +132,7 @@ export interface ScheduledTasksSessionBridge {
     sessionId: string,
     req: {
       sessionId: string;
+      _meta?: Record<string, unknown>;
       prompt: Array<{ type: 'text'; text: string }>;
     },
     signal?: AbortSignal,
@@ -705,6 +707,7 @@ async function dispatchTaskToFreshSession(
       child.sessionId,
       {
         sessionId: child.sessionId,
+        _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
         prompt: [
           {
             type: 'text',
@@ -834,6 +837,7 @@ async function runWithScheduledTaskTarget<T>(
 /** On-the-wire task shape — normalizes the optional on-disk fields so the
  * client never has to special-case `undefined` name/enabled/runs. */
 interface ScheduledTaskView {
+  lifecycle?: ReturnType<typeof lifecycleView>;
   id: string;
   name: string | null;
   cron: string;
@@ -883,7 +887,9 @@ function computeNextRunAt(task: DurableCronTask): number | null {
 }
 
 function toView(task: DurableCronTask): ScheduledTaskView {
+  const lifecycle = lifecycleView(task);
   return {
+    ...(lifecycle ? { lifecycle } : {}),
     id: task.id,
     name:
       typeof task.name === 'string' && task.name.length > 0 ? task.name : null,
@@ -1010,11 +1016,7 @@ function noteLoopWakeupSkips(
   }
 }
 
-/** Route-level deadline for the wakeup aggregation. The chunks are awaited
- * in sequence, so a permanently wedged ACP child would otherwise hold a
- * legacy both-halves GET — whose tasks half is a millisecond cron-file read —
- * for its full per-call timeout, multiplied by `ceil(N/8)`. Abandoned
- * sessions are reported through `wakeupsSkipped` like any unreadable one. */
+/** Bound the whole sweep, including reads still waiting for a worker. */
 const LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS = 8_000;
 
 /** Test hook: the production deadline is fixed below the bridge's 10 s
@@ -1037,56 +1039,58 @@ async function collectLoopWakeups(
   const wakeups: ScheduledTaskWakeupView[] = [];
   const skippedSessions: string[] = [];
   const deadlineAt = Date.now() + loopWakeupsAggregationDeadlineMs;
-  for (let i = 0; i < summaries.length; i += 8) {
-    const chunk = summaries.slice(i, i + 8);
-    // Bound each call by the remaining deadline, not the chunk: a wedged
-    // sibling then loses only itself, and the chunk's allSettled still
-    // resolves with every result that did come back. The per-call bound
-    // also makes the serial loop self-bounded, so there is no outer
-    // deadline to race against it — an outer timer registered before
-    // later chunks' per-call timers would win on same-instant firing and
-    // discard siblings that settled in the same tick.
-    const settled = await Promise.allSettled(
-      chunk.map((summary) =>
-        Promise.race([
-          bridge.getSessionWakeupStatus(summary.sessionId),
-          new Promise<null>((resolve) => {
-            const remaining = Math.max(deadlineAt - Date.now(), 0);
-            const timer = setTimeout(() => resolve(null), remaining);
+  // A slow child occupies one slot. Other workers keep reading later
+  // sessions without waiting for the slowest member of a batch.
+  const results: Array<
+    Awaited<ReturnType<typeof bridge.getSessionWakeupStatus>> | undefined
+  > = [];
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < summaries.length) {
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 0) return;
+      const index = cursor++;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        results[index] = await Promise.race([
+          bridge.getSessionWakeupStatus(summaries[index].sessionId),
+          new Promise<undefined>((resolve) => {
+            timer = setTimeout(() => resolve(undefined), remaining);
             timer.unref?.();
           }),
-        ]),
-      ),
-    );
-    settled.forEach((result, idx) => {
-      const sessionId = chunk[idx].sessionId;
-      if (result.status === 'rejected') {
-        skippedSessions.push(sessionId);
-        return;
+        ]);
+      } catch {
+        // Unreadable sessions are counted alongside timed-out reads below.
+      } finally {
+        clearTimeout(timer);
       }
-      const status = result.value;
-      // A per-call deadline timeout resolves to null: the read never
-      // completed, so the session counts as unread.
-      if (status === null) {
-        skippedSessions.push(sessionId);
-        return;
-      }
-      // A session that reads cleanly again gets a fresh first-occurrence
-      // line if it breaks again later.
-      loopWakeupSkipWarned.delete(skipWarningKey(workspaceCwd, sessionId));
-      const pending = status.pendingWakeup;
-      if (pending === null) return;
-      wakeups.push({
-        sessionId,
-        fireAtMs: pending.fireAtMs,
-        createdAt: pending.createdAt,
-        prompt: pending.prompt,
-        ...(pending.todoWorkChainId
-          ? { todoWorkChainId: pending.todoWorkChainId }
-          : {}),
-      });
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(8, summaries.length) }, worker),
+  );
+  // Preserve workspace order irrespective of response timing.
+  summaries.forEach(({ sessionId }, index) => {
+    const status = results[index];
+    if (!status) {
+      skippedSessions.push(sessionId);
+      return;
+    }
+    // A session that reads cleanly again gets a fresh first-occurrence
+    // line if it breaks again later.
+    loopWakeupSkipWarned.delete(skipWarningKey(workspaceCwd, sessionId));
+    const pending = status.pendingWakeup;
+    if (pending === null) return;
+    wakeups.push({
+      sessionId,
+      fireAtMs: pending.fireAtMs,
+      createdAt: pending.createdAt,
+      prompt: pending.prompt,
+      ...(pending.todoWorkChainId
+        ? { todoWorkChainId: pending.todoWorkChainId }
+        : {}),
     });
-  }
+  });
   noteLoopWakeupSkips(workspaceCwd, skippedSessions);
   return { wakeups, skipped: skippedSessions.length };
 }
@@ -1357,6 +1361,79 @@ function registerScheduledTaskCrudRoutes(
         }
       }
       res.status(200).json(body);
+    }),
+  );
+
+  app.post(
+    `${base}/:id/pr-lifecycle`,
+    mutate(),
+    withTarget(async (req, res, target) => {
+      const { action, sessionId, revision } = safeBody(req);
+      if (
+        (action !== 'link' &&
+          action !== 'pause' &&
+          action !== 'resume' &&
+          action !== 'stop') ||
+        typeof sessionId !== 'string' ||
+        !sessionId ||
+        typeof revision !== 'string'
+      ) {
+        res.status(400).json({ error: 'Invalid lifecycle request' });
+        return;
+      }
+      const resolve = target.resolveLiveSessionOwner;
+      try {
+        const owner = resolve?.(sessionId);
+        if (
+          !resolve ||
+          owner?.kind !== 'found' ||
+          owner.runtime.bridge !== target.bridge ||
+          owner.runtime.workspaceCwd !== target.workspaceCwd ||
+          !owner.runtime.trusted ||
+          owner.runtime.provenance === 'live-conversation'
+        ) {
+          res.status(409).json({ error: 'Live watch owner unavailable' });
+          return;
+        }
+        target.assertGenerationOpen?.();
+        const changed = await runWithScheduledTaskTarget(target, () =>
+          changeLink(
+            owner.runtime,
+            (id) => {
+              target.assertGenerationOpen?.();
+              return resolve(id);
+            },
+            {
+              id: String(req.params['id']),
+              sessionId,
+              revision,
+              action,
+            },
+          ),
+        );
+        if (changed) {
+          res.sendStatus(204);
+          return;
+        }
+      } catch (error) {
+        if (sendActivityGateError(res, error)) return;
+        if (sendGenerationClosedError(res, error)) return;
+        writeStderrLine(
+          `qwen serve: POST ${base}/${req.params['id']}/pr-lifecycle failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        res.status(500).json({
+          error: 'Failed to update scheduled task',
+          code: 'scheduled_tasks_write_failed',
+        });
+        return;
+      }
+      // 409 is overloaded on this route: the owner-unavailable refusal above
+      // shares the status, so the client needs a discriminator to localize
+      // only the stale-revision race.
+      res.status(409).json({
+        error: 'Watch ownership or schedule changed. Refresh the watch.',
+        code: 'pr_lifecycle_stale_revision',
+      });
     }),
   );
 
@@ -2164,6 +2241,7 @@ function registerScheduledTaskCrudRoutes(
                   next.lastFiredAt = minute;
                 }
               }
+              delete next.prLink;
               updated = next;
               rollbackBefore = tasks;
               rollbackAfter = tasks.map((t, i) => (i === idx ? next : t));

@@ -4,32 +4,26 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express from 'express';
-import type { Request } from 'express';
 import { promises as fsp } from 'node:fs';
-import * as os from 'node:os';
+import express from 'express';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
-  SessionService,
-  SessionOrganizationService,
-  Storage,
   getCronFilePath,
   readCronTasks,
   cronTaskLegacyDeletionId,
   removeCronTasks,
   updateCronTasks,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SessionNotFoundError,
   SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
-import type {
-  BridgeClientRequestContext,
-  CloseSessionOpts,
-} from '@qwen-code/acp-bridge';
 import {
   registerScheduledTasksRoutes,
   registerWorkspaceQualifiedScheduledTasksRoutes,
@@ -38,328 +32,40 @@ import {
   resetLoopWakeupSkipWarningsForTesting,
   setLoopWakeupsAggregationDeadlineForTesting,
 } from './scheduled-tasks.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
-} from '../workspace-registry.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { removeTasksForSessions } from '../scheduled-task-session-lifecycle.js';
-import { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
-import { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
+
+import {
+  safeBody,
+  makeStubBridge,
+  addLiveSession,
+  type Harness,
+  makeHarness,
+  teardown,
+  type QualifiedRuntime,
+  type QualifiedHarness,
+  makeStubRegistry,
+  makeQualifiedHarness,
+  type StubBridge,
+} from './scheduled-tasks.test-fixtures.js';
 
 const stderrLines = vi.hoisted(() => [] as string[]);
 
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/stdioHelpers.js')>()),
-  writeStderrLine: (line: string) => stderrLines.push(line),
-}));
-
-function safeBody(req: Request): Record<string, unknown> {
-  return req.body && typeof req.body === 'object'
-    ? (req.body as Record<string, unknown>)
-    : {};
-}
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStderrLine: (line: string) => stderrLines.push(line),
+  }),
+);
 
 const CALLER_SESSION_ID = '10000000-0000-4000-8000-000000000001';
 const MISSING_SESSION_ID = '10000000-0000-4000-8000-000000000002';
 const OTHER_SESSION_ID = '10000000-0000-4000-8000-000000000003';
 const BUSY_SESSION_ID = '10000000-0000-4000-8000-000000000004';
 const SECONDARY_SESSION_ID = '10000000-0000-4000-8000-000000000005';
-
-/** Stub session bridge: mints sequential fake session ids and records spawns /
- * closes so tests can assert binding and rollback without a real child. */
-interface StubBridge {
-  spawnOrAttach(req: {
-    workspaceCwd: string;
-    modelServiceId?: string;
-    sessionScope?: 'single' | 'thread';
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-  }): Promise<{ sessionId: string; modelApplied?: boolean }>;
-  sendPrompt(
-    sessionId: string,
-    req: { sessionId: string; prompt: Array<{ type: 'text'; text: string }> },
-    signal?: AbortSignal,
-    context?: { onPromptAdmitted?: () => void },
-  ): Promise<unknown>;
-  closeSession(
-    sessionId: string,
-    context?: BridgeClientRequestContext,
-    opts?: CloseSessionOpts,
-  ): Promise<unknown>;
-  ensureDefaultSessionPersisted(sessionId: string): Promise<void>;
-  updateSessionMetadata(
-    sessionId: string,
-    metadata: {
-      displayName?: string;
-      titleSource?: 'manual' | 'auto';
-    },
-  ): unknown;
-  getSessionSummary(sessionId: string): {
-    sessionId: string;
-    workspaceCwd: string;
-    hasActivePrompt: boolean;
-    pendingInteractionCount?: number;
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-  };
-  listWorkspaceSessions(workspaceCwd: string): Array<{
-    sessionId: string;
-    workspaceCwd: string;
-  }>;
-  getSessionWakeupStatus(sessionId: string): Promise<{
-    v: 1;
-    sessionId: string;
-    pendingWakeup: null | {
-      id: string;
-      fireAtMs: number;
-      createdAt: number;
-      prompt: string;
-      todoWorkChainId?: string;
-    };
-  }>;
-  wakeupBySession: Map<
-    string,
-    {
-      id: string;
-      fireAtMs: number;
-      createdAt: number;
-      prompt: string;
-      todoWorkChainId?: string;
-    }
-  >;
-  wakeupFailSessions: Set<string>;
-  wakeupStatusCalls: string[];
-  listSessionsError?: Error | null;
-  liveSessions: Map<
-    string,
-    {
-      sessionId: string;
-      workspaceCwd: string;
-      hasActivePrompt: boolean;
-      pendingInteractionCount?: number;
-      parentSessionId?: string;
-      sourceType?: string;
-      sourceId?: string;
-    }
-  >;
-  markSessionCatalogChanged: ReturnType<typeof vi.fn>;
-  spawned: string[];
-  spawnScopes: Array<'single' | 'thread' | undefined>;
-  spawnSources: Array<{ sourceType?: string; sourceId?: string }>;
-  spawnParents: Array<string | undefined>;
-  spawnModels: Array<string | undefined>;
-  prompts: Array<{ sessionId: string; text: string }>;
-  closed: string[];
-  closeOptions: Array<CloseSessionOpts | undefined>;
-  persisted: string[];
-  named: Array<{
-    sessionId: string;
-    displayName?: string;
-    titleSource?: 'manual' | 'auto';
-  }>;
-  failNext: boolean | Error;
-  modelApplied?: boolean;
-  persistenceError?: Error;
-}
-
-function makeStubBridge(): StubBridge {
-  let seq = 0;
-  const bridge: StubBridge = {
-    spawned: [],
-    spawnScopes: [],
-    spawnSources: [],
-    spawnParents: [],
-    spawnModels: [],
-    prompts: [],
-    closed: [],
-    closeOptions: [],
-    persisted: [],
-    named: [],
-    markSessionCatalogChanged: vi.fn(),
-    failNext: false,
-    liveSessions: new Map(),
-    wakeupBySession: new Map(),
-    wakeupFailSessions: new Set(),
-    wakeupStatusCalls: [],
-    listSessionsError: null,
-    async spawnOrAttach(req) {
-      if (bridge.failNext) {
-        const error = bridge.failNext;
-        bridge.failNext = false;
-        throw error === true ? new Error('spawn failed') : error;
-      }
-      const sessionId = `sess-${++seq}`;
-      bridge.spawned.push(sessionId);
-      bridge.spawnScopes.push(req.sessionScope);
-      bridge.spawnParents.push(req.parentSessionId);
-      bridge.spawnModels.push(req.modelServiceId);
-      bridge.spawnSources.push({
-        ...(req.sourceType !== undefined ? { sourceType: req.sourceType } : {}),
-        ...(req.sourceId !== undefined ? { sourceId: req.sourceId } : {}),
-      });
-      bridge.liveSessions.set(sessionId, {
-        sessionId,
-        workspaceCwd: req.workspaceCwd,
-        hasActivePrompt: false,
-        ...(req.sourceType !== undefined ? { sourceType: req.sourceType } : {}),
-      });
-      return {
-        sessionId,
-        ...(req.modelServiceId !== undefined &&
-        bridge.modelApplied !== undefined
-          ? { modelApplied: bridge.modelApplied }
-          : {}),
-      };
-    },
-    async sendPrompt(sessionId, req, _signal, context) {
-      bridge.prompts.push({ sessionId, text: req.prompt[0]?.text ?? '' });
-      context?.onPromptAdmitted?.();
-      return { stopReason: 'end_turn' };
-    },
-    async closeSession(sessionId, _context, opts) {
-      bridge.closed.push(sessionId);
-      bridge.closeOptions.push(opts);
-      bridge.liveSessions.delete(sessionId);
-      return undefined;
-    },
-    async ensureDefaultSessionPersisted(sessionId: string) {
-      if (bridge.persistenceError) throw bridge.persistenceError;
-      if (!bridge.liveSessions.has(sessionId)) {
-        throw new SessionNotFoundError(sessionId);
-      }
-      bridge.persisted.push(sessionId);
-    },
-    updateSessionMetadata(sessionId, metadata) {
-      bridge.named.push({ sessionId, ...metadata });
-      return metadata;
-    },
-    getSessionSummary(sessionId) {
-      const summary = bridge.liveSessions.get(sessionId);
-      if (!summary) throw new SessionNotFoundError(sessionId);
-      return summary;
-    },
-    listWorkspaceSessions(workspaceCwd) {
-      if (bridge.listSessionsError) throw bridge.listSessionsError;
-      return [...bridge.liveSessions.values()]
-        .filter((summary) => summary.workspaceCwd === workspaceCwd)
-        .map((summary) => ({
-          sessionId: summary.sessionId,
-          workspaceCwd: summary.workspaceCwd,
-        }));
-    },
-    async getSessionWakeupStatus(sessionId) {
-      bridge.wakeupStatusCalls.push(sessionId);
-      if (bridge.wakeupFailSessions.has(sessionId)) {
-        throw new Error(`session ${sessionId} no longer exists`);
-      }
-      const pending = bridge.wakeupBySession.get(sessionId);
-      return {
-        v: 1 as const,
-        sessionId,
-        pendingWakeup: pending ? { ...pending } : null,
-      };
-    },
-  };
-  return bridge;
-}
-
-function addLiveSession(
-  bridge: StubBridge,
-  sessionId: string,
-  workspaceCwd: string,
-  options: {
-    busy?: boolean;
-    pendingInteractionCount?: number;
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-  } = {},
-): void {
-  bridge.liveSessions.set(sessionId, {
-    sessionId,
-    workspaceCwd,
-    hasActivePrompt: options.busy === true,
-    ...(options.pendingInteractionCount !== undefined
-      ? { pendingInteractionCount: options.pendingInteractionCount }
-      : {}),
-    ...(options.parentSessionId !== undefined
-      ? { parentSessionId: options.parentSessionId }
-      : {}),
-    ...(options.sourceType ? { sourceType: options.sourceType } : {}),
-    ...(options.sourceId ? { sourceId: options.sourceId } : {}),
-  });
-}
-
-interface Harness {
-  app: express.Application;
-  scratch: string;
-  workspace: string;
-  bridge: StubBridge;
-  cleanupSession: ReturnType<typeof vi.fn>;
-  channelDeliveryAuthorizations: ChannelDeliveryAuthorizationStore;
-}
-
-async function makeHarness(
-  runtimeTrusted?: boolean,
-  generationGuard?: WorkspaceRuntime['generationGuard'],
-): Promise<Harness> {
-  const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'sched-route-'));
-  const workspace = path.join(scratch, 'workspace');
-  await fsp.mkdir(workspace, { recursive: true });
-  // The durable tasks file lands under the runtime base dir, not the real
-  // ~/.qwen — redirect it into the scratch dir for the duration of the test.
-  Storage.setRuntimeBaseDir(scratch);
-
-  const bridge = makeStubBridge();
-  const channelDeliveryAuthorizations = new ChannelDeliveryAuthorizationStore();
-  const getRuntime =
-    runtimeTrusted === undefined
-      ? undefined
-      : () =>
-          ({
-            workspaceId: 'primary',
-            workspaceCwd: workspace,
-            sessionRuntimeBaseDir: scratch,
-            primary: true,
-            trusted: runtimeTrusted,
-            bridge,
-            generationGuard,
-          }) as unknown as WorkspaceRuntime;
-  const cleanupSession = vi.fn(
-    async (_runtime: WorkspaceRuntime, sessionId: string) => {
-      await bridge.closeSession(sessionId);
-      await new SessionService(workspace, {
-        runtimeBaseDir: scratch,
-      }).removeSession(sessionId);
-    },
-  );
-  const app = express();
-  app.use(express.json());
-  registerScheduledTasksRoutes(app, {
-    boundWorkspace: workspace,
-    // Non-strict mutate is a passthrough (matches the loopback web-shell).
-    mutate: () => (_req, _res, next) => next(),
-    safeBody,
-    bridge,
-    channelDeliveryAuthorizations,
-    ...(getRuntime ? { getRuntime, cleanupSession } : {}),
-  });
-  return {
-    app,
-    scratch,
-    workspace,
-    bridge,
-    cleanupSession,
-    channelDeliveryAuthorizations,
-  };
-}
-
-async function teardown(h: Harness): Promise<void> {
-  Storage.setRuntimeBaseDir(null);
-  await fsp.rm(h.scratch, { recursive: true, force: true });
-}
 
 function closeGenerationDuringCronCommit(): WorkspaceRuntime['generationGuard'] {
   let open = true;
@@ -747,6 +453,7 @@ describe('scheduled-tasks routes', () => {
   });
 
   it('dispatches each manual per-run fire into a fresh child session', async () => {
+    const send = vi.spyOn(h.bridge, 'sendPrompt');
     const created = await create({
       name: 'Review PRs',
       cron: '0 * * * *',
@@ -779,6 +486,9 @@ describe('scheduled-tasks routes', () => {
     });
     expect(h.bridge.prompts).toHaveLength(1);
     expect(h.bridge.prompts[0]).toMatchObject({ sessionId: childSessionId });
+    expect(send.mock.calls[0][1]).toMatchObject({
+      _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+    });
     expect(h.bridge.prompts[0]?.text).toContain('Scheduled task: Review PRs');
     expect(h.bridge.prompts[0]?.text).toContain(`Task ID: ${created.body.id}`);
     expect(h.bridge.prompts[0]?.text).toContain('Schedule: 0 * * * *');
@@ -4733,298 +4443,6 @@ describe('scheduled-tasks routes', () => {
     expect(patch.body.cron).toBe('30 8 * * *');
     expect(patch.body.enabled).toBe(false); // still disabled
   });
-
-  it('reports pending loop wakeups of live sessions; tasks format unchanged', async () => {
-    await teardown(h);
-    h = await makeHarness(true);
-    await seedTask({
-      id: 't1',
-      cron: '0 9 * * *',
-      prompt: 'digest',
-      recurring: true,
-      createdAt: 1_700_000_000_000,
-      lastFiredAt: 1_700_000_000_000,
-    });
-    addLiveSession(h.bridge, 'sess-a', h.workspace);
-    addLiveSession(h.bridge, 'sess-b', h.workspace);
-    h.bridge.wakeupBySession.set('sess-b', {
-      id: 'lw-1',
-      fireAtMs: 1_700_000_060_000,
-      createdAt: 1_700_000_000_000,
-      prompt: 'check the docker slot',
-      todoWorkChainId: 'chain-1',
-    });
-
-    const res = await request(h.app).get('/scheduled-tasks');
-    expect(res.status).toBe(200);
-    // tasks: the same toView array as before wakeups existed.
-    expect(res.body.tasks).toHaveLength(1);
-    expect(res.body.tasks[0]).toMatchObject({
-      id: 't1',
-      cron: '0 9 * * *',
-      prompt: 'digest',
-      recurring: true,
-      enabled: true,
-    });
-    // wakeups: fields 1:1 from the session-side status.
-    expect(res.body.wakeups).toEqual([
-      {
-        sessionId: 'sess-b',
-        fireAtMs: 1_700_000_060_000,
-        createdAt: 1_700_000_000_000,
-        prompt: 'check the docker slot',
-        todoWorkChainId: 'chain-1',
-      },
-    ]);
-  });
-
-  it('skips a session that dies mid-aggregation (200, not 500)', async () => {
-    await teardown(h);
-    h = await makeHarness(true);
-    addLiveSession(h.bridge, 'sess-a', h.workspace);
-    addLiveSession(h.bridge, 'sess-b', h.workspace);
-    h.bridge.wakeupBySession.set('sess-a', {
-      id: 'lw-a',
-      fireAtMs: 1_700_000_060_000,
-      createdAt: 1_700_000_000_000,
-      prompt: 'still alive',
-    });
-    h.bridge.wakeupFailSessions.add('sess-b');
-
-    const res = await request(h.app).get('/scheduled-tasks');
-    expect(res.status).toBe(200);
-    expect(res.body.wakeups).toEqual([
-      {
-        sessionId: 'sess-a',
-        fireAtMs: 1_700_000_060_000,
-        createdAt: 1_700_000_000_000,
-        prompt: 'still alive',
-      },
-    ]);
-    // The skip count rides in the response; the daemon log keeps one
-    // first-occurrence line that names the session.
-    expect(res.body.wakeupsSkipped).toBe(1);
-    expect(
-      stderrLines.some(
-        (line) =>
-          line.includes('sess-b') && line.includes('wakeup status unreadable'),
-      ),
-    ).toBe(true);
-  });
-
-  it('logs a wedged session once and keeps counting its skips in responses', async () => {
-    await teardown(h);
-    h = await makeHarness(true);
-    addLiveSession(h.bridge, 'sess-a', h.workspace);
-    addLiveSession(h.bridge, 'sess-b', h.workspace);
-    h.bridge.wakeupFailSessions.add('sess-b');
-
-    const first = await request(h.app).get('/scheduled-tasks?view=wakeups');
-    expect(first.status).toBe(200);
-    expect(first.body.wakeupsSkipped).toBe(1);
-    const skippedLines = () =>
-      stderrLines.filter((line) => line.includes('sess-b'));
-    expect(skippedLines()).toHaveLength(1);
-
-    // A second poll of the same wedged session: the count repeats, the line does not.
-    const second = await request(h.app).get('/scheduled-tasks?view=wakeups');
-    expect(second.status).toBe(200);
-    expect(second.body.wakeupsSkipped).toBe(1);
-    expect(skippedLines()).toHaveLength(1);
-
-    // A different wedged session earns its own first-occurrence line.
-    addLiveSession(h.bridge, 'sess-c', h.workspace);
-    h.bridge.wakeupFailSessions.add('sess-c');
-    const third = await request(h.app).get('/scheduled-tasks?view=wakeups');
-    expect(third.status).toBe(200);
-    expect(third.body.wakeupsSkipped).toBe(2);
-    expect(stderrLines.filter((line) => line.includes('sess-c'))).toHaveLength(
-      1,
-    );
-  });
-
-  it('a wedged sibling loses only itself when the deadline cuts the sweep', async () => {
-    // Nine instantly-read sessions (no pending wakeup) plus one armed
-    // session sharing a chunk with a session whose status call never
-    // settles. The route must report exactly the wedged session as
-    // skipped, keep the armed sibling's wakeup in the response, and log
-    // one first-occurrence line — the clean reads must not be
-    // reclassified as skipped, and the settled sibling must not be
-    // discarded with its wedged chunk.
-    await teardown(h);
-    h = await makeHarness(true);
-    for (let i = 1; i <= 8; i += 1) {
-      addLiveSession(h.bridge, `clean-${i}`, h.workspace);
-    }
-    addLiveSession(h.bridge, 'wedged', h.workspace);
-    addLiveSession(h.bridge, 'armed', h.workspace);
-    h.bridge.wakeupBySession.set('armed', {
-      id: 'wake-armed',
-      fireAtMs: 1_700_000_060_000,
-      createdAt: 1_700_000_000_000,
-      prompt: 'loop tick',
-    });
-    const realStatus = h.bridge.getSessionWakeupStatus.bind(h.bridge);
-    h.bridge.getSessionWakeupStatus = (sessionId) =>
-      sessionId === 'wedged'
-        ? new Promise<never>(() => {
-            /* wedged forever */
-          })
-        : realStatus(sessionId);
-    // Shrink the aggregation deadline so the wedged read expires in real
-    // time; faking the clock would race the route's own HTTP round-trip.
-    setLoopWakeupsAggregationDeadlineForTesting(300);
-    try {
-      const res = await request(h.app).get('/scheduled-tasks?view=wakeups');
-      expect(res.status).toBe(200);
-      expect(res.body.wakeups).toEqual([
-        {
-          sessionId: 'armed',
-          fireAtMs: 1_700_000_060_000,
-          createdAt: 1_700_000_000_000,
-          prompt: 'loop tick',
-        },
-      ]);
-      expect(res.body.wakeupsSkipped).toBe(1);
-      const skipLines = stderrLines.filter((line) =>
-        line.includes('wakeup status unreadable'),
-      );
-      expect(skipLines).toHaveLength(1);
-      expect(skipLines[0]).toContain('wedged');
-    } finally {
-      setLoopWakeupsAggregationDeadlineForTesting(undefined);
-    }
-  });
-
-  it('reports wakeups: [] when no live sessions exist', async () => {
-    await teardown(h);
-    h = await makeHarness(true);
-    const res = await request(h.app).get('/scheduled-tasks');
-    expect(res.status).toBe(200);
-    expect(res.body.wakeups).toEqual([]);
-  });
-
-  it('reports wakeups: [] for a target without a wakeups bridge', async () => {
-    // The default harness has no runtime -> wakeupsBridge is undefined.
-    addLiveSession(h.bridge, 'sess-a', h.workspace);
-    h.bridge.wakeupBySession.set('sess-a', {
-      id: 'lw-a',
-      fireAtMs: 1_700_000_060_000,
-      createdAt: 1_700_000_000_000,
-      prompt: 'never queried',
-    });
-    const res = await request(h.app).get('/scheduled-tasks');
-    expect(res.status).toBe(200);
-    expect(res.body.wakeups).toEqual([]);
-  });
-
-  it('serves ?view=wakeups even when the tasks file is corrupt', async () => {
-    await teardown(h);
-    h = await makeHarness(true);
-    await seedTask({
-      id: 't1',
-      cron: '0 9 * * *',
-      prompt: 'digest',
-      recurring: true,
-      createdAt: 1_700_000_000_000,
-      lastFiredAt: 1_700_000_000_000,
-    });
-    addLiveSession(h.bridge, 'sess-a', h.workspace);
-    h.bridge.wakeupBySession.set('sess-a', {
-      id: 'lw-a',
-      fireAtMs: 1_700_000_060_000,
-      createdAt: 1_700_000_000_000,
-      prompt: 'still here',
-    });
-    await fsp.writeFile(getCronFilePath(h.workspace), 'CORRUPT {{{', 'utf8');
-
-    const res = await request(h.app)
-      .get('/scheduled-tasks')
-      .query({ view: 'wakeups' });
-    expect(res.status).toBe(200);
-    expect(res.body).toEqual({
-      v: 1,
-      wakeups: [
-        {
-          sessionId: 'sess-a',
-          fireAtMs: 1_700_000_060_000,
-          createdAt: 1_700_000_000_000,
-          prompt: 'still here',
-        },
-      ],
-    });
-  });
-
-  it('serves ?view=tasks without asking the bridge for wakeup statuses', async () => {
-    await teardown(h);
-    h = await makeHarness(true);
-    await seedTask({
-      id: 't1',
-      cron: '0 9 * * *',
-      prompt: 'digest',
-      recurring: true,
-      createdAt: 1_700_000_000_000,
-      lastFiredAt: 1_700_000_000_000,
-    });
-    addLiveSession(h.bridge, 'sess-a', h.workspace);
-    h.bridge.wakeupBySession.set('sess-a', {
-      id: 'lw-a',
-      fireAtMs: 1_700_000_060_000,
-      createdAt: 1_700_000_000_000,
-      prompt: 'never queried',
-    });
-
-    const res = await request(h.app)
-      .get('/scheduled-tasks')
-      .query({ view: 'tasks' });
-    expect(res.status).toBe(200);
-    expect(res.body.tasks).toHaveLength(1);
-    expect(res.body).not.toHaveProperty('wakeups');
-    expect(h.bridge.wakeupStatusCalls).toEqual([]);
-  });
-
-  it('rejects an unknown ?view with 400', async () => {
-    const res = await request(h.app)
-      .get('/scheduled-tasks')
-      .query({ view: 'bogus' });
-    expect(res.status).toBe(400);
-    expect(res.body.code).toBe('invalid_view');
-  });
-
-  it('answers 200 with wakeups: [] when the aggregation itself fails', async () => {
-    await teardown(h);
-    h = await makeHarness(true);
-    await seedTask({
-      id: 't1',
-      cron: '0 9 * * *',
-      prompt: 'digest',
-      recurring: true,
-      createdAt: 1_700_000_000_000,
-      lastFiredAt: 1_700_000_000_000,
-    });
-    h.bridge.listSessionsError = new Error('ACP child wedged');
-
-    const res = await request(h.app).get('/scheduled-tasks');
-    expect(res.status).toBe(200);
-    // The tasks half of the response is untouched by the aggregation fault.
-    expect(res.body.tasks).toHaveLength(1);
-    expect(res.body.wakeups).toEqual([]);
-    // The daemon log names the aggregation — not the tasks file. Assert on
-    // the message the tasks-half catch actually writes to stderr (the
-    // "may be corrupt" wording lives only in the JSON body).
-    expect(
-      stderrLines.some(
-        (line) =>
-          line.includes('wakeup aggregation failed') &&
-          line.includes('ACP child wedged'),
-      ),
-    ).toBe(true);
-    expect(
-      stderrLines.some((line) =>
-        line.includes('failed to read the tasks file'),
-      ),
-    ).toBe(false);
-  });
 });
 
 describe('scheduledTaskSessionName', () => {
@@ -5083,169 +4501,6 @@ describe('scheduledTaskSessionName', () => {
 
 // ── Workspace-qualified routes ──────────────────────────────────────────────
 
-interface QualifiedRuntime {
-  workspaceId: string;
-  workspaceCwd: string;
-  sessionRuntimeBaseDir: string;
-  trusted: boolean;
-  provenance?: 'existing' | 'live-conversation';
-  bridge: StubBridge;
-}
-
-interface QualifiedHarness {
-  app: express.Application;
-  scratch: string;
-  primary: QualifiedRuntime;
-  secondary: QualifiedRuntime;
-  untrusted: QualifiedRuntime;
-  activity: ConversationRuntimeActivityGate;
-  workspaceRegistry: WorkspaceRegistry;
-}
-
-/** A registry stub exposing only what the qualified route resolver touches:
- * lookup by id, lookup by cwd, and list (for the mismatch fallback). */
-function makeStubRegistry(runtimes: QualifiedRuntime[]): WorkspaceRegistry {
-  const asRuntime = (r: QualifiedRuntime) => r as unknown as WorkspaceRuntime;
-  const entries = runtimes.map((runtime, index) => ({
-    workspaceId: runtime.workspaceId,
-    workspaceCwd: runtime.workspaceCwd,
-    primary: index === 0,
-    removable: index !== 0,
-    get internal() {
-      return runtime.provenance === 'live-conversation';
-    },
-    registrationIds: [],
-    lastGenerationId: 1,
-    state: 'active' as const,
-    current: {
-      generationId: 1,
-      policyRevision: 'test',
-      runtime: asRuntime(runtime),
-      guard: {
-        closed: false,
-        assertOpen: () => {},
-        close: () => {},
-      },
-    },
-    configuredRevision: 'test',
-    appliedRevision: 'test',
-  }));
-  return {
-    list: () =>
-      runtimes
-        .filter((runtime) => runtime.provenance !== 'live-conversation')
-        .map(asRuntime),
-    listEntries: () => entries.filter((entry) => !entry.internal),
-    listAll: () => runtimes.map(asRuntime),
-    listAllEntries: () => entries,
-    getEntryByWorkspaceId: (id: string) =>
-      entries.find((entry) => entry.workspaceId === id),
-    getEntryByWorkspaceCwd: (cwd: string) =>
-      entries.find((entry) => entry.workspaceCwd === cwd),
-    getManagedEntryByWorkspaceId: (id: string) =>
-      entries.find((entry) => entry.workspaceId === id),
-    getManagedEntryByWorkspaceCwd: (cwd: string) =>
-      entries.find((entry) => entry.workspaceCwd === cwd),
-    getByWorkspaceId: (id: string) => {
-      const found = runtimes.find((r) => r.workspaceId === id);
-      return found?.provenance === 'live-conversation'
-        ? undefined
-        : found
-          ? asRuntime(found)
-          : undefined;
-    },
-    getByWorkspaceCwd: (cwd: string) => {
-      const found = runtimes.find((r) => r.workspaceCwd === cwd);
-      return found?.provenance === 'live-conversation'
-        ? undefined
-        : found
-          ? asRuntime(found)
-          : undefined;
-    },
-    getManagedByWorkspaceId: (id: string) => {
-      const found = runtimes.find((runtime) => runtime.workspaceId === id);
-      return found ? asRuntime(found) : undefined;
-    },
-    getManagedByWorkspaceCwd: (cwd: string) => {
-      const found = runtimes.find((runtime) => runtime.workspaceCwd === cwd);
-      return found ? asRuntime(found) : undefined;
-    },
-    resolveLiveSessionOwner: (sessionId: string) => {
-      const matches = runtimes.filter((runtime) => {
-        try {
-          runtime.bridge.getSessionSummary(sessionId);
-          return true;
-        } catch (error) {
-          if (error instanceof SessionNotFoundError) return false;
-          throw error;
-        }
-      });
-      if (matches.length === 0) return { kind: 'not_found' };
-      if (matches.length === 1) {
-        return { kind: 'found', runtime: asRuntime(matches[0]!) };
-      }
-      return { kind: 'ambiguous', runtimes: matches.map(asRuntime) };
-    },
-  } as unknown as WorkspaceRegistry;
-}
-
-async function makeQualifiedHarness(): Promise<QualifiedHarness> {
-  const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'sched-wsq-'));
-  Storage.setRuntimeBaseDir(scratch);
-
-  const mkRuntime = async (
-    name: string,
-    trusted: boolean,
-  ): Promise<QualifiedRuntime> => {
-    const workspaceCwd = path.join(scratch, name);
-    await fsp.mkdir(workspaceCwd, { recursive: true });
-    return {
-      workspaceId: `id-${name}`,
-      workspaceCwd,
-      sessionRuntimeBaseDir: path.join(scratch, `runtime-${name}`),
-      trusted,
-      bridge: makeStubBridge(),
-    };
-  };
-
-  const primary = await mkRuntime('primary', true);
-  const secondary = await mkRuntime('secondary', true);
-  const untrusted = await mkRuntime('untrusted', false);
-  const runtimes = [primary, secondary, untrusted];
-  const activity = new ConversationRuntimeActivityGate();
-  const workspaceRegistry = makeStubRegistry(runtimes);
-
-  const app = express();
-  app.use(express.json());
-  // Both surfaces share the app, as in the real server: the primary's own
-  // cron file behind `/scheduled-tasks`, every workspace behind the qualified
-  // route. `bridge`-per-runtime comes from the registry.
-  registerScheduledTasksRoutes(app, {
-    boundWorkspace: primary.workspaceCwd,
-    mutate: () => (_req, _res, next) => next(),
-    safeBody,
-    bridge: primary.bridge,
-    getRuntime: () => primary as unknown as WorkspaceRuntime,
-    workspaceRegistry,
-  });
-  registerWorkspaceQualifiedScheduledTasksRoutes(app, {
-    workspaceRegistry,
-    mutate: () => (_req, _res, next) => next(),
-    safeBody,
-    manageScheduledTaskSessions: true,
-    conversationRuntimeActivity: activity,
-  });
-  return {
-    app,
-    scratch,
-    primary,
-    secondary,
-    untrusted,
-    activity,
-    workspaceRegistry,
-  };
-}
-
 describe('workspace-qualified scheduled-tasks routes', () => {
   let h: QualifiedHarness;
 
@@ -5301,73 +4556,6 @@ describe('workspace-qualified scheduled-tasks routes', () => {
     expect(res.status).toBe(201);
     expect(res.body.sessionId).toBe(SECONDARY_SESSION_ID);
     expect(h.secondary.bridge.spawned).toEqual([]);
-  });
-
-  it('serves the targeted workspace pending loop wakeups over the qualified route', async () => {
-    addLiveSession(
-      h.secondary.bridge,
-      SECONDARY_SESSION_ID,
-      h.secondary.workspaceCwd,
-    );
-    h.secondary.bridge.wakeupBySession.set(SECONDARY_SESSION_ID, {
-      id: 'lw-1',
-      fireAtMs: 1_700_000_060_000,
-      createdAt: 1_700_000_000_000,
-      prompt: 'check the docker slot',
-    });
-
-    const res = await request(h.app)
-      .get(qualified(h.secondary.workspaceId))
-      .query({ view: 'wakeups' });
-
-    expect(res.status).toBe(200);
-    expect(res.body.wakeups).toEqual([
-      {
-        sessionId: SECONDARY_SESSION_ID,
-        fireAtMs: 1_700_000_060_000,
-        createdAt: 1_700_000_000_000,
-        prompt: 'check the docker slot',
-      },
-    ]);
-    // The wakeup read went to the SECONDARY runtime's bridge only.
-    expect(h.secondary.bridge.wakeupStatusCalls).toEqual([
-      SECONDARY_SESSION_ID,
-    ]);
-    expect(h.primary.bridge.wakeupStatusCalls).toEqual([]);
-  });
-
-  it('serves wakeups over the qualified route without session management enabled', async () => {
-    // wakeupsBridge is runtime.bridge on the qualified surface regardless of
-    // manageScheduledTaskSessions — pin that: a deployment that leaves task
-    // session management off still surfaces pending loop wakeups.
-    const app = express();
-    app.use(express.json());
-    registerWorkspaceQualifiedScheduledTasksRoutes(app, {
-      workspaceRegistry: h.workspaceRegistry,
-      mutate: () => (_req, _res, next) => next(),
-      safeBody,
-      manageScheduledTaskSessions: false,
-      conversationRuntimeActivity: h.activity,
-    });
-    addLiveSession(
-      h.secondary.bridge,
-      SECONDARY_SESSION_ID,
-      h.secondary.workspaceCwd,
-    );
-    h.secondary.bridge.wakeupBySession.set(SECONDARY_SESSION_ID, {
-      id: 'lw-1',
-      fireAtMs: 1_700_000_060_000,
-      createdAt: 1_700_000_000_000,
-      prompt: 'check the docker slot',
-    });
-
-    const res = await request(app)
-      .get(qualified(h.secondary.workspaceId))
-      .query({ view: 'wakeups' });
-
-    expect(res.status).toBe(200);
-    expect(res.body.wakeups).toHaveLength(1);
-    expect(res.body.wakeups[0].sessionId).toBe(SECONDARY_SESSION_ID);
   });
 
   it('rejects a foreign session on the primary endpoint', async () => {

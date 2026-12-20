@@ -975,6 +975,18 @@ The full output has been saved to: not a header, just text`;
     expect(isPersistedOutputStub('ordinary tool output')).toBe(false);
   });
 
+  it('only recognizes a generated binary note at the end of a web_fetch result', () => {
+    const header = 'URL: https://example.com\nStatus: 200 OK\n\n';
+    const note =
+      '[Binary content (application/zip, 4KB) saved to C:\\My files\\webfetch-123456-abc123.zip.]';
+    expect(isPersistedOutputStub(header + note)).toBe(true);
+    expect(isPersistedOutputStub(header + note + '\n\nMore text')).toBe(false);
+    expect(
+      isPersistedOutputStub(header + note.replace('webfetch-', 'quote-')),
+    ).toBe(false);
+    expect(isPersistedOutputStub(note)).toBe(false);
+  });
+
   it('recognizes the finalizer and web_fetch saved-path headers', () => {
     const singular =
       'Tool output truncated. Persisted tool-output artifact: /tmp/tool-results/one.txt\n\npreview';

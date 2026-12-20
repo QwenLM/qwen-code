@@ -356,18 +356,22 @@ describe('Core System Prompt (prompts.ts)', () => {
     ]);
   });
 
-  it('does not tell the model to enter plan mode without user opt-in', () => {
-    expectText(
-      unsandboxed(),
-      [
-        'Do not enter plan mode or call enter_plan_mode on your own',
-        'Use plan mode only when the user explicitly asks you to switch to plan mode',
-      ],
-      [
-        'When the work requires a shared plan before execution, enter plan mode',
-      ],
-    );
-  });
+  it.each(['interactive', 'acp'] as const)(
+    'guides %s planning by the cost of choosing the wrong approach',
+    (mode) => {
+      const style = getBuiltInOutputStyle('Proactive');
+      expectText(
+        unsandboxed({ mode, style }),
+        [
+          'In default, auto-edit and auto, use plan mode before making changes',
+          'could cause substantial rework and both plan tools are available',
+          'In YOLO, enter plan mode only if the user explicitly requests or confirms the switch',
+          'On low-risk work, make a reasonable assumption and proceed',
+        ],
+        ['Do not enter plan mode unless the user asks for it'],
+      );
+    },
+  );
 
   it('uses todos selectively and keeps plans outcome-oriented', () => {
     expectText(

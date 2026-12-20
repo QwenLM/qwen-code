@@ -597,6 +597,206 @@ describe('startHostedEventIngest', () => {
       vi.useRealTimers();
     }
   });
+
+  it('wakes immediately when idle without waiting for the 250ms poll interval', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 1_000_000;
+      vi.setSystemTime(origin);
+      const sentAt: number[] = [];
+      const { session, events, requests } = fixture(1, [
+        async (request) => {
+          sentAt.push(Date.now() - origin);
+          return settled(request);
+        },
+      ]);
+
+      const ingest = startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 1,
+      });
+
+      await vi.advanceTimersByTimeAsync(100);
+      expect(requests).toHaveLength(0);
+
+      events.push(delta(2));
+      ingest.wake();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(requests).toHaveLength(1);
+      expect(sentAt).toEqual([100]);
+      expect(
+        (requests[0]!.events as Array<{ id: number }>).map((event) => event.id),
+      ).toEqual([2]);
+      expect(session.streams.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('coalesces wakes while a push is in flight and drains right after success', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 1_000_000;
+      vi.setSystemTime(origin);
+      let releaseFirst!: () => void;
+      const sentAt: number[] = [];
+      const { session, events, requests } = fixture(2, [
+        async (request) => {
+          sentAt.push(Date.now() - origin);
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+          return {
+            cursor: request.throughSequence,
+            leaseRenewAfterMillis: 60_000,
+            terminal: false,
+          };
+        },
+        async (request) => {
+          sentAt.push(Date.now() - origin);
+          return settled(request);
+        },
+      ]);
+
+      const ingest = startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 1,
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(40);
+      events.push(delta(3));
+      ingest.wake();
+      ingest.wake();
+      expect(requests).toHaveLength(1);
+
+      releaseFirst();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(requests).toHaveLength(2);
+      expect(sentAt).toEqual([0, 40]);
+      expect(
+        (requests[1]!.events as Array<{ id: number }>).map((event) => event.id),
+      ).toEqual([3]);
+      expect(session.streams.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not bypass exponential backoff on wake and resumes waking after recovery', async () => {
+    vi.useFakeTimers();
+    try {
+      const origin = 1_000_000;
+      vi.setSystemTime(origin);
+      let releaseFail!: () => void;
+      let releaseRetry!: () => void;
+      const sentAt: number[] = [];
+      const { session, events, requests } = fixture(2, [
+        async () => {
+          sentAt.push(Date.now() - origin);
+          await new Promise<void>((resolve) => {
+            releaseFail = resolve;
+          });
+          throw new ManagedSessionStoreTransportError('offline');
+        },
+        async (request) => {
+          sentAt.push(Date.now() - origin);
+          await new Promise<void>((resolve) => {
+            releaseRetry = resolve;
+          });
+          return {
+            cursor: request.throughSequence,
+            leaseRenewAfterMillis: 60_000,
+            terminal: false,
+          };
+        },
+        async (request) => {
+          sentAt.push(Date.now() - origin);
+          return settled(request);
+        },
+      ]);
+
+      const ingest = startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 1,
+      });
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(1);
+
+      // Wake while failing push is in flight must not trigger a 0ms retry.
+      ingest.wake();
+      releaseFail();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(1);
+
+      // Wake while idle inside the 250ms backoff window must also be ignored.
+      await vi.advanceTimersByTimeAsync(100);
+      ingest.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(requests).toHaveLength(1);
+
+      // Once the retry is in flight, a wake arriving before it resolves drains
+      // immediately after the retry succeeds.
+      await vi.advanceTimersByTimeAsync(150);
+      expect(requests).toHaveLength(2);
+      events.push(delta(3));
+      ingest.wake();
+      releaseRetry();
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(requests).toHaveLength(3);
+      expect(sentAt).toEqual([0, 250, 250]);
+      expect(session.streams.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ignores wake after pause or stop', async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, events, requests } = fixture(1, [settled]);
+      const ingest = startHostedEventIngest({
+        session,
+        sessionId: 'session-1',
+        epoch: 'epoch_1',
+        promptId: PROMPT,
+        turnId: 'turn_1',
+        afterSequence: 1,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      await ingest.pause();
+      events.push(delta(2));
+      ingest.wake();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(requests).toHaveLength(0);
+
+      ingest.stop();
+      ingest.wake();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(requests).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('POST /session/:id/events/push', () => {

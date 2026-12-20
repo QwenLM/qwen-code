@@ -6,6 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  MAX_SESSION_PR_APPROVED_BY,
   MAX_SESSION_PR_FAILING_CHECKS,
   isDaemonSessionPrInfo,
 } from '../../src/daemon/session-pr.js';
@@ -293,6 +294,45 @@ describe('isDaemonSessionPrInfo', () => {
     }
   });
 
+  it('validates approvedBy and approvedByTotal bounds', () => {
+    expect(MAX_SESSION_PR_APPROVED_BY).toBe(5);
+    const activity = {
+      observedAt: '2026-12-11T02:41:50Z',
+      reviewDecision: 'approved' as const,
+      approvedBy: ['yiliang114', 'qwen-code-review-bot'],
+      approvedByTotal: 6,
+    };
+    expect(isDaemonSessionPrInfo({ ...valid, activity })).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          approvedBy: Array.from(
+            { length: MAX_SESSION_PR_APPROVED_BY + 1 },
+            (_, i) => `reviewer-${i + 1}`,
+          ),
+        },
+      }),
+    ).toBe(false);
+    for (const badLogin of ['', 'x'.repeat(101), 'bad\nuser']) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, approvedBy: [badLogin] },
+        }),
+      ).toBe(false);
+    }
+    for (const badTotal of [0, -1, 1.5, 10_001]) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, approvedByTotal: badTotal },
+        }),
+      ).toBe(false);
+    }
+  });
+
   it('rejects malformed numbers and urls', () => {
     expect(isDaemonSessionPrInfo({ ...valid, number: 0 })).toBe(false);
     expect(isDaemonSessionPrInfo({ ...valid, number: 1.5 })).toBe(false);
@@ -300,5 +340,36 @@ describe('isDaemonSessionPrInfo', () => {
       isDaemonSessionPrInfo({ ...valid, url: 'javascript:alert(1)' }),
     ).toBe(false);
     expect(isDaemonSessionPrInfo(null)).toBe(false);
+  });
+
+  it('accepts absent and well-formed branch refs', () => {
+    expect(isDaemonSessionPrInfo(valid)).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        headRefName: 'feat/a',
+        baseRefName: 'main',
+      }),
+    ).toBe(true);
+    expect(
+      isDaemonSessionPrInfo({ ...valid, headRefName: 'x'.repeat(255) }),
+    ).toBe(true);
+  });
+
+  it('rejects empty, overlong, non-string and control-character refs', () => {
+    for (const key of ['headRefName', 'baseRefName'] as const) {
+      for (const bad of [
+        '',
+        'x'.repeat(256),
+        'feat/a\n',
+        'feat\u0000a',
+        'feat\u007fa',
+        7,
+        null,
+        {},
+      ]) {
+        expect(isDaemonSessionPrInfo({ ...valid, [key]: bad })).toBe(false);
+      }
+    }
   });
 });

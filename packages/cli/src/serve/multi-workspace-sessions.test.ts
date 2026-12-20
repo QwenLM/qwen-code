@@ -10,21 +10,23 @@ import { createHash } from 'node:crypto';
 import type { Socket } from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { promises as fsp } from 'node:fs';
-import { createServer } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import * as os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import express from 'express';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionService,
-  SessionTranscriptChangedError,
-  Storage,
-  createDebugLogger,
   readSessionPrs,
+  writeSessionPrs,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  createDebugLogger,
   resetDebugLoggingState,
   setDebugLogSession,
-  writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-agents/binding-store.js';
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
@@ -59,8 +61,9 @@ import {
 } from './workspace-registry.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 import type { ConversationWorkspace } from './conversations/conversation-workspace.js';
-import { LIVE_SESSION_SOURCE_PREFIX } from '../runtime/live-session-source.js';
+import { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { createSessionOrganizationService } from './session-organization-helpers.js';
+import { readWorkspaceInputHistory } from './workspace-input-history.js';
 import {
   serializeWorkspaceTranscriptResponseForTesting,
   workspaceTranscriptCursorExceedsLimitForTesting,
@@ -112,6 +115,37 @@ const baseOpts: ServeOptions = {
   port: 4170,
   mode: 'http-bridge',
 };
+
+const testApps: express.Application[] = [];
+
+async function createTestApp(...args: Parameters<typeof createServeApp>) {
+  const handler = createServeApp(...args);
+  const app = createServer(handler);
+  testApps.push(handler);
+  getServeAppLifecycle(handler).bindServer(app);
+  // Supertest connects over IPv4; an IPv6 wildcard can share another IPv4 service's port.
+  await new Promise<void>((resolve, reject) => {
+    app.once('error', reject);
+    app.listen(0, '127.0.0.1', resolve);
+  });
+  return { app, handler };
+}
+
+async function closeTestApps(from = 0) {
+  await Promise.all(
+    testApps.splice(from).map((app) => getServeAppLifecycle(app).close()),
+  );
+  // History writes intentionally outlive HTTP responses and the app lifecycle.
+  await Promise.all(
+    [PRIMARY_CWD, SECONDARY_CWD].flatMap((cwd) =>
+      (['prompt', 'shell'] as const).map((kind) =>
+        readWorkspaceInputHistory(cwd, kind, 1, true),
+      ),
+    ),
+  );
+}
+
+afterEach(() => closeTestApps());
 
 interface FakeBridge extends AcpSessionBridge {
   readonly spawnCalls: BridgeSpawnRequest[];
@@ -399,6 +433,7 @@ async function writeLifecycleFixture(input: {
 }
 
 async function withRuntimeDir<T>(fn: () => Promise<T>): Promise<T> {
+  const appCount = testApps.length;
   const previousRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
   const runtimeDir = await fsp.mkdtemp(
     path.join(os.tmpdir(), 'qwen-multi-workspace-sessions-'),
@@ -407,6 +442,7 @@ async function withRuntimeDir<T>(fn: () => Promise<T>): Promise<T> {
   try {
     return await fn();
   } finally {
+    await closeTestApps(appCount);
     if (previousRuntimeDir === undefined) {
       delete process.env['QWEN_RUNTIME_DIR'];
     } else {
@@ -853,6 +889,9 @@ function makeBridge(
       });
       return { removed: workspaceCwd === SECONDARY_CWD };
     },
+    reorderMidTurnMessages: vi.fn(() => ({
+      reordered: workspaceCwd === SECONDARY_CWD,
+    })),
     sendMidTurnMessagesNow(
       sessionId: string,
       context?: BridgeClientRequestContext,
@@ -1022,7 +1061,12 @@ function makeBridge(
       if (options.shellImpl) {
         return options.shellImpl(sessionId, command, signal, context);
       }
-      return { exitCode: 0, output: workspaceCwd, aborted: false };
+      return {
+        exitCode: 0,
+        output: workspaceCwd,
+        aborted: false,
+        timedOut: false,
+      };
     },
     async branchSession(sessionId: string) {
       primaryOnlyMutationCalls.push({ route: 'branch', sessionId });
@@ -1074,6 +1118,9 @@ function makeBridge(
     },
     async cancelSession(sessionId: string) {
       cancelCalls.push(sessionId);
+    },
+    async skipRetryDelay() {
+      return { skipped: false };
     },
     recordHeartbeat(sessionId: string) {
       heartbeatCalls.push(sessionId);
@@ -1189,7 +1236,7 @@ function makeDaemonLog(): DaemonLogger {
   };
 }
 
-function makeHarness(opts?: {
+async function makeHarness(opts?: {
   primaryTrusted?: boolean;
   secondaryTrusted?: boolean;
   secondaryChannelLive?: boolean;
@@ -1278,7 +1325,7 @@ function makeHarness(opts?: {
         : {}),
     }),
   ]);
-  const app = createServeApp(
+  const { app, handler } = await createTestApp(
     {
       ...baseOpts,
       workspace: PRIMARY_CWD,
@@ -1298,11 +1345,21 @@ function makeHarness(opts?: {
         : {}),
     },
   );
-  return { app, registry, primaryBridge, secondaryBridge };
+  return { app, handler, registry, primaryBridge, secondaryBridge };
 }
 
 function host() {
   return `127.0.0.1:${baseOpts.port}`;
+}
+
+function reorderMessages(
+  app: Awaited<ReturnType<typeof makeHarness>>['app'],
+  id = '22222222-2222-4222-a222-222222222222',
+) {
+  return request(app)
+    .post(`/session/${id}/mid-turn-messages/reorder`)
+    .set('Host', host())
+    .send({ messageId: 'a', targetId: 'b', position: 'after' });
 }
 
 describe('multi-workspace session dispatch', () => {
@@ -1318,6 +1375,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   afterEach(async () => {
+    await closeTestApps();
     if (previousRuntimeDir === undefined) {
       delete process.env['QWEN_RUNTIME_DIR'];
     } else {
@@ -1337,7 +1395,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('advertises workspaces and multi_workspace_sessions only when multiple runtimes are registered', async () => {
-    const { app } = makeHarness();
+    const { app } = await makeHarness();
     const res = await request(app).get('/capabilities').set('Host', host());
 
     expect(res.status).toBe(200);
@@ -1368,12 +1426,12 @@ describe('multi-workspace session dispatch', () => {
         workflowsEnabled: false,
       },
     ]);
-    expect(res.body.limits.maxSessionsPerWorkspace).toBe(32);
+    expect(res.body.limits.maxSessionsPerWorkspace).toBe(128);
     expect(res.body.limits.maxTotalSessions).toBeNull();
   });
 
   it('advertises multi-workspace shell on trusted loopback when explicitly enabled', async () => {
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       serveOptions: { enableSessionShell: true },
     });
     const res = await request(app).get('/capabilities').set('Host', host());
@@ -1384,7 +1442,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('aggregates daemon status session count and exposes workspace metadata', async () => {
-    const { app } = makeHarness();
+    const { app } = await makeHarness();
     const res = await request(app).get('/daemon/status').set('Host', host());
 
     expect(res.status).toBe(200);
@@ -1428,7 +1486,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rolls up secondary runtime channel issues in daemon status', async () => {
-    const { app } = makeHarness({ secondaryChannelLive: false });
+    const { app } = await makeHarness({ secondaryChannelLive: false });
     const res = await request(app).get('/daemon/status').set('Host', host());
 
     expect(res.status).toBe(200);
@@ -1444,7 +1502,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('creates a session on the runtime matching the explicit cwd', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
     const res = await request(app)
       .post('/session')
       .set('Host', host())
@@ -1460,7 +1518,8 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('returns retryable unavailable for explicit session creation on a transitioning workspace', async () => {
-    const { app, registry, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, registry, primaryBridge, secondaryBridge } =
+      await makeHarness();
     const secondaryEntry = registry.getEntryByWorkspaceId('secondary-id');
     expect(secondaryEntry).toBeDefined();
     registry.beginReplacement(secondaryEntry!, 'policy-2');
@@ -1483,7 +1542,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('applies a creation-time approvalMode on the owning non-primary runtime', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
     const res = await request(app)
       .post('/session')
       .set('Host', host())
@@ -1501,7 +1560,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects unknown and untrusted workspace session creation before touching a bridge', async () => {
-    const unknown = makeHarness();
+    const unknown = await makeHarness();
     const unknownRes = await request(unknown.app)
       .post('/session')
       .set('Host', host())
@@ -1516,7 +1575,7 @@ describe('multi-workspace session dispatch', () => {
     expect(unknown.secondaryBridge.spawnCalls).toEqual([]);
 
     const daemonLog = makeDaemonLog();
-    const untrusted = makeHarness({ secondaryTrusted: false, daemonLog });
+    const untrusted = await makeHarness({ secondaryTrusted: false, daemonLog });
     const untrustedRes = await request(untrusted.app)
       .post('/session')
       .set('Host', host())
@@ -1539,7 +1598,9 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('revalidates runtime trust before dispatching live secondary session routes', async () => {
-    const { app, secondaryBridge } = makeHarness({ secondaryTrusted: false });
+    const { app, secondaryBridge } = await makeHarness({
+      secondaryTrusted: false,
+    });
 
     const res = await request(app)
       .get('/session/22222222-2222-4222-a222-222222222222/status')
@@ -1555,7 +1616,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('dispatches live session routes by owner runtime', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
     await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/prompt')
@@ -1606,7 +1667,7 @@ describe('multi-workspace session dispatch', () => {
 
   it('routes trusted-loopback secondary rewind and shell only to the owner bridge', async () => {
     const daemonLog = makeDaemonLog();
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       daemonLog,
       serveOptions: { enableSessionShell: true },
     });
@@ -1693,7 +1754,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('preserves rewindFiles defaults and rejects non-boolean values', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       serveOptions: { token: 'secret' },
     });
     const rewind = (body: Record<string, unknown>) =>
@@ -1734,7 +1795,7 @@ describe('multi-workspace session dispatch', () => {
     test.set('Host', host()).set('Authorization', TEST_AUTHORIZATION);
 
   it('session sources use the trusted secondary owner for all metadata operations', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
     const sessionId = '22222222-2222-4222-a222-222222222222';
@@ -1782,7 +1843,7 @@ describe('multi-workspace session dispatch', () => {
         state === 'unknown'
           ? 'missing'
           : '22222222-2222-4222-a222-222222222222';
-      const harness = makeHarness({
+      const harness = await makeHarness({
         token: TEST_TOKEN,
         secondaryTrusted: state !== 'untrusted',
         ...(state === 'ambiguous'
@@ -1812,13 +1873,18 @@ describe('multi-workspace session dispatch', () => {
         unknown: 404,
         untrusted: 403,
         ambiguous: 500,
-        replacing: 404,
+        replacing: 503,
       }[state];
       expect(responses.map((response) => response.status)).toEqual([
         status,
         status,
         status,
       ]);
+      if (state === 'replacing') {
+        for (const response of responses) {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
+      }
       for (const bridge of [harness.primaryBridge, harness.secondaryBridge]) {
         expect(bridge.getSessionSources).not.toHaveBeenCalled();
         expect(bridge.upsertSessionSource).not.toHaveBeenCalled();
@@ -1828,14 +1894,14 @@ describe('multi-workspace session dispatch', () => {
   );
 
   it('fails closed for unknown, untrusted, and ambiguous rewind owners', async () => {
-    const unknown = makeHarness();
+    const unknown = await makeHarness();
     const unknownRes = await request(unknown.app)
       .get('/session/missing/rewind/snapshots')
       .set('Host', host());
     expect(unknownRes.status).toBe(404);
     expect(unknownRes.body.code).toBe('session_not_found');
 
-    const untrusted = makeHarness({ secondaryTrusted: false });
+    const untrusted = await makeHarness({ secondaryTrusted: false });
     const untrustedRes = await request(untrusted.app)
       .get('/session/22222222-2222-4222-a222-222222222222/rewind/snapshots')
       .set('Host', host());
@@ -1844,7 +1910,7 @@ describe('multi-workspace session dispatch', () => {
     expect(untrusted.secondaryBridge.rewindSnapshotCalls).toEqual([]);
 
     const duplicate = makeSummary('duplicate-session', PRIMARY_CWD);
-    const ambiguous = makeHarness({
+    const ambiguous = await makeHarness({
       primarySummaries: [duplicate],
       secondarySummaries: [makeSummary('duplicate-session', SECONDARY_CWD)],
     });
@@ -1858,7 +1924,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects untrusted secondary rewind and shell before bridge execution', async () => {
-    const { app, secondaryBridge } = makeHarness({
+    const { app, secondaryBridge } = await makeHarness({
       secondaryTrusted: false,
       serveOptions: { token: 'secret', enableSessionShell: true },
     });
@@ -1892,7 +1958,7 @@ describe('multi-workspace session dispatch', () => {
       markAborted = resolve;
     });
     let secondarySignal: AbortSignal | undefined;
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       serveOptions: { token: 'secret', enableSessionShell: true },
       secondaryShellImpl: async (_sessionId, _command, signal) => {
         secondarySignal = signal;
@@ -1907,7 +1973,12 @@ describe('multi-workspace session dispatch', () => {
             { once: true },
           );
         });
-        return { exitCode: null, output: '', aborted: true };
+        return {
+          exitCode: null,
+          output: '',
+          aborted: true,
+          timedOut: false,
+        };
       },
     });
     const pending = request(app)
@@ -1931,7 +2002,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('preserves strict shell validation order for a secondary owner', async () => {
-    const disabled = makeHarness({ serveOptions: { token: 'secret' } });
+    const disabled = await makeHarness({ serveOptions: { token: 'secret' } });
     const disabledResponse = await request(disabled.app)
       .post('/session/22222222-2222-4222-a222-222222222222/shell')
       .set('Host', host())
@@ -1940,7 +2011,7 @@ describe('multi-workspace session dispatch', () => {
     expect(disabledResponse.status).toBe(403);
     expect(disabledResponse.body.code).toBe('session_shell_disabled');
 
-    const enabled = makeHarness({
+    const enabled = await makeHarness({
       serveOptions: { token: 'secret', enableSessionShell: true },
     });
     const tokenRequired = await request(enabled.app)
@@ -1972,7 +2043,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('keeps primary rewind and shell behavior when multiple runtimes exist', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       serveOptions: { token: 'secret', enableSessionShell: true },
     });
 
@@ -2009,7 +2080,7 @@ describe('multi-workspace session dispatch', () => {
     const bridge = makeBridge(PRIMARY_CWD, [
       makeSummary('11111111-1111-4111-a111-111111111111', PRIMARY_CWD),
     ]);
-    const app = createServeApp(
+    const { app } = await createTestApp(
       {
         ...baseOpts,
         workspace: PRIMARY_CWD,
@@ -2055,17 +2126,14 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('preserves rewind busy, invalid-target, and partial-restore contracts', async () => {
-    const postRewind = (
-      app: ReturnType<typeof createServeApp>,
-      promptId: string,
-    ) =>
+    const postRewind = (app: Server, promptId: string) =>
       request(app)
         .post('/session/22222222-2222-4222-a222-222222222222/rewind')
         .set('Host', host())
         .set('Authorization', 'Bearer secret')
         .send({ promptId });
 
-    const busy = makeHarness({
+    const busy = await makeHarness({
       serveOptions: { token: 'secret' },
       secondaryRewindImpl: async (sessionId) => {
         throw new SessionBusyError(sessionId);
@@ -2076,7 +2144,7 @@ describe('multi-workspace session dispatch', () => {
     expect(busyResponse.body.code).toBe('session_busy');
     expect(busyResponse.headers['retry-after']).toBe('5');
 
-    const invalid = makeHarness({
+    const invalid = await makeHarness({
       serveOptions: { token: 'secret' },
       secondaryRewindImpl: async (sessionId) => {
         throw new InvalidRewindTargetError(sessionId);
@@ -2086,7 +2154,7 @@ describe('multi-workspace session dispatch', () => {
     expect(invalidResponse.status).toBe(400);
     expect(invalidResponse.body.code).toBe('invalid_rewind_target');
 
-    const partial = makeHarness({
+    const partial = await makeHarness({
       serveOptions: { token: 'secret' },
       secondaryRewindImpl: async () => ({
         rewound: false,
@@ -2106,7 +2174,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('dispatches secondary events, permissions, pending prompts, and close', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
     await request(app)
       .get(
@@ -2175,7 +2243,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('returns session_not_found instead of falling back to primary on live owner miss', async () => {
-    const { app } = makeHarness();
+    const { app } = await makeHarness();
     const res = await request(app)
       .post('/session/missing-session/prompt')
       .set('Host', host())
@@ -2187,7 +2255,7 @@ describe('multi-workspace session dispatch', () => {
 
   it('logs live session owner misses for session, SSE, and permission routes', async () => {
     const daemonLog = makeDaemonLog();
-    const { app } = makeHarness({ daemonLog });
+    const { app } = await makeHarness({ daemonLog });
 
     await request(app)
       .post('/session/missing-session/prompt')
@@ -2232,7 +2300,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('restores only while the workspace keeps the generation the caller names', async () => {
-    const { app, secondaryBridge } = makeHarness();
+    const { app, secondaryBridge } = await makeHarness();
     const caps = await request(app).get('/capabilities').set('Host', host());
     const generation = (
       caps.body.workspaces as Array<{ id: string; workspaceGeneration: string }>
@@ -2258,7 +2326,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('refuses a restore naming the generation of a closed runtime', async () => {
-    const { app, registry, secondaryBridge } = makeHarness();
+    const { app, registry, secondaryBridge } = await makeHarness();
     const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
     guard.close();
 
@@ -2273,7 +2341,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('dispatches trusted non-primary persisted load and resume', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
     for (const action of ['load', 'resume'] as const) {
       const res = await request(app)
@@ -2310,10 +2378,10 @@ describe('multi-workspace session dispatch', () => {
     // reads it at call time, so setting it here exercises the real route seam
     // rather than a stub of it. The drain itself is switched off in production;
     // what this pins is that a user's resume reaches the seam at all.
-    const { app } = makeHarness();
+    const { app, handler } = await makeHarness();
     const drainNow = vi.fn();
     (
-      app.locals as { prWatchDrainNow?: (workspaceCwd: string) => void }
+      handler.locals as { prWatchDrainNow?: (workspaceCwd: string) => void }
     ).prWatchDrainNow = drainNow;
 
     const ok = await request(app)
@@ -2333,10 +2401,10 @@ describe('multi-workspace session dispatch', () => {
     // The failure has to come from the restore itself: an earlier refusal (an
     // untrusted workspace, say) is rejected long before the hook, so it would
     // stay green even with the hook moved above restoreSessionCore.
-    const failing = makeHarness();
+    const failing = await makeHarness();
     const failingDrain = vi.fn();
     (
-      failing.app.locals as {
+      failing.handler.locals as {
         prWatchDrainNow?: (workspaceCwd: string, sessionId?: string) => void;
       }
     ).prWatchDrainNow = failingDrain;
@@ -2361,10 +2429,10 @@ describe('multi-workspace session dispatch', () => {
     // so a restore the drain dispatched would deadlock against its own drain.
     // A local that never settles is the witness — an awaited hook would hang
     // this request instead of answering it.
-    const { app } = makeHarness();
+    const { app, handler } = await makeHarness();
     let scheduled = false;
     (
-      app.locals as {
+      handler.locals as {
         prWatchDrainNow?: (workspaceCwd: string, sessionId?: string) => void;
       }
     ).prWatchDrainNow = () => {
@@ -2383,9 +2451,9 @@ describe('multi-workspace session dispatch', () => {
     // The hook fires after the response was written, so an escaping throw
     // would reach sendBridgeError with headers already sent. The inner
     // try/catch is what keeps a broken drain from corrupting the answer.
-    const { app } = makeHarness();
+    const { app, handler } = await makeHarness();
     (
-      app.locals as {
+      handler.locals as {
         prWatchDrainNow?: (workspaceCwd: string, sessionId?: string) => void;
       }
     ).prWatchDrainNow = () => {
@@ -2410,7 +2478,7 @@ describe('multi-workspace session dispatch', () => {
             return path.join(SECONDARY_CWD, `conversation-${sessionId}`);
           },
         );
-        const { app, secondaryBridge } = makeHarness({
+        const { app, secondaryBridge } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryOperationLog: operationLog,
           secondaryChangeSessionCwdImpl: async (sessionId, req) => ({
@@ -2499,7 +2567,7 @@ describe('multi-workspace session dispatch', () => {
               mtime: new Date('2026-07-08T00:16:00.000Z'),
             }),
         );
-        const { app, secondaryBridge } = makeHarness({
+        const { app, secondaryBridge } = await makeHarness({
           secondaryRuntimeBaseDir,
           secondarySummaries: [],
         });
@@ -2534,7 +2602,7 @@ describe('multi-workspace session dispatch', () => {
           async (sessionId: string) =>
             path.join(SECONDARY_CWD, `conversation-${sessionId}`),
         );
-        const { app, secondaryBridge } = makeHarness({
+        const { app, secondaryBridge } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryChangeSessionCwdImpl: async (sessionId, req) => ({
             sessionId,
@@ -2593,7 +2661,7 @@ describe('multi-workspace session dispatch', () => {
         sourceType: 'default',
         sourceId: `${LIVE_SESSION_SOURCE_PREFIX}${sessionId}`,
       });
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         secondaryProvenance: 'live-conversation',
         secondaryRuntimeBaseDir: Storage.getRuntimeBaseDir(),
       });
@@ -2660,7 +2728,7 @@ describe('multi-workspace session dispatch', () => {
           shape,
           state,
         });
-        const { app } = makeHarness({
+        const { app } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryRuntimeBaseDir: Storage.getRuntimeBaseDir(),
           secondarySummaries: [],
@@ -2742,7 +2810,7 @@ describe('multi-workspace session dispatch', () => {
           `${invalidId}.jsonl`,
         );
         await fsp.mkdir(invalidPath);
-        const { app } = makeHarness({
+        const { app } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryRuntimeBaseDir: Storage.getRuntimeBaseDir(),
           secondarySummaries: [],
@@ -2829,7 +2897,7 @@ describe('multi-workspace session dispatch', () => {
             }
             return originalClassifier.call(this, sessionId);
           });
-        const { app } = makeHarness({
+        const { app } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryRuntimeBaseDir: Storage.getRuntimeBaseDir(),
           secondarySummaries: [],
@@ -2891,7 +2959,7 @@ describe('multi-workspace session dispatch', () => {
         message: { role: 'user', parts: [{ text: 'foreign' }] },
       })}\n`;
       await fsp.writeFile(fixture.activePath, foreignActive);
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondaryProvenance: 'live-conversation',
         secondaryRuntimeBaseDir: Storage.getRuntimeBaseDir(),
         secondarySummaries: [],
@@ -2946,7 +3014,7 @@ describe('multi-workspace session dispatch', () => {
           invalidPath,
           `{"sessionId":"${invalidId}","filler":"${'x'.repeat(2 * 1024 * 1024)}`,
         );
-        const { app } = makeHarness({
+        const { app } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryRuntimeBaseDir: Storage.getRuntimeBaseDir(),
           secondarySummaries: [],
@@ -2988,7 +3056,7 @@ describe('multi-workspace session dispatch', () => {
           async (sessionId: string) =>
             path.join(SECONDARY_CWD, `conversation-${sessionId}`),
         );
-        const { app } = makeHarness({
+        const { app } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryChangeSessionCwdImpl: async (sessionId, req) => ({
             sessionId,
@@ -3042,7 +3110,7 @@ describe('multi-workspace session dispatch', () => {
         sourceType: 'default',
         sourceId: `${LIVE_SESSION_SOURCE_PREFIX}${sessionId}`,
       });
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         secondaryProvenance: 'live-conversation',
         secondaryRuntimeBaseDir: runtimeDir,
       });
@@ -3075,7 +3143,7 @@ describe('multi-workspace session dispatch', () => {
         shape: 'damaged',
         state: 'active',
       });
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         primarySummaries: [makeSummary(sessionId, PRIMARY_CWD)],
         secondarySummaries: [],
         secondaryProvenance: 'live-conversation',
@@ -3110,7 +3178,7 @@ describe('multi-workspace session dispatch', () => {
         shape: 'damaged',
         state: 'active',
       });
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         primarySummaries: [makeSummary(ordinaryId, PRIMARY_CWD)],
         secondarySummaries: [],
         secondaryProvenance: 'live-conversation',
@@ -3153,7 +3221,7 @@ describe('multi-workspace session dispatch', () => {
         shape: 'damaged',
         state: 'active',
       });
-      const { app, registry } = makeHarness({
+      const { app, registry } = await makeHarness({
         primarySummaries: [],
         secondarySummaries: [],
         secondaryProvenance: 'live-conversation',
@@ -3189,7 +3257,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'primary generation target',
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
-      const { app, registry, primaryBridge } = makeHarness({
+      const { app, registry, primaryBridge } = await makeHarness({
         primarySummaries: [],
       });
       const replacementBridge = makeBridge(PRIMARY_CWD, []);
@@ -3245,7 +3313,7 @@ describe('multi-workspace session dispatch', () => {
           { action: 'load', sessionId: LIVE_ACTIVE_LOAD_ID },
           { action: 'resume', sessionId: LIVE_ACTIVE_RESUME_ID },
         ] as const) {
-          const { app, secondaryBridge } = makeHarness({
+          const { app, secondaryBridge } = await makeHarness({
             secondaryProvenance: 'live-conversation',
             secondaryRestoreAttached: true,
             secondaryRestoreHasActivePrompt: true,
@@ -3280,7 +3348,7 @@ describe('multi-workspace session dispatch', () => {
       [LIVE_COLD_REJECTED_ID],
       async (runtimeDir) => {
         const operationLog: string[] = [];
-        const { app, secondaryBridge } = makeHarness({
+        const { app, secondaryBridge } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryOperationLog: operationLog,
           secondaryChangeSessionCwdImpl: async (sessionId, req) => ({
@@ -3321,7 +3389,7 @@ describe('multi-workspace session dispatch', () => {
     await withStoredLiveCoordinators(
       [LIVE_COLD_ATTACHED_ID],
       async (runtimeDir) => {
-        const { app, secondaryBridge } = makeHarness({
+        const { app, secondaryBridge } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryRestoreAttached: true,
           secondaryChangeSessionCwdImpl: async (sessionId, req) => ({
@@ -3354,7 +3422,7 @@ describe('multi-workspace session dispatch', () => {
     await withStoredLiveCoordinators(
       [LIVE_COLD_REAP_REJECTED_ID],
       async (runtimeDir) => {
-        const { app, secondaryBridge } = makeHarness({
+        const { app, secondaryBridge } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryKillSessionResult: false,
           secondaryChangeSessionCwdImpl: async (sessionId, req) => ({
@@ -3386,7 +3454,7 @@ describe('multi-workspace session dispatch', () => {
     await withStoredLiveCoordinators(
       [LIVE_INVALID_CHILD_ID],
       async (runtimeDir) => {
-        const { app, secondaryBridge } = makeHarness({
+        const { app, secondaryBridge } = await makeHarness({
           secondaryProvenance: 'live-conversation',
           secondaryChangeSessionCwdImpl: async (sessionId, req) => ({
             sessionId,
@@ -3418,7 +3486,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects unknown and untrusted restore cwd before touching a bridge', async () => {
-    const unknown = makeHarness();
+    const unknown = await makeHarness();
     const unknownRes = await request(unknown.app)
       .post('/session/unknown-restore/load')
       .set('Host', host())
@@ -3435,7 +3503,7 @@ describe('multi-workspace session dispatch', () => {
     expect(unknown.secondaryBridge.restoreCalls).toEqual([]);
 
     const daemonLog = makeDaemonLog();
-    const untrusted = makeHarness({ secondaryTrusted: false, daemonLog });
+    const untrusted = await makeHarness({ secondaryTrusted: false, daemonLog });
     const untrustedRes = await request(untrusted.app)
       .post('/session/untrusted-restore/resume')
       .set('Host', host())
@@ -3462,7 +3530,7 @@ describe('multi-workspace session dispatch', () => {
     'creates a secondary side task with an active parent: %s',
     async (hasActivePrompt) => {
       const sessionId = '22222222-2222-4222-a222-222222222222';
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondarySummaries: [
           makeSummary(sessionId, SECONDARY_CWD, { hasActivePrompt }),
         ],
@@ -3498,12 +3566,13 @@ describe('multi-workspace session dispatch', () => {
         state === 'unknown'
           ? 'missing'
           : '22222222-2222-4222-a222-222222222222';
-      const { app, registry, primaryBridge, secondaryBridge } = makeHarness({
-        secondaryTrusted: state !== 'untrusted',
-        ...(state === 'ambiguous'
-          ? { primarySummaries: [makeSummary(sessionId, PRIMARY_CWD)] }
-          : {}),
-      });
+      const { app, registry, primaryBridge, secondaryBridge } =
+        await makeHarness({
+          secondaryTrusted: state !== 'untrusted',
+          ...(state === 'ambiguous'
+            ? { primarySummaries: [makeSummary(sessionId, PRIMARY_CWD)] }
+            : {}),
+        });
       const generation =
         registry.getEntryByWorkspaceId('secondary-id')!.current!;
       if (state === 'draining') registry.beginDrain(generation.runtime);
@@ -3518,7 +3587,7 @@ describe('multi-workspace session dispatch', () => {
         unknown: [404, 'session_not_found'],
         untrusted: [403, 'untrusted_workspace'],
         ambiguous: [500, 'ambiguous_session_owner'],
-        draining: [404, 'session_not_found'],
+        draining: [503, 'workspace_runtime_unavailable'],
         closed: [503, 'workspace_runtime_unavailable'],
       }[state];
       expect([response.status, response.body.code]).toEqual(expected);
@@ -3528,7 +3597,8 @@ describe('multi-workspace session dispatch', () => {
   );
 
   it('cleans up a secondary side task in its owner when creation outlives the generation', async () => {
-    const { app, registry, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, registry, primaryBridge, secondaryBridge } =
+      await makeHarness();
     const generation = registry.getEntryByWorkspaceId('secondary-id')!.current!;
     const create = secondaryBridge.createSideTaskSession.bind(secondaryBridge);
     vi.spyOn(secondaryBridge, 'createSideTaskSession').mockImplementation(
@@ -3585,7 +3655,7 @@ describe('multi-workspace session dispatch', () => {
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
     }
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
     const listed = await request(app)
       .get(`/workspace/${encodeURIComponent(SECONDARY_CWD)}/sessions`)
       .query({
@@ -3642,7 +3712,7 @@ describe('multi-workspace session dispatch', () => {
     'rejects $route for a non-primary live-session owner',
     async ({ suffix, route, body }) => {
       const daemonLog = makeDaemonLog();
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         daemonLog,
       });
 
@@ -3682,9 +3752,10 @@ describe('multi-workspace session dispatch', () => {
           warnings: [],
         }),
       );
-      const { app, registry, primaryBridge, secondaryBridge } = makeHarness({
-        secondaryChangeSessionCwdImpl: changeCwd,
-      });
+      const { app, registry, primaryBridge, secondaryBridge } =
+        await makeHarness({
+          secondaryChangeSessionCwdImpl: changeCwd,
+        });
       const sessionId = '22222222-2222-4222-a222-222222222222';
       const targetPath = path.join(SECONDARY_CWD, 'sessions', 'session-a');
       const response = await request(app)
@@ -3710,7 +3781,7 @@ describe('multi-workspace session dispatch', () => {
     it('allows load then cd for one secondary session without loading its neighbor', async () => {
       const sessionId = '22222222-2222-4222-a222-222222222222';
       const neighborId = '33333333-3333-4333-a333-333333333333';
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondarySummaries: [
           makeSummary(sessionId, SECONDARY_CWD),
           makeSummary(neighborId, SECONDARY_CWD),
@@ -3748,7 +3819,7 @@ describe('multi-workspace session dispatch', () => {
     });
 
     it('fails closed when the owning generation closes during cd', async () => {
-      const { app, registry, primaryBridge } = makeHarness({
+      const { app, registry, primaryBridge } = await makeHarness({
         secondaryChangeSessionCwdImpl: async (sessionId, req) => {
           registry
             .getEntryByWorkspaceId('secondary-id')!
@@ -3774,7 +3845,7 @@ describe('multi-workspace session dispatch', () => {
     it.each([undefined, '', 'relative/path', 42])(
       'rejects malformed target %s before calling a bridge',
       async (targetPath) => {
-        const { app, primaryBridge, secondaryBridge } = makeHarness();
+        const { app, primaryBridge, secondaryBridge } = await makeHarness();
         const response = await request(app)
           .post('/session/22222222-2222-4222-a222-222222222222/cd')
           .set('Host', host())
@@ -3794,12 +3865,13 @@ describe('multi-workspace session dispatch', () => {
           state === 'unknown'
             ? 'missing'
             : '22222222-2222-4222-a222-222222222222';
-        const { app, registry, primaryBridge, secondaryBridge } = makeHarness({
-          secondaryTrusted: state !== 'untrusted',
-          ...(state === 'ambiguous'
-            ? { primarySummaries: [makeSummary(sessionId, PRIMARY_CWD)] }
-            : {}),
-        });
+        const { app, registry, primaryBridge, secondaryBridge } =
+          await makeHarness({
+            secondaryTrusted: state !== 'untrusted',
+            ...(state === 'ambiguous'
+              ? { primarySummaries: [makeSummary(sessionId, PRIMARY_CWD)] }
+              : {}),
+          });
         if (state === 'replacing') {
           registry.beginReplacement(
             registry.getEntryByWorkspaceId('secondary-id')!,
@@ -3812,10 +3884,13 @@ describe('multi-workspace session dispatch', () => {
           .send({ path: path.join(SECONDARY_CWD, 'session-a') });
 
         expect(response.status).toBe(
-          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 404 }[
+          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 503 }[
             state
           ],
         );
+        if (state === 'replacing') {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
         expect(primaryBridge.primaryOnlyMutationCalls).toEqual([]);
         expect(secondaryBridge.primaryOnlyMutationCalls).toEqual([]);
       },
@@ -3824,7 +3899,7 @@ describe('multi-workspace session dispatch', () => {
 
   it('does not expose the Conversations runtime identity in an unsupported session route response', async () => {
     const daemonLog = makeDaemonLog();
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       daemonLog,
       secondaryProvenance: 'live-conversation',
     });
@@ -3873,7 +3948,7 @@ describe('multi-workspace session dispatch', () => {
   ] as const)(
     'routes an internal owner session $suffix operation to its bridge',
     async ({ suffix, body, expectedStatus, mutation }) => {
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondaryProvenance: 'live-conversation',
       });
 
@@ -3891,7 +3966,7 @@ describe('multi-workspace session dispatch', () => {
   );
 
   it('routes POST /session/:id/model to the owning non-primary workspace bridge', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
     const res = await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/model')
@@ -3915,7 +3990,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('routes POST /session/:id/feedback to the owning non-primary workspace bridge', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
     const res = await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/feedback')
@@ -3936,7 +4011,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects invalid feedback bodies before reaching the bridge', async () => {
-    const { app, secondaryBridge } = makeHarness();
+    const { app, secondaryBridge } = await makeHarness();
     const invalid = [
       { rating: 'up' },
       { promptId: '', rating: 'up' },
@@ -3956,7 +4031,9 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects feedback on an untrusted non-primary session', async () => {
-    const { app, secondaryBridge } = makeHarness({ secondaryTrusted: false });
+    const { app, secondaryBridge } = await makeHarness({
+      secondaryTrusted: false,
+    });
 
     const res = await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/feedback')
@@ -3969,7 +4046,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('routes POST /session/:id/approval-mode to the owning non-primary workspace bridge', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
     const res = await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/approval-mode')
@@ -3992,7 +4069,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('routes DAC planning controls to the live-session owner without a primary fallback', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
     const res = await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/approval-mode')
       .set('Host', host())
@@ -4014,7 +4091,9 @@ describe('multi-workspace session dispatch', () => {
   it('still rejects model/approval-mode mutations on an untrusted non-primary session', async () => {
     // Opening these routes to non-primary owners must not bypass the trust
     // gate: an untrusted workspace runtime is refused before the bridge runs.
-    const { app, secondaryBridge } = makeHarness({ secondaryTrusted: false });
+    const { app, secondaryBridge } = await makeHarness({
+      secondaryTrusted: false,
+    });
 
     const modelRes = await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/model')
@@ -4034,7 +4113,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('routes message group listing and deletion only to the live session owner', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
     const primaryGet = vi.spyOn(primaryBridge, 'getMessageGroups');
@@ -4079,7 +4158,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('maps stale message groups to conflict without falling back to primary', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
     const primaryDelete = vi.spyOn(primaryBridge, 'deleteMessageGroups');
@@ -4099,7 +4178,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('routes owner-local actions to the owning non-primary workspace bridge', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
 
@@ -4171,6 +4250,19 @@ describe('multi-workspace session dispatch', () => {
       .send({});
     expect(sendNowRes.status).toBe(200);
     expect(sendNowRes.body).toEqual({ requested: true });
+
+    await reorderMessages(app)
+      .set('Authorization', TEST_AUTHORIZATION)
+      .set('X-Qwen-Client-Id', 'secondary-client')
+      .expect(200, { reordered: true });
+    expect(secondaryBridge.reorderMidTurnMessages).toHaveBeenCalledWith(
+      '22222222-2222-4222-a222-222222222222',
+      'a',
+      'b',
+      'after',
+      { clientId: 'secondary-client' },
+    );
+    expect(primaryBridge.reorderMidTurnMessages).not.toHaveBeenCalled();
 
     const taskCancelRes = await request(app)
       .post('/session/22222222-2222-4222-a222-222222222222/tasks/task-1/cancel')
@@ -4262,7 +4354,7 @@ describe('multi-workspace session dispatch', () => {
     // The Goals page pauses/resumes/edits secondary-workspace goals through
     // the same per-session control route as clear; narrowing the owner
     // resolution to the primary would break every secondary goal control.
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
 
@@ -4295,7 +4387,7 @@ describe('multi-workspace session dispatch', () => {
     // A primary-route metadata PATCH against a secondary-owned session must
     // write the sidecar under the SECONDARY runtime — landing it under the
     // primary would hide the binding from the owning workspace's listing.
-    const { app, secondaryBridge } = makeHarness({ token: TEST_TOKEN });
+    const { app, secondaryBridge } = await makeHarness({ token: TEST_TOKEN });
     const pr = { number: 9517, url: 'https://github.com/o/r/pull/9517' };
     const secondaryPath = new SessionService(
       SECONDARY_CWD,
@@ -4348,7 +4440,7 @@ describe('multi-workspace session dispatch', () => {
         });
         await fsp.writeFile(path.join(runtimeRoot, relativeFile), html);
       }
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         token: TEST_TOKEN,
         primaryRuntimeBaseDir: primaryRoot,
         secondaryRuntimeBaseDir: secondaryRoot,
@@ -4425,7 +4517,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects saved HTML reads for an untrusted owner before listing its artifacts', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       secondaryTrusted: false,
     });
     const listArtifacts = vi.fn();
@@ -4441,7 +4533,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('routes continue, language, and artifact mutations to the owning non-primary bridge', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
     const auth = (test: request.Test) =>
@@ -4493,12 +4585,41 @@ describe('multi-workspace session dispatch', () => {
         title: 'Secondary artifact',
         url: 'https://example.com/secondary',
         retention: 'ephemeral',
+        turnId: 'turn-route-1',
       });
     expect(addArtifact.status).toBe(200);
     expect(addArtifact.body).toMatchObject({
       v: 1,
       sessionId: '22222222-2222-4222-a222-222222222222',
     });
+
+    const listSpy = vi.fn(async () => ({
+      v: 1 as const,
+      sessionId: '22222222-2222-4222-a222-222222222222',
+      artifacts: [],
+      generatedAt: new Date().toISOString(),
+      limits: { maxArtifacts: 200 },
+    }));
+    secondaryBridge.getSessionArtifacts = listSpy;
+    const filteredList = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=turn-route-1&turnIds=turn%2C2&turnIds=turn-route-3',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(filteredList.status).toBe(200);
+    expect(listSpy).toHaveBeenCalledWith(
+      '22222222-2222-4222-a222-222222222222',
+      { clientId: 'secondary-client' },
+      { turnId: 'turn-route-1', turnIds: ['turn,2', 'turn-route-3'] },
+    );
+
+    const invalidFilter = await auth(
+      request(app).get(
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=bad%00turn',
+      ),
+    ).set('X-Qwen-Client-Id', 'secondary-client');
+    expect(invalidFilter.status).toBe(400);
+    expect(invalidFilter.body.error.code).toBe('VALIDATION_FAILED');
 
     const removeArtifact = await auth(
       request(app).delete(
@@ -4535,6 +4656,7 @@ describe('multi-workspace session dispatch', () => {
           title: 'Secondary artifact',
           url: 'https://example.com/secondary',
           retention: 'ephemeral',
+          turnId: 'turn-route-1',
         }),
         context: { clientId: 'secondary-client' },
       }),
@@ -4553,7 +4675,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('executes strict and non-strict secondary mutations on trusted loopback', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
     const responses = await Promise.all([
       request(app)
@@ -4596,7 +4718,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('denies secondary continuation in a non-trusted tokenless embed', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       serveOptions: { hostname: '0.0.0.0' },
     });
     const res = await request(app)
@@ -4610,7 +4732,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects remaining mutations for an untrusted non-primary owner', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       secondaryTrusted: false,
       token: TEST_TOKEN,
     });
@@ -4660,7 +4782,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('fails closed for missing and ambiguous remaining mutation owners', async () => {
-    const missing = makeHarness({ token: TEST_TOKEN });
+    const missing = await makeHarness({ token: TEST_TOKEN });
     const auth = (test: request.Test) =>
       test.set('Host', host()).set('Authorization', TEST_AUTHORIZATION);
     const missingResponses = await Promise.all([
@@ -4686,9 +4808,10 @@ describe('multi-workspace session dispatch', () => {
       )
         .set('X-Qwen-Client-Id', 'secondary-client')
         .send({}),
+      auth(reorderMessages(missing.app, 'missing')),
     ]);
     expect(missingResponses.map((response) => response.status)).toEqual([
-      404, 404, 404, 404, 404, 404,
+      404, 404, 404, 404, 404, 404, 404,
     ]);
     for (const response of missingResponses) {
       expect(response.body.code).toBe('session_not_found');
@@ -4700,10 +4823,11 @@ describe('multi-workspace session dispatch', () => {
       expect(bridge.removeArtifactCalls).toEqual([]);
       expect(bridge.removeMidTurnMessageCalls).toEqual([]);
       expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
     }
 
     const duplicate = makeSummary('duplicate-session', PRIMARY_CWD);
-    const ambiguous = makeHarness({
+    const ambiguous = await makeHarness({
       token: TEST_TOKEN,
       primarySummaries: [duplicate],
       secondarySummaries: [makeSummary('duplicate-session', SECONDARY_CWD)],
@@ -4725,25 +4849,25 @@ describe('multi-workspace session dispatch', () => {
           '/session/duplicate-session/mid-turn-messages/send-now',
         ),
       ).send({}),
+      auth(reorderMessages(ambiguous.app, 'duplicate-session')),
     ]);
     expect(ambiguousResponses.map((response) => response.status)).toEqual([
-      500, 500, 500, 500,
+      500, 500, 500, 500, 500,
     ]);
     for (const response of ambiguousResponses) {
       expect(response.body.code).toBe('ambiguous_session_owner');
     }
-    expect(ambiguous.primaryBridge.languageCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.languageCalls).toEqual([]);
-    expect(ambiguous.primaryBridge.continueCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.continueCalls).toEqual([]);
-    expect(ambiguous.primaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(ambiguous.primaryBridge.sendMidTurnNowCalls).toEqual([]);
-    expect(ambiguous.secondaryBridge.sendMidTurnNowCalls).toEqual([]);
+    for (const bridge of [ambiguous.primaryBridge, ambiguous.secondaryBridge]) {
+      expect(bridge.languageCalls).toEqual([]);
+      expect(bridge.continueCalls).toEqual([]);
+      expect(bridge.removeMidTurnMessageCalls).toEqual([]);
+      expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
+    }
   });
 
   it('preserves primary routing for remaining mutations', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
     const auth = (test: request.Test) =>
@@ -4823,7 +4947,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('preserves primary routing for owner-local actions', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
 
@@ -4845,7 +4969,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('keeps strict owner-local actions behind bearer authentication', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
 
@@ -4875,25 +4999,24 @@ describe('multi-workspace session dispatch', () => {
         )
         .set('Host', host())
         .send({}),
+      reorderMessages(app),
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([
-      401, 401, 401, 401, 401,
+      401, 401, 401, 401, 401, 401,
     ]);
-    expect(primaryBridge.metadataCalls).toEqual([]);
-    expect(secondaryBridge.metadataCalls).toEqual([]);
-    expect(primaryBridge.taskCancelCalls).toEqual([]);
-    expect(secondaryBridge.taskCancelCalls).toEqual([]);
-    expect(primaryBridge.goalClearCalls).toEqual([]);
-    expect(secondaryBridge.goalClearCalls).toEqual([]);
-    expect(primaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(secondaryBridge.removeMidTurnMessageCalls).toEqual([]);
-    expect(primaryBridge.sendMidTurnNowCalls).toEqual([]);
-    expect(secondaryBridge.sendMidTurnNowCalls).toEqual([]);
+    for (const bridge of [primaryBridge, secondaryBridge]) {
+      expect(bridge.metadataCalls).toEqual([]);
+      expect(bridge.taskCancelCalls).toEqual([]);
+      expect(bridge.goalClearCalls).toEqual([]);
+      expect(bridge.removeMidTurnMessageCalls).toEqual([]);
+      expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
+    }
   });
 
   it('advertises streaming BTW only when every runtime bridge supports it', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
     const generate = async function* () {
@@ -4924,7 +5047,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('keeps streaming BTW starts, resumes and cancellation in the session owner', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
     const primary = vi.fn(async function* () {
@@ -4992,7 +5115,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('cancels an active streaming BTW only in the secondary owner', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
     let ready!: () => void;
@@ -5040,7 +5163,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects streaming BTW for an untrusted owner without primary fallback', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       secondaryTrusted: false,
       token: TEST_TOKEN,
     });
@@ -5066,7 +5189,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects invalid secondary owner-local inputs before bridge actions', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       token: TEST_TOKEN,
     });
 
@@ -5107,7 +5230,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects all owner-local actions for an untrusted non-primary owner', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       secondaryTrusted: false,
       token: TEST_TOKEN,
     });
@@ -5162,10 +5285,11 @@ describe('multi-workspace session dispatch', () => {
         .set('Host', host())
         .set('Authorization', TEST_AUTHORIZATION)
         .send({}),
+      reorderMessages(app).set('Authorization', TEST_AUTHORIZATION),
     ]);
 
     expect(responses.map((response) => response.status)).toEqual([
-      403, 403, 403, 403, 403, 403, 403, 403, 403,
+      403, 403, 403, 403, 403, 403, 403, 403, 403, 403,
     ]);
     for (const response of responses) {
       expect(response.body.code).toBe('untrusted_workspace');
@@ -5178,6 +5302,7 @@ describe('multi-workspace session dispatch', () => {
       expect(bridge.getMidTurnMessagesCalls).toEqual([]);
       expect(bridge.removeMidTurnMessageCalls).toEqual([]);
       expect(bridge.sendMidTurnNowCalls).toEqual([]);
+      expect(bridge.reorderMidTurnMessages).not.toHaveBeenCalled();
       expect(bridge.taskCancelCalls).toEqual([]);
       expect(bridge.goalClearCalls).toEqual([]);
     }
@@ -5201,7 +5326,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary stored live prompt',
         mtime: new Date('2026-07-08T00:05:00.000Z'),
       });
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         secondarySummaries: [
           makeSummary(liveAndStoredId, SECONDARY_CWD, {
             displayName: 'secondary live title',
@@ -5237,7 +5362,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects a group filter without the organized view for non-primary workspaces', async () => {
-    const { app } = makeHarness();
+    const { app } = await makeHarness();
 
     const group = await request(app)
       .get('/workspace/secondary-id/sessions?group=pinned')
@@ -5273,7 +5398,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'unrelated topic',
         mtime: new Date('2026-07-08T00:06:00.000Z'),
       });
-      const { app } = makeHarness();
+      const { app } = await makeHarness();
 
       const res = await request(app)
         .get('/workspace/secondary-id/sessions/search?q=qdrant')
@@ -5300,7 +5425,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('validates the workspace session search query parameters', async () => {
-    const { app } = makeHarness();
+    const { app } = await makeHarness();
 
     const missing = await request(app)
       .get('/workspace/secondary-id/sessions/search')
@@ -5345,7 +5470,7 @@ describe('multi-workspace session dispatch', () => {
           mtime: new Date(`2026-07-08T00:0${index}:00.000Z`),
         });
       }
-      const { app } = makeHarness();
+      const { app } = await makeHarness();
 
       const res = await request(app)
         .get('/workspace/secondary-id/sessions/search?q=qdrant&maxResults=1')
@@ -5366,7 +5491,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'qdrant plural spelling hit',
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
-      const { app } = makeHarness();
+      const { app } = await makeHarness();
 
       const res = await request(app)
         .get('/workspaces/secondary-id/sessions/search?q=qdrant')
@@ -5402,7 +5527,7 @@ describe('multi-workspace session dispatch', () => {
           createdAt: '2026-07-08T00:00:00.000Z',
         },
       ]);
-      const { app } = makeHarness();
+      const { app } = await makeHarness();
 
       const res = await request(app)
         .get('/workspace/secondary-id/sessions/search?q=qdrant')
@@ -5427,7 +5552,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'a'.repeat(195),
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
-      const { app } = makeHarness();
+      const { app } = await makeHarness();
 
       // 195 meaningful chars + 6 spaces of padding: raw 201 (over the raw
       // cap) but trimmed 195 — the scan trims too, so this must match.
@@ -5475,10 +5600,10 @@ describe('multi-workspace session dispatch', () => {
               { once: true },
             );
           });
-          return [];
+          return { hits: [], timedOut: false };
         });
       try {
-        const { app } = makeHarness();
+        const { app } = await makeHarness();
         const pending = request(app)
           .get('/workspace/secondary-id/sessions/search?q=qdrant')
           .set('Host', host());
@@ -5584,7 +5709,7 @@ describe('multi-workspace session dispatch', () => {
             return undefined;
           }) as never);
         try {
-          const { app } = makeHarness();
+          const { app } = await makeHarness();
           const pending = request(app).get(testCase.url).set('Host', host());
           const done = pending.then(
             () => undefined,
@@ -5612,7 +5737,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary archived target',
         mtime: new Date('2026-07-08T00:20:00.000Z'),
       });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
 
       await request(app)
         .post('/workspaces/secondary-id/sessions/archive')
@@ -5664,7 +5789,7 @@ describe('multi-workspace session dispatch', () => {
       await createSessionOrganizationService(
         SECONDARY_CWD,
       ).updateSessionOrganization(pinnedOlderId, { isPinned: true });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
 
       const organized = await request(app)
         .get('/workspaces/secondary-id/sessions?view=organized&group=all')
@@ -5699,7 +5824,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary plain archived',
         mtime: new Date('2026-07-08T01:00:00.000Z'),
       });
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         secondarySummaries: [makeSummary(liveOnlyId, SECONDARY_CWD)],
       });
 
@@ -5757,7 +5882,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary oldest',
         mtime: new Date('2026-07-08T01:00:00.000Z'),
       });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
 
       const firstPage = await request(app)
         .get(
@@ -5815,7 +5940,7 @@ describe('multi-workspace session dispatch', () => {
         isPinned: true,
         groupId: group.id,
       });
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
         secondarySummaries: [makeSummary(liveOnlyId, SECONDARY_CWD)],
       });
@@ -5849,7 +5974,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('returns workspace_mismatch for unknown absolute workspace catalogs', async () => {
-    const { app } = makeHarness();
+    const { app } = await makeHarness();
 
     for (const selector of [UNKNOWN_CWD, path.join(PRIMARY_CWD, 'nested')]) {
       for (const route of [
@@ -5892,7 +6017,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary stored by cwd',
         mtime: new Date('2026-07-08T00:04:00.000Z'),
       });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
 
       const res = await request(app)
         .get(`/workspaces/${encodeURIComponent(SECONDARY_CWD)}/sessions`)
@@ -5935,7 +6060,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary oldest',
         mtime: new Date('2026-07-08T00:01:00.000Z'),
       });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
 
       const first = await request(app)
         .get('/workspace/secondary-id/sessions?size=2')
@@ -5978,7 +6103,7 @@ describe('multi-workspace session dispatch', () => {
         await fsp.mkdir(chatsDir, { recursive: true });
         await fsp.chmod(chatsDir, 0o000);
         try {
-          const { app } = makeHarness({
+          const { app } = await makeHarness({
             secondarySummaries: [
               makeSummary('secondary-live-fallback', SECONDARY_CWD),
             ],
@@ -6002,7 +6127,7 @@ describe('multi-workspace session dispatch', () => {
   );
 
   it('preserves the legacy invalid workspace selector message', async () => {
-    const { app } = makeHarness();
+    const { app } = await makeHarness();
 
     for (const route of [
       '/workspace/not:an:absolute:path/sessions',
@@ -6035,7 +6160,7 @@ describe('multi-workspace session dispatch', () => {
       const storedPath = path.join(chatsDir, `${storedId}.jsonl`);
       const beforeEntries = await fsp.readdir(chatsDir);
       const beforeContent = await fsp.readFile(storedPath, 'utf8');
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
         secondarySummaries: [makeSummary(liveOnlyId, SECONDARY_CWD)],
       });
@@ -6121,7 +6246,7 @@ describe('multi-workspace session dispatch', () => {
       const beforeEntries = await fsp.readdir(chatsDir);
       const beforeContent = await fsp.readFile(transcriptPath);
       const beforeMtimeMs = (await fsp.stat(transcriptPath)).mtimeMs;
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
       });
 
@@ -6189,7 +6314,7 @@ describe('multi-workspace session dispatch', () => {
       expect(await fsp.readFile(transcriptPath)).toEqual(beforeContent);
       expect((await fsp.stat(transcriptPath)).mtimeMs).toBe(beforeMtimeMs);
 
-      const restarted = makeHarness({ secondaryTrusted: false });
+      const restarted = await makeHarness({ secondaryTrusted: false });
       const expired = await request(restarted.app)
         .get(
           `/workspaces/secondary-id/session/${sessionId}/transcript?cursor=${encodeURIComponent(
@@ -6218,7 +6343,7 @@ describe('multi-workspace session dispatch', () => {
         'chats',
         `${sessionId}.jsonl`,
       );
-      const { app } = makeHarness({ secondaryTrusted: false });
+      const { app } = await makeHarness({ secondaryTrusted: false });
       let builds = 0;
       setSessionTranscriptIndexBuildCompleteHookForTest((builtPath) => {
         if (builtPath === transcriptPath) builds++;
@@ -6260,7 +6385,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'x'.repeat(33 * 1024 * 1024),
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
       });
 
@@ -6333,9 +6458,10 @@ describe('multi-workspace session dispatch', () => {
           }) + '\n',
         );
       }
-      const { app, registry, primaryBridge, secondaryBridge } = makeHarness({
-        secondaryTrusted: false,
-      });
+      const { app, registry, primaryBridge, secondaryBridge } =
+        await makeHarness({
+          secondaryTrusted: false,
+        });
       if (ssh) {
         Object.defineProperty(
           registry.getEntryByWorkspaceId('secondary-id')!.current!.runtime
@@ -6405,7 +6531,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary navigation prompt',
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
       });
 
@@ -6499,7 +6625,7 @@ describe('multi-workspace session dispatch', () => {
       const summary = makeSummary(sessionId, SECONDARY_CWD, {
         hasActivePrompt: true,
       });
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondarySummaries: [summary],
       });
 
@@ -6564,7 +6690,7 @@ describe('multi-workspace session dispatch', () => {
         prompt,
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
       });
 
@@ -6661,7 +6787,7 @@ describe('multi-workspace session dispatch', () => {
         `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
         'utf8',
       );
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
       });
 
@@ -6709,7 +6835,7 @@ describe('multi-workspace session dispatch', () => {
         ),
         'utf8',
       );
-      const { app } = makeHarness({ secondaryTrusted: false });
+      const { app } = await makeHarness({ secondaryTrusted: false });
 
       const res = await request(app)
         .get(`/workspaces/secondary-id/session/${sessionId}/transcript`)
@@ -6737,7 +6863,7 @@ describe('multi-workspace session dispatch', () => {
       resetDebugLoggingState();
       setDebugLogSession({ getSessionId: () => debugSessionId });
       try {
-        const { app } = makeHarness({ secondaryTrusted: false });
+        const { app } = await makeHarness({ secondaryTrusted: false });
         await request(app)
           .get(`/workspaces/secondary-id/session/${sessionId}/transcript`)
           .set('Host', host())
@@ -6768,14 +6894,14 @@ describe('multi-workspace session dispatch', () => {
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
       await archiveStoredSession(SECONDARY_CWD, sessionId);
-      const secondary = makeHarness({ secondaryTrusted: false });
+      const secondary = await makeHarness({ secondaryTrusted: false });
       const archived = await request(secondary.app)
         .get(`/workspaces/secondary-id/session/${sessionId}/transcript`)
         .set('Host', host());
       expect(archived.status).toBe(409);
       expect(archived.body.code).toBe('session_archived');
 
-      const primary = makeHarness({ primaryTrusted: false });
+      const primary = await makeHarness({ primaryTrusted: false });
       const forbidden = await request(primary.app)
         .get(`/workspaces/primary-id/session/${sessionId}/transcript`)
         .set('Host', host());
@@ -6800,7 +6926,7 @@ describe('multi-workspace session dispatch', () => {
           mtime: new Date('2026-07-08T00:00:00.000Z'),
         });
       }
-      const { app } = makeHarness();
+      const { app } = await makeHarness();
 
       await request(app)
         .get(`/workspaces/primary-id/session/${primarySessionId}/transcript`)
@@ -6857,7 +6983,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'host transcript',
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
-      const { app, registry } = makeHarness();
+      const { app, registry } = await makeHarness();
       const guard = registry.getByWorkspaceId('secondary-id')!.generationGuard!;
       const params = {
         sourceSessionId,
@@ -6903,7 +7029,7 @@ describe('multi-workspace session dispatch', () => {
   it('returns empty untrusted catalogs without creating storage', async () => {
     await withRuntimeDir(async () => {
       const projectDir = new Storage(SECONDARY_CWD).getProjectDir();
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
       });
 
@@ -6946,7 +7072,7 @@ describe('multi-workspace session dispatch', () => {
       const beforeEntries = await fsp.readdir(storage.getProjectDir());
       const beforeSession = await fsp.readFile(malformedSessionPath, 'utf8');
       const beforeOrganization = await fsp.readFile(organizationPath, 'utf8');
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
       });
       const debugSessionId = '550e8400-e29b-41d4-a716-446655440191';
@@ -7015,7 +7141,7 @@ describe('multi-workspace session dispatch', () => {
           parentSessionId,
         });
       }
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
       });
 
@@ -7045,6 +7171,37 @@ describe('multi-workspace session dispatch', () => {
     });
   });
 
+  it('promotes a persisted secondary parent before paging without live merge', async () => {
+    await withRuntimeDir(async () => {
+      const parent = '550e8400-e29b-41d4-a716-446655440189';
+      const child = '550e8400-e29b-41d4-a716-446655440181';
+      const old = '2026-07-08T00:00:00.000Z';
+      const recent = '2026-07-08T01:00:00.000Z';
+      for (const sessionId of [parent, child]) {
+        const timestamp = sessionId === child ? recent : old;
+        await writeStoredSession({
+          sessionId,
+          timestamp,
+          cwd: SECONDARY_CWD,
+          prompt: sessionId,
+          mtime: new Date(timestamp),
+          parentSessionId: sessionId === child ? parent : undefined,
+        });
+      }
+      const { app, secondaryBridge } = await makeHarness({
+        secondaryTrusted: false,
+      });
+      const first = await request(app)
+        .get('/workspaces/secondary-id/sessions?size=1&groupByParent=true')
+        .set('Host', host())
+        .expect(200);
+      expect(first.body.sessions).toMatchObject([
+        { sessionId: parent, updatedAt: old, groupSortAt: recent },
+      ]);
+      expect(secondaryBridge.listCalls).toEqual([]);
+    });
+  });
+
   it('paginates the default persisted catalog for an untrusted secondary', async () => {
     await withRuntimeDir(async () => {
       const sessionIds = [
@@ -7060,7 +7217,7 @@ describe('multi-workspace session dispatch', () => {
           mtime: new Date(`2026-07-08T00:0${index}:00.000Z`),
         });
       }
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
         secondarySummaries: [
           makeSummary('550e8400-e29b-41d4-a716-446655440194', SECONDARY_CWD),
@@ -7119,7 +7276,7 @@ describe('multi-workspace session dispatch', () => {
           sourceType: 'channel',
         });
       }
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         secondarySummaries: [
           makeSummary(liveSessionId, SECONDARY_CWD, {
             clientCount: 1,
@@ -7157,20 +7314,24 @@ describe('multi-workspace session dispatch', () => {
 
   it('rejects liveOnly combined with persisted-only filters or untrusted workspaces', async () => {
     await withRuntimeDir(async () => {
-      const trusted = makeHarness();
+      const trusted = await makeHarness();
       const filtered = await request(trusted.app)
         .get('/workspaces/secondary-id/sessions?liveOnly=1&view=organized')
         .set('Host', host())
         .expect(400);
       expect(filtered.body.code).toBe('invalid_session_live_only_filter');
 
-      const questionSorted = await request(trusted.app)
-        .get(
-          '/workspaces/secondary-id/sessions?liveOnly=1&sortBy=lastUserPromptAt',
-        )
+      await request(trusted.app)
+        .get('/workspaces/secondary-id/sessions?liveOnly=1&sortBy=createdAt')
         .set('Host', host())
-        .expect(400);
-      expect(questionSorted.body.code).toBe('invalid_session_live_only_filter');
+        .expect(200);
+      for (const sortBy of ['lastUserPromptAt', 'recencyAt']) {
+        const sorted = await request(trusted.app)
+          .get(`/workspaces/secondary-id/sessions?liveOnly=1&sortBy=${sortBy}`)
+          .set('Host', host())
+          .expect(400);
+        expect(sorted.body.code).toBe('invalid_session_live_only_filter');
+      }
 
       const invalid = await request(trusted.app)
         .get('/workspaces/secondary-id/sessions?liveOnly=0')
@@ -7178,7 +7339,7 @@ describe('multi-workspace session dispatch', () => {
         .expect(400);
       expect(invalid.body.code).toBe('invalid_session_live_only');
 
-      const untrusted = makeHarness({ secondaryTrusted: false });
+      const untrusted = await makeHarness({ secondaryTrusted: false });
       await request(untrusted.app)
         .get('/workspaces/secondary-id/sessions?liveOnly=1')
         .set('Host', host())
@@ -7203,7 +7364,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary export marker',
         mtime: new Date('2026-07-08T00:01:00.000Z'),
       });
-      const { app, primaryBridge, secondaryBridge } = makeHarness();
+      const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
       const secondary = await request(app)
         .get(`/workspaces/secondary-id/session/${sessionId}/export`)
@@ -7250,7 +7411,7 @@ describe('multi-workspace session dispatch', () => {
           prompt: marker,
           mtime: new Date('2026-07-08T00:00:00.000Z'),
         });
-        const { app } = makeHarness();
+        const { app } = await makeHarness();
 
         const response = await request(app)
           .get(
@@ -7308,7 +7469,7 @@ describe('multi-workspace session dispatch', () => {
         path.join(secondaryChatsDir, `${conflictId}.jsonl`),
         path.join(secondaryChatsDir, 'archive', `${conflictId}.jsonl`),
       );
-      const trusted = makeHarness();
+      const trusted = await makeHarness();
 
       const missing = await request(trusted.app)
         .get(`/workspaces/secondary-id/session/${primaryOnlyId}/export`)
@@ -7348,7 +7509,7 @@ describe('multi-workspace session dispatch', () => {
       expect(unknown.status).toBe(400);
       expect(unknown.body.code).toBe('workspace_mismatch');
 
-      const untrustedSecondary = makeHarness({ secondaryTrusted: false });
+      const untrustedSecondary = await makeHarness({ secondaryTrusted: false });
       const forbiddenSecondary = await request(untrustedSecondary.app)
         .get(
           `/workspaces/secondary-id/session/${primaryOnlyId}/export?format=pdf`,
@@ -7357,7 +7518,7 @@ describe('multi-workspace session dispatch', () => {
       expect(forbiddenSecondary.status).toBe(403);
       expect(forbiddenSecondary.body.code).toBe('untrusted_workspace');
 
-      const untrustedPrimary = makeHarness({ primaryTrusted: false });
+      const untrustedPrimary = await makeHarness({ primaryTrusted: false });
       const forbiddenPrimary = await request(untrustedPrimary.app)
         .get(
           `/workspaces/primary-id/session/${primaryOnlyId}/export?format=pdf`,
@@ -7397,7 +7558,7 @@ describe('multi-workspace session dispatch', () => {
           }
           return result;
         });
-      const { app, registry } = makeHarness({ secondarySummaries: [] });
+      const { app, registry } = await makeHarness({ secondarySummaries: [] });
       const conversationCwd = path.join(SECONDARY_CWD, '.conversations');
       registry.add(
         makeRuntime({
@@ -7477,7 +7638,7 @@ describe('multi-workspace session dispatch', () => {
         mtime: new Date('2026-07-08T00:01:00.000Z'),
       });
       await archiveStoredSession(SECONDARY_CWD, sessionId);
-      const { app, primaryBridge, secondaryBridge } = makeHarness();
+      const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
       for (const [format, mimeType] of [
         ['html', 'text/html'],
@@ -7547,7 +7708,7 @@ describe('multi-workspace session dispatch', () => {
         path.join(chatsDir, `${conflictId}.jsonl`),
         path.join(chatsDir, 'archive', `${conflictId}.jsonl`),
       );
-      const trusted = makeHarness();
+      const trusted = await makeHarness();
 
       const active = await request(trusted.app)
         .get(`/workspaces/secondary-id/session/${activeId}/archive/export`)
@@ -7592,7 +7753,7 @@ describe('multi-workspace session dispatch', () => {
       expect(unknown.status).toBe(400);
       expect(unknown.body.code).toBe('workspace_mismatch');
 
-      const untrusted = makeHarness({ secondaryTrusted: false });
+      const untrusted = await makeHarness({ secondaryTrusted: false });
       const forbidden = await request(untrusted.app)
         .get(
           `/workspaces/secondary-id/session/${missingId}/archive/export?format=pdf`,
@@ -7624,7 +7785,7 @@ describe('multi-workspace session dispatch', () => {
         archivedPath,
         ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES + 1,
       );
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
 
       const response = await request(app)
         .get(`/workspaces/secondary-id/session/${sessionId}/archive/export`)
@@ -7670,7 +7831,7 @@ describe('multi-workspace session dispatch', () => {
           }
           return result;
         });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
       const exportPromise = request(app)
         .get(`/workspaces/secondary-id/session/${sessionId}/archive/export`)
         .set('Host', host())
@@ -7750,7 +7911,7 @@ describe('multi-workspace session dispatch', () => {
           }
           return originalUnarchive.call(this, ids, opts);
         });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
       const unarchivePromise = request(app)
         .post('/workspaces/secondary-id/sessions/unarchive')
         .set('Host', host())
@@ -7789,7 +7950,7 @@ describe('multi-workspace session dispatch', () => {
         color: 'blue',
       });
       const before = await fsp.readFile(service.getStorePath(), 'utf8');
-      const { app } = makeHarness({ secondaryTrusted: false });
+      const { app } = await makeHarness({ secondaryTrusted: false });
 
       for (const route of [
         '/workspaces/secondary-id/session-groups',
@@ -7842,7 +8003,7 @@ describe('multi-workspace session dispatch', () => {
 
   it('rejects untrusted primary workspace on plural session routes', async () => {
     const daemonLog = makeDaemonLog();
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       primaryTrusted: false,
       daemonLog,
     });
@@ -7894,7 +8055,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary pin target',
         mtime: new Date('2026-07-08T00:30:00.000Z'),
       });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
       const createdGroup = await request(app)
         .post('/workspaces/secondary-id/session-groups')
         .set('Host', host())
@@ -7995,7 +8156,7 @@ describe('multi-workspace session dispatch', () => {
     await withRuntimeDir(async () => {
       const sessionId = '550e8400-e29b-41d4-a716-446655440161';
       const missingSessionId = '550e8400-e29b-41d4-a716-446655440163';
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         secondarySummaries: [makeSummary(sessionId, SECONDARY_CWD)],
       });
 
@@ -8034,7 +8195,7 @@ describe('multi-workspace session dispatch', () => {
   it('rejects organization updates for an untrusted secondary workspace', async () => {
     await withRuntimeDir(async () => {
       const sessionId = '550e8400-e29b-41d4-a716-446655440162';
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondaryTrusted: false,
         secondarySummaries: [makeSummary(sessionId, SECONDARY_CWD)],
       });
@@ -8063,7 +8224,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary archived organization target',
         mtime: new Date('2026-07-08T00:40:00.000Z'),
       });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
 
       await request(app)
         .post('/workspaces/secondary-id/sessions/archive')
@@ -8109,7 +8270,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'primary-only organization target',
         mtime: new Date('2026-07-08T00:50:00.000Z'),
       });
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondarySummaries: [],
       });
 
@@ -8131,7 +8292,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('rejects an unknown organization workspace selector before probing bridges', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const { app, primaryBridge, secondaryBridge } = await makeHarness();
 
     const res = await request(app)
       .patch(
@@ -8156,7 +8317,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary validation target',
         mtime: new Date('2026-07-08T01:00:00.000Z'),
       });
-      const { app } = makeHarness({ secondarySummaries: [] });
+      const { app } = await makeHarness({ secondarySummaries: [] });
       const primaryGroup = await request(app)
         .post('/workspaces/primary-id/session-groups')
         .set('Host', host())
@@ -8223,7 +8384,7 @@ describe('multi-workspace session dispatch', () => {
         prompt: 'secondary delete target',
         mtime: new Date('2026-07-08T00:11:00.000Z'),
       });
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondarySummaries: [],
       });
       const list = (archiveState: 'active' | 'archived') =>
@@ -8339,7 +8500,7 @@ describe('multi-workspace session dispatch', () => {
         'archive',
         `${sessionId}.jsonl`,
       );
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         primarySummaries: [],
         secondarySummaries: [],
       });
@@ -8437,7 +8598,7 @@ describe('multi-workspace session dispatch', () => {
       );
 
       try {
-        const { app } = makeHarness({
+        const { app } = await makeHarness({
           primaryRuntimeBaseDir,
           secondaryRuntimeBaseDir,
           primarySummaries: [],
@@ -8469,7 +8630,7 @@ describe('multi-workspace session dispatch', () => {
 
   it('routes plural session group CRUD to the selected workspace', async () => {
     await withRuntimeDir(async () => {
-      const { app } = makeHarness();
+      const { app } = await makeHarness();
 
       const created = await request(app)
         .post('/workspaces/secondary-id/session-groups')
@@ -8522,7 +8683,7 @@ describe('multi-workspace session dispatch', () => {
   });
 
   it('pages live non-primary workspace sessions with a stable cursor', async () => {
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       secondarySummaries: [
         makeSummary('secondary-b', SECONDARY_CWD, {
           updatedAt: '2026-07-08T00:03:00.000Z',
@@ -8565,7 +8726,7 @@ describe('multi-workspace session dispatch', () => {
 
   it('keeps live cursor pagination stable when persisted sessions appear mid-page', async () => {
     await withRuntimeDir(async () => {
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         secondarySummaries: [
           makeSummary('secondary-b', SECONDARY_CWD, {
             updatedAt: '2026-07-08T00:03:00.000Z',
@@ -8617,17 +8778,14 @@ describe('multi-workspace session dispatch', () => {
 });
 
 describe('batch workspace session live-state route', () => {
-  const batch = (
-    app: ReturnType<typeof makeHarness>['app'],
-    workspaces: string[],
-  ) =>
+  const batch = (app: Server, workspaces: string[]) =>
     request(app)
       .post('/sessions/live-state')
       .set('Host', host())
       .send({ workspaces });
 
   it('returns ordered, complete primary and secondary memory snapshots', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       primarySummaries: [
         makeSummary('primary-session', PRIMARY_CWD, {
           hasActivePrompt: true,
@@ -8681,7 +8839,7 @@ describe('batch workspace session live-state route', () => {
 
   it('does not merge persisted catalog rows into a member snapshot', async () => {
     await withRuntimeDir(async () => {
-      const { app, secondaryBridge } = makeHarness();
+      const { app, secondaryBridge } = await makeHarness();
       await writeStoredSession({
         sessionId: '550e8400-e29b-41d4-a716-4466554402ff',
         cwd: SECONDARY_CWD,
@@ -8700,7 +8858,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('reflects running and waiting changes without advancing catalogVersion', async () => {
-    const { app, primaryBridge } = makeHarness();
+    const { app, primaryBridge } = await makeHarness();
     let state = { hasActivePrompt: true, isWaitingForPermission: false };
     vi.spyOn(primaryBridge, 'listWorkspaceSessions').mockImplementation(() => [
       makeSummary('changing-session', PRIMARY_CWD, state),
@@ -8725,7 +8883,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('isolates unknown and untrusted members without reading their bridges', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       secondaryTrusted: false,
     });
     const res = await batch(app, [
@@ -8753,7 +8911,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('rejects an untrusted primary while reading a trusted secondary', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       primaryTrusted: false,
     });
     const res = await batch(app, ['primary-id', 'secondary-id']).expect(200);
@@ -8767,7 +8925,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('hides internal workspaces without reading their bridges', async () => {
-    const { app, registry, secondaryBridge } = makeHarness();
+    const { app, registry, secondaryBridge } = await makeHarness();
     registry.add(
       makeRuntime({
         workspaceId: 'internal-id',
@@ -8793,10 +8951,10 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('rejects invalid envelopes before reading any bridge', async () => {
-    const { app, primaryBridge } = makeHarness();
+    const { app, primaryBridge } = await makeHarness();
     for (const body of [
       { workspaces: [] },
-      { workspaces: Array.from({ length: 21 }, () => 'primary-id') },
+      { workspaces: Array.from({ length: 101 }, () => 'primary-id') },
       { workspaces: ['primary-id'], extra: true },
       { workspaces: [42] },
       { workspaces: ['x'.repeat(4097)] },
@@ -8812,14 +8970,14 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('accepts the documented maxima', async () => {
-    const { app } = makeHarness();
+    const { app } = await makeHarness();
     const res = await batch(
       app,
-      Array.from({ length: 20 }, () => 'primary-id'),
+      Array.from({ length: 100 }, () => 'primary-id'),
     ).expect(200);
-    expect(res.body.workspaces).toHaveLength(20);
+    expect(res.body.workspaces).toHaveLength(100);
     // The route answers a valid batch with 200 and per-member error objects,
-    // so the count alone cannot tell twenty snapshots from twenty failures.
+    // so the count alone cannot tell one hundred snapshots from failures.
     for (const member of res.body.workspaces) {
       expect(member).toMatchObject({
         workspaceId: 'primary-id',
@@ -8842,7 +9000,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('bounds an oversized successful member without discarding another member', async () => {
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       secondarySummaries: [makeSummary('s'.repeat(600 * 1024), SECONDARY_CWD)],
     });
     const res = await batch(app, ['secondary-id', 'primary-id']).expect(200);
@@ -8854,7 +9012,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('returns 503 for a transitioning member while preserving a healthy member', async () => {
-    const { app, registry, secondaryBridge } = makeHarness();
+    const { app, registry, secondaryBridge } = await makeHarness();
     const entry = registry.getEntryByWorkspaceId('secondary-id')!;
     registry.beginReplacement(entry, 'new-policy');
     const res = await batch(app, ['secondary-id', 'primary-id']).expect(200);
@@ -8866,7 +9024,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('returns 503 for a member whose entry lost its current generation while preserving a healthy member', async () => {
-    const { app, registry, secondaryBridge } = makeHarness();
+    const { app, registry, secondaryBridge } = await makeHarness();
     const entry = registry.getEntryByWorkspaceId('secondary-id')!;
     // The trust reconciler reaches this state when a contained replacement
     // fails to activate: the entry stays resolvable but has no generation.
@@ -8882,7 +9040,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('fails closed if the selected runtime is replaced during its read', async () => {
-    const { app, registry, secondaryBridge } = makeHarness();
+    const { app, registry, secondaryBridge } = await makeHarness();
     const entry = registry.getEntryByWorkspaceId('secondary-id')!;
     const list = secondaryBridge.listWorkspaceSessions.bind(secondaryBridge);
     vi.spyOn(secondaryBridge, 'listWorkspaceSessions').mockImplementation(
@@ -8900,7 +9058,7 @@ describe('batch workspace session live-state route', () => {
     expect(res.body.workspaces[1].sessions).toHaveLength(1);
   });
   it('returns a generic 500 member for an unexpected bridge failure without leaking details', async () => {
-    const { app, secondaryBridge } = makeHarness();
+    const { app, secondaryBridge } = await makeHarness();
     vi.spyOn(secondaryBridge, 'listWorkspaceSessions').mockImplementation(
       () => {
         throw new Error('private bridge detail ENOMEM');
@@ -8923,7 +9081,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('fails closed if the selected runtime starts draining during its read', async () => {
-    const { app, registry, secondaryBridge } = makeHarness();
+    const { app, registry, secondaryBridge } = await makeHarness();
     const entry = registry.getEntryByWorkspaceId('secondary-id')!;
     const list = secondaryBridge.listWorkspaceSessions.bind(secondaryBridge);
     vi.spyOn(secondaryBridge, 'listWorkspaceSessions').mockImplementation(
@@ -8943,7 +9101,7 @@ describe('batch workspace session live-state route', () => {
 
   it('logs the discarded bridge error for a failed member', async () => {
     const daemonLog = makeDaemonLog();
-    const { app, secondaryBridge } = makeHarness({ daemonLog });
+    const { app, secondaryBridge } = await makeHarness({ daemonLog });
     vi.spyOn(secondaryBridge, 'listWorkspaceSessions').mockImplementation(
       () => {
         throw new Error('private bridge detail ENOMEM');
@@ -8963,7 +9121,7 @@ describe('batch workspace session live-state route', () => {
 
   it('logs a routing failure warning for an untrusted member', async () => {
     const daemonLog = makeDaemonLog();
-    const { app } = makeHarness({ daemonLog, secondaryTrusted: false });
+    const { app } = await makeHarness({ daemonLog, secondaryTrusted: false });
     await batch(app, ['secondary-id']).expect(200);
     expect(daemonLog.warn).toHaveBeenCalledWith(
       'session routing failed',
@@ -8977,7 +9135,7 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('stops reading members once the client disconnects mid-batch', async () => {
-    const { app, registry, primaryBridge } = makeHarness();
+    const { app, registry, primaryBridge } = await makeHarness();
     const thirdCwd = path.resolve(path.sep, 'work', 'third');
     const thirdBridge = makeBridge(thirdCwd, [
       makeSummary('33333333-3333-4333-a333-333333333333', thirdCwd),
@@ -8991,7 +9149,7 @@ describe('batch workspace session live-state route', () => {
         bridge: thirdBridge,
       }),
     );
-    const server = app.listen(0);
+    const server = app;
     const sockets = new Set<Socket>();
     server.on('connection', (socket) => sockets.add(socket));
     const list = primaryBridge.listWorkspaceSessions.bind(primaryBridge);
@@ -9026,8 +9184,8 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('skips the response when the client disconnects during the last member read', async () => {
-    const { app, primaryBridge } = makeHarness();
-    const server = app.listen(0);
+    const { app, primaryBridge } = await makeHarness();
+    const server = app;
     const sockets = new Set<Socket>();
     server.on('connection', (socket) => sockets.add(socket));
     let responseClosed = false;
@@ -9082,7 +9240,11 @@ describe('batch workspace session live-state route', () => {
   });
 
   it('skips every member read when the client disconnects before the handler runs', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness();
+    const {
+      handler: app,
+      primaryBridge,
+      secondaryBridge,
+    } = await makeHarness();
     let dispatched = false;
     // Parse the body while the socket is alive, then dispatch to the serve
     // app only after the disconnect has been delivered, so the handler
@@ -9099,7 +9261,9 @@ describe('batch workspace session live-state route', () => {
       req.socket.destroy();
     });
     const server = createServer(outer);
-    await new Promise<void>((resolve) => server.listen(0, resolve));
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
     const pending = request(server)
       .post('/sessions/live-state')
       .set('Host', host())
@@ -9133,7 +9297,7 @@ describe('batch workspace session live-state route', () => {
         writes.push({ scope: memberScope.getStore(), key, value });
       },
     );
-    const { app } = makeHarness();
+    const { app } = await makeHarness();
     const res = await batch(app, ['secondary-id', 'primary-id']).expect(200);
     expect(res.body.workspaces).toHaveLength(2);
     const memberSpans = telemetryMocks.span.mock.calls.filter(
@@ -9167,7 +9331,7 @@ describe('workspace session live-state route', () => {
     `/workspaces/${selector}/sessions/live-state`;
 
   it('returns the exact v1 shape with projected volatile fields and no-store', async () => {
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       primarySummaries: [
         makeSummary('11111111-1111-4111-a111-111111111111', PRIMARY_CWD, {
           displayName: 'Visible name',
@@ -9209,7 +9373,7 @@ describe('workspace session live-state route', () => {
   });
 
   it('omits the hidden agent host without changing the catalog version', async () => {
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       primarySummaries: [
         makeSummary('11111111-1111-4111-a111-111111111111', PRIMARY_CWD),
         makeSummary('22222222-2222-4222-a222-222222222222', PRIMARY_CWD, {
@@ -9237,7 +9401,7 @@ describe('workspace session live-state route', () => {
   it.each([true, false, undefined])(
     'preserves running background task state %s while the main prompt is idle',
     async (hasRunningBackgroundTasks) => {
-      const { app } = makeHarness({
+      const { app } = await makeHarness({
         primarySummaries: [
           makeSummary('11111111-1111-4111-a111-111111111111', PRIMARY_CWD, {
             hasActivePrompt: false,
@@ -9268,7 +9432,7 @@ describe('workspace session live-state route', () => {
       sourceTurnId: 'source-turn',
       startedAt: 1234,
     };
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       primarySummaries: [
         makeSummary('11111111-1111-4111-a111-111111111111', PRIMARY_CWD, {
           hasActivePrompt: true,
@@ -9287,7 +9451,7 @@ describe('workspace session live-state route', () => {
     // A live entry that has not settled a running turn in this bridge (fresh
     // spawn, restore) legitimately carries no watermark. The key must be
     // absent rather than null so old clients decode the response unchanged.
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       primarySummaries: [
         makeSummary('11111111-1111-4111-a111-111111111111', PRIMARY_CWD, {
           updatedAt: undefined,
@@ -9308,7 +9472,7 @@ describe('workspace session live-state route', () => {
     // BridgeSessionSummary types these flags optional; a bridge that omits
     // them must not serialize a missing key where the SDK snapshot promises a
     // boolean.
-    const { app } = makeHarness({
+    const { app } = await makeHarness({
       primarySummaries: [
         makeSummary('11111111-1111-4111-a111-111111111111', PRIMARY_CWD),
       ],
@@ -9333,7 +9497,7 @@ describe('workspace session live-state route', () => {
   });
 
   it('returns an empty complete snapshot for an empty live runtime', async () => {
-    const { app } = makeHarness({ primarySummaries: [] });
+    const { app } = await makeHarness({ primarySummaries: [] });
     const res = await request(app)
       .get(liveStatePath('primary-id'))
       .set('Host', host())
@@ -9343,7 +9507,7 @@ describe('workspace session live-state route', () => {
   });
 
   it('reads only the selected workspace bridge for trusted selectors', async () => {
-    const { app, primaryBridge, secondaryBridge } = makeHarness({
+    const { app, primaryBridge, secondaryBridge } = await makeHarness({
       primarySummaries: [
         makeSummary('11111111-1111-4111-a111-111111111111', PRIMARY_CWD, {
           updatedAt: '2026-07-08T00:05:00.000Z',
@@ -9378,7 +9542,7 @@ describe('workspace session live-state route', () => {
   });
 
   it('rejects an untrusted runtime with 403 before any bridge read', async () => {
-    const { app, secondaryBridge } = makeHarness({
+    const { app, secondaryBridge } = await makeHarness({
       secondaryTrusted: false,
       secondarySummaries: [
         makeSummary('22222222-2222-4222-a222-222222222222', SECONDARY_CWD),
@@ -9394,7 +9558,7 @@ describe('workspace session live-state route', () => {
   });
 
   it('rejects an unknown selector with 400 and never falls back to primary', async () => {
-    const { app, primaryBridge } = makeHarness();
+    const { app, primaryBridge } = await makeHarness();
     const res = await request(app)
       .get(liveStatePath('not%3Aa%3Aselector'))
       .set('Host', host())
@@ -9404,7 +9568,7 @@ describe('workspace session live-state route', () => {
   });
 
   it('keeps the 503 semantics for a transitioning runtime generation', async () => {
-    const { app, registry } = makeHarness();
+    const { app, registry } = await makeHarness();
     const entry = registry.getEntryByWorkspaceId('secondary-id');
     expect(entry).toBeDefined();
     registry.beginReplacement(entry!, 'policy-2');
@@ -9436,7 +9600,7 @@ describe('workspace session live-state route', () => {
         mtime: new Date('2026-07-08T01:01:00.000Z'),
       });
       await archiveStoredSession(SECONDARY_CWD, archivedOne);
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondarySummaries: [],
       });
 
@@ -9595,7 +9759,7 @@ describe('workspace session live-state route', () => {
         mtime: new Date('2026-07-08T01:01:00.000Z'),
       });
       await archiveStoredSession(SECONDARY_CWD, archivedOne);
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondarySummaries: [],
       });
 
@@ -9702,7 +9866,7 @@ describe('workspace session live-state route', () => {
       });
 
       const liveSummary = makeSummary(liveSid, SECONDARY_CWD);
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondarySummaries: [liveSummary],
       });
 
@@ -9787,7 +9951,7 @@ describe('workspace session live-state route', () => {
         prompt: 'mutation target',
         mtime: new Date('2026-07-08T00:00:00.000Z'),
       });
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondarySummaries: [],
       });
       const revision = () =>
@@ -9885,7 +10049,7 @@ describe('workspace session live-state route', () => {
 
   it('does not mark the version from the metadata route — the bridge owns exact rename semantics', async () => {
     // `mutate({ strict: true })` on this route requires a bearer token.
-    const { app, primaryBridge } = makeHarness({ token: 'secret' });
+    const { app, primaryBridge } = await makeHarness({ token: 'secret' });
     const v0 = primaryBridge.getSessionCatalogVersion().revision;
     await request(app)
       .patch('/session/11111111-1111-4111-a111-111111111111/metadata')
@@ -9926,7 +10090,7 @@ describe('session move between workspaces', () => {
   it('moves a secondary session into the primary workspace', async () => {
     await withRuntimeDir(async () => {
       await writeSecondarySession();
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondarySummaries: [],
       });
 
@@ -9950,7 +10114,7 @@ describe('session move between workspaces', () => {
     await withRuntimeDir(async () => {
       const storedId = sessionId.toUpperCase();
       await writeSecondarySession(storedId);
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondarySummaries: [makeSummary(sessionId, SECONDARY_CWD)],
       });
 
@@ -9973,7 +10137,7 @@ describe('session move between workspaces', () => {
   it('refuses a busy live session and leaves storage untouched', async () => {
     await withRuntimeDir(async () => {
       await writeSecondarySession();
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         secondarySummaries: [makeSummary(sessionId, SECONDARY_CWD)],
       });
       vi.spyOn(secondaryBridge, 'closeSession').mockRejectedValue(
@@ -10007,7 +10171,7 @@ describe('session move between workspaces', () => {
         PRIMARY_CWD,
       ).getSessionTranscriptPath(sessionId);
       const original = await fsp.readFile(sourceTranscript);
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondarySummaries: live
           ? [makeSummary(sessionId, SECONDARY_CWD, { sourceType: 'channel' })]
           : [],
@@ -10039,7 +10203,7 @@ describe('session move between workspaces', () => {
   ])('rejects %s as the target', async (_label, targetCwd, status, code) => {
     await withRuntimeDir(async () => {
       await writeSecondarySession();
-      const { app, primaryBridge, secondaryBridge } = makeHarness({
+      const { app, primaryBridge, secondaryBridge } = await makeHarness({
         secondarySummaries: [],
       });
 
@@ -10070,7 +10234,7 @@ describe('session move between workspaces', () => {
         bridge: primaryBridge,
       }),
     ]);
-    const app = createServeApp(
+    const { app } = await createTestApp(
       { ...baseOpts, workspace: PRIMARY_CWD },
       undefined,
       { workspaceRegistry, daemonEnv: {} },
@@ -10091,21 +10255,18 @@ describe('session move between workspaces', () => {
     const checkLegacyConversationOwner = vi.fn(async () => {
       throw new Error('The move must not start the Conversations runtime');
     });
-    const { app, registry } = makeHarness({
+    const {
+      app: server,
+      handler: app,
+      registry,
+    } = await makeHarness({
       liveConversationWorkspace: {
         rootPath: conversationCwd,
       } as ConversationWorkspace,
       checkLegacyConversationOwner,
     });
     const lifecycle = getServeAppLifecycle(app);
-    const server = createServer(app);
-    lifecycle.bindServer(server);
     try {
-      await new Promise<void>((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(0, '127.0.0.1', resolve);
-      });
-
       const response = await request(server)
         .post(`/session/${sessionId}/move`)
         .set('Host', host())
@@ -10128,7 +10289,7 @@ describe('session move between workspaces', () => {
   it('rejects an untrusted primary target without touching the source', async () => {
     await withRuntimeDir(async () => {
       await writeSecondarySession();
-      const { app, secondaryBridge } = makeHarness({
+      const { app, secondaryBridge } = await makeHarness({
         primaryTrusted: false,
         secondarySummaries: [],
       });
@@ -10157,7 +10318,7 @@ describe('session move between workspaces', () => {
         prompt: 'stay here',
         mtime: new Date('2026-11-30T00:00:00.000Z'),
       });
-      const { app, primaryBridge } = makeHarness({
+      const { app, primaryBridge } = await makeHarness({
         secondaryTrusted: false,
         primarySummaries: [],
       });
@@ -10194,7 +10355,7 @@ it.each([false, true])(
         'chats',
       );
       const before = await fsp.readdir(dir);
-      const { app } = makeHarness({ secondaryTrusted });
+      const { app } = await makeHarness({ secondaryTrusted });
       const response = await request(app)
         .get('/workspace/secondary-id/sessions/search?q=qdrant')
         .set('Host', host());

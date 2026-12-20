@@ -14,18 +14,26 @@
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import { existsSync } from 'node:fs';
 import {
-  fetchGitHubPullRequestIssues,
-  fetchGitHubPullRequests,
-  isGhRepoUnresolvedMessage,
   readSessionPrsDetailed,
   sameSessionPrActivity,
   toSessionPrInfo,
   updateSessionPrStates,
-  type FetchGitHubPullRequestIssuesResult,
-  type FetchGitHubPullRequestsResult,
-  type SessionPrActivity,
-  type SessionPrIssue,
-  type SessionPrState,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  fetchGitHubPullRequestIssues,
+  isGhRepoUnresolvedMessage,
+} from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
+import {
+  fetchGitHubPullRequests,
+  fetchAttributionRepoKeys,
+  terminateAndReapActiveGhSubprocesses,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type {
+  FetchGitHubPullRequestIssuesResult,
+  FetchGitHubPullRequestsResult,
+  SessionPrActivity,
+  SessionPrIssue,
+  SessionPrState,
 } from '@qwen-code/qwen-code-core';
 import {
   AONE_MAX_MR_VIEW_CALLS_PER_RUN,
@@ -50,10 +58,6 @@ import {
   pullRequestRepoSelector,
   samePullRequest,
 } from './session-pr-url.js';
-import {
-  fetchAttributionRepoKeys,
-  terminateAndReapActiveGhSubprocesses,
-} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   claimPrWatchOwnership,
@@ -68,6 +72,7 @@ import {
   writePrWatchState,
   PR_WATCH_PENDING_CAP,
   type PrTransitionType,
+  type PrWatchClaimResult,
   type PrWatchIdentity,
   type PrWatchState,
 } from './pr-watch-store.js';
@@ -120,6 +125,7 @@ export type SessionPrArchiveLane = Pick<
 >;
 
 export interface SessionPrRefreshOptions {
+  observePrs?: import('../inbox/collector.js').DaemonInbox['observePrs'];
   /**
    * Serialises each sidecar commit with archive/delete of the same session.
    * Omitted only by callers that own no coordinator (tests); the daemon
@@ -404,6 +410,7 @@ async function recordListedPrStates(
                     state,
                     headSha: base.headSha,
                     checks: base.checks ?? 'none',
+                    partial: true,
                   },
                   observedAt,
                   events,
@@ -422,10 +429,29 @@ async function recordListedPrStates(
               `PR watch: pending overflow for ${identity.repo}#${identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
             );
           }
+          // Already-terminal files whose state did not change do not need
+          // per-tick rewrites: `merged` skips ordinary observation, `closed`
+          // stays covered by `listedKeys`, and the initial terminal write
+          // already advanced `observedAt` past any earlier slow view.
+          if (
+            existing.kind === 'state' &&
+            existing.state.state === state &&
+            state !== 'open' &&
+            existing.state.observedAt !== undefined &&
+            (detection?.transitions.length ?? 0) === 0 &&
+            (base.pending?.length ?? 0) <= PR_WATCH_PENDING_CAP &&
+            (base.headSha !== undefined ||
+              !prWatch.suppressTransitionFiles?.has(stem))
+          ) {
+            return;
+          }
           await writePrWatchState(prWatch.watchDir, identity, {
             ...base,
             state,
             observedAt,
+            ...(detection?.state.evalState !== undefined
+              ? { evalState: detection.state.evalState }
+              : {}),
             ...(detection?.state.pending !== undefined
               ? { pending: detection.state.pending }
               : {}),
@@ -486,8 +512,17 @@ function activityFromWatchState(
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
       : {}),
+    ...(state.approvedBy !== undefined
+      ? { approvedBy: [...state.approvedBy] }
+      : {}),
+    ...(state.approvedByTotal !== undefined
+      ? { approvedByTotal: state.approvedByTotal }
+      : {}),
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
+      : {}),
+    ...(state.verification !== undefined
+      ? { verification: { ...state.verification } }
       : {}),
     ...(state.unresolvedReviewThreads !== undefined
       ? { unresolvedReviewThreads: state.unresolvedReviewThreads }
@@ -501,6 +536,8 @@ function activityFromWatchState(
 interface WatchBindingProjection {
   state?: SessionPrState;
   activity?: SessionPrActivity;
+  headRefName?: string;
+  baseRefName?: string;
 }
 
 /**
@@ -510,6 +547,10 @@ interface WatchBindingProjection {
  * view failed is not re-observed on the switch tick), and publishing it would
  * regress `activity.observedAt`, the latest comment and the head — which the
  * badge then reads as an unacknowledgeable remote update.
+ *
+ * `previousActivity` is the sidecar's own snapshot: a snapshot that never
+ * learned the approvers keeps theirs. With `preserveUnobservedComments` the
+ * comment-derived fields this refresh did not observe are kept as well.
  */
 async function watchProjectionForBinding(
   url: string,
@@ -535,6 +576,102 @@ async function watchProjectionForBinding(
         }
       }
       const activity = activityFromWatchState(read.state);
+      if (activity && previousActivity) {
+        // Approvers ride the comment query. A snapshot that never learned
+        // them (a fresh watch directory, comment reads failing since, or a
+        // file written before the field existed) must not erase what the
+        // sidecar last stored; one that observed none carries `[]`.
+        if (activity.approvedBy === undefined) {
+          if (previousActivity.approvedBy !== undefined) {
+            activity.approvedBy = [...previousActivity.approvedBy];
+          }
+          if (
+            activity.approvedByTotal === undefined &&
+            previousActivity.approvedByTotal !== undefined
+          ) {
+            activity.approvedByTotal = previousActivity.approvedByTotal;
+          }
+        }
+        // Verification rides the comment query alongside commentsObservedAt.
+        // Keep the entire comment slice at the sidecar's fresher stamp when the
+        // watch snapshot's comment observation is strictly older (or absent) so
+        // a stale verdict cannot overwrite a fresher one and a second sweep
+        // under continued comment-read failures cannot self-certify and drop it.
+        const sidecarCommentsAt = previousActivity.commentsObservedAt
+          ? Date.parse(previousActivity.commentsObservedAt)
+          : NaN;
+        const watchCommentsAt = activity.commentsObservedAt
+          ? Date.parse(activity.commentsObservedAt)
+          : NaN;
+        const watchHasNewerComments =
+          Number.isFinite(watchCommentsAt) &&
+          (!Number.isFinite(sidecarCommentsAt) ||
+            watchCommentsAt > sidecarCommentsAt);
+        const watchHasOlderComments =
+          Number.isFinite(sidecarCommentsAt) &&
+          (!Number.isFinite(watchCommentsAt) ||
+            watchCommentsAt < sidecarCommentsAt);
+        if (watchHasOlderComments) {
+          activity.commentsObservedAt = previousActivity.commentsObservedAt;
+          if (previousActivity.approvedBy !== undefined) {
+            activity.approvedBy = [...previousActivity.approvedBy];
+          } else {
+            delete activity.approvedBy;
+          }
+          if (previousActivity.approvedByTotal !== undefined) {
+            activity.approvedByTotal = previousActivity.approvedByTotal;
+          } else {
+            delete activity.approvedByTotal;
+          }
+          if (previousActivity.latestComment !== undefined) {
+            activity.latestComment = { ...previousActivity.latestComment };
+          } else {
+            delete activity.latestComment;
+          }
+          if (previousActivity.verification !== undefined) {
+            activity.verification = { ...previousActivity.verification };
+          } else {
+            delete activity.verification;
+          }
+          if (previousActivity.unresolvedReviewThreads !== undefined) {
+            activity.unresolvedReviewThreads =
+              previousActivity.unresolvedReviewThreads;
+          } else {
+            delete activity.unresolvedReviewThreads;
+          }
+          if (previousActivity.unresolvedReviewThreadsTruncated !== undefined) {
+            activity.unresolvedReviewThreadsTruncated =
+              previousActivity.unresolvedReviewThreadsTruncated;
+          } else {
+            delete activity.unresolvedReviewThreadsTruncated;
+          }
+        } else if (!watchHasNewerComments) {
+          // Equal comment timestamps (or neither carries commentsObservedAt):
+          // require a strictly newer comment observation to clear a verdict,
+          // and keep the fresher verification.updatedAt when both exist.
+          if (
+            activity.verification === undefined &&
+            previousActivity.verification !== undefined
+          ) {
+            activity.verification = { ...previousActivity.verification };
+          } else if (
+            activity.verification !== undefined &&
+            previousActivity.verification !== undefined
+          ) {
+            const prevUpdatedAt = Date.parse(
+              previousActivity.verification.updatedAt,
+            );
+            const nextUpdatedAt = Date.parse(activity.verification.updatedAt);
+            if (
+              Number.isFinite(prevUpdatedAt) &&
+              Number.isFinite(nextUpdatedAt) &&
+              prevUpdatedAt > nextUpdatedAt
+            ) {
+              activity.verification = { ...previousActivity.verification };
+            }
+          }
+        }
+      }
       if (activity && previousActivity && preserveUnobservedComments) {
         if (activity.commentsObservedAt === undefined) {
           activity.commentsObservedAt = previousActivity.commentsObservedAt;
@@ -554,6 +691,14 @@ async function watchProjectionForBinding(
       return {
         ...(read.state.state !== undefined ? { state: read.state.state } : {}),
         ...(activity ? { activity } : {}),
+        // Branch refs outlive the open state: a merged PR's base still names
+        // the upstream its stacked children were built on.
+        ...(read.state.headRefName !== undefined
+          ? { headRefName: read.state.headRefName }
+          : {}),
+        ...(read.state.baseRefName !== undefined
+          ? { baseRefName: read.state.baseRefName }
+          : {}),
       };
     },
   );
@@ -712,6 +857,7 @@ export async function refreshWorkspaceSessionPrStates(
   const pendingNumbers: Array<{
     sessionId: string;
     prPath: string;
+    active: boolean;
     numbers: number[];
     /** Every stored URL per pending number — the Aone refreshability filter. */
     urls: Map<number, string[]>;
@@ -730,8 +876,11 @@ export async function refreshWorkspaceSessionPrStates(
        * closing-issues lookup, so its converge branch retires the entry anyway.
        */
       issuesDropped?: boolean;
-      /** The sidecar's own snapshot time, so a watch projection never regresses it. */
-      activity?: { observedAt: string };
+      /**
+       * The sidecar's own snapshot: a watch projection never regresses its
+       * time, and keeps the approvers the snapshot never learned.
+       */
+      activity?: SessionPrActivity;
     }>;
   }> = [];
   let scanned = 0;
@@ -772,6 +921,8 @@ export async function refreshWorkspaceSessionPrStates(
         archiveState,
       );
       const prs = sidecar.prs;
+      if (archiveState === 'active')
+        options.observePrs?.(runtime, sessionId, prs.map(toSessionPrInfo));
       scanned += 1;
       const pending = prs.filter(
         // Only merged is terminal: closed PRs can be reopened, so they
@@ -789,9 +940,7 @@ export async function refreshWorkspaceSessionPrStates(
           // Read from the entry, not from this read's drop list: the marker is
           // persisted, so it survives a sibling entry's whole-list write.
           ...(issuesDropped ? { issuesDropped: true } : {}),
-          ...(activity?.observedAt
-            ? { activity: { observedAt: activity.observedAt } }
-            : {}),
+          ...(activity ? { activity } : {}),
         }));
       if (pending.length > 0 || issueEntries.length > 0) {
         const urls = new Map<number, string[]>();
@@ -803,6 +952,7 @@ export async function refreshWorkspaceSessionPrStates(
         pendingNumbers.push({
           sessionId,
           prPath,
+          active: archiveState === 'active',
           numbers: pending.map((p) => p.number),
           urls,
           issueEntries,
@@ -819,7 +969,13 @@ export async function refreshWorkspaceSessionPrStates(
   // never supply this workspace's state or issues.
   const numberToFetch = new Map<
     number,
-    { state?: SessionPrState; url: string; issues?: SessionPrIssue[] }
+    {
+      state?: SessionPrState;
+      url: string;
+      issues?: SessionPrIssue[];
+      headRefName?: string;
+      baseRefName?: string;
+    }
   >();
   // Once true, a merged binding lacking a snapshot that no lookup resolved
   // gets a converging empty one, so it leaves the sweep instead of
@@ -1034,6 +1190,8 @@ export async function refreshWorkspaceSessionPrStates(
           numberToFetch.set(pr.number, {
             state: pr.state === 'draft' ? 'open' : pr.state,
             url: pr.url,
+            ...(pr.headRefName ? { headRefName: pr.headRefName } : {}),
+            ...(pr.baseRefName ? { baseRefName: pr.baseRefName } : {}),
           });
         }
         const sample = result.pullRequests[0]?.url;
@@ -1280,6 +1438,8 @@ export async function refreshWorkspaceSessionPrStates(
         url: string;
         issues?: SessionPrIssue[];
         activity?: SessionPrActivity;
+        headRefName?: string;
+        baseRefName?: string;
       }
     >();
     for (const number of target.numbers) {
@@ -1297,6 +1457,8 @@ export async function refreshWorkspaceSessionPrStates(
         url: string;
         issues?: SessionPrIssue[];
         activity?: SessionPrActivity;
+        headRefName?: string;
+        baseRefName?: string;
       };
     }> = [];
     for (const entry of target.issueEntries) {
@@ -1313,6 +1475,7 @@ export async function refreshWorkspaceSessionPrStates(
               entry.url,
               options.prWatch,
               entry.activity?.observedAt,
+              entry.activity,
             )
           : undefined;
         const resolvedState = fetched.state ?? watchProjection?.state;
@@ -1321,6 +1484,16 @@ export async function refreshWorkspaceSessionPrStates(
             ? watchProjection?.activity
             : undefined;
         states.set(entry.number, {
+          // The listing is the fresher source and wins where it carries refs;
+          // a beyond-window PR resolved only by closing-issues has none, so
+          // the watch snapshot fills the gap. Spreading `fetched` last keeps
+          // that priority without a per-field conditional.
+          ...(watchProjection?.headRefName
+            ? { headRefName: watchProjection.headRefName }
+            : {}),
+          ...(watchProjection?.baseRefName
+            ? { baseRefName: watchProjection.baseRefName }
+            : {}),
           ...fetched,
           url: entry.url,
           ...(resolvedState !== undefined ? { state: resolvedState } : {}),
@@ -1376,6 +1549,7 @@ export async function refreshWorkspaceSessionPrStates(
           entry.url,
           options.prWatch,
           entry.activity?.observedAt,
+          entry.activity,
         );
         if (
           watchProjection &&
@@ -1392,6 +1566,12 @@ export async function refreshWorkspaceSessionPrStates(
               : {}),
             ...(isOpen && watchProjection.activity
               ? { activity: watchProjection.activity }
+              : {}),
+            ...(watchProjection.headRefName
+              ? { headRefName: watchProjection.headRefName }
+              : {}),
+            ...(watchProjection.baseRefName
+              ? { baseRefName: watchProjection.baseRefName }
               : {}),
           };
           const occupied = states.get(entry.number);
@@ -1428,6 +1608,17 @@ export async function refreshWorkspaceSessionPrStates(
           new Map([[extra.number, extra.entry]]),
           commitOpts,
         );
+      }
+      if (count && target.active && options.observePrs) {
+        const committed = await readSessionPrsDetailed(target.prPath).catch(
+          () => undefined,
+        );
+        if (committed?.status === 'ok')
+          options.observePrs(
+            runtime,
+            target.sessionId,
+            committed.prs.map(toSessionPrInfo),
+          );
       }
       return count;
     };
@@ -1490,6 +1681,18 @@ export type RefreshBoundSessionPrResult =
       message: string;
       retryable: boolean;
     };
+
+function formatPrWatchOwnerBlockedMessage(
+  claim: Extract<PrWatchClaimResult, { kind: 'blocked' }>,
+): string {
+  if (claim.ownerPid !== undefined) {
+    return `The PR watch is owned by another daemon (PID ${claim.ownerPid}); stop that daemon or try again later.`;
+  }
+  if (claim.unverifiedOwner) {
+    return 'The PR watch has an unverified owner record from a previous boot or another host; check the daemon log for recovery steps.';
+  }
+  return 'The PR watch lock could not be claimed; check the daemon log and try again later.';
+}
 
 function sessionPrRefreshError(
   status: 400 | 403 | 404 | 409 | 503,
@@ -1588,7 +1791,7 @@ export async function refreshBoundSessionPr(
     return sessionPrRefreshError(
       503,
       'pr_watch_owner_blocked',
-      'The PR watch is owned by another daemon; try again later.',
+      formatPrWatchOwnerBlockedMessage(claim),
     );
   }
   options.onClaimed();
@@ -1696,6 +1899,12 @@ export async function refreshBoundSessionPr(
             url: binding.url,
             state: nextState,
             activity: nextState === 'open' ? projection.activity : null,
+            ...(projection.headRefName
+              ? { headRefName: projection.headRefName }
+              : {}),
+            ...(projection.baseRefName
+              ? { baseRefName: projection.baseRefName }
+              : {}),
           },
         ],
       ]),
@@ -1753,6 +1962,7 @@ export async function refreshBoundSessionPr(
  * Returns undefined when disabled via `QWEN_SESSION_PR_REFRESH_MINUTES=0`.
  */
 export function startSessionPrRefreshTimer(deps: {
+  observePrs?: SessionPrRefreshOptions['observePrs'];
   workspaceRegistry: WorkspaceRegistry;
   daemonLog?: DaemonLogger;
   env?: Readonly<Record<string, string | undefined>>;
@@ -2077,6 +2287,7 @@ export function startSessionPrRefreshTimer(deps: {
             undefined,
             {
               archiveCoordinator,
+              observePrs: deps.observePrs,
               sweepStart,
               repoSweepStart:
                 fallbackRepoOffsets.get(runtime.workspaceCwd) ?? 0,
@@ -2358,8 +2569,9 @@ export function startSessionPrRefreshTimer(deps: {
      * absent — a complete-looking scan would delete the watch file of a PR
      * whose only binder lives there. Partial suppresses that unbound-delete
      * branch only: the stale age-out still runs, but its window is seven days
-     * while the full tick refreshes `lastBoundAt` every interval, so it cannot
-     * fire for a workspace the tick still sees.
+     * while a bound file's `lastBoundAt` is refreshed within one tick of
+     * `PR_WATCH_LAST_BOUND_REFRESH_MS` (6 hours, 1/28 of the horizon) on the
+     * full tick, so it cannot fire for a workspace the tick still sees.
      */
     async drainNow(workspaceCwd: string, sessionId?: string): Promise<void> {
       // Prompt drain stays gated by explicit subscription (`getPrDrainDeps`

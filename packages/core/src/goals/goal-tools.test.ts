@@ -210,6 +210,7 @@ describe('GetGoalTool', () => {
       getDisabledTools: () => new Set<string>(),
       getVisibleTools: () => visibleTools,
       getGoalRuntime: () => undefined as never,
+      getGoalProposalHostSupported: () => false,
       isGoalProposalAvailable: () => true,
     } as unknown as Config & GoalToolConfig;
     const registry = new ToolRegistry(config);
@@ -1062,6 +1063,8 @@ describe('ProposeGoalTool', () => {
       getGoalRuntimeReady: async () => getGoalRuntime(),
       isTrustedFolder: () => true,
       getApprovalMode: () => ApprovalMode.DEFAULT,
+      getGoalProposalHostSupported: () => false,
+      isGoalProposalAvailable: () => true,
       hasPendingGoalProposal: () => parked !== undefined,
       setPendingGoalProposal,
       pending: () => parked,
@@ -1105,6 +1108,29 @@ describe('ProposeGoalTool', () => {
     new ProposeGoalTool(config)
       .build(params)
       .getConfirmationDetails(new AbortController().signal);
+
+  it('declares ACP proposals up front but checks the turn before and after approval', async () => {
+    let armed = false;
+    const config = proposeConfig(idleRuntime().runtime, {
+      getGoalProposalHostSupported: () => true,
+      isGoalProposalAvailable: () => armed,
+    });
+    const tool = new ProposeGoalTool(config);
+    expect(tool.shouldDefer).toBe(false);
+    await expect(openDialog(config)).rejects.toThrow(
+      PROPOSE_GOAL_NO_TURN_MESSAGE,
+    );
+    armed = true;
+    const { invocation } = await confirm(
+      tool,
+      ToolConfirmationOutcome.ProceedOnce,
+    );
+    armed = false;
+    expect((await execute(invocation)).llmContent).toBe(
+      PROPOSE_GOAL_NO_TURN_MESSAGE,
+    );
+    expect(config.pending()).toBeUndefined();
+  });
 
   it('uses the canonical name, stays deferred, and always goes through the dialog', async () => {
     const tool = new ProposeGoalTool(proposeConfig(idleRuntime().runtime));

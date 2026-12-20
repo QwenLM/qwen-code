@@ -1,0 +1,774 @@
+/*
+ * Attribute-driven senior-friendly Care Mode overrides.
+ * Scoped strictly to Web Shell roots and portal roots carrying
+ * data-web-shell-care-mode="true" so host pages are never affected and
+ * Vite library @scope rewriting converts the root prefix cleanly to :scope.
+ */
+
+/* ==========================================================================
+   1. Light theme high-contrast tokens (WCAG AAA-oriented) & typography floor
+   ========================================================================== */
+
+:is(
+  [data-web-shell-root]:where([data-web-shell-shadcn]),
+  [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+)[data-web-shell-care-mode='true'],
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is([data-web-shell-dialog], [role='dialog'], [role='alertdialog']) {
+  /* Compose with Slice 1's --web-shell-font-scale without cyclic references
+     or double scaling: aligns with CARE_MODE_MIN_FONT_SCALE (1.3 / xlarge,
+     18.2px body) so Care Mode CSS and FontScaleProvider stay in lockstep while
+     honoring larger explicit user scales (e.g. 1.5x). */
+  --web-shell-care-font-scale: max(var(--web-shell-font-scale, 1), 1.3);
+
+  --background: #ffffff;
+  --foreground: #000000;
+  --card: #ffffff;
+  --card-foreground: #000000;
+  --popover: #ffffff;
+  --popover-foreground: #000000;
+  --primary: #0b0b0c;
+  --primary-foreground: #ffffff;
+  --secondary: #eef1f6;
+  --secondary-foreground: #14171f;
+  --muted: #f0f3f7;
+  --muted-foreground: #2b313d;
+  --accent: #e3ebf8;
+  --accent-foreground: #000000;
+  --destructive: #a40e26;
+  --destructive-foreground: #ffffff;
+  --border: #525969;
+  --input: #525969;
+  --ring: #0047cc;
+
+  --sidebar: #f4f6fa;
+  --sidebar-background: #f4f6fa;
+  --sidebar-foreground: #000000;
+  --sidebar-accent: #e1e8f5;
+  --sidebar-accent-foreground: #000000;
+  --sidebar-border: #525969;
+  --sidebar-ring: #0047cc;
+
+  --agent-blue-500: #0038b8;
+  --agent-gray-200: #525969;
+  --agent-gray-500: #2b313d;
+  --streaming-label-color: #4a1d80;
+  --success-color: #0e5a2a;
+  --warning-color: #6b4500;
+  --error-color: #a40e26;
+
+  --chat-editor-bg-primary: #ffffff;
+  --chat-editor-bg-secondary: #f0f3f7;
+  --chat-editor-border-color: #363d4d;
+  --chat-editor-text-primary: #000000;
+  --chat-editor-text-secondary: #2b313d;
+  --chat-editor-text-dimmed: #363d4d;
+  --chat-editor-accent-color: #0047cc;
+}
+
+/* ==========================================================================
+   2. Dark theme high-contrast tokens (WCAG AAA-oriented)
+   ========================================================================== */
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  ).dark[data-web-shell-care-mode='true'],
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  ).dark[data-web-shell-care-mode='true']
+  :is([data-web-shell-dialog], [role='dialog'], [role='alertdialog']) {
+  --background: #050507;
+  --foreground: #ffffff;
+  --card: #10131a;
+  --card-foreground: #ffffff;
+  --popover: #141821;
+  --popover-foreground: #ffffff;
+  --primary: #ffffff;
+  --primary-foreground: #050507;
+  --secondary: #1e2330;
+  --secondary-foreground: #f5f7fc;
+  --muted: #161a24;
+  --muted-foreground: #d6ddf2;
+  --accent: #242c3d;
+  --accent-foreground: #ffffff;
+  --destructive: #ff7b72;
+  --destructive-foreground: #050507;
+  --border: #8d98b0;
+  --input: #8d98b0;
+  --ring: #7eb3ff;
+
+  --sidebar: #0c0e14;
+  --sidebar-background: #0c0e14;
+  --sidebar-foreground: #ffffff;
+  --sidebar-accent: #222938;
+  --sidebar-accent-foreground: #ffffff;
+  --sidebar-border: #8d98b0;
+  --sidebar-ring: #7eb3ff;
+
+  --agent-blue-500: #8cb8ff;
+  --agent-gray-200: #8d98b0;
+  --agent-gray-500: #d6ddf2;
+  --streaming-label-color: #d6c1f5;
+  --success-color: #7ee787;
+  --warning-color: #ffd666;
+  --error-color: #ff9492;
+
+  --chat-editor-bg-primary: #10131a;
+  --chat-editor-bg-secondary: #161a24;
+  --chat-editor-border-color: #8d98b0;
+  --chat-editor-text-primary: #ffffff;
+  --chat-editor-text-secondary: #d6ddf2;
+  --chat-editor-text-dimmed: #c5cde3;
+  --chat-editor-accent-color: #7eb3ff;
+}
+
+/* ==========================================================================
+   3. Focus rings, crisp outlines, and reduced visual clutter
+   ========================================================================== */
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    button,
+    a,
+    input,
+    textarea,
+    select,
+    summary,
+    [role='button'],
+    [role='switch'],
+    [role='tab'],
+    [role='menuitem'],
+    [role='option'],
+    [tabindex]
+  ):focus-visible {
+  outline: 3px solid var(--ring);
+  outline-offset: 2px;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-composer-content] {
+  border-width: 2px;
+  border-color: var(--chat-editor-border-color);
+  background: var(--chat-editor-bg-primary);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-composer-content]:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 28%, transparent);
+}
+
+/* The composer glow paints on its two direct child divs (aura/halo); neither
+   animation nor box-shadow inherits, so hide the painting nodes themselves. */
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-composer-surface][data-dac-glow]
+  > div[aria-hidden='true'] {
+  display: none;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-pr-attention-pulse] {
+  animation: none;
+}
+
+/* Soften minor developer-only context telemetry while preserving warnings/errors */
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-context-usage]:not(
+    :has([data-level='warning'], [data-level='error'])
+  ) {
+  opacity: 0.78;
+}
+
+/* ==========================================================================
+   4. Senior-friendly typography & comfortable line-height
+   ========================================================================== */
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-markdown-source='assistant'] {
+  font-size: calc(14px * var(--web-shell-care-font-scale));
+  line-height: 1.8;
+  color: var(--foreground);
+  overflow-wrap: break-word;
+  max-width: 100%;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-markdown-source='assistant']
+  :is(p, li, blockquote, dd, dt, td, th) {
+  font-size: calc(14px * var(--web-shell-care-font-scale));
+  line-height: 1.8;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-markdown-source='assistant']
+  h1 {
+  font-size: calc(18px * var(--web-shell-care-font-scale));
+  line-height: 1.4;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-markdown-source='assistant']
+  h2 {
+  font-size: calc(16.5px * var(--web-shell-care-font-scale));
+  line-height: 1.45;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-markdown-source='assistant']
+  h3 {
+  font-size: calc(15.5px * var(--web-shell-care-font-scale));
+  line-height: 1.5;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-markdown-source='assistant']
+  :is(h4, h5, h6) {
+  font-size: calc(14.5px * var(--web-shell-care-font-scale));
+  line-height: 1.55;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-markdown-source]
+  :is(code, pre) {
+  font-size: max(15px, calc(12.5px * var(--web-shell-care-font-scale)));
+  line-height: 1.65;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-markdown-source]
+  a {
+  color: var(--agent-blue-500);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-markdown-source='thinking'] {
+  font-size: max(16px, calc(13px * var(--web-shell-care-font-scale)));
+  line-height: 1.75;
+  color: var(--foreground);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-user-row] {
+  font-size: calc(14px * var(--web-shell-care-font-scale));
+  line-height: 1.75;
+  max-width: 100%;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-user-row]
+  [data-web-shell-user-bubble] {
+  font-size: calc(14px * var(--web-shell-care-font-scale));
+  line-height: 1.75;
+  border: 1.5px solid var(--border);
+  overflow-wrap: break-word;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-web-shell-composer-editor] .cm-content,
+    [data-web-shell-composer-editor] .cm-line,
+    [data-web-shell-composer-editor] .cm-placeholder,
+    [data-web-shell-composer] textarea
+  ) {
+  font-size: calc(14px * var(--web-shell-care-font-scale));
+  line-height: 1.7;
+  color: var(--chat-editor-text-primary);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-composer-editor]
+  .cm-placeholder {
+  color: var(--chat-editor-text-dimmed);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-session-title] {
+  font-size: max(15.5px, calc(12.5px * var(--web-shell-care-font-scale)));
+  line-height: 1.45;
+  color: var(--sidebar-foreground);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is([data-web-shell-dialog], [role='dialog'], [role='alertdialog']) {
+  font-size: max(16px, calc(13px * var(--web-shell-care-font-scale)));
+  line-height: 1.65;
+  border: 2px solid var(--border);
+  overflow-wrap: break-word;
+}
+
+/* Dialog actions use both shadcn Buttons and module-styled plain buttons (for
+   example session-delete confirm); lift every dialog button to the same floor. */
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is([data-web-shell-dialog], [role='dialog'], [role='alertdialog'])
+  button {
+  min-width: 44px;
+  min-height: 44px;
+  height: auto;
+  font-size: max(15px, calc(12px * var(--web-shell-care-font-scale)));
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-slot='dialog-title'] {
+  font-size: max(20px, calc(16px * var(--web-shell-care-font-scale)));
+  line-height: 1.4;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is([data-slot='dialog-description'], [data-slot='field-description']) {
+  font-size: max(15px, calc(12px * var(--web-shell-care-font-scale)));
+  line-height: 1.6;
+  color: var(--muted-foreground);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-slot='field-label'] {
+  font-size: max(17px, calc(13.5px * var(--web-shell-care-font-scale)));
+  line-height: 1.5;
+  font-weight: 600;
+}
+
+/* ==========================================================================
+   5. Always-visible message & thinking actions (eliminate hover-only controls)
+   ========================================================================== */
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-web-shell-message-row] [data-web-shell-message-footer],
+    [data-web-shell-message-row]
+      > div
+      > div:has(> button[type='button'][aria-label])
+  ) {
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  gap: 8px;
+  margin-top: 8px;
+  flex-wrap: wrap;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-message-row]
+  [data-web-shell-message-footer-time] {
+  opacity: 1;
+  font-size: max(14px, calc(11px * var(--web-shell-care-font-scale)));
+  color: var(--muted-foreground);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-web-shell-message-row] [data-web-shell-message-footer] button,
+    [data-web-shell-message-row]
+      > div
+      > div:has(> button[type='button'][aria-label])
+      > button
+  ) {
+  min-width: 44px;
+  min-height: 44px;
+  width: auto;
+  height: auto;
+  padding: 8px 10px;
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-web-shell-message-row] [data-web-shell-message-footer] button svg,
+    [data-web-shell-message-row]
+      > div
+      > div:has(> button[type='button'][aria-label])
+      > button
+      svg
+  ) {
+  width: 20px;
+  height: 20px;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-message-row]
+  button[aria-expanded] {
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: max(16px, calc(13px * var(--web-shell-care-font-scale)));
+  gap: 8px;
+}
+
+/* The turn expand/collapse row is a div[role=button], not a <button>, so it
+   needs its own hit-target rule to reach the same 44px floor. */
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-message-row]
+  [role='button'][aria-expanded] {
+  min-height: 44px;
+  padding-block: 8px;
+  box-sizing: border-box;
+}
+
+/* Remove shimmer gradient and transparent text fill on active thinking labels */
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-message-row]
+  button[aria-expanded]
+  span {
+  background-image: none;
+  background-clip: border-box;
+  -webkit-background-clip: border-box;
+  -webkit-text-fill-color: currentColor;
+  animation: none;
+  color: var(--foreground);
+  opacity: 1;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-web-shell-message-row]
+      button[aria-expanded]
+      ~ span[aria-hidden='true'],
+    [data-web-shell-message-row] [data-web-shell-thinking-chevron]
+  ) {
+  opacity: 1;
+  color: var(--foreground);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-web-shell-message-row] button[aria-expanded] ~ button[type='button'],
+    [data-web-shell-message-row] [data-web-shell-thinking-translate]
+  ) {
+  opacity: 1;
+  pointer-events: auto;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--foreground);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-message-row]
+  [data-web-shell-expand-toggle] {
+  position: static;
+  opacity: 1;
+  pointer-events: auto;
+  min-height: 44px;
+  padding: 8px 14px;
+  margin-top: 8px;
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-size: max(15px, calc(12px * var(--web-shell-care-font-scale)));
+}
+
+/* ==========================================================================
+   6. >= 44x44px hit targets, mis-tap spacing, and prominent voice controls
+   ========================================================================== */
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is([data-web-shell-composer-submit], [data-web-shell-composer-stop]) {
+  min-width: 44px;
+  min-height: 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 2px solid var(--primary);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-web-shell-collapsed-voice-trigger],
+    [data-web-shell-collapsed-live-trigger],
+    [data-web-shell-simple-voice] button,
+    [data-web-shell-composer] button[class*='iconBtn'],
+    [data-web-shell-composer] button[class*='trigger']
+  ) {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 2px solid var(--ring);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--ring) 14%, var(--card));
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-web-shell-mode-button],
+    [data-web-shell-model-button],
+    [data-web-shell-command-button],
+    [data-web-shell-context-picker-trigger],
+    [data-web-shell-composer-expand],
+    [data-web-shell-composer-collapse]
+  ) {
+  min-width: 44px;
+  min-height: 44px;
+  padding-inline: 12px;
+  border: 1.5px solid var(--border);
+  border-radius: 10px;
+  font-size: max(15px, calc(12px * var(--web-shell-care-font-scale)));
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-toolbar-leading] {
+  gap: 8px;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-permission-panel] {
+  border: 2px solid var(--border);
+  padding: 16px;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-web-shell-permission-panel] [data-web-shell-permission-option],
+    [data-web-shell-permission-panel] button
+  ) {
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  font-size: max(16px, calc(13px * var(--web-shell-care-font-scale)));
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    aside[aria-label] [role='button'],
+    aside[aria-label] button,
+    [data-web-shell-navigation-rail] button,
+    [data-web-shell-home-trigger],
+    [data-web-shell-rail-settings],
+    [data-web-shell-sidebar-footer] button
+  ) {
+  min-width: 44px;
+  min-height: 44px;
+  box-sizing: border-box;
+  max-width: 100%;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  :is(
+    [data-slot='button'],
+    [data-slot='input'],
+    [data-slot='select-trigger'],
+    [data-slot='tabs-trigger']
+  ) {
+  min-width: 44px;
+  min-height: 44px;
+  font-size: max(15.5px, calc(12.5px * var(--web-shell-care-font-scale)));
+  border-width: 1.5px;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-slot='badge'] {
+  min-height: 26px;
+  padding-inline: 10px;
+  border: 1.5px solid var(--border);
+  font-size: max(13.5px, calc(11px * var(--web-shell-care-font-scale)));
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-slot='switch'] {
+  width: 52px;
+  height: 30px;
+  padding: 1px;
+  border: 2px solid var(--border);
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-slot='switch-thumb'] {
+  width: 24px;
+  height: 24px;
+  transform: none;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-slot='switch'][data-state='checked']
+  [data-slot='switch-thumb'] {
+  translate: 22px 0;
+  transform: none;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true'][dir='rtl']
+  [data-slot='switch'][data-state='checked']
+  [data-slot='switch-thumb'] {
+  translate: -22px 0;
+  transform: none;
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-care-mode-card] {
+  border-width: 2px;
+  border-color: var(--ring);
+  background: color-mix(in srgb, var(--ring) 8%, var(--card));
+}
+
+:is(
+    [data-web-shell-root]:where([data-web-shell-shadcn]),
+    [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+  )[data-web-shell-care-mode='true']
+  [data-web-shell-care-mode-quick-toggle] {
+  min-height: 44px;
+  border-width: 2px;
+  border-color: var(--ring);
+  font-weight: 600;
+}
