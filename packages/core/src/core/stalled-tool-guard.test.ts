@@ -436,6 +436,31 @@ it('bounds an empty search alternating with a mixed batch in either order', () =
   }
 });
 
+it('bounds rapid empty retries after a hit but allows new filters and paced polling', () => {
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    const retry = (gap: number, vary: boolean) => {
+      const send = batchSequence();
+      send([FOUND]);
+      return Array.from({ length: 11 }, (_, i) => {
+        now += gap;
+        const args = {
+          ...FOUND.args,
+          glob: vary ? '*.' + i : '*.txt',
+          limit: 10 + i,
+        };
+        return send([{ ...EMPTY, args }]);
+      }).filter(Boolean);
+    };
+    expect(retry(100, false)).toEqual(['warn', 'compact', 'stop']);
+    expect(retry(100, true)).toEqual([]);
+    expect(retry(10_000, false)).toEqual([]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it('allows one search to alternate between hits and no matches as files change', () => {
   const send = batchSequence();
   for (let i = 0; i < 14; i++) {

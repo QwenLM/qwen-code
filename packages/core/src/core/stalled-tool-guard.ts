@@ -167,6 +167,7 @@ export class StalledToolGuard {
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
+  private lastSearchAt?: number;
   private status?: WaitStatus;
   private pattern?: Pattern;
   private rounds = 0;
@@ -189,6 +190,7 @@ export class StalledToolGuard {
     this.status = undefined;
     this.waitStarted = undefined;
     this.lastStatusAt = undefined;
+    this.lastSearchAt = undefined;
     this.pattern = undefined;
     this.rounds = 0;
   }
@@ -248,6 +250,7 @@ export class StalledToolGuard {
     const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
     if (hasText) this.resetProgress();
     this.batch++;
+    const now = Date.now();
     const results: Array<Pattern | undefined> = [];
     const searched: Array<{ at: number; entry: SearchEntry }> = [];
     for (const part of parts) {
@@ -271,7 +274,6 @@ export class StalledToolGuard {
         this.reset();
         return;
       }
-      const now = Date.now();
       const started = this.waitStarted;
       this.waitStarted = undefined;
       const file =
@@ -391,8 +393,9 @@ export class StalledToolGuard {
     if (searched.some(({ entry }) => entry.matched))
       this.matchedBatch = this.batch;
     for (const { at, entry } of searched) {
-      if (this.repeated(entry)) results[at] = 'search';
+      if (this.repeated(entry, now)) results[at] = 'search';
     }
+    if (searched.length) this.lastSearchAt = now;
     // Compare every result with the same history before storing this batch.
     for (const { entry } of searched) {
       this.searches.unshift({ ...entry, batch: this.batch });
@@ -442,6 +445,7 @@ export class StalledToolGuard {
       // Summarizing takes far longer than the polling gap, so forgetting the
       // last check keeps recovery latency from clearing the escalation.
       this.lastStatusAt = undefined;
+      this.lastSearchAt = undefined;
       return {
         action: 'compact',
         reason,
@@ -454,7 +458,7 @@ export class StalledToolGuard {
     return;
   }
 
-  private repeated(entry: SearchEntry): boolean {
+  private repeated(entry: SearchEntry, now: number): boolean {
     // A known filter changing from hits to empty (or back) is progress.
     // A new filter can still return exactly the same evidence as before.
     const history = this.searches.filter((s) =>
@@ -475,7 +479,15 @@ export class StalledToolGuard {
       ? own
       : history.find((s) => s.batch === latest && same(s));
     if (!prior) return false;
-    return entry.matched || this.matchedBatch >= prior.batch;
+    if (entry.matched || this.matchedBatch >= prior.batch) return true;
+    // An empty search completed successfully. Raising its limit cannot
+    // reveal more hits, but a different glob or a paced poll can.
+    return (
+      entry.evidence === 'empty' &&
+      prior === own &&
+      (this.lastSearchAt === undefined ||
+        now - this.lastSearchAt < POLL_INTERVAL_MS)
+    );
   }
 
   private read(path: string, offset: number, output: string): boolean {
