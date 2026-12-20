@@ -97,7 +97,7 @@ ALTER TABLE ma_tool_execution
 #### Repository Read/Write Interfaces Prepared for S4
 
 - **`TurnExecutionStore`**:
-  - `mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings)` — transactional row-locked merge updating only `ma_turn.phase_timings_json`.
+  - `mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings)` — compare-and-set merge without a transaction, updating only `ma_turn.phase_timings_json`: a Turn's first write is one conditional UPDATE, and a write that lost a race re-reads the column and retries (at most three attempts, best effort).
 - **`SessionQueryStore`** (returns `TurnPhaseDiagnostics(String turnId, String promptId, TurnPhaseTimings phaseTimings, String traceId)`):
   - `findTurnPhaseDiagnostics(String tenantId, String sessionId, String turnId)`
   - `listTurnPhaseDiagnostics(String tenantId, String sessionId)`

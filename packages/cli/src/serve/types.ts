@@ -55,6 +55,7 @@ export interface ServeArgs {
   hostname: string;
   profile: 'default' | 'hosted-harness';
   managed: boolean;
+  'managed-only'?: boolean;
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
   'managed-web-config'?: string;
@@ -358,9 +359,9 @@ export interface ServeOptions {
    */
   tlsKey?: string;
   /**
-   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC)
-   * configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and `serve.oauth` in
-   * operator-owned settings.
+   * Path to a JSON file containing built-in remote OAuth (GitHub / OIDC /
+   * DingTalk) configuration. Overrides `QWEN_SERVE_OAUTH_CONFIG` and
+   * `serve.oauth` in operator-owned settings.
    */
   oauthConfig?: string;
   /**

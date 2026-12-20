@@ -21,6 +21,7 @@ import java.util.Optional;
  */
 final class AgentTurnPhaseTimings {
     private static final int BATCH_SIZE = 200;
+    private static final int MAX_MERGE_ATTEMPTS = 3;
 
     private final JdbcTemplate jdbc;
 
@@ -36,25 +37,34 @@ final class AgentTurnPhaseTimings {
                 || delta == null || delta.isEmpty()) {
             return;
         }
-        List<String> rows = jdbc.query(
-                "SELECT phase_timings_json FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
-                        + " AND turn_id = ? FOR UPDATE",
-                (rs, rowNum) -> rs.getString(1),
-                tenantId, sessionId, turnId);
-        if (rows.isEmpty()) {
-            return;
+        // Compare-and-set without a transaction: a Turn's first write is one autocommit UPDATE.
+        String currentJson = null;
+        for (int attempt = 0; attempt < MAX_MERGE_ATTEMPTS; attempt++) {
+            TurnPhaseTimings existing = TurnPhaseTimings.parseOrNull(currentJson);
+            String nextJson = (existing == null ? delta : existing.merge(delta)).toJson();
+            if (Objects.equals(currentJson, nextJson)) {
+                return;
+            }
+            int updated = currentJson == null
+                    ? jdbc.update("UPDATE ma_turn SET phase_timings_json = ? WHERE tenant_id = ?"
+                                    + " AND session_id = ? AND turn_id = ? AND phase_timings_json IS NULL",
+                            nextJson, tenantId, sessionId, turnId)
+                    : jdbc.update("UPDATE ma_turn SET phase_timings_json = ? WHERE tenant_id = ?"
+                                    + " AND session_id = ? AND turn_id = ? AND phase_timings_json = ?",
+                            nextJson, tenantId, sessionId, turnId, currentJson);
+            if (updated > 0) {
+                return;
+            }
+            List<String> rows = jdbc.query(
+                    "SELECT phase_timings_json FROM ma_turn WHERE tenant_id = ? AND session_id = ?"
+                            + " AND turn_id = ?",
+                    (rs, rowNum) -> rs.getString(1),
+                    tenantId, sessionId, turnId);
+            if (rows.isEmpty()) {
+                return;
+            }
+            currentJson = rows.getFirst();
         }
-        String currentJson = rows.getFirst();
-        TurnPhaseTimings existing = TurnPhaseTimings.parseOrNull(currentJson);
-        TurnPhaseTimings merged = existing == null ? delta : existing.merge(delta);
-        String nextJson = merged.toJson();
-        if (Objects.equals(currentJson, nextJson)) {
-            return;
-        }
-        jdbc.update(
-                "UPDATE ma_turn SET phase_timings_json = ? WHERE tenant_id = ? AND session_id = ?"
-                        + " AND turn_id = ?",
-                nextJson, tenantId, sessionId, turnId);
     }
 
     Optional<TurnPhaseDiagnostics> findTurnPhaseDiagnostics(

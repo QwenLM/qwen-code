@@ -7126,7 +7126,7 @@ export function createSessionControlPlane(
       retirement?: SessionRetirementIdentity;
       cancelReason?: 'user';
     },
-  ): Promise<boolean> => {
+  ): Promise<'closed' | 'active' | 'unknown'> => {
     if (!ci || ci.channel !== entry.channel) {
       if (opts?.throwOnFailure === true) {
         writeStderrLine(
@@ -7137,7 +7137,7 @@ export function createSessionControlPlane(
           `ACP session close channel unavailable for ${entry.sessionId}`,
         );
       }
-      return false;
+      return 'unknown';
     }
     try {
       const closeRequest = entry.connection.extMethod(
@@ -7188,7 +7188,13 @@ export function createSessionControlPlane(
           'The native session cannot provide a strict recorder receipt',
           opts.retirement,
         );
-      return response['closed'] === true;
+      if (response['closed'] === true) return 'closed';
+      // The child can acquire a hold after the last idle heartbeat.
+      return response['closed'] === false &&
+        Array.isArray(response['holds']) &&
+        response['holds'].length > 0
+        ? 'active'
+        : 'unknown';
     } catch (err) {
       // The child's close refusal crosses the ACP wire as a JSON-RPC
       // error record (plain object with `code`/`message`), not an `Error`
@@ -7202,7 +7208,7 @@ export function createSessionControlPlane(
       if (opts?.throwOnFailure === true) {
         throw err;
       }
-      return false;
+      return 'unknown';
     }
   };
 
@@ -10043,14 +10049,15 @@ export function createSessionControlPlane(
         'session_closing',
       );
     }
-    if (
-      closeOpts?.requireIdle === true &&
-      entryActiveWorkState(entry) !== 'idle'
-    ) {
-      throw new SessionBusyError(
-        sessionId,
-        `Session ${sessionId} has active or unconfirmed work`,
-      );
+    const requireIdle = closeOpts?.requireIdle === true;
+    if (requireIdle) {
+      const state = entryActiveWorkState(entry);
+      if (state !== 'idle') {
+        throw new SessionBusyError(
+          sessionId,
+          `Session ${sessionId} has active or unconfirmed work (state: ${state})`,
+        );
+      }
     }
     if (closeOpts?.closeIfUnheld === true) {
       if (context?.clientId !== undefined) {
@@ -10109,8 +10116,7 @@ export function createSessionControlPlane(
           `for session ${JSON.stringify(sessionId)} — channel cleanup skipped (entry's channel already torn down)`,
       );
     }
-    let agentSessionClosed = false;
-    const requireIdle = closeOpts?.requireIdle === true;
+    let agentSessionCloseResult: 'closed' | 'active' | 'unknown';
     try {
       // Resolve permission waits before asking the agent to drain active turns;
       // otherwise a turn blocked in requestPermission can deadlock close.
@@ -10126,7 +10132,7 @@ export function createSessionControlPlane(
         entry.pendingPermissionIds.clear();
         entry.pendingInteractions.clear();
       }
-      agentSessionClosed = await notifyAgentSessionClose(
+      agentSessionCloseResult = await notifyAgentSessionClose(
         entry,
         ci,
         'closeSession',
@@ -10152,7 +10158,7 @@ export function createSessionControlPlane(
       if (
         !requireIdle &&
         (forDeletion || closeOpts?.cause === 'workspace_runtime_stop') &&
-        !agentSessionClosed
+        agentSessionCloseResult !== 'closed'
       ) {
         throw new RequestError(
           -32603,
@@ -10199,7 +10205,7 @@ export function createSessionControlPlane(
       }
       throw error;
     }
-    if (requireIdle && !agentSessionClosed) {
+    if (requireIdle && agentSessionCloseResult !== 'closed') {
       if (retirement) retirementLedger?.releaseNotStarted(retirement);
       entry.closing = false;
       if (deferredCloseStamp !== null) {
@@ -10214,7 +10220,7 @@ export function createSessionControlPlane(
       }
       throw new SessionBusyError(
         sessionId,
-        `Session ${sessionId} has active or unconfirmed work`,
+        `Session ${sessionId} has active or unconfirmed work (state: ${agentSessionCloseResult})`,
       );
     }
     if (requireIdle) {
@@ -10282,7 +10288,7 @@ export function createSessionControlPlane(
         `qwen serve: failed to close attachments for session ${JSON.stringify(sessionId)}: ${error instanceof Error ? error.message : String(error)}`,
       );
     });
-    if (!agentSessionClosed) {
+    if (agentSessionCloseResult !== 'closed') {
       try {
         const cancelActivePrompt = () =>
           telemetry.withSpan(
