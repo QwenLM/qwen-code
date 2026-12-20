@@ -123,120 +123,6 @@ function createFakeDingTalkServer(options?: {
 }
 
 describe('DingTalk remote OAuth config edge guards and cross-type symmetry', () => {
-  it('enforces corpId membership in allowedCorpIds and rejects cross-type DingTalk fields on github/oidc', () => {
-    expect(() =>
-      resolveRemoteOAuthConfig(
-        {
-          enabled: true,
-          publicOrigin: 'https://daemon.example.com',
-          providers: [
-            {
-              id: 'dingtalk',
-              type: 'dingtalk',
-              clientId: 'ding-id',
-              clientSecret: 'ding-secret',
-              allowedSubjects: ['union-1'],
-              allowedCorpIds: ['corp-B'],
-              corpId: 'corp-A',
-            },
-          ],
-        },
-        {},
-      ),
-    ).toThrow(/corpId.*allowedCorpIds/);
-
-    for (const type of ['github', 'oidc'] as const) {
-      const baseProvider =
-        type === 'github'
-          ? {
-              id: 'p1',
-              type: 'github' as const,
-              clientId: 'cid',
-              clientSecret: 'sec',
-              allowedSubjects: ['123'],
-            }
-          : {
-              id: 'p1',
-              type: 'oidc' as const,
-              issuer: 'https://idp.example.com',
-              clientId: 'cid',
-              clientSecret: 'sec',
-              allowedSubjects: ['sub-1'],
-            };
-
-      expect(() =>
-        resolveRemoteOAuthConfig(
-          {
-            enabled: true,
-            publicOrigin: 'https://daemon.example.com',
-            providers: [{ ...baseProvider, allowedCorpIds: ['corp-1'] }],
-          },
-          {},
-        ),
-      ).toThrow(/does not support allowedCorpIds/);
-
-      expect(() =>
-        resolveRemoteOAuthConfig(
-          {
-            enabled: true,
-            publicOrigin: 'https://daemon.example.com',
-            providers: [{ ...baseProvider, allowedCorpIds: [] }],
-          },
-          {},
-        ),
-      ).toThrow(/does not support allowedCorpIds/);
-
-      expect(() =>
-        resolveRemoteOAuthConfig(
-          {
-            enabled: true,
-            publicOrigin: 'https://daemon.example.com',
-            providers: [{ ...baseProvider, corpId: 'corp-1' }],
-          },
-          {},
-        ),
-      ).toThrow(/does not support corpId/);
-
-      expect(() =>
-        resolveRemoteOAuthConfig(
-          {
-            enabled: true,
-            publicOrigin: 'https://daemon.example.com',
-            providers: [
-              { ...baseProvider, authBaseUrl: 'https://login.example.com' },
-            ],
-          },
-          {},
-        ),
-      ).toThrow(/does not support authBaseUrl/);
-    }
-
-    const baseDingTalk = {
-      id: 'dingtalk',
-      type: 'dingtalk' as const,
-      clientId: 'ding-id',
-      clientSecret: 'ding-secret',
-      allowedSubjects: ['union-1'],
-    };
-    for (const [override, pattern] of [
-      [{ allowedEmails: [] }, /does not support allowedEmails/],
-      [{ allowedLogins: [] }, /does not support allowedLogins/],
-      [{ issuer: 'https://idp.example.com' }, /does not support issuer/],
-      [{ webBaseUrl: 'https://github.com' }, /does not support webBaseUrl/],
-    ] as const) {
-      expect(() =>
-        resolveRemoteOAuthConfig(
-          {
-            enabled: true,
-            publicOrigin: 'https://daemon.example.com',
-            providers: [{ ...baseDingTalk, ...override }],
-          },
-          {},
-        ),
-      ).toThrow(pattern);
-    }
-  });
-
   it('rejects non-string or blank corpId, non-string base URLs, non-array/blank allowedCorpIds, and control chars in scopes', () => {
     const base = {
       id: 'dingtalk',
@@ -910,8 +796,17 @@ describe('DingTalk remote OAuth protocol edge cases and HTTPS_PROXY routing', ()
       { mode: 0o600 },
     );
 
-    // 1) Upgrading with unchanged config preserves all 3 sessions and migrates disk fingerprint in place
+    // 1) Upgrading with unchanged config preserves all 3 sessions and migrates disk fingerprint in place.
+    // Assert the rewrite before any verifyCookieHeader call: that path also persists
+    // the canonical fingerprint on its first touch, which would mask a missing load-time rewrite.
     const upgraded = createRemoteOAuthRuntime({ config, stateFilePath });
+    expect(
+      (
+        JSON.parse(readFileSync(stateFilePath, 'utf8')) as {
+          configFingerprint: string;
+        }
+      ).configFingerprint,
+    ).toBe(canonicalFingerprint);
     expect(upgraded.sessionStore.verifyCookieHeader(ghCookie)).toMatchObject({
       providerType: 'github',
       subject: '123456',

@@ -10,6 +10,7 @@ import {
   isRemoteOAuthProviderType,
   type RemoteOAuthConfigInput,
   type RemoteOAuthProviderInput,
+  type RemoteOAuthProviderType,
   type ResolvedDingTalkOAuthProvider,
   type ResolvedGitHubOAuthProvider,
   type ResolvedOidcOAuthProvider,
@@ -133,24 +134,45 @@ function parseOptionalBaseUrl(
   return parseBaseUrlStrict(value, fieldName);
 }
 
-function rejectDingTalkOnlyFields(
+/**
+ * Provider-exclusive config keys and the provider types that actually consume them.
+ * A key present on a provider that never reads it is a copy-paste mistake that would
+ * silently drop access-control or endpoint intent, so boot fails closed instead.
+ */
+const PROVIDER_EXCLUSIVE_FIELDS: ReadonlyArray<{
+  field: keyof RemoteOAuthProviderInput;
+  owners: readonly RemoteOAuthProviderType[];
+}> = [
+  { field: 'issuer', owners: ['oidc'] },
+  { field: 'allowedEmails', owners: ['oidc'] },
+  { field: 'allowedLogins', owners: ['github'] },
+  { field: 'webBaseUrl', owners: ['github'] },
+  { field: 'apiBaseUrl', owners: ['github', 'dingtalk'] },
+  { field: 'authBaseUrl', owners: ['dingtalk'] },
+  { field: 'allowedCorpIds', owners: ['dingtalk'] },
+  { field: 'corpId', owners: ['dingtalk'] },
+];
+
+/** Rationale that a generic "only valid for X" message would lose. */
+const FIELD_REJECTION_NOTES: Readonly<Record<string, string>> = {
+  'dingtalk.allowedEmails':
+    ' because DingTalk does not attest email_verified; use immutable unionId values in allowedSubjects',
+  'dingtalk.allowedLogins': '; use immutable unionId values in allowedSubjects',
+  'dingtalk.webBaseUrl': '; use authBaseUrl for dingtalk providers',
+};
+
+function rejectForeignProviderFields(
   input: RemoteOAuthProviderInput,
   prefix: string,
-  providerType: 'github' | 'oidc',
+  providerType: RemoteOAuthProviderType,
 ): void {
-  if (input.allowedCorpIds !== undefined) {
+  for (const { field, owners } of PROVIDER_EXCLUSIVE_FIELDS) {
+    if (input[field] === undefined || owners.includes(providerType)) continue;
+    const note =
+      FIELD_REJECTION_NOTES[`${providerType}.${field}`] ??
+      `; ${field} is only valid for ${owners.join(' or ')} providers`;
     throw new Error(
-      `qwen serve: ${prefix} (${providerType}) does not support allowedCorpIds; allowedCorpIds is only valid for dingtalk providers.`,
-    );
-  }
-  if (input.corpId !== undefined) {
-    throw new Error(
-      `qwen serve: ${prefix} (${providerType}) does not support corpId; corpId is only valid for dingtalk providers.`,
-    );
-  }
-  if (input.authBaseUrl !== undefined) {
-    throw new Error(
-      `qwen serve: ${prefix} (${providerType}) does not support authBaseUrl; authBaseUrl is only valid for dingtalk providers.`,
+      `qwen serve: ${prefix} (${providerType}) does not support ${field}${note}.`,
     );
   }
 }
@@ -302,7 +324,7 @@ function resolveProvider(
   );
 
   if (input.type === 'github') {
-    rejectDingTalkOnlyFields(input, prefix, 'github');
+    rejectForeignProviderFields(input, prefix, 'github');
     const allowedLogins = new Set(
       parseStringList(input.allowedLogins, `${prefix}.allowedLogins`, {
         lowerCase: true,
@@ -343,26 +365,7 @@ function resolveProvider(
   }
 
   if (input.type === 'dingtalk') {
-    if (input.allowedEmails !== undefined) {
-      throw new Error(
-        `qwen serve: ${prefix} (dingtalk) does not support allowedEmails because DingTalk does not attest email_verified; use immutable unionId values in allowedSubjects.`,
-      );
-    }
-    if (input.allowedLogins !== undefined) {
-      throw new Error(
-        `qwen serve: ${prefix} (dingtalk) does not support allowedLogins; use immutable unionId values in allowedSubjects.`,
-      );
-    }
-    if (input.issuer !== undefined) {
-      throw new Error(
-        `qwen serve: ${prefix} (dingtalk) does not support issuer; issuer is only valid for oidc providers.`,
-      );
-    }
-    if (input.webBaseUrl !== undefined) {
-      throw new Error(
-        `qwen serve: ${prefix} (dingtalk) does not support webBaseUrl; use authBaseUrl for dingtalk providers.`,
-      );
-    }
+    rejectForeignProviderFields(input, prefix, 'dingtalk');
     if (allowedSubjects.size === 0) {
       throw new Error(
         `qwen serve: ${prefix} (dingtalk) requires non-empty allowedSubjects (immutable DingTalk unionId values).`,
@@ -438,7 +441,7 @@ function resolveProvider(
     return resolved;
   }
 
-  rejectDingTalkOnlyFields(input, prefix, 'oidc');
+  rejectForeignProviderFields(input, prefix, 'oidc');
   if (typeof input.issuer !== 'string' || input.issuer.trim() === '') {
     throw new Error(
       `qwen serve: ${prefix}.issuer is required for OIDC providers.`,

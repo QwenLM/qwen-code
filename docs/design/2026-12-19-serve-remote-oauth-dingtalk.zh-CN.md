@@ -100,7 +100,7 @@ export type RemoteOAuthProviderType =
 1. `clientId` 与 `clientSecret` / `clientSecretEnv`：与 `github` 和 `oidc` 保持一致的 fail-closed 校验（非空、禁止 ASCII 控制字符；推荐 `clientSecretEnv`）。
 2. `label`：默认 `'DingTalk'`（去首尾空白，上限 64 字符）。
 3. `allowedSubjects`：**必填且非空**的字符串数组（去首尾空白，大小写敏感的钉钉 `unionId`）。即使配置了 `allowedCorpIds`，`allowedSubjects` 为空时启动仍直接失败。
-4. `allowedEmails`、`allowedLogins`、`issuer` 与 `webBaseUrl`：若在 `dingtalk` Provider 中传入（含空数组），**启动期直接 fail-closed 报错**，明确提示钉钉授权必须使用 `allowedSubjects` 中的不可变 `unionId`（钉钉返回的 `email` 不含 `email_verified`，`issuer`/`webBaseUrl` 属于 OIDC/GitHub）。
+4. **三种 Provider 之间的专属字段对称拒绝。** `rejectForeignProviderFields` 由单一 `PROVIDER_EXCLUSIVE_FIELDS` 表驱动（`issuer`/`allowedEmails` → `oidc`；`allowedLogins`/`webBaseUrl` → `github`；`apiBaseUrl` → `github`/`dingtalk`；`authBaseUrl`/`allowedCorpIds`/`corpId` → `dingtalk`），只要某字段出现在从不读取它的类型上（含空数组）即在启动期 fail-closed 报错。因此 `dingtalk` 拒绝 `allowedEmails`、`allowedLogins`、`issuer` 与 `webBaseUrl`；`github` 拒绝 `issuer` 与 `allowedEmails`；`oidc` 拒绝 `allowedLogins`、`webBaseUrl` 与 `apiBaseUrl`。钉钉专属提示保留 `email_verified` 的理由说明并指向 `allowedSubjects` / `authBaseUrl`。
 5. `allowedCorpIds`：可选的非空字符串数组（在去空白前先校验禁止 ASCII 控制字符；大小写敏感的钉钉 `corpId`）。非空时作为 **AND** 约束：仅当 `unionId` 命中 `allowedSubjects` **且** `/v1.0/oauth2/userAccessToken` 返回的 `corpId` 命中 `allowedCorpIds` 时才允许登录。
 6. `corpId`：可选的非空字符串（在去空白前先校验禁止 ASCII 控制字符），作为授权跳转查询参数预选钉钉登录页组织；仅用于前端引导，绝不替代 `allowedCorpIds` 服务端校验。当同时配置 `allowedCorpIds` 时，若 `corpId` 不属于 `allowedCorpIds`，启动期直接 fail-closed 报错（避免自相矛盾的配置导致全员登录被拒）。对称地，`github` 与 `oidc` Provider 若传入钉钉专属字段（含空数组在内的 `allowedCorpIds`、`corpId`、`authBaseUrl`）也会在启动期 fail-closed 报错。
 7. `authBaseUrl` 与 `apiBaseUrl`：可选基础地址，均通过共享的 `parseOptionalBaseUrl`（`parseBaseUrlStrict`；非 loopback 主机强制 `https://`；禁止凭据、查询参数与片段；去除末尾斜杠）校验。默认值：
@@ -169,7 +169,8 @@ export type RemoteOAuthProviderType =
 
 ### 3. 配置指纹与持久化会话恢复
 
-- 在 `packages/cli/src/serve/remote-oauth/routes.ts` 的 `computeOAuthConfigFingerprint` 中补齐 `dingtalk` 分支，纳入 `clientId`、`authBaseUrl`、`apiBaseUrl`、排序后的 `scopes`、排序后的 `allowedSubjects` 与排序后的 `allowedCorpIds`（不包含展示字段 `label` 与纯前端提示 `corpId`）。更换 OAuth 应用 `clientId`、收紧 `allowedSubjects` / `allowedCorpIds`、变更 `scopes` 集合或变更端点后重启均自动失效旧磁盘会话；仅重排相同 `scopes` 顺序或修改 `corpId` 提示不失效会话。为保证从规范化前的旧版文件平滑升级，`createRemoteOAuthRuntime` 还会按当前配置精确计算旧版规则指纹（未排序 `scopes` + `corpId`）并通过 `legacyConfigFingerprints` 传入；磁盘文件命中该精确旧指纹时，`RemoteOAuthSessionStore.#loadFromDisk` 会保留同文件内所有有效会话（含 GitHub 与 OIDC 会话），并将文件原地迁移写回为新的规范指纹。
+- 在 `packages/cli/src/serve/remote-oauth/routes.ts` 的 `computeOAuthConfigFingerprint` 中补齐 `dingtalk` 分支，纳入 `clientId`、`authBaseUrl`、`apiBaseUrl`、排序后的 `scopes`、排序后的 `allowedSubjects` 与排序后的 `allowedCorpIds`（不包含展示字段 `label` 与纯前端提示 `corpId`）。更换 OAuth 应用 `clientId`、收紧 `allowedSubjects` / `allowedCorpIds`、变更 `scopes` 集合或变更端点后重启均自动失效旧磁盘会话；仅重排相同 `scopes` 顺序或修改 `corpId` 提示不失效会话。为从规范化前的旧版文件升级，`createRemoteOAuthRuntime` 还会按当前配置精确计算旧版规则指纹（未排序 `scopes` + `corpId`）并通过 `legacyConfigFingerprints` 传入；磁盘文件命中该精确旧指纹时，`RemoteOAuthSessionStore.#loadFromDisk` 会保留同文件内所有有效会话（含 GitHub 与 OIDC 会话），并在对外提供任何请求之前将文件原地迁移写回为新的规范指纹。
+  - **升级边界（按设计精确匹配）**：旧版候选指纹由**当前**配置推导，因此只有「升级时不改动旧指纹覆盖的任何内容」才会触发迁移。若升级同时做了规范指纹有意忽略的编辑——重排同一 `scopes` 集合，或修改/移除纯前端提示 `corpId`——旧文件将同时不匹配两个候选指纹，于是**全部**同文件会话（含 GitHub 与 OIDC）都会失效、所有浏览器都需重新登录。想要零重登的运维者应先在配置不变的情况下升级、让存储写回规范指纹，之后再调整 scope 顺序或 `corpId` 等展示项。
 - 在 `packages/cli/src/serve/remote-oauth/session-store.ts` 的 `RemoteOAuthSessionStore.#loadFromDisk` 中改用 `isRemoteOAuthProviderType(entry.providerType)`，替代手写的 `'github'` / `'oidc'` 判断。
 
 ### 4. 路由归属分类与安全边界
@@ -227,10 +228,12 @@ export type RemoteOAuthProviderType =
 
 ### 自动化测试
 
-1. **配置与 fail-closed 校验**（`dingtalk.test.ts`、`dingtalk.validation.test.ts`、`config-and-store.test.ts`、`run-qwen-serve.oauth-boot.test.ts`）：
+1. **配置与 fail-closed 校验**（`dingtalk.test.ts`、`dingtalk.validation.test.ts`、`dingtalk.field-symmetry.test.ts`、`config-and-store.test.ts`、`run-qwen-serve.oauth-boot.test.ts`）：
    - 合法 `dingtalk` 配置正确解析（`clientSecretEnv`、默认 `label: 'DingTalk'`、默认字面量 URL、`scopes: ['openid']`、配置 `allowedCorpIds` 时自动追加 `'corpid'`）。
-   - 拒绝空 `allowedSubjects`（含 `runQwenServe` 启动级校验与配置了 `allowedCorpIds` 的情形）、拒绝 `dingtalk` 上配置 `allowedEmails` 与 `allowedLogins`、拒绝在 `github`/`oidc` 上配置钉钉专属字段、拒绝 `corpId` 不在 `allowedCorpIds` 中、拒绝非 loopback `http://` 的 `authBaseUrl`/`apiBaseUrl`、拒绝 `corpId`、`allowedCorpIds` 与 `scopes` 中的控制字符或非法类型。
+   - 拒绝空 `allowedSubjects`（含 `runQwenServe` 启动级校验与配置了 `allowedCorpIds` 的情形）；对从不读取该字段的类型对称拒绝全部专属字段（`dingtalk`：`allowedEmails`/`allowedLogins`/`issuer`/`webBaseUrl`；`github`：`issuer`/`allowedEmails`/`allowedCorpIds`/`corpId`/`authBaseUrl`；`oidc`：`allowedLogins`/`webBaseUrl`/`apiBaseUrl`/`allowedCorpIds`/`corpId`/`authBaseUrl`）；拒绝 `corpId` 不在 `allowedCorpIds` 中；拒绝非 loopback `http://` 的 `authBaseUrl`/`apiBaseUrl`；拒绝 `corpId`、`allowedCorpIds` 与 `scopes` 中的控制字符或非法类型。
+   - 正向对照钉住每个 Provider 仍接受自己真正消费的专属字段（`github`：`allowedLogins`/`webBaseUrl`/`apiBaseUrl`；`oidc`：`issuer`/`allowedEmails`；`dingtalk`：`authBaseUrl`/`apiBaseUrl`/`allowedCorpIds`/`corpId`）。
    - 指纹一致时持久化 `dingtalk` 会话在 Daemon 重启后保留（包括仅重排 `scopes` 顺序或修改纯前端提示 `corpId`），丢弃未知的持久化 `providerType` 条目；变更 `clientId`、`allowedSubjects`、`allowedCorpIds`、`scopes`、`authBaseUrl` 或 `apiBaseUrl` 时自动失效。
+   - 旧版格式存储升级时保留 GitHub/OIDC/DingTalk 会话**并且**在加载阶段改写磁盘指纹——断言放在构造 runtime 之后、任何 `verifyCookieHeader` 调用之前，因为该路径首次触达也会落盘规范指纹，否则会掩盖加载期改写缺失。
 2. **协议与路由测试**（`dingtalk.test.ts`、`dingtalk.validation.test.ts`、`routes-and-providers.test.ts`）：
    - 授权跳转指向 `${authBaseUrl}/oauth2/auth`，包含 `response_type=code`、`prompt=consent`、`scope`、`state`、可选 `corpId`（未配置时省略），且**不含** `code_challenge` 与 `nonce`。
    - 回调同时覆盖仅 `authCode`、仅 `code`、相等的 `authCode === code` 三种成功路径；`authCode !== code` 冲突或重复 `code`/`authCode`/`error` 查询参数（覆盖钉钉与 GitHub）均 fail-closed 返回 `provider_error`；钉钉 `error=deny` 与 `error=access_denied` 映射为 `access_denied`，且 `deny` 仅限钉钉。
