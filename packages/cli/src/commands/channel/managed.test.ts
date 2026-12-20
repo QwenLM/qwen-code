@@ -18,6 +18,15 @@ const mocks = vi.hoisted(() => ({
   feishuConnect: vi.fn(async () => undefined),
   feishuDisconnect: vi.fn(async () => undefined),
   createManagedFeishuDeps: vi.fn(() => ({})),
+  weixinConnect: vi.fn(async () => undefined),
+  weixinDisconnect: vi.fn(async () => undefined),
+  createManagedWeixinDeps: vi.fn(() => ({})),
+  weixinSettings: vi.fn(() => ({
+    token: 'wx-token',
+    baseUrl: 'https://ilinkai.weixin.qq.com',
+    accountId: 'wx-user-1',
+    pollInterval: 2000,
+  })),
 }));
 
 vi.mock('./runtime.js', () => ({
@@ -53,6 +62,15 @@ vi.mock('@qwen-code/channel-feishu', () => ({
     clientSecret: 'sec_a',
     pollInterval: 2000,
   })),
+}));
+vi.mock('@qwen-code/channel-weixin', () => ({
+  ManagedWeixinAdapter: vi.fn().mockImplementation(() => ({
+    connect: mocks.weixinConnect,
+    disconnect: mocks.weixinDisconnect,
+    generation: 1,
+  })),
+  createManagedWeixinDeps: mocks.createManagedWeixinDeps,
+  weixinSettings: mocks.weixinSettings,
 }));
 
 import { managedChannelCommand } from './managed.js';
@@ -120,12 +138,44 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.feishuDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('dispatches weixin channels with resolved credentials and proxy through the unified entry', async () => {
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'wx-main',
+        config: {
+          type: 'weixin',
+          cwd: '/workspace',
+        },
+      },
+    ]);
+    const running = handler(argv('wx-main'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.loadSettings).toHaveBeenCalledWith('/workspace');
+    expect(mocks.resolveProxyUrl).toHaveBeenCalledWith(
+      undefined,
+      'http://proxy.internal:8080',
+    );
+    expect(mocks.weixinSettings).toHaveBeenCalledWith({
+      type: 'weixin',
+      cwd: '/workspace',
+    });
+    expect(mocks.createManagedWeixinDeps).toHaveBeenCalledWith({
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+      token: 'wx-token',
+      fetchImpl: expect.any(Function),
+    });
+    expect(mocks.weixinConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.weixinDisconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects channel types that are not enabled on the managed path', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
       { name: 'tg', config: { type: 'telegram', cwd: '/workspace' } },
     ]);
     await expect(handler(argv('tg'))).rejects.toThrow(
-      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu/,
+      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, weixin/,
     );
   });
 });
