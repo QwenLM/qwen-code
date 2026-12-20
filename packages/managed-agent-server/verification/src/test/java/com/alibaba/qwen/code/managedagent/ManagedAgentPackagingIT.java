@@ -73,14 +73,25 @@ class ManagedAgentPackagingIT {
                 var aotInitializer = executable.getEntry("BOOT-INF/classes/" + AOT_INITIALIZER_CLASS);
                 if (expectAot) {
                     assertThat(aotInitializer).as("AOT initializer when -Pmanaged-local-aot is active").isNotNull();
-                    assertThat(executable.getEntry(
-                            "BOOT-INF/classes/com/alibaba/qwen/code/managedagent/config/ManagedTelemetryConfiguration$OtelTracing__BeanDefinitions.class"))
-                            .as("AOT build must not bake OTel tracing beans from host environment")
-                            .isNull();
-                    assertThat(executable.getEntry(
-                            "BOOT-INF/classes/com/alibaba/qwen/code/managedagent/config/ManagedTelemetryConfiguration$OtlpMetrics__BeanDefinitions.class"))
-                            .as("AOT build must not bake OTLP metrics beans from host environment")
-                            .isNull();
+                    String telemetryDefsPrefix =
+                            "BOOT-INF/classes/com/alibaba/qwen/code/managedagent/config/ManagedTelemetryConfiguration__BeanDefinitions";
+                    assertThat(executable.getEntry(telemetryDefsPrefix + ".class"))
+                            .as("outer telemetry AOT bean definitions class name anchor")
+                            .isNotNull();
+                    for (String disabledNested : List.of("OtelTracing", "OtelMetrics", "DruidTracing", "NoiseFiltering")) {
+                        assertThat(executable.getEntry(telemetryDefsPrefix + "$" + disabledNested + ".class"))
+                                .as("AOT build must not bake disabled telemetry config " + disabledNested)
+                                .isNull();
+                    }
+                    for (String requiredHealthDefs : List.of(
+                            "BOOT-INF/classes/org/springframework/boot/actuate/autoconfigure/health/HealthEndpointConfiguration__BeanDefinitions.class",
+                            "BOOT-INF/classes/org/springframework/boot/actuate/autoconfigure/health/HealthEndpointWebExtensionConfiguration__BeanDefinitions.class",
+                            "BOOT-INF/classes/org/springframework/boot/actuate/autoconfigure/availability/AvailabilityHealthContributorAutoConfiguration__BeanDefinitions.class",
+                            "BOOT-INF/classes/org/springframework/boot/actuate/autoconfigure/jdbc/DataSourceHealthContributorAutoConfiguration__BeanDefinitions.class")) {
+                        assertThat(executable.getEntry(requiredHealthDefs))
+                                .as("AOT build must retain Actuator health endpoint definitions: " + requiredHealthDefs)
+                                .isNotNull();
+                    }
                 } else {
                     assertThat(aotInitializer).as("AOT initializer in default non-AOT build").isNull();
                 }
@@ -264,6 +275,20 @@ class ManagedAgentPackagingIT {
                     Thread.sleep(50);
                 }
                 assertThat(ready).as("server liveness; log:\n" + Files.readString(log)).isTrue();
+                HttpResponse<String> readinessResponse = client.send(
+                        HttpRequest.newBuilder(
+                                        URI.create("http://127.0.0.1:" + serverPort + "/actuator/health/readiness"))
+                                .timeout(Duration.ofSeconds(2))
+                                .GET()
+                                .build(),
+                        HttpResponse.BodyHandlers.ofString());
+                assertThat(readinessResponse.statusCode())
+                        .as("readiness endpoint must be exposed (200 or 503 without harness, never 404): "
+                                + readinessResponse.body())
+                        .isIn(200, 503);
+                assertThat(readinessResponse.body())
+                        .contains("\"readinessState\"")
+                        .contains("\"db\"");
                 process.destroy();
                 assertThat(process.waitFor(20, TimeUnit.SECONDS)).isTrue();
                 String output = Files.readString(log);

@@ -18,14 +18,21 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.flyway.FlywayMigrationStrategy;
 import org.springframework.boot.autoconfigure.jdbc.DataSourceProperties;
+import org.springframework.boot.context.event.ApplicationEnvironmentPreparedEvent;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.context.ApplicationEvent;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Profile;
+import org.springframework.context.aot.AbstractAotProcessor;
+import org.springframework.context.event.SmartApplicationListener;
+import org.springframework.core.Ordered;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.StandardEnvironment;
 
 import javax.sql.DataSource;
 
@@ -83,6 +90,33 @@ public class ManagedAgentServerApplication {
         if (Arrays.asList(args).contains("--check")) {
             System.exit(ManagedAgentPreflight.run(args));
         }
-        SpringApplication.run(ManagedAgentServerApplication.class, args);
+        createApplication().run(args);
+    }
+
+    static SpringApplication createApplication() {
+        var application = new SpringApplication(ManagedAgentServerApplication.class);
+        if (Boolean.getBoolean(AbstractAotProcessor.AOT_PROCESSING)) {
+            application.addListeners(new AotEnvironmentIsolationListener());
+        }
+        return application;
+    }
+
+    private static final class AotEnvironmentIsolationListener implements SmartApplicationListener {
+        @Override
+        public boolean supportsEventType(Class<? extends ApplicationEvent> eventType) {
+            return ApplicationEnvironmentPreparedEvent.class.isAssignableFrom(eventType);
+        }
+
+        @Override
+        public int getOrder() {
+            return Ordered.HIGHEST_PRECEDENCE;
+        }
+
+        @Override
+        public void onApplicationEvent(ApplicationEvent event) {
+            var environment = ((ApplicationEnvironmentPreparedEvent) event).getEnvironment();
+            environment.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
+            ConfigurationPropertySources.attach(environment);
+        }
     }
 }

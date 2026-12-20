@@ -651,6 +651,15 @@ describe('Managed runtime publication gates', () => {
     expect(serverPom).toContain('<id>managed-local-aot</id>');
     expect(serverPom).toContain('<goal>process-aot</goal>');
     expect(serverPom).toContain(
+      '<argument>--management.endpoint.health.access=unrestricted</argument>',
+    );
+    expect(serverPom).toContain(
+      '<argument>--management.endpoint.health.probes.enabled=true</argument>',
+    );
+    expect(serverPom).toContain(
+      '<argument>--management.endpoints.web.exposure.include=health,info</argument>',
+    );
+    expect(serverPom).toContain(
       '<argument>--qwen.managed-agent.telemetry.enabled=false</argument>',
     );
     expect(serverPom).toContain(
