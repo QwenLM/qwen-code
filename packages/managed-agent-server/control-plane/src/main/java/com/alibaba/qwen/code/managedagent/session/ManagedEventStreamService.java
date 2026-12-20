@@ -88,8 +88,9 @@ public class ManagedEventStreamService {
         AtomicBoolean closed = callbacks(emitter, activeSubscription);
         ReadGrant grant = new ReadGrant(emitter, closed, actorId, session);
         long sequence = initialSequence;
-        long heartbeatAt = System.nanoTime()
-                + heartbeatInterval.toNanos();
+        long now = System.nanoTime();
+        long heartbeatAt = now + heartbeatInterval.toNanos();
+        long reconcileAt = now;
         try (Subscription subscription = eventHub.subscribe(tenantId,
                 sessionId)) {
             activeSubscription.set(subscription);
@@ -110,10 +111,10 @@ public class ManagedEventStreamService {
                         break;
                     }
                     for (EventRecord record : events) {
-                        Object payload = eventPayload.apply(record);
                         if (!grant.stillReadable()) {
                             break;
                         }
+                        Object payload = eventPayload.apply(record);
                         emitter.send(SseEmitter.event()
                                 .id(Long.toString(record.sequence()))
                                 .name(record.type()).data(payload));
@@ -127,12 +128,16 @@ public class ManagedEventStreamService {
                         continue;
                     }
                     reconcile = false;
+                    reconcileAt = System.nanoTime() + reconciliationInterval.toNanos();
                 }
                 if (closed.get()) {
                     break;
                 }
                 Delivery delivery = subscription.await(sequence,
-                        waitDuration(heartbeatAt));
+                        waitDuration(heartbeatAt, reconcileAt));
+                if (closed.get()) {
+                    break;
+                }
                 if (delivery.overflowed()) {
                     reconcile = true;
                     continue;
@@ -152,8 +157,11 @@ public class ManagedEventStreamService {
                     }
                 }
                 if (delivery.events().isEmpty()) {
-                    reconcile = true;
-                    heartbeatAt = heartbeat(emitter, heartbeatAt);
+                    long current = System.nanoTime();
+                    if (current - reconcileAt >= 0) {
+                        reconcile = true;
+                    }
+                    heartbeatAt = heartbeat(emitter, heartbeatAt, current);
                 }
             }
         } catch (IOException error) {
@@ -174,17 +182,16 @@ public class ManagedEventStreamService {
         complete(emitter, closed);
     }
 
-    private Duration waitDuration(long heartbeatAt) {
-        Duration untilHeartbeat = Duration.ofNanos(Math.max(1,
-                heartbeatAt - System.nanoTime()));
-        return untilHeartbeat.compareTo(reconciliationInterval) < 0
-                ? untilHeartbeat : reconciliationInterval;
+    private Duration waitDuration(long heartbeatAt, long reconcileAt) {
+        long now = System.nanoTime();
+        long untilHeartbeat = Math.max(1L, heartbeatAt - now);
+        long untilReconcile = Math.max(1L, reconcileAt - now);
+        return Duration.ofNanos(Math.min(untilHeartbeat, untilReconcile));
     }
 
-    private long heartbeat(SseEmitter emitter, long heartbeatAt)
+    private long heartbeat(SseEmitter emitter, long heartbeatAt, long now)
             throws IOException {
-        long now = System.nanoTime();
-        if (now >= heartbeatAt) {
+        if (now - heartbeatAt >= 0) {
             emitter.send(SseEmitter.event().comment("keepalive"));
             heartbeatAt = now + heartbeatInterval.toNanos();
         }
