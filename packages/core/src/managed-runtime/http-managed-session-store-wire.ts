@@ -31,6 +31,8 @@ export interface WriterGrant {
   readonly recoveryImages: boolean;
   /** The writer's boot holds a live boot lease, so the writer may take the longest lease. */
   readonly bootLease: boolean;
+  /** The Store externalizes oversized private Session resources to OSS. */
+  readonly sessionResourceObjects: boolean;
   readonly actionParkIdleMs?: number;
   readonly activationLease?: ManagedSessionActivationLease;
   readonly writerGeneration: number;
@@ -68,6 +70,7 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
+    sessionResourceObjects: record['sessionResourceObjects'] === true,
     ...(typeof record['actionParkIdleMs'] === 'number' &&
     Number.isSafeInteger(record['actionParkIdleMs']) &&
     record['actionParkIdleMs'] > 0

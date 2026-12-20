@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedToolMeasurements;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
@@ -294,6 +295,13 @@ final class ManagedActivityDiagnosticProjection {
         requireReference(resource, ref);
         if (!"managed-message-chunks".equals(resource.kind())) {
             require("managed-message".equals(resource.kind()), "Invalid diagnostic message resource.");
+            if (resource.bytes() == null) {
+                if (resource.byteLength() > MAX_INLINE_RESOURCE_BYTES) {
+                    throw JournalStoreRows.conflict(ManagedSessionStoreModels.ERROR_RESOURCE_MISSING,
+                            "The external diagnostic message resource is unavailable.");
+                }
+                require(false, "Diagnostic message body is unavailable.");
+            }
             return readBody(resource);
         }
         ByteArrayOutputStream body = new ByteArrayOutputStream();
@@ -414,6 +422,13 @@ final class ManagedActivityDiagnosticProjection {
         var transactions = jdbc.query("SELECT journal_revision, first_sequence, last_sequence, byte_length, event_count, previous_commit_digest, commit_digest FROM ma_session_journal_tx"
                         + " WHERE tenant_id = ? AND session_id = ? AND journal_revision > ? ORDER BY journal_revision LIMIT 512",
                 (row, index) -> new RebuildTransaction(row.getLong(1), row.getLong(2), row.getLong(3), row.getLong(4), row.getInt(5), row.getString(6), row.getString(7)), tenant, session, afterRevision);
+        Function<String, StoredResource> resolvedResources = id -> {
+            StoredResource resource = resources.apply(id);
+            return resource != null && resource.bytes() == null
+                    && "managed-message".equals(resource.kind())
+                    ? store.readResource(tenant, session, id)
+                    : resource;
+        };
         Map<Long, Long> resourceSizes = Map.of();
         int transactionIndex = 0;
         for (RebuildTransaction transaction : transactions) {
@@ -466,7 +481,7 @@ final class ManagedActivityDiagnosticProjection {
                     complete = false;
                     break;
                 }
-                apply(tenant, workspace, session, event, resources);
+                apply(tenant, workspace, session, event, resolvedResources);
                 through = observed;
                 events++;
             }

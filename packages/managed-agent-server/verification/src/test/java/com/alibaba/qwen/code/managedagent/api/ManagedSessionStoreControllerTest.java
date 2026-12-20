@@ -38,9 +38,10 @@ import static org.mockito.Mockito.when;
 class ManagedSessionStoreControllerTest {
     private final JdbcManagedSessionStore store = mock(JdbcManagedSessionStore.class);
     private final JdbcManagedUserMessageStore userMessages = mock(JdbcManagedUserMessageStore.class);
+    private final JdbcSessionResourceObjects resourceObjects = mock(JdbcSessionResourceObjects.class);
     private final ManagedSessionStoreController controller = new ManagedSessionStoreController(
             store, userMessages,
-            mock(ManagedNativeJournalSnapshots.class), mock(JdbcSessionResourceObjects.class));
+            mock(ManagedNativeJournalSnapshots.class), resourceObjects);
 
     // Both writer endpoints advertise: the Harness client replaces its grant
     // capabilities on every renewal.
@@ -92,6 +93,16 @@ class ManagedSessionStoreControllerTest {
         when(store.renewWriter(any(), any(), any(), any(), any())).thenReturn(grant.withBootLease());
         assertThat(controller.renew(tenant, "session", "token", null, new HttpHeaders()).bootLease()).isTrue();
         assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders()).bootLease()).isFalse();
+
+        assertThat(controller.acquire(tenant, "session", "token", null, new HttpHeaders())
+                .sessionResourceObjects()).isFalse();
+        when(resourceObjects.isEnabled()).thenReturn(true);
+        for (WriterGrant advertised : List.of(
+                controller.acquire(tenant, "session", "token", null, new HttpHeaders()),
+                controller.renew(tenant, "session", "token", null, new HttpHeaders()))) {
+            assertThat(advertised.sessionResourceObjects()).isTrue();
+        }
+        assertThat(grant.sessionResourceObjects()).isFalse();
     }
 
     @Test

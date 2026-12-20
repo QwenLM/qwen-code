@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -87,6 +88,58 @@ class ManagedActivityDiagnosticProjectionTest {
         ((ObjectNode) event.path("payload").path("toolOutcomeRef")).put("digest", "b".repeat(64));
         assertThatThrownBy(() -> ManagedActivityDiagnosticProjection.reduce("tenant", "session", event,
                 id -> external, new ReceiptState())).isInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
+    void missingDiagnosticMessageBytesFailClosedWithoutNullPointerException() {
+        ObjectNode evidence = JSON.createObjectNode().put("schemaVersion", 1).put("reducerVersion", 1)
+                .put("epochId", "epoch").put("startEventId", "message:assistant")
+                .put("sourceEventId", "message:assistant").put("omittedObservationCount", 0);
+        evidence.putArray("observations");
+        evidence.putArray("coverageReasons");
+        byte[] evidenceBytes = evidence.toString().getBytes(StandardCharsets.UTF_8);
+        StoredResource diagnostics = new StoredResource("diag", ManagedActivityDiagnostics.KIND, 1,
+                evidenceBytes.length, DigestUtils.sha256Hex(evidenceBytes), evidenceBytes);
+        StoredResource externalMessage = new StoredResource("msg-external", "managed-message", 1,
+                100_000, "c".repeat(64), null);
+        ObjectNode event = JSON.createObjectNode().put("kind", "message.committed")
+                .put("eventId", "message:assistant").put("sequence", 1).put("occurredAt", 1000);
+        ObjectNode payload = event.putObject("payload").put("messageId", "assistant").put("role", "assistant");
+        payload.putObject("contentRef").put("resourceId", externalMessage.resourceId())
+                .put("kind", externalMessage.kind()).put("schemaVersion", 1)
+                .put("byteLength", externalMessage.byteLength()).put("digest", externalMessage.digest());
+        payload.putObject("diagnosticsRef").put("resourceId", diagnostics.resourceId())
+                .put("kind", diagnostics.kind()).put("schemaVersion", 1)
+                .put("byteLength", diagnostics.byteLength()).put("digest", diagnostics.digest());
+        Map<String, StoredResource> resources = Map.of(
+                diagnostics.resourceId(), diagnostics,
+                externalMessage.resourceId(), externalMessage);
+
+        assertThatThrownBy(() -> ManagedActivityDiagnosticProjection.reduce(
+                "tenant", "session", event, resources::get, new ReceiptState()))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException exception = (ManagedAgentException) error;
+                    assertThat(exception.getStatus()).isEqualTo(409);
+                    assertThat(exception.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_RESOURCE_MISSING);
+                });
+
+        StoredResource inlineMissing = new StoredResource("msg-inline", "managed-message", 1,
+                128, "d".repeat(64), null);
+        payload.putObject("contentRef").put("resourceId", inlineMissing.resourceId())
+                .put("kind", inlineMissing.kind()).put("schemaVersion", 1)
+                .put("byteLength", inlineMissing.byteLength()).put("digest", inlineMissing.digest());
+        Map<String, StoredResource> inlineResources = Map.of(
+                diagnostics.resourceId(), diagnostics,
+                inlineMissing.resourceId(), inlineMissing);
+        assertThatThrownBy(() -> ManagedActivityDiagnosticProjection.reduce(
+                "tenant", "session", event, inlineResources::get, new ReceiptState()))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException exception = (ManagedAgentException) error;
+                    assertThat(exception.getStatus()).isEqualTo(409);
+                    assertThat(exception.getCode()).isEqualTo(JdbcManagedExtensionRecordStore.ERROR_REJECTED);
+                });
     }
 
     private static ObjectNode receipt(StoredResource outcome) {

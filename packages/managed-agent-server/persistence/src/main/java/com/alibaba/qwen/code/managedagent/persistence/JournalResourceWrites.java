@@ -305,6 +305,28 @@ final class JournalResourceWrites {
                             "A resourceId was reused with different"
                                     + " content metadata.");
                 }
+                if ("OSS_OBJECT".equals(existing.storageKind())
+                        && "PUBLISHED".equals(existing.state())) {
+                    int promoted = jdbc.update(
+                            "UPDATE ma_resource SET state = 'REFERENCED', publish_command_id = ?,"
+                                    + " last_verified_at = ? WHERE tenant_id = ? AND session_id = ?"
+                                    + " AND resource_id = ? AND storage_kind = 'OSS_OBJECT'"
+                                    + " AND state = 'PUBLISHED'",
+                            request.commandId(), now.getTime(), tenantId, sessionId,
+                            resource.resourceId());
+                    if (promoted != 1) {
+                        throw JournalStoreRows.conflict(
+                                ManagedSessionStoreModels.ERROR_RESOURCE_MISSING,
+                                "A referenced Managed Session resource is missing.");
+                    }
+                    existing = new JournalStoreRows.ResourceRow(existing.tenantId(),
+                            existing.workspaceId(), existing.sessionId(), existing.resourceId(),
+                            existing.kind(), existing.schemaVersion(), existing.byteLength(),
+                            existing.digest(), existing.storageKind(), existing.bytes(),
+                            existing.objectKey(), existing.objectVersionId(),
+                            existing.encryptionKeyId(), "REFERENCED", existing.captureState(),
+                            existing.deletionOperation());
+                }
                 held.put(resource.resourceId(), existing);
             }
         }

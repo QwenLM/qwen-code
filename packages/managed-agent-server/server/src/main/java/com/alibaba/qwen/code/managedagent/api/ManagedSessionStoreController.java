@@ -265,6 +265,9 @@ public class ManagedSessionStoreController {
             return null;
         }
         WriterGrant advertised = grant.withEphemeralTextDeltas().withRecoveryImages();
+        advertised = resourceObjects != null && resourceObjects.isEnabled()
+                ? advertised.withSessionResourceObjects()
+                : advertised;
         advertised = wakeDispatch
                 ? advertised.withWakeDispatch().withSuspensionPlacementRelease()
                 : advertised;

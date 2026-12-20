@@ -270,4 +270,48 @@ class SessionOssStorageTest {
         assertThat(tracked.readExternal(TENANT, WORKSPACE, SESSION, "res-no-tx").bytes()).isEqualTo(value);
         assertThat(observedOpenConns.get()).isZero();
     }
+
+    @Test
+    void enabledStateReflectsBothSettingAndObjectStore() {
+        assertThat(resources.isEnabled()).isTrue();
+        enabled = false;
+        assertThat(resources.isEnabled()).isFalse();
+        enabled = true;
+        ManagedAgentSettings settings = (ManagedAgentSettings) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {ManagedAgentSettings.class},
+                (proxy, method, args) -> "getSessionResources".equals(method.getName()) ? sessionResources() : null);
+        assertThat(new JdbcSessionResourceObjects(jdbc, null, settings).isEnabled()).isFalse();
+    }
+
+    @Test
+    void childRelayAndSideQueryReadersResolveCommittedOssObjectResources() {
+        byte[] value = bytes(96 * 1024);
+        String digest = JournalStoreRows.sha256(value);
+        var allocation = resources.allocate(TENANT, SESSION, new JdbcSessionResourceObjects.AllocateRequest(
+                WORKSPACE, "writer", 1, "oss-msg-1", "managed-message", 1, value.length, digest));
+        resources.upload(TENANT, SESSION, "oss-msg-1", value);
+        resources.finalize(TENANT, SESSION, "oss-msg-1");
+        jdbc.update("UPDATE ma_resource SET state = 'REFERENCED' WHERE tenant_id = ? AND session_id = ?"
+                + " AND resource_id = ?", TENANT, SESSION, "oss-msg-1");
+
+        JdbcChildResultRelayStore relay = new JdbcChildResultRelayStore(jdbc);
+        assertThat(relay.readResourceBytes(TENANT, SESSION, "oss-msg-1")).isNull();
+        relay.setObjectStore(objects);
+        assertThat(relay.readResourceBytes(TENANT, SESSION, "oss-msg-1")).isEqualTo(value);
+        assertThat(relay.readResourceBytes(TENANT, "oss-msg-1")).isEqualTo(value);
+
+        var sideQuery = SessionResourceObjectReader.loadSideQueryResource(
+                jdbc, objects, TENANT, SESSION, "oss-msg-1", false);
+        assertThat(sideQuery.bytes()).isEqualTo(value);
+        assertThat(sideQuery.kind()).isEqualTo("managed-message");
+        assertThatThrownBy(() -> SessionResourceObjectReader.loadSideQueryResource(
+                jdbc, objects, TENANT, SESSION, "oss-msg-1", true))
+                .isInstanceOf(ManagedAgentException.class);
+
+        objects.deleteIfPresent(allocation.objectKey());
+        assertThat(relay.readResourceBytes(TENANT, SESSION, "oss-msg-1")).isNull();
+        assertThatThrownBy(() -> SessionResourceObjectReader.loadSideQueryResource(
+                jdbc, objects, TENANT, SESSION, "oss-msg-1", false))
+                .isInstanceOf(ManagedAgentException.class);
+    }
 }
