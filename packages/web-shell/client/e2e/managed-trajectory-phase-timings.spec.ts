@@ -325,7 +325,7 @@ for (const width of [1280, 390]) {
 }
 
 for (const status of [500, 404] as const) {
-  test(`Managed trajectory gracefully degrades to P0 phases when turn-timings returns HTTP ${status}`, async ({
+  test(`Managed trajectory gracefully degrades to P0 phases when turn-timings returns HTTP ${status} @smoke`, async ({
     page,
   }) => {
     const errors: string[] = [];

@@ -10,13 +10,22 @@
  */
 
 import { createHash } from 'node:crypto';
+import {
+  QQ_API_HOST,
+  QQ_API_TIMEOUT_MS,
+  QQ_SANDBOX_HOST,
+  QQ_TOKEN_URL,
+  parseQQErrorCode,
+} from './qq-protocol.js';
 
-const TOKEN_URL = 'https://bots.qq.com/app/getAppAccessToken';
-const API_HOST = 'https://api.sgroup.qq.com';
-const SANDBOX_HOST = 'https://sandbox.api.sgroup.qq.com';
+export { parseQQErrorCode };
+
+const TOKEN_URL = QQ_TOKEN_URL;
+const API_HOST = QQ_API_HOST;
+const SANDBOX_HOST = QQ_SANDBOX_HOST;
 
 /** Standard fetch timeout to avoid hanging on network failures. */
-const FETCH_TIMEOUT = 15_000;
+const FETCH_TIMEOUT = QQ_API_TIMEOUT_MS;
 
 export interface TokenResponse {
   accessToken: string;
@@ -444,17 +453,6 @@ async function retrying<T>(fn: () => Promise<T>, delayMs: number): Promise<T> {
 
 function digest(algorithm: 'md5' | 'sha1', data: Buffer): string {
   return createHash(algorithm).update(data).digest('hex');
-}
-
-/** The platform's error code from a JSON error body, when it carries one. */
-export function parseQQErrorCode(text: string): number | undefined {
-  try {
-    const body = JSON.parse(text) as { code?: unknown; err_code?: unknown };
-    const code = body.code ?? body.err_code;
-    return typeof code === 'number' ? code : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 function stringField(source: unknown, key: string): string {

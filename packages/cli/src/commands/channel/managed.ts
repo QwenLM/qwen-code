@@ -9,6 +9,11 @@ import {
   createManagedFeishuDeps,
   feishuSettings,
 } from '@qwen-code/channel-feishu';
+import {
+  ManagedQqAdapter,
+  createManagedQqDeps,
+  qqSettings,
+} from '@qwen-code/channel-qqbot';
 import { loadSettings } from '../../config/settings.js';
 import {
   createManagedChannelDispatcherCommand,
@@ -47,6 +52,26 @@ const managedFeishuSpec: ManagedChannelCommandSpec = {
   },
 };
 
+const managedQqSpec: ManagedChannelCommandSpec = {
+  command: 'managed-qq <name>',
+  adapterType: 'qq',
+  label: 'QQ',
+  nameDescribe: 'The configured QQ channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane) => {
+    const resolved = qqSettings(channel.config, channel.name);
+    return new ManagedQqAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      settings: resolved,
+      controlPlane,
+      deps: createManagedQqDeps({ settings: resolved }),
+    });
+  },
+};
+
 // Adding a platform to the managed path is one entry here: the dispatcher resolves
 // the configured channel type against these specs, so no new per-platform command
 // file is needed.
@@ -56,6 +81,7 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedGithubSpec,
   managedWecomSpec,
   managedFeishuSpec,
+  managedQqSpec,
 ];
 
 export const managedChannelCommand =

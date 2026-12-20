@@ -2109,6 +2109,16 @@ async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
   };
 }
 
+/**
+ * Warms lazy serve runtime chunks while an external dependency (such as the
+ * Managed local Java control plane) boots in parallel.
+ */
+export function prewarmServeRuntimeModules(): void {
+  void loadServeRuntimeModules().catch(() => undefined);
+  void loadSettingsRuntimeModules().catch(() => undefined);
+  void loadCoreRuntime().catch(() => undefined);
+}
+
 function advertisedMaxSessions(value: number | undefined): number | null {
   if (value === undefined) return DEFAULT_MAX_SESSIONS;
   if (value === 0 || value === Number.POSITIVE_INFINITY) return null;
