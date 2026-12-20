@@ -463,6 +463,7 @@ describe('Managed local startup supervision', () => {
                 startedAt: expect.any(String),
                 javaPid: children[1]!.pid,
                 harnessPid: children[0]!.pid,
+                harnessToken: state.harnessToken,
                 // Ensured manifests are empty on a fresh data dir, so neither
                 // bridge is active even though both manifest paths exist.
                 runtimeInfo: expect.objectContaining({

@@ -759,6 +759,7 @@ export async function runManagedLocalServe(
         get harnessPid() {
           return harnessEntry?.process.pid;
         },
+        harnessToken: state.harnessToken,
         redactedSecrets,
         runtimeInfo: {
           ...runtimeMetadata,

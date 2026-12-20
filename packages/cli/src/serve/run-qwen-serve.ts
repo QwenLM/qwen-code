@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
@@ -1077,7 +1078,7 @@ export async function verifyWorkerTlsTrust(opts: {
   const timeoutMs = opts.timeoutMs ?? 5_000;
   return new Promise((resolve) => {
     execFile(
-      process.execPath,
+      getJsInterpreterCommand(import.meta.url).command,
       [
         '--input-type=module',
         '--eval',
@@ -3863,11 +3864,15 @@ async function runQwenServeImpl(
     bootSettings?.serve?.autofixPr,
     writeStderrLine,
   );
-  const [{ AutofixConcurrencyGate }, { peekRegisteredAutofixOwner }] =
-    await Promise.all([
-      import('./server/autofix-concurrency-gate.js'),
-      import('./server/autofix-watch-owner-cache.js'),
-    ]);
+  const [
+    { AutofixConcurrencyGate },
+    { peekRegisteredAutofixOwner },
+    { PrRepairModelRouter },
+  ] = await Promise.all([
+    import('./server/autofix-concurrency-gate.js'),
+    import('./server/autofix-watch-owner-cache.js'),
+    import('./server/pr-repair-model-router.js'),
+  ]);
   const autofixConcurrencyGate = new AutofixConcurrencyGate({
     registeredOwner: peekRegisteredAutofixOwner,
     maxConcurrentRounds: autofixPrConfig.maxConcurrentRounds,
@@ -3896,6 +3901,9 @@ async function runQwenServeImpl(
     baseDir: daemonLogBaseDir,
   });
   loggerLifecycle.initialized(daemonLog);
+  const prRepairModelRouter = new PrRepairModelRouter(autofixPrConfig.repair, {
+    log: (message) => daemonLog.warn(message),
+  });
   let remoteOAuthRuntime: RemoteOAuthRuntime | undefined;
   // Managed local front doors stay bearer-token-only and reject
   // --oauth-config; never bootstrap remote OAuth from ambient settings/env.
@@ -8826,6 +8834,7 @@ async function runQwenServeImpl(
       executionSandbox: pinnedExecutionSandbox,
       autofixFleet: autofixConcurrencyGate,
       getAutofixFleetAuditHooks: () => autofixFleetAuditHooks,
+      repairModelRouter: prRepairModelRouter,
       getPrWatchDiagnostics: () => getPrWatchDiagnosticsSnapshot?.(),
       gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
@@ -9124,6 +9133,7 @@ async function runQwenServeImpl(
               hostedGithubChannels: () => channels,
               autofixPr: autofixPrConfig,
               autofixGate: autofixConcurrencyGate,
+              repairModelRouter: prRepairModelRouter,
               ...(prWatchDeps?.autofixCentralDriver
                 ? { autofixCentralDriver: prWatchDeps.autofixCentralDriver }
                 : {}),

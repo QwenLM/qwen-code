@@ -21,6 +21,7 @@ import {
   writeClipboardText,
 } from '../../utils/clipboard';
 import {
+  CONTROL_PLANE_CLAIM_BACKLOG_WARN_MS,
   formatManagedBytes,
   useManagedLocalOps,
   type ManagedLocalOpsControllerState,
@@ -260,6 +261,35 @@ function ManagedLocalOpsCardBody({
     : [];
   const runtimeCfg = status?.runtime;
   const backupMeta = status?.storage.backupMeta;
+  const controlPlane = status?.controlPlane;
+  const hasWorkloadSection = Boolean(
+    controlPlane &&
+      (controlPlane.workloadUnavailable ||
+        controlPlane.sessions ||
+        controlPlane.turns ||
+        controlPlane.pendingActions !== undefined ||
+        controlPlane.recoveryBlockedHeads !== undefined ||
+        controlPlane.claimBacklog),
+  );
+  const blockedTurns = controlPlane?.turns?.recoveryBlocked ?? 0;
+  const blockedHeads = controlPlane?.recoveryBlockedHeads ?? 0;
+  const hasRecoveryAlerts = blockedTurns > 0 || blockedHeads > 0;
+  const dataSourceAlerts = controlPlane?.dataSource
+    ? [
+        controlPlane.dataSource.waitThreads > 0
+          ? `waitThreads=${controlPlane.dataSource.waitThreads}`
+          : null,
+        controlPlane.dataSource.connectErrors > 0
+          ? `connectErrors=${controlPlane.dataSource.connectErrors}`
+          : null,
+      ].filter((item): item is string => item !== null)
+    : [];
+  const hasStaleClaimBacklog = Boolean(
+    controlPlane?.claimBacklog &&
+      controlPlane.claimBacklog.count > 0 &&
+      controlPlane.claimBacklog.oldestAgeMs >=
+        CONTROL_PLANE_CLAIM_BACKLOG_WARN_MS,
+  );
 
   return (
     <section
@@ -393,6 +423,50 @@ function ManagedLocalOpsCardBody({
                   {name}: {detail}
                 </div>
               ))}
+              {controlPlane?.jvm && (
+                <div className={styles.row} data-managed-local-jvm="true">
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.java.jvmHeap')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {`${
+                      controlPlane.jvm.heapMaxBytes !== null
+                        ? `${formatBytes(controlPlane.jvm.heapUsedBytes)} / ${formatBytes(controlPlane.jvm.heapMaxBytes)}`
+                        : formatBytes(controlPlane.jvm.heapUsedBytes)
+                    } · ${t('managedLocalOps.java.jvmMeta', {
+                      threads: controlPlane.jvm.liveThreads,
+                      gcCount: controlPlane.jvm.gcCount,
+                      gcTimeMs: controlPlane.jvm.gcTimeMs,
+                    })}`}
+                  </span>
+                </div>
+              )}
+              {controlPlane?.dataSource && (
+                <div
+                  className={styles.row}
+                  data-managed-local-datasource="true"
+                >
+                  <span className={styles.rowLabel}>
+                    {t('managedLocalOps.java.dbPool')}
+                  </span>
+                  <span className={styles.rowValue}>
+                    {t('managedLocalOps.java.dbPoolValue', {
+                      active: controlPlane.dataSource.active,
+                      idle: controlPlane.dataSource.idle,
+                      max: controlPlane.dataSource.maxActive,
+                    })}
+                  </span>
+                </div>
+              )}
+              {dataSourceAlerts.length > 0 && (
+                <div
+                  className={styles.warningNote}
+                  data-managed-local-datasource-alerts="true"
+                >
+                  {t('managedLocalOps.java.dbPoolAlerts')}:{' '}
+                  {dataSourceAlerts.join(', ')}
+                </div>
+              )}
               {status.java.error && (
                 <div className={styles.errorBanner}>{status.java.error}</div>
               )}
@@ -713,6 +787,105 @@ function ManagedLocalOpsCardBody({
                 </div>
               )}
             </div>
+
+            {hasWorkloadSection && controlPlane && (
+              <div
+                className={styles.subcard}
+                data-managed-local-workload="true"
+              >
+                <div className={styles.subcardTitle}>
+                  <span>{t('managedLocalOps.workload.title')}</span>
+                </div>
+                {controlPlane.sessions && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.workload.sessions')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {t('managedLocalOps.workload.sessionsValue', {
+                        active: controlPlane.sessions.active,
+                        placed: controlPlane.sessions.harnessPlaced,
+                      })}
+                    </span>
+                  </div>
+                )}
+                {controlPlane.turns && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.workload.turns')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {t('managedLocalOps.workload.turnsValue', {
+                        active: controlPlane.turns.active,
+                        parked: controlPlane.turns.actionParked,
+                      })}
+                    </span>
+                  </div>
+                )}
+                {controlPlane.pendingActions !== undefined && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.workload.pendingActions')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {controlPlane.pendingActions}
+                    </span>
+                  </div>
+                )}
+                {controlPlane.claimBacklog && (
+                  <div className={styles.row}>
+                    <span className={styles.rowLabel}>
+                      {t('managedLocalOps.workload.claimQueue')}
+                    </span>
+                    <span className={styles.rowValue}>
+                      {controlPlane.claimBacklog.count > 0
+                        ? t('managedLocalOps.workload.claimQueueWaiting', {
+                            count: controlPlane.claimBacklog.count,
+                            seconds: Math.round(
+                              controlPlane.claimBacklog.oldestAgeMs / 1_000,
+                            ),
+                          })
+                        : t('managedLocalOps.workload.claimQueueEmpty')}
+                    </span>
+                  </div>
+                )}
+                {hasRecoveryAlerts && (
+                  <div
+                    className={styles.warningNote}
+                    data-managed-local-recovery-alerts="true"
+                  >
+                    {t('managedLocalOps.workload.recoveryBlocked', {
+                      turns: blockedTurns,
+                      heads: blockedHeads,
+                    })}
+                  </div>
+                )}
+                {hasStaleClaimBacklog && controlPlane.claimBacklog && (
+                  <div
+                    className={styles.warningNote}
+                    data-managed-local-claim-backlog-alert="true"
+                  >
+                    {t('managedLocalOps.workload.claimBacklogAlert', {
+                      count: controlPlane.claimBacklog.count,
+                      seconds: Math.max(
+                        1,
+                        Math.round(
+                          controlPlane.claimBacklog.oldestAgeMs / 1_000,
+                        ),
+                      ),
+                    })}
+                  </div>
+                )}
+                {controlPlane.workloadUnavailable && (
+                  <div
+                    className={styles.warningNote}
+                    data-managed-local-workload-unavailable="true"
+                  >
+                    {t('managedLocalOps.workload.unavailable')}
+                  </div>
+                )}
+              </div>
+            )}
 
             {runtimeCfg && (
               <div
