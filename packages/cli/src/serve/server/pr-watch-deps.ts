@@ -96,7 +96,7 @@ import {
   readState,
   sameRepository,
   vouchedScanRoots,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import {
   SessionArchivedError,
   SessionNotFoundError,

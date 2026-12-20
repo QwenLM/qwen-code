@@ -1,6 +1,7 @@
 import { createDaemonRestRequest } from '../daemon/rest-request.js';
 import {
   diagnoseRemoteConnection,
+  isCorsOriginDenied,
   type RemoteConnectionFailure,
 } from '../daemon/connection-diagnosis.js';
 import {
@@ -801,11 +802,7 @@ export function StandaloneAuth({
         } else if (response.status === 403) {
           const body: unknown = await response.json().catch(() => undefined);
           if (controllerRef.current !== controller) return;
-          const code =
-            typeof body === 'object' && body !== null
-              ? (body as { code?: unknown }).code
-              : undefined;
-          if (code === 'cors_origin_denied') {
+          if (isCorsOriginDenied(body)) {
             const retry = nextRemoteFailureRetry(
               'origin-denied',
               remoteFailureStepRef.current,

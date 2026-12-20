@@ -91,10 +91,18 @@ describe('configured MCP SDK v2 negotiation', () => {
     );
   });
 
-  it('keeps defaults, non-stdio, and explicit legacy configs on legacy', () => {
+  it('keeps defaults, SSE, TCP, SDK, and explicit legacy configs on legacy', () => {
     for (const config of [
       { httpUrl: 'https://example.com/mcp' },
-      { type: 'sdk' },
+      { httpUrl: 'https://example.com/mcp', versionNegotiation: 'legacy' },
+      { url: 'https://example.com/sse', versionNegotiation: 'auto' },
+      {
+        url: 'https://example.com/sse',
+        command: 'node',
+        versionNegotiation: 'auto',
+      },
+      { tcp: 'localhost:9000', command: 'node', versionNegotiation: 'auto' },
+      { type: 'sdk', versionNegotiation: 'auto' },
       { command: 'node', versionNegotiation: 'legacy' },
       { command: 'node' },
       // No probe time left once the fallback headroom is reserved.
@@ -128,6 +136,34 @@ describe('configured MCP SDK v2 negotiation', () => {
       probe: {
         timeoutMs: 8_000 - MCP_VERSION_NEGOTIATION_FALLBACK_HEADROOM_MS,
       },
+    });
+  });
+
+  it('negotiates Streamable HTTP servers that opt in, whatever else the config carries', () => {
+    for (const config of [
+      { httpUrl: 'https://example.com/mcp', versionNegotiation: 'auto' },
+      {
+        httpUrl: 'https://example.com/mcp',
+        url: 'https://example.com/sse',
+        command: 'node',
+        versionNegotiation: 'auto',
+      },
+    ]) {
+      // Half of the 5s remote discovery budget.
+      expect(mcpVersionNegotiationFor(config as MCPServerConfig)).toEqual({
+        mode: 'auto',
+        probe: { timeoutMs: 2_500 },
+      });
+    }
+    expect(
+      mcpVersionNegotiationFor({
+        httpUrl: 'https://example.com/mcp',
+        versionNegotiation: 'auto',
+        discoveryTimeoutMs: 30_000,
+      } as MCPServerConfig),
+    ).toEqual({
+      mode: 'auto',
+      probe: { timeoutMs: MCP_VERSION_NEGOTIATION_PROBE_TIMEOUT_MS },
     });
   });
 

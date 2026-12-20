@@ -221,7 +221,7 @@ it('shows blocked origins and allows one by merging it into the configured origi
   );
 });
 
-it('does not duplicate a blocked origin already present in the origins draft', async () => {
+it('ignores unsaved origin draft edits when allowing a blocked origin and reconciles the allowed origin into the draft', async () => {
   const status = {
     ...on,
     origins: ['https://existing.example'],
@@ -238,13 +238,39 @@ it('does not duplicate a blocked origin already present in the origins draft', a
       window.HTMLTextAreaElement.prototype,
       'value',
     )!.set!;
-    setter.call(textarea(), 'https://existing.example\nhttps://page.example');
+    setter.call(textarea(), 'https://draft.example');
     textarea().dispatchEvent(new Event('input', { bubbles: true }));
   });
   request.mockResolvedValueOnce(
     Response.json({
       ...status,
       origins: ['https://existing.example', 'https://page.example'],
+      rejectedOrigins: [],
+    }),
+  );
+  const allow = [...container.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Allow',
+  )!;
+  await act(async () => allow.click());
+  expect(JSON.parse(request.mock.calls[1][1].body)).toEqual({
+    origins: ['https://existing.example', 'https://page.example'],
+  });
+  expect(textarea().value).toBe('https://draft.example\nhttps://page.example');
+});
+
+it('does not duplicate a blocked origin already present in the applied origins', async () => {
+  const status = {
+    ...on,
+    origins: ['https://existing.example', 'https://page.example'],
+    rejectedOrigins: [
+      { origin: 'https://page.example', count: 2, lastSeenAt: 2000 },
+    ],
+  };
+  request.mockResolvedValueOnce(Response.json(status));
+  await mount();
+  request.mockResolvedValueOnce(
+    Response.json({
+      ...status,
       rejectedOrigins: [],
     }),
   );

@@ -17,7 +17,7 @@ import {
   readStateAsync,
   sameRepository,
   type AutofixPrState,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { expectedAutofixTask } from '../routes/pr-link-lifecycle.js';
 import type {
   WorkspaceRegistry,
