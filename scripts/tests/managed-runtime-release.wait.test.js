@@ -147,6 +147,87 @@ describe('waitForManagedRuntimeAsset', () => {
     expect(sleeps).toEqual([2_000]);
   });
 
+  it('still runs one final check after timer overshoot past the deadline and never sleeps with negative delay', async () => {
+    let now = 0;
+    const sleeps = [];
+    let calls = 0;
+    await expect(
+      waitForManagedRuntimeAsset('https://example.com/server.jar', jar, {
+        waitSeconds: 5,
+        fetchImpl: async () => {
+          calls += 1;
+          return new Response('', { status: 404 });
+        },
+        nowImpl: () => now,
+        sleepImpl: async (ms) => {
+          sleeps.push(ms);
+          now += ms + 7;
+        },
+        logger: () => {},
+      }),
+    ).rejects.toThrow(
+      'Release artifact not available (HTTP 404) at https://example.com/server.jar after waiting 5s.',
+    );
+    expect(sleeps).toEqual([2_000, 2_993]);
+    expect(calls).toBe(3);
+  });
+
+  it('aborts without sleeping when the initial 404 already exhausts the wait budget', async () => {
+    let now = 0;
+    const sleepImpl = vi.fn();
+    await expect(
+      waitForManagedRuntimeAsset('https://example.com/server.jar', jar, {
+        waitSeconds: 5,
+        fetchImpl: async () => {
+          now += 5_100;
+          return new Response('', { status: 404 });
+        },
+        nowImpl: () => now,
+        sleepImpl,
+        logger: () => {},
+      }),
+    ).rejects.toThrow('after waiting 5s.');
+    expect(sleepImpl).not.toHaveBeenCalled();
+  });
+
+  it('strips line breaks from logged and thrown URLs to prevent workflow command injection', async () => {
+    let now = 0;
+    const logs = [];
+    await expect(
+      waitForManagedRuntimeAsset(
+        'https://example.com/server.jar\n::error::forged',
+        jar,
+        {
+          waitSeconds: 2,
+          fetchImpl: async () => new Response('', { status: 404 }),
+          nowImpl: () => now,
+          sleepImpl: async (ms) => {
+            now += ms;
+          },
+          logger: (line) => logs.push(line),
+        },
+      ),
+    ).rejects.toThrow(
+      'Release artifact not available (HTTP 404) at https://example.com/server.jar::error::forged after waiting 2s.',
+    );
+    expect(logs).toHaveLength(1);
+    expect(logs[0]).not.toMatch(/[\r\n]/);
+  });
+
+  it('documents wait-seconds deadline behavior distinctly in --help output', () => {
+    const script = path.join(root, 'scripts/managed-runtime-release.js');
+    const result = spawnSync(process.execPath, [script, '--help'], {
+      encoding: 'utf8',
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain(
+      'Verify without replacing: --check-url HTTPS_URL --file PATH (prints present or missing).',
+    );
+    expect(result.stdout).toContain('--wait-seconds SECONDS');
+    expect(result.stdout).toContain('per-URL backoff window');
+    expect(result.stdout).toContain('exits non-zero');
+  });
+
   it.each([0, -1, 1.5, 601, Number.NaN])(
     'rejects invalid waitSeconds %s',
     async (waitSeconds) => {

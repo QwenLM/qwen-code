@@ -126,6 +126,7 @@ export async function waitForManagedRuntimeAsset(
       `--wait-seconds must be an integer between 1 and ${MAX_WAIT_SECONDS}.`,
     );
   }
+  const safeUrl = String(url).replace(/[\r\n]+/g, '');
   const deadlineMs = nowImpl() + waitSeconds * 1000;
   let nextDelayMs = INITIAL_RETRY_DELAY_MS;
   for (let attempt = 1; ; attempt += 1) {
@@ -136,12 +137,12 @@ export async function waitForManagedRuntimeAsset(
     const remainingMs = deadlineMs - nowImpl();
     if (remainingMs <= 0) {
       throw new Error(
-        `Release artifact not available (HTTP 404) at ${url} after waiting ${waitSeconds}s.`,
+        `Release artifact not available (HTTP 404) at ${safeUrl} after waiting ${waitSeconds}s.`,
       );
     }
     const delayMs = Math.min(nextDelayMs, remainingMs);
     logger(
-      `Waiting for ${url} (HTTP 404 on attempt ${attempt}; retrying in ${Math.ceil(delayMs / 1000)}s)...`,
+      `Waiting for ${safeUrl} (HTTP 404 on attempt ${attempt}; retrying in ${Math.ceil(delayMs / 1000)}s)...`,
     );
     await sleepImpl(delayMs);
     nextDelayMs = Math.min(nextDelayMs * 2, MAX_RETRY_DELAY_MS);
@@ -246,7 +247,10 @@ if (isMainModule(import.meta.url)) {
     });
     if (args.help) {
       console.log(
-        'Stage: --jar PATH --version VERSION --out-dir DIR\nVerify without replacing: --check-url HTTPS_URL --file PATH [--wait-seconds SECONDS] (prints present or missing).\nAuthenticated OSS: --check-oss OSS_URL --config PATH --file PATH.',
+        'Stage: --jar PATH --version VERSION --out-dir DIR\n' +
+          'Verify without replacing: --check-url HTTPS_URL --file PATH (prints present or missing).\n' +
+          'Wait until published: --check-url HTTPS_URL --file PATH --wait-seconds SECONDS (retries HTTP 404 across a per-URL backoff window, makes a final check at the deadline while allowing an in-flight download to finish under the per-request 300s timeout, prints present, or exits non-zero).\n' +
+          'Authenticated OSS: --check-oss OSS_URL --config PATH --file PATH.',
       );
     } else if (
       args.url &&
@@ -257,18 +261,19 @@ if (isMainModule(import.meta.url)) {
       !args.version &&
       !args.outDir
     ) {
-      const result = args.waitSeconds
-        ? await waitForManagedRuntimeAsset(args.url, args.file, {
-            waitSeconds: parseWaitSeconds(args.waitSeconds),
-          })
-        : await checkManagedRuntimeAsset(args.url, args.file);
+      const result =
+        args.waitSeconds !== undefined
+          ? await waitForManagedRuntimeAsset(args.url, args.file, {
+              waitSeconds: parseWaitSeconds(args.waitSeconds),
+            })
+          : await checkManagedRuntimeAsset(args.url, args.file);
       console.log(result);
     } else if (
       args.oss &&
       args.config &&
       args.file &&
       !args.url &&
-      !args.waitSeconds &&
+      args.waitSeconds === undefined &&
       !args.jar &&
       !args.version &&
       !args.outDir
@@ -281,7 +286,7 @@ if (isMainModule(import.meta.url)) {
       args.version &&
       args.outDir &&
       !args.url &&
-      !args.waitSeconds &&
+      args.waitSeconds === undefined &&
       !args.oss &&
       !args.config &&
       !args.file
