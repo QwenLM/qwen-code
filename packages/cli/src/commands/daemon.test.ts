@@ -128,43 +128,46 @@ describe('qwen daemon command', () => {
     );
   });
 
-  it('rejects repeated Conversations roots before spawning a daemon', async () => {
-    const tempDir = await fsp.mkdtemp(
-      path.join(os.tmpdir(), 'qwen-start-root-'),
-    );
-    const exitCode = process.exitCode;
-    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
-    vi.stubEnv('QWEN_HOME', tempDir);
-    vi.stubEnv('QWEN_RUNTIME_DIR', tempDir);
-    vi.mocked(spawn).mockClear();
-    try {
-      await yargs([])
-        .exitProcess(false)
-        .fail(false)
-        .command(daemonCommand)
-        .parseAsync([
-          'daemon',
-          'start',
-          '--workspace',
-          tempDir,
-          '--conversations-dir',
-          path.join(tempDir, 'root-a'),
-          '--conversations-dir',
-          path.join(tempDir, 'root-b'),
-        ]);
-
-      expect(process.exitCode).toBe(1);
-      expect(stderr.mock.calls.map(([text]) => String(text)).join('')).toBe(
-        'qwen daemon: pass --conversations-dir once.\n',
+  it.each(['--conversations-dir', '--scratch-root'])(
+    'rejects repeated %s values before spawning a daemon',
+    async (flag) => {
+      const tempDir = await fsp.mkdtemp(
+        path.join(os.tmpdir(), 'qwen-start-root-'),
       );
-      expect(spawn).not.toHaveBeenCalled();
-    } finally {
-      process.exitCode = exitCode;
-      stderr.mockRestore();
-      vi.unstubAllEnvs();
-      await fsp.rm(tempDir, { recursive: true, force: true });
-    }
-  });
+      const exitCode = process.exitCode;
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      vi.stubEnv('QWEN_HOME', tempDir);
+      vi.stubEnv('QWEN_RUNTIME_DIR', tempDir);
+      vi.mocked(spawn).mockClear();
+      try {
+        await yargs([])
+          .exitProcess(false)
+          .fail(false)
+          .command(daemonCommand)
+          .parseAsync([
+            'daemon',
+            'start',
+            '--workspace',
+            tempDir,
+            flag,
+            path.join(tempDir, 'root-a'),
+            flag,
+            path.join(tempDir, 'root-b'),
+          ]);
+
+        expect(process.exitCode).toBe(1);
+        expect(stderr.mock.calls.map(([text]) => String(text)).join('')).toBe(
+          `qwen daemon: pass ${flag} once.\n`,
+        );
+        expect(spawn).not.toHaveBeenCalled();
+      } finally {
+        process.exitCode = exitCode;
+        stderr.mockRestore();
+        vi.unstubAllEnvs();
+        await fsp.rm(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   describe('restart', () => {
     const cli = '/opt/qwen/index.js';
@@ -237,10 +240,11 @@ describe('qwen daemon command', () => {
       expect(result.stopArgs).toBeUndefined();
     });
 
-    it('preserves the recorded Conversations root over a changed restart environment', () => {
+    it('preserves the recorded scratch and Conversations roots on restart', () => {
       const conversationsDir = path.resolve('persistent', 'conversations root');
+      const scratchRoot = path.resolve('other', 'scratch root');
       const result = plan(
-        recorded({ conversationsDir }),
+        recorded({ conversationsDir, scratchRoot }),
         {},
         {
           QWEN_CONVERSATIONS_DIR: path.resolve('different-root'),
@@ -250,6 +254,9 @@ describe('qwen daemon command', () => {
       const optionIndex = result.startArgs!.indexOf('--conversations-dir');
       expect(optionIndex).toBeGreaterThan(-1);
       expect(result.startArgs![optionIndex + 1]).toBe(conversationsDir);
+      const scratchIndex = result.startArgs!.indexOf('--scratch-root');
+      expect(scratchIndex).toBeGreaterThan(-1);
+      expect(result.startArgs![scratchIndex + 1]).toBe(scratchRoot);
       expect(result.env?.['QWEN_CONVERSATIONS_DIR']).toBe(
         path.resolve('different-root'),
       );
@@ -266,6 +273,7 @@ describe('qwen daemon command', () => {
       );
       expect(result.error).toBeUndefined();
       expect(result.startArgs).not.toContain('--conversations-dir');
+      expect(result.startArgs).not.toContain('--scratch-root');
       expect(result.env?.['QWEN_CONVERSATIONS_DIR']).toBe(conversationsDir);
     });
 
@@ -749,20 +757,25 @@ describe('qwen daemon command', () => {
     ]);
   });
 
-  it('forwards the Conversations root as one argument when starting a daemon', () => {
+  it('forwards each root as one argument when starting a daemon', () => {
     const conversationsDir = path.resolve('persistent', 'conversations root');
+    const scratchRoot = path.resolve('other', 'scratch root');
     const { args } = buildDaemonStartArgs({
       entry: '/opt/qwen/index.js',
       port: 4170,
       hostname: '127.0.0.1',
       workspaces: ['/repo'],
       conversationsDir,
+      scratchRoot,
       web: true,
       requireAuth: false,
     });
     const optionIndex = args.indexOf('--conversations-dir');
     expect(optionIndex).toBeGreaterThan(-1);
     expect(args[optionIndex + 1]).toBe(conversationsDir);
+    const scratchIndex = args.indexOf('--scratch-root');
+    expect(scratchIndex).toBeGreaterThan(-1);
+    expect(args[scratchIndex + 1]).toBe(scratchRoot);
   });
 
   it('formats a start summary with the bound port', () => {
@@ -1070,6 +1083,7 @@ describe('qwen daemon command', () => {
     const dir = await fsp.mkdtemp(
       path.join(os.tmpdir(), 'qwen-managed-status-'),
     );
+    const dataDirectory = path.join(dir, 'managed-local-data');
     vi.stubEnv('QWEN_RUNTIME_DIR', dir);
     const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     vi.stubGlobal(
@@ -1080,9 +1094,10 @@ describe('qwen daemon command', () => {
       writeDaemonDiscovery({
         ...entry(4170).record,
         pid: process.pid,
+        scratchRoot: path.join(dir, 'scratch root'),
         managedLocal: {
           enabled: true,
-          dataDirectory: '/tmp/managed-local-data',
+          dataDirectory,
         },
       });
       writeDaemonDiscovery({
@@ -1103,10 +1118,11 @@ describe('qwen daemon command', () => {
         .map((line) => JSON.parse(line) as Record<string, unknown>);
       expect(
         rows.find((row) => row['port'] === 4170)?.['managedLocal'],
-      ).toEqual({ enabled: true, dataDirectory: '/tmp/managed-local-data' });
+      ).toEqual({ enabled: true, dataDirectory });
       const plain = rows.find((row) => row['port'] === 4171);
       expect(plain).toBeDefined();
       expect(Object.hasOwn(plain!, 'managedLocal')).toBe(false);
+      expect(Object.hasOwn(plain!, 'scratchRoot')).toBe(false);
 
       stdout.mockClear();
       await run([]);

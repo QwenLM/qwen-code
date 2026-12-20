@@ -116,6 +116,7 @@ describe('daemon discovery records', () => {
     const restartable = record({
       startupWorkspaces: ['/tmp/project'],
       conversationsDir: path.join(dir, 'Conversations'),
+      scratchRoot: path.join(dir, 'scratch root'),
       web: false,
       requireAuth: true,
     });
@@ -141,6 +142,20 @@ describe('daemon discovery records', () => {
       'daemon-4173.json',
     ]);
   });
+
+  it.each(['', 'relative/root', path.join(os.tmpdir(), 'scratch\0root'), 42])(
+    'rejects an invalid scratch root in a discovery record: %j',
+    (scratchRoot) => {
+      fs.writeFileSync(
+        path.join(dir, 'daemon-4170.json'),
+        JSON.stringify({ ...record(), scratchRoot }),
+      );
+      const { entries, invalid } = readDaemonDiscoveries(dir);
+      expect(entries).toEqual([]);
+      expect(invalid).toHaveLength(1);
+      expect(invalid[0].reason).toBe('invalid record');
+    },
+  );
 
   it.each(['', '.', 'relative/root', '~/Conversations', '/root\0suffix', 42])(
     'rejects an invalid Conversations root in a discovery record: %j',

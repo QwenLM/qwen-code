@@ -274,6 +274,7 @@ import type {
 } from './workflow-ancestor-trust.js';
 import {
   isManagedScratchChild,
+  prepareExplicitScratchRoot,
   prepareManagedScratchRoot,
   type ManagedScratchRoot,
   type WorkspaceRuntimeProvenance,
@@ -3787,6 +3788,19 @@ async function runQwenServeImpl(
         'multiple --workspace values require runQwenServe to construct one bridge per workspace.',
     );
   }
+
+  // The fast path can listen before building the runtime. Reject an invalid
+  // operator choice here, once restored registrations are also known.
+  const startupCwds = workspaceInputs.map((workspace) => workspace.cwd);
+  const explicitScratchRoot =
+    opts.scratchRoot !== undefined
+      ? prepareExplicitScratchRoot(
+          opts.scratchRoot,
+          startupCwds,
+          isReservedConversationWorkspace,
+        )
+      : undefined;
+
   // Canonicalize ONCE here so `/capabilities` and the POST /session
   // fallback (both via server.ts) AND the bridge agree on the same
   // path. Without this, server.ts and the bridge each compute
@@ -5122,10 +5136,12 @@ async function runQwenServeImpl(
     try {
       // Root acceptance is fail-closed and happens only after every startup
       // workspace (including restored registrations) has been resolved.
-      managedScratchRoot = prepareManagedScratchRoot(
-        path.join(core.Storage.getGlobalQwenDir(), 'scratch-workspaces'),
-        workspaceInputs.map((workspace) => workspace.cwd),
-      );
+      managedScratchRoot =
+        explicitScratchRoot ??
+        prepareManagedScratchRoot(
+          path.join(core.Storage.getGlobalQwenDir(), 'scratch-workspaces'),
+          startupCwds,
+        );
     } catch (err) {
       writeStderrLine(
         `qwen serve: managed scratch workspaces are unavailable: ${
@@ -11527,6 +11543,9 @@ async function runQwenServeImpl(
               .map((workspace) => workspace.cwd),
             primaryWorkspace: boundWorkspace,
             conversationsDir: liveConversationWorkspace.rootPath,
+            ...(explicitScratchRoot
+              ? { scratchRoot: explicitScratchRoot.canonicalRoot }
+              : {}),
             startedAt: new Date().toISOString(),
             auth: token ? 'bearer' : 'none',
             ...(generatedToken ? { tokenGenerated: true } : {}),

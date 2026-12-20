@@ -228,6 +228,16 @@ describe('serve command args', () => {
     );
   });
 
+  it('requires a single value for --scratch-root', () => {
+    expect(buildParser().parseSync([])['scratch-root']).toBeUndefined();
+    expect(() => buildParser().parseSync('--scratch-root')).toThrow(
+      /Not enough arguments/u,
+    );
+    expect(() =>
+      buildParser().parseSync('--scratch-root=/one --scratch-root /two'),
+    ).toThrow('pass --scratch-root once.');
+  });
+
   it.each([
     ['--conversations-dir', '/srv/a', '--conversations-dir', '/srv/b'],
     ['--conversations-dir=/srv/a', '--conversations-dir=/srv/b'],
@@ -269,6 +279,7 @@ describe('serve command args', () => {
       '--managed',
       '--workspace=/run/secrets',
       '--conversations-dir=/persistent/conversations',
+      '--scratch-root=/persistent/scratch',
       '--profile=hosted-harness',
       '--enable-session-shell',
       '--channel=telegram',
@@ -887,18 +898,19 @@ describe('serve rate limit env parsing', () => {
     expect(options).not.toHaveProperty('maxJournalBytes');
   });
 
-  it('forwards the explicit Conversations root to runQwenServe', async () => {
+  it('forwards independent Conversations and scratch roots to runQwenServe', async () => {
     process.env['QWEN_CONVERSATIONS_DIR'] = '/environment/conversations';
     mockRunQwenServe.mockResolvedValueOnce({
       url: 'http://127.0.0.1:4170/',
       webShellMounted: false,
     });
     await startServeHandlerWithArgs(
-      '--conversations-dir "/persistent/Qwen Conversations" --no-web',
+      '--conversations-dir "/persistent/Qwen Conversations" --scratch-root "/other/Qwen scratch" --no-web',
     );
     expect(mockRunQwenServe).toHaveBeenCalledWith(
       expect.objectContaining({
         conversationsDir: '/persistent/Qwen Conversations',
+        scratchRoot: '/other/Qwen scratch',
       }),
       expect.anything(),
     );

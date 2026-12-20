@@ -75,6 +75,7 @@ export interface ServeArgs {
   'max-journal-bytes'?: number;
   workspace?: string | string[];
   'conversations-dir'?: string;
+  'scratch-root'?: string;
   'memory-project-scope'?: MemoryProjectScope;
   'require-auth': boolean;
   'enable-session-shell': boolean;
@@ -148,6 +149,8 @@ export interface ServeOptions {
   port: number;
   /** Launcher-owned Conversations working root, fixed until daemon restart. */
   conversationsDir?: string;
+  /** Private parent for daemon-created scratch workspaces, fixed at launch. */
+  scratchRoot?: string;
   /** Runtime OpenAI API log directory forwarded to lifecycle housekeeping. */
   openaiLoggingDir?: string;
   /** Deployment boundary for provider selection and exposed surfaces. */

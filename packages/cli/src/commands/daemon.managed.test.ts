@@ -426,6 +426,7 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         hostname: '127.0.0.1',
         workspaces: ['/repo/a', '/repo/b'],
         conversationsDir: '/srv/conversations',
+        scratchRoot: '/srv/scratch',
         web: true,
         requireAuth: true,
         managed: true,
@@ -447,6 +448,8 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         'auto-edit',
         '--conversations-dir',
         '/srv/conversations',
+        '--scratch-root',
+        '/srv/scratch',
         '--workspace',
         '/repo/a',
         '--workspace',
@@ -459,13 +462,14 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       expect(emittedFlags).not.toContain('--no-web');
     });
 
-    it('emits --managed-only without --workspace or --conversations-dir', () => {
+    it('omits workspace, Conversations and scratch roots for --managed-only', () => {
       const { args } = buildDaemonStartArgs({
         entry: '/usr/local/bin/qwen',
         port: 4176,
         hostname: '127.0.0.1',
         workspaces: ['/ignored'],
         conversationsDir: '/ignored-conv',
+        scratchRoot: '/ignored-scratch',
         web: true,
         requireAuth: false,
         managed: true,
@@ -489,6 +493,7 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       ]);
       expect(args).not.toContain('--workspace');
       expect(args).not.toContain('--conversations-dir');
+      expect(args).not.toContain('--scratch-root');
     });
 
     it('preserves QWEN_MANAGED_LOCAL_DB_* while stripping parent session/worker and private markers', () => {
@@ -563,6 +568,8 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
   describe('daemon status managed-local markers', () => {
     it('renders [managed-local] and [managed-local:only] markers and includes full managedLocal in JSON', async () => {
       const root = await makeTempDir('qwen-managed-status-only-');
+      const dualData = path.join(root, 'dual-data');
+      const onlyData = path.join(root, 'only-data');
       vi.stubEnv('QWEN_RUNTIME_DIR', root);
       mockedProcessLiveness.alivePids.add(process.pid);
       vi.stubGlobal(
@@ -574,9 +581,10 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         makeManagedRecord({
           pid: process.pid,
           port: 4170,
+          scratchRoot: path.join(root, 'scratch root'),
           managedLocal: {
             enabled: true,
-            dataDirectory: '/tmp/dual-data',
+            dataDirectory: dualData,
             approvalMode: 'default',
           },
         }),
@@ -587,7 +595,7 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
           port: 4171,
           managedLocal: {
             enabled: true,
-            dataDirectory: '/tmp/only-data',
+            dataDirectory: onlyData,
             approvalMode: 'auto-edit',
             managedOnly: true,
           },
@@ -603,9 +611,14 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(rows.find((r) => r['port'] === 4170)?.['managedLocal']).toEqual({
+        enabled: true,
+        dataDirectory: dualData,
+        approvalMode: 'default',
+      });
       expect(rows.find((r) => r['port'] === 4171)?.['managedLocal']).toEqual({
         enabled: true,
-        dataDirectory: '/tmp/only-data',
+        dataDirectory: onlyData,
         approvalMode: 'auto-edit',
         managedOnly: true,
       });
@@ -626,6 +639,7 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
         workspaces: ['/legacy/ignored'],
         startupWorkspaces: undefined,
         conversationsDir: '/ignored/conv',
+        scratchRoot: '/ignored/scratch',
         managedLocal: {
           enabled: true,
           dataDirectory: '/srv/only-data',
