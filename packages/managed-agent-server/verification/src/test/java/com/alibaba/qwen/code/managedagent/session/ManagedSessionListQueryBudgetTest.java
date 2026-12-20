@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -11,12 +12,15 @@ import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.PublicSession;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSession;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
+import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedMcpSettings;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry.RegisteredExternalStorage;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.flywaydb.core.Flyway;
@@ -24,6 +28,7 @@ import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -31,10 +36,12 @@ import java.time.Clock;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -57,7 +64,7 @@ class ManagedSessionListQueryBudgetTest {
         assertThat(large.webShellDefinitionQueries).isEqualTo(1);
         assertThat(large.webShellMcpQueries).isEqualTo(1);
         assertThat(large.webShellReceiptQueries).isEqualTo(1);
-        assertThat(large.webShellLineageQueries).isEqualTo(2);
+        assertThat(large.webShellLineageQueries).isEqualTo(1);
 
         assertThat(small.publicSessions).hasSize(7);
         assertThat(large.publicSessions).hasSize(21);
@@ -93,6 +100,18 @@ class ManagedSessionListQueryBudgetTest {
                     assertThat(error.getStatus()).isEqualTo(404);
                     assertThat(error.getCode()).isEqualTo("session_not_found");
                 });
+
+        String foreignTenant = UUID.randomUUID().toString();
+        String foreignSession = fixture.store.insertSessionCommand(foreignTenant,
+                "CREATE_SESSION", "foreign-" + UUID.randomUUID(), "digest",
+                "qwen-code", null, "foreign", List.of(), null).sessionId();
+        fixture.store.appendPublicEventIfAbsent(foreignTenant, foreignSession, "turn-1",
+                "test.progress", Map.of("step", 1), false, "src-foreign");
+        assertThatThrownBy(() -> fixture.store.findEvents(tenant, foreignSession, 0, 100))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(404);
+                    assertThat(error.getCode()).isEqualTo("session_not_found");
+                });
     }
 
     @Test
@@ -111,8 +130,12 @@ class ManagedSessionListQueryBudgetTest {
 
         var recordA = fixture.store.requireSession(tenantA, sessionA);
         var recordB = fixture.store.requireSession(tenantB, sessionB);
-        assertThat(fixture.store.planModeSupportedSessions(List.of(recordA, recordB)))
+        Map<String, SessionLineage> lineagesB =
+                fixture.store.findChildLineages(tenantB, List.of(sessionB));
+        assertThat(fixture.store.planModeSupportedSessions(tenantA, List.of(recordA, recordB), Map.of()))
                 .containsExactly(sessionA);
+        assertThat(fixture.store.planModeSupportedSessions(tenantB, List.of(recordB), lineagesB))
+                .isEmpty();
     }
 
     @Test
@@ -137,16 +160,128 @@ class ManagedSessionListQueryBudgetTest {
 
         var recordA = fixture.store.requireSession(tenantA, shared);
         var recordB = fixture.store.requireSession(tenantB, shared);
-        // tenantA's root stays supported; tenantB's child row must not leak across the
-        // tenant predicate and demote tenantA's root to a child.
-        assertThat(fixture.store.planModeSupportedSessions(List.of(recordA, recordB)))
+        Map<String, SessionLineage> lineagesA = fixture.store.findChildLineages(tenantA, List.of(shared));
+        Map<String, SessionLineage> lineagesB = fixture.store.findChildLineages(tenantB, List.of(shared));
+        // Each call is scoped to one tenant: tenantA's root stays supported, while
+        // tenantB's child row and any foreign-tenant record are never reported.
+        assertThat(fixture.store.planModeSupportedSessions(tenantA, List.of(recordA, recordB), lineagesA))
                 .containsExactly(shared);
-        assertThat(fixture.store.planModeSupportedSessions(List.of(recordB, recordA)))
+        assertThat(fixture.store.planModeSupportedSessions(tenantA, List.of(recordB), lineagesA)).isEmpty();
+        assertThat(fixture.store.planModeSupportedSessions(tenantB, List.of(recordB), lineagesB)).isEmpty();
+        assertThat(fixture.store.planModeSupportedSessions(tenantB, List.of(recordA), lineagesB)).isEmpty();
+    }
+
+    @Test
+    void planModeSupportedSessionsFailsClosedWhenPinnedDefinitionDrifts() throws Exception {
+        Fixture fixture = new Fixture();
+        String tenant = UUID.randomUUID().toString();
+        fixture.createWorkspace(tenant);
+        String agent = fixture.createDefinition(tenant, "agent-pinned", shellDefinition());
+        String sessionId = fixture.createWorkspaceSession(tenant, agent);
+        var record = fixture.store.requireSession(tenant, sessionId);
+        String digest = fixture.jdbc.queryForObject(
+                "SELECT digest FROM ma_agent_definition WHERE tenant_id = ? AND agent_id = ?",
+                String.class, tenant, agent);
+
+        fixture.jdbc.update("UPDATE ma_agent_definition SET digest = ? WHERE tenant_id = ? AND agent_id = ?",
+                "0".repeat(64), tenant, agent);
+        assertThatThrownBy(() -> fixture.store.planModeSupportedSessions(
+                tenant, List.of(record), Map.of()))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("hosted_agent_definition_conflict");
+                });
+
+        fixture.jdbc.update("UPDATE ma_agent_definition SET digest = ?, definition_json = '{}'"
+                + " WHERE tenant_id = ? AND agent_id = ?", digest, tenant, agent);
+        assertThatThrownBy(() -> fixture.store.planModeSupportedSessions(
+                tenant, List.of(record), Map.of()))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("hosted_agent_definition_conflict");
+                });
+
+        fixture.jdbc.update("DELETE FROM ma_agent_definition WHERE tenant_id = ? AND agent_id = ?",
+                tenant, agent);
+        assertThatThrownBy(() -> fixture.store.planModeSupportedSessions(
+                tenant, List.of(record), Map.of()))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(404);
+                    assertThat(error.getCode()).isEqualTo("agent_not_found");
+                });
+    }
+
+    @Test
+    void planModeSupportedSessionsScopesPinnedAndMcpReadsPerTenant() throws Exception {
+        Fixture fixture = new Fixture();
+        String tenantA = UUID.randomUUID().toString();
+        String tenantB = UUID.randomUUID().toString();
+        fixture.createWorkspace(tenantA);
+        fixture.createWorkspace(tenantB);
+        fixture.createDefinition(tenantA, "shared-agent", shellDefinition());
+        fixture.createDefinition(tenantB, "shared-agent", hookDefinition());
+        String shared = fixture.createWorkspaceSession(tenantA, "shared-agent");
+        String tenantBSession = fixture.createWorkspaceSession(tenantB, "shared-agent");
+        fixture.jdbc.update("UPDATE ma_session SET session_id = ? WHERE tenant_id = ? AND session_id = ?",
+                shared, tenantB, tenantBSession);
+        fixture.jdbc.update("UPDATE ma_event_stream SET session_id = ? WHERE tenant_id = ? AND session_id = ?",
+                shared, tenantB, tenantBSession);
+        fixture.insertValidMcpSettings(tenantB, shared);
+
+        var recordA = fixture.store.requireSession(tenantA, shared);
+        var recordB = fixture.store.requireSession(tenantB, shared);
+        assertThat(fixture.store.planModeSupportedSessions(tenantA, List.of(recordA), Map.of()))
                 .containsExactly(shared);
-        // Both records carry one id, so the set above cannot say which tenant was
-        // accepted. Query tenantB alone: its child row must support nothing, which
-        // also fails if the roots filter is inverted to accept children.
-        assertThat(fixture.store.planModeSupportedSessions(List.of(recordB))).isEmpty();
+        assertThat(fixture.store.planModeSupportedSessions(tenantB, List.of(recordB), Map.of())).isEmpty();
+    }
+
+    @Test
+    void planModeSupportedSessionsFailsClosedOnCorruptMcpSettings() throws Exception {
+        Fixture fixture = new Fixture();
+        String tenant = UUID.randomUUID().toString();
+        fixture.createWorkspace(tenant);
+        String sessionId = fixture.createWorkspaceSession(tenant, "qwen-code");
+        fixture.insertValidMcpSettings(tenant, sessionId);
+        var record = fixture.store.requireSession(tenant, sessionId);
+        fixture.jdbc.update("UPDATE ma_resource SET sha256 = ? WHERE tenant_id = ? AND session_id = ?",
+                "0".repeat(64), tenant, sessionId);
+        assertThatThrownBy(() -> fixture.store.planModeSupportedSessions(
+                tenant, List.of(record), Map.of()))
+                .isInstanceOf(ManagedExtensionRecords.InvalidRecordException.class);
+    }
+
+    @Test
+    void fixtureTransactionsRollBackJdbcWrites() {
+        Fixture fixture = new Fixture();
+        String tenant = UUID.randomUUID().toString();
+        assertThatThrownBy(() -> fixture.tx.executeWithoutResult(status -> {
+            fixture.jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'tx-probe', 'qwen-code', 1, 1)", tenant);
+            throw new IllegalStateException("rollback");
+        })).isInstanceOf(IllegalStateException.class);
+        assertThat(fixture.jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session WHERE tenant_id = ? AND session_id = 'tx-probe'",
+                Integer.class, tenant)).isZero();
+    }
+
+    private static Map<String, Object> shellDefinition() {
+        return Map.of(
+                "model", Map.of(),
+                "instructions", "",
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", "hosted-workspace-shell/1")),
+                "permission_policy", Map.of("approval_mode", "default"));
+    }
+
+    private static Map<String, Object> hookDefinition() {
+        return Map.of(
+                "model", Map.of(),
+                "instructions", "",
+                "tools", List.of(Map.of("type", "hosted_profile", "profile", "hosted-workspace-shell/1")),
+                "permission_policy", Map.of("approval_mode", "default"),
+                "hook_catalog", Map.of(
+                        "catalog_id", "review",
+                        "catalog_revision", 1,
+                        "definition_digest", "c".repeat(64)));
     }
 
     private PageAudit auditMixedPage(int repeats) throws Exception {
@@ -223,7 +358,7 @@ class ManagedSessionListQueryBudgetTest {
             boolean expectPlan = "plain_root".equals(kind)
                     || "ext_pkg_root".equals(kind)
                     || "clean_def_root".equals(kind);
-            boolean expectChildAgents = !isChild && !"ext_pkg_root".equals(kind);
+            boolean expectChildAgents = !isChild;
             assertThat(row.planModeSupported()).as("planMode for %s", kind).isEqualTo(expectPlan);
             assertThat(row.capabilities().childAgents()).as("childAgents for %s", kind).isEqualTo(expectChildAgents);
             assertThat(row.capabilities().workspaceTurns()).as("workspaceTurns for %s", kind).isEqualTo(!isChild);
@@ -237,7 +372,7 @@ class ManagedSessionListQueryBudgetTest {
         long publicLineage = fixture.ledger.count("parent_session_id is not null");
         for (PublicSession row : publicPage) {
             String kind = kinds.get(row.id());
-            boolean expectChildAgents = !"child".equals(kind) && !"ext_pkg_root".equals(kind);
+            boolean expectChildAgents = !"child".equals(kind);
             assertThat(row.capabilities().childAgents()).as("public childAgents for %s", kind)
                     .isEqualTo(expectChildAgents);
         }
@@ -273,14 +408,24 @@ class ManagedSessionListQueryBudgetTest {
                     + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE;LOCK_TIMEOUT=10000");
             Flyway.configure().dataSource(raw).locations("classpath:db/managed-schema").load().migrate();
             ledger = new Issue13181QueryBudgetTest.QueryLedger(raw);
-            jdbc = new ManagedSchemaJdbcTemplate(ledger.dataSource());
-            tx = new TransactionTemplate(new DataSourceTransactionManager(ledger.dataSource()));
+            var dataSource = ledger.dataSource();
+            jdbc = new ManagedSchemaJdbcTemplate(dataSource);
+            tx = new TransactionTemplate(new DataSourceTransactionManager(dataSource));
             JdbcManagedWorkspaceRegistry registry = new JdbcManagedWorkspaceRegistry(jdbc);
             definitions = new JdbcManagedAgentDefinitionStore(jdbc, DIGESTS);
             ManagedAgentProperties properties = new ManagedAgentProperties();
             properties.getHarness().setWorkspaceFilesEnabled(true);
             properties.getHarness().setWorkspaceShellEnabled(true);
+            properties.getRuntimeBroker().setExternalProviderId("provider");
             properties.setDefinitionToolProfiles(List.of("hosted-workspace-shell/1", "hosted-workspace-files/1"));
+            ExternalStorageRegistrationStore registrations = mock(ExternalStorageRegistrationStore.class);
+            when(registrations.find(anyString(), anyString())).thenReturn(Optional.of(
+                    new RegisteredExternalStorage("provider", "physical", 1,
+                            "workspace", "/alias", "/mount", null, "workspace")));
+            ReflectionTestUtils.setField(registry, "properties", properties);
+            ReflectionTestUtils.setField(registry, "externalRegistrations", registrations);
+            ReflectionTestUtils.setField(registry, "externalPackageChildrenActivation",
+                    (java.util.function.BooleanSupplier) () -> true);
             store = VerificationFixtures.managedAgentStore(jdbc, JSON, Clock.systemUTC(), ignored -> {},
                     registry, properties, new SdkHarnessRules(), definitions, null);
             when(harness.isWorkspaceFilesAvailable()).thenReturn(true);

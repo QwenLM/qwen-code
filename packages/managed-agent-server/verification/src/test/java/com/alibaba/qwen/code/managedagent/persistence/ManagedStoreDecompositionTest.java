@@ -109,7 +109,7 @@ class ManagedStoreDecompositionTest {
                 replayWorkspaceSessionCommand/4::REQUIRED:DEFAULT:false
                 insertChildSessionCommand/8::REQUIRED:DEFAULT:false insertChildSessionCommand/9::REQUIRED:DEFAULT:false findChildWorkspaceCwd/3:-
                 insertPublicChildSessionCommand/9::REQUIRED:DEFAULT:false replayChildSessionCommand/4::REQUIRED:DEFAULT:false findChildLineage/2:- findChildLineages/2:-
-                workspaceSessionOptions/2::REQUIRED:DEFAULT:false supportsPlanMode/1:- planModeSupportedSessions/1:- hasMcpServers/1:-
+                workspaceSessionOptions/2::REQUIRED:DEFAULT:false supportsPlanMode/1:- planModeSupportedSessions/3:- hasMcpServers/1:-
                 externalPackageChildMcpServers/3:-
                 requireMcpManagement/4::REQUIRED:DEFAULT:false requireIdleForUserShell/3::REQUIRED:DEFAULT:false requireMcpSettingsCommit/3::MANDATORY:DEFAULT:false requireExtensionManagement/5::REQUIRED:DEFAULT:false canApplyExtensions/1:-
                 requireConfigurationCommit/4::MANDATORY:DEFAULT:false insertTurnCommand/7::REQUIRED:DEFAULT:false insertTurnCommand/8::REQUIRED:DEFAULT:false
@@ -233,7 +233,7 @@ class ManagedStoreDecompositionTest {
                 "findDispatchable/1:-", "findRuntimeRecoveryParked/1:-", "findPullHeldCancels/1:-", "databaseNow/0:-",
                 "isHarnessSettledPrompt/3:-",
                 "findLeasedTurn/3:-", "actionParkingMetrics/0:-",
-                "supportsPlanMode/1:-", "planModeSupportedSessions/1:-", "hasMcpServers/1:-", "canApplyExtensions/1:-",
+                "supportsPlanMode/1:-", "planModeSupportedSessions/3:-", "hasMcpServers/1:-", "canApplyExtensions/1:-",
                 "workspaceFilesEnabled/0:-", "workspaceShellEnabled/0:-",
                 "contextCompressionState/2:-", "contextCompressionStates/2:-",
                 "contextCompressionRequest/3:-", "findContextCompressions/1:-",

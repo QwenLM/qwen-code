@@ -30,6 +30,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -66,7 +67,8 @@ class ManagedAgentSessionCapabilitiesTest {
         when(store.sessionsWithExecutionRegistryFacts(eq("tenant"), any())).thenReturn(Set.of("session"));
         when(store.findApprovalOwners("tenant", "actor", List.of("session")))
                 .thenReturn(owner ? Set.of("session") : Set.of());
-        when(store.planModeSupportedSessions(List.of(session))).thenReturn(Set.of("session"));
+        when(store.planModeSupportedSessions(eq("tenant"), eq(List.of(session)), anyMap()))
+                .thenReturn(Set.of("session"));
         when(store.requireSession("tenant", "session")).thenReturn(session);
         when(store.listSessions("tenant", "actor", null, null, 10, "all"))
                 .thenReturn(new SessionPage(List.of(session), false));
@@ -184,9 +186,10 @@ class ManagedAgentSessionCapabilitiesTest {
                 .thenReturn(Set.of("supported", "excluded"));
         when(store.findApprovalOwners(eq("tenant"), eq("actor"), anyList()))
                 .thenAnswer(call -> new HashSet<String>(call.getArgument(2)));
-        when(store.planModeSupportedSessions(anyList()))
+        when(store.findChildLineages(eq("tenant"), anyList())).thenReturn(Map.of());
+        when(store.planModeSupportedSessions(eq("tenant"), anyList(), anyMap()))
                 .thenAnswer(call -> {
-                    List<SessionRecord> candidates = call.getArgument(0);
+                    List<SessionRecord> candidates = call.getArgument(1);
                     return candidates.stream()
                             .filter(WorkspaceToolProfiles::supportsApprovalSelection)
                             .map(SessionRecord::sessionId)

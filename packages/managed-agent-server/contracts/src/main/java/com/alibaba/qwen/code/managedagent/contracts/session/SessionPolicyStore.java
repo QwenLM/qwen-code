@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeRes
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 
@@ -44,11 +45,17 @@ public interface SessionPolicyStore {
 
     public default boolean supportsPlanMode(SessionRecord session) { return false; }
 
-    /** Sessions from the given list that support Plan mode. */
-    public default Set<String> planModeSupportedSessions(List<SessionRecord> sessions) {
+    /**
+     * Sessions belonging to {@code tenantId} that support Plan mode.
+     * {@code childLineages} is the caller's child-lineage map for the same
+     * sessions, keyed by session id; callers must not mix tenants in one call.
+     */
+    public default Set<String> planModeSupportedSessions(String tenantId,
+            List<SessionRecord> sessions,
+            Map<String, SessionLineage> childLineages) {
         Set<String> supported = new HashSet<>();
         for (SessionRecord session : sessions) {
-            if (supportsPlanMode(session)) {
+            if (tenantId.equals(session.tenantId()) && supportsPlanMode(session)) {
                 supported.add(session.sessionId());
             }
         }

@@ -1845,8 +1845,20 @@ public class ManagedAgentService implements UserMessagePolicy {
                 .filter(session -> session.publicChildAgentsVersion() == 1)
                 .map(SessionRecord::sessionId).toList();
         boolean publicChildAgentsSupported = !publicChildIds.isEmpty() && harness.supportsPublicChildAgents();
-        Map<String, StoreModels.SessionLineage> childLineages = publicChildIds.isEmpty()
-                ? Map.of() : store.findChildLineages(tenantId, publicChildIds);
+        List<SessionRecord> planModeEligible = harness.supportsPlanMode()
+                ? sessions.stream()
+                        .filter(session -> session.deletedAt() == null
+                                && approvalSupported
+                                && WorkspaceToolProfiles.supportsApprovalSelection(session)
+                                && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
+                                && lifecycleOwners.contains(session.sessionId())
+                                && mayChangeContext(session, contextShaped, grants, executable))
+                        .toList()
+                : List.of();
+        List<String> lineageIds = Stream.concat(publicChildIds.stream(),
+                planModeEligible.stream().map(SessionRecord::sessionId)).distinct().toList();
+        Map<String, StoreModels.SessionLineage> childLineages = lineageIds.isEmpty()
+                ? Map.of() : store.findChildLineages(tenantId, lineageIds);
         List<String> externalPackageCandidateIds = publicChildAgentsSupported
                 ? sessions.stream()
                         .filter(session -> session.publicChildAgentsVersion() == 1
@@ -1858,17 +1870,12 @@ public class ManagedAgentService implements UserMessagePolicy {
         Set<String> externalPackageAdmissions = externalPackageCandidateIds.isEmpty()
                 ? Set.of() : store.externalPackageChildAdmissions(tenantId, externalPackageCandidateIds);
         Map<ContextBinding, Boolean> externalPackageAllowed = new HashMap<>();
-        List<SessionRecord> planModeCandidates = sessions.stream()
-                .filter(session -> session.deletedAt() == null
-                        && approvalSupported
-                        && WorkspaceToolProfiles.supportsApprovalSelection(session)
-                        && (session.agentDefinitionDigest() == null || definitionApprovalSupported)
-                        && lifecycleOwners.contains(session.sessionId())
-                        && !(session.publicChildAgentsVersion() == 1 && childLineages.containsKey(session.sessionId()))
-                        && mayChangeContext(session, contextShaped, grants, executable))
+        List<SessionRecord> planModeCandidates = planModeEligible.stream()
+                .filter(session -> !(session.publicChildAgentsVersion() == 1
+                        && childLineages.containsKey(session.sessionId())))
                 .toList();
         Set<String> planModeSupported = !planModeCandidates.isEmpty() && harness.supportsPlanMode()
-                ? store.planModeSupportedSessions(planModeCandidates)
+                ? store.planModeSupportedSessions(tenantId, planModeCandidates, childLineages)
                 : Set.of();
         return sessions.stream()
                 .map(session -> webShellSession(session,

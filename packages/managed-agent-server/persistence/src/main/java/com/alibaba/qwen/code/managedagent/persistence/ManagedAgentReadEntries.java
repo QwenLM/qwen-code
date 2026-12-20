@@ -314,8 +314,9 @@ class ManagedAgentReadEntries {
     }
 
     public boolean supportsPlanMode(SessionRecord session) { return sessionPolicies.supportsPlanMode(session); }
-    public Set<String> planModeSupportedSessions(List<SessionRecord> sessions) {
-        return sessionPolicies.planModeSupportedSessions(sessions);
+    public Set<String> planModeSupportedSessions(String tenantId, List<SessionRecord> sessions,
+            Map<String, SessionLineage> childLineages) {
+        return sessionPolicies.planModeSupportedSessions(tenantId, sessions, childLineages);
     }
     public boolean hasMcpServers(SessionRecord session) { return sessionPolicies.hasMcpServers(session); }
     public boolean canApplyExtensions(SessionRecord session) { return sessionPolicies.canApplyExtensions(session); }

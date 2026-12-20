@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionOptions;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -160,8 +161,10 @@ final class AgentSessionPolicies {
         return SessionPlanMode.supportsPlanMode(sessionQueries, definitions, jdbc, session);
     }
 
-    Set<String> planModeSupportedSessions(List<SessionRecord> sessions) {
-        return SessionPlanMode.planModeSupportedSessions(sessionQueries, definitions, jdbc, sessions);
+    Set<String> planModeSupportedSessions(String tenantId, List<SessionRecord> sessions,
+            Map<String, SessionLineage> childLineages) {
+        return SessionPlanMode.planModeSupportedSessions(definitions, jdbc,
+                tenantId, sessions, childLineages);
     }
 
     // Called only for a new admission; a retry has already replayed and
