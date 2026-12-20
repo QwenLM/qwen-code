@@ -10,11 +10,15 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.jar.JarInputStream;
+import java.util.jar.Manifest;
 import java.util.zip.ZipFile;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class ManagedAgentPackagingIT {
+    private static final String AOT_INITIALIZER_CLASS =
+            "com/alibaba/qwen/code/managedagent/ManagedAgentServerApplication__ApplicationContextInitializer.class";
+
     @TempDir
     Path directory;
     @Test
@@ -23,6 +27,11 @@ class ManagedAgentPackagingIT {
         try (var library = new ZipFile(Path.of(prefix + ".jar").toFile())) {
             assertThat(library.getEntry("application.yml")).isNull();
             assertThat(library.getEntry("application-managed-local.yml")).isNull();
+            assertThat(library.getEntry(AOT_INITIALIZER_CLASS)).isNull();
+            assertThat(library.stream().map(entry -> entry.getName()))
+                    .as("library JAR must not contain Spring AOT or native-image artifacts")
+                    .noneMatch(name -> name.startsWith("META-INF/native-image/")
+                            || name.contains("$$SpringCGLIB$$"));
         }
         for (String classifier : List.of("exec")) {
             try (var executable = new ZipFile(Path.of(prefix + "-" + classifier + ".jar").toFile())) {
@@ -32,6 +41,25 @@ class ManagedAgentPackagingIT {
                 assertThat(executable.stream().map(entry -> entry.getName()))
                         .as(classifier + " runtime libraries")
                         .noneMatch(name -> name.startsWith("BOOT-INF/lib/lombok-"));
+                var manifestEntry = executable.getEntry("META-INF/MANIFEST.MF");
+                assertThat(manifestEntry).isNotNull();
+                Manifest manifest;
+                try (var in = executable.getInputStream(manifestEntry)) {
+                    manifest = new Manifest(in);
+                }
+                boolean expectAot = Boolean.parseBoolean(
+                        System.getProperty("managed.artifact.expectAot", "false"));
+                boolean aotDeclared = "true".equalsIgnoreCase(
+                        manifest.getMainAttributes().getValue("Qwen-Managed-Local-Aot"));
+                assertThat(aotDeclared)
+                        .as("Qwen-Managed-Local-Aot manifest entry vs managed.artifact.expectAot")
+                        .isEqualTo(expectAot);
+                var aotInitializer = executable.getEntry("BOOT-INF/classes/" + AOT_INITIALIZER_CLASS);
+                if (expectAot) {
+                    assertThat(aotInitializer).as("AOT initializer when -Pmanaged-local-aot is active").isNotNull();
+                } else {
+                    assertThat(aotInitializer).as("AOT initializer in default non-AOT build").isNull();
+                }
             }
         }
     }

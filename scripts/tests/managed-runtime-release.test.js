@@ -546,7 +546,9 @@ describe('Managed runtime publication gates', () => {
     ).run;
     expect(verification).toContain('-DforkCount=1');
     expect(verification).toContain('-DreuseForks=false');
-    expect(verification).toContain('clean verify -Pcentral-release');
+    expect(verification).toContain(
+      'clean verify -Pcentral-release,managed-local-aot',
+    );
     expect(verification).not.toMatch(
       /-D(?:test=|groups=|excludedGroups=|skipTests|maven\.test\.(?:skip|failure\.ignore)|surefire\.(?:includes|excludes|rerunFailingTestsCount))/,
     );
@@ -645,6 +647,11 @@ describe('Managed runtime publication gates', () => {
       '<classifier>exec</classifier>',
       '<classifier>exec</classifier>',
     ]);
+    expect(serverPom).toContain('<id>managed-local-aot</id>');
+    expect(serverPom).toContain('<goal>process-aot</goal>');
+    expect(serverPom).toContain(
+      '<Qwen-Managed-Local-Aot>true</Qwen-Managed-Local-Aot>',
+    );
   });
 });
 

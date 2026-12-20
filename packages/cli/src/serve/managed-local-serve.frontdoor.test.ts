@@ -599,4 +599,161 @@ describe('runManagedLocalServe front-door parity', () => {
       await rm(directory, { recursive: true, force: true });
     }
   });
+
+  it('passes -Dspring.aot.enabled=true for AOT-built server JARs and falls back when telemetry is enabled', async () => {
+    const buildStoredZip = (
+      entries: ReadonlyArray<{ name: string; content: string }>,
+    ): Buffer => {
+      const locals: Buffer[] = [];
+      const centrals: Buffer[] = [];
+      let offset = 0;
+      for (const entry of entries) {
+        const name = Buffer.from(entry.name, 'utf8');
+        const data = Buffer.from(entry.content, 'utf8');
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt32LE(data.length, 18);
+        local.writeUInt32LE(data.length, 22);
+        local.writeUInt16LE(name.length, 26);
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt32LE(data.length, 20);
+        central.writeUInt32LE(data.length, 24);
+        central.writeUInt16LE(name.length, 28);
+        central.writeUInt32LE(offset, 42);
+        locals.push(local, name, data);
+        centrals.push(central, name);
+        offset += local.length + name.length + data.length;
+      }
+      const cd = Buffer.concat(centrals);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(cd.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...locals, cd, eocd]);
+    };
+
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-aot-launch-')),
+    );
+    const aotJar = path.join(directory, 'server.jar');
+    await mkdir(path.join(directory, 'logs'));
+    await writeFile(
+      aotJar,
+      buildStoredZip([
+        {
+          name: 'META-INF/MANIFEST.MF',
+          content:
+            'Manifest-Version: 1.0\r\nQwen-Managed-Local-Aot: true\r\n\r\n',
+        },
+        {
+          name: 'BOOT-INF/classes/com/alibaba/qwen/code/managedagent/ManagedAgentServerApplication__ApplicationContextInitializer.class',
+          content: 'aot',
+        },
+      ]),
+    );
+
+    const runScenario = async (
+      telemetryEnabled: boolean,
+    ): Promise<string[]> => {
+      vi.unstubAllEnvs();
+      if (telemetryEnabled) {
+        vi.stubEnv('QWEN_MANAGED_AGENT_TELEMETRY_ENABLED', 'true');
+      }
+      mocks.spawn.mockReset();
+      mocks.openState.mockReset();
+      mocks.resolveRuntime.mockReset();
+      mocks.startWeb.mockReset();
+      mocks.loadModels.mockReset();
+      const close = vi.fn().mockResolvedValue(undefined);
+      const release = vi.fn().mockResolvedValue(undefined);
+      const children: ChildProcess[] = [];
+      mocks.resolveRuntime.mockResolvedValue({
+        java: '/package/jre/bin/java',
+        serverJar: aotJar,
+        cliEntry: '/package/cli.js',
+      });
+      mocks.loadModels.mockReturnValue({
+        models: [],
+        defaultModelId: undefined,
+      });
+      mocks.openState.mockResolvedValue({
+        state: sampleState(),
+        directory,
+        release,
+      });
+      mocks.spawn.mockImplementation((_command, _args, options) => {
+        const pid = 220_000 + children.length;
+        const child = Object.assign(new EventEmitter(), {
+          pid,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: vi.fn(() => {
+            Object.assign(child, { signalCode: 'SIGTERM' });
+            child.emit('exit', null, 'SIGTERM');
+            return true;
+          }),
+        }) as unknown as ChildProcess;
+        if (children.length === 0) {
+          const runtimeDir = (
+            options as { env?: NodeJS.ProcessEnv } | undefined
+          )?.env?.['QWEN_RUNTIME_DIR'];
+          if (runtimeDir) {
+            mkdirSync(runtimeDir, { recursive: true });
+            writeFileSync(
+              path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+              JSON.stringify({
+                format: HOSTED_HARNESS_HEALTH_FORMAT,
+                pid,
+                instanceId: 'managed-local',
+                bootId: '11111111-1111-4111-8111-111111111111',
+                state: 'ACCEPTING',
+                pollStatus: 'ok',
+                startedAt: Date.now(),
+                lastPollAt: Date.now(),
+                updatedAt: Date.now(),
+              }),
+            );
+          }
+        }
+        children.push(child);
+        return child;
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('ready'))
+          .mockResolvedValueOnce(new Response('{}')),
+      );
+      mocks.startWeb.mockResolvedValue({
+        url: 'http://127.0.0.1:9002',
+        server: new EventEmitter(),
+        close,
+      });
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+      });
+      const javaArgs = mocks.spawn.mock.calls[1]?.[1] as string[];
+      await handle.close();
+      return javaArgs;
+    };
+
+    try {
+      expect(await runScenario(false)).toEqual([
+        '-Dspring.aot.enabled=true',
+        '-jar',
+        aotJar,
+      ]);
+      expect(await runScenario(true)).toEqual(['-jar', aotJar]);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
 });

@@ -60,6 +60,7 @@ import {
   ensureManagedLocalAssetManifestPaths,
   readManagedLocalAssetManifestActivity,
 } from './managed-local-assets-bridge.js';
+import { shouldEnableManagedLocalAot } from './managed-local-aot.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
@@ -624,20 +625,22 @@ export async function runManagedLocalServe(
     const serverLogPath = path.join(directory, 'logs', 'server.log');
     const serverLogOffset = await captureLogOffset(serverLogPath);
     const startedAt = new Date().toISOString();
-    const serverChild = start(
-      'server',
-      runtime.java,
-      ['-jar', runtime.serverJar],
-      managedLocalJavaEnvironment(
-        state,
-        directory,
-        runtime,
-        models,
-        approvalMode,
-        assetManifestPaths,
-      ),
-      false,
+    const javaEnv = managedLocalJavaEnvironment(
+      state,
+      directory,
+      runtime,
+      models,
+      approvalMode,
+      assetManifestPaths,
     );
+    const javaArgs = shouldEnableManagedLocalAot(
+      runtime.serverJar,
+      javaEnv,
+      process.env,
+    )
+      ? ['-Dspring.aot.enabled=true', '-jar', runtime.serverJar]
+      : ['-jar', runtime.serverJar];
+    const serverChild = start('server', runtime.java, javaArgs, javaEnv, false);
     try {
       await waitFor('Java control plane', async () => {
         const response = await fetch(`${javaUrl}/actuator/health/readiness`, {

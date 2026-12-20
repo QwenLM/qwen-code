@@ -152,7 +152,7 @@ jobs:
       - name: 'Verify the executable JAR and publication profile'
         run: |-
           # shellcheck disable=SC2086
-          mvn --batch-mode --no-transfer-progress ${MAVEN_RETRY_FLAGS} -f packages/managed-agent-server/pom.xml clean verify -Pcentral-release -Dgpg.skip=true -DforkCount=1 -DreuseForks=false -Dproject.build.outputTimestamp="${BUILD_TIMESTAMP}"
+          mvn --batch-mode --no-transfer-progress ${MAVEN_RETRY_FLAGS} -f packages/managed-agent-server/pom.xml clean verify -Pcentral-release,managed-local-aot -Dgpg.skip=true -DforkCount=1 -DreuseForks=false -Dproject.build.outputTimestamp="${BUILD_TIMESTAMP}"
           runtime_jar="packages/managed-agent-server/server/target/qwen-managed-agent-server-${CLI_VERSION}-exec.jar"
           # Older release tags shipped the executable as the main artifact.
           if [[ ! -f "${runtime_jar}" ]]; then runtime_jar="packages/managed-agent-server/target/qwen-managed-agent-server-${CLI_VERSION}-exec.jar"; fi

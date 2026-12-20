@@ -10,6 +10,7 @@
     <name>Qwen Managed Agent Verification</name>
     <properties>
         <managed.module.root>${project.basedir}/..</managed.module.root>
+        <managed.artifact.expectAot>false</managed.artifact.expectAot>
         <qwen.cli.entry>${managed.module.root}/../../dist/cli.js</qwen.cli.entry>
         <maven.install.skip>true</maven.install.skip>
         <maven.deploy.skip>true</maven.deploy.skip>
@@ -249,6 +250,7 @@
                             <systemPropertyVariables>
                                 <managed.artifact.version>${project.version}</managed.artifact.version>
                                 <managed.artifact.directory>${managed.module.root}/server/target</managed.artifact.directory>
+                                <managed.artifact.expectAot>${managed.artifact.expectAot}</managed.artifact.expectAot>
                             </systemPropertyVariables>
                         </configuration>
                     </execution>
@@ -810,6 +812,12 @@
                     </plugin>
                 </plugins>
             </build>
+        </profile>
+        <profile>
+            <id>managed-local-aot</id>
+            <properties>
+                <managed.artifact.expectAot>true</managed.artifact.expectAot>
+            </properties>
         </profile>
     </profiles>
 </project>

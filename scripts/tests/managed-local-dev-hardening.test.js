@@ -408,6 +408,7 @@ describe.skipIf(process.platform === 'win32')(
         writeStdout: () => {},
       });
       expect(runCommand).toHaveBeenCalledTimes(2);
+      expect(runCommand.mock.calls[1][1]).toContain('-Pmanaged-local-aot');
 
       runCommand.mockClear();
       await runManagedLocalDev(['--dry-run'], {

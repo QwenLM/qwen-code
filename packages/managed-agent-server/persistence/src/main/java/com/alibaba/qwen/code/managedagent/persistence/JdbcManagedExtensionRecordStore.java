@@ -37,6 +37,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -141,7 +142,7 @@ public class JdbcManagedExtensionRecordStore
 
     @Autowired
     public JdbcManagedExtensionRecordStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
-            AgentStateStore sessions, JdbcManagedTaskEventStore taskEvents) {
+            @Lazy AgentStateStore sessions, JdbcManagedTaskEventStore taskEvents) {
         this.jdbc = jdbc;
         this.sessions = sessions;
         this.taskEvents = taskEvents;

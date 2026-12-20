@@ -1407,6 +1407,7 @@ export async function runManagedLocalDev(
           '-pl',
           'server',
           '-am',
+          '-Pmanaged-local-aot',
           'package',
           '-DskipTests',
           '-Dcheckstyle.skip=true',
