@@ -16,6 +16,8 @@ Use the existing priority order and at most 12 paths. For count alone select the
 
 Record a digest of the batch in owner-scoped project metadata under the consolidation lock before calling the planner. The digest covers paths and content hashes in stable order. Recheck that no other Dream has advanced the scheduling state during the scan. Identical work gets one early attempt, including after a failure or process restart. Cancellation releases the claim. A regular incremental run only marks priority targets it actually included. Ordinary and manual runs remain available. A successful capacity run observes the same cooldown without moving the normal transcript watermark or committing a baseline for unseen files. General retry timing remains separate (#15169).
 
+If the parent session denies both editing and writing files outright, automatic Project Dream skips the run without consuming any work. An unfinished capacity claim also stores up to 12 digests of path and content pairs. A changed batch that still includes an unchanged input waits for the existing capacity interval from the start of that attempt. A disjoint batch and ordinary transcript processing remain eligible. Completion drops the per-input digests, and cancellation restores the prior claim.
+
 ## Acceptance
 
 With one session, exercise oversized, omitted and count-only inputs. Verify that the planner sees a bounded list, protected files stay out, unchanged attempts stop, edits can qualify again after cooldown, and ordinary sessions remain available for the next regular Dream. A scan error should leave the session gate in force.
