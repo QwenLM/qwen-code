@@ -1,0 +1,350 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { I18nProvider } from '../../i18n';
+import { PrPanelView, type PrPanelViewProps } from './PrPanelView';
+import type { PrFileDiffFetcher } from './pr-file-diff-types';
+import {
+  SAMPLE_HEAD_SHA,
+  SAMPLE_NOW_SECONDS,
+  SAMPLE_PR_URL,
+  makeSampleDecisionResponse,
+  makeSampleFileDiffResponse,
+  makeSampleFilesPayload,
+} from '../../test/pr-panel-fixtures';
+
+const HEAD_B = 'b'.repeat(40);
+
+const workspaceGitHubPullRequestFiles = vi.fn();
+const workspaceJsonRequest = vi.fn();
+const workspaceMockState = {
+  features: [
+    'workspace_github_pr_decision',
+    'workspace_github_pr_actions',
+    'workspace_github_pr_file_diff',
+  ],
+};
+const mockClient = {
+  workspaceByCwd: () => ({ workspaceGitHubPullRequestFiles }),
+  workspaceJsonRequest,
+};
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({
+    client: mockClient,
+    capabilities: { features: workspaceMockState.features },
+  }),
+}));
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+let container: HTMLDivElement;
+let root: Root;
+
+function mount(props: Partial<PrPanelViewProps> = {}) {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <PrPanelView
+          workspaceCwd="/repo"
+          prNumber={108}
+          prUrl={SAMPLE_PR_URL}
+          repo="org/repo"
+          now={SAMPLE_NOW_SECONDS}
+          {...props}
+        />
+      </I18nProvider>,
+    );
+  });
+}
+
+const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
+  container.querySelector<T>(`[data-testid="${id}"]`);
+
+const allById = <T extends HTMLElement = HTMLElement>(id: string) =>
+  Array.from(container.querySelectorAll<T>(`[data-testid="${id}"]`));
+
+const flush = () =>
+  act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
+const click = async (el: HTMLElement) => {
+  await act(async () => el.click());
+  await flush();
+};
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  workspaceGitHubPullRequestFiles.mockReset();
+  workspaceJsonRequest.mockReset();
+  workspaceMockState.features = [
+    'workspace_github_pr_decision',
+    'workspace_github_pr_actions',
+    'workspace_github_pr_file_diff',
+  ];
+  vi.restoreAllMocks();
+});
+
+describe('PrPanelView S3 per-file unified diff', () => {
+  it('gracefully degrades to plain file list without diff requests on older daemons', async () => {
+    workspaceMockState.features = ['workspace_github_pr_decision'];
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
+
+    mount();
+    await flush();
+    await click(byId('pr-panel-tab-changes')!);
+
+    expect(allById('pr-panel-file-row')).toHaveLength(3);
+    expect(allById('pr-panel-file-toggle')).toHaveLength(0);
+    expect(
+      workspaceJsonRequest.mock.calls.some((call) =>
+        String(call[1]).includes('/files/diff'),
+      ),
+    ).toBe(false);
+  });
+
+  it('lazy-loads unified diff on expand, caches on re-expand, keeps Add to chat isolated, and clears cache on refresh', async () => {
+    const onAddToChatText = vi.fn();
+    const fetchFileDiff = vi.fn<PrFileDiffFetcher>().mockResolvedValue(
+      makeSampleFileDiffResponse({
+        path: 'packages/web-shell/modified.ts',
+        previousPath: 'packages/web-shell/old-modified.ts',
+      }),
+    );
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
+
+    mount({ onAddToChatText, fetchFileDiff });
+    await flush();
+    await click(byId('pr-panel-tab-changes')!);
+
+    // Switching to Changes loads the file list only, never diffs upfront.
+    expect(fetchFileDiff).not.toHaveBeenCalled();
+
+    // Clicking Add to chat inserts the file reference without expanding diff.
+    const addButtons = allById('pr-panel-file-add-to-chat');
+    await click(addButtons[1]!);
+    expect(onAddToChatText).toHaveBeenCalledWith(
+      'PR #108 changed file: `packages/web-shell/modified.ts` (+42 / -6)',
+    );
+    expect(fetchFileDiff).not.toHaveBeenCalled();
+    expect(byId('pr-panel-file-diff')).toBeNull();
+
+    // Clicking the file row expands and fetches diff on demand.
+    const toggles = allById<HTMLButtonElement>('pr-panel-file-toggle');
+    await click(toggles[1]!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(1);
+    expect(fetchFileDiff).toHaveBeenCalledWith(
+      'packages/web-shell/modified.ts',
+      expect.objectContaining({ headSha: SAMPLE_HEAD_SHA }),
+    );
+    expect(toggles[1]!.getAttribute('aria-expanded')).toBe('true');
+    expect(byId('pr-panel-file-diff-rename')?.textContent).toContain(
+      'packages/web-shell/old-modified.ts',
+    );
+    const diffText = byId('pr-panel-file-diff')?.textContent ?? '';
+    expect(diffText).toContain('@@ -10,4 +10,5 @@');
+    expect(diffText).toContain('const oldValue = 1;');
+    expect(diffText).toContain('const newValue = 2;');
+
+    // Collapse then re-expand reuses cached diff with zero extra fetches.
+    await click(toggles[1]!);
+    expect(byId('pr-panel-file-diff')).toBeNull();
+    await click(toggles[1]!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(1);
+    expect(byId('pr-panel-file-diff')).not.toBeNull();
+
+    // Refreshing the PR collapses rows and invalidates client diff cache.
+    await click(byId('pr-panel-refresh')!);
+    expect(byId('pr-panel-file-diff')).toBeNull();
+
+    const togglesAfterRefresh = allById<HTMLButtonElement>(
+      'pr-panel-file-toggle',
+    );
+    await click(togglesAfterRefresh[1]!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts an in-flight diff load when the file row is collapsed early', async () => {
+    let observedSignal: AbortSignal | undefined;
+    const fetchFileDiff = vi.fn<PrFileDiffFetcher>((_path, opts) => {
+      observedSignal = opts?.signal;
+      return new Promise(() => {});
+    });
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
+
+    mount({ fetchFileDiff });
+    await flush();
+    await click(byId('pr-panel-tab-changes')!);
+
+    const toggle = allById<HTMLButtonElement>('pr-panel-file-toggle')[0]!;
+    await click(toggle);
+    expect(byId('pr-panel-file-diff-loading')).not.toBeNull();
+    expect(observedSignal?.aborted).toBe(false);
+
+    await click(toggle);
+    expect(observedSignal?.aborted).toBe(true);
+    expect(byId('pr-panel-file-diff-loading')).toBeNull();
+  });
+
+  it('renders binary, renamed-without-changes, too-large, and truncated states with safe GitHub links', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(
+      makeSampleFilesPayload({
+        files: [
+          { path: 'assets/logo.png', additions: 0, deletions: 0 },
+          { path: 'src/moved.ts', additions: 0, deletions: 0 },
+          { path: 'dist/huge.json', additions: 5000, deletions: 0 },
+          { path: 'src/long.ts', additions: 300, deletions: 10 },
+        ],
+      }),
+    );
+
+    const fetchFileDiff = vi.fn<PrFileDiffFetcher>(async (filePath) => {
+      if (filePath === 'assets/logo.png') {
+        return makeSampleFileDiffResponse({
+          path: filePath,
+          status: 'added',
+          additions: 0,
+          deletions: 0,
+          changes: 0,
+          patch: undefined,
+          noPatchReason: 'binary_or_empty',
+          blobUrl: 'javascript:alert(1)',
+        });
+      }
+      if (filePath === 'src/moved.ts') {
+        return makeSampleFileDiffResponse({
+          path: filePath,
+          previousPath: 'src/legacy.ts',
+          status: 'renamed',
+          additions: 0,
+          deletions: 0,
+          changes: 0,
+          patch: undefined,
+          noPatchReason: 'renamed_without_changes',
+          blobUrl: `https://github.com/org/repo/blob/${SAMPLE_HEAD_SHA}/src/moved.ts`,
+        });
+      }
+      if (filePath === 'dist/huge.json') {
+        return makeSampleFileDiffResponse({
+          path: filePath,
+          status: 'modified',
+          additions: 5000,
+          deletions: 0,
+          changes: 5000,
+          patch: undefined,
+          truncated: true,
+          noPatchReason: 'too_large',
+          blobUrl: `https://github.com/org/repo/blob/${SAMPLE_HEAD_SHA}/dist/huge.json`,
+        });
+      }
+      return makeSampleFileDiffResponse({
+        path: filePath,
+        truncated: true,
+        patch: '@@ -1 +1,2 @@\n+first line\n+second line\n',
+        blobUrl: `https://github.com/org/repo/blob/${SAMPLE_HEAD_SHA}/src/long.ts`,
+      });
+    });
+
+    mount({ fetchFileDiff });
+    await flush();
+    await click(byId('pr-panel-tab-changes')!);
+
+    const toggles = allById<HTMLButtonElement>('pr-panel-file-toggle');
+    for (const toggle of toggles) {
+      await click(toggle);
+    }
+
+    const emptyBoxes = allById('pr-panel-file-diff-empty');
+    expect(emptyBoxes).toHaveLength(3);
+    expect(emptyBoxes[0]?.textContent).toContain('Binary file');
+    // Unsafe javascript: blobUrl falls back to canonical PR /files URL.
+    expect(
+      emptyBoxes[0]
+        ?.querySelector('[data-testid="pr-panel-file-diff-github-link"]')
+        ?.getAttribute('href'),
+    ).toBe(`${SAMPLE_PR_URL}/files`);
+
+    expect(emptyBoxes[1]?.textContent).toContain('Renamed from src/legacy.ts');
+    expect(emptyBoxes[1]?.textContent).toContain('renamed without content');
+
+    expect(emptyBoxes[2]?.textContent).toContain('too large');
+    expect(
+      emptyBoxes[2]
+        ?.querySelector('[data-testid="pr-panel-file-diff-github-link"]')
+        ?.getAttribute('href'),
+    ).toBe(
+      `https://github.com/org/repo/blob/${SAMPLE_HEAD_SHA}/dist/huge.json`,
+    );
+
+    expect(byId('pr-panel-file-diff-truncated')?.textContent).toContain(
+      'Diff truncated',
+    );
+  });
+
+  it('handles retry on failure and blocks stale head mismatches until refreshed', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
+
+    const fetchFileDiff = vi
+      .fn<PrFileDiffFetcher>()
+      .mockRejectedValueOnce(new Error('Temporary upstream timeout'))
+      .mockResolvedValueOnce(
+        makeSampleFileDiffResponse(
+          { path: 'packages/web-shell/new-file.ts' },
+          { headSha: HEAD_B },
+        ),
+      )
+      .mockResolvedValueOnce(
+        makeSampleFileDiffResponse({ path: 'packages/web-shell/new-file.ts' }),
+      );
+
+    mount({ fetchFileDiff });
+    await flush();
+    await click(byId('pr-panel-tab-changes')!);
+
+    const toggle = allById<HTMLButtonElement>('pr-panel-file-toggle')[0]!;
+    await click(toggle);
+    expect(byId('pr-panel-file-diff-error')?.textContent).toContain(
+      'Temporary upstream timeout',
+    );
+
+    // Retry triggers a refresh load; server returns a mismatched newer headSha.
+    await click(byId('pr-panel-file-diff-retry')!);
+    expect(fetchFileDiff).toHaveBeenLastCalledWith(
+      'packages/web-shell/new-file.ts',
+      expect.objectContaining({ refresh: true }),
+    );
+    expect(byId('pr-panel-file-diff')).toBeNull();
+    expect(byId('pr-panel-file-diff-error')?.textContent).toContain(
+      'newer commits',
+    );
+    expect(byId('pr-panel-file-diff-refresh')).not.toBeNull();
+
+    // Clicking Refresh reloads decision + files and clears stale error state.
+    await click(byId('pr-panel-file-diff-refresh')!);
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
+    expect(byId('pr-panel-file-diff-error')).toBeNull();
+
+    const toggleAfter = allById<HTMLButtonElement>('pr-panel-file-toggle')[0]!;
+    await click(toggleAfter);
+    expect(byId('pr-panel-file-diff')).not.toBeNull();
+  });
+});

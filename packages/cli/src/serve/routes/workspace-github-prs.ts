@@ -222,6 +222,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     cacheTtlMs?: number;
     /** Maximum cached `(workspace, query)` entries before oldest-entry eviction. */
     maxCacheEntries?: number;
+    /** Optional companion hook invoked whenever PR caches are invalidated. */
+    onInvalidatePrsCache?: (cwd: string, prNumber?: number) => void;
   },
 ): { invalidatePrsCache: (cwd: string, prNumber?: number) => void } {
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
@@ -285,6 +287,7 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         prFilesInFlight.delete(key);
       }
     }
+    deps.onInvalidatePrsCache?.(cwd, prNumber);
   };
 
   const evictIfFull = (now: number): void => {

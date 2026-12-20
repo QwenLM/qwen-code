@@ -18,6 +18,10 @@ import {
   createWorkspacePrDiscussionCache,
   registerWorkspaceGitHubPrDiscussionRoutes,
 } from './workspace-github-pr-discussion.js';
+import {
+  createWorkspacePrFileDiffCache,
+  registerWorkspaceGitHubPrFileDiffRoutes,
+} from './workspace-github-pr-file-diff.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
 
 const REPORT_CACHE_TTL_MS = 30_000;
@@ -44,9 +48,15 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     mutate: (opts?: { strict?: boolean }) => RequestHandler;
   },
 ): void {
+  const fileDiffCache = createWorkspacePrFileDiffCache();
   const { invalidatePrsCache } = registerWorkspaceQualifiedGitHubPrsRoutes(
     app,
-    deps,
+    {
+      ...deps,
+      onInvalidatePrsCache: (cwd, prNumber) => {
+        fileDiffCache.invalidate(cwd, prNumber);
+      },
+    },
   );
   const decisionCache = createWorkspacePrDecisionCache();
   const discussionCache = createWorkspacePrDiscussionCache();
@@ -217,6 +227,12 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     mutate: deps.mutate,
     cache: discussionCache,
     onPrMutated,
+  });
+
+  registerWorkspaceGitHubPrFileDiffRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    cache: fileDiffCache,
   });
 
   registerWorkspaceGitHubPrActionsRoutes(app, {

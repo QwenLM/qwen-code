@@ -8,11 +8,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
   changeWorkspaceGitHubPrState,
   disableWorkspaceGitHubPrAutoMerge,
   dismissWorkspaceGitHubPrReview,
   enableWorkspaceGitHubPrAutoMerge,
   fetchWorkspaceGitHubPrDecision,
+  fetchWorkspaceGitHubPrFileDiff,
   getWorkspaceGitHubPrMergeInfo,
   listWorkspaceGitHubPrBlockingReviews,
   mergeWorkspaceGitHubPr,
@@ -91,6 +93,7 @@ import type {
   PrDiscussionData,
   PrDiscussionResponse,
 } from './pr-discussion-types.js';
+import type { PrFileDiffFetcher } from './pr-file-diff-types.js';
 import styles from './PrPanelView.module.css';
 
 export type PrPanelSection = 'summary' | 'changes';
@@ -135,6 +138,8 @@ export interface PrPanelViewProps {
     signal?: AbortSignal;
   }) => Promise<PrDiscussionResponse>;
   createComment?: (body: string) => Promise<PrCreateCommentResult>;
+  fileDiffSupported?: boolean;
+  fetchFileDiff?: PrFileDiffFetcher;
 }
 
 const WRITE_PERMS = new Set<DaemonGitHubRepoPermission>([
@@ -386,6 +391,8 @@ export function PrPanelView({
   discussionSupported = false,
   fetchDiscussion,
   createComment,
+  fileDiffSupported,
+  fetchFileDiff,
 }: PrPanelViewProps) {
   const { client, capabilities } = useWorkspace();
   const { t, language } = useI18n();
@@ -398,6 +405,11 @@ export function PrPanelView({
   const actionsSupported =
     capabilities?.features?.includes(WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY) ===
     true;
+  const effectiveFileDiffSupported =
+    fileDiffSupported ??
+    capabilities?.features?.includes(
+      WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY,
+    ) === true;
 
   const [tickNow, setTickNow] = useState(() => Math.floor(Date.now() / 1000));
   useEffect(() => {
@@ -424,6 +436,7 @@ export function PrPanelView({
   const [filesState, setFilesState] = useState<FilesLoadState>({
     kind: 'idle',
   });
+  const [filesEpoch, setFilesEpoch] = useState(0);
   const [fileFilterQuery, setFileFilterQuery] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -643,6 +656,7 @@ export function PrPanelView({
           return;
         }
         filesHeadShaRef.current = res.headSha || null;
+        setFilesEpoch((n) => n + 1);
         setFilesState({ kind: 'ready', data: res });
         return;
       }
@@ -658,6 +672,28 @@ export function PrPanelView({
       });
     }
   }, [workspaceCwd, prNumber, gitCwd, gitSessionId, repo]);
+
+  const defaultFetchFileDiff = useCallback<PrFileDiffFetcher>(
+    (filePath, opts) =>
+      fetchWorkspaceGitHubPrFileDiff(
+        clientRef.current,
+        workspaceCwd,
+        prNumber,
+        filePath,
+        {
+          ...(repo ? { repo } : {}),
+          ...(gitCwd ? { cwd: gitCwd } : {}),
+          ...(gitSessionId ? { sessionId: gitSessionId } : {}),
+          ...(opts?.headSha ? { headSha: opts.headSha } : {}),
+          ...(opts?.refresh ? { refresh: true } : {}),
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        },
+      ),
+    [workspaceCwd, prNumber, repo, gitCwd, gitSessionId],
+  );
+  const activeFileDiffFetcher = effectiveFileDiffSupported
+    ? (fetchFileDiff ?? defaultFetchFileDiff)
+    : undefined;
 
   useEffect(() => {
     setActiveSection(initialSection);
@@ -1798,7 +1834,9 @@ export function PrPanelView({
         {activeSection === 'changes' && (
           <PrPanelChangesSection
             prNumber={prNumber}
+            prUrl={effectivePrUrl}
             filesState={filesState}
+            filesResetKey={`${workspaceCwd}:${prNumber}:${repo ?? ''}:${filesState.kind === 'ready' ? filesState.data.headSha : ''}:${filesEpoch}`}
             fileFilterQuery={fileFilterQuery}
             onFileFilterChange={setFileFilterQuery}
             onRetry={() => {
@@ -1808,6 +1846,8 @@ export function PrPanelView({
                 void loadFiles();
               }
             }}
+            onRefreshPr={handleRefreshAll}
+            fetchFileDiff={activeFileDiffFetcher}
             onAddToChatText={onAddToChatText}
             formatFileAddToChat={formatFileAddToChat}
           />
