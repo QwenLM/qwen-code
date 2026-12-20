@@ -337,12 +337,26 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(chips()).toHaveLength(3);
       expect(composer.childElementCount).toBe(0);
       expect(
+        chips()[0]!.closest('[data-web-shell-followup-layout="rail"]'),
+      ).not.toBeNull();
+      expect(
         chips()[0]!.closest(`[aria-label="${text.title}"]`)?.textContent,
       ).toContain(text.draft);
+      expect(
+        host.querySelectorAll('[data-web-shell-followup-dismiss]'),
+      ).toHaveLength(0);
       expect(
         chips()[0]!.querySelector('.lucide-git-pull-request'),
       ).not.toBeNull();
       expect(chips()[0]!.textContent).toContain('#12');
+      expect(chips()[0]!.getAttribute('aria-label')).toBe(
+        `PR #12: ${prMessages[language].labels.all}`,
+      );
+      expect(chips()[1]!.textContent).toBe(prMessages[language].labels.analyze);
+      expect(chips()[1]!.getAttribute('aria-label')).toBe(
+        `PR #12: ${prMessages[language].labels.analyze}`,
+      );
+      expect(chips()[1]!.querySelector('svg')).toBeNull();
       expect(host.querySelector('[data-web-shell-followup-edit]')).toBeNull();
       act(() => chips()[0]!.click());
       expect(prOptions.fill).toHaveBeenCalledOnce();
@@ -350,6 +364,26 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(filled).toContain(pr.url);
       expect(filled).toContain(prMessages[language].push);
       expect(submit).not.toHaveBeenCalled();
+      render({ prOptions, summary, tasks: [] });
+      const railDismiss = host.querySelector<HTMLButtonElement>(
+        '[data-web-shell-followup-dismiss]',
+      )!;
+      expect(railDismiss.getAttribute('aria-label')).toBe(text.dismiss);
+      act(() => railDismiss.click());
+      expect(chips()).toHaveLength(0);
+      showDetails = true;
+      render({ prOptions, summary, tasks: [] });
+      expect(chips()).toHaveLength(3);
+      showDetails = false;
+      render({
+        prOptions,
+        tasks: [],
+        summary: {
+          ...summary,
+          prs: [{ ...pr, activity: { ...activity, headSha: 'd'.repeat(40) } }],
+        },
+      });
+      expect(chips()).toHaveLength(3);
       vi.setSystemTime(now + 300000);
       act(() => chips()[1]!.click());
       expect(prOptions.fill).toHaveBeenCalledOnce();

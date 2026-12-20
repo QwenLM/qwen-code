@@ -25,9 +25,13 @@ verified URL. Drafting does not mark a PR action as submitted. Only the
 composer sends the user’s edited draft. The separate PR details view
 retains its direct send and preview actions.
 
-Inset each row by 12px. Leave 6px between the 16px icon and the label
+Inset each vertical list row by 12px. Leave 6px between the 16px icon and the label
 and 6px between rows. Use 14px text on a 22px line with no vertical padding.
 On hover, darken the icon and text and keep the background transparent.
+For PR shortcuts below a reply (`layout="rail"`), render a single-row horizontally
+scrollable pill strip aligned with the reply edge, with subtle pill borders,
+dynamic LTR/RTL edge fades when overflowing, a compact 32px/36px visual pill inside
+a 44px touch target on coarse pointers, and an inline dismiss button.
 Keep keyboard focus visible and preserve the 44px minimum touch height.
 
 At the end of the transcript, the list already leaves 8px above the composer.

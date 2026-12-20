@@ -79,7 +79,26 @@ for (const { width, expiry, keyboard, details } of [
     );
     const chips = page.locator('[data-web-shell-followup-chip]');
     await expect(chips).toHaveCount(3);
-    await expect(chips.first()).toHaveText('PR #200: Resolve conflicts & push');
+    await expect(chips.first()).toHaveText('#200 Resolve conflicts & push');
+    await expect(chips.first()).toHaveAccessibleName(
+      'PR #200: Resolve conflicts & push',
+    );
+    await expect(chips.nth(1)).toHaveText('Summarize issues');
+    await expect(chips.nth(1)).toHaveAccessibleName(
+      'PR #200: Summarize issues',
+    );
+    const railGroup = page.locator('[data-web-shell-followup-layout="rail"]');
+    await expect(railGroup).toBeVisible();
+    const firstBox = (await chips.first().boundingBox())!;
+    const secondBox = (await chips.nth(1).boundingBox())!;
+    expect(Math.abs(firstBox.y - secondBox.y)).toBeLessThanOrEqual(2);
+    const groupBox = (await railGroup.boundingBox())!;
+    expect(groupBox.height).toBeLessThanOrEqual(52);
+    const replyTextBox = (await page
+      .getByText('Probe completed')
+      .first()
+      .boundingBox())!;
+    expect(Math.abs(firstBox.x - replyTextBox.x)).toBeLessThanOrEqual(2);
     const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
     await editor.click();
     if (expiry) {
@@ -156,3 +175,123 @@ for (const { width, expiry, keyboard, details } of [
     expect(body.includes('unsent draft')).toBe(!keyboard);
   });
 }
+
+test.describe('touch rail dismiss and scrolling @smoke', () => {
+  test.use({
+    isMobile: true,
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+  });
+
+  test('renders a single-row 44px touch rail that dismisses locally while preserving header PR details @smoke', async ({
+    page,
+  }, testInfo) => {
+    const sessionId = 'pr-suggestions-touch';
+    const workspaceCwd = '/tmp/pr-suggestions-touch';
+    const promptId = `${sessionId}########1`;
+    const observedAt = new Date().toISOString();
+    const url = 'https://github.com/example/repo/pull/200';
+    const scenario = createWebShellDaemonScenario({
+      sessionId,
+      workspaceCwd,
+      events: [
+        userTextEvent('Probe request', { sessionId, promptId, id: 1 }),
+        assistantTextEvent('Probe completed', { sessionId, id: 2 }),
+        turnCompleteEvent(promptId, { sessionId, id: 3 }),
+      ],
+      sessions: [
+        {
+          sessionId,
+          workspaceCwd,
+          displayName: 'PR suggestions touch',
+          updatedAt: observedAt,
+          clientCount: 1,
+          hasActivePrompt: false,
+          prs: [
+            {
+              number: 200,
+              url,
+              state: 'open',
+              activity: {
+                observedAt,
+                headSha: 'b'.repeat(40),
+                mergeable: 'conflicting',
+                checks: 'failing',
+              },
+            },
+          ],
+        },
+      ],
+      capabilities: {
+        features: [
+          'session_events',
+          'session_source_metadata',
+          'workspace_session_live_state',
+          'workspace_session_metadata',
+          'workspace_qualified_rest_core',
+        ],
+      },
+    });
+    const daemon = await installMockDaemon(page, scenario, {
+      baseURL: String(testInfo.project.use.baseURL),
+    });
+    await page.goto(`/session/${sessionId}?lang=en`);
+    await expect(page.getByText('Probe completed').first()).toBeVisible();
+    await daemon.sendEvent(
+      replayCompleteEvent({ sessionId, replayedCount: 3 }),
+    );
+    const railGroup = page.locator('[data-web-shell-followup-layout="rail"]');
+    await expect(railGroup).toBeVisible();
+    const chips = railGroup.locator('[data-web-shell-followup-chip]');
+    await expect(chips).toHaveCount(3);
+    const groupBox = (await railGroup.boundingBox())!;
+    expect(groupBox.height).toBeLessThanOrEqual(52);
+    const firstBox = (await chips.first().boundingBox())!;
+    expect(firstBox.height).toBeGreaterThanOrEqual(43.9);
+    const replyTextBox = (await page
+      .getByText('Probe completed')
+      .first()
+      .boundingBox())!;
+    expect(Math.abs(firstBox.x - replyTextBox.x)).toBeLessThanOrEqual(2);
+    const rail = railGroup.locator('[data-web-shell-followup-rail]');
+    const overflow = await rail.evaluate(
+      (el) => el.scrollWidth > el.clientWidth,
+    );
+    expect(overflow).toBe(true);
+    const docOverflow = await page.evaluate(
+      () =>
+        document.documentElement.scrollWidth -
+        document.documentElement.clientWidth,
+    );
+    expect(docOverflow).toBeLessThanOrEqual(1);
+
+    await chips.nth(2).scrollIntoViewIfNeeded();
+    await chips.nth(2).tap();
+    const editor = page
+      .locator('[data-web-shell-composer-editor]:visible')
+      .first();
+    await expect
+      .poll(() =>
+        editor.evaluate((el) =>
+          el instanceof HTMLTextAreaElement ? el.value : el.textContent,
+        ),
+      )
+      .toContain('Fix, deep-check & push');
+    expect(daemon.promptRequests()).toHaveLength(0);
+
+    const dismiss = railGroup.locator('[data-web-shell-followup-dismiss]');
+    await expect(dismiss).toBeVisible();
+    const dismissBox = (await dismiss.boundingBox())!;
+    expect(dismissBox.height).toBeGreaterThanOrEqual(43.9);
+    expect(dismissBox.width).toBeGreaterThanOrEqual(43.9);
+    await dismiss.tap();
+    await expect(railGroup).toHaveCount(0);
+    expect(daemon.promptRequests()).toHaveLength(0);
+
+    // Header PR sheet still retains the full PR suggestion controls.
+    await page.locator('[data-web-shell-session-pr-summary]').tap();
+    await expect(
+      page.locator('[data-web-shell-followup-edit]').first(),
+    ).toBeVisible();
+  });
+});

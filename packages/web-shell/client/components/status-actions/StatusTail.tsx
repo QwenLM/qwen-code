@@ -90,6 +90,21 @@ export function useStatusTail(options: Options) {
     settings &&
     settings.settings.find((s) => s.key === 'ui.enableFollowupSuggestions')
       ?.values.effective !== false;
+  const rawItems =
+    visible && !blocked
+      ? statusActions(
+          { ...options, checkout, sessionId: connection.sessionId },
+          Date.now(),
+        )
+      : [];
+  const hasDraft =
+    options.empty && rawItems.some(({ kind }) => kind === 'draft');
+  const hasNonPrViews = rawItems.some(
+    ({ kind, number }) =>
+      number === undefined &&
+      kind !== 'draft' &&
+      (kind !== 'failed' || (options.showTasks && !!onTasks)),
+  );
   const quick = usePrSuggestions(
     visible &&
       connection.sessionId &&
@@ -100,19 +115,13 @@ export function useStatusTail(options: Options) {
       : undefined,
     options.language,
     options.prOptions,
+    !(hasDraft && !hasNonPrViews),
   );
-  const items =
-    visible && !blocked
-      ? statusActions(
-          { ...options, checkout, sessionId: connection.sessionId },
-          Date.now(),
-        ).filter(({ kind, number }) => {
-          if (quick && number !== undefined) return false;
-          if (kind === 'failed' && (!options.showTasks || !onTasks))
-            return false;
-          return kind !== 'draft' || options.empty;
-        })
-      : [];
+  const items = rawItems.filter(({ kind, number }) => {
+    if (quick && number !== undefined) return false;
+    if (kind === 'failed' && (!options.showTasks || !onTasks)) return false;
+    return kind !== 'draft' || options.empty;
+  });
   const deadline = Math.min(
     quick?.expires ?? Infinity,
     ...items.map((item) => item.expires),

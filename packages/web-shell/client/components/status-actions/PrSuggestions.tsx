@@ -29,6 +29,7 @@ import {
 import { FollowupSuggestions } from '../FollowupSuggestions';
 import { openableSessionPrs } from '../SessionPrBadge';
 import { statusLifetime } from './actions';
+import { statusMessages } from './messages';
 
 export interface PrSuggestionOptions {
   watch: AutofixPrContextValue | null;
@@ -42,8 +43,12 @@ export function usePrSuggestions(
   session: DaemonSessionSummary | undefined,
   language: WebShellLanguage,
   options: PrSuggestionOptions | undefined,
+  showReplyDismiss = true,
 ) {
   const [handled, setHandled] = useState(new Map<string, string>());
+  const [dismissedReply, setDismissedReply] = useState(
+    new Map<string, string>(),
+  );
   useSyncExternalStore(
     subscribePrAttentionAck,
     getPrAttentionAckVersion,
@@ -118,22 +123,59 @@ export function usePrSuggestions(
     if (key === last) continue;
     const actions = kinds
       .filter((kind) => kind !== 'analyze' || last !== `analysis:${key}`)
-      .map((kind) => ({
-        kind,
-        label: `PR #${target.number}: ${text.labels[kind]}`,
-        prompt: prPrompt(text, kind, target.url),
-      }));
-    const render = (placement: 'reply' | 'details') => (
+      .map((kind, index) => {
+        const shortLabel = text.labels[kind];
+        const fullLabel = `PR #${target.number}: ${shortLabel}`;
+        return {
+          kind,
+          shortLabel,
+          fullLabel,
+          badge: index === 0 ? `#${target.number}` : undefined,
+          prompt: prPrompt(text, kind, target.url),
+        };
+      });
+    const replyDismissed = dismissedReply.get(owner) === key;
+    const renderReply = () => (
+      <FollowupSuggestions
+        key={owner + key}
+        layout="rail"
+        disabled={options.preparing}
+        suggestions={actions.map((item) => ({
+          label: item.shortLabel,
+          prompt: item.prompt,
+          badge: item.badge,
+          ariaLabel: item.fullLabel,
+        }))}
+        icon={GitPullRequestIcon}
+        onDismiss={
+          showReplyDismiss
+            ? () =>
+                setDismissedReply((previous) =>
+                  new Map(previous).set(owner, key),
+                )
+            : undefined
+        }
+        dismissLabel={statusMessages[language].dismiss}
+        onSelect={(label) => {
+          const action = actions.find((item) => item.shortLabel === label);
+          if (!action || Date.now() >= expires) return false;
+          return options.fill(action.prompt);
+        }}
+      />
+    );
+    const renderDetails = () => (
       <FollowupSuggestions
         key={owner + key}
         disabled={options.preparing}
-        suggestions={actions}
+        suggestions={actions.map((item) => ({
+          label: item.fullLabel,
+          prompt: item.prompt,
+        }))}
         icon={GitPullRequestIcon}
-        showSendControls={placement === 'details'}
+        showSendControls
         onSelect={(label, edited) => {
-          const action = actions.find((item) => item.label === label);
+          const action = actions.find((item) => item.fullLabel === label);
           if (!action || Date.now() >= expires) return false;
-          if (placement === 'reply') return options.fill(action.prompt);
           return submit(edited ?? action.prompt, () => {
             const value = action.kind === 'analyze' ? `analysis:${key}` : key;
             setHandled((previous) => new Map(previous).set(owner, value));
@@ -144,8 +186,8 @@ export function usePrSuggestions(
     );
     return {
       expires,
-      tail: render('reply'),
-      details: render('details'),
+      tail: replyDismissed ? undefined : renderReply(),
+      details: renderDetails(),
     };
   }
 }

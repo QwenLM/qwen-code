@@ -168,6 +168,122 @@ describe('FollowupSuggestions', () => {
     expect(chip.firstElementChild?.getAttribute('aria-hidden')).toBe('true');
     expect(chip.lastElementChild?.textContent).toBe('Show totals');
   });
+
+  it('renders a single-row rail with badge on first chip, full aria-labels, dismiss button and LTR/RTL edge fades', () => {
+    const onSelect = vi.fn();
+    const onDismiss = vi.fn();
+    const parentClick = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <div onClick={parentClick}>
+            <FollowupSuggestions
+              layout="rail"
+              suggestions={[
+                {
+                  label: 'Fix all & push',
+                  prompt: 'p1',
+                  badge: '#21152',
+                  ariaLabel: 'PR #21152: Fix all & push',
+                },
+                {
+                  label: 'Summarize issues',
+                  prompt: 'p2',
+                  ariaLabel: 'PR #21152: Summarize issues',
+                },
+              ]}
+              onDismiss={onDismiss}
+              dismissLabel="Dismiss status suggestions"
+              onSelect={onSelect}
+            />
+          </div>
+        </I18nProvider>,
+      );
+    });
+
+    const group = container.querySelector('[data-web-shell-followup-chips]');
+    expect(group?.getAttribute('data-web-shell-followup-layout')).toBe('rail');
+    const chips = container.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    );
+    expect(chips).toHaveLength(2);
+    expect(chips[0]!.textContent).toBe('#21152 Fix all & push');
+    expect(chips[0]!.getAttribute('aria-label')).toBe(
+      'PR #21152: Fix all & push',
+    );
+    expect(chips[0]!.querySelectorAll('svg')).toHaveLength(1);
+    expect(chips[1]!.textContent).toBe('Summarize issues');
+    expect(chips[1]!.getAttribute('aria-label')).toBe(
+      'PR #21152: Summarize issues',
+    );
+    expect(chips[1]!.querySelectorAll('svg')).toHaveLength(0);
+
+    act(() => chips[1]!.click());
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('Summarize issues');
+    expect(parentClick).not.toHaveBeenCalled();
+
+    const rail = container.querySelector<HTMLDivElement>(
+      '[data-web-shell-followup-rail]',
+    )!;
+    Object.defineProperty(rail, 'clientWidth', {
+      configurable: true,
+      value: 300,
+    });
+    Object.defineProperty(rail, 'scrollWidth', {
+      configurable: true,
+      value: 480,
+    });
+    Object.defineProperty(rail, 'scrollLeft', {
+      configurable: true,
+      writable: true,
+      value: 0,
+    });
+    act(() => {
+      rail.dispatchEvent(new Event('scroll'));
+    });
+    expect(rail.style.maskImage).toContain('calc(100% - 20px), transparent');
+    expect(rail.style.maskImage).not.toContain('transparent, #000 18px');
+
+    rail.scrollLeft = 60;
+    act(() => {
+      rail.dispatchEvent(new Event('scroll'));
+    });
+    expect(rail.style.maskImage).toContain('transparent, #000 18px');
+    expect(rail.style.maskImage).toContain('calc(100% - 18px), transparent');
+
+    rail.scrollLeft = 180;
+    act(() => {
+      rail.dispatchEvent(new Event('scroll'));
+    });
+    expect(rail.style.maskImage).toContain('transparent, #000 20px');
+    expect(rail.style.maskImage).not.toContain('calc(100%');
+
+    rail.style.direction = 'rtl';
+    rail.scrollLeft = 0;
+    act(() => {
+      rail.dispatchEvent(new Event('scroll'));
+    });
+    expect(rail.style.maskImage).toContain('transparent, #000 20px');
+
+    rail.scrollLeft = -180;
+    act(() => {
+      rail.dispatchEvent(new Event('scroll'));
+    });
+    expect(rail.style.maskImage).toContain('calc(100% - 20px), transparent');
+
+    const dismiss = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-followup-dismiss]',
+    )!;
+    expect(dismiss.getAttribute('aria-label')).toBe(
+      'Dismiss status suggestions',
+    );
+    act(() => dismiss.click());
+    expect(onDismiss).toHaveBeenCalledOnce();
+    expect(parentClick).not.toHaveBeenCalled();
+  });
 });
 
 describe('useFollowupTranscriptTail', () => {
