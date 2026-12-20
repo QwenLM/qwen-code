@@ -5,10 +5,12 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellActivityQueryR
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellDiagnosticStatsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellDiagnosticTraceRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurnTimingsQueryRequest;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentTraceService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionActivityService;
 import com.alibaba.qwen.code.managedagent.session.ManagedSessionDiagnosticsService;
+import com.alibaba.qwen.code.managedagent.session.ManagedSessionTurnTimingsService;
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.Valid;
 import org.springframework.http.CacheControl;
@@ -20,19 +22,25 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.List;
+
 @RestController
 public class ManagedDiagnosticsController {
     private final ManagedSessionDiagnosticsService diagnostics;
     private final ManagedSessionResourcesService resources;
     private final ManagedAgentTraceService traces;
     private final ManagedSessionActivityService activity;
+    private final ManagedSessionTurnTimingsService turnTimings;
 
     public ManagedDiagnosticsController(ManagedSessionDiagnosticsService diagnostics,
-            ManagedSessionResourcesService resources, ManagedAgentTraceService traces, ManagedSessionActivityService activity) {
+            ManagedSessionResourcesService resources, ManagedAgentTraceService traces,
+            ManagedSessionActivityService activity,
+            ManagedSessionTurnTimingsService turnTimings) {
         this.diagnostics = diagnostics;
         this.resources = resources;
         this.traces = traces;
         this.activity = activity;
+        this.turnTimings = turnTimings;
     }
 
     @GetMapping("/v1/agents/sessions/{sessionId}/context-usage")
@@ -104,6 +112,24 @@ public class ManagedDiagnosticsController {
     @PostMapping("/api/agent/web-shell/v1/session-activity/query")
     public ResponseEntity<JsonNode> queryActivity(TenantContext tenant, @Valid @RequestBody WebShellActivityQueryRequest request) {
         return activity(tenant, request.sessionId(), request.kind(), request.cursor(), request.limit() == null ? 50 : request.limit());
+    }
+
+    @GetMapping("/v1/agents/sessions/{sessionId}/turn-timings")
+    public ResponseEntity<JsonNode> turnTimings(TenantContext tenant, @PathVariable String sessionId,
+            @RequestParam(name = "turn_id", required = false) String turnId,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(defaultValue = "20") int limit) {
+        List<String> turnIds = turnId == null ? null : List.of(turnId);
+        return noStore(turnTimings.query(
+                tenant.tenantId(), tenant.requireActorId(), sessionId, turnIds, cursor, limit));
+    }
+
+    @PostMapping("/api/agent/web-shell/v1/session-turn-timings/query")
+    public ResponseEntity<JsonNode> queryTurnTimings(TenantContext tenant,
+            @Valid @RequestBody WebShellTurnTimingsQueryRequest request) {
+        return noStore(turnTimings.query(
+                tenant.tenantId(), tenant.requireActorId(), request.sessionId(),
+                request.turnIds(), request.cursor(), request.limit()));
     }
 
     private static ResponseEntity<JsonNode> noStore(JsonNode body) {

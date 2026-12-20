@@ -22,15 +22,13 @@ import type {
   Status as CoreStatus,
   EditorType,
 } from '@qwen-code/qwen-code-core';
-import {
-  compactToolResultDisplayForHistory,
-  convertToFunctionErrorResponse,
-  createDebugLogger,
-  getToolResponseDisplayText,
-  isAnyAutoMemPath,
-  isShellProgressData,
-  ToolErrorType,
-} from '@qwen-code/qwen-code-core';
+import { convertToFunctionErrorResponse } from '@qwen-code/qwen-code-core/core/coreToolScheduler.js';
+import { isAnyAutoMemPath } from '@qwen-code/qwen-code-core/memory/paths.js';
+import { isShellProgressData } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { getToolResponseDisplayText } from '@qwen-code/qwen-code-core/utils/generateContentResponseUtilities.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
+import { compactToolResultDisplayForHistory } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import type { ResolvedGeneratorForModel } from '@qwen-code/qwen-code-core/core/baseLlmClient.js';
 import type { ProjectMemoryOwner } from '@qwen-code/qwen-code-core/memory/paths.js';
 import * as path from 'node:path';
@@ -275,8 +273,7 @@ export function useReactToolScheduler(
     () =>
       new InteractiveModToolScheduler({
         config,
-        waitForNestedToolSettlement:
-          config.isEventBusAgentLoopEnabled?.('ink') === true,
+        waitForNestedToolSettlement: true,
         onNativeAttempt: (call) =>
           onNativeAttemptRef.current?.(call) ?? Promise.resolve(),
         outputUpdateHandler,

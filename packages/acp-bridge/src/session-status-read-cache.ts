@@ -289,6 +289,7 @@ interface Dependencies<
   hasDaemonOwnedWork: (entry: E) => boolean;
   isStandaloneSourceType: (sourceType: string | undefined) => boolean;
   onDiagnostic?: (line: string) => void;
+  onControlRpcOutcome?: (outcome: { timedOut: boolean }) => void;
   cache?: SessionStatusReadCache;
 }
 export function createSessionStatusReadCoordinator<
@@ -344,6 +345,13 @@ export function createSessionStatusReadCoordinator<
     timeoutMs = deps.defaultTimeoutMs,
   ): Promise<T> {
     const { entry } = live(sessionId);
+    const reportOutcome = (timedOut: boolean) => {
+      try {
+        deps.onControlRpcOutcome?.({ timedOut });
+      } catch {
+        // Diagnostic hook failures must never disrupt control-plane RPCs.
+      }
+    };
     const call = () =>
       raceLongLived(
         withTimeout(
@@ -354,7 +362,18 @@ export function createSessionStatusReadCoordinator<
         deps.getTransportClosedReject(entry),
       ) as Promise<T>;
     const kinds = sessionStatusMutationKindsForControlMethod(method);
-    return kinds ? cache.withInvalidation(entry.events, kinds, call) : call();
+    try {
+      const result = await (kinds
+        ? cache.withInvalidation(entry.events, kinds, call)
+        : call());
+      reportOutcome(false);
+      return result;
+    } catch (error) {
+      if (error instanceof BridgeTimeoutError) {
+        reportOutcome(true);
+      }
+      throw error;
+    }
   }
   async function requestSessionSources<T>(
     sessionId: string,

@@ -1,0 +1,201 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createHttpManagedSessionStores } from './http-managed-session-store.js';
+import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
+import type { ManagedSessionDurableRef } from './managed-session-records.js';
+
+const SESSION_KEY = {
+  tenantId: 'tenant-1',
+  workspaceId: 'workspace-1',
+  sessionId: 'session-cache-1',
+} as const;
+const WRITER_TOKEN = 'w'.repeat(40);
+
+function readBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on('data', (chunk: Buffer) => chunks.push(chunk));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+
+function messageRef(
+  id: string,
+  text: string,
+): { ref: ManagedSessionDurableRef; bytes: Buffer } {
+  const bytes = Buffer.from(text, 'utf8');
+  return {
+    bytes,
+    ref: {
+      resourceId: id,
+      kind: 'managed-message',
+      schemaVersion: 1,
+      byteLength: bytes.byteLength,
+      digest: createHash('sha256').update(bytes).digest('hex'),
+    },
+  };
+}
+
+describe('VerifiedResourceCache', () => {
+  it('holds a small resource in its own exact-size memory, not a shared pool slab', () => {
+    const cache = new VerifiedResourceCache();
+    const { ref, bytes } = messageRef('res-small', 'a small cached body');
+    cache.set(ref, bytes);
+    const cached = cache.peek(ref.resourceId)!.bytes;
+    expect(cached.equals(bytes)).toBe(true);
+    expect(cached.buffer.byteLength).toBe(bytes.byteLength);
+    expect(cached.byteOffset).toBe(0);
+    expect(cached.buffer).not.toBe(bytes.buffer);
+  });
+});
+
+describe('HttpManagedSessionResourceStore.readMessageBodies cache', () => {
+  let server: Server | undefined;
+
+  afterEach(async () => {
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = undefined;
+    }
+  });
+
+  it('serves cached message bodies without HTTP round-trips and batch-fetches only uncached refs', async () => {
+    const m1 = messageRef('res-msg-1', 'first message');
+    const m2 = messageRef('res-msg-2', 'second message');
+    const m3 = messageRef('res-msg-3', 'third message');
+    const m4 = messageRef('res-msg-4', 'fourth message');
+    const byId = new Map([
+      [m1.ref.resourceId, m1],
+      [m2.ref.resourceId, m2],
+      [m3.ref.resourceId, m3],
+      [m4.ref.resourceId, m4],
+    ]);
+
+    const batchRequests: string[][] = [];
+    let singleReadCount = 0;
+
+    server = createServer(async (req, res) => {
+      const body = await readBody(req);
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname.endsWith('/writers:acquire')) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
+        res.end(
+          JSON.stringify({
+            writerGeneration: 1,
+            leaseUntil: Date.now() + 60_000,
+            journalRevision: 0,
+            committedSequence: 0,
+            lastCommitDigest: null,
+            activationEpoch: 0,
+          }),
+        );
+        return;
+      }
+      if (url.pathname.endsWith('/writers:seal')) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ sealed: true }));
+        return;
+      }
+      if (url.pathname.endsWith('/resources:read-batch')) {
+        const parsed = JSON.parse(body.toString('utf8')) as {
+          resourceIds: string[];
+        };
+        batchRequests.push(parsed.resourceIds);
+        const rows = parsed.resourceIds.map((id) => {
+          const item = byId.get(id)!;
+          return {
+            resourceId: item.ref.resourceId,
+            kind: item.ref.kind,
+            schemaVersion: item.ref.schemaVersion,
+            byteLength: item.ref.byteLength,
+            digest: item.ref.digest,
+            bytes: item.bytes.toString('base64'),
+          };
+        });
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify(rows));
+        return;
+      }
+      singleReadCount += 1;
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ code: 'not_found' }));
+    });
+    await new Promise<void>((resolve) =>
+      server!.listen(0, '127.0.0.1', resolve),
+    );
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    const stores = createHttpManagedSessionStores({
+      baseUrl,
+      sessionKey: SESSION_KEY,
+      writerId: 'writer-1',
+      writerToken: WRITER_TOKEN,
+    });
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+
+      const first = await stores.resourceStore.readMessageBodies!([
+        m1.ref,
+        m2.ref,
+      ]);
+      expect(first.map((b) => b.toString('utf8'))).toEqual([
+        'first message',
+        'second message',
+      ]);
+      expect(batchRequests).toEqual([['res-msg-1', 'res-msg-2']]);
+
+      // Mutating the returned Buffer must not corrupt cached bytes.
+      first[0]!.fill(0);
+
+      // Full cache hit: zero HTTP calls.
+      const second = await stores.resourceStore.readMessageBodies!([
+        m1.ref,
+        m2.ref,
+      ]);
+      expect(second.map((b) => b.toString('utf8'))).toEqual([
+        'first message',
+        'second message',
+      ]);
+      expect(batchRequests).toHaveLength(1);
+
+      // Partial hit with duplicate uncached ref: fetches only unique uncached refs.
+      const third = await stores.resourceStore.readMessageBodies!([
+        m1.ref,
+        m3.ref,
+        m4.ref,
+        m3.ref,
+      ]);
+      expect(third.map((b) => b.toString('utf8'))).toEqual([
+        'first message',
+        'third message',
+        'fourth message',
+        'third message',
+      ]);
+      expect(batchRequests).toEqual([
+        ['res-msg-1', 'res-msg-2'],
+        ['res-msg-3', 'res-msg-4'],
+      ]);
+      expect(singleReadCount).toBe(0);
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+});

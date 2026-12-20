@@ -16,6 +16,7 @@ import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { statusActions, type StatusInput } from './actions';
 import { statusMessages } from './messages';
 import { useStatusTail } from './StatusTail';
+import { ComposerTaskChips } from '../ComposerTaskChips';
 
 const now = Date.parse('2026-12-15T02:00:00Z');
 const observedAt = new Date(now).toISOString();
@@ -138,7 +139,7 @@ it('requires reliable completion of every task for synthesis', () => {
 
 it.each(WEB_SHELL_LANGUAGES)(
   'gates status actions, submits PR suggestions and only fills drafts in %s',
-  (language) => {
+  async (language) => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     const host = document.createElement('div');
@@ -165,11 +166,25 @@ it.each(WEB_SHELL_LANGUAGES)(
       onTasks,
       tasks: [task],
     };
+    let showDetails = false;
     function Probe({ props }: { props: Parameters<typeof useStatusTail>[0] }) {
-      const { leadingTail, hasStatusActions } = useStatusTail(props);
+      const { leadingTail, intents, prDetails, hasStatusActions } =
+        useStatusTail(props);
       return (
         <I18nProvider language={props.language}>
-          <div data-priority={hasStatusActions}>{leadingTail}</div>
+          <div data-priority={hasStatusActions}>
+            {showDetails ? prDetails : leadingTail}
+            {!showDetails && (
+              <div data-composer>
+                <ComposerTaskChips
+                  tasks={[]}
+                  includeAgents
+                  onSelectTask={vi.fn()}
+                  intents={intents}
+                />
+              </div>
+            )}
+          </div>
         </I18nProvider>
       );
     }
@@ -216,12 +231,15 @@ it.each(WEB_SHELL_LANGUAGES)(
           'false',
         );
       }
+      const composer = host.querySelector('[data-composer]')!;
       render({ tasks: [], summary });
-      expect(host.textContent).toContain(text.review);
+      expect(composer.textContent).toContain(text.review);
+      expect(composer.querySelector('.lucide-git-pull-request')).not.toBeNull();
       expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
         'true',
       );
       render({});
+      expect(composer.childElementCount).toBe(0);
       expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
         'true',
       );
@@ -235,19 +253,23 @@ it.each(WEB_SHELL_LANGUAGES)(
         worktreePath: '/tree',
         tasks: input.tasks,
       });
-      const buttons = host.querySelectorAll('button');
+      const buttons = composer.querySelectorAll('button');
+      expect(buttons[0]!.querySelector('.lucide-git-branch')).not.toBeNull();
+      expect(buttons[1]!.querySelector('.lucide-list-x')).not.toBeNull();
       act(() => {
         buttons[0]!.click();
         buttons[1]!.click();
       });
       expect(onGit).toHaveBeenCalledOnce();
       expect(onTasks).toHaveBeenCalledOnce();
+      expect(editor.insertText).not.toHaveBeenCalled();
       const submit = vi.fn((_prompt: string, commit: () => void) => {
         commit();
         return true;
       });
       const prOptions = {
         watch: null,
+        fill: vi.fn((_prompt: string) => true),
         submit,
         clear: vi.fn(),
       };
@@ -279,7 +301,15 @@ it.each(WEB_SHELL_LANGUAGES)(
         render({ prOptions, summary: { ...summary, prs: [invalid] } });
         expect(strip()).toBeNull();
       }
-      for (const stopped of [null, 'closed', 'merged'] as const) {
+      const makeWatch = (overrides: {
+        stopped: null | 'closed' | 'merged';
+        checkedRecently: boolean;
+        fix?: {
+          state: 'running';
+          startedAt: string;
+          reason: string;
+        } | null;
+      }) => {
         const record = {
           pr: pr.number,
           repo: 'test/repo',
@@ -292,13 +322,13 @@ it.each(WEB_SHELL_LANGUAGES)(
           session: 'other',
           preparedAt: null,
           lastCheck: null,
-          checkedRecently: false,
+          checkedRecently: overrides.checkedRecently,
           lastRound: null,
-          stopped,
+          stopped: overrides.stopped,
           ended: null,
           needsHuman: [],
           worktreeExists: true,
-          fix: null,
+          fix: overrides.fix ?? null,
           watch: {
             every: 2,
             reply: true,
@@ -309,7 +339,7 @@ it.each(WEB_SHELL_LANGUAGES)(
         const lists = new Map([
           ['', { available: true as const, root: '/repo', watches: [record] }],
         ]);
-        const watch = {
+        return {
           loaded: true,
           lists,
           watchIndex: indexAutofixPrWatches(lists),
@@ -320,14 +350,85 @@ it.each(WEB_SHELL_LANGUAGES)(
           startInSession: vi.fn(),
           openWatch: vi.fn(),
         };
-        render({ prOptions: { ...prOptions, watch }, summary });
-        expect.soft(strip(), `watch ${stopped ?? 'pending'}`).toBeNull();
+      };
+      // R1-4: non-active idle watch skips the strip but keeps legacy fallback.
+      render({
+        prOptions: {
+          ...prOptions,
+          watch: makeWatch({ stopped: null, checkedRecently: false }),
+        },
+        summary,
+      });
+      expect.soft(strip(), 'idle watch skips strip').toBeNull();
+      expect
+        .soft(composer.textContent, 'idle watch keeps legacy PR fallback')
+        .toContain(text.review);
+      // R1-6: active watches (watching / fixing) and terminal watches (closed /
+      // merged) suppress both the strip and legacy PR fallback buttons.
+      for (const [label, watchCfg] of [
+        ['watching', { stopped: null, checkedRecently: true }],
+        [
+          'fixing',
+          {
+            stopped: null,
+            checkedRecently: true,
+            fix: {
+              state: 'running' as const,
+              startedAt: observedAt,
+              reason: 'ci',
+            },
+          },
+        ],
+        ['closed', { stopped: 'closed' as const, checkedRecently: false }],
+        ['merged', { stopped: 'merged' as const, checkedRecently: false }],
+      ] as const) {
+        render({
+          prOptions: { ...prOptions, watch: makeWatch(watchCfg) },
+          summary,
+        });
+        expect.soft(strip(), `watch ${label}`).toBeNull();
         expect
-          .soft(host.textContent, `watch ${stopped ?? 'pending'} no legacy PR`)
+          .soft(host.textContent, `watch ${label} no legacy PR`)
           .not.toContain(text.review);
+        expect
+          .soft(composer.childElementCount, `watch ${label} intents`)
+          .toBe(0);
       }
+      // R1-9: with two open PRs (#12 conflict produces strip while #13 has
+      // higher-priority unresolved review threads for legacy statusActions),
+      // hasQuickTail must suppress #13's legacy PR action while the strip shows.
+      const conflictOnlyPr = {
+        ...pr,
+        activity: {
+          observedAt,
+          commentsObservedAt: observedAt,
+          headSha: activity.headSha,
+          mergeable: 'conflicting' as const,
+        },
+      };
+      const secondPr = {
+        number: 13,
+        url: 'https://github.com/test/repo/pull/13',
+        state: 'open' as const,
+        activity: {
+          observedAt,
+          commentsObservedAt: observedAt,
+          headSha: 'd'.repeat(40),
+          unresolvedReviewThreads: 2,
+        },
+      };
+      render({
+        prOptions,
+        summary: { ...summary, prs: [secondPr, conflictOnlyPr] },
+      });
+      expect(strip()).not.toBeNull();
+      expect(strip()!.textContent).toContain('#12');
+      expect(composer.childElementCount).toBe(0);
+      expect(host.textContent).not.toContain(text.review);
+
       render({ prOptions, summary });
       expect(strip()).not.toBeNull();
+      expect(composer.childElementCount).toBe(0);
       expect(strip()!.textContent).toContain('#12');
       expect(primaryBtn()!.textContent).toContain(
         prMessages[language].labels.all,
@@ -378,9 +479,33 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(strip()).not.toBeNull();
       expect(replaced.isConnected).toBe(false);
       render({ prOptions, summary });
-      act(() => primaryBtn()!.click());
-      expect(submit).toHaveBeenCalledOnce();
-      expect(submit.mock.calls[0]![0]).toContain(pr.url);
+      const area = preview();
+      const send = area.nextElementSibling as HTMLButtonElement;
+      const edit = (value: string) =>
+        act(() => {
+          Object.getOwnPropertyDescriptor(
+            HTMLTextAreaElement.prototype,
+            'value',
+          )!.set!.call(area, value);
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      const edited = area.value + '\nCheck tests first.';
+      edit(' \n ');
+      expect(send.disabled).toBe(true);
+      act(() => send.click());
+      expect(submit).not.toHaveBeenCalled();
+      edit(edited);
+      submit.mockReturnValueOnce(false);
+      await act(async () => send.click());
+      expect(area.isConnected).toBe(true);
+      expect(area.value).toBe(edited);
+      expect(prOptions.clear).not.toHaveBeenCalled();
+      act(() => send.click());
+      expect(submit.mock.calls.map(([prompt]) => prompt)).toEqual([
+        edited,
+        edited,
+      ]);
+      expect(area.isConnected).toBe(false);
       expect(strip()).toBeNull();
       expect(host.textContent).not.toContain(text.review);
       render({
@@ -435,9 +560,11 @@ it.each(WEB_SHELL_LANGUAGES)(
       expect(commentPrompt).toContain(prMessages[language].read);
       expect(commentPrompt).not.toContain(prMessages[language].push);
       expect(commentPrompt).not.toContain('reviewer');
+      showDetails = false;
       render({});
       const group = host.querySelector('[role="group"]')!;
-      expect(group.textContent).toContain(text.title);
+      expect(group.textContent).not.toContain(text.title);
+      expect(group.querySelector('.lucide-list-checks')).not.toBeNull();
       expect(group.getAttribute('aria-label')).toBe(text.title);
       const dismiss = group.querySelector('button[aria-label]')!;
       expect(dismiss.getAttribute('aria-label')).toBe(text.dismiss);

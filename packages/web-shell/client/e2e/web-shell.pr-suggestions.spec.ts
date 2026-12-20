@@ -1,3 +1,4 @@
+import { openPrDetailsByHover } from './utils/prDetailsHover';
 import { expect, test } from '@playwright/test';
 import {
   assistantTextEvent,
@@ -9,15 +10,17 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-for (const { width, expiry, preview } of [
+for (const { width, expiry, preview, details } of [
   { width: 1360 },
-  { width: 390 },
-  { width: 1280, preview: true },
+  { width: 390, preview: true },
+  { width: 1280, details: true },
   { width: 1360, expiry: true },
 ]) {
   const title = expiry
-    ? 'PR event strip turns stale after 5m and yields to prediction on dismiss'
-    : `PR event strip preserves the draft at ${width}px`;
+    ? 'PR event strip turns stale after 5m, refreshes inline, and dismisses cleanly'
+    : details
+      ? 'PR header details send the edited prompt and preserve the draft'
+      : `PR event strip preserves the draft at ${width}px`;
   test(`${title} @smoke`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
     if (expiry) await page.clock.install();
@@ -63,6 +66,7 @@ for (const { width, expiry, preview } of [
           'workspace_session_live_state',
           'workspace_session_metadata',
           'workspace_qualified_rest_core',
+          ...(expiry ? ['session_pr_refresh'] : []),
         ],
       },
     });
@@ -93,29 +97,87 @@ for (const { width, expiry, preview } of [
         data: { sessionId, promptId, suggestion: 'Run tests' },
       });
       await page.clock.fastForward(500);
-      await expect(ghost).toHaveCount(0);
+      // Inline completion coexists alongside the PR event strip (#21205).
+      await expect(ghost).toHaveText('Run tests');
       await editor.press('ArrowRight');
-      await expect(editor.locator('.cm-placeholder')).toBeVisible();
+      await expect(ghost).toHaveCount(0);
+      await expect(strip).toHaveCount(1);
+      await expect(editor).toHaveText('Run tests');
+      // After 5m, the strip remains visible with Stale + inline Refresh.
       await page.clock.fastForward(300_000);
       await expect(strip).toHaveCount(1);
       await expect(strip).toHaveAttribute('data-stale', 'true');
       await expect(strip.locator('[data-web-shell-pr-event-stale]')).toHaveText(
         'Stale',
       );
-      await expect(ghost).toHaveCount(0);
+      const refreshBtn = strip.locator('[data-web-shell-pr-event-refresh]');
+      await expect(refreshBtn).toHaveCount(1);
+      // Clicking inline Refresh calls the daemon refresh route and clears stale.
+      let refreshCalls = 0;
+      const refreshedAt = new Date(Date.now() + 301_000).toISOString();
+      await page.route('**/prs/200/refresh', async (route) => {
+        refreshCalls += 1;
+        scenario.sessions[0]!.prs = [
+          {
+            number: 200,
+            url,
+            state: 'open',
+            activity: {
+              observedAt: refreshedAt,
+              headSha: 'b'.repeat(40),
+              mergeable: 'conflicting',
+            },
+          },
+        ];
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            pr: scenario.sessions[0]!.prs[0],
+          }),
+        });
+      });
+      await refreshBtn.click();
+      await expect.poll(() => refreshCalls).toBe(1);
+      await expect(strip).not.toHaveAttribute('data-stale', 'true');
+      await expect(refreshBtn).toHaveCount(0);
+      // Dismiss clears the strip cleanly without prompting the model.
       await more.click();
       await page.locator('[data-web-shell-pr-event-dismiss]').click();
       await expect(strip).toHaveCount(0);
-      await expect(ghost).toHaveText('Run tests');
-      await editor.press('ArrowRight');
-      await expect(ghost).toHaveCount(0);
-      await expect(editor).toHaveText('Run tests');
       expect(daemon.promptRequests()).toHaveLength(0);
       expect(daemon.modelRequests()).toHaveLength(0);
       return;
     }
     await page.keyboard.type('unsent draft');
     expect(daemon.promptRequests()).toHaveLength(0);
+    if (details) {
+      await page.locator('[data-web-shell-sidebar-collapse]').click();
+      await openPrDetailsByHover(
+        page,
+        page.locator('[data-web-shell-session-pr-summary]'),
+      );
+      await page.locator('[data-web-shell-followup-edit]').first().click();
+      const dialog = page.getByRole('dialog', {
+        name: 'Preview and edit',
+      });
+      const field = dialog.getByRole('textbox');
+      const prompt = await field.inputValue();
+      expect(prompt).toContain(url);
+      const send = dialog.getByRole('button', { name: 'Send' });
+      await field.fill('  \n ');
+      await expect(send).toBeDisabled();
+      expect(daemon.promptRequests()).toHaveLength(0);
+      const edited = prompt + '\nInspect tests first.';
+      await field.fill(edited);
+      await send.click();
+      await expect.poll(() => daemon.promptRequests().length).toBe(1);
+      expect(daemon.promptRequests()[0]?.body).toMatchObject({
+        prompt: [{ type: 'text', text: edited }],
+      });
+      await expect(editor).toContainText('unsent draft');
+      return;
+    }
     if (preview) {
       await more.click();
       await expect(
@@ -135,19 +197,25 @@ for (const { width, expiry, preview } of [
       await field.fill('discard me');
       await page.keyboard.press('Escape');
       await expect(dialog).toHaveCount(0);
+      // R1-2: closing Preview and edit must restore keyboard focus to More button.
+      await expect(more).toBeFocused();
       await more.click();
       await page.locator('[data-web-shell-pr-event-edit]').click();
       await expect(field).toHaveValue(full);
+      const send = dialog.getByRole('button', { name: 'Send' });
+      await field.fill('  \n ');
+      await expect(send).toBeDisabled();
+      expect(daemon.promptRequests()).toHaveLength(0);
       await field.fill(full + '\nInspect tests first.');
       await expect(editor).toContainText('unsent draft');
       expect(daemon.promptRequests()).toHaveLength(0);
-      await dialog.getByRole('button', { name: 'Send' }).click();
+      await send.click();
     } else {
       await primary.click();
     }
     await expect.poll(() => daemon.promptRequests().length).toBe(1);
     const body = JSON.stringify(daemon.promptRequests()[0]?.body);
-    expect(body.includes('Inspect tests first.')).toBe(!!preview);
+    if (preview) expect(body).toContain('Inspect tests first.');
     expect(body).toContain(url);
     expect(body).toContain('Resolve conflicts & push');
     expect(body).toContain('Do not merge the PR or post comments.');

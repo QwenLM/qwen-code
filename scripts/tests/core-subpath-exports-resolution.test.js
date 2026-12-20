@@ -237,8 +237,9 @@ describe('acp-bridge-routed core subpaths bundle from the core src tree', () => 
 
 // The core subpath specifiers the bundle reaches through @qwen-code/sdk —
 // transcriptRecords from daemon/ui/chat-record-transcript.ts, pulled in via
-// the cli tsconfig `@qwen-code/sdk/*` mapping (cli sources such as
-// ui/utils/export/export-transcript-document.ts import
+// the `@qwen-code/sdk/*` mapping of the cli and serve tsconfigs (cli sources
+// such as acp-integration/session/acp-display-translation-rows.ts and serve's
+// support/ui/utils/export/export-transcript-document.ts import
 // `@qwen-code/sdk/daemon/transcript`). mainBuild passes no `tsconfig`
 // option, so the shipped bundle resolves these by discovering
 // packages/sdk-typescript/tsconfig.json per importing file — a guard arm
@@ -294,10 +295,14 @@ const expectedServeSrcTargets = {
   ...expectedSrcTargets,
   '@qwen-code/qwen-code-core/agents/session-agents/contract.js':
     'packages/core/src/agents/session-agents/contract.ts',
+  '@qwen-code/qwen-code-core/config/config-constants.js':
+    'packages/core/src/config/config-constants.ts',
   '@qwen-code/qwen-code-core/config/config.js':
     'packages/core/src/config/config.ts',
   '@qwen-code/qwen-code-core/config/storage.js':
     'packages/core/src/config/storage.ts',
+  '@qwen-code/qwen-code-core/core/ask-user-question-restore.js':
+    'packages/core/src/core/ask-user-question-restore.ts',
   '@qwen-code/qwen-code-core/core/contentGenerator.js':
     'packages/core/src/core/contentGenerator.ts',
   '@qwen-code/qwen-code-core/core/deepseek-reasoning.js':
@@ -316,6 +321,10 @@ const expectedServeSrcTargets = {
     'packages/core/src/extension/claude-converter.ts',
   '@qwen-code/qwen-code-core/extension/extension-store.js':
     'packages/core/src/extension/extension-store.ts',
+  '@qwen-code/qwen-code-core/goals/goal-card.js':
+    'packages/core/src/goals/goal-card.ts',
+  '@qwen-code/qwen-code-core/goals/goal-reducer.js':
+    'packages/core/src/goals/goal-reducer.ts',
   '@qwen-code/qwen-code-core/hooks/types.js':
     'packages/core/src/hooks/types.ts',
   '@qwen-code/qwen-code-core/memory/import-budget.js':
@@ -350,8 +359,14 @@ const expectedServeSrcTargets = {
     'packages/core/src/providers/model-config-serialization.ts',
   '@qwen-code/qwen-code-core/qwen/oauth-config.js':
     'packages/core/src/qwen/oauth-config.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-errors.js':
+    'packages/core/src/qwen/subscription-errors.ts',
   '@qwen-code/qwen-code-core/qwen/subscription-models.js':
     'packages/core/src/qwen/subscription-models.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js':
+    'packages/core/src/qwen/subscription-oauth-client.ts',
+  '@qwen-code/qwen-code-core/qwen/subscription-request.js':
+    'packages/core/src/qwen/subscription-request.ts',
   '@qwen-code/qwen-code-core/qwen/subscription-session.js':
     'packages/core/src/qwen/subscription-session.ts',
   '@qwen-code/qwen-code-core/services/cronTasksFile.js':
@@ -360,12 +375,28 @@ const expectedServeSrcTargets = {
     'packages/core/src/services/fileHistoryService.ts',
   '@qwen-code/qwen-code-core/services/project-dir-cleanup.js':
     'packages/core/src/services/project-dir-cleanup.ts',
+  '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js':
+    'packages/core/src/services/visionBridge/vision-bridge-service.ts',
   '@qwen-code/qwen-code-core/skills/types.js':
     'packages/core/src/skills/types.ts',
+  '@qwen-code/qwen-code-core/subagents/builtin-agents.js':
+    'packages/core/src/subagents/builtin-agents.ts',
+  '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js':
+    'packages/core/src/telemetry/tool-lifecycle.ts',
+  '@qwen-code/qwen-code-core/tools/tool-names.js':
+    'packages/core/src/tools/tool-names.ts',
+  '@qwen-code/qwen-code-core/tools/tool-result-boundary-diagnostics.js':
+    'packages/core/src/tools/tool-result-boundary-diagnostics.ts',
+  '@qwen-code/qwen-code-core/tools/tools.js':
+    'packages/core/src/tools/tools.ts',
   '@qwen-code/qwen-code-core/utils/auth-type.js':
     'packages/core/src/utils/auth-type.ts',
   '@qwen-code/qwen-code-core/utils/debugLogger.js':
     'packages/core/src/utils/debugLogger.ts',
+  '@qwen-code/qwen-code-core/utils/envVarResolver.js':
+    'packages/core/src/utils/envVarResolver.ts',
+  '@qwen-code/qwen-code-core/utils/gitUtils.js':
+    'packages/core/src/utils/gitUtils.ts',
   '@qwen-code/qwen-code-core/utils/input-history.js':
     'packages/core/src/utils/input-history.ts',
   '@qwen-code/qwen-code-core/utils/internalPromptIds.js':
@@ -376,6 +407,8 @@ const expectedServeSrcTargets = {
     'packages/core/src/utils/partUtils.ts',
   '@qwen-code/qwen-code-core/utils/retryContext.js':
     'packages/core/src/utils/retryContext.ts',
+  '@qwen-code/qwen-code-core/utils/schemaValidator.js':
+    'packages/core/src/utils/schemaValidator.ts',
   '@qwen-code/qwen-code-core/utils/terminalSafe.js':
     'packages/core/src/utils/terminalSafe.ts',
 };

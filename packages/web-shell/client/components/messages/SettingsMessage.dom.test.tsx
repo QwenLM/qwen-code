@@ -527,7 +527,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
 
       await act(async () => {
         if (otherPending === 'another setting') {
-          getSwitch('Unified Agent Loop').click();
+          getSwitch('Test Unset Flag').click();
         }
         getSwitch('Generated UI').click();
       });
@@ -535,7 +535,7 @@ describe('SettingsMessage Generated UI restart notice', () => {
       if (otherPending === 'another setting') {
         expect(save).toHaveBeenCalledWith(
           'workspace',
-          'experimental.unifiedAgentLoop',
+          'experimental.testUnsetFlag',
           true,
         );
       }
@@ -726,8 +726,8 @@ describe('SettingsMessage user-scope editing', () => {
   });
 
   it.each([
-    ['experimental.unifiedAgentLoop', true, true],
-    ['experimental.unifiedAgentLoop', false, false],
+    ['experimental.testUnsetFlag', true, true],
+    ['experimental.testUnsetFlag', false, false],
     ['tools.webSearch.enabled', undefined, true],
     ['tools.shell.enableInteractiveShell', undefined, true],
   ] as const)(
@@ -1479,24 +1479,11 @@ describe('SettingsMessage user-scope editing', () => {
     expect(container.textContent).not.toContain('Fast Model');
     const block = container.querySelector('[data-testid="model-management"]');
     expect(block?.textContent).toContain('GPT-4o');
-    const actions = block!.querySelector<HTMLButtonElement>(
-      'button[aria-label="Model actions · GPT-4o"]',
+    const radio = block!.querySelector<HTMLInputElement>(
+      'input[aria-label="GPT-4o · Default"]',
     );
-    expect(actions).toBeTruthy();
-    act(() => {
-      actions!.dispatchEvent(
-        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-      );
-    });
-    const setCurrent = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent === 'Set current');
-    expect(setCurrent).toBeTruthy();
-    act(() => {
-      setCurrent!.dispatchEvent(
-        new MouseEvent('click', { bubbles: true, button: 0 }),
-      );
-    });
+    expect(radio).toBeTruthy();
+    act(() => radio!.click());
     expect(modelManagementSectionProps.onSelectModel).toHaveBeenCalledWith(
       'gpt-4o(openai)',
     );

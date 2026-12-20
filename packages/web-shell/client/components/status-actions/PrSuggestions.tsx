@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { GitPullRequestIcon } from 'lucide-react';
 import {
   useEffect,
   useState,
@@ -45,6 +46,7 @@ import {
 export interface PrSuggestionOptions {
   watch: AutofixPrContextValue | null;
   preparing?: boolean;
+  fill?: (prompt: string) => boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
   onRefreshPr?: (
@@ -89,6 +91,9 @@ export function usePrSuggestions(
   const now = Date.now();
   const prs = openableSessionPrs(session.prs ?? []).reverse();
   const suppressedPrNumbers = new Set<number>();
+  let staleFallback:
+    | { prNumber: number; result: PrSuggestionsResult }
+    | undefined;
   for (const pr of prs) {
     if (
       pr.state !== 'open' ||
@@ -110,12 +115,11 @@ export function usePrSuggestions(
     const staleAt = observed + statusLifetime;
     const isStale = now >= staleAt;
     const entry = watch && findWatchForPr(watch.watchIndex, target.url);
-    if (
-      entry?.phase === 'merged' ||
-      entry?.phase === 'closed' ||
-      entry?.phase === 'idle'
-    ) {
+    if (entry?.phase === 'merged' || entry?.phase === 'closed') {
       suppressedPrNumbers.add(pr.number);
+      continue;
+    }
+    if (entry?.phase === 'idle') {
       continue;
     }
     const watched = !!entry && isWatchActivePhase(entry.phase);
@@ -169,8 +173,7 @@ export function usePrSuggestions(
       setHandled((previous) => new Map(previous).set(owner, key));
     };
     const signals = buildPrEventSignals(attention, text);
-    suppressedPrNumbers.add(pr.number);
-    return {
+    const candidate: PrSuggestionsResult = {
       expires: isStale ? Infinity : staleAt,
       suppressedPrNumbers,
       tail: (
@@ -194,10 +197,24 @@ export function usePrSuggestions(
           key={stateKey}
           disabled={options.preparing}
           suggestions={actions}
+          icon={GitPullRequestIcon}
+          showSendControls
           onSelect={select}
         />
       ),
     };
+    if (isStale) {
+      if (!staleFallback) {
+        staleFallback = { prNumber: pr.number, result: candidate };
+      }
+      continue;
+    }
+    suppressedPrNumbers.add(pr.number);
+    return candidate;
+  }
+  if (staleFallback) {
+    suppressedPrNumbers.add(staleFallback.prNumber);
+    return staleFallback.result;
   }
   if (suppressedPrNumbers.size > 0) {
     return {

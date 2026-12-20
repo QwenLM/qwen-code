@@ -117,9 +117,9 @@ qwen serve \
 - **IPv6 通配绑定会通过本机实际分配的回环地址回连**：`--hostname ::`（或 `[::]`）会绑定一个 IPv6 套接字。（空的 `--hostname` 永远不会到达监听器：启动时会在绑定前将其视为操作者错误并拒绝，因此未设置 `HOSTNAME` 的 compose 文件会明确报错，而不是悄悄绑定到通配地址。）该套接字是双栈的（Node 会在其上固定 `IPV6_V6ONLY=0`，所以 `net.ipv6.bindv6only` sysctl 不会改变这一点），两个回环地址通常都能访问它；但完全没有 IPv4 的主机只有 `::1`，而绑定了 `::` 但回环接口上没有 `::1` 的主机（例如 `net.ipv6.conf.lo.disable_ipv6=1`）只有 `127.0.0.1`。如果本机分配了该地址，worker 会连接 `[::1]`，否则连接 `127.0.0.1`。用于 IPv6 通配绑定的服务证书应在 SAN 中同时包含两个回环地址（`mkcert localhost 127.0.0.1 ::1` 即可覆盖）；启动时的信任诊断会检查 worker 实际要连接的 URL，并指出缺失项。`--hostname 0.0.0.0` 不受影响，仍需要 `127.0.0.1`。
 - **原地轮换 `--tls-cert` 需要重启守护进程**：守护进程提供的是启动时读取的证书内容，因此在重启之前，重新拉起的 worker 可能加载到比守护进程所提供的更新的内容，导致握手失败。
 
-## 内置第三方 OAuth 登录（GitHub / OIDC）
+## 内置第三方 OAuth 登录（GitHub / OIDC / 钉钉）
 
-要在远程浏览器中用短期、可撤销的 `HttpOnly` 会话 Cookie（HTTPS 下为 `__Host-qwen_session`）取代长期有效的静态 bearer 令牌，请为 **GitHub** 和/或任何支持授权码 + PKCE 以及非对称 JWKS ID 令牌的标准 **OpenID Connect (OIDC)** 身份提供商配置内置 OAuth。
+要在远程浏览器中用短期、可撤销的 `HttpOnly` 会话 Cookie（HTTPS 下为 `__Host-qwen_session`）取代长期有效的静态 bearer 令牌，请为 **GitHub**、任何支持授权码 + PKCE 以及非对称 JWKS ID 令牌的标准 **OpenID Connect (OIDC)** 身份提供商，和/或 **钉钉** 开放平台 OAuth 2.0 配置内置 OAuth。
 
 可以在操作者自有的设置中配置（`~/.qwen/settings.json` 的 `serve.oauth` 下；出于安全考虑，工作区设置会被忽略），也可以通过传给 `--oauth-config <path>`（或 `QWEN_SERVE_OAUTH_CONFIG`）的独立 JSON 文件配置：
 
@@ -148,12 +148,22 @@ qwen serve \
       "clientSecretEnv": "QWEN_SERVE_OIDC_CLIENT_SECRET",
       "allowedSubjects": ["user-sub-1"],
       "allowedEmails": ["alice@example.com"]
+    },
+    {
+      "id": "dingtalk",
+      "type": "dingtalk",
+      "label": "DingTalk",
+      "clientId": "dingxxxxxxxx",
+      "clientSecretEnv": "QWEN_SERVE_DINGTALK_CLIENT_SECRET",
+      "allowedSubjects": ["unionId_xxxxxxxx"],
+      "allowedCorpIds": ["ding9f50xxxx"],
+      "corpId": "ding9f50xxxx"
     }
   ]
 }
 ```
 
-将提供商回调 URL 注册为 `<publicOrigin>/auth/oauth/callback/<provider-id>`（例如 `https://daemon.example.com/auth/oauth/callback/github`），导出密钥环境变量，然后启动：
+将提供商回调 URL 注册为 `<publicOrigin>/auth/oauth/callback/<provider-id>`（例如 `https://daemon.example.com/auth/oauth/callback/github` 或 `https://daemon.example.com/auth/oauth/callback/dingtalk`），导出密钥环境变量，然后启动：
 
 ```bash
 export QWEN_SERVE_GITHUB_CLIENT_SECRET="..."
@@ -162,8 +172,9 @@ qwen serve --hostname 0.0.0.0 --oauth-config /etc/qwen/oauth.json
 
 安全特性与选项：
 
-- **失败即关闭的授权允许列表**：OAuth 身份验证只证明身份，不代表拥有主机权限。每个提供商都必须在 `allowedSubjects`（推荐使用不可变的 GitHub 数字用户 ID 或 OIDC `sub`）、`allowedLogins`（GitHub）或 `allowedEmails`（OIDC，严格要求 `email_verified: true`）中至少列出一项。允许列表为空时启动失败。
-- **远程源必须使用 HTTPS**：非回环的 `publicOrigin` 和 OIDC `issuer` 值必须使用 `https://`。重定向 URI 始终根据 `publicOrigin` 构建，从不使用转发的请求头。
+- **失败即关闭的授权允许列表**：OAuth 身份验证只证明身份，不代表拥有主机权限。每个提供商都必须在 `allowedSubjects`（推荐使用不可变的 GitHub 数字用户 ID、OIDC `sub` 或钉钉 `unionId`）、`allowedLogins`（GitHub）或 `allowedEmails`（OIDC，严格要求 `email_verified: true`）中至少列出一项。对于钉钉，`allowedSubjects`（`unionId`）为必填项（因钉钉不声明 `email_verified`，配置 `allowedEmails` 或 `allowedLogins` 会在启动期报错拒绝），访客账号（`visitor: true`）一律拒绝；可选的 `allowedCorpIds` 作为严格的 **AND** 组织约束（会自动附带 `corpid` 授权范围）。首次使用钉钉扫码被拒时，守护进程仅在服务端日志打印该用户的 `unionId`，便于运维者直接复制到 `allowedSubjects` 中而不向浏览器泄露任何信息。
+- **远程源必须使用 HTTPS**：非回环的 `publicOrigin`、OIDC `issuer` 以及可选的自定义基础地址（`webBaseUrl`、`authBaseUrl`、`apiBaseUrl`）都必须使用 `https://`。重定向 URI 始终根据 `publicOrigin` 构建，从不使用转发的请求头。
+- **钉钉前置条件**：需在钉钉开发者后台为应用开通个人通讯录读权限（`Contact.User.Read`）以通过 `GET /v1.0/contact/users/me` 获取 `unionId`，并登记 `<publicOrigin>/auth/oauth/callback/<provider-id>` 作为回调 URL。可选的 `corpId` 仅用于在钉钉登录页预选组织（不替代 `allowedCorpIds` 服务端校验）；可选的 `authBaseUrl` / `apiBaseUrl` 可覆盖默认的 `https://login.dingtalk.com` 与 `https://api.dingtalk.com`，以支持专属钉钉或私有化部署。
 - **同源 `HttpOnly` 会话 + CSRF/CSWSH 防护**：浏览器会话使用 `HttpOnly; SameSite=Lax` Cookie（HTTPS 下加上 `Secure`）。使用 Cookie 验证的修改请求要求 `Origin` / `Sec-Fetch-Site: same-origin` 严格同源，使用 Cookie 验证的 WebSocket 升级要求经过验证的同源 `Origin`。只有会话的 SHA-256 哈希会持久保存（`0600`）在 `$RUNTIME_DIR/daemon/oauth-sessions.json` 中；`publicOrigin` 或提供商的允许列表/客户端配置发生变化时，已持久保存的会话会被忽略。
 - **与 bearer 令牌共存**：`allowBearer` 默认为 `true`，因此 CLI、SDK 和渠道 worker 可以继续使用 `QWEN_SERVER_TOKEN`，而浏览器通过 OAuth 登录（登录界面上有一个可折叠的 bearer 令牌备用入口）。设置 `allowBearer: false` 可在主监听器上禁用 bearer 身份验证；该模式下 Web Shell 的配对二维码/邀请和兑换端点有意不可用，因此 **Mobile access** 配对无法签发设备令牌，请改为在手机上通过 OAuth 登录。
 - **会话管理**：在 Web Shell 中打开 **Daemon Status**，可以查看活跃的浏览器会话、撤销丢失的设备或退出登录。
@@ -175,7 +186,7 @@ qwen serve --hostname 0.0.0.0 --oauth-config /etc/qwen/oauth.json
 - **`--hostname 0.0.0.0` 需要令牌**：两种令牌来源都未提供时会自动生成一个；显式设为空的来源仍会失败关闭。
 - **`LOOPBACK_BINDS` 包含 IPv6**：在无令牌规则中，`::1` 和 `[::1]` 也算作回环。
 - **Host 请求头允许列表**：在**回环**绑定上，守护进程会检查 `Host:` 是否匹配 `localhost:port` / `127.0.0.1:port` / `[::1]:port` / `host.docker.internal:port`，或确切的已绑定回环地址和端口（按 RFC 7230 §5.4 不区分大小写），以防御 DNS 重绑定。监听端口 80 或 443 时，也接受对应的不带端口的形式，因为浏览器会省略协议默认端口。这样既支持完整的 IPv4 回环范围（`127.0.0.0/8`），又不会放行无关的 Host。**非回环绑定（`--hostname 0.0.0.0`）有意绕过 Host 允许列表**：暴露面由操作者自行选定，因此 bearer 令牌检查是普通 API 路由唯一的身份验证层；反向代理 / SNI / 客户端证书固定由操作者负责，而不是守护进程。如果需要在非回环绑定上做基于 Host 的隔离，请在前置代理上终止 TLS 并检查 Host。
-- **CORS 默认拒绝所有浏览器 Origin**：返回 `403` JSON。传入 **`--allow-origin <pattern>`**（可重复）可以放行特定的浏览器源。每个值要么是字面量 `*`（任意源；在**回环**绑定上，如果未配置 bearer 令牌，启动会被拒绝，而非回环绑定可以启动，因为令牌生成机制会提供令牌；由于回环上的 `/health` 默认仍在验证之前，建议在回环上使用 `--require-auth` 实现完整加固；注意，Web Shell 静态资源（`/`、`/assets/*`、`/manifest.webmanifest`、`/sw.js`、`/session/:id`、`/plugins`、`/channels`、`/channel-events`、`/live`、`/scheduled-tasks`、`/pr-watches`、`/goals`、`/artifacts` 和 `/settings` 的文档导航）在所有模式下都挂载在 bearer 检查之前，即使使用 `--require-auth` 也不需要验证，因此当剩余的浏览器暴露面需要考虑时，请使用 `--no-web`），要么是规范的 URL 源（`<scheme>://<host>[:<port>]`，不带末尾斜杠 / 路径 / userinfo）。回环主机也可以改用端口通配符（`<scheme>://<loopback-host>:*`）；它要求已配置 bearer 令牌（没有令牌时拒绝启动），严格匹配协议和主机（`127.0.0.1`、`localhost` 和 `[::1]` 是不同的条目），并且是除仅适用于 REST 的 `*` 之外唯一的通配形式。在没有令牌的**回环**绑定上，HTTP(S) 条目必须使用回环主机；非回环绑定始终带有令牌（提供的或生成的），正是因为远程托管的浏览器源可以通过操作者 API 以守护进程用户的身份执行代码。显式的浏览器扩展源保留其无令牌的本地自动化路径。匹配的源会收到正确的 CORS 响应头（`Access-Control-Allow-Origin: <echoed>`、`Vary: Origin`，以及标准的 methods / headers / max-age 和暴露的 `Retry-After`）；不匹配的源仍会收到 403，响应结构与默认拦截相同。`caps.features.allow_origin` 按条件通告，以便 SDK / webui 客户端在发出跨源请求之前预先确认守护进程是否接受。示例：`qwen serve --allow-origin http://localhost:3000 --allow-origin http://localhost:5173`。回环自身源的请求（例如 Web Shell 界面）不受影响：无论是否设置 `--allow-origin`，都有一个单独的 Origin 剥离垫片处理它们。内置远程 Web Shell 的同源 **HTTP** 请求同样无需 `--allow-origin` 即可工作：在非回环主监听器上，如果 `Origin` 等于直连套接字的协议加上规范化后的 `Host` authority，该请求会先通过 bearer 验证，再在 CORS 检查之前剥离 Origin，而其现有的公开静态路由保持免验证。仍有两种例外需要 `--allow-origin`：转发的请求头永远不会建立同源信任，因此终止 TLS 的反向代理的 `https` 浏览器源不算同源（改写 `Host` 请求头的纯 HTTP 中间层同样不算，例如 nginx 默认的 `proxy_set_header Host $proxy_host` 或 k8s Ingress；解决办法是为浏览器看到的源设置 `--allow-origin <origin>`，或让代理原样转发 `Host`；仅做端口转换不需要任何配置，因为只比较转发过来的 `Host`，并且只去掉协议默认的 `:80`/`:443`）；另外，WebSocket 升级路由（终端、语音）保留单独的 CSWSH 检查，只接受同端口的回环源、显式加入允许列表的源（包括回环端口通配符）以及本地控制监听器自身的源；字面量 `*` 在那里不适用。
+- **CORS 默认拒绝所有浏览器 Origin**：返回 `403` JSON。传入 **`--allow-origin <pattern>`**（可重复）可以放行特定的浏览器源。每个值要么是字面量 `*`（任意源；在**回环**绑定上，如果未配置 bearer 令牌，启动会被拒绝，而非回环绑定可以启动，因为令牌生成机制会提供令牌；由于回环上的 `/health` 默认仍在验证之前，建议在回环上使用 `--require-auth` 实现完整加固；注意，Web Shell 静态资源（`/`、`/assets/*`、`/manifest.webmanifest`、`/sw.js`、`/session/:id`、`/plugins`、`/channels`、`/channel-events`、`/live`、`/scheduled-tasks`、`/pr-watches`、`/goals`、`/artifacts` 和 `/settings` 的文档导航）在所有模式下都挂载在 bearer 检查之前，即使使用 `--require-auth` 也不需要验证，因此当剩余的浏览器暴露面需要考虑时，请使用 `--no-web`），要么是规范的 URL 源（`<scheme>://<host>[:<port>]`，不带末尾斜杠 / 路径 / userinfo）。回环主机也可以改用端口通配符（`<scheme>://<loopback-host>:*`）；它要求已配置 bearer 令牌（没有令牌时拒绝启动），严格匹配协议和主机（`127.0.0.1`、`localhost` 和 `[::1]` 是不同的条目），并且是除仅适用于 REST 的 `*` 之外唯一的通配形式。在没有令牌的**回环**绑定上，HTTP(S) 条目必须使用回环主机，除非配置了远程 OAuth（此时非回环的精确源依赖 OAuth 浏览器会话，而不是 bearer 令牌）；非回环绑定始终带有令牌（提供的或生成的），正是因为远程托管的浏览器源可以通过操作者 API 以守护进程用户的身份执行代码。显式的浏览器扩展源保留其无令牌的本地自动化路径。匹配的源会收到正确的 CORS 响应头（`Access-Control-Allow-Origin: <echoed>`、`Vary: Origin`，以及标准的 methods / headers / max-age 和暴露的 `Retry-After`）；不匹配的源仍会收到 403，响应结构与默认拦截相同。`caps.features.allow_origin` 按条件通告，以便 SDK / webui 客户端在发出跨源请求之前预先确认守护进程是否接受。示例：`qwen serve --allow-origin http://localhost:3000 --allow-origin http://localhost:5173`。回环自身源的请求（例如 Web Shell 界面）不受影响：无论是否设置 `--allow-origin`，都有一个单独的 Origin 剥离垫片处理它们。内置远程 Web Shell 的同源 **HTTP** 请求同样无需 `--allow-origin` 即可工作：在非回环主监听器上，如果 `Origin` 等于直连套接字的协议加上规范化后的 `Host` authority，该请求会先通过 bearer 验证，再在 CORS 检查之前剥离 Origin，而其现有的公开静态路由保持免验证。仍有两种例外需要 `--allow-origin`：转发的请求头永远不会建立同源信任，因此终止 TLS 的反向代理的 `https` 浏览器源不算同源（改写 `Host` 请求头的纯 HTTP 中间层同样不算，例如 nginx 默认的 `proxy_set_header Host $proxy_host` 或 k8s Ingress；解决办法是为浏览器看到的源设置 `--allow-origin <origin>`，或让代理原样转发 `Host`；仅做端口转换不需要任何配置，因为只比较转发过来的 `Host`，并且只去掉协议默认的 `:80`/`:443`）；另外，WebSocket 升级路由（终端、语音）保留单独的 CSWSH 检查，只接受同端口的回环源、显式加入允许列表的源（包括回环端口通配符）以及本地控制监听器自身的源；字面量 `*` 在那里不适用。
 - **Chrome 扩展的浏览器自动化与框架嵌入是两回事。** `qwen serve --allow-origin chrome-extension://<id>` 允许扩展在框架中嵌入 Web Shell 并连接守护进程。控制台/网络/截图/点击工具需要外部的 CDP MCP 适配器命令：`QWEN_CDP_MCP_COMMAND=/path/to/cdp-mcp-adapter qwen serve --allow-origin chrome-extension://<id>`。CLI 主包不内置浏览器自动化适配器；客户端可以先检查 `caps.features.includes('browser_automation_mcp')`，再把这些工具显示为可用。
 - **派生的 `qwen --acp` 子进程会收到其所属运行时的有效环境变量。** 守护进程会冻结一份进程环境基线，把该工作区的设置/env 文件覆盖层应用到运行时本地的快照上，并且绝不会把覆盖层写回 `process.env`；另一个运行时中的同名键不会串过去。`QWEN_SERVER_TOKEN` 会在派生前被清除，因为智能体不需要守护进程的 bearer 令牌。影响加载器的变量（`NODE_OPTIONS`、`npm_config_node_options` 以及 npm 的配置文件重定向、`NODE_PATH`、`OPENSSL_CONF`、`NODE_REPL_EXTERNAL_MODULE`、`npm_config_node_gyp`、`npm_config_init_module`、`LD_PRELOAD`、`LD_AUDIT`、`DYLD_INSERT_LIBRARIES`、`BASH_ENV`、`ZDOTDIR`、导出的 bash 函数定义 `BASH_FUNC_*`）同样永远不会传给会话子进程：守护进程会从自己的 `process.env` 中，以及托管会话的子进程派生时使用的冻结基线环境中清除它们（基线环境只在 `DEV=true` 开发运行环境下保留它们，因为其 `.ts` 入口仍需要 tsx 加载器），`.env` / `settings.json` 的 `env` 来源也会拒绝它们（参见[设置](./configuration/settings.md)）；这适用于守护进程托管的每个会话。除此之外，`OPENAI_API_KEY`、`ANTHROPIC_API_KEY`、`QWEN_*` 和 `DASHSCOPE_API_KEY` 等基础凭据会原样传递，除非运行时覆盖层修改了它们。**这是有意为之，不是沙箱。** 智能体以同一个 UID 运行并可以使用 shell 工具，因此无论如何，提示注入都能访问 `~/.bashrc`、`~/.aws/credentials` 或 `~/.npmrc` 中的任何内容。运行时之间的环境隔离不是操作系统层面的安全边界；如果某个身份持有你不愿交给智能体的凭据，就不要用它运行 `qwen serve`。
 - **智能体的文本读取在子进程本地进行，遵循常规的 CLI 权限规则，而不是工作区文件系统边界。** 直接调用 `read_file` 可以访问所有已注册工作区之外的主机文本路径：外部路径默认需要确认，允许规则或审批模式可能会自动批准。获批的读取使用可配置的 CLI 输出限制，而不是工作区文件系统的返回输出上限、完整快照上限和大文本扫描上限。这适用于所有共用文本读取的调用方，因此 write、edit、notebook、sed 和 artifact 操作执行的预读取会一并失去这些上限，以及工作区文件系统的读取审计、符号链接拒绝和读取侧 TOCTOU 防护；确切列表参见[读取设计](../design/daemon-local-text-reads.md)。由于确认请求的载荷是通过读取文件构建的，工作区外的 diff 会在任何人批准之前就分发给**每个**已连接的 SSE 订阅者，而在交互式 CLI 中，这些内容只有终端前的人能看到。请把通过身份验证的守护进程客户端视为同一个安全主体。HTTP 文件系统路由仍限定在工作区范围内，智能体发现类工具的行为不变。

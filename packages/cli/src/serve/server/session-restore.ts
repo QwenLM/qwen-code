@@ -4,20 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import {
-  GitWorktreeService,
-  readWorktreeSessionMarkerStrict,
-} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { readWorktreeSessionMarkerStrict } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { readSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
 import {
   isReservedStandaloneSessionSource,
   readLoadableLiveConversationMetadata,
 } from '@qwen-code/serve/support/runtime/live-session-source.js';
-import { AGENT_SESSION_SOURCE_TYPE } from '@qwen-code/serve/support/runtime/agent-session-source.js';
+import {
+  AGENT_HOST_SESSION_SOURCE_TYPE,
+  AGENT_SESSION_SOURCE_TYPE,
+} from '@qwen-code/serve/support/runtime/agent-session-source.js';
+import { getCachedRepoTopLevel } from './repo-top-level-cache.js';
 import {
   SessionNotFoundError,
   type BridgeRestoredSession,
@@ -66,6 +68,10 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import { hydrateSessionDisplayName } from './session-display-name.js';
+import {
+  readRestoredFollowupSuggestion,
+  withFollowupSuggestion,
+} from './session-followup-restore.js';
 import type {
   RequestedSessionIdAdmission,
   RequestedSessionIdReservation,
@@ -182,10 +188,11 @@ async function resolveLegacyWorktreeTarget(
   let realTarget: string | undefined;
   let candidateRoots: string[] = [];
   try {
-    const workspaceRoots = [fs.realpathSync(workspaceCwd)];
+    const realWorkspace = fs.realpathSync(workspaceCwd);
+    const workspaceRoots = [realWorkspace];
     let repoTop: string | null = null;
     try {
-      repoTop = await new GitWorktreeService(workspaceCwd).getRepoTopLevel();
+      repoTop = await getCachedRepoTopLevel(realWorkspace);
     } catch {
       // Not a git repo or getRepoTopLevel unavailable.
     }
@@ -215,6 +222,110 @@ async function resolveLegacyWorktreeTarget(
     return { realTarget, candidateRoots };
   } catch (error) {
     return { candidateRoots: [], validationError: error };
+  }
+}
+
+async function resolveInitialWorktreeCwdForRestore(params: {
+  runtime: WorkspaceRuntime;
+  workspaceCwd: string;
+  restoredStorageSessionId: string;
+  sidecar: {
+    workspaceCwd?: string;
+    originalCwd: string;
+    worktreePath: string;
+    supersededBy?: string;
+    worktreeRemoved?: unknown;
+  };
+  heldWorktreeOwnershipLockKey: string | undefined;
+  restoreSourceType: string | undefined;
+}): Promise<{ path: string; allowedRoots: string[] } | undefined> {
+  const {
+    runtime,
+    workspaceCwd,
+    restoredStorageSessionId,
+    sidecar,
+    heldWorktreeOwnershipLockKey,
+    restoreSourceType,
+  } = params;
+  if (
+    !runtime.trusted ||
+    runtime.provenance === 'live-conversation' ||
+    sidecar.workspaceCwd === undefined ||
+    sidecar.supersededBy !== undefined ||
+    sidecar.worktreeRemoved !== undefined ||
+    heldWorktreeOwnershipLockKey === undefined
+  ) {
+    return undefined;
+  }
+  if (
+    restoreSourceType !== undefined &&
+    (isReservedStandaloneSessionSource({ sourceType: restoreSourceType }) ||
+      restoreSourceType === AGENT_HOST_SESSION_SOURCE_TYPE)
+  ) {
+    return undefined;
+  }
+  try {
+    const realWorkspace = fs.realpathSync(workspaceCwd);
+    const realSidecarWorkspace = fs.realpathSync(sidecar.workspaceCwd);
+    if (realSidecarWorkspace !== realWorkspace) {
+      return undefined;
+    }
+    const workspaceRoots = [realWorkspace];
+    let repoTop: string | null = null;
+    try {
+      repoTop = await getCachedRepoTopLevel(realWorkspace);
+    } catch {
+      // Not a git repo or getRepoTopLevel unavailable.
+    }
+    if (repoTop) {
+      const realRepoTop = fs.realpathSync(repoTop);
+      if (!workspaceRoots.includes(realRepoTop)) {
+        workspaceRoots.push(realRepoTop);
+      }
+    }
+    const realOriginalCwd = fs.realpathSync(sidecar.originalCwd);
+    if (!workspaceRoots.includes(realOriginalCwd)) {
+      return undefined;
+    }
+    const parsedWorktreeRoot = readRuntimeWorktreeRoot(runtime);
+    const realTarget = fs.realpathSync(sidecar.worktreePath);
+    if (realTarget !== heldWorktreeOwnershipLockKey) {
+      return undefined;
+    }
+    const allowedRoots: string[] = [];
+    for (const baseDir of workspaceRoots) {
+      if (
+        isWorktreePathInManagedRoots(realTarget, [baseDir], parsedWorktreeRoot)
+      ) {
+        try {
+          const realRoot = fs.realpathSync(
+            path.join(baseDir, ...parsedWorktreeRoot.segments),
+          );
+          if (!allowedRoots.includes(realRoot)) {
+            allowedRoots.push(realRoot);
+          }
+        } catch {
+          // Root disappeared between containment check and realpath; skip.
+        }
+      }
+    }
+    if (allowedRoots.length === 0) {
+      return undefined;
+    }
+    const targetStat = await fs.promises.lstat(realTarget);
+    if (!targetStat.isDirectory()) {
+      return undefined;
+    }
+    const marker = await readWorktreeSessionMarkerStrict(realTarget);
+    if (
+      marker.state !== 'valid' ||
+      marker.sessionId !== restoredStorageSessionId
+    ) {
+      return undefined;
+    }
+    return { path: realTarget, allowedRoots };
+  } catch {
+    return undefined;
   }
 }
 
@@ -350,7 +461,7 @@ async function reconcileRestoredSessionWorktree({
           : {}),
       };
       try {
-        if (!session.hasActivePrompt) {
+        if (!session.hasActivePrompt && session.currentCwd !== worktree.path) {
           await runtime.bridge.changeSessionCwd(sessionId, {
             path: worktree.path,
             allowedRoots: candidateRoots,
@@ -431,7 +542,7 @@ async function reconcileRestoredSessionWorktree({
       const workspaceRoots = [realWorkspace];
       let repoTop: string | null = null;
       try {
-        repoTop = await new GitWorktreeService(realWorkspace).getRepoTopLevel();
+        repoTop = await getCachedRepoTopLevel(realWorkspace);
       } catch {
         // A missing repository makes containment validation fail below.
       }
@@ -579,7 +690,7 @@ async function reconcileRestoredSessionWorktree({
           if (session.currentCwd !== realTarget) {
             throw new Error('Active session is outside its worktree');
           }
-        } else {
+        } else if (session.currentCwd !== realTarget) {
           const changed = await runtime.bridge.changeSessionCwd(sessionId, {
             path: realTarget,
             allowedRoots: candidateRoots,
@@ -665,6 +776,7 @@ export async function restoreSessionCore(options: {
    * sidecars that predate recorded workspace ownership.
    */
   requireWorktreeOwnershipMarker?: boolean;
+  executionSandbox?: ExecutionSandboxSettings;
 }): Promise<SessionRestoreResult> {
   const {
     action,
@@ -687,6 +799,7 @@ export async function restoreSessionCore(options: {
     onWorkspaceResolved,
     suppressWorktreeContextRestore: forceSuppressWorktreeContextRestore,
     requireWorktreeOwnershipMarker,
+    executionSandbox,
   } = options;
   let sessionIdReservation: RequestedSessionIdReservation | undefined;
   let restoredStorageSessionId = sessionId;
@@ -722,28 +835,49 @@ export async function restoreSessionCore(options: {
         } else if (isInternalWorkspaceRuntime(runtime)) {
           throw new SessionNotFoundError(sessionId);
         }
-        const location = await assertSessionRestorable(
-          workspaceCwd,
-          restoredStorageSessionId,
-          sessionId,
-          runtime.sessionRuntimeBaseDir,
-          resolveRuntimeWorktreeRootSetting(runtime),
-        );
+        const isLiveConversation = runtime.provenance === 'live-conversation';
+        const [locationResult, metadataResult, sidecarBeforeRestoreResult] =
+          await Promise.allSettled([
+            (async () =>
+              assertSessionRestorable(
+                workspaceCwd,
+                restoredStorageSessionId,
+                sessionId,
+                runtime.sessionRuntimeBaseDir,
+                resolveRuntimeWorktreeRootSetting(runtime),
+              ))(),
+            // Recover the persisted parent lineage so the restored live entry
+            // reports it (the bridge otherwise creates the entry without it, and
+            // status calls would show a restored sub-session as top-level).
+            (async () =>
+              isLiveConversation
+                ? readLoadableLiveConversationMetadata(
+                    restoredStorageSessionId,
+                    sessionService,
+                  )
+                : sessionService.readCreationMetadata(
+                    restoredStorageSessionId,
+                  ))(),
+            (async () =>
+              isLiveConversation
+                ? undefined
+                : readWorktreeSessionStrict(
+                    sessionService.getWorktreeSessionPath(
+                      restoredStorageSessionId,
+                    ),
+                  ))(),
+          ]);
+        if (locationResult.status === 'rejected') {
+          throw locationResult.reason;
+        }
+        const location = locationResult.value;
         if (location === undefined && isInternalWorkspaceRuntime(runtime)) {
           throw new SessionNotFoundError(sessionId);
         }
-        // Recover the persisted parent lineage so the restored live entry
-        // reports it (the bridge otherwise creates the entry without it, and
-        // status calls would show a restored sub-session as top-level).
-        const metadata =
-          runtime.provenance === 'live-conversation'
-            ? await readLoadableLiveConversationMetadata(
-                restoredStorageSessionId,
-                sessionService,
-              )
-            : await sessionService.readCreationMetadata(
-                restoredStorageSessionId,
-              );
+        if (metadataResult.status === 'rejected') {
+          throw metadataResult.reason;
+        }
+        const metadata = metadataResult.value;
         // The reserved standalone source is hidden only on the internal
         // Conversations runtime. Ordinary workspace restores keep
         // loading legacy transcripts that happen to carry the reserved
@@ -786,10 +920,19 @@ export async function restoreSessionCore(options: {
           restoreRequestMetadata.sourceType === 'channel';
         let isPart4AWorktreeRestore = false;
         let part4AWorktreeKey: string | undefined;
-        if (runtime.provenance !== 'live-conversation') {
-          const sidecarBeforeRestore = await readWorktreeSessionStrict(
-            sessionService.getWorktreeSessionPath(restoredStorageSessionId),
-          );
+        if (!isLiveConversation) {
+          if (sidecarBeforeRestoreResult.status === 'rejected') {
+            throw sidecarBeforeRestoreResult.reason;
+          }
+          const sidecarBeforeRestore = sidecarBeforeRestoreResult.value!;
+          if (executionSandbox && sidecarBeforeRestore.state !== 'missing') {
+            throw Object.assign(
+              new Error(
+                'Worktree session restore is unavailable with tools.executionSandbox.',
+              ),
+              { data: { errorKind: 'unsupported_operation' } },
+            );
+          }
           if (
             requireWorktreeOwnershipMarker &&
             sidecarBeforeRestore.state === 'valid' &&
@@ -869,6 +1012,7 @@ export async function restoreSessionCore(options: {
         // hold — still applies. A sidecar that is already legacy there keeps
         // the pre-existing lock-free legacy behavior.
         let sidecarStrictUnderLock = false;
+        let initialCwd: { path: string; allowedRoots: string[] } | undefined;
         if (isPart4AWorktreeRestore && part4AWorktreeKey !== undefined) {
           if (!worktreeRestoreHandoff) {
             releaseWorktreeRestore =
@@ -913,6 +1057,16 @@ export async function restoreSessionCore(options: {
                 sidecarUnderLock.session.supersededBy,
               );
             }
+          }
+          if (sidecarStrictUnderLock && sidecarUnderLock.state === 'valid') {
+            initialCwd = await resolveInitialWorktreeCwdForRestore({
+              runtime,
+              workspaceCwd,
+              restoredStorageSessionId,
+              sidecar: sidecarUnderLock.session,
+              heldWorktreeOwnershipLockKey,
+              restoreSourceType: restoreRequestMetadata.sourceType,
+            });
           }
         }
         deferAutomaticWorkUntilCwdRestore =
@@ -974,6 +1128,7 @@ export async function restoreSessionCore(options: {
                 ...(deferAutomaticWorkUntilCwdRestore
                   ? { deferAutomaticWorkUntilCwdRestore: true }
                   : {}),
+                ...(initialCwd !== undefined ? { initialCwd } : {}),
                 historyReplay: 'response',
                 ...(historyPageSize !== undefined ? { historyPageSize } : {}),
                 ...(liveReplayMode !== undefined ? { liveReplayMode } : {}),
@@ -999,6 +1154,7 @@ export async function restoreSessionCore(options: {
                 ...(deferAutomaticWorkUntilCwdRestore
                   ? { deferAutomaticWorkUntilCwdRestore: true }
                   : {}),
+                ...(initialCwd !== undefined ? { initialCwd } : {}),
                 ...(clientId !== undefined ? { clientId } : {}),
                 ...(approvalMode !== undefined ? { approvalMode } : {}),
                 ...restoreRequestMetadata,
@@ -1217,11 +1373,39 @@ export async function restoreSessionCore(options: {
         // (fail-closed) and must never fail the load itself.
       }
     }
-    const hydratedDisplayName = await hydrateSessionDisplayName({
-      liveDisplayName: session.displayName,
-      storageSessionId: restoredStorageSessionId,
-      sessionService: createWorkspaceRuntimeSessionService(runtime),
-    });
+    const postRestoreSessionService =
+      createWorkspaceRuntimeSessionService(runtime);
+    const [
+      hydratedDisplayNameResult,
+      recentPromptTerminalsResult,
+      restoredFollowupSuggestionResult,
+    ] = await Promise.allSettled([
+      (async () =>
+        hydrateSessionDisplayName({
+          liveDisplayName: session.displayName,
+          storageSessionId: restoredStorageSessionId,
+          sessionService: postRestoreSessionService,
+        }))(),
+      (async () =>
+        action === 'load'
+          ? readRecentPromptTerminals(postRestoreSessionService, sessionId)
+          : undefined)(),
+      (async () =>
+        action === 'load' && !session.hasActivePrompt
+          ? readRestoredFollowupSuggestion({
+              sessionService: postRestoreSessionService,
+              sessionId: session.sessionId,
+              storageSessionId: restoredStorageSessionId,
+              workspaceCwd: runtime.workspaceCwd,
+              workspaceTrusted: runtime.trusted,
+              environment: runtime.env?.effectiveEnv,
+            })
+          : undefined)(),
+    ]);
+    if (hydratedDisplayNameResult.status === 'rejected') {
+      throw hydratedDisplayNameResult.reason;
+    }
+    const hydratedDisplayName = hydratedDisplayNameResult.value;
     try {
       assertRuntimeGenerationOpen?.();
     } catch (error) {
@@ -1232,18 +1416,23 @@ export async function restoreSessionCore(options: {
       `session ${action}${session.attached ? ' (attached)' : ''}`,
       { sessionId: session.sessionId, clientId: session.clientId },
     );
+    if (recentPromptTerminalsResult.status === 'rejected') {
+      throw recentPromptTerminalsResult.reason;
+    }
     // The load response embeds the replay snapshot inline; redact the
     // skill bodies there just like the SSE egress does (#9234).
-    const responseSession = withPromptTerminals(
-      hydratedDisplayName && session.displayName !== hydratedDisplayName
-        ? { ...session, displayName: hydratedDisplayName }
-        : session,
-      action === 'load'
-        ? await readRecentPromptTerminals(
-            createWorkspaceRuntimeSessionService(runtime),
-            sessionId,
-          )
-        : undefined,
+    const restoredFollowupSuggestion =
+      restoredFollowupSuggestionResult.status === 'fulfilled'
+        ? restoredFollowupSuggestionResult.value
+        : undefined;
+    const responseSession = withFollowupSuggestion(
+      withPromptTerminals(
+        hydratedDisplayName && session.displayName !== hydratedDisplayName
+          ? { ...session, displayName: hydratedDisplayName }
+          : session,
+        recentPromptTerminalsResult.value,
+      ),
+      restoredFollowupSuggestion,
     );
     return { kind: 'restored', session: responseSession };
   } finally {

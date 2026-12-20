@@ -58,12 +58,27 @@ export interface PrEventStripProps {
 
 const MAX_AUTHOR_CHARS = 24;
 
+function isDisallowedAuthorCodePoint(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    code === 0x7f ||
+    (code >= 0x80 && code <= 0x9f) ||
+    (code >= 0x200b && code <= 0x200f) ||
+    (code >= 0x202a && code <= 0x202e) ||
+    (code >= 0x2066 && code <= 0x2069) ||
+    code === 0xfeff
+  );
+}
+
 function formatSafeAuthor(author: string | undefined): string | undefined {
   if (!author) return undefined;
-  const cleaned = author
-    .replace(/[\r\n\t]+/g, ' ')
-    .trim()
-    .replace(/^@+/, '');
+  let stripped = '';
+  for (const ch of author.replace(/[\r\n\t]+/g, ' ')) {
+    const code = ch.codePointAt(0);
+    if (code === undefined || isDisallowedAuthorCodePoint(code)) continue;
+    stripped += ch;
+  }
+  const cleaned = stripped.trim().replace(/^@+/, '');
   if (!cleaned) return undefined;
   const chars = [...cleaned];
   const truncated =
@@ -140,6 +155,8 @@ export const PrEventStrip = memo(function PrEventStrip({
   const firingRef = useRef(false);
   const refreshingRef = useRef(false);
   const mountedRef = useRef(true);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const openingEditRef = useRef(false);
   const [refreshing, setRefreshing] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [edit, setEdit] = useState<
@@ -298,6 +315,7 @@ export const PrEventStrip = memo(function PrEventStrip({
         <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
           <DropdownMenuTrigger asChild>
             <Button
+              ref={moreRef}
               type="button"
               variant="ghost"
               size="icon-xs"
@@ -315,6 +333,12 @@ export const PrEventStrip = memo(function PrEventStrip({
           <DropdownMenuContent
             align="end"
             className="w-auto min-w-48"
+            onCloseAutoFocus={(event) => {
+              if (openingEditRef.current) {
+                openingEditRef.current = false;
+                event.preventDefault();
+              }
+            }}
             onClick={(event) => event.stopPropagation()}
           >
             {secondaryActions.length > 0 && (
@@ -338,6 +362,7 @@ export const PrEventStrip = memo(function PrEventStrip({
               disabled={disabled}
               data-web-shell-pr-event-edit=""
               onSelect={() => {
+                openingEditRef.current = true;
                 setEdit({
                   stateKey,
                   label: primaryAction.label,
@@ -372,6 +397,10 @@ export const PrEventStrip = memo(function PrEventStrip({
           <DialogContent
             className="sm:max-w-lg"
             aria-describedby={undefined}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              moreRef.current?.focus();
+            }}
             onClick={(event) => event.stopPropagation()}
           >
             <DialogTitle className="pe-8">

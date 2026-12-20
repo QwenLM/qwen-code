@@ -313,6 +313,65 @@ describe('Managed local front door', () => {
     expect(calls).toHaveLength(2);
   });
 
+  it('forwards the read-only Session Hook catalog with the front-door identity', async () => {
+    const target =
+      '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/hook-catalog';
+    handler = (_request, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(
+        JSON.stringify({ object: 'agent.hook_catalog', catalogs: [] }),
+      );
+    };
+    const response = await get(target);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      object: 'agent.hook_catalog',
+      catalogs: [],
+    });
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: target,
+      headers: { 'x-qwen-tenant-id': 'local', 'x-qwen-actor-id': 'owner' },
+    });
+    expect((await get(target, { method: 'POST' })).status).toBe(404);
+    expect((await get(target, { method: 'HEAD' })).status).toBe(404);
+    expect((await get(`${target}/extra`)).status).toBe(404);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('forwards Session Deliverable content GET and HEAD with the front-door identity', async () => {
+    const target =
+      '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/deliverables/dlv_1/content';
+    handler = (request, response) => {
+      response.setHeader('content-type', 'text/plain');
+      response.end(request.method === 'HEAD' ? '' : 'deliverable-body');
+    };
+    const response = await get(`${target}?revision=1`);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('deliverable-body');
+    expect((await get(target, { method: 'HEAD' })).status).toBe(200);
+    expect(calls[0]).toMatchObject({
+      method: 'GET',
+      url: `${target}?revision=1`,
+      headers: { 'x-qwen-tenant-id': 'local', 'x-qwen-actor-id': 'owner' },
+    });
+    expect(calls[1]).toMatchObject({ method: 'HEAD', url: target });
+    expect((await get(target, { method: 'POST' })).status).toBe(404);
+    expect((await get(`${target}/extra`)).status).toBe(404);
+    expect(
+      (await get('/v1/agents/sessions/%2e%2e/deliverables/dlv_1/content'))
+        .status,
+    ).toBe(404);
+    expect(
+      (
+        await get(
+          '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/deliverables/%2e%2e/content',
+        )
+      ).status,
+    ).toBe(404);
+    expect(calls).toHaveLength(2);
+  });
+
   it('rejects foreign browser origins and DNS-rebinding Host values', async () => {
     expect(
       (
@@ -895,5 +954,38 @@ describe('Managed local front door', () => {
     expect(res.headers.get('x-trace-id')).toBe(
       '4bf92f3577b34da6a3ce929d0e0e4736',
     );
+  });
+
+  it('exposes localOpsAvailable on /managed/boot only when both localOps and dataDirectory are configured', async () => {
+    const startBootOnly = async (
+      overrides: Partial<Parameters<typeof mountManagedLocalWeb>[1]>,
+    ) => {
+      const app = express();
+      mountManagedLocalWeb(app, { ...options(), ...overrides });
+      const srv = createServer(app);
+      await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') throw new Error('Missing port');
+      try {
+        return await (
+          await fetch(`http://127.0.0.1:${addr.port}/managed/boot`)
+        ).json();
+      } finally {
+        srv.closeAllConnections();
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+      }
+    };
+
+    const externalBoot = await startBootOnly({ managedOnly: true });
+    expect(externalBoot.managedOnly).toBe(true);
+    expect('localOpsAvailable' in externalBoot).toBe(false);
+
+    const localBoot = await startBootOnly({
+      managedOnly: true,
+      dataDirectory: directory,
+      localOps: { startedAt: new Date().toISOString() },
+    });
+    expect(localBoot.managedOnly).toBe(true);
+    expect(localBoot.localOpsAvailable).toBe(true);
   });
 });

@@ -155,6 +155,37 @@ describe('buildPrEventSignals', () => {
     );
     expect(staleSignals).toEqual([]);
   });
+
+  it('strips bidi controls, zero-width marks, C1 controls, U+FEFF, and short-author newlines', () => {
+    const cases: [string, string][] = [
+      ['ali\u202ece', 'New comment · @alice'],
+      ['bo\u200bb', 'New comment · @bob'],
+      ['a\u2066b\u2069', 'New comment · @ab'],
+      ['a\ufeffb', 'New comment · @ab'],
+      ['c\u0085d', 'New comment · @cd'],
+      ['alice\nbob\tcarol', 'New comment · @alice bob carol'],
+    ];
+    for (const [author, expected] of cases) {
+      const signals = buildPrEventSignals(
+        {
+          ...BASE_ATTENTION,
+          hasNewComment: true,
+          latestComment: {
+            id: `c-${author}`,
+            createdAt: '2026-12-17T10:00:00Z',
+            author,
+          },
+        },
+        prMessages.en,
+      );
+      expect(signals).toEqual([
+        { kind: 'comment', label: expected, severity: 'neutral' },
+      ]);
+      expect(signals[0]!.label).not.toMatch(
+        /[\u202e\u200b\u2066\u2069\ufeff\u0085\n\t]/,
+      );
+    }
+  });
 });
 
 describe('PrEventStrip', () => {
@@ -631,5 +662,146 @@ describe('useStatusTail PR event strip lifecycle and 5-minute staleness', () => 
       host.querySelector('[data-web-shell-pr-event-strip]'),
     ).not.toBeNull();
     expect(getResult().hasStatusActions).toBe(true);
+  });
+
+  it('restores keyboard focus to the More button when Preview and edit closes via Escape', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE_TIME);
+    const { host } = mountStatusTail();
+
+    const more = host.querySelector<HTMLButtonElement>(
+      '[data-web-shell-pr-event-more]',
+    )!;
+    expect(more).not.toBeNull();
+
+    openMoreMenu(host);
+    act(() => {
+      document
+        .querySelector<HTMLElement>('[data-web-shell-pr-event-edit]')!
+        .click();
+    });
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    expect(dialog).not.toBeNull();
+    const textarea = dialog!.querySelector<HTMLTextAreaElement>('textarea')!;
+    expect(textarea).not.toBeNull();
+    act(() => {
+      textarea.focus();
+    });
+    expect(document.activeElement).toBe(textarea);
+
+    act(() => {
+      dialog!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    // Radix FocusScope dispatches onCloseAutoFocus inside a setTimeout(0) cleanup.
+    act(() => {
+      vi.advanceTimersByTime(0);
+    });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(more);
+  });
+
+  it('clamps setTimeout delay for a far-future observedAt so the expiry timer cannot loop', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE_TIME);
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const farFuture = new Date(
+        BASE_TIME + 40 * 24 * 60 * 60 * 1000,
+      ).toISOString();
+      mountStatusTail({
+        summary: {
+          ...owner,
+          prs: [
+            {
+              ...basePr,
+              activity: {
+                ...basePr.activity,
+                observedAt: farFuture,
+                commentsObservedAt: farFuture,
+              },
+            },
+          ],
+        },
+      });
+      const scheduledDelays = setTimeoutSpy.mock.calls
+        .map(([, delay]) => delay)
+        .filter((delay): delay is number => typeof delay === 'number');
+      expect(scheduledDelays.length).toBeGreaterThan(0);
+      for (const delay of scheduledDelays) {
+        expect(delay).toBeLessThanOrEqual(2_147_483_647);
+      }
+      const callsBefore = setTimeoutSpy.mock.calls.length;
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(setTimeoutSpy.mock.calls.length).toBe(callsBefore);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
+  it('prefers a later fresh actionable PR over an earlier stale actionable PR', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE_TIME);
+    const staleObserved = new Date(
+      BASE_TIME - statusLifetime - 60_000,
+    ).toISOString();
+    const freshObserved = new Date(BASE_TIME - 30_000).toISOString();
+    const staleConflictPr = {
+      number: 20937,
+      url: 'https://github.com/o/r/pull/20937',
+      state: 'open' as const,
+      activity: {
+        observedAt: staleObserved,
+        commentsObservedAt: staleObserved,
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+      },
+    };
+    const freshFailingPr = {
+      number: 20938,
+      url: 'https://github.com/o/r/pull/20938',
+      state: 'open' as const,
+      activity: {
+        observedAt: freshObserved,
+        commentsObservedAt: freshObserved,
+        headSha: 'b'.repeat(40),
+        checks: 'failing' as const,
+        failingChecks: ['unit'],
+      },
+    };
+    // usePrSuggestions iterates prs in reverse, so putting staleConflictPr last
+    // ensures it is visited before freshFailingPr.
+    const { host, rerender } = mountStatusTail({
+      summary: {
+        ...owner,
+        prs: [freshFailingPr, staleConflictPr],
+      },
+    });
+    const strip = host.querySelector<HTMLElement>(
+      '[data-web-shell-pr-event-strip]',
+    )!;
+    expect(strip).not.toBeNull();
+    expect(strip.textContent).toContain('PR #20938');
+    expect(strip.getAttribute('data-stale')).toBeNull();
+
+    // When only the stale PR remains, it still renders as the stale fallback.
+    rerender({
+      summary: {
+        ...owner,
+        prs: [staleConflictPr],
+      },
+    });
+    const fallbackStrip = host.querySelector<HTMLElement>(
+      '[data-web-shell-pr-event-strip]',
+    )!;
+    expect(fallbackStrip).not.toBeNull();
+    expect(fallbackStrip.textContent).toContain('PR #20937');
+    expect(fallbackStrip.getAttribute('data-stale')).toBe('true');
   });
 });

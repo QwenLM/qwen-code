@@ -13,6 +13,7 @@ import {
   renderApp,
   flush,
   sessionCatalogController,
+  testState,
 } from './test/app-fixture';
 import type {
   DaemonSessionSummary,
@@ -344,14 +345,18 @@ describe('App conversation header PR entry', () => {
     return { refreshSessionPr };
   }
 
+  // A plain click on the desktop summary opens the in-app PR decision console,
+  // so the details popover (and its refresh affordance) is reached by hovering.
   async function openDetailsFromSummary(container: HTMLElement) {
     const summary = container.querySelector<HTMLButtonElement>(
       '[data-web-shell-session-pr-summary]',
     );
     expect(summary).not.toBeNull();
     await act(async () => {
-      summary!.click();
-      await Promise.resolve();
+      summary!.dispatchEvent(
+        new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 350));
     });
     await flush();
     const details = document.querySelector<HTMLElement>(
@@ -691,20 +696,8 @@ describe('App conversation header PR entry', () => {
     resolveNextSummary(nextSummaryValue);
     await flush();
     await flush();
-    const summary = view.container.querySelector<HTMLButtonElement>(
-      '[data-web-shell-session-pr-summary]',
-    );
-    expect(summary).not.toBeNull();
-    await act(async () => {
-      summary!.click();
-      await Promise.resolve();
-    });
-    await flush();
-    const details = document.querySelector<HTMLElement>(
-      '[data-web-shell-session-details-content]',
-    );
-    expect(details).not.toBeNull();
-    const refreshButton = details!.querySelector<HTMLButtonElement>(
+    const details = await openDetailsFromSummary(view.container);
+    const refreshButton = details.querySelector<HTMLButtonElement>(
       '[data-web-shell-session-pr-refresh]',
     );
     expect(refreshButton).not.toBeNull();
@@ -716,5 +709,182 @@ describe('App conversation header PR entry', () => {
     await flush();
     expect(refreshSessionPr).toHaveBeenCalledWith('session-2', 314);
     view.unmount();
+  });
+
+  it('wires inline PR event strip refresh to refreshSessionPr and sessionStatus to clear stale state', async () => {
+    const staleAt = new Date(Date.now() - 6 * 60_000).toISOString();
+    const freshAt = new Date(Date.now() + 2_000).toISOString();
+    const stalePr = {
+      ...refreshPr,
+      activity: {
+        observedAt: staleAt,
+        commentsObservedAt: staleAt,
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+      },
+    };
+    const freshPr = {
+      ...refreshPr,
+      activity: {
+        observedAt: freshAt,
+        commentsObservedAt: freshAt,
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+      },
+    };
+    const { refreshSessionPr } = configureRefreshHost();
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    let currentPr = stalePr;
+    mockWorkspace.client.sessionStatus.mockImplementation(async () => ({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Session One',
+      prs: [currentPr],
+    }));
+    refreshSessionPr.mockImplementation(async () => {
+      currentPr = freshPr;
+      return freshPr;
+    });
+
+    const view = renderApp({
+      sidebar: false,
+      header: { items: ['title', 'sessionPr'] },
+    });
+    try {
+      await flush();
+      const strip = () =>
+        view.container.querySelector<HTMLElement>(
+          '[data-web-shell-pr-event-strip]',
+        );
+      await vi.waitFor(() => {
+        expect(strip()?.getAttribute('data-stale')).toBe('true');
+      });
+      const refreshButton = strip()!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-pr-event-refresh]',
+      );
+      expect(refreshButton).not.toBeNull();
+
+      mockWorkspace.client.sessionStatus.mockClear();
+      await act(async () => {
+        refreshButton!.click();
+        await Promise.resolve();
+      });
+      await flush();
+      await flush();
+
+      expect(refreshSessionPr).toHaveBeenCalledWith('session-1', 314);
+      expect(mockWorkspace.client.sessionStatus).toHaveBeenCalledWith(
+        'session-1',
+      );
+      await vi.waitFor(() => {
+        expect(strip()?.getAttribute('data-stale')).toBeNull();
+      });
+      expect(
+        strip()!.querySelector('[data-web-shell-pr-event-refresh]'),
+      ).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('drops stale inline PR refresh status reload when the user switches sessions before refresh settles', async () => {
+    const staleAt = new Date(Date.now() - 6 * 60_000).toISOString();
+    const stalePr = {
+      ...refreshPr,
+      activity: {
+        observedAt: staleAt,
+        commentsObservedAt: staleAt,
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+      },
+    };
+    const sessionBPr = {
+      number: 999,
+      url: 'https://github.com/example/repo/pull/999',
+      state: 'open' as const,
+      activity: {
+        observedAt: new Date().toISOString(),
+        commentsObservedAt: new Date().toISOString(),
+        headSha: 'b'.repeat(40),
+        checks: 'failing' as const,
+      },
+    };
+    const { refreshSessionPr } = configureRefreshHost();
+    mockConnection.sessionContext = { kind: 'workspace', cwd: '/tmp/project' };
+    mockWorkspace.client.sessionStatus.mockImplementation(
+      async (sessionId: string) =>
+        sessionId === 'session-2'
+          ? {
+              sessionId: 'session-2',
+              workspaceCwd: '/tmp/project',
+              displayName: 'Session Two',
+              prs: [sessionBPr],
+            }
+          : {
+              sessionId: 'session-1',
+              workspaceCwd: '/tmp/project',
+              displayName: 'Session One',
+              prs: [stalePr],
+            },
+    );
+
+    let resolveRefresh!: (value: typeof stalePr) => void;
+    refreshSessionPr.mockReturnValue(
+      new Promise<typeof stalePr>((resolve) => {
+        resolveRefresh = resolve;
+      }),
+    );
+
+    const view = renderApp({
+      sidebar: false,
+      header: { items: ['title', 'sessionPr'] },
+    });
+    try {
+      await flush();
+      const refreshButton = await vi.waitFor(() => {
+        const btn = view.container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-pr-event-refresh]',
+        );
+        expect(btn).not.toBeNull();
+        return btn!;
+      });
+
+      await act(async () => {
+        refreshButton.click();
+        await Promise.resolve();
+      });
+      expect(refreshSessionPr).toHaveBeenCalledWith('session-1', 314);
+
+      // Switch to session-2 while session-1's refreshSessionPr is still pending.
+      mockConnection.sessionId = 'session-2';
+      testState.ownerVersion += 1;
+      mockWorkspace.client.sessionStatus.mockClear();
+      view.rerender();
+      await flush();
+      await flush();
+      await vi.waitFor(() => {
+        expect(
+          view.container.querySelector('[data-web-shell-pr-event-strip]')
+            ?.textContent,
+        ).toContain('PR #999');
+      });
+
+      mockWorkspace.client.sessionStatus.mockClear();
+      // Now settle session-1's refresh: must NOT call sessionStatus('session-1')
+      // or overwrite session-2's strip/summary.
+      resolveRefresh(stalePr);
+      await flush();
+      await flush();
+
+      expect(mockWorkspace.client.sessionStatus).not.toHaveBeenCalledWith(
+        'session-1',
+      );
+      expect(
+        view.container.querySelector('[data-web-shell-pr-event-strip]')
+          ?.textContent,
+      ).toContain('PR #999');
+    } finally {
+      view.unmount();
+    }
   });
 });

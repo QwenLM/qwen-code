@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application, Request, Response } from 'express';
+import type { Application, Request, RequestHandler, Response } from 'express';
 import {
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptCursorCodec,
@@ -13,6 +13,13 @@ import {
   SessionTranscriptSnapshotUnavailableError,
   encodeSessionTranscriptCursor,
 } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  SessionBookmarkLimitError,
+  isValidBookmarkTurnId,
+  sessionBookmarksSidecarPathForTranscript,
+} from '@qwen-code/qwen-code-core/services/session-bookmarks-sidecar.js';
+import { mutateSessionTurnBookmark } from '@qwen-code/qwen-code-core/services/session-transcript-reader-bookmarks.js';
+import { sessionTelemetrySidecarPathForTranscript } from '@qwen-code/qwen-code-core/services/session-telemetry-sidecar.js';
 import type { SessionArchiveState } from '@qwen-code/qwen-code-core';
 import {
   SessionArchivedError,
@@ -40,6 +47,7 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../../workspace-runtime-storage.js';
 import * as crypto from 'node:crypto';
+import * as fsp from 'node:fs/promises';
 import {
   exportSessionTranscript,
   parseSessionExportFormat,
@@ -49,6 +57,7 @@ import {
 import { omitSkillDetailsForSdkSurface } from '../../skill-details-redaction.js';
 import {
   parseChapterTimeZoneQuery,
+  parseIncludeBookmarksQuery,
   parseTranscriptCursorQuery,
   parseTranscriptDirectionQuery,
   parseTranscriptLimitQuery,
@@ -63,7 +72,7 @@ import {
   registerAgentTranscriptRoute,
   serializeWorkspaceTranscriptResponse,
 } from '../agent-transcript.js';
-import { replayTranscriptRecordPage } from '../../../acp-integration/session/history-replay-page.js';
+import { replayTranscriptRecordPage } from '@qwen-code/serve/support/acp-integration/session/history-replay-page.js';
 import {
   requireSessionId,
   withRequestAbortSignal,
@@ -72,8 +81,23 @@ import { resolveRuntimeWorktreeRootSetting } from '../../server/worktree-root.js
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { summarizeReplay } from '@qwen-code/acp-bridge';
 import type { CaptureRuntimeGenerationAssertion } from './shared.js';
+import { matchesIfNoneMatch } from '../../server/if-none-match.js';
+import {
+  TranscriptFlushCoalescer,
+  TranscriptResponseCache,
+  TranscriptSingleFlight,
+  createWeakTranscriptEtag,
+  type TranscriptFileStamp,
+} from './transcript-response-cache.js';
 
 const WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES = 64 * 1024;
+
+interface TranscriptLiveSummaryState {
+  readonly live: boolean;
+  readonly activePrompt: boolean;
+  readonly active: boolean;
+  readonly summaryStamp: string;
+}
 const TRANSCRIPT_CURSOR_TOO_LARGE_REPLAY_ERROR =
   'Transcript pagination state exceeds the safe limit';
 
@@ -97,6 +121,7 @@ export function workspaceTranscriptCursorExceedsLimit(
 export interface SessionTranscriptRouteDeps {
   archiveCoordinator: SessionArchiveCoordinator;
   exportChannel?: string;
+  mutate: (opts?: { strict?: boolean }) => RequestHandler;
   sendBridgeError: SendBridgeError;
   captureRuntimeGenerationAssertion: CaptureRuntimeGenerationAssertion;
   resolveQualifiedSessionTarget: (
@@ -131,12 +156,35 @@ export function registerSessionTranscriptRoutes(
   const {
     archiveCoordinator,
     exportChannel,
+    mutate,
     sendBridgeError,
     captureRuntimeGenerationAssertion,
     resolveQualifiedSessionTarget,
     resolveQualifiedSessionRuntime,
     resolveTranscriptSessionRuntime,
   } = deps;
+  const bookmarkMutationQueues = new Map<string, Promise<void>>();
+  const runSerializedBookmarkMutation = async <T>(
+    key: string,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    const previous = bookmarkMutationQueues.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const queued = previous.then(() => next);
+    bookmarkMutationQueues.set(key, queued);
+    await previous;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (bookmarkMutationQueues.get(key) === queued) {
+        bookmarkMutationQueues.delete(key);
+      }
+    }
+  };
   const transcriptCursorMasterKey = crypto.randomBytes(32);
   const transcriptCursorCodecs = new Map<
     string,
@@ -173,6 +221,350 @@ export function registerSessionTranscriptRoutes(
     return codec;
   };
 
+  const transcriptResponseCache = new TranscriptResponseCache();
+  const transcriptSingleFlight = new TranscriptSingleFlight<{
+    serialized: string;
+    cacheable: boolean;
+  }>();
+  const transcriptFlushCoalescer = new TranscriptFlushCoalescer();
+  const transcriptEtagNonce = crypto
+    .createHash('sha256')
+    .update(transcriptCursorMasterKey)
+    .digest('base64url')
+    .slice(0, 12);
+  const transcriptRuntimeCacheIds = new WeakMap<WorkspaceRuntime, number>();
+  let nextTranscriptRuntimeCacheId = 1;
+  const getTranscriptRuntimeCacheId = (runtime: WorkspaceRuntime): number => {
+    const existing = transcriptRuntimeCacheIds.get(runtime);
+    if (existing !== undefined) return existing;
+    const id = nextTranscriptRuntimeCacheId;
+    nextTranscriptRuntimeCacheId += 1;
+    transcriptRuntimeCacheIds.set(runtime, id);
+    return id;
+  };
+
+  const NO_LIVE_SUMMARY_STATE: TranscriptLiveSummaryState = {
+    live: false,
+    activePrompt: false,
+    active: false,
+    summaryStamp: 'none',
+  };
+
+  const readLiveSummaryState = (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+  ): TranscriptLiveSummaryState => {
+    try {
+      const summary = runtime.bridge.getSessionSummary(sessionId);
+      if (!summary) {
+        return {
+          live: true,
+          activePrompt: false,
+          active: false,
+          summaryStamp: 'live',
+        };
+      }
+      const activePrompt = summary.hasActivePrompt === true;
+      const pendingPromptCount = summary.pendingPromptCount ?? 0;
+      const pendingInteractionCount = summary.pendingInteractionCount ?? 0;
+      const backgroundActive =
+        summary.hasRunningBackgroundTasks === true ||
+        summary.backgroundTurn !== undefined;
+      return {
+        live: true,
+        activePrompt,
+        active:
+          activePrompt ||
+          pendingPromptCount > 0 ||
+          pendingInteractionCount > 0 ||
+          backgroundActive,
+        summaryStamp: JSON.stringify([
+          activePrompt,
+          pendingPromptCount,
+          pendingInteractionCount,
+          backgroundActive,
+          summary.updatedAt ?? null,
+          summary.recencyAt ?? null,
+          summary.lastUserPromptAt ?? null,
+          summary.hasTurnError ?? null,
+          summary.displayName ?? null,
+          summary.titleSource ?? null,
+        ]),
+      };
+    } catch (error) {
+      if (error instanceof SessionNotFoundError) {
+        return {
+          live: false,
+          activePrompt: false,
+          active: false,
+          summaryStamp: 'cold',
+        };
+      }
+      throw error;
+    }
+  };
+
+  const tryGetSessionFilePath = (
+    reader: SessionTranscriptReader,
+    sessionId: string,
+  ): string | undefined => {
+    try {
+      return reader.getSessionFilePath(sessionId);
+    } catch {
+      return undefined;
+    }
+  };
+
+  const readTranscriptFileStamp = async (
+    filePath: string,
+  ): Promise<TranscriptFileStamp | null | undefined> => {
+    try {
+      const stats = await fsp.stat(filePath, { bigint: true });
+      return {
+        dev: stats.dev.toString(),
+        ino: stats.ino.toString(),
+        size: stats.size.toString(),
+        mtimeNs: stats.mtimeNs.toString(),
+        ctimeNs: stats.ctimeNs.toString(),
+      };
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ? null
+        : undefined;
+    }
+  };
+
+  const buildTranscriptEtagMaterial = (params: {
+    routeKind: string;
+    runtime: WorkspaceRuntime;
+    sessionId: string;
+    query: readonly unknown[];
+    stamp: TranscriptFileStamp;
+    liveStates: readonly TranscriptLiveSummaryState[];
+  }): string =>
+    JSON.stringify([
+      1,
+      transcriptEtagNonce,
+      params.routeKind,
+      getTranscriptRuntimeCacheId(params.runtime),
+      params.runtime.trusted ? 1 : 0,
+      params.sessionId,
+      params.query,
+      [
+        params.stamp.dev,
+        params.stamp.ino,
+        params.stamp.size,
+        params.stamp.mtimeNs,
+        params.stamp.ctimeNs,
+      ],
+      params.liveStates.map((state) => [
+        state.live ? 1 : 0,
+        state.activePrompt ? 1 : 0,
+        state.summaryStamp,
+      ]),
+    ]);
+
+  const coalesceTranscriptFlush = (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    state: TranscriptLiveSummaryState,
+    signal: AbortSignal | undefined,
+    run: () => Promise<void>,
+  ): Promise<void> =>
+    transcriptFlushCoalescer.flush({
+      key: `${getTranscriptRuntimeCacheId(runtime)}\0${sessionId}`,
+      signal,
+      state: { active: state.active, summaryStamp: state.summaryStamp },
+      captureState: () => {
+        const next = readLiveSummaryState(runtime, sessionId);
+        return { active: next.active, summaryStamp: next.summaryStamp };
+      },
+      run,
+    });
+
+  const transcriptFileStampsEqual = (
+    left: TranscriptFileStamp | null | undefined,
+    right: TranscriptFileStamp | null | undefined,
+  ): boolean => {
+    if (left === right) return true;
+    if (!left || !right) return false;
+    return (
+      left.dev === right.dev &&
+      left.ino === right.ino &&
+      left.size === right.size &&
+      left.mtimeNs === right.mtimeNs &&
+      left.ctimeNs === right.ctimeNs
+    );
+  };
+
+  const computeSerializedWithCache = async (
+    material: string | undefined,
+    etag: string | undefined,
+    signal: AbortSignal,
+    compute: (computeSignal: AbortSignal) => Promise<string>,
+    canCache?: (computeSignal: AbortSignal) => Promise<boolean>,
+  ): Promise<{ serialized: string; cacheable: boolean }> => {
+    if (material === undefined || etag === undefined) {
+      signal.throwIfAborted();
+      const serialized = await compute(signal);
+      signal.throwIfAborted();
+      return { serialized, cacheable: false };
+    }
+    return transcriptSingleFlight.run(
+      material,
+      signal,
+      async (computeSignal) => {
+        computeSignal.throwIfAborted();
+        const serialized = await compute(computeSignal);
+        computeSignal.throwIfAborted();
+        const cacheable = canCache ? await canCache(computeSignal) : true;
+        computeSignal.throwIfAborted();
+        if (cacheable) {
+          transcriptResponseCache.set(material, etag, serialized);
+        }
+        return { serialized, cacheable };
+      },
+    );
+  };
+
+  const sendTranscriptRoutePayload = (
+    res: Response,
+    payload: {
+      notModified: boolean;
+      etag?: string;
+      serialized?: string;
+    },
+  ): void => {
+    if (payload.etag !== undefined) res.setHeader('ETag', payload.etag);
+    res.setHeader('Cache-Control', 'no-store');
+    if (payload.notModified) {
+      res.status(304).end();
+      return;
+    }
+    res.status(200).type('application/json').send(payload.serialized);
+  };
+
+  const readTranscriptPageResult = async (params: {
+    runtime: WorkspaceRuntime;
+    sessionId: string;
+    opts: {
+      limit?: number;
+      cursor?: string;
+      direction?: 'backward';
+      beforeRecordId?: string;
+      atRecordId?: string;
+      snapshot?: string;
+      signal?: AbortSignal;
+    };
+    reader: SessionTranscriptReader;
+    encodeCursor: (state: SessionTranscriptCursorState) => string;
+    promptStateBeforeRead: { live: boolean; activePrompt: boolean };
+    getLivePromptState: () => { live: boolean; activePrompt: boolean };
+    assertRuntimeGenerationOpen?: () => void;
+  }) => {
+    const {
+      runtime,
+      sessionId,
+      opts,
+      reader,
+      encodeCursor,
+      promptStateBeforeRead,
+      getLivePromptState,
+      assertRuntimeGenerationOpen,
+    } = params;
+    const {
+      limit,
+      cursor,
+      direction,
+      beforeRecordId,
+      atRecordId,
+      snapshot,
+      signal,
+    } = opts;
+    let page;
+    try {
+      page = await reader.readPage(sessionId, {
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor !== undefined ? { cursor } : {}),
+        ...(direction !== undefined ? { direction } : {}),
+        ...(beforeRecordId !== undefined ? { beforeRecordId } : {}),
+        ...(atRecordId !== undefined ? { atRecordId } : {}),
+        ...(snapshot !== undefined ? { snapshot } : {}),
+        ...(signal !== undefined ? { signal } : {}),
+        maxBytes: SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+      });
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        throw error;
+      }
+      if (cursor !== undefined || snapshot !== undefined) {
+        throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+      }
+      const location =
+        await createWorkspaceRuntimeSessionService(runtime).getSessionLocation(
+          sessionId,
+        );
+      if (location === 'archived') {
+        throw new SessionArchivedError(sessionId);
+      }
+      if (location === 'conflict') {
+        throw new SessionConflictError(sessionId);
+      }
+      throw new SessionNotFoundError(sessionId);
+    }
+    signal?.throwIfAborted();
+    if (page.records.some((record) => record.sessionId !== sessionId)) {
+      throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+    }
+    const activePromptAfterRead = getLivePromptState().activePrompt;
+    const replay = await replayTranscriptRecordPage({
+      sessionId,
+      page,
+      finalizeDangling:
+        !promptStateBeforeRead.activePrompt && !activePromptAfterRead,
+      encodeCursor,
+    });
+    signal?.throwIfAborted();
+    assertRuntimeGenerationOpen?.();
+    const cursorTooLarge =
+      replay.nextCursor !== undefined &&
+      Buffer.byteLength(replay.nextCursor) >
+        WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES;
+    return {
+      v: 1 as const,
+      sessionId,
+      events: replay.updates.map((update) =>
+        redactSdkSurfaceEvent(
+          {
+            v: 1 as const,
+            type: 'session_update' as const,
+            data: update,
+          },
+          runtime.trusted,
+        ),
+      ),
+      ...(replay.nextCursor && !cursorTooLarge
+        ? { nextCursor: replay.nextCursor }
+        : {}),
+      hasMore: cursorTooLarge ? false : replay.hasMore,
+      startTime: replay.startTime,
+      lastUpdated: replay.lastUpdated,
+      ...(replay.partial || cursorTooLarge
+        ? {
+            partial: true as const,
+            replayError: cursorTooLarge
+              ? TRANSCRIPT_CURSOR_TOO_LARGE_REPLAY_ERROR
+              : replay.replayError,
+          }
+        : {}),
+      ...(page.targetRecordId ? { targetRecordId: page.targetRecordId } : {}),
+      ...(page.hasOlder !== undefined ? { hasOlder: page.hasOlder } : {}),
+    };
+  };
+
   // Daemon-local transcript read shared by the workspace-qualified route and
   // the default (singular) route. Reading in the daemon process keeps the
   // index cache alive across ACP child exits (session switch, the session
@@ -205,18 +597,9 @@ export function registerSessionTranscriptRoutes(
     assertRuntimeGenerationOpen?: () => void,
     recheckLoadable = true,
   ) => {
-    const {
-      limit,
-      cursor,
-      direction,
-      beforeRecordId,
-      atRecordId,
-      snapshot,
-      signal,
-    } = opts;
+    const { cursor, direction, signal } = opts;
     return runWithWorkspaceRuntimeStorage(runtime, async () => {
       signal?.throwIfAborted();
-      const service = createWorkspaceRuntimeSessionService(runtime);
       // The default route's resolution already gated loadability: the
       // active-runtime path asserts it (allowActiveConflict:false) and the
       // persisted fallback only returns loadable conversations. The readPage
@@ -245,21 +628,15 @@ export function registerSessionTranscriptRoutes(
         live: boolean;
         activePrompt: boolean;
       } => {
-        try {
-          return {
-            live: true,
-            activePrompt:
-              runtime.bridge.getSessionSummary(sessionId).hasActivePrompt,
-          };
-        } catch (error) {
-          if (error instanceof SessionNotFoundError) {
-            return { live: false, activePrompt: false };
-          }
-          throw error;
-        }
+        const state = readLiveSummaryState(runtime, sessionId);
+        return { live: state.live, activePrompt: state.activePrompt };
       };
       signal?.throwIfAborted();
-      const promptStateBeforeRead = getLivePromptState();
+      const liveStateBeforeRead = readLiveSummaryState(runtime, sessionId);
+      const promptStateBeforeRead = {
+        live: liveStateBeforeRead.live,
+        activePrompt: liveStateBeforeRead.activePrompt,
+      };
       if (
         cursor === undefined &&
         direction === 'backward' &&
@@ -267,95 +644,541 @@ export function registerSessionTranscriptRoutes(
       ) {
         signal?.throwIfAborted();
         try {
-          if (runtime.bridge.flushSessionTranscript) {
-            await runtime.bridge.flushSessionTranscript(sessionId);
-          } else {
-            await runtime.bridge.getSessionTranscriptPage({
-              sessionId,
-              direction,
-              limit: 1,
-            });
-          }
+          await coalesceTranscriptFlush(
+            runtime,
+            sessionId,
+            liveStateBeforeRead,
+            signal,
+            async () => {
+              if (runtime.bridge.flushSessionTranscript) {
+                await runtime.bridge.flushSessionTranscript(sessionId);
+              } else {
+                await runtime.bridge.getSessionTranscriptPage({
+                  sessionId,
+                  direction,
+                  limit: 1,
+                });
+              }
+            },
+          );
         } catch (error) {
           if (!(error instanceof SessionNotFoundError)) throw error;
         }
         signal?.throwIfAborted();
       }
-      let page;
-      try {
-        page = await reader.readPage(sessionId, {
-          ...(limit !== undefined ? { limit } : {}),
-          ...(cursor !== undefined ? { cursor } : {}),
-          ...(direction !== undefined ? { direction } : {}),
-          ...(beforeRecordId !== undefined ? { beforeRecordId } : {}),
-          ...(atRecordId !== undefined ? { atRecordId } : {}),
-          ...(snapshot !== undefined ? { snapshot } : {}),
-          ...(signal !== undefined ? { signal } : {}),
-          maxBytes: SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
-        });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-          throw error;
-        }
-        if (cursor !== undefined || snapshot !== undefined) {
-          throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-        }
-        const location = await service.getSessionLocation(sessionId);
-        if (location === 'archived') {
-          throw new SessionArchivedError(sessionId);
-        }
-        if (location === 'conflict') {
-          throw new SessionConflictError(sessionId);
-        }
-        throw new SessionNotFoundError(sessionId);
-      }
-      if (page.records.some((record) => record.sessionId !== sessionId)) {
-        throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-      }
-      const activePromptAfterRead = getLivePromptState().activePrompt;
-      const replay = await replayTranscriptRecordPage({
+      return readTranscriptPageResult({
+        runtime,
         sessionId,
-        page,
-        finalizeDangling:
-          !promptStateBeforeRead.activePrompt && !activePromptAfterRead,
+        opts,
+        reader,
         encodeCursor,
+        promptStateBeforeRead,
+        getLivePromptState,
+        assertRuntimeGenerationOpen,
       });
-      assertRuntimeGenerationOpen?.();
-      const cursorTooLarge =
-        replay.nextCursor !== undefined &&
-        Buffer.byteLength(replay.nextCursor) >
-          WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES;
-      return {
-        v: 1 as const,
-        sessionId,
-        events: replay.updates.map((update) =>
-          redactSdkSurfaceEvent(
-            {
-              v: 1 as const,
-              type: 'session_update' as const,
-              data: update,
-            },
-            runtime.trusted,
-          ),
-        ),
-        ...(replay.nextCursor && !cursorTooLarge
-          ? { nextCursor: replay.nextCursor }
-          : {}),
-        hasMore: cursorTooLarge ? false : replay.hasMore,
-        startTime: replay.startTime,
-        lastUpdated: replay.lastUpdated,
-        ...(replay.partial || cursorTooLarge
-          ? {
-              partial: true as const,
-              replayError: cursorTooLarge
-                ? TRANSCRIPT_CURSOR_TOO_LARGE_REPLAY_ERROR
-                : replay.replayError,
-            }
-          : {}),
-        ...(page.targetRecordId ? { targetRecordId: page.targetRecordId } : {}),
-        ...(page.hasOlder !== undefined ? { hasOlder: page.hasOlder } : {}),
-      };
     });
+  };
+
+  const handleTranscriptRequest = async (
+    req: Request,
+    res: Response,
+    options: {
+      route: string;
+      routeKind: 'transcript' | 'workspace-transcript';
+      sessionId: string;
+      compactedReplayMode: 'full' | 'summary' | undefined;
+      limit?: number;
+      cursor?: string;
+      direction?: 'backward';
+      beforeRecordId?: string;
+      atRecordId?: string;
+      snapshot?: string;
+      resolveRuntime: () => Promise<WorkspaceRuntime | undefined>;
+      resolveReaderCodec: (
+        runtime: WorkspaceRuntime,
+      ) =>
+        | SessionTranscriptCursorCodec
+        | undefined
+        | Promise<SessionTranscriptCursorCodec | undefined>;
+      recheckLoadable: boolean;
+    },
+  ): Promise<void> => {
+    const {
+      route,
+      routeKind,
+      sessionId,
+      compactedReplayMode,
+      limit,
+      cursor,
+      direction,
+      beforeRecordId,
+      atRecordId,
+      snapshot,
+      resolveRuntime,
+      resolveReaderCodec,
+      recheckLoadable,
+    } = options;
+    try {
+      const payload = await withRequestAbortSignal(req, res, (signal) =>
+        runWithoutDebugLogSession(() =>
+          archiveCoordinator.runSharedMany([sessionId], async () => {
+            signal.throwIfAborted();
+            const runtime = await resolveRuntime();
+            if (!runtime) return undefined;
+            signal.throwIfAborted();
+            const assertRuntimeGenerationOpen =
+              captureRuntimeGenerationAssertion(runtime);
+            assertRuntimeGenerationOpen?.();
+            return runWithWorkspaceRuntimeStorage(runtime, async () => {
+              signal.throwIfAborted();
+              if (recheckLoadable && cursor === undefined) {
+                await assertSessionLoadable(
+                  runtime.workspaceCwd,
+                  sessionId,
+                  runtime.sessionRuntimeBaseDir,
+                  {
+                    allowActiveConflict: true,
+                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+                  },
+                );
+                signal.throwIfAborted();
+              }
+              const readerCodec = await resolveReaderCodec(runtime);
+              signal.throwIfAborted();
+              const encodeCursor = readerCodec
+                ? (state: SessionTranscriptCursorState) =>
+                    readerCodec.encode(state)
+                : (state: SessionTranscriptCursorState) =>
+                    encodeSessionTranscriptCursor(state, runtime.workspaceCwd);
+              const reader = new SessionTranscriptReader(
+                runtime.workspaceCwd,
+                readerCodec,
+                undefined,
+                { allowPersistedIndexCache: runtime.trusted },
+              );
+              const getLivePromptState = (): {
+                live: boolean;
+                activePrompt: boolean;
+              } => {
+                const state = readLiveSummaryState(runtime, sessionId);
+                return { live: state.live, activePrompt: state.activePrompt };
+              };
+              const liveStateBefore = readLiveSummaryState(runtime, sessionId);
+              const promptStateBeforeRead = {
+                live: liveStateBefore.live,
+                activePrompt: liveStateBefore.activePrompt,
+              };
+              let liveStateAfterFlush = liveStateBefore;
+              if (
+                cursor === undefined &&
+                direction === 'backward' &&
+                promptStateBeforeRead.live
+              ) {
+                signal.throwIfAborted();
+                try {
+                  await coalesceTranscriptFlush(
+                    runtime,
+                    sessionId,
+                    liveStateBefore,
+                    signal,
+                    async () => {
+                      if (runtime.bridge.flushSessionTranscript) {
+                        await runtime.bridge.flushSessionTranscript(sessionId);
+                      } else {
+                        await runtime.bridge.getSessionTranscriptPage({
+                          sessionId,
+                          direction,
+                          limit: 1,
+                        });
+                      }
+                    },
+                  );
+                } catch (error) {
+                  if (!(error instanceof SessionNotFoundError)) throw error;
+                }
+                signal.throwIfAborted();
+                liveStateAfterFlush = readLiveSummaryState(runtime, sessionId);
+              }
+              const filePath = tryGetSessionFilePath(reader, sessionId);
+              const sidecarPath = filePath
+                ? sessionTelemetrySidecarPathForTranscript(filePath)
+                : undefined;
+              const [stamp, telemetryStamp] = filePath
+                ? await Promise.all([
+                    readTranscriptFileStamp(filePath),
+                    readTranscriptFileStamp(sidecarPath!),
+                  ])
+                : [undefined, undefined];
+              signal.throwIfAborted();
+              const material =
+                stamp && telemetryStamp !== undefined
+                  ? buildTranscriptEtagMaterial({
+                      routeKind,
+                      runtime,
+                      sessionId,
+                      query: [
+                        telemetryStamp,
+                        limit ?? null,
+                        cursor ?? null,
+                        direction ?? null,
+                        beforeRecordId ?? null,
+                        atRecordId ?? null,
+                        snapshot ?? null,
+                        compactedReplayMode ?? null,
+                      ],
+                      stamp,
+                      liveStates: [liveStateBefore, liveStateAfterFlush],
+                    })
+                  : undefined;
+              const etag = material
+                ? createWeakTranscriptEtag(material)
+                : undefined;
+              if (material !== undefined && etag !== undefined) {
+                signal.throwIfAborted();
+                assertRuntimeGenerationOpen?.();
+                const ifNoneMatch = req.header('if-none-match');
+                if (
+                  ifNoneMatch !== undefined &&
+                  matchesIfNoneMatch(ifNoneMatch, etag)
+                ) {
+                  const isWildcard = ifNoneMatch.trim() === '*';
+                  const contentDependent =
+                    cursor !== undefined ||
+                    snapshot !== undefined ||
+                    beforeRecordId !== undefined ||
+                    atRecordId !== undefined;
+                  if (
+                    (!contentDependent && !isWildcard) ||
+                    transcriptResponseCache.has(material)
+                  ) {
+                    return { notModified: true, etag };
+                  }
+                }
+                const cached = transcriptResponseCache.get(material);
+                if (cached) {
+                  return {
+                    notModified: false,
+                    etag: cached.etag,
+                    serialized: cached.body,
+                  };
+                }
+              }
+              let activePromptAfterRead: boolean | undefined;
+              const getLivePromptStateForRead = (): {
+                live: boolean;
+                activePrompt: boolean;
+              } => {
+                const state = getLivePromptState();
+                activePromptAfterRead = state.activePrompt;
+                return state;
+              };
+              const computed = await computeSerializedWithCache(
+                material,
+                etag,
+                signal,
+                async (computeSignal) => {
+                  const result = await readTranscriptPageResult({
+                    runtime,
+                    sessionId,
+                    opts: {
+                      limit,
+                      cursor,
+                      direction,
+                      beforeRecordId,
+                      atRecordId,
+                      snapshot,
+                      signal: computeSignal,
+                    },
+                    reader,
+                    encodeCursor,
+                    promptStateBeforeRead,
+                    getLivePromptState: getLivePromptStateForRead,
+                    assertRuntimeGenerationOpen,
+                  });
+                  computeSignal.throwIfAborted();
+                  return serializeWorkspaceTranscriptResponse(
+                    compactedReplayMode === 'summary'
+                      ? {
+                          ...result,
+                          events: summarizeReplay(result.events),
+                        }
+                      : result,
+                    sessionId,
+                  );
+                },
+                async (computeSignal) => {
+                  computeSignal.throwIfAborted();
+                  if (
+                    !filePath ||
+                    !sidecarPath ||
+                    liveStateBefore.activePrompt !==
+                      liveStateAfterFlush.activePrompt ||
+                    (activePromptAfterRead ??
+                      liveStateAfterFlush.activePrompt) !==
+                      liveStateAfterFlush.activePrompt
+                  ) {
+                    return false;
+                  }
+                  const [postStamp, postTelemetryStamp] = await Promise.all([
+                    readTranscriptFileStamp(filePath),
+                    readTranscriptFileStamp(sidecarPath),
+                  ]);
+                  computeSignal.throwIfAborted();
+                  return (
+                    transcriptFileStampsEqual(stamp, postStamp) &&
+                    transcriptFileStampsEqual(
+                      telemetryStamp,
+                      postTelemetryStamp,
+                    )
+                  );
+                },
+              );
+              assertRuntimeGenerationOpen?.();
+              return {
+                notModified: false,
+                ...(etag !== undefined && computed.cacheable ? { etag } : {}),
+                serialized: computed.serialized,
+              };
+            });
+          }),
+        ),
+      );
+      if (payload === undefined) return;
+      sendTranscriptRoutePayload(res, payload);
+    } catch (err) {
+      sendBridgeError(res, err, {
+        route,
+        sessionId,
+      });
+    }
+  };
+
+  const handleTurnIndexRequest = async (
+    req: Request,
+    res: Response,
+    options: {
+      route: string;
+      routeKind: 'turn-index' | 'workspace-turn-index';
+      sessionId: string;
+      limit?: number;
+      snapshot?: string;
+      start?: number;
+      chapterTimeZone?: string;
+      includeBookmarks?: boolean;
+      resolveRuntime: () => Promise<WorkspaceRuntime | undefined>;
+      resolveReaderCodec: (
+        runtime: WorkspaceRuntime,
+      ) => Promise<SessionTranscriptCursorCodec | undefined>;
+      flushLive: boolean;
+      recheckLoadableWhenSnapshotless: boolean;
+    },
+  ): Promise<void> => {
+    const {
+      route,
+      routeKind,
+      sessionId,
+      limit,
+      snapshot,
+      start,
+      chapterTimeZone,
+      includeBookmarks,
+      resolveRuntime,
+      resolveReaderCodec,
+      flushLive,
+      recheckLoadableWhenSnapshotless,
+    } = options;
+    try {
+      const payload = await withRequestAbortSignal(req, res, (signal) =>
+        runWithoutDebugLogSession(() =>
+          archiveCoordinator.runSharedMany([sessionId], async () => {
+            signal.throwIfAborted();
+            const runtime = await resolveRuntime();
+            if (!runtime) return undefined;
+            signal.throwIfAborted();
+            const assertRuntimeGenerationOpen =
+              captureRuntimeGenerationAssertion(runtime);
+            assertRuntimeGenerationOpen?.();
+            return runWithWorkspaceRuntimeStorage(runtime, async () => {
+              signal.throwIfAborted();
+              let liveState = NO_LIVE_SUMMARY_STATE;
+              if (flushLive && snapshot === undefined) {
+                liveState = readLiveSummaryState(runtime, sessionId);
+                signal.throwIfAborted();
+                if (liveState.live) {
+                  signal.throwIfAborted();
+                  try {
+                    await coalesceTranscriptFlush(
+                      runtime,
+                      sessionId,
+                      liveState,
+                      signal,
+                      async () => {
+                        if (runtime.bridge.flushSessionTranscript) {
+                          await runtime.bridge.flushSessionTranscript(
+                            sessionId,
+                          );
+                        }
+                      },
+                    );
+                  } catch (error) {
+                    if (!(error instanceof SessionNotFoundError)) throw error;
+                  }
+                  signal.throwIfAborted();
+                }
+              }
+              if (recheckLoadableWhenSnapshotless && snapshot === undefined) {
+                await assertSessionLoadable(
+                  runtime.workspaceCwd,
+                  sessionId,
+                  runtime.sessionRuntimeBaseDir,
+                  {
+                    allowActiveConflict: true,
+                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+                  },
+                );
+                signal.throwIfAborted();
+              }
+              const liveStateAfterFlush =
+                flushLive && snapshot === undefined && liveState.live
+                  ? readLiveSummaryState(runtime, sessionId)
+                  : liveState;
+              const readerCodec = await resolveReaderCodec(runtime);
+              signal.throwIfAborted();
+              const reader = new SessionTranscriptReader(
+                runtime.workspaceCwd,
+                readerCodec,
+                undefined,
+                { allowPersistedIndexCache: runtime.trusted },
+              );
+              const filePath = tryGetSessionFilePath(reader, sessionId);
+              const stamp = filePath
+                ? await readTranscriptFileStamp(filePath)
+                : undefined;
+              // Turns can be bookmarked without the transcript changing, so
+              // the sidecar stamp joins the material just like telemetryStamp.
+              const bookmarksStamp =
+                filePath && includeBookmarks
+                  ? await readTranscriptFileStamp(
+                      sessionBookmarksSidecarPathForTranscript(filePath),
+                    )
+                  : null;
+              signal.throwIfAborted();
+              const material =
+                stamp && bookmarksStamp !== undefined
+                  ? buildTranscriptEtagMaterial({
+                      routeKind,
+                      runtime,
+                      sessionId,
+                      query: [
+                        limit ?? null,
+                        snapshot ?? null,
+                        start ?? null,
+                        chapterTimeZone ?? null,
+                        includeBookmarks ? 1 : 0,
+                        bookmarksStamp,
+                      ],
+                      stamp,
+                      liveStates: [liveState, liveStateAfterFlush],
+                    })
+                  : undefined;
+              const etag = material
+                ? createWeakTranscriptEtag(material)
+                : undefined;
+              if (material !== undefined && etag !== undefined) {
+                signal.throwIfAborted();
+                assertRuntimeGenerationOpen?.();
+                const ifNoneMatch = req.header('if-none-match');
+                if (
+                  ifNoneMatch !== undefined &&
+                  matchesIfNoneMatch(ifNoneMatch, etag)
+                ) {
+                  const isWildcard = ifNoneMatch.trim() === '*';
+                  const contentDependent =
+                    snapshot !== undefined || start !== undefined;
+                  if (
+                    (!contentDependent && !isWildcard) ||
+                    transcriptResponseCache.has(material)
+                  ) {
+                    return { notModified: true, etag };
+                  }
+                }
+                const cached = transcriptResponseCache.get(material);
+                if (cached) {
+                  return {
+                    notModified: false,
+                    etag: cached.etag,
+                    serialized: cached.body,
+                  };
+                }
+              }
+              const computed = await computeSerializedWithCache(
+                material,
+                etag,
+                signal,
+                async (computeSignal) => {
+                  try {
+                    const page = await reader.readTurnIndexPage(sessionId, {
+                      ...(snapshot !== undefined ? { snapshot } : {}),
+                      ...(start !== undefined ? { start } : {}),
+                      ...(limit !== undefined ? { limit } : {}),
+                      chapterTimeZone,
+                      ...(includeBookmarks ? { includeBookmarks: true } : {}),
+                      signal: computeSignal,
+                    });
+                    computeSignal.throwIfAborted();
+                    assertRuntimeGenerationOpen?.();
+                    return serializeWorkspaceTranscriptResponse(
+                      page,
+                      sessionId,
+                    );
+                  } catch (error) {
+                    if (computeSignal.aborted) {
+                      throw error;
+                    }
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                      throw error;
+                    }
+                    if (snapshot !== undefined) {
+                      throw new SessionTranscriptSnapshotUnavailableError(
+                        sessionId,
+                      );
+                    }
+                    const location =
+                      await createWorkspaceRuntimeSessionService(
+                        runtime,
+                      ).getSessionLocation(sessionId);
+                    if (location === 'archived') {
+                      throw new SessionArchivedError(sessionId);
+                    }
+                    if (location === 'conflict') {
+                      throw new SessionConflictError(sessionId);
+                    }
+                    throw new SessionNotFoundError(sessionId);
+                  }
+                },
+                async (computeSignal) => {
+                  computeSignal.throwIfAborted();
+                  if (!filePath) return false;
+                  const postStamp = await readTranscriptFileStamp(filePath);
+                  computeSignal.throwIfAborted();
+                  return transcriptFileStampsEqual(stamp, postStamp);
+                },
+              );
+              assertRuntimeGenerationOpen?.();
+              return {
+                notModified: false,
+                ...(etag !== undefined && computed.cacheable ? { etag } : {}),
+                serialized: computed.serialized,
+              };
+            });
+          }),
+        ),
+      );
+      if (payload === undefined) return;
+      sendTranscriptRoutePayload(res, payload);
+    } catch (err) {
+      sendBridgeError(res, err, { route, sessionId });
+    }
   };
 
   const handleSessionExport = async (
@@ -587,67 +1410,27 @@ export function registerSessionTranscriptRoutes(
       return;
     }
 
-    try {
-      const result = await withRequestAbortSignal(req, res, (signal) =>
-        runWithoutDebugLogSession(() =>
-          archiveCoordinator.runSharedMany([sessionId], async () => {
-            signal.throwIfAborted();
-            const runtime = await resolveTranscriptSessionRuntime(
-              res,
-              route,
-              sessionId,
-              cursor !== undefined || snapshot !== undefined,
-            );
-            if (!runtime) return undefined;
-            signal.throwIfAborted();
-            const assertRuntimeGenerationOpen =
-              captureRuntimeGenerationAssertion(runtime);
-            assertRuntimeGenerationOpen?.();
-            // Read daemon-local so the index cache survives ACP child exits
-            // (session switch, idle TTL, child respawn) instead of rebuilding
-            // in a fresh child on every cold reopen. undefined readerCodec =>
-            // the reader's persisted per-workspace key, the same key the ACP
-            // child signs cursors with, so cursors issued by either side stay
-            // interchangeable. Ownership is enforced by the resolution above.
-            return readDaemonLocalTranscriptPage(
-              runtime,
-              sessionId,
-              {
-                limit,
-                cursor,
-                direction,
-                beforeRecordId,
-                atRecordId,
-                snapshot,
-                signal,
-              },
-              undefined,
-              (state) =>
-                encodeSessionTranscriptCursor(state, runtime.workspaceCwd),
-              assertRuntimeGenerationOpen,
-              false,
-            );
-          }),
+    await handleTranscriptRequest(req, res, {
+      route,
+      routeKind: 'transcript',
+      sessionId,
+      compactedReplayMode,
+      limit,
+      cursor,
+      direction,
+      beforeRecordId,
+      atRecordId,
+      snapshot,
+      resolveRuntime: () =>
+        resolveTranscriptSessionRuntime(
+          res,
+          route,
+          sessionId,
+          cursor !== undefined || snapshot !== undefined,
         ),
-      );
-      if (result === undefined) return;
-      const serialized = serializeWorkspaceTranscriptResponse(
-        compactedReplayMode === 'summary'
-          ? { ...result, events: summarizeReplay(result.events) }
-          : result,
-        sessionId,
-      );
-      res
-        .status(200)
-        .set('Cache-Control', 'no-store')
-        .type('application/json')
-        .send(serialized);
-    } catch (err) {
-      sendBridgeError(res, err, {
-        route,
-        sessionId,
-      });
-    }
+      resolveReaderCodec: () => undefined,
+      recheckLoadable: false,
+    });
   });
 
   registerAgentTranscriptRoute(app, {
@@ -739,60 +1522,29 @@ export function registerSessionTranscriptRoutes(
       return;
     }
 
-    try {
-      const result = await withRequestAbortSignal(req, res, (signal) =>
-        runWithoutDebugLogSession(() =>
-          archiveCoordinator.runSharedMany([sessionId], async () => {
-            signal.throwIfAborted();
-            const runtime =
-              preResolvedRuntime ??
-              (await resolveQualifiedSessionRuntime(
-                req,
-                res,
-                route,
-                [sessionId],
-                'active',
-              ));
-            if (!runtime) return undefined;
-            signal.throwIfAborted();
-            const assertRuntimeGenerationOpen =
-              captureRuntimeGenerationAssertion(runtime);
-            assertRuntimeGenerationOpen?.();
-            const codec = await getTranscriptCursorCodec(runtime);
-            return readDaemonLocalTranscriptPage(
-              runtime,
-              sessionId,
-              {
-                limit,
-                cursor,
-                direction,
-                beforeRecordId,
-                atRecordId,
-                snapshot,
-                signal,
-              },
-              codec,
-              (state) => codec.encode(state),
-              assertRuntimeGenerationOpen,
-            );
-          }),
-        ),
-      );
-      if (result === undefined) return;
-      const serialized = serializeWorkspaceTranscriptResponse(
-        compactedReplayMode === 'summary'
-          ? { ...result, events: summarizeReplay(result.events) }
-          : result,
-        sessionId,
-      );
-      res
-        .status(200)
-        .set('Cache-Control', 'no-store')
-        .type('application/json')
-        .send(serialized);
-    } catch (err) {
-      sendBridgeError(res, err, { route, sessionId });
-    }
+    await handleTranscriptRequest(req, res, {
+      route,
+      routeKind: 'workspace-transcript',
+      sessionId,
+      compactedReplayMode,
+      limit,
+      cursor,
+      direction,
+      beforeRecordId,
+      atRecordId,
+      snapshot,
+      resolveRuntime: async () =>
+        preResolvedRuntime ??
+        (await resolveQualifiedSessionRuntime(
+          req,
+          res,
+          route,
+          [sessionId],
+          'active',
+        )),
+      resolveReaderCodec: (runtime) => getTranscriptCursorCodec(runtime),
+      recheckLoadable: true,
+    });
   });
 
   app.get('/workspaces/:workspace/session/:id/tool-calls', async (req, res) => {
@@ -1101,6 +1853,9 @@ export function registerSessionTranscriptRoutes(
     const chapterTimeZone = parseChapterTimeZoneQuery(
       req.query['chapterTimeZone'],
     );
+    const includeBookmarks = parseIncludeBookmarksQuery(
+      req.query['includeBookmarks'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -1119,102 +1874,26 @@ export function registerSessionTranscriptRoutes(
       return;
     }
 
-    try {
-      const result = await withRequestAbortSignal(req, res, (signal) =>
-        runWithoutDebugLogSession(() =>
-          archiveCoordinator.runSharedMany([sessionId], async () => {
-            const runtime = await resolveTranscriptSessionRuntime(
-              res,
-              route,
-              sessionId,
-              snapshot !== undefined,
-            );
-            if (!runtime) return undefined;
-            const assertRuntimeGenerationOpen =
-              captureRuntimeGenerationAssertion(runtime);
-            assertRuntimeGenerationOpen?.();
-            // Read daemon-local so turn navigation's anchor snapshot survives
-            // ACP child exit, the same reason as the default transcript route.
-            // undefined codec => the persisted per-workspace key, matching the
-            // default transcript route that consumes this snapshot. Resolution
-            // already asserted loadability, so skip the redundant re-check.
-            return runWithWorkspaceRuntimeStorage(runtime, async () => {
-              // Mirror the child handler's live-first-page flush barrier: a
-              // snapshot-less read must drain the recorder so a just-accepted
-              // turn is not omitted from the index and its anchor snapshot. Stay
-              // behind the liveness check so a cold session does not ensure a
-              // child (which would undo the cold-start win); the workspace-
-              // qualified turn-index route carries no such barrier (no-bridge).
-              if (snapshot === undefined) {
-                signal.throwIfAborted();
-                let live = false;
-                try {
-                  runtime.bridge.getSessionSummary(sessionId);
-                  live = true;
-                } catch (error) {
-                  if (!(error instanceof SessionNotFoundError)) throw error;
-                }
-                if (live) {
-                  signal.throwIfAborted();
-                  try {
-                    await runtime.bridge.flushSessionTranscript?.(sessionId);
-                  } catch (error) {
-                    if (!(error instanceof SessionNotFoundError)) throw error;
-                  }
-                }
-                signal.throwIfAborted();
-              }
-              try {
-                const page = await new SessionTranscriptReader(
-                  runtime.workspaceCwd,
-                  undefined,
-                  undefined,
-                  { allowPersistedIndexCache: runtime.trusted },
-                ).readTurnIndexPage(sessionId, {
-                  ...(snapshot !== undefined ? { snapshot } : {}),
-                  ...(start !== undefined ? { start } : {}),
-                  ...(limit !== undefined ? { limit } : {}),
-                  chapterTimeZone,
-                  signal,
-                });
-                assertRuntimeGenerationOpen?.();
-                return page;
-              } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-                  throw error;
-                }
-                if (snapshot !== undefined) {
-                  throw new SessionTranscriptSnapshotUnavailableError(
-                    sessionId,
-                  );
-                }
-                const service = createWorkspaceRuntimeSessionService(runtime);
-                const location = await service.getSessionLocation(sessionId);
-                if (location === 'archived') {
-                  throw new SessionArchivedError(sessionId);
-                }
-                if (location === 'conflict') {
-                  throw new SessionConflictError(sessionId);
-                }
-                throw new SessionNotFoundError(sessionId);
-              }
-            });
-          }),
+    await handleTurnIndexRequest(req, res, {
+      route,
+      routeKind: 'turn-index',
+      sessionId,
+      limit,
+      snapshot,
+      start,
+      chapterTimeZone,
+      includeBookmarks,
+      resolveRuntime: () =>
+        resolveTranscriptSessionRuntime(
+          res,
+          route,
+          sessionId,
+          snapshot !== undefined,
         ),
-      );
-      if (result === undefined) return;
-      const serialized = serializeWorkspaceTranscriptResponse(
-        result,
-        sessionId,
-      );
-      res
-        .status(200)
-        .set('Cache-Control', 'no-store')
-        .type('application/json')
-        .send(serialized);
-    } catch (err) {
-      sendBridgeError(res, err, { route, sessionId });
-    }
+      resolveReaderCodec: async () => undefined,
+      flushLive: true,
+      recheckLoadableWhenSnapshotless: false,
+    });
   });
 
   app.get('/workspaces/:workspace/session/:id/turn-index', async (req, res) => {
@@ -1236,6 +1915,9 @@ export function registerSessionTranscriptRoutes(
     const chapterTimeZone = parseChapterTimeZoneQuery(
       req.query['chapterTimeZone'],
     );
+    const includeBookmarks = parseIncludeBookmarksQuery(
+      req.query['includeBookmarks'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -1254,87 +1936,207 @@ export function registerSessionTranscriptRoutes(
       return;
     }
 
+    await handleTurnIndexRequest(req, res, {
+      route,
+      routeKind: 'workspace-turn-index',
+      sessionId,
+      limit,
+      snapshot,
+      start,
+      chapterTimeZone,
+      includeBookmarks,
+      resolveRuntime: async () =>
+        preResolvedRuntime ??
+        (await resolveQualifiedSessionRuntime(
+          req,
+          res,
+          route,
+          [sessionId],
+          'active',
+        )),
+      resolveReaderCodec: (runtime) => getTranscriptCursorCodec(runtime),
+      flushLive: false,
+      recheckLoadableWhenSnapshotless: true,
+    });
+  });
+
+  const handleTurnBookmarkMutation = async (
+    req: Request,
+    res: Response,
+    options: {
+      route: string;
+      action: 'add' | 'remove';
+      workspaceQualified: boolean;
+    },
+  ): Promise<void> => {
+    const { route, action, workspaceQualified } = options;
+    const sessionId = requireSessionId(req, res);
+    if (sessionId === null) return;
+    const turnId = req.params['turnId'];
+    if (!isValidBookmarkTurnId(turnId)) {
+      res.status(400).json({
+        error: '`turnId` must be a non-empty persisted turn record id',
+        code: 'invalid_turn_anchor',
+      });
+      return;
+    }
     try {
       const result = await withRequestAbortSignal(req, res, (signal) =>
         runWithoutDebugLogSession(() =>
           archiveCoordinator.runSharedMany([sessionId], async () => {
-            const runtime =
-              preResolvedRuntime ??
-              (await resolveQualifiedSessionRuntime(
-                req,
-                res,
-                route,
-                [sessionId],
-                'active',
-              ));
+            signal.throwIfAborted();
+            const runtime = workspaceQualified
+              ? await resolveQualifiedSessionRuntime(
+                  req,
+                  res,
+                  route,
+                  [sessionId],
+                  'active',
+                )
+              : await resolveTranscriptSessionRuntime(
+                  res,
+                  route,
+                  sessionId,
+                  false,
+                );
             if (!runtime) return undefined;
+            signal.throwIfAborted();
             const assertRuntimeGenerationOpen =
               captureRuntimeGenerationAssertion(runtime);
             assertRuntimeGenerationOpen?.();
-            return runWithWorkspaceRuntimeStorage(runtime, async () => {
-              signal.throwIfAborted();
-              if (snapshot === undefined) {
-                await assertSessionLoadable(
-                  runtime.workspaceCwd,
-                  sessionId,
-                  runtime.sessionRuntimeBaseDir,
-                  {
-                    allowActiveConflict: true,
-                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                  },
-                );
+            const queueKey = `${runtime.workspaceCwd}\0${sessionId}`;
+            return runSerializedBookmarkMutation(queueKey, () =>
+              runWithWorkspaceRuntimeStorage(runtime, async () => {
                 signal.throwIfAborted();
-              }
-              try {
-                const page = await new SessionTranscriptReader(
+                assertRuntimeGenerationOpen?.();
+                if (workspaceQualified) {
+                  await assertSessionLoadable(
+                    runtime.workspaceCwd,
+                    sessionId,
+                    runtime.sessionRuntimeBaseDir,
+                    {
+                      allowActiveConflict: true,
+                      worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+                    },
+                  );
+                  signal.throwIfAborted();
+                }
+                let live = false;
+                try {
+                  runtime.bridge.getSessionSummary(sessionId);
+                  live = true;
+                } catch (error) {
+                  if (!(error instanceof SessionNotFoundError)) throw error;
+                }
+                if (live) {
+                  signal.throwIfAborted();
+                  try {
+                    await runtime.bridge.flushSessionTranscript?.(sessionId);
+                  } catch (error) {
+                    if (!(error instanceof SessionNotFoundError)) throw error;
+                  }
+                }
+                signal.throwIfAborted();
+                const reader = new SessionTranscriptReader(
                   runtime.workspaceCwd,
-                  await getTranscriptCursorCodec(runtime),
+                  workspaceQualified
+                    ? await getTranscriptCursorCodec(runtime)
+                    : undefined,
                   undefined,
                   { allowPersistedIndexCache: runtime.trusted },
-                ).readTurnIndexPage(sessionId, {
-                  ...(snapshot !== undefined ? { snapshot } : {}),
-                  ...(start !== undefined ? { start } : {}),
-                  ...(limit !== undefined ? { limit } : {}),
-                  chapterTimeZone,
-                  signal,
-                });
-                assertRuntimeGenerationOpen?.();
-                return page;
-              } catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-                  throw error;
-                }
-                if (snapshot !== undefined) {
-                  throw new SessionTranscriptSnapshotUnavailableError(
+                );
+                try {
+                  const bookmarks = await mutateSessionTurnBookmark(
+                    reader,
                     sessionId,
+                    action,
+                    turnId,
+                    {
+                      signal,
+                      beforeWrite: () => assertRuntimeGenerationOpen?.(),
+                    },
                   );
+                  if (bookmarks === null) {
+                    res.status(404).json({
+                      error: 'History turn not found',
+                      code: 'turn_not_found',
+                      sessionId,
+                    });
+                    return undefined;
+                  }
+                  assertRuntimeGenerationOpen?.();
+                  return { bookmarks };
+                } catch (error) {
+                  if (error instanceof SessionBookmarkLimitError) {
+                    res.status(409).json({
+                      error: error.message,
+                      code: 'session_bookmark_limit_exceeded',
+                      maxBookmarks: error.maxBookmarks,
+                    });
+                    return undefined;
+                  }
+                  if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                    throw error;
+                  }
+                  const service = createWorkspaceRuntimeSessionService(runtime);
+                  const location = await service.getSessionLocation(sessionId);
+                  if (location === 'archived') {
+                    throw new SessionArchivedError(sessionId);
+                  }
+                  if (location === 'conflict') {
+                    throw new SessionConflictError(sessionId);
+                  }
+                  throw new SessionNotFoundError(sessionId);
                 }
-                const service = createWorkspaceRuntimeSessionService(runtime);
-                const location = await service.getSessionLocation(sessionId);
-                if (location === 'archived') {
-                  throw new SessionArchivedError(sessionId);
-                }
-                if (location === 'conflict') {
-                  throw new SessionConflictError(sessionId);
-                }
-                throw new SessionNotFoundError(sessionId);
-              }
-            });
+              }),
+            );
           }),
         ),
       );
       if (result === undefined) return;
-      const serialized = serializeWorkspaceTranscriptResponse(
-        result,
-        sessionId,
-      );
-      res
-        .status(200)
-        .set('Cache-Control', 'no-store')
-        .type('application/json')
-        .send(serialized);
+      res.status(200).set('Cache-Control', 'no-store').json(result);
     } catch (err) {
       sendBridgeError(res, err, { route, sessionId });
     }
+  };
+
+  app.put('/session/:id/bookmarks/:turnId', mutate(), async (req, res) => {
+    await handleTurnBookmarkMutation(req, res, {
+      route: 'PUT /session/:id/bookmarks/:turnId',
+      action: 'add',
+      workspaceQualified: false,
+    });
   });
+
+  app.delete('/session/:id/bookmarks/:turnId', mutate(), async (req, res) => {
+    await handleTurnBookmarkMutation(req, res, {
+      route: 'DELETE /session/:id/bookmarks/:turnId',
+      action: 'remove',
+      workspaceQualified: false,
+    });
+  });
+
+  app.put(
+    '/workspaces/:workspace/session/:id/bookmarks/:turnId',
+    mutate(),
+    async (req, res) => {
+      await handleTurnBookmarkMutation(req, res, {
+        route: 'PUT /workspaces/:workspace/session/:id/bookmarks/:turnId',
+        action: 'add',
+        workspaceQualified: true,
+      });
+    },
+  );
+
+  app.delete(
+    '/workspaces/:workspace/session/:id/bookmarks/:turnId',
+    mutate(),
+    async (req, res) => {
+      await handleTurnBookmarkMutation(req, res, {
+        route: 'DELETE /workspaces/:workspace/session/:id/bookmarks/:turnId',
+        action: 'remove',
+        workspaceQualified: true,
+      });
+    },
+  );
 }

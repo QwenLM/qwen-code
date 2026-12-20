@@ -19,6 +19,7 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
+  ExternalLinkIcon,
   XIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -26,6 +27,11 @@ import { getShadowAwareActiveElement, isFocusUnclaimed } from '../../utils/dom';
 import { formatPromptCancelledText } from '../../utils/promptCancellation';
 import { formatDuration } from '../messages/StatsMessage';
 import { DiffView } from '../messages/tools/DiffView';
+import {
+  useToolDetails,
+  type ToolDetailsNote,
+} from '../messages/tools/ToolDetailsContext';
+import type { ACPToolCall } from '../../adapters/types';
 import { daemonToolBlockToToolCall } from '../../adapters/transcriptToMessages';
 import type { TrajectoryLifecycleEntry } from '../../trajectory/project-trajectory-lifecycle';
 import type { TrajectoryExecutionRow } from '../../trajectory/project-trajectory-executions';
@@ -39,7 +45,21 @@ import {
   ToolCallDetail,
   toolCallContent,
 } from './tool-call-content';
+import { phaseRowContent, turnPhaseFacts } from './turn-phase-detail';
+import {
+  resolveSafeTraceUrl,
+  toolPhaseFact,
+  type TraceUrlBuilder,
+} from './tool-phase-detail';
 import styles from './TrajectoryDetail.module.css';
+
+const PHASE_BAR_CLASSES = {
+  phaseBar: styles.phaseBar,
+  phaseSegment: styles.phaseSegment,
+  phaseLegend: styles.phaseLegend,
+  phaseLegendItem: styles.phaseLegendItem,
+  phaseDot: styles.phaseDot,
+};
 
 const EXPANDED_LENGTH = 40_000;
 
@@ -55,7 +75,12 @@ interface Fact {
   /** Copyable plain text of the value, when it differs from its node. */
   text?: string;
   mono?: boolean;
+  wide?: boolean;
 }
+
+type IdField =
+  | [label: string, value: string]
+  | [label: string, value: string, href: string];
 
 interface Section {
   key: string;
@@ -65,9 +90,35 @@ interface Section {
   /** Fence language for text that is code rather than a recorded value. */
   language?: string;
   diff?: string;
+  /** True while on-demand details for this section are still loading. */
+  loading?: boolean;
+  /** Specific notice shown when no payload was recorded or returned. */
+  emptyNote?: string;
+  /** Additional non-blocking notices shown beneath the section body. */
+  notes?: readonly string[];
   /** Collapsed until opened: identifiers and lifecycle. */
   collapsed?: boolean;
-  fields?: Array<[label: string, value: string]>;
+  fields?: IdField[];
+}
+
+interface ToolDetailsMeta {
+  loading: boolean;
+  notes: readonly ToolDetailsNote[];
+}
+
+const IDLE_TOOL_LOOKUP: ACPToolCall = {
+  callId: '',
+  toolName: '',
+  status: 'completed',
+};
+
+function persistedToolItemId(
+  row: TrajectoryRow | undefined,
+): string | undefined {
+  if (row?.kind !== 'tool') return undefined;
+  const segment = row.block.segmentId?.trim();
+  if (segment) return segment;
+  return row.block.sourceRecordIds?.find((id) => id.trim().length > 0)?.trim();
 }
 
 type Status = 'failed' | 'cancelled' | 'running';
@@ -84,12 +135,17 @@ function toolStatus(row: Extract<TrajectoryRow, { kind: 'tool' }>) {
 function idFields(
   t: Translate,
   ids: Array<[key: string, value: string | undefined]>,
-): Array<[string, string]> {
-  return ids.flatMap(([key, value]) =>
-    value
-      ? [[t(`trajectory.inspector.${key}`), value] as [string, string]]
-      : [],
-  );
+  buildTraceUrl?: TraceUrlBuilder,
+): IdField[] {
+  return ids.flatMap(([key, value]): IdField[] => {
+    if (!value) return [];
+    const label = t(`trajectory.inspector.${key}`);
+    if (key === 'traceId') {
+      const safeUrl = resolveSafeTraceUrl(value, buildTraceUrl);
+      if (safeUrl) return [[label, value, safeUrl]];
+    }
+    return [[label, value]];
+  });
 }
 
 /** A recorded value as written: strings unchanged, anything else as JSON. */
@@ -123,6 +179,8 @@ function rowContent(
   lifecycle: TrajectoryLifecycleEntry | undefined,
   t: Translate,
   language: string,
+  buildTraceUrl?: TraceUrlBuilder,
+  toolDetails?: ToolDetailsMeta,
 ): { status?: Status; facts: Fact[]; sections: Section[] } {
   if (row.kind === 'request') {
     const { durationMs, startedAt, ttftMs } = row.timing;
@@ -200,13 +258,18 @@ function rowContent(
           key: 'ids',
           label: t('trajectory.detail.identifiers'),
           collapsed: true,
-          fields: idFields(t, [
-            ['executionId', row.executionId],
-            ['responseId', row.responseId],
-            ['promptId', row.promptId],
-            ['subagent', row.subagentId],
-            ['parentCall', row.parentToolCallId],
-          ]),
+          fields: idFields(
+            t,
+            [
+              ['executionId', row.executionId],
+              ['responseId', row.responseId],
+              ['promptId', row.promptId],
+              ['subagent', row.subagentId],
+              ['parentCall', row.parentToolCallId],
+              ['traceId', row.traceId],
+            ],
+            buildTraceUrl,
+          ),
         },
         ...(lifecycle
           ? [
@@ -248,6 +311,7 @@ function rowContent(
       tool.args?.directory;
     const pattern = tool.args?.pattern ?? tool.args?.query;
     const status = toolStatus(row);
+    const toolPhase = toolPhaseFact(row, t, PHASE_BAR_CLASSES);
     return {
       ...(status ? { status } : {}),
       facts: [
@@ -255,6 +319,7 @@ function rowContent(
           label: t('trajectory.inspector.duration'),
           value: timing ? formatDuration(timing.durationMs) : undefined,
         },
+        ...(toolPhase ? [toolPhase] : []),
         {
           label: t('trajectory.inspector.start'),
           value:
@@ -315,17 +380,46 @@ function rowContent(
                   : {}),
               },
             ]
-          : []),
+          : toolDetails?.notes.includes('input_too_large')
+            ? [
+                {
+                  key: 'input',
+                  label: t('trajectory.detail.input'),
+                  emptyNote: t('managed.toolDetails.inputTooLarge'),
+                },
+              ]
+            : []),
         content.diff
           ? {
               key: 'output',
               label: t('trajectory.detail.output'),
               diff: content.diff,
+              ...(() => {
+                const diffNotes = [
+                  ...(toolDetails?.notes.includes('result_unavailable')
+                    ? [t('shell.result.unavailable')]
+                    : []),
+                  ...(toolDetails?.notes.includes('media_omitted')
+                    ? [t('managed.toolDetails.mediaOmitted')]
+                    : []),
+                ];
+                return diffNotes.length > 0 ? { notes: diffNotes } : {};
+              })(),
             }
           : {
               key: 'output',
               label: t('trajectory.detail.output'),
               text: output,
+              ...(output === undefined && toolDetails?.loading
+                ? { loading: true }
+                : {}),
+              ...(output === undefined &&
+              toolDetails?.notes.includes('result_unavailable')
+                ? { emptyNote: t('shell.result.unavailable') }
+                : {}),
+              ...(toolDetails?.notes.includes('media_omitted')
+                ? { notes: [t('managed.toolDetails.mediaOmitted')] }
+                : {}),
             },
         {
           key: 'raw',
@@ -359,10 +453,15 @@ function rowContent(
           key: 'ids',
           label: t('trajectory.detail.identifiers'),
           collapsed: true,
-          fields: idFields(t, [
-            ['callId', block.toolCallId],
-            ['parentCall', block.parentToolCallId],
-          ]),
+          fields: idFields(
+            t,
+            [
+              ['callId', block.toolCallId],
+              ['parentCall', block.parentToolCallId],
+              ['traceId', row.traceId],
+            ],
+            buildTraceUrl,
+          ),
         },
       ],
     };
@@ -432,6 +531,9 @@ function rowContent(
           : []),
       ],
     };
+  }
+  if (row.kind === 'phase') {
+    return phaseRowContent(row, t, language, clock);
   }
   const block = row.block;
   const body = (text: string | undefined): Section[] =>
@@ -526,6 +628,7 @@ function turnFacts(
             ? formatDuration(turn.requestMs)
             : undefined,
     },
+    ...turnPhaseFacts(turn, t, requestRecordsAvailable, PHASE_BAR_CLASSES),
   ];
 }
 
@@ -639,6 +742,7 @@ export function TrajectoryDetail({
   onClose,
   onStep,
   onFocusedUnmount,
+  buildTraceUrl,
 }: {
   /** For a turn, its prompt; absent when the window cut the turn's head off. */
   row?: TrajectoryRow;
@@ -664,6 +768,8 @@ export function TrajectoryDetail({
   /** Steps to the previous or next record in the list; absent for executions. */
   onStep?: (direction: 1 | -1) => void;
   onFocusedUnmount?: () => void;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }) {
   const { t, language } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -712,9 +818,55 @@ export function TrajectoryDetail({
   }, [identity]);
 
   const [missing, setMissing] = useState<TrajectoryRow>();
+  const toolItemId = !turn && !execution ? persistedToolItemId(row) : undefined;
+  const toolLookup = useMemo(() => {
+    if (row?.kind !== 'tool' || !toolItemId) return IDLE_TOOL_LOOKUP;
+    return {
+      ...daemonToolBlockToToolCall(row.block, false),
+      callId: toolItemId,
+    };
+  }, [row, toolItemId]);
+  const loadedToolDetails = useToolDetails(toolLookup, Boolean(toolItemId));
+  const effectiveRow = useMemo(() => {
+    if (row?.kind !== 'tool' || !toolItemId) return row;
+    const addInput =
+      row.block.rawInput === undefined &&
+      loadedToolDetails.tool.args !== undefined;
+    const addOutput =
+      row.block.rawOutput === undefined &&
+      loadedToolDetails.tool.rawOutput !== undefined;
+    if (!addInput && !addOutput) return row;
+    return {
+      ...row,
+      block: {
+        ...row.block,
+        ...(addInput ? { rawInput: loadedToolDetails.tool.args } : {}),
+        ...(addOutput ? { rawOutput: loadedToolDetails.tool.rawOutput } : {}),
+      },
+    };
+  }, [
+    row,
+    toolItemId,
+    loadedToolDetails.tool.args,
+    loadedToolDetails.tool.rawOutput,
+  ]);
   const content = useMemo(() => {
     if (execution) return executionContent(execution, t, language);
-    const recorded = row ? rowContent(row, lifecycle, t, language) : undefined;
+    const recorded = effectiveRow
+      ? rowContent(
+          effectiveRow,
+          lifecycle,
+          t,
+          language,
+          buildTraceUrl,
+          toolItemId
+            ? {
+                loading: loadedToolDetails.loading,
+                notes: loadedToolDetails.notes,
+              }
+            : undefined,
+        )
+      : undefined;
     if (recorded && row?.kind === 'tool' && rows) {
       const group = parallelGroup(rows, row);
       if (group) {
@@ -735,22 +887,58 @@ export function TrajectoryDetail({
       }
     }
     if (!turn) return recorded;
+    const baseSections = recorded?.sections ?? [];
+    const turnTraceFields = turn.traceId
+      ? idFields(t, [['traceId', turn.traceId]], buildTraceUrl)
+      : [];
+    let sections = baseSections;
+    if (turnTraceFields.length > 0) {
+      const existingIdsIndex = baseSections.findIndex(
+        (section) => section.key === 'ids',
+      );
+      if (existingIdsIndex >= 0) {
+        const existing = baseSections[existingIdsIndex]!;
+        sections = baseSections.map((section, index) =>
+          index === existingIdsIndex
+            ? {
+                ...existing,
+                fields: [...(existing.fields ?? []), ...turnTraceFields],
+              }
+            : section,
+        );
+      } else {
+        sections = [
+          ...baseSections,
+          {
+            key: 'ids',
+            label: t('trajectory.detail.identifiers'),
+            collapsed: true,
+            fields: turnTraceFields,
+          },
+        ];
+      }
+    }
     return {
       facts: [
         ...turnFacts(turn, t, requestRecordsAvailable),
         ...(recorded?.facts ?? []),
       ],
-      sections: recorded?.sections ?? [],
+      sections,
     };
   }, [
     execution,
     rows,
     row,
+    effectiveRow,
+    toolItemId,
+    loadedToolDetails.loading,
+    loadedToolDetails.notes,
     turn,
     lifecycle,
     t,
     language,
     requestRecordsAvailable,
+    buildTraceUrl,
   ]);
   const limit = expanded ? EXPANDED_LENGTH : MAX_DETAIL_LENGTH;
   const canExpand = !!content?.sections.some(
@@ -776,21 +964,36 @@ export function TrajectoryDetail({
     if (section.fields)
       return section.fields.length > 0 ? (
         <dl className={styles.ids}>
-          {section.fields.map(([label, value]) => (
+          {section.fields.map(([label, value, href]) => (
             <div key={label} className={styles.idRow}>
               <dt>{label}</dt>
-              <dd>{value}</dd>
-              <button
-                type="button"
-                className={styles.iconButton}
-                aria-label={t('trajectory.detail.copySection', {
-                  section: label,
-                })}
-                title={t('trajectory.detail.copySection', { section: label })}
-                onClick={() => void copy(value)}
-              >
-                <CopyIcon size={12} aria-hidden="true" />
-              </button>
+              <dd title={value}>{value}</dd>
+              <div className={styles.idRowActions}>
+                {href && (
+                  <a
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className={styles.iconButton}
+                    data-testid="trajectory-trace-link"
+                    aria-label={t('trajectory.detail.openTrace')}
+                    title={t('trajectory.detail.openTrace')}
+                  >
+                    <ExternalLinkIcon size={12} aria-hidden="true" />
+                  </a>
+                )}
+                <button
+                  type="button"
+                  className={styles.iconButton}
+                  aria-label={t('trajectory.detail.copySection', {
+                    section: label,
+                  })}
+                  title={t('trajectory.detail.copySection', { section: label })}
+                  onClick={() => void copy(value)}
+                >
+                  <CopyIcon size={12} aria-hidden="true" />
+                </button>
+              </div>
             </div>
           ))}
         </dl>
@@ -798,8 +1001,24 @@ export function TrajectoryDetail({
         <p className={styles.empty}>{notRecorded}</p>
       );
     const full = section.diff ?? section.text;
+    const notes = section.notes?.map((note) => (
+      <p key={note} className={styles.empty}>
+        {note}
+      </p>
+    ));
     if (full === undefined)
-      return <p className={styles.empty}>{notRecorded}</p>;
+      return (
+        <>
+          {section.loading ? (
+            <p role="status" className={styles.empty}>
+              {t('managed.loading')}
+            </p>
+          ) : (
+            <p className={styles.empty}>{section.emptyNote ?? notRecorded}</p>
+          )}
+          {notes}
+        </>
+      );
     // Cut here rather than in the renderer, so Copy takes exactly what shows.
     const shown = full.slice(0, limit);
     return (
@@ -816,6 +1035,7 @@ export function TrajectoryDetail({
         {full.length > limit && (
           <p className={styles.empty}>{t('trajectory.inspector.truncated')}</p>
         )}
+        {notes}
       </>
     );
   };
@@ -907,7 +1127,7 @@ export function TrajectoryDetail({
             row.kind === 'message' ||
             row.kind === 'user' ||
             missing === row) && (
-            <div className={styles.callout}>
+            <div className={styles.chatLink}>
               {onLocateChat &&
               (row.kind === 'tool' ||
                 row.kind === 'message' ||
@@ -991,9 +1211,12 @@ export function TrajectoryDetail({
         ) : (
           <>
             {content.facts.length > 0 && (
-              <dl className={styles.facts}>
+              <dl className={styles.facts} data-kind={row?.kind}>
                 {content.facts.map((fact) => (
-                  <div key={fact.label} className={styles.fact}>
+                  <div
+                    key={fact.label}
+                    className={`${styles.fact} ${fact.wide ? styles.factWide : ''}`}
+                  >
                     <dt>{fact.label}</dt>
                     <dd
                       className={fact.mono ? styles.mono : undefined}

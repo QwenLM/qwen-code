@@ -107,6 +107,7 @@ interface HookPlan {
   readonly inputRef?: ManagedSessionDurableRef;
   readonly hooks: readonly ManagedHookDescriptor[];
   readonly sequential: boolean;
+  readonly sequentialScope?: 'group';
   readonly messagesRef?: ManagedSessionDurableRef;
   readonly refusedInputDigest?: string;
   readonly toolInputOrder?: HostedToolInputOrder;
@@ -232,9 +233,11 @@ function hookExecutionResult(
       : result;
   const output = receipt.output;
   if (
-    event === HookEventName.Stop &&
     isSynchronousCommand(hook) &&
-    isLegacyCommandStopBlock(result) &&
+    ((event === HookEventName.Stop && isLegacyCommandStopBlock(result)) ||
+      (event === HookEventName.UserPromptSubmit &&
+        !result.success &&
+        result.outcome === 'blocking')) &&
     output?.decision !== 'block' &&
     output?.decision !== 'deny'
   ) {
@@ -327,6 +330,37 @@ function sequentialInput(
       ? { prompt: output['updatedPrompt'] }
       : {}),
   };
+}
+
+interface PartitionedHostedPlanHook {
+  readonly hook: ManagedHookDescriptor;
+  readonly index: number;
+}
+
+function partitionHostedPlanHooks(hooks: readonly ManagedHookDescriptor[]): {
+  parallel: PartitionedHostedPlanHook[];
+  sequentialGroups: PartitionedHostedPlanHook[][];
+} {
+  const parallel: PartitionedHostedPlanHook[] = [];
+  const groups = new Map<string, PartitionedHostedPlanHook[]>();
+  for (const [index, hook] of hooks.entries()) {
+    const entry: PartitionedHostedPlanHook = { hook, index };
+    if (!hook.sequential) {
+      parallel.push(entry);
+      continue;
+    }
+    const key =
+      hook.sequentialGroup !== undefined
+        ? `group:${hook.source ?? ''}\0${hook.sequentialGroup}`
+        : 'legacy';
+    let group = groups.get(key);
+    if (!group) {
+      group = [];
+      groups.set(key, group);
+    }
+    group.push(entry);
+  }
+  return { parallel, sequentialGroups: [...groups.values()] };
 }
 
 function malformedShellInput(input: HookInput, event: HookEventName): boolean {
@@ -588,6 +622,7 @@ export class HostedHookSession {
     broker?: HostedWorkspaceBroker,
     private readonly lifecycleV2: () => boolean = () => false,
     runtimeSessionId?: string,
+    private readonly requirePromptHooks = false,
   ) {
     this.ownsBroker = broker === undefined;
     const previous = lifecycleV2()
@@ -623,8 +658,8 @@ export class HostedHookSession {
           registration.registrationId,
         )!.record,
       );
-      this.catalog = await this.read<ManagedHookCatalog>(
-        registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(registration.catalogRef),
       );
       return;
     }
@@ -634,6 +669,25 @@ export class HostedHookSession {
       0,
       signal,
     );
+  }
+
+  get hasOnlyPromptHooks(): boolean {
+    return (
+      this.catalog?.hooks.every(
+        (hook) => hook.config.type === HookType.Prompt,
+      ) === true
+    );
+  }
+
+  private admitCatalog(catalog: ManagedHookCatalog): ManagedHookCatalog {
+    if (
+      this.requirePromptHooks &&
+      catalog.hooks.some((hook) => hook.config.type !== HookType.Prompt)
+    )
+      throw new Error(
+        'External package children cannot execute process Hooks.',
+      );
+    return catalog;
   }
 
   get selectedPin(): ManagedHookCatalogPin {
@@ -689,8 +743,10 @@ export class HostedHookSession {
             throw new HostedHookRecoveryRequiredError();
           await this.broker.acquire(expected);
         } else {
+          // The warm has just confirmed this binding; pinning the acquire to
+          // it spares the Broker a second confirmation (#20699).
           await this.broker.warm();
-          await this.broker.acquire();
+          await this.broker.acquire(this.broker.warmedRuntime);
         }
         if (!this.broker.runtime) throw new HostedHookRecoveryRequiredError();
         this.acquired = true;
@@ -1084,6 +1140,12 @@ export class HostedHookSession {
     return this.catalog && structuredClone(this.catalog);
   }
 
+  hasHooks(event: HookEventName | string): boolean {
+    return (
+      this.catalog?.hooks.some((hook) => hook.eventName === event) ?? false
+    );
+  }
+
   setMessagesProvider(provider?: () => Array<Record<string, unknown>>): void {
     this.messagesProvider = provider;
   }
@@ -1112,8 +1174,8 @@ export class HostedHookSession {
         .at(-1);
       if (!latest) throw new HostedHookRecoveryRequiredError();
       this.registration = parseHookRegistration(latest.record);
-      this.catalog = await this.read<ManagedHookCatalog>(
-        this.registration.catalogRef,
+      this.catalog = this.admitCatalog(
+        await this.read<ManagedHookCatalog>(this.registration.catalogRef),
       );
       return;
     }
@@ -1156,6 +1218,7 @@ export class HostedHookSession {
       )
     )
       throw new Error('Hook catalog unavailable.');
+    this.admitCatalog(catalog);
     const registration: HookRegistration = {
       registrationId: operationId,
       catalogId: pin.catalogId,
@@ -1360,6 +1423,7 @@ export class HostedHookSession {
         registrationId: this.registration!.registrationId,
         hooks,
         sequential: hooks.some((hook) => hook.sequential),
+        sequentialScope: 'group' as const,
         ...(toolInputOrder ? { toolInputOrder } : {}),
       };
       let limitExceeded =
@@ -1478,32 +1542,118 @@ export class HostedHookSession {
     let effectiveInput: HookInput = {
       ...structuredClone(planInput),
     };
-    let inputModified = false;
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
     const execute = async (
       hook: ManagedHookDescriptor,
       index: number,
+      hookInput: HookInput,
+      reusedInputRef?: ManagedSessionDurableRef,
     ): Promise<HookExecutionResult> => {
       const result = await this.executeHook(
         marker,
         hook,
         index + 1,
-        plan.sequential ? effectiveInput : planInput,
+        hookInput,
         signal,
         prompt,
-        !plan.sequential || !inputModified ? marker.inputRef : undefined,
+        reusedInputRef,
       );
       return hookExecutionResult(result, hook, event);
     };
     const runPlanHooks = async (): Promise<HookOutput | undefined> => {
-      if (plan.sequential) {
+      if (plan.sequentialScope === 'group') {
+        const { parallel, sequentialGroups } = partitionHostedPlanHooks(
+          plan.hooks,
+        );
+        const reservedBytes =
+          sequentialGroups.length > 0
+            ? await this.messagesByteLength(plan.messagesRef)
+            : 0;
+        const orderedResults: Array<HookExecutionResult | undefined> =
+          new Array(plan.hooks.length);
+        let firstGroupInput = planInput;
+        const groupOutcomes: Array<{
+          inputLimitExceeded: boolean;
+          malformedInput?: HookInput;
+        }> = new Array(sequentialGroups.length);
+        const tasks: Array<Promise<void>> = [
+          ...parallel.map(async ({ hook, index }) => {
+            orderedResults[index] = await execute(
+              hook,
+              index,
+              planInput,
+              marker.inputRef,
+            );
+          }),
+          ...sequentialGroups.map(async (group, groupIndex) => {
+            let groupInput: HookInput = { ...structuredClone(planInput) };
+            let groupInputModified = false;
+            let groupInputLimitExceeded = false;
+            let groupMalformedInput: HookInput | undefined;
+            for (const { hook, index } of group) {
+              if (
+                signal.aborted ||
+                this.cancelRequested(marker.hookExecutionId)
+              )
+                break;
+              if (exceedsHookInputBudget(groupInput, reservedBytes)) {
+                groupInputLimitExceeded = true;
+                break;
+              }
+              const result = await execute(
+                hook,
+                index,
+                groupInput,
+                !groupInputModified ? marker.inputRef : undefined,
+              );
+              orderedResults[index] = result;
+              const nextInput = sequentialInput(groupInput, result, event);
+              if (
+                !groupInputModified &&
+                nextInput !== groupInput &&
+                !isDeepStrictEqual(nextInput, groupInput)
+              )
+                groupInputModified = true;
+              groupInput = nextInput;
+              if (malformedShellInput(groupInput, event)) {
+                groupMalformedInput = groupInput;
+                break;
+              }
+            }
+            if (groupIndex === 0) firstGroupInput = groupInput;
+            groupOutcomes[groupIndex] = {
+              inputLimitExceeded: groupInputLimitExceeded,
+              malformedInput: groupMalformedInput,
+            };
+          }),
+        ];
+        const settled = await Promise.allSettled(tasks);
+        for (const outcome of settled) {
+          if (outcome.status === 'rejected') throw outcome.reason;
+        }
+        for (const result of orderedResults) {
+          if (result) results.push(result);
+        }
+        if (groupOutcomes.some((outcome) => outcome.inputLimitExceeded)) {
+          inputLimitExceeded = true;
+        }
+        effectiveInput =
+          groupOutcomes.find((outcome) => outcome.malformedInput !== undefined)
+            ?.malformedInput ?? firstGroupInput;
+      } else if (plan.sequential) {
+        let inputModified = false;
         const reservedBytes = await this.messagesByteLength(plan.messagesRef);
         for (const [index, hook] of plan.hooks.entries()) {
           if (exceedsHookInputBudget(effectiveInput, reservedBytes)) {
             inputLimitExceeded = true;
             break;
           }
-          const result = await execute(hook, index);
+          const result = await execute(
+            hook,
+            index,
+            effectiveInput,
+            !inputModified ? marker.inputRef : undefined,
+          );
           results.push(result);
           const nextInput = sequentialInput(effectiveInput, result, event);
           if (
@@ -1516,7 +1666,11 @@ export class HostedHookSession {
           if (malformedShellInput(effectiveInput, event)) break;
         }
       } else {
-        const settled = await Promise.allSettled(plan.hooks.map(execute));
+        const settled = await Promise.allSettled(
+          plan.hooks.map((hook, index) =>
+            execute(hook, index, planInput, marker.inputRef),
+          ),
+        );
         for (const result of settled) {
           if (result.status === 'rejected') throw result.reason;
           results.push(result.value);
@@ -2210,28 +2364,22 @@ export class HostedHookSession {
     const plan = await this.read<HookPlan>(record.planRef);
     const results: HookExecutionResult[] = [];
     const event = record.eventName as HookEventName;
-    let effectiveInput = await readHostedHookPlanInput(
+    const planInput = await readHostedHookPlanInput(
       this.session.resources,
       plan,
     );
+    let effectiveInput: HookInput = planInput;
     let inputLimitExceeded = plan.refusedInputDigest !== undefined;
-    const reservedBytes = plan.sequential
-      ? await this.messagesByteLength(plan.messagesRef)
-      : 0;
-    for (const [index, hook] of plan.hooks.entries()) {
-      if (
-        plan.sequential &&
-        exceedsHookInputBudget(effectiveInput, reservedBytes)
-      ) {
-        inputLimitExceeded = true;
-        break;
-      }
+    const readSettledChild = async (
+      index: number,
+      hook: ManagedHookDescriptor,
+    ): Promise<HookExecutionResult | null> => {
       const id = `hook-${digest([record.occurrenceId, index + 1])}`;
       const saved = this.session.authority.extensionRecord(
         'hook_execution',
         id,
       );
-      if (!saved) return record;
+      if (!saved) return null;
       const child = parseHookExecution(saved.record);
       if (
         !child.resultRef &&
@@ -2240,15 +2388,71 @@ export class HostedHookSession {
           child.run.execution === 'not_started_proven'
         )
       )
-        return record;
+        return null;
       const result = child.resultRef
         ? await this.read<ManagedHookResult>(child.resultRef)
         : cancelledResult();
-      const execution = hookExecutionResult(result, hook, event);
-      results.push(execution);
-      if (plan.sequential) {
-        effectiveInput = sequentialInput(effectiveInput, execution, event);
-        if (malformedShellInput(effectiveInput, event)) break;
+      return hookExecutionResult(result, hook, event);
+    };
+    if (plan.sequentialScope === 'group') {
+      const { parallel, sequentialGroups } = partitionHostedPlanHooks(
+        plan.hooks,
+      );
+      const reservedBytes =
+        sequentialGroups.length > 0
+          ? await this.messagesByteLength(plan.messagesRef)
+          : 0;
+      const orderedResults: Array<HookExecutionResult | undefined> = new Array(
+        plan.hooks.length,
+      );
+      for (const { hook, index } of parallel) {
+        const execution = await readSettledChild(index, hook);
+        if (!execution) return record;
+        orderedResults[index] = execution;
+      }
+      let firstGroupInput: HookInput | undefined;
+      let refusalInput: HookInput | undefined;
+      for (const group of sequentialGroups) {
+        let groupInput: HookInput = { ...structuredClone(planInput) };
+        for (const { hook, index } of group) {
+          if (exceedsHookInputBudget(groupInput, reservedBytes)) {
+            inputLimitExceeded = true;
+            break;
+          }
+          const execution = await readSettledChild(index, hook);
+          if (!execution) return record;
+          orderedResults[index] = execution;
+          groupInput = sequentialInput(groupInput, execution, event);
+          if (malformedShellInput(groupInput, event)) {
+            refusalInput ??= groupInput;
+            break;
+          }
+        }
+        firstGroupInput ??= groupInput;
+      }
+      for (const result of orderedResults) {
+        if (result) results.push(result);
+      }
+      effectiveInput = refusalInput ?? firstGroupInput ?? planInput;
+    } else {
+      const reservedBytes = plan.sequential
+        ? await this.messagesByteLength(plan.messagesRef)
+        : 0;
+      for (const [index, hook] of plan.hooks.entries()) {
+        if (
+          plan.sequential &&
+          exceedsHookInputBudget(effectiveInput, reservedBytes)
+        ) {
+          inputLimitExceeded = true;
+          break;
+        }
+        const execution = await readSettledChild(index, hook);
+        if (!execution) return record;
+        results.push(execution);
+        if (plan.sequential) {
+          effectiveInput = sequentialInput(effectiveInput, execution, event);
+          if (malformedShellInput(effectiveInput, event)) break;
+        }
       }
     }
     if (record.run.execution === 'intent') {
