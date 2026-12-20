@@ -12,16 +12,15 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { pathToFileURL } from 'node:url';
 import express from 'express';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
-import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import type { OperationGrant } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import {
   MANAGED_MCP_ROUTE,
   MANAGED_MCP_TOOL,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
-import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { bindGhPrCreateOutcomes } from '@qwen-code/qwen-code-core/tools/shell-pr-binding.js';
 import { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
@@ -743,13 +742,13 @@ describe('ManagedToolExecutor close race during lazy background/monitor imports'
 });
 
 describe('ManagedWorkerToolConfig PR session binding and isolated shell model env', () => {
-  it('persists gh pr create session binding to real chats/<session>.pr.json (active and archived)', async () => {
+  it('matches core SessionService PR binding placement for active, archived, empty active sibling, and mismatched heads', async () => {
     const root = makeTempDir('managed-pr-bind-');
     const workspace = path.join(root, 'ws');
-    const runtimeDir = path.join(root, 'runtime');
+    const otherWorkspace = path.join(root, 'other-ws');
     const fakeBin = path.join(root, 'bin');
     fs.mkdirSync(path.join(workspace, '.git'), { recursive: true });
-    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.mkdirSync(otherWorkspace, { recursive: true });
     fs.mkdirSync(fakeBin, { recursive: true });
 
     const fakeGh = path.join(fakeBin, 'gh');
@@ -758,84 +757,147 @@ describe('ManagedWorkerToolConfig PR session binding and isolated shell model en
       '#!/bin/sh\nprintf \'{"number":4242,"url":"https://github.com/acme/demo/pull/4242","state":"OPEN","headRefName":"feat/worker-pr"}\'\n',
       { mode: 0o755 },
     );
+    const ghEnv = {
+      ...process.env,
+      PATH: `${fakeBin}:${process.env['PATH'] ?? ''}`,
+    };
+    const makeHead = (sid: string, cwdPath: string) =>
+      JSON.stringify({
+        uuid: 'head-1',
+        sessionId: sid,
+        cwd: cwdPath,
+        type: 'user',
+        timestamp: '2026-12-21T00:00:00Z',
+      }) + '\n';
 
-    const activeSessionId = '11111111-1111-1111-1111-111111111111';
-    const archivedSessionId = '22222222-2222-2222-2222-222222222222';
-    Storage.setRuntimeBaseDir(runtimeDir);
-    try {
-      const config = new ManagedWorkerToolConfig(
-        workspace,
-        activeSessionId,
-        workspace,
-      );
-      const ghEnv = {
-        ...process.env,
-        PATH: `${fakeBin}:${process.env['PATH'] ?? ''}`,
-      };
-      await bindGhPrCreateOutcomes({
-        output: 'https://github.com/acme/demo/pull/4242\n',
-        cwd: workspace,
-        sessionId: activeSessionId,
-        sessionService: config.getSessionService() as unknown as SessionService,
-        preRunPrSnapshot: { status: 'none' },
-        preRunBranch: 'feat/worker-pr',
-        preRunRepoKeys: { resolved: 'github.com/acme/demo' },
-        ghCreateEnv: ghEnv,
-        invocations: [{}],
-        preRunHeadSnapshots: new Map(),
-      });
+    const cases: Array<{
+      name: string;
+      sid: string;
+      expectedLocation: 'active' | 'archived' | 'conflict' | undefined;
+      expectedTarget: 'active' | 'archived';
+      setup: (chatsDir: string, archiveDir: string, sid: string) => void;
+    }> = [
+      {
+        name: 'active-only',
+        sid: '11111111-1111-1111-1111-111111111111',
+        expectedLocation: undefined,
+        expectedTarget: 'active',
+        setup: () => {},
+      },
+      {
+        name: 'valid-archived',
+        sid: '22222222-2222-2222-2222-222222222222',
+        expectedLocation: 'archived',
+        expectedTarget: 'archived',
+        setup: (_chatsDir, archiveDir, sid) => {
+          fs.writeFileSync(
+            path.join(archiveDir, `${sid}.jsonl`),
+            makeHead(sid, workspace),
+          );
+        },
+      },
+      {
+        name: 'valid-archived-with-empty-active-sibling',
+        sid: '33333333-3333-3333-3333-333333333333',
+        expectedLocation: 'archived',
+        expectedTarget: 'archived',
+        setup: (chatsDir, archiveDir, sid) => {
+          fs.writeFileSync(
+            path.join(archiveDir, `${sid}.jsonl`),
+            makeHead(sid, workspace),
+          );
+          fs.writeFileSync(path.join(chatsDir, `${sid}.jsonl`), '');
+        },
+      },
+      {
+        name: 'archived-mismatched-cwd',
+        sid: '44444444-4444-4444-4444-444444444444',
+        expectedLocation: undefined,
+        expectedTarget: 'active',
+        setup: (_chatsDir, archiveDir, sid) => {
+          fs.writeFileSync(
+            path.join(archiveDir, `${sid}.jsonl`),
+            makeHead(sid, otherWorkspace),
+          );
+        },
+      },
+      {
+        name: 'archived-mismatched-sessionId',
+        sid: '55555555-5555-5555-5555-555555555555',
+        expectedLocation: undefined,
+        expectedTarget: 'active',
+        setup: (_chatsDir, archiveDir, sid) => {
+          fs.writeFileSync(
+            path.join(archiveDir, `${sid}.jsonl`),
+            makeHead('ffffffff-ffff-ffff-ffff-ffffffffffff', workspace),
+          );
+        },
+      },
+    ];
 
-      const activePrPath = path.join(
-        config.storage.getProjectDir(),
-        'chats',
-        `${activeSessionId}.pr.json`,
-      );
-      expect(fs.existsSync(activePrPath)).toBe(true);
-      const activeSaved = JSON.parse(fs.readFileSync(activePrPath, 'utf8'));
-      expect(activeSaved.prs).toEqual([
-        expect.objectContaining({
-          number: 4242,
-          url: 'https://github.com/acme/demo/pull/4242',
-          state: 'open',
-          source: 'create',
-        }),
-      ]);
+    for (const c of cases) {
+      for (const arm of ['core', 'worker'] as const) {
+        const runtimeDir = path.join(root, `rt-${c.name}-${arm}`);
+        fs.mkdirSync(runtimeDir, { recursive: true });
+        vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
+        try {
+          const config = new ManagedWorkerToolConfig(
+            workspace,
+            c.sid,
+            workspace,
+          );
+          const chatsDir = path.join(config.storage.getProjectDir(), 'chats');
+          const archiveDir = path.join(chatsDir, 'archive');
+          fs.mkdirSync(archiveDir, { recursive: true });
+          c.setup(chatsDir, archiveDir, c.sid);
 
-      // Archived transcript case: persists under chats/archive/<session>.pr.json.
-      const archiveDir = path.join(
-        config.storage.getProjectDir(),
-        'chats',
-        'archive',
-      );
-      fs.mkdirSync(archiveDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(archiveDir, `${archivedSessionId}.jsonl`),
-        '{"type":"session"}\n',
-      );
-      await bindGhPrCreateOutcomes({
-        output: 'https://github.com/acme/demo/pull/4242\n',
-        cwd: workspace,
-        sessionId: archivedSessionId,
-        sessionService: config.getSessionService() as unknown as SessionService,
-        preRunPrSnapshot: { status: 'none' },
-        preRunBranch: 'feat/worker-pr',
-        preRunRepoKeys: { resolved: 'github.com/acme/demo' },
-        ghCreateEnv: ghEnv,
-        invocations: [{}],
-        preRunHeadSnapshots: new Map(),
-      });
-      const archivedPrPath = path.join(
-        archiveDir,
-        `${archivedSessionId}.pr.json`,
-      );
-      expect(fs.existsSync(archivedPrPath)).toBe(true);
-      const archivedSaved = JSON.parse(fs.readFileSync(archivedPrPath, 'utf8'));
-      expect(archivedSaved.prs[0]).toMatchObject({
-        number: 4242,
-        url: 'https://github.com/acme/demo/pull/4242',
-      });
-    } finally {
-      Storage.setRuntimeBaseDir(null);
+          const sessionService =
+            arm === 'core'
+              ? new SessionService(config.storage.getProjectRoot(), {
+                  runtimeBaseDir: runtimeDir,
+                  worktreeRoot: undefined,
+                })
+              : (config.getSessionService() as unknown as SessionService);
+
+          expect(await sessionService.getSessionLocation(c.sid)).toBe(
+            c.expectedLocation,
+          );
+          await bindGhPrCreateOutcomes({
+            output: 'https://github.com/acme/demo/pull/4242\n',
+            cwd: workspace,
+            sessionId: c.sid,
+            sessionService,
+            preRunPrSnapshot: { status: 'none' },
+            preRunBranch: 'feat/worker-pr',
+            preRunRepoKeys: { resolved: 'github.com/acme/demo' },
+            ghCreateEnv: ghEnv,
+            invocations: [{}],
+            preRunHeadSnapshots: new Map(),
+          });
+
+          const activePrPath = path.join(chatsDir, `${c.sid}.pr.json`);
+          const archivedPrPath = path.join(archiveDir, `${c.sid}.pr.json`);
+          expect(fs.existsSync(activePrPath)).toBe(
+            c.expectedTarget === 'active',
+          );
+          expect(fs.existsSync(archivedPrPath)).toBe(
+            c.expectedTarget === 'archived',
+          );
+          const writtenPath =
+            c.expectedTarget === 'archived' ? archivedPrPath : activePrPath;
+          const saved = JSON.parse(fs.readFileSync(writtenPath, 'utf8'));
+          expect(saved.prs).toEqual([
+            expect.objectContaining({
+              number: 4242,
+              url: 'https://github.com/acme/demo/pull/4242',
+              state: 'open',
+              source: 'create',
+            }),
+          ]);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      }
     }
   });
 

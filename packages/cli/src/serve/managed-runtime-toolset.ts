@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
@@ -19,6 +18,7 @@ import { CommitAttributionService } from '@qwen-code/qwen-code-core/services/com
 import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
 import { FileReadCache } from '@qwen-code/qwen-code-core/services/fileReadCache.js';
 import { StandardFileSystemService } from '@qwen-code/qwen-code-core/services/fileSystemService.js';
+import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
 import { GlobTool } from '@qwen-code/qwen-code-core/tools/glob.js';
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
@@ -67,16 +67,48 @@ const EMPTY_DISABLED_TOOLS: ReadonlySet<string> = new Set();
 const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
 
 /**
- * Lightweight session-service projection covering the PR sidecar persistence
- * surface consumed by `ShellTool` (`bindGhPrCreateOutcomes`), using the exact
- * project/runtime directories of `Storage` without statically pulling
- * `SessionService` (and its transitive `zod` schema runtime) into the worker
- * toolset chunk.
+ * Lazy proxy for the core `SessionService` PR-binding surface consumed by
+ * `ShellTool` (`bindGhPrCreateOutcomes`). Keeps `SessionService` (and its
+ * transitive `zod` runtime) out of the static worker and toolset closures,
+ * while dynamically loading and delegating `getSessionLocation` to the real
+ * core `SessionService` (including first-record `sessionId` and project `cwd`
+ * validation) only when a PR binding lookup actually runs.
  */
 class ManagedWorkerSessionService {
-  constructor(private readonly storage: Storage) {}
+  private coreService: SessionService | undefined;
+  private coreServicePromise: Promise<SessionService> | undefined;
+
+  constructor(
+    private readonly storage: Storage,
+    private readonly runtimeBaseDir: string,
+  ) {}
+
+  private loadCoreSessionService(): Promise<SessionService> {
+    if (this.coreService) return Promise.resolve(this.coreService);
+    if (!this.coreServicePromise) {
+      this.coreServicePromise = import(
+        '@qwen-code/qwen-code-core/services/sessionService.js'
+      )
+        .then(({ SessionService }) => {
+          const service = new SessionService(this.storage.getProjectRoot(), {
+            runtimeBaseDir: this.runtimeBaseDir,
+            worktreeRoot: undefined,
+          });
+          this.coreService = service;
+          return service;
+        })
+        .catch((error) => {
+          this.coreServicePromise = undefined;
+          throw error;
+        });
+    }
+    return this.coreServicePromise;
+  }
 
   getChatsDirForArchiveState(state: 'active' | 'archived'): string {
+    if (this.coreService) {
+      return this.coreService.getChatsDirForArchiveState(state);
+    }
     const chatsDir = path.join(this.storage.getProjectDir(), 'chats');
     return state === 'archived' ? path.join(chatsDir, 'archive') : chatsDir;
   }
@@ -85,6 +117,9 @@ class ManagedWorkerSessionService {
     sessionId: string,
     state: 'active' | 'archived',
   ): string {
+    if (this.coreService) {
+      return this.coreService.getPrSessionPathForArchiveState(sessionId, state);
+    }
     return path.join(
       this.getChatsDirForArchiveState(state),
       `${sessionId}.pr.json`,
@@ -93,41 +128,20 @@ class ManagedWorkerSessionService {
 
   async getSessionLocation(
     sessionId: string,
-  ): Promise<'active' | 'archived' | 'conflict' | undefined> {
+  ): Promise<Awaited<ReturnType<SessionService['getSessionLocation']>>> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
       return undefined;
     }
-    const isExistingFile = async (filePath: string): Promise<boolean> => {
-      try {
-        return (await fs.stat(filePath)).isFile();
-      } catch {
-        return false;
-      }
-    };
-    const [active, archived] = await Promise.all([
-      isExistingFile(
-        path.join(
-          this.getChatsDirForArchiveState('active'),
-          `${sessionId}.jsonl`,
-        ),
-      ),
-      isExistingFile(
-        path.join(
-          this.getChatsDirForArchiveState('archived'),
-          `${sessionId}.jsonl`,
-        ),
-      ),
-    ]);
-    if (active && archived) return 'conflict';
-    if (active) return 'active';
-    if (archived) return 'archived';
-    return undefined;
+    const service = await this.loadCoreSessionService();
+    return service.getSessionLocation(sessionId);
   }
 
   emitSessionPrBound(
-    _sessionId: string,
-    _pr: { number: number; url: string; action?: 'bind' | 'unbind' },
-  ): void {}
+    sessionId: string,
+    pr: { number: number; url: string; action?: 'bind' | 'unbind' },
+  ): void {
+    this.coreService?.emitSessionPrBound(sessionId, pr);
+  }
 }
 
 /**
@@ -141,6 +155,7 @@ export class ManagedWorkerToolConfig {
   readonly storage: Storage;
   private readonly targetDir: string;
   private readonly sessionId: string;
+  private readonly runtimeBaseDir: string;
   private readonly workspaceContext: WorkspaceContext;
   private readonly fileSystemService: StandardFileSystemService;
   private readonly projectMemoryBaseDir: string;
@@ -161,9 +176,9 @@ export class ManagedWorkerToolConfig {
   ) {
     this.targetDir = path.resolve(directory);
     this.sessionId = sessionId;
-    const runtimeBaseDir = Storage.getRuntimeBaseDir();
-    this.storage = new Storage(this.targetDir, runtimeBaseDir);
-    this.projectMemoryBaseDir = getMemoryBaseDir(runtimeBaseDir);
+    this.runtimeBaseDir = Storage.getRuntimeBaseDir();
+    this.storage = new Storage(this.targetDir, this.runtimeBaseDir);
+    this.projectMemoryBaseDir = getMemoryBaseDir(this.runtimeBaseDir);
     this.plansDir = Storage.getPlansDir(this.targetDir, undefined);
     this.workspaceContext =
       workspaceContext ?? new WorkspaceContext(this.targetDir, [workspaceRoot]);
@@ -278,7 +293,10 @@ export class ManagedWorkerToolConfig {
 
   getSessionService(): ManagedWorkerSessionService {
     if (!this.sessionService) {
-      this.sessionService = new ManagedWorkerSessionService(this.storage);
+      this.sessionService = new ManagedWorkerSessionService(
+        this.storage,
+        this.runtimeBaseDir,
+      );
     }
     return this.sessionService;
   }
