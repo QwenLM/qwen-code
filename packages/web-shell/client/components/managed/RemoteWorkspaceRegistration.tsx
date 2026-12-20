@@ -247,6 +247,11 @@ export function RemoteWorkspaceRegistration({
           if (abort.signal.aborted) return;
           const available = page.supported ? page.data : [];
           setNodes(available);
+          setNodeId((currentNode) => {
+            if (!currentNode) return currentNode;
+            const match = available.find((item) => item.nodeId === currentNode);
+            return match && match.status !== 'DISABLED' ? currentNode : '';
+          });
         })
         .catch(() => {
           if (!abort.signal.aborted) setNodes([]);

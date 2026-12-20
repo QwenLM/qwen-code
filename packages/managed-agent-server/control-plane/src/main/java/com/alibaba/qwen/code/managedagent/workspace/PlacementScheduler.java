@@ -115,11 +115,29 @@ public class PlacementScheduler {
         requireReadableWorkspace(tenantId, actorId, command.memberWorkspaceId());
         String nodeId = requireCleanId(command.nodeId(), "nodeId");
         if (!WorkspacePoolStore.LOCAL_NODE_ID.equals(nodeId)) {
-            if (nodeStore == null || nodeStore.find(tenantId, nodeId).isEmpty()) {
+            Optional<ComputeNodeStore.Record> dynamicNode = nodeStore == null
+                    ? Optional.empty() : nodeStore.find(tenantId, nodeId);
+            if (dynamicNode.isPresent()) {
+                var record = dynamicNode.get();
+                if (!record.admits(tenantId, actorId)) {
+                    throw new ManagedAgentException(403, "runtime_node_forbidden",
+                            "Runtime node is unavailable.");
+                }
+                if (ComputeNodeStore.STATUS_DISABLED.equals(record.status())) {
+                    throw new ManagedAgentException(409, "runtime_node_disabled",
+                            "Runtime node is disabled.");
+                }
+            } else {
                 SshWorkspaceService service = ssh;
                 if (service == null || service.node(nodeId) == null) {
                     throw new ManagedAgentException(404, "runtime_node_not_found",
                             "Compute node was not found: " + nodeId);
+                }
+                boolean permitted = service.list(tenantId, actorId).data().stream()
+                        .anyMatch(item -> nodeId.equals(item.nodeId()));
+                if (!permitted) {
+                    throw new ManagedAgentException(403, "runtime_node_forbidden",
+                            "Runtime node is unavailable.");
                 }
             }
         }

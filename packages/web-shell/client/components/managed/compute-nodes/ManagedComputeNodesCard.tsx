@@ -502,7 +502,7 @@ export function ManagedComputeNodesCard({
                 <div
                   key={node.nodeId}
                   data-testid={`compute-node-row-${node.nodeId}`}
-                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+                  className="flex flex-col gap-2 px-3 py-2 sm:flex-row sm:items-center sm:justify-between"
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -577,14 +577,14 @@ export function ManagedComputeNodesCard({
               {copy.poolTitle}
             </Button>
           </CollapsibleTrigger>
-          <CollapsibleContent className="mt-2 space-y-2 rounded-md border border-border p-2.5">
-            <div className="flex flex-wrap items-center gap-1.5">
+          <CollapsibleContent className="mt-2 min-w-0 space-y-2 overflow-hidden rounded-md border border-border p-2.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <Input
                 value={poolWorkspaceId}
                 onChange={(e) => setPoolWorkspaceId(e.target.value)}
                 placeholder={copy.poolWorkspacePlaceholder}
                 aria-label={copy.poolWorkspacePlaceholder}
-                className="h-8 max-w-xs text-xs"
+                className="h-8 w-full min-w-0 text-xs sm:max-w-xs"
               />
               <Button
                 type="button"
@@ -618,9 +618,9 @@ export function ManagedComputeNodesCard({
             {poolDecision && (
               <div
                 data-testid="pool-placement-decision"
-                className="space-y-1 rounded border border-border bg-muted/40 p-2 text-xs"
+                className="min-w-0 space-y-1 rounded border border-border bg-muted/40 p-2 text-xs"
               >
-                <div className="font-medium text-foreground">
+                <div className="break-all font-medium text-foreground">
                   {copy.poolSelected(
                     poolDecision.selectedNodeId,
                     poolDecision.selectedWorkspaceId,
@@ -661,12 +661,12 @@ export function ManagedComputeNodesCard({
                   {poolMembers.map((member) => (
                     <div
                       key={member.nodeId}
-                      className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
+                      className="flex min-w-0 flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 text-xs"
                     >
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                         <code>{member.nodeId}</code>
                         <Badge variant="outline">{member.mirrorState}</Badge>
-                        <span className="text-muted-foreground">
+                        <span className="break-all text-muted-foreground">
                           {member.memberWorkspaceId} · w={member.priorityWeight}
                         </span>
                       </div>

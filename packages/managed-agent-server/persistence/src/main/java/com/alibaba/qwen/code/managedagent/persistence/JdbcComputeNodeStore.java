@@ -190,7 +190,10 @@ public class JdbcComputeNodeStore implements ComputeNodeStore {
                 return true;
             }
         }
-        return false;
+        Integer poolRefs = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_workspace_pool_member WHERE tenant_id = ? AND node_id = ?",
+                Integer.class, tenantId, nodeId);
+        return poolRefs != null && poolRefs > 0;
     }
 
     private Optional<Record> findLocked(String tenantId, String nodeId) {

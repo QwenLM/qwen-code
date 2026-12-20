@@ -188,6 +188,33 @@ class PlacementSchedulerTest {
                 .isEqualTo(ComputeNodeStore.STATUS_DRAINING);
     }
 
+    @Test
+    void enforcesActorNodeAuthorizationOnBindAndPoolMembershipProtectionOnRemove() {
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES (?, ?, 'actor-other', 'OPERATOR')",
+                TENANT, POOL_WS);
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES (?, 'ws-build-01', 'actor-other', 'OPERATOR')",
+                TENANT);
+        assertThatThrownBy(() -> scheduler.bindMember(TENANT, "actor-other",
+                new PlacementScheduler.BindCommand(POOL_WS, "build-01", "ws-build-01", null, 100)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(ex -> ((ManagedAgentException) ex).getCode())
+                .isEqualTo("runtime_node_forbidden");
+
+        jdbc.update("UPDATE ma_storage SET registration_state = 'RETIRED'"
+                        + " WHERE tenant_id = ? AND storage_id = 'st-build-01'",
+                TENANT);
+        assertThatThrownBy(() -> sshService.removeNode(TENANT, ACTOR, "build-01"))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(ex -> ((ManagedAgentException) ex).getCode())
+                .isEqualTo("runtime_node_in_use");
+
+        scheduler.unbindMember(TENANT, ACTOR, POOL_WS, "build-01");
+        sshService.removeNode(TENANT, ACTOR, "build-01");
+        assertThat(nodeStore.find(TENANT, "build-01")).isEmpty();
+    }
+
     private static ComputeNodeRegistry.RegisterCommand registerCmd(String id, int maxSessions, int maxTurns) {
         return new ComputeNodeRegistry.RegisterCommand(
                 id, id, "dev@10.0.0.21", "/usr/bin/node", "/usr/bin/qwen",
