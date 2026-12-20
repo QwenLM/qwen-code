@@ -238,8 +238,7 @@ export async function createManagedGitlabClient(
       const seenPageSignatures = new Set<string>();
       let page = 1;
       let expectedTotal: number | undefined;
-      let firstPageSignature: string | undefined;
-      let pagesFetched = 0;
+      let previousPage: { page: number; signature: string } | undefined;
 
       const fetchPage = async (pageNumber: number) => {
         if (lifecycle.signal.aborted) {
@@ -287,7 +286,6 @@ export async function createManagedGitlabClient(
 
       while (true) {
         const { resp, items } = await fetchPage(page);
-        pagesFetched += 1;
         const totalHeader = resp.headers.get('x-total');
         if (totalHeader !== null && totalHeader.trim()) {
           const total = Number(totalHeader.trim());
@@ -308,7 +306,14 @@ export async function createManagedGitlabClient(
           );
         }
         seenPageSignatures.add(signature);
-        if (pagesFetched === 1) firstPageSignature = signature;
+        if (previousPage) {
+          const { items: verifyItems } = await fetchPage(previousPage.page);
+          if (todoPageSignature(verifyItems) !== previousPage.signature) {
+            throw new Error(
+              `GitLab todo poll observed a changing pending list on page ${previousPage.page} during pagination; retrying next poll.`,
+            );
+          }
+        }
         let nextPage: number | null;
         try {
           nextPage = nextTodoPage(resp, page, items.length);
@@ -335,17 +340,10 @@ export async function createManagedGitlabClient(
           );
         }
         if (nextPage === null) break;
+        previousPage = { page, signature };
         page = nextPage;
       }
 
-      if (pagesFetched > 1) {
-        const { items: verifyItems } = await fetchPage(1);
-        if (todoPageSignature(verifyItems) !== firstPageSignature) {
-          throw new Error(
-            'GitLab todo poll observed a changing pending list during pagination; retrying next poll.',
-          );
-        }
-      }
       return todos;
     },
 
