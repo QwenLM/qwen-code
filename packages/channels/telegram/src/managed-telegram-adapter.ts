@@ -23,6 +23,7 @@ import type {
 } from '@qwen-code/channel-base';
 import {
   TELEGRAM_CHAT_ID_RE,
+  TELEGRAM_PENDING_UPDATE_RETENTION_MS,
   TELEGRAM_UPDATE_CURSOR_TTL_MS,
   deriveTelegramBotIdentityKey,
   redactTelegramToken,
@@ -351,11 +352,19 @@ export class ManagedTelegramAdapter {
 
   private reconcileEntryCursor(state: ManagedTelegramState): void {
     const now = this.now();
-    const { cursor: siblingCursor, skipped } =
-      this.store.entryUpdateCursor(now);
+    const {
+      cursor: siblingCursor,
+      skipped,
+      invalid,
+    } = this.store.entryUpdateCursor(now);
     if (skipped.length > 0) {
       this.log(
         `Managed Telegram skipped ${skipped.length} unreadable sibling ledger(s) while checking the entry update cursor.`,
+      );
+    }
+    if (invalid.length > 0) {
+      this.log(
+        `Managed Telegram ignored ${invalid.length} invalid sibling ledger(s) whose update progress cannot be verified.`,
       );
     }
 
@@ -365,9 +374,6 @@ export class ManagedTelegramAdapter {
       now < state.lastUpdateExpiresAt;
 
     if (!ownFresh) {
-      if (state.lastUpdateId !== undefined) {
-        state.recent = [];
-      }
       if (siblingCursor) {
         state.lastUpdateId = siblingCursor.lastUpdateId;
         state.lastUpdateExpiresAt = siblingCursor.lastUpdateExpiresAt;
@@ -437,11 +443,25 @@ export class ManagedTelegramAdapter {
     const previousLastUpdateId = state.lastUpdateId;
     const previousLastUpdateExpiresAt = state.lastUpdateExpiresAt;
     const previousPending = state.pending;
-    const previousRecent = state.recent;
+
+    // Anchor the cursor expiry to Telegram's own message timestamps rather
+    // than the local poll time: Telegram decides when to re-randomize
+    // `update_id` by how long the bot has had no NEW updates, and a queued
+    // update may have waited up to the 24-hour retention window before this
+    // poll. Clamp the anchor to `[pollNow - retention, pollNow]` so both a
+    // backlog and forward clock skew stay bounded.
+    const anchorFloorMs = pollNow - TELEGRAM_PENDING_UPDATE_RETENTION_MS;
+    let latestServerMs = anchorFloorMs;
+    for (const update of validUpdates) {
+      const date = update.message?.date;
+      if (typeof date === 'number' && Number.isSafeInteger(date) && date > 0) {
+        latestServerMs = Math.max(latestServerMs, date * 1000);
+      }
+    }
+    const cursorAnchorMs = Math.min(latestServerMs, pollNow);
 
     let nextLastUpdateId = effectiveLastUpdateId;
     let nextPending = state.pending;
-    const nextRecent = cursorExpired ? [] : state.recent;
     let changed = false;
     let stagedAny = false;
 
@@ -498,16 +518,29 @@ export class ManagedTelegramAdapter {
         typeof msg.chat?.id === 'number' && Number.isSafeInteger(msg.chat.id)
           ? String(msg.chat.id)
           : '';
+      const messageId =
+        typeof msg.message_id === 'number' &&
+        Number.isSafeInteger(msg.message_id) &&
+        msg.message_id > 0
+          ? String(msg.message_id)
+          : '';
       const rawText =
         typeof msg.text === 'string' && msg.text.trim()
           ? msg.text.trim()
           : undefined;
       const text = rawText ? fitInboundText(rawText) : undefined;
 
-      if (!senderId || !chatId || !TELEGRAM_CHAT_ID_RE.test(chatId) || !text) {
+      if (
+        !senderId ||
+        !chatId ||
+        !TELEGRAM_CHAT_ID_RE.test(chatId) ||
+        !messageId ||
+        !text
+      ) {
         const missing = [
           !senderId ? 'senderId' : undefined,
           !chatId || !TELEGRAM_CHAT_ID_RE.test(chatId) ? 'chatId' : undefined,
+          !messageId ? 'messageId' : undefined,
           !text ? 'text' : undefined,
         ].filter((field): field is string => field !== undefined);
         this.log(
@@ -527,9 +560,13 @@ export class ManagedTelegramAdapter {
         continue;
       }
 
-      const eventId = `telegram:${update.update_id}`;
+      // Key the platform event by Telegram's stable per-chat message identity
+      // rather than `update_id`: Telegram re-randomizes `update_id` after a
+      // week without new updates, so a reused number would otherwise collide
+      // with an already-admitted input and be dropped as a replay.
+      const eventId = `telegram:${chatId}:${messageId}`;
       if (
-        nextRecent.includes(eventId) ||
+        state.recent.includes(eventId) ||
         nextPending.some((entry) => entry.eventId === eventId)
       ) {
         nextLastUpdateId = update.update_id;
@@ -570,10 +607,9 @@ export class ManagedTelegramAdapter {
     state.lastUpdateId = nextLastUpdateId;
     state.lastUpdateExpiresAt =
       nextLastUpdateId !== undefined
-        ? this.now() + TELEGRAM_UPDATE_CURSOR_TTL_MS
+        ? cursorAnchorMs + TELEGRAM_UPDATE_CURSOR_TTL_MS
         : undefined;
     state.pending = nextPending;
-    state.recent = nextRecent;
     try {
       this.persist();
       this.loggedPersistFailure = false;
@@ -583,7 +619,6 @@ export class ManagedTelegramAdapter {
       state.lastUpdateId = previousLastUpdateId;
       state.lastUpdateExpiresAt = previousLastUpdateExpiresAt;
       state.pending = previousPending;
-      state.recent = previousRecent;
       if (!this.loggedPersistFailure) {
         this.loggedPersistFailure = true;
         this.log(

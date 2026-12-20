@@ -191,45 +191,41 @@ export class ManagedTelegramStateStore extends ManagedLedgerStore<ManagedTelegra
    * entry's cursor prevents a registration switch (e.g. a new `--channel-id`)
    * from re-consuming an unconfirmed update while keeping `pending` and
    * `outbound` ledgers strictly isolated per registration.
+   *
+   * A sibling ledger counts as a cursor source only when the whole payload
+   * passes `validManagedTelegramState`. A structurally damaged file is
+   * reported in `invalid` instead of contributing an unverifiable progress
+   * value to a healthy ledger.
    */
   entryUpdateCursor(now: number): {
     cursor?: ManagedTelegramUpdateCursor;
     skipped: string[];
+    invalid: string[];
   } {
     let best: ManagedTelegramUpdateCursor | undefined;
-    const { skipped } = this.scanSiblingLedgers((parsed) => {
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    const invalid: string[] = [];
+    const { skipped } = this.scanSiblingLedgers((parsed, filePath) => {
+      if (!validManagedTelegramState(parsed)) {
+        invalid.push(filePath);
         return;
       }
-      const record = parsed as {
-        lastUpdateId?: unknown;
-        lastUpdateExpiresAt?: unknown;
-      };
+      const { lastUpdateId, lastUpdateExpiresAt } = parsed;
       if (
-        typeof record.lastUpdateId !== 'number' ||
-        !Number.isSafeInteger(record.lastUpdateId) ||
-        record.lastUpdateId < 0 ||
-        typeof record.lastUpdateExpiresAt !== 'number' ||
-        !Number.isSafeInteger(record.lastUpdateExpiresAt) ||
-        record.lastUpdateExpiresAt < 0
+        lastUpdateId === undefined ||
+        lastUpdateExpiresAt === undefined ||
+        now >= lastUpdateExpiresAt
       ) {
-        return;
-      }
-      if (now >= record.lastUpdateExpiresAt) {
         return;
       }
       if (
         !best ||
-        record.lastUpdateExpiresAt > best.lastUpdateExpiresAt ||
-        (record.lastUpdateExpiresAt === best.lastUpdateExpiresAt &&
-          record.lastUpdateId > best.lastUpdateId)
+        lastUpdateExpiresAt > best.lastUpdateExpiresAt ||
+        (lastUpdateExpiresAt === best.lastUpdateExpiresAt &&
+          lastUpdateId > best.lastUpdateId)
       ) {
-        best = {
-          lastUpdateId: record.lastUpdateId,
-          lastUpdateExpiresAt: record.lastUpdateExpiresAt,
-        };
+        best = { lastUpdateId, lastUpdateExpiresAt };
       }
     });
-    return { cursor: best, skipped };
+    return { cursor: best, skipped, invalid };
   }
 }

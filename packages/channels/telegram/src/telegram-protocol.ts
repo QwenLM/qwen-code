@@ -23,6 +23,11 @@ export const TELEGRAM_CHAT_ID_RE = /^-?\d+$/;
  * inactivity instead of permanently blocking smaller post-idle IDs.
  */
 export const TELEGRAM_UPDATE_CURSOR_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/**
+ * Telegram keeps unconfirmed pending updates for at most 24 hours, so a
+ * server-dated update may be up to this much older than the local poll time.
+ */
+export const TELEGRAM_PENDING_UPDATE_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 const NON_DEFINITIVE_TELEGRAM_CODES: ReadonlySet<number> = new Set([
   401, 407, 408, 429,

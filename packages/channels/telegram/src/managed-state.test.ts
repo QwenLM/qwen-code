@@ -199,10 +199,12 @@ describe('ManagedTelegramStateStore', () => {
     ).toBe(false);
   });
 
-  it('scans sibling ledgers for the freshest unexpired entry cursor and skips corrupt files', () => {
+  it('scans sibling ledgers for the freshest unexpired entry cursor, skipping corrupt and schema-invalid files', () => {
     const a = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-a');
     const b = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-b');
     const c = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-c');
+    const d = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-d');
+    const e = new ManagedTelegramStateStore('tg', cwd, '987654', 'dest-e');
 
     a.save({
       version: 1,
@@ -223,16 +225,34 @@ describe('ManagedTelegramStateStore', () => {
       recent: [],
     });
     writeFileSync(c.file, '{corrupt');
+    // D parses as JSON but fails full-state schema validation: untrusted cursor.
+    writeFileSync(
+      d.file,
+      JSON.stringify({ lastUpdateId: 80, lastUpdateExpiresAt: 9000 }),
+    );
+    // E is valid and unexpired but its id is smaller than B's.
+    e.save({
+      version: 1,
+      generation: 1,
+      lastUpdateId: 50,
+      lastUpdateExpiresAt: 4000,
+      pending: [],
+      outbound: [],
+      recent: [],
+    });
 
-    // At now=2000, A (expires 1000) is expired and ignored; B (expires 5000) wins; C is reported skipped.
+    // At now=2000, A (expires 1000) is expired and ignored; B (expires 5000) wins;
+    // C is reported skipped (unreadable) and D is reported invalid (bad schema),
+    // so D's larger 80 never becomes a cursor source.
     const scan = b.entryUpdateCursor(2000);
     expect(scan.cursor).toEqual({
       lastUpdateId: 77,
       lastUpdateExpiresAt: 5000,
     });
     expect(scan.skipped).toEqual([c.file]);
+    expect(scan.invalid).toEqual([d.file]);
 
-    // At now=5000, both A and B are expired.
+    // At now=5000, all remaining cursors are expired.
     expect(b.entryUpdateCursor(5000).cursor).toBeUndefined();
   });
 });

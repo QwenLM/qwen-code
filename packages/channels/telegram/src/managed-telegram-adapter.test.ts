@@ -4,9 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ManagedChannelControlPlane,
@@ -15,6 +21,7 @@ import type {
   ManagedReceipt,
 } from '@qwen-code/channel-base';
 import {
+  TELEGRAM_PENDING_UPDATE_RETENTION_MS,
   TELEGRAM_UPDATE_CURSOR_TTL_MS,
   type TelegramUpdate,
   type TelegramUser,
@@ -33,6 +40,9 @@ import {
 const SECRET_PART = 'SUPER_SECRET_BOT_KEY_DO_NOT_LEAK';
 const TEST_TOKEN = `987654:${SECRET_PART}`;
 
+const DEFAULT_NOW_MS = 1700000000000;
+const DEFAULT_DATE_SEC = Math.floor(DEFAULT_NOW_MS / 1000);
+
 function makeUpdate(
   updateId: number,
   overrides: {
@@ -42,6 +52,8 @@ function makeUpdate(
     isBot?: boolean;
     text?: string;
     omitMessage?: boolean;
+    messageId?: number;
+    date?: number;
   } = {},
 ): TelegramUpdate {
   if (overrides.omitMessage) {
@@ -50,7 +62,7 @@ function makeUpdate(
   return {
     update_id: updateId,
     message: {
-      message_id: updateId * 10,
+      message_id: overrides.messageId ?? updateId * 10 + 1,
       from: {
         id: overrides.senderId ?? 2002,
         is_bot: overrides.isBot ?? false,
@@ -60,6 +72,7 @@ function makeUpdate(
         id: overrides.chatId ?? 1001,
         type: overrides.chatType ?? 'private',
       },
+      date: overrides.date ?? DEFAULT_DATE_SEC,
       text: 'text' in overrides ? overrides.text : `hello ${updateId}`,
     },
   };
@@ -70,11 +83,14 @@ class FakeControlPlane implements ManagedChannelControlPlane {
   registrations: Array<{ platform: string; accountId: string; gen: number }> =
     [];
   admitted: ManagedInboundEvent[] = [];
+  /** Total accepted submitInbound calls, including replays answered by the control plane. */
+  submissions = 0;
   outbox: ManagedClaimedDelivery[] = [];
   receipts: Array<{ deliveryId: string; receipt: ManagedReceipt }> = [];
   disconnected = 0;
   refuseSubmit?: { status: number; code?: string };
   refuseReceipt?: { status: number; code?: string };
+  private readonly admittedInputKeys = new Set<string>();
 
   async register(req: {
     platform: string;
@@ -101,12 +117,18 @@ class FakeControlPlane implements ManagedChannelControlPlane {
         code: this.refuseSubmit.code,
       });
     }
-    this.admitted.push(event);
-    return {
-      inputId: `in-${event.platformEventId}`,
-      sessionId: 'sess-1',
-      replayed: false,
-    };
+    this.submissions += 1;
+    const inputId = `in-${event.platformEventId}`;
+    // Mirror the hosted session's replay contract: the admission identity is
+    // derived from the platform event, generation, and semantic revision, so a
+    // second submission with the same identity is answered as already admitted.
+    const key = `${event.accountGeneration}:${event.semanticRevision}:${inputId}`;
+    const replayed = this.admittedInputKeys.has(key);
+    if (!replayed) {
+      this.admittedInputKeys.add(key);
+      this.admitted.push(event);
+    }
+    return { inputId, sessionId: 'sess-1', replayed };
   }
 
   async claimDeliveries(limit: number): Promise<ManagedClaimedDelivery[]> {
@@ -150,16 +172,20 @@ describe('ManagedTelegramAdapter', () => {
 
   function setup(
     configOverrides: Record<string, unknown> = {},
-    setupOpts: { destinationKey?: string; initialNow?: number } = {},
+    setupOpts: {
+      destinationKey?: string;
+      initialNow?: number;
+      plane?: FakeControlPlane;
+    } = {},
   ) {
-    const plane = new FakeControlPlane();
+    const plane = setupOpts.plane ?? new FakeControlPlane();
     if (setupOpts.destinationKey !== undefined) {
       plane.destinationKey = setupOpts.destinationKey;
     }
     const sent: Array<{ chatId: string; text: string }> = [];
     const logs: string[] = [];
     const seenOffsets: Array<number | undefined> = [];
-    let currentNow = setupOpts.initialNow ?? 1700000000000;
+    let currentNow = setupOpts.initialNow ?? DEFAULT_NOW_MS;
     let queuedUpdates: TelegramUpdate[] = [];
     let getUpdatesImpl:
       | ((offset?: number) => Promise<TelegramUpdate[]>)
@@ -216,6 +242,7 @@ describe('ManagedTelegramAdapter', () => {
       advanceNow: (ms: number) => {
         currentNow += ms;
       },
+      nowSec: () => Math.floor(currentNow / 1000),
       setUpdates: (updates: TelegramUpdate[]) => {
         queuedUpdates = updates;
       },
@@ -276,7 +303,7 @@ describe('ManagedTelegramAdapter', () => {
     expect(plane.admitted).toHaveLength(1);
     expect(plane.admitted[0]).toMatchObject({
       accountGeneration: 1,
-      platformEventId: 'telegram:0',
+      platformEventId: 'telegram:1001:1',
       semanticRevision: 1,
       scope: {
         kind: 'chat_thread',
@@ -315,7 +342,7 @@ describe('ManagedTelegramAdapter', () => {
     expect(plane.disconnected).toBe(1);
   });
 
-  it('rolls back lastUpdateId, pending, and recent when state persistence fails so zero messages are lost', async () => {
+  it('rolls back lastUpdateId, cursor expiry, and pending when state persistence fails so zero messages are lost', async () => {
     const { adapter, plane, logs, seenOffsets, setUpdates } = setup();
     await adapter.connect();
 
@@ -336,8 +363,8 @@ describe('ManagedTelegramAdapter', () => {
     await adapter.tick();
     expect(seenOffsets).toEqual([undefined, undefined]);
     expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:10',
-      'telegram:11',
+      'telegram:1001:101',
+      'telegram:1001:111',
     ]);
     expect(
       JSON.parse(readFileSync(adapter.stateFile, 'utf8')).lastUpdateId,
@@ -375,7 +402,7 @@ describe('ManagedTelegramAdapter', () => {
     expect(seenOffsets.at(-1)).toBe(100 + MANAGED_TELEGRAM_PENDING_LIMIT);
     expect(plane.admitted).toHaveLength(MANAGED_TELEGRAM_PENDING_LIMIT + 3);
     expect(plane.admitted.at(-1)?.platformEventId).toBe(
-      `telegram:${100 + MANAGED_TELEGRAM_PENDING_LIMIT + 2}`,
+      `telegram:1001:${(100 + MANAGED_TELEGRAM_PENDING_LIMIT + 2) * 10 + 1}`,
     );
     await adapter.disconnect();
   });
@@ -389,7 +416,7 @@ describe('ManagedTelegramAdapter', () => {
     await adapter.tick();
     const afterStall = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
     expect(afterStall.pending).toHaveLength(1);
-    expect(afterStall.pending[0].eventId).toBe('telegram:21');
+    expect(afterStall.pending[0].eventId).toBe('telegram:1001:211');
     expect(afterStall.pending[0].held).toBe(true);
 
     // While stalled, polling is paused (getUpdates not called).
@@ -400,7 +427,7 @@ describe('ManagedTelegramAdapter', () => {
     plane.refuseSubmit = undefined;
     await adapter.tick();
     expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:21',
+      'telegram:1001:211',
     ]);
     const afterRecover = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
     expect(afterRecover.pending).toEqual([]);
@@ -576,18 +603,19 @@ describe('ManagedTelegramAdapter', () => {
   });
 
   it('expires the persisted update cursor after a week of inactivity during continuous running with in-batch dedupe and rollback', async () => {
-    const { adapter, plane, seenOffsets, advanceNow, setUpdates } = setup();
+    const { adapter, plane, seenOffsets, advanceNow, setUpdates, nowSec } =
+      setup();
     await adapter.connect();
 
-    setUpdates([makeUpdate(900)]);
+    setUpdates([makeUpdate(900, { date: nowSec() })]);
     await adapter.tick();
     expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:900',
+      'telegram:1001:9001',
     ]);
     const initialState = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
     expect(initialState.lastUpdateId).toBe(900);
     expect(initialState.lastUpdateExpiresAt).toBe(
-      1700000000000 + TELEGRAM_UPDATE_CURSOR_TTL_MS,
+      DEFAULT_NOW_MS + TELEGRAM_UPDATE_CURSOR_TTL_MS,
     );
 
     // Empty polls after 6 days must keep using 901 and must NOT extend expiry.
@@ -598,7 +626,11 @@ describe('ManagedTelegramAdapter', () => {
 
     // After 8 days total idle, Telegram resets update_ids to smaller values (40, 41).
     advanceNow(2 * 24 * 60 * 60 * 1000);
-    setUpdates([makeUpdate(40), makeUpdate(40), makeUpdate(41)]);
+    setUpdates([
+      makeUpdate(40, { date: nowSec() }),
+      makeUpdate(40, { date: nowSec() }),
+      makeUpdate(41, { date: nowSec() }),
+    ]);
 
     // Simulate persist failure on the first post-expiry poll: cursor rolls back so next tick retries from undefined.
     const saveSpy = vi
@@ -609,7 +641,7 @@ describe('ManagedTelegramAdapter', () => {
     await adapter.tick();
     expect(seenOffsets.at(-1)).toBeUndefined();
     expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:900',
+      'telegram:1001:9001',
     ]);
 
     // Disk recovers: next tick still polls with offset=undefined, accepts 40 & 41, and dedupes duplicate 40 in-batch.
@@ -617,46 +649,205 @@ describe('ManagedTelegramAdapter', () => {
     await adapter.tick();
     expect(seenOffsets.at(-1)).toBeUndefined();
     expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:900',
-      'telegram:40',
-      'telegram:41',
+      'telegram:1001:9001',
+      'telegram:1001:401',
+      'telegram:1001:411',
     ]);
     const postReset = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
     expect(postReset.lastUpdateId).toBe(41);
+    // The local dedupe record must survive the cursor reset.
+    expect(postReset.recent).toContain('telegram:1001:9001');
 
-    // Subsequent poll uses the new epoch cursor (42).
+    // Redelivering the pre-reset message 9001 under a fresh update_id must be
+    // dropped locally without reaching the control plane again.
+    setUpdates([makeUpdate(42, { messageId: 9001, date: nowSec() })]);
+    await adapter.tick();
+    expect(plane.admitted).toHaveLength(3);
+    expect(plane.submissions).toBe(3);
+
+    // Subsequent poll uses the new epoch cursor (43).
     setUpdates([]);
     await adapter.tick();
-    expect(seenOffsets.at(-1)).toBe(42);
+    expect(seenOffsets.at(-1)).toBe(43);
     await adapter.disconnect();
   });
 
-  it('resets an expired cursor on restart after 8 days of idle and admits smaller post-idle update_ids', async () => {
-    const startMs = 1700000000000;
-    const first = setup({}, { initialNow: startMs });
+  it('admits reused post-idle update_ids as distinct inputs under one control plane and still dedupes a redelivered message', async () => {
+    const startMs = DEFAULT_NOW_MS;
+    const sharedPlane = new FakeControlPlane();
+    const first = setup({}, { initialNow: startMs, plane: sharedPlane });
     await first.adapter.connect();
-    // Seed both 40 (old epoch) and 900 so recent contains telegram:40 before the 8-day idle gap.
-    first.setUpdates([makeUpdate(40), makeUpdate(900)]);
+    // Two messages admitted before the idle gap.
+    first.setUpdates([
+      makeUpdate(40000040, {
+        messageId: 40000040,
+        date: first.nowSec(),
+        text: 'old one',
+      }),
+      makeUpdate(40000900, {
+        messageId: 40000900,
+        date: first.nowSec(),
+        text: 'old two',
+      }),
+    ]);
     await first.adapter.tick();
-    expect(first.plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:40',
-      'telegram:900',
+    expect(sharedPlane.admitted.map((e) => e.platformEventId)).toEqual([
+      'telegram:1001:40000040',
+      'telegram:1001:40000900',
     ]);
     await first.adapter.disconnect();
 
+    // Eight days later Telegram re-randomizes update_ids: the first NEW message
+    // reuses 40000040, which the previous epoch already consumed. Keeping the
+    // same control plane proves the third message is admitted rather than
+    // answered as a replay.
     const eightDaysLater = startMs + 8 * 24 * 60 * 60 * 1000;
-    const second = setup({}, { initialNow: eightDaysLater });
+    const second = setup(
+      {},
+      { initialNow: eightDaysLater, plane: sharedPlane },
+    );
     await second.adapter.connect();
-    second.setUpdates([makeUpdate(40), makeUpdate(41)]);
-    await second.adapter.tick();
-    expect(second.seenOffsets).toEqual([undefined]);
-    expect(second.plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:40',
-      'telegram:41',
+    second.setUpdates([
+      makeUpdate(40000040, {
+        messageId: 40000045,
+        date: second.nowSec(),
+        text: 'new three',
+      }),
+      makeUpdate(40000041, {
+        messageId: 40000046,
+        date: second.nowSec(),
+        text: 'new four',
+      }),
     ]);
     await second.adapter.tick();
-    expect(second.seenOffsets).toEqual([undefined, 42]);
+    expect(sharedPlane.admitted.map((e) => e.platformEventId)).toEqual([
+      'telegram:1001:40000040',
+      'telegram:1001:40000900',
+      'telegram:1001:40000045',
+      'telegram:1001:40000046',
+    ]);
+    expect(second.seenOffsets).toEqual([undefined]);
+
+    // Redelivering the same physical message (same chat + message_id) under a
+    // new update_id must still dedupe to a single admission.
+    second.setUpdates([
+      makeUpdate(40000042, {
+        messageId: 40000046,
+        date: second.nowSec(),
+        text: 'new four',
+      }),
+    ]);
+    await second.adapter.tick();
+    expect(sharedPlane.admitted).toHaveLength(4);
+    expect(sharedPlane.submissions).toBe(4);
     await second.adapter.disconnect();
+  });
+
+  it('anchors cursor expiry to the server message time so a backlogged update expires on Telegram schedule', async () => {
+    const HOUR = 60 * 60 * 1000;
+    const startMs = DEFAULT_NOW_MS;
+    const { adapter, plane, seenOffsets, advanceNow, setUpdates } = setup(
+      {},
+      { initialNow: startMs },
+    );
+    await adapter.connect();
+
+    // Message sent at hour 0, but only pulled at hour 20 while still inside
+    // Telegram's 24-hour pending-update retention window.
+    advanceNow(20 * HOUR);
+    setUpdates([
+      makeUpdate(60000900, {
+        messageId: 60000900,
+        date: Math.floor(startMs / 1000),
+      }),
+    ]);
+    await adapter.tick();
+    expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
+      'telegram:1001:60000900',
+    ]);
+    const afterBacklog = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
+    // Expiry is anchored to hour 0 + 7 days, not hour 20 + 7 days.
+    expect(afterBacklog.lastUpdateExpiresAt).toBe(
+      startMs + TELEGRAM_UPDATE_CURSOR_TTL_MS,
+    );
+
+    // Hour 169: Telegram has re-randomized update_ids and a new message arrives.
+    advanceNow(149 * HOUR);
+    setUpdates([
+      makeUpdate(40000040, {
+        messageId: 40000040,
+        date: Math.floor((startMs + 169 * HOUR) / 1000),
+      }),
+    ]);
+    await adapter.tick();
+    expect(seenOffsets.at(-1)).toBeUndefined();
+    expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
+      'telegram:1001:60000900',
+      'telegram:1001:40000040',
+    ]);
+    await adapter.disconnect();
+  });
+
+  it('bounds an undated update anchor to the 24-hour pending retention floor', async () => {
+    const { adapter, setUpdates } = setup();
+    await adapter.connect();
+    // An update without a server `date` falls back to assuming the full
+    // 24-hour retention window elapsed since the server sent it.
+    setUpdates([makeUpdate(700, { messageId: 700, date: 0 })]);
+    await adapter.tick();
+    const state = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
+    expect(state.lastUpdateExpiresAt).toBe(
+      DEFAULT_NOW_MS -
+        TELEGRAM_PENDING_UPDATE_RETENTION_MS +
+        TELEGRAM_UPDATE_CURSOR_TTL_MS,
+    );
+    await adapter.disconnect();
+  });
+
+  it('ignores a structurally invalid sibling ledger as a cursor source and logs a diagnostic', async () => {
+    const { adapter, plane, logs, seenOffsets, setUpdates } = setup(
+      {},
+      { destinationKey: 'cp|t1|tg|a1|w1|.' },
+    );
+
+    // A sibling registration ledger that fails schema validation (only a cursor
+    // pair, no required arrays) must not contribute its lastUpdateId.
+    const sibling = new ManagedTelegramStateStore(
+      'tg',
+      cwd,
+      '987654',
+      'cp|t1|other|a1|w1|.',
+    );
+    mkdirSync(dirname(sibling.file), { recursive: true });
+    writeFileSync(
+      sibling.file,
+      JSON.stringify({
+        lastUpdateId: 80,
+        lastUpdateExpiresAt: DEFAULT_NOW_MS + 24 * 60 * 60 * 1000,
+      }),
+    );
+
+    await adapter.connect();
+    expect(
+      logs.some((l) => l.includes('ignored 1 invalid sibling ledger')),
+    ).toBe(true);
+
+    // All four queued updates must be admitted (the bogus cursor 80 is ignored).
+    setUpdates([
+      makeUpdate(78, { messageId: 78 }),
+      makeUpdate(79, { messageId: 79 }),
+      makeUpdate(80, { messageId: 80 }),
+      makeUpdate(81, { messageId: 81 }),
+    ]);
+    await adapter.tick();
+    expect(seenOffsets).toEqual([undefined]);
+    expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
+      'telegram:1001:78',
+      'telegram:1001:79',
+      'telegram:1001:80',
+      'telegram:1001:81',
+    ]);
+    await adapter.disconnect();
   });
 
   it('prevents cross-registration duplicate consumption under the same entry lock while isolating pending and outbound ledgers', async () => {
@@ -679,7 +870,7 @@ describe('ManagedTelegramAdapter', () => {
     });
     await regA.adapter.tick();
     expect(regA.plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:77',
+      'telegram:1001:771',
     ]);
     await regA.adapter.disconnect();
 
@@ -695,7 +886,7 @@ describe('ManagedTelegramAdapter', () => {
     await regB.adapter.tick();
     expect(regB.seenOffsets).toEqual([78]);
     expect(regB.plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:78',
+      'telegram:1001:781',
     ]);
     // A's unsettled outbound receipt must NOT leak into B's control plane.
     expect(regB.plane.receipts).toEqual([]);
@@ -741,8 +932,8 @@ describe('ManagedTelegramAdapter', () => {
 
     await adapter.tick();
     expect(plane.admitted.map((e) => e.platformEventId)).toEqual([
-      'telegram:30',
-      'telegram:32',
+      'telegram:1001:301',
+      'telegram:1001:321',
     ]);
     expect(logs.some((l) => l.includes('update 31 is missing senderId'))).toBe(
       true,
