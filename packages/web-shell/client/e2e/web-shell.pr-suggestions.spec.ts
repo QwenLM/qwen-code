@@ -9,21 +9,21 @@ import {
   userTextEvent,
 } from './utils/mockDaemon';
 
-for (const { width, expiry, keyboard, details } of [
+for (const { width, lifecycle, keyboard, details } of [
   { width: 1360 },
   { width: 390 },
   { width: 1280, keyboard: true },
   { width: 1280, details: true },
-  { width: 1360, expiry: true },
+  { width: 1360, lifecycle: true },
 ]) {
-  const title = expiry
-    ? 'PR suggestions coexist with inline completion and expire independently'
+  const title = lifecycle
+    ? 'PR suggestion bar coexists with follow-ups, marks stale past 5m, and dismisses by state fingerprint'
     : details
       ? 'PR header details send the edited prompt and preserve the draft'
-      : `PR suggestions fill the composer without sending at ${width}px`;
+      : `PR suggestion bar fills the composer without sending at ${width}px`;
   test(`${title} @smoke`, async ({ page }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
-    if (expiry) await page.clock.install();
+    if (lifecycle) await page.clock.install();
     const sessionId = 'pr-suggestions';
     const workspaceCwd = '/tmp/pr-suggestions';
     const promptId = `${sessionId}########1`;
@@ -77,32 +77,103 @@ for (const { width, expiry, keyboard, details } of [
     await daemon.sendEvent(
       replayCompleteEvent({ sessionId, replayedCount: 3 }),
     );
-    const chips = page.locator('[data-web-shell-followup-chip]');
-    await expect(chips).toHaveCount(3);
-    await expect(chips.first()).toHaveText('PR #200: Resolve conflicts & push');
+    const bar = page.locator('[data-web-shell-pr-suggestion-bar]');
+    await expect(bar).toBeVisible();
+    await expect(bar).toContainText('#200');
+    await expect(bar).toContainText('Conflict');
+    const primaryBtn = bar.locator(
+      '[data-web-shell-pr-suggestion-action="conflict"]',
+    );
+    const analyzeBtn = bar.locator(
+      '[data-web-shell-pr-suggestion-action="analyze"]',
+    );
+    await expect(primaryBtn).toHaveText('Fix conflicts');
+    await expect(analyzeBtn).toHaveText('Summarize');
+    await expect(page.locator('[data-web-shell-followup-edit]')).toHaveCount(0);
+    if (width <= 390) {
+      const overflow = await page.evaluate(
+        () =>
+          document.documentElement.scrollWidth -
+          document.documentElement.clientWidth,
+      );
+      expect(overflow).toBeLessThanOrEqual(0);
+    }
+
     const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
     await editor.click();
-    if (expiry) {
+    if (lifecycle) {
+      const livePromptId = `${sessionId}########2`;
+      await daemon.sendEvent(
+        userTextEvent('Follow-up check', {
+          sessionId,
+          promptId: livePromptId,
+          id: 4,
+        }),
+      );
+      await daemon.sendEvent({
+        v: 1,
+        id: 5,
+        type: 'session_update',
+        data: {
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            sessionId,
+            content: { type: 'text', text: 'Follow-up answer' },
+            _meta: { promptId: livePromptId },
+          },
+        },
+      });
+      await daemon.sendEvent(
+        turnCompleteEvent(livePromptId, { sessionId, id: 6 }),
+      );
+      await expect(page.getByText('Follow-up answer').first()).toBeVisible();
       const ghost = editor.locator('.cm-followup-ghost');
       await daemon.sendEvent({
         v: 1,
+        id: 7,
         type: 'followup_suggestion',
-        data: { sessionId, promptId, suggestion: 'Run tests' },
+        data: {
+          sessionId,
+          promptId: livePromptId,
+          daemonPromptId: livePromptId,
+          suggestion: 'Run tests',
+          suggestions: ['Run tests', 'Check logs'],
+        },
       });
       await page.clock.fastForward(500);
       await expect(ghost).toHaveText('Run tests');
+      // Model follow-ups beneath the reply coexist with the compact PR bar.
+      await expect(page.locator('[data-web-shell-followup-chip]')).toHaveText([
+        'Run tests',
+        'Check logs',
+      ]);
       await editor.press('ArrowRight');
       await expect(ghost).toHaveCount(0);
-      await expect(chips).toHaveCount(3);
+      await expect(bar).toBeVisible();
       await expect(editor).toHaveText('Run tests');
+
+      // Past 5 minutes, bar stays visible and transitions to stale indicator.
       await page.clock.fastForward(300_000);
-      await expect(chips).toHaveCount(0);
-      await expect(editor).toHaveText('Run tests');
+      await expect(bar).toBeVisible();
+      await expect(bar).toHaveAttribute('data-stale', 'true');
+
+      // Deep-check option is reachable via the dropdown menu and keeps focus in composer.
+      await bar.locator('[data-web-shell-pr-suggestion-more]').click();
+      await page
+        .locator('[data-web-shell-pr-suggestion-menu-action="deep"]')
+        .click();
+      await expect(editor).toBeFocused();
+      await expect(editor).toContainText('Fix, deep-check & push');
+      await expect(editor).toContainText(url);
+
+      // Dismiss hides the bar for this state fingerprint.
+      await bar.locator('[data-web-shell-pr-suggestion-dismiss]').click();
+      await expect(bar).toHaveCount(0);
       expect(daemon.promptRequests()).toHaveLength(0);
       expect(daemon.modelRequests()).toHaveLength(0);
       return;
     }
-    await expect(page.locator('[data-web-shell-followup-edit]')).toHaveCount(0);
+
     if (details) {
       await page.keyboard.type('unsent draft');
       await page.locator('[data-web-shell-sidebar-collapse]').click();
@@ -131,19 +202,21 @@ for (const { width, expiry, keyboard, details } of [
       await expect(editor).toContainText('unsent draft');
       return;
     }
+
     if (keyboard) {
-      await chips.first().press('Enter');
+      await primaryBtn.press('Enter');
     } else {
       await page.keyboard.type('unsent draft');
       await page.keyboard.press('ControlOrMeta+a');
-      await chips.first().click();
+      await primaryBtn.click();
       const draft = await editor.innerText();
-      await chips.first().click();
+      await primaryBtn.click();
       await expect(editor).toHaveText(draft, { useInnerText: true });
     }
     await expect(editor).toBeFocused();
     await expect(editor).toContainText(url);
     await expect(editor).toContainText('Resolve conflicts & push');
+    await expect(editor).toContainText('Observed snapshot: Merge conflict');
     await expect(editor).toContainText('Do not merge the PR or post comments.');
     if (!keyboard) await expect(editor).toContainText('unsent draft');
     expect(daemon.promptRequests()).toHaveLength(0);
