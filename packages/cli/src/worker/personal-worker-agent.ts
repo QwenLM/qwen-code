@@ -329,8 +329,7 @@ export class PersonalWorkerAgent {
             clientVersion: this.#clientVersion,
             capabilities: this.capabilities(true),
             handleRequest: (req) => this.handleRequest(req),
-            getRuntimeEndpoint: (id) =>
-              this.#runtimes.get(id)?.handle.ready.url,
+            getRuntimeEndpoint: (id) => this.#resolveRuntimeEndpoint(id),
             onLog: this.#onLog,
             signal,
           });
@@ -526,11 +525,12 @@ export class PersonalWorkerAgent {
     }
     let presence: RuntimePresenceLease;
     try {
-      presence = await RuntimePresenceLease.acquire(
-        parsedBoot.runtimeInstanceId,
-        parsedBoot.runtimeIncarnation,
-        this.#agentBootId,
-      );
+      presence = await RuntimePresenceLease.acquire({
+        runtimeInstanceId: parsedBoot.runtimeInstanceId,
+        runtimeIncarnation: parsedBoot.runtimeIncarnation,
+        agentBootId: this.#agentBootId,
+        allowShell: this.#config.allowShell,
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       return this.#jsonReply(
@@ -553,6 +553,7 @@ export class PersonalWorkerAgent {
       await presence.close();
       throw error;
     }
+    presence.publishRuntimeUrl(handle.ready.url);
     this.#runtimes.set(parsedBoot.runtimeInstanceId, {
       runtimeInstanceId: parsedBoot.runtimeInstanceId,
       runtimeIncarnation: parsedBoot.runtimeIncarnation,
@@ -635,14 +636,60 @@ export class PersonalWorkerAgent {
     const entry = runtimeInstanceId
       ? this.#runtimes.get(runtimeInstanceId)
       : undefined;
-    if (!entry) {
+    let runtimeUrl: string | undefined;
+    let ownerAllowShell = this.#config.allowShell;
+    if (entry) {
+      runtimeUrl = entry.handle.ready.url;
+    } else if (runtimeInstanceId) {
+      const observed = await probeRuntimePresence(runtimeInstanceId);
+      if (observed.state === 'alive') {
+        if (
+          !observed.runtimeUrl ||
+          !isLoopbackRuntimeUrl(observed.runtimeUrl)
+        ) {
+          return this.#jsonReply(
+            503,
+            {
+              code: 'runtime_presence_unverified',
+              error: 'Runtime owner endpoint is unavailable on this device.',
+            },
+            'runtime_presence_unverified',
+          );
+        }
+        runtimeUrl = observed.runtimeUrl;
+        ownerAllowShell = observed.allowShell === true;
+      } else if (observed.state === 'unknown') {
+        return this.#jsonReply(
+          503,
+          {
+            code: 'runtime_presence_unverified',
+            error: 'Unable to verify runtime ownership on this device.',
+          },
+          'runtime_presence_unverified',
+        );
+      }
+    }
+    if (!runtimeUrl) {
       return this.#jsonReply(
         404,
         { code: 'runtime_not_found', error: 'Local runtime worker not found.' },
         'runtime_not_found',
       );
     }
-    if (!this.#config.allowShell && isShellExecutionRequest(req)) {
+    if (!req.path.startsWith('/') || req.path.startsWith('//')) {
+      return this.#jsonReply(
+        400,
+        {
+          code: 'invalid_runtime_path',
+          error: 'Runtime request path must be an absolute path.',
+        },
+        'invalid_runtime_path',
+      );
+    }
+    if (
+      (!this.#config.allowShell || !ownerAllowShell) &&
+      isShellExecutionRequest(req)
+    ) {
       return this.#jsonReply(
         403,
         {
@@ -664,18 +711,73 @@ export class PersonalWorkerAgent {
       }
       forwardedHeaders[key] = value;
     }
-    const localResponse = await forwardLoopbackHttp(
-      entry.handle.ready.url,
-      req.method,
-      req.path,
-      forwardedHeaders,
-      req.body,
-    );
+    let localResponse: {
+      status: number;
+      headers: Record<string, string>;
+      body: string;
+    };
+    try {
+      localResponse = await forwardLoopbackHttp(
+        runtimeUrl,
+        req.method,
+        req.path,
+        forwardedHeaders,
+        req.body,
+      );
+    } catch (error) {
+      if (entry) {
+        throw error;
+      }
+      return this.#jsonReply(
+        503,
+        {
+          code: 'runtime_presence_unverified',
+          error: 'Runtime owner is unreachable on this device.',
+        },
+        'runtime_presence_unverified',
+      );
+    }
     return {
       connectionId: this.#connectionId,
       status: localResponse.status,
       headers: localResponse.headers,
       body: localResponse.body,
+    };
+  }
+
+  #resolveRuntimeEndpoint(
+    runtimeInstanceId: string,
+  ):
+    | { url: string; allowShell: boolean }
+    | undefined
+    | Promise<{ url: string; allowShell: boolean } | undefined> {
+    const entry = this.#runtimes.get(runtimeInstanceId);
+    if (entry) {
+      return {
+        url: entry.handle.ready.url,
+        allowShell: this.#config.allowShell,
+      };
+    }
+    if (!runtimeInstanceId) {
+      return undefined;
+    }
+    return this.#probeRemoteRuntimeEndpoint(runtimeInstanceId);
+  }
+
+  async #probeRemoteRuntimeEndpoint(
+    runtimeInstanceId: string,
+  ): Promise<{ url: string; allowShell: boolean } | undefined> {
+    const observed = await probeRuntimePresence(runtimeInstanceId);
+    if (
+      observed.state !== 'alive' ||
+      !observed.runtimeUrl ||
+      !isLoopbackRuntimeUrl(observed.runtimeUrl)
+    ) {
+      return undefined;
+    }
+    return {
+      url: observed.runtimeUrl,
+      allowShell: observed.allowShell === true,
     };
   }
 
@@ -740,6 +842,31 @@ function isShellExecutionRequest(req: RelayedWorkerRequest): boolean {
       ? payload['toolName'].toLowerCase()
       : '';
   return SHELL_TOOL_NAMES.has(toolName);
+}
+
+function isLoopbackRuntimeUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (
+      url.protocol !== 'http:' ||
+      url.username !== '' ||
+      url.password !== '' ||
+      (url.pathname !== '/' && url.pathname !== '') ||
+      url.search !== '' ||
+      url.hash !== ''
+    ) {
+      return false;
+    }
+    const host = url.hostname.toLowerCase();
+    return (
+      host === '127.0.0.1' ||
+      host === 'localhost' ||
+      host === '::1' ||
+      host === '[::1]'
+    );
+  } catch {
+    return false;
+  }
 }
 
 async function forwardLoopbackHttp(

@@ -386,7 +386,7 @@ describe('Personal NAT Worker policy and agent', () => {
       clientVersion: '0.31.0',
     });
     const second = new PersonalWorkerAgent({
-      config,
+      config: { ...config, allowShell: true },
       clientVersion: '0.31.0',
     });
     const runtimeInstanceId = 'rt-two-workers-1';
@@ -445,6 +445,61 @@ describe('Personal NAT Worker policy and agent', () => {
         runtimeInstanceId,
         runtimeIncarnation,
       });
+
+      const attestBySecond = await second.handleRequest({
+        requestId: 'req-two-3a',
+        kind: 'RUNTIME_HTTP',
+        method: 'POST',
+        path: '/internal/managed-runtime/v3/attest',
+        headers: {
+          Authorization: `Bearer ${boot.token}`,
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'X-Qwen-Managed-Lease-Id': boot.leaseId,
+          'X-Qwen-Managed-Lease-Epoch': '1',
+          'X-Qwen-Personal-Runtime-Instance': runtimeInstanceId,
+        },
+        body: JSON.stringify({
+          protocolVersion: 3,
+          managedContext: 'managed-context/1',
+          provisionRequestId: boot.provisionRequestId,
+          tenantId: boot.tenantId,
+          workspaceId: boot.workspaceId,
+          workspaceGeneration: boot.workspaceGeneration,
+          storageId: boot.storageId,
+          mountRoot: repoDir,
+          isolationClass: 'session',
+          capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+        }),
+      });
+      expect(attestBySecond.status).toBe(200);
+      expect(attestBySecond.headers['cache-control']).toBe('no-store');
+      expect(JSON.parse(attestBySecond.body ?? '{}')).toMatchObject({
+        runtimeInstanceId,
+        runtimeIncarnation,
+        leaseId: boot.leaseId,
+      });
+
+      const shellDeniedByOwner = await second.handleRequest({
+        requestId: 'req-two-3b',
+        kind: 'RUNTIME_HTTP',
+        method: 'POST',
+        path: '/internal/managed-runtime/v2/tools/execute',
+        headers: {
+          Authorization: `Bearer ${boot.token}`,
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'X-Qwen-Managed-Lease-Id': boot.leaseId,
+          'X-Qwen-Managed-Lease-Epoch': '1',
+          'X-Qwen-Personal-Runtime-Instance': runtimeInstanceId,
+        },
+        body: JSON.stringify({
+          toolName: 'run_shell_command',
+          input: { command: 'id' },
+        }),
+      });
+      expect(shellDeniedByOwner.status).toBe(403);
+      expect(shellDeniedByOwner.errorCode).toBe('local_policy_denied');
 
       const stopFromSecond = await second.handleRequest({
         requestId: 'req-two-4',
@@ -929,7 +984,9 @@ describe('Personal NAT Worker policy and agent', () => {
         headers: {},
       }),
       getRuntimeEndpoint: (id) =>
-        id === 'rt-pty' ? `http://127.0.0.1:${localPort}` : undefined,
+        id === 'rt-pty'
+          ? { url: `http://127.0.0.1:${localPort}`, allowShell: true }
+          : undefined,
       onLog: () => {},
       signal: controller.signal,
     });

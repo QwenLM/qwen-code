@@ -27,6 +27,20 @@ interface LocalTerminalBridge {
   closeAfterOpen: boolean;
 }
 
+interface RuntimeTerminalEndpoint {
+  url: string;
+  allowShell: boolean;
+}
+
+type PendingTerminalFrame =
+  | { type: 'data'; payload: string | Buffer }
+  | { type: 'close' };
+
+interface PendingTerminalOpen {
+  frames: PendingTerminalFrame[];
+  bytes: number;
+}
+
 export interface StreamSessionOptions {
   config: PersonalWorkerConfig;
   connectionId: string;
@@ -34,7 +48,12 @@ export interface StreamSessionOptions {
   clientVersion: string;
   capabilities: string[];
   handleRequest: (req: RelayedWorkerRequest) => Promise<RelayedWorkerReply>;
-  getRuntimeEndpoint: (runtimeInstanceId: string) => string | undefined;
+  getRuntimeEndpoint: (
+    runtimeInstanceId: string,
+  ) =>
+    | RuntimeTerminalEndpoint
+    | undefined
+    | Promise<RuntimeTerminalEndpoint | undefined>;
   onLog: (message: string) => void;
   signal?: AbortSignal;
 }
@@ -66,6 +85,7 @@ export async function runPersonalWorkerStreamSession(
     let welcomed = false;
     let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
     const localTerminals = new Map<string, LocalTerminalBridge>();
+    const pendingTerminalOpens = new Map<string, PendingTerminalOpen>();
 
     const ws = new WebSocket(wsUrl, WS_SUBPROTOCOL, {
       headers: {
@@ -88,6 +108,7 @@ export async function runPersonalWorkerStreamSession(
         }
       }
       localTerminals.clear();
+      pendingTerminalOpens.clear();
     };
 
     const finish = (result: StreamSessionOutcome) => {
@@ -107,6 +128,159 @@ export async function runPersonalWorkerStreamSession(
     const sendFrame = (payload: Record<string, unknown>) => {
       if (ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(payload));
+      }
+    };
+
+    const sendTerminalClosed = (channelId: string, reason: string) => {
+      sendFrame({
+        type: 'terminal.closed',
+        channelId,
+        code: TERMINAL_LOST_CLOSE_CODE,
+        reason,
+      });
+    };
+
+    const forwardTerminalData = (
+      channelId: string,
+      payload: string | Buffer,
+    ) => {
+      const bridge = localTerminals.get(channelId);
+      if (!bridge) {
+        return;
+      }
+      if (bridge.ws.readyState === WebSocket.OPEN) {
+        bridge.ws.send(payload);
+      } else if (bridge.ws.readyState === WebSocket.CONNECTING) {
+        const byteLen =
+          typeof payload === 'string'
+            ? Buffer.byteLength(payload, 'utf8')
+            : payload.byteLength;
+        if (
+          bridge.pending.length >= MAX_PREOPEN_FRAMES ||
+          bridge.pendingBytes + byteLen > MAX_PREOPEN_BYTES
+        ) {
+          localTerminals.delete(channelId);
+          try {
+            bridge.ws.close();
+          } catch {
+            // Ignore.
+          }
+          sendTerminalClosed(channelId, 'terminal_buffer_overflow');
+          return;
+        }
+        bridge.pending.push(payload);
+        bridge.pendingBytes += byteLen;
+      }
+    };
+
+    const forwardTerminalClose = (channelId: string) => {
+      const bridge = localTerminals.get(channelId);
+      if (!bridge) {
+        return;
+      }
+      if (
+        bridge.ws.readyState === WebSocket.CONNECTING &&
+        bridge.pending.length > 0
+      ) {
+        bridge.closeAfterOpen = true;
+        return;
+      }
+      localTerminals.delete(channelId);
+      try {
+        bridge.ws.close();
+      } catch {
+        // Ignore.
+      }
+    };
+
+    const queuePendingTerminalFrame = (
+      channelId: string,
+      pendingFrame: PendingTerminalFrame,
+      byteLen: number,
+    ): void => {
+      const pending = pendingTerminalOpens.get(channelId);
+      if (!pending) {
+        return;
+      }
+      if (
+        pending.frames.length >= MAX_PREOPEN_FRAMES ||
+        pending.bytes + byteLen > MAX_PREOPEN_BYTES
+      ) {
+        pendingTerminalOpens.delete(channelId);
+        sendTerminalClosed(channelId, 'terminal_buffer_overflow');
+        return;
+      }
+      pending.frames.push(pendingFrame);
+      pending.bytes += byteLen;
+    };
+
+    const openTerminal = async (
+      frame: Record<string, unknown>,
+    ): Promise<void> => {
+      const channelId =
+        typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
+      if (!channelId) return;
+      if (!options.config.allowShell) {
+        pendingTerminalOpens.delete(channelId);
+        sendTerminalClosed(channelId, 'local_policy_denied');
+        return;
+      }
+      const runtimeInstanceId =
+        typeof frame['runtimeInstanceId'] === 'string'
+          ? frame['runtimeInstanceId']
+          : '';
+      let maybeEndpoint:
+        | RuntimeTerminalEndpoint
+        | undefined
+        | Promise<RuntimeTerminalEndpoint | undefined>;
+      try {
+        maybeEndpoint = options.getRuntimeEndpoint(runtimeInstanceId);
+      } catch {
+        pendingTerminalOpens.delete(channelId);
+        sendTerminalClosed(channelId, 'local_terminal_error');
+        return;
+      }
+      let endpoint: RuntimeTerminalEndpoint | undefined;
+      let pending: PendingTerminalOpen | undefined;
+      if (maybeEndpoint instanceof Promise) {
+        pendingTerminalOpens.set(channelId, { frames: [], bytes: 0 });
+        try {
+          endpoint = await maybeEndpoint;
+        } catch {
+          pendingTerminalOpens.delete(channelId);
+          sendTerminalClosed(channelId, 'runtime_not_found');
+          return;
+        }
+        pending = pendingTerminalOpens.get(channelId);
+        pendingTerminalOpens.delete(channelId);
+      } else {
+        endpoint = maybeEndpoint;
+      }
+      if (settled) {
+        return;
+      }
+      if (!endpoint) {
+        sendTerminalClosed(channelId, 'runtime_not_found');
+        return;
+      }
+      if (!endpoint.allowShell) {
+        sendTerminalClosed(channelId, 'local_policy_denied');
+        return;
+      }
+      try {
+        attachTerminalBridge(frame, endpoint.url, localTerminals, sendFrame);
+      } catch {
+        sendTerminalClosed(channelId, 'local_terminal_error');
+        return;
+      }
+      if (pending) {
+        for (const pendingFrame of pending.frames) {
+          if (pendingFrame.type === 'data') {
+            forwardTerminalData(channelId, pendingFrame.payload);
+          } else {
+            forwardTerminalClose(channelId);
+          }
+        }
       }
     };
 
@@ -215,69 +389,39 @@ export async function runPersonalWorkerStreamSession(
         return;
       }
       if (type === 'terminal.open') {
-        handleTerminalOpen(frame, options, localTerminals, sendFrame);
+        void openTerminal(frame);
         return;
       }
       if (type === 'terminal.data') {
         const channelId =
           typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
-        const bridge = localTerminals.get(channelId);
-        if (!bridge) {
-          return;
-        }
         const encoding =
           typeof frame['encoding'] === 'string' ? frame['encoding'] : 'utf8';
         const data = typeof frame['data'] === 'string' ? frame['data'] : '';
         const payload: string | Buffer =
           encoding === 'base64' ? Buffer.from(data, 'base64') : data;
-        if (bridge.ws.readyState === WebSocket.OPEN) {
-          bridge.ws.send(payload);
-        } else if (bridge.ws.readyState === WebSocket.CONNECTING) {
+        if (!localTerminals.has(channelId)) {
           const byteLen =
             typeof payload === 'string'
               ? Buffer.byteLength(payload, 'utf8')
               : payload.byteLength;
-          if (
-            bridge.pending.length >= MAX_PREOPEN_FRAMES ||
-            bridge.pendingBytes + byteLen > MAX_PREOPEN_BYTES
-          ) {
-            localTerminals.delete(channelId);
-            try {
-              bridge.ws.close();
-            } catch {
-              // Ignore.
-            }
-            sendFrame({
-              type: 'terminal.closed',
-              channelId,
-              code: TERMINAL_LOST_CLOSE_CODE,
-              reason: 'terminal_buffer_overflow',
-            });
-            return;
-          }
-          bridge.pending.push(payload);
-          bridge.pendingBytes += byteLen;
+          queuePendingTerminalFrame(
+            channelId,
+            { type: 'data', payload },
+            byteLen,
+          );
+          return;
         }
+        forwardTerminalData(channelId, payload);
         return;
       }
       if (type === 'terminal.close') {
         const channelId =
           typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
-        const bridge = localTerminals.get(channelId);
-        if (bridge) {
-          if (
-            bridge.ws.readyState === WebSocket.CONNECTING &&
-            bridge.pending.length > 0
-          ) {
-            bridge.closeAfterOpen = true;
-            return;
-          }
-          localTerminals.delete(channelId);
-          try {
-            bridge.ws.close();
-          } catch {
-            // Ignore.
-          }
+        if (localTerminals.has(channelId)) {
+          forwardTerminalClose(channelId);
+        } else {
+          queuePendingTerminalFrame(channelId, { type: 'close' }, 0);
         }
       }
     });
@@ -314,40 +458,15 @@ export async function runPersonalWorkerStreamSession(
   });
 }
 
-function handleTerminalOpen(
+function attachTerminalBridge(
   frame: Record<string, unknown>,
-  options: StreamSessionOptions,
+  endpoint: string,
   localTerminals: Map<string, LocalTerminalBridge>,
   sendFrame: (payload: Record<string, unknown>) => void,
 ): void {
   const channelId =
     typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
   if (!channelId) return;
-
-  if (!options.config.allowShell) {
-    sendFrame({
-      type: 'terminal.closed',
-      channelId,
-      code: TERMINAL_LOST_CLOSE_CODE,
-      reason: 'local_policy_denied',
-    });
-    return;
-  }
-
-  const runtimeInstanceId =
-    typeof frame['runtimeInstanceId'] === 'string'
-      ? frame['runtimeInstanceId']
-      : '';
-  const endpoint = options.getRuntimeEndpoint(runtimeInstanceId);
-  if (!endpoint) {
-    sendFrame({
-      type: 'terminal.closed',
-      channelId,
-      code: TERMINAL_LOST_CLOSE_CODE,
-      reason: 'runtime_not_found',
-    });
-    return;
-  }
 
   const sessionId =
     typeof frame['sessionId'] === 'string' ? frame['sessionId'] : '';

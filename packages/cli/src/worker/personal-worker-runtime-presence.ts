@@ -7,43 +7,99 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import net from 'node:net';
-import os from 'node:os';
 import path from 'node:path';
 
 const PRESENCE_PROBE_TIMEOUT_MS = 1_000;
 const PRESENCE_LOCK_WAIT_MS = 2_000;
+const PRESENCE_DIRECTORY_ROOT = '/tmp';
+const MAX_UNIX_PRESENCE_PATH_BYTES = 103;
+
+export interface RuntimePresenceOwner {
+  readonly runtimeInstanceId: string;
+  readonly runtimeIncarnation: string;
+  readonly agentBootId: string;
+  readonly allowShell: boolean;
+  runtimeUrl?: string;
+}
 
 export type RuntimePresenceProbeResult =
-  | { state: 'alive'; runtimeIncarnation?: string }
+  | {
+      state: 'alive';
+      runtimeIncarnation?: string;
+      runtimeUrl?: string;
+      allowShell?: boolean;
+    }
   | { state: 'absent' }
   | { state: 'unknown'; reason: string };
 
-function presenceEndpoint(runtimeInstanceId: string): string {
+export function runtimePresenceEndpoint(runtimeInstanceId: string): string {
   const digest = createHash('sha256')
     .update(runtimeInstanceId)
     .digest('hex')
-    .slice(0, 32);
+    .slice(0, 24);
   const name = `qwen-pw-${digest}`;
   if (process.platform === 'win32') {
     return `\\\\.\\pipe\\${name}`;
   }
   const uid =
-    typeof process.getuid === 'function' ? String(process.getuid()) : 'user';
-  return path.join(os.tmpdir(), `qwen-personal-worker-${uid}`, `${name}.sock`);
+    typeof process.getuid === 'function' ? String(process.getuid()) : null;
+  if (uid === null) {
+    throw new Error(
+      'Unable to determine the current user for personal worker runtime presence.',
+    );
+  }
+  const endpoint = path.join(
+    PRESENCE_DIRECTORY_ROOT,
+    `qwen-pw-${uid}`,
+    `${name}.sock`,
+  );
+  if (Buffer.byteLength(endpoint, 'utf8') > MAX_UNIX_PRESENCE_PATH_BYTES) {
+    throw new Error('Personal worker runtime socket path is too long.');
+  }
+  return endpoint;
 }
 
-async function ensurePresenceDirectory(endpoint: string): Promise<void> {
+async function presenceDirectoryState(
+  directory: string,
+): Promise<'ok' | 'missing' | 'invalid'> {
+  try {
+    const stat = await fs.lstat(directory);
+    if (
+      !stat.isDirectory() ||
+      (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
+      (stat.mode & 0o077) !== 0
+    ) {
+      return 'invalid';
+    }
+    return 'ok';
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return 'invalid';
+    }
+    try {
+      if (!(await fs.lstat(PRESENCE_DIRECTORY_ROOT)).isDirectory()) {
+        return 'invalid';
+      }
+    } catch {
+      return 'invalid';
+    }
+    return 'missing';
+  }
+}
+
+async function ensurePresenceDirectory(directory: string): Promise<void> {
   if (process.platform === 'win32') {
     return;
   }
-  const directory = path.dirname(endpoint);
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const stat = await fs.lstat(directory);
-  if (!stat.isDirectory()) {
-    throw new Error('Personal worker runtime directory is not a directory.');
-  }
-  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
-    throw new Error('Personal worker runtime directory has a different owner.');
+  if (
+    !stat.isDirectory() ||
+    (typeof process.getuid === 'function' && stat.uid !== process.getuid())
+  ) {
+    throw new Error(
+      'Personal worker runtime directory is not owned by the current user.',
+    );
   }
   await fs.chmod(directory, 0o700);
 }
@@ -51,7 +107,21 @@ async function ensurePresenceDirectory(endpoint: string): Promise<void> {
 export async function probeRuntimePresence(
   runtimeInstanceId: string,
 ): Promise<RuntimePresenceProbeResult> {
-  const endpoint = presenceEndpoint(runtimeInstanceId);
+  let endpoint: string;
+  try {
+    endpoint = runtimePresenceEndpoint(runtimeInstanceId);
+  } catch {
+    return { state: 'unknown', reason: 'presence_endpoint_unavailable' };
+  }
+  if (process.platform !== 'win32') {
+    const directoryState = await presenceDirectoryState(path.dirname(endpoint));
+    if (directoryState === 'missing') {
+      return { state: 'absent' };
+    }
+    if (directoryState !== 'ok') {
+      return { state: 'unknown', reason: 'presence_directory_unverified' };
+    }
+  }
   return await new Promise<RuntimePresenceProbeResult>((resolve) => {
     const socket = net.connect(endpoint);
     let settled = false;
@@ -83,6 +153,8 @@ export async function probeRuntimePresence(
         const parsed = JSON.parse(data) as {
           runtimeInstanceId?: unknown;
           runtimeIncarnation?: unknown;
+          runtimeUrl?: unknown;
+          allowShell?: unknown;
         };
         if (
           parsed.runtimeInstanceId !== runtimeInstanceId ||
@@ -96,7 +168,20 @@ export async function probeRuntimePresence(
           parsed.runtimeIncarnation.length > 0
             ? parsed.runtimeIncarnation
             : undefined;
-        finish({ state: 'alive', runtimeIncarnation: incarnation });
+        const runtimeUrl =
+          typeof parsed.runtimeUrl === 'string' && parsed.runtimeUrl.length > 0
+            ? parsed.runtimeUrl
+            : undefined;
+        const allowShell =
+          typeof parsed.allowShell === 'boolean'
+            ? parsed.allowShell
+            : undefined;
+        finish({
+          state: 'alive',
+          runtimeIncarnation: incarnation,
+          runtimeUrl,
+          allowShell,
+        });
       } catch {
         finish({ state: 'unknown', reason: 'presence_reply_unreadable' });
       }
@@ -191,27 +276,29 @@ async function acquirePresenceLock(
 
 export class RuntimePresenceLease {
   #closed = false;
+  readonly #server: net.Server;
+  readonly #owner: RuntimePresenceOwner;
 
-  private constructor(
-    private readonly endpoint: string,
-    private readonly server: net.Server,
-    private readonly unixSocket: boolean,
-  ) {}
+  private constructor(server: net.Server, owner: RuntimePresenceOwner) {
+    this.#server = server;
+    this.#owner = owner;
+  }
 
   static async acquire(
-    runtimeInstanceId: string,
-    runtimeIncarnation: string,
-    agentBootId: string,
+    owner: RuntimePresenceOwner,
   ): Promise<RuntimePresenceLease> {
-    const endpoint = presenceEndpoint(runtimeInstanceId);
+    const endpoint = runtimePresenceEndpoint(owner.runtimeInstanceId);
     const unixSocket = process.platform !== 'win32';
     if (unixSocket) {
-      await ensurePresenceDirectory(endpoint);
+      await ensurePresenceDirectory(path.dirname(endpoint));
     }
-    const releaseLock = await acquirePresenceLock(runtimeInstanceId, endpoint);
+    const releaseLock = await acquirePresenceLock(
+      owner.runtimeInstanceId,
+      endpoint,
+    );
     let startedServer: net.Server | undefined;
     try {
-      const existing = await probeRuntimePresence(runtimeInstanceId);
+      const existing = await probeRuntimePresence(owner.runtimeInstanceId);
       if (existing.state === 'alive') {
         throw new Error('Runtime is already active on this device.');
       }
@@ -221,15 +308,9 @@ export class RuntimePresenceLease {
       if (unixSocket) {
         await fs.rm(endpoint, { force: true });
       }
-      const identity =
-        JSON.stringify({
-          runtimeInstanceId,
-          runtimeIncarnation,
-          agentBootId,
-        }) + '\n';
       const server = net.createServer((socket) => {
         socket.on('error', () => {});
-        socket.end(identity);
+        socket.end(JSON.stringify(owner) + '\n');
       });
       await new Promise<void>((resolve, reject) => {
         const onError = (error: Error): void => {
@@ -245,7 +326,7 @@ export class RuntimePresenceLease {
       if (unixSocket) {
         await fs.chmod(endpoint, 0o600);
       }
-      const lease = new RuntimePresenceLease(endpoint, server, unixSocket);
+      const lease = new RuntimePresenceLease(server, owner);
       startedServer = undefined;
       return lease;
     } catch (error) {
@@ -261,16 +342,17 @@ export class RuntimePresenceLease {
     }
   }
 
+  publishRuntimeUrl(runtimeUrl: string): void {
+    this.#owner.runtimeUrl = runtimeUrl;
+  }
+
   async close(): Promise<void> {
     if (this.#closed) {
       return;
     }
     this.#closed = true;
     await new Promise<void>((resolve) => {
-      this.server.close(() => resolve());
+      this.#server.close(() => resolve());
     });
-    if (this.unixSocket) {
-      await fs.rm(this.endpoint, { force: true });
-    }
   }
 }
