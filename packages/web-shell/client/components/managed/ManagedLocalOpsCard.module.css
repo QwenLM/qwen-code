@@ -7,6 +7,9 @@
   border-radius: 10px;
   background: var(--card);
   color: var(--foreground);
+  /* A long log line's intrinsic width otherwise widens every ancestor up to
+     the dialog, which then scrolls horizontally instead of the log pane. */
+  min-width: 0;
 }
 
 .header {
@@ -266,6 +269,7 @@
   gap: 8px;
   padding-top: 8px;
   border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  min-width: 0;
 }
 
 .logsHeader {

@@ -17,6 +17,11 @@ import {
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
 import {
+  classifySessionBackgroundState,
+  getSidebarBackgroundTagVariant,
+} from '../../utils/session-background-status';
+import { SessionBackgroundTag } from './SessionBackgroundTag';
+import {
   Fragment,
   forwardRef,
   useCallback,
@@ -247,8 +252,11 @@ import { buildEventInboxNavEntry } from '../event-inbox/event-inbox-nav-entry';
 import { useStandaloneAttentionSessions } from '../event-inbox/use-standalone-attention-sessions';
 import {
   SessionPrBadge,
+  PrConsoleOpenerContext,
   describeSessionWatch,
   orderSessionPrsForDisplay,
+  usePrConsoleOpener,
+  type OpenPrConsoleHandler,
 } from '../SessionPrBadge';
 import {
   isAutofixWatchStateReady,
@@ -855,6 +863,7 @@ interface WebShellSidebarProps {
   onOpenCommit?: (workspaceCwd: string) => void;
   onOpenGitPrs?: (workspaceCwd: string) => void;
   onOpenGitWorktrees?: (workspaceCwd: string) => void;
+  onOpenPrConsole?: OpenPrConsoleHandler;
   /**
    * Opens the shared App-owned Add Workspace dialog. Omit this callback when
    * registration is unavailable; locked workspaces hide the action separately.
@@ -1367,6 +1376,7 @@ export function WebShellSidebar({
   onOpenCommit,
   onOpenGitPrs,
   onOpenGitWorktrees,
+  onOpenPrConsole,
   onOpenAddWorkspace,
   workspaces: providedWorkspaces,
   lockedWorkspaceCwd,
@@ -3156,6 +3166,24 @@ export function WebShellSidebar({
     (session: DaemonSessionSummary) =>
       resolveSessionWorkspaceScope(session).cwd,
     [resolveSessionWorkspaceScope],
+  );
+  const contextOpenPrConsole = usePrConsoleOpener();
+  const openPrConsole = onOpenPrConsole ?? contextOpenPrConsole;
+  const prConsoleOpener = useCallback(
+    (session: DaemonSessionSummary) =>
+      openPrConsole
+        ? (pr: { number: number; url: string }) =>
+            openPrConsole({
+              number: pr.number,
+              url: pr.url,
+              workspaceCwd:
+                nonEmptyCwd(getSessionWorkspaceCwd(session)) ??
+                session.workspaceCwd,
+              gitCwd: session.worktree?.path,
+              gitSessionId: session.worktree ? session.sessionId : undefined,
+            })
+        : undefined,
+    [getSessionWorkspaceCwd, openPrConsole],
   );
   const isMutableSessionScope = useCallback(
     (scope: SessionWorkspaceScope) =>
@@ -7185,6 +7213,7 @@ export function WebShellSidebar({
           sessionId={session.sessionId}
           compact
           watchIconOnly
+          onOpenPrConsole={prConsoleOpener(session)}
         />
       );
       // Completed goals render no marker, matching the Goals listings' filter.
@@ -7231,6 +7260,7 @@ export function WebShellSidebar({
               prActions={getSessionPrActions(session, {
                 standalone: Boolean(standalone),
               })}
+              onOpenPrConsole={prConsoleOpener(session)}
               readOnly={detailsReadOnly}
               // The starting spinner outranks the run dots, not the
               // actionable approval/question cues.
@@ -7507,6 +7537,22 @@ export function WebShellSidebar({
         secondaryStatusBadge,
         dotLabel,
       } = deriveSidebarRowStatus(session, completedUnread, liveStarting, t);
+      const bgStatus = classifySessionBackgroundState(session);
+      const bgTagVariant = getSidebarBackgroundTagVariant({
+        status: bgStatus,
+        useActionSheet,
+        detailed,
+        hasAttention: Boolean(
+          session.isWaitingForPermission || session.isWaitingForUserQuestion,
+        ),
+        liveStarting,
+      });
+      // The tag next to the title already names background work; keeping main's
+      // background-kind secondary pill too would label the same row twice.
+      const rowSecondaryStatusBadge =
+        bgTagVariant && secondaryStatusBadge?.kind === 'background'
+          ? undefined
+          : secondaryStatusBadge;
       const actions = buildSessionActions(session, standalone, options);
       const showRename = actions.some((item) => item.id === 'rename');
       const inlineActions = recent
@@ -7548,6 +7594,7 @@ export function WebShellSidebar({
           sessionId={session.sessionId}
           compact
           watchIconOnly
+          onOpenPrConsole={prConsoleOpener(session)}
           onActivate={
             useActionSheet &&
             touchActionSheetAvailable &&
@@ -7567,14 +7614,16 @@ export function WebShellSidebar({
       // Interactive controls and structural pills right before the meta slot
       // need the slot held at the hover actions' width at rest so hover reveal
       // never slides them under the pointer. In detailed rows PR, goal, and
-      // stack badges move to the second line, leaving only the tree toggle
-      // adjacent to the slot.
-      const reserveActionsWidth = details
-        ? Boolean(tree && tree.childCount > 0)
-        : hasPrBadge ||
-          hasGoalMarker ||
-          Boolean(stackInfo) ||
-          Boolean(tree && tree.childCount > 0);
+      // stack badges move to the second line, leaving only the tree toggle and
+      // background tag adjacent to the slot.
+      const reserveActionsWidth =
+        Boolean(bgTagVariant) ||
+        (details
+          ? Boolean(tree && tree.childCount > 0)
+          : hasPrBadge ||
+            hasGoalMarker ||
+            Boolean(stackInfo) ||
+            Boolean(tree && tree.childCount > 0));
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({
@@ -7671,6 +7720,7 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
+              {bgTagVariant && <SessionBackgroundTag variant={bgTagVariant} />}
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
@@ -7688,7 +7738,7 @@ export function WebShellSidebar({
                 attention={attention}
                 needsUserInput={Boolean(needsUserInput)}
                 retryingBadge={retryingBadge}
-                secondaryStatusBadge={secondaryStatusBadge}
+                secondaryStatusBadge={rowSecondaryStatusBadge}
                 needsContinuation={needsContinuation}
                 continuationLabel={t('sidebar.continuationNeeded')}
                 continuationShortLabel={t('sidebar.continuationNeededShort')}
@@ -7897,6 +7947,7 @@ export function WebShellSidebar({
       canDeleteSession,
       getSessionPrRefreshAction,
       getSessionPrActions,
+      prConsoleOpener,
       isSessionSelectable,
       canRenameSession,
       onError,
@@ -9650,32 +9701,34 @@ export function WebShellSidebar({
             </button>
           </div>
         )}
-        <SessionActionSheet
-          open={actionSheetModel !== null}
-          onOpenChange={(nextOpen) => {
-            if (!nextOpen) {
-              closeActionSheet();
-            }
-          }}
-          session={actionSheetModel?.session ?? null}
-          label={actionSheetModel?.label ?? ''}
-          time={actionSheetModel?.time ?? ''}
-          completedUnread={actionSheetModel?.completedUnread ?? false}
-          onRefreshPr={actionSheetModel?.onRefreshPr}
-          prActions={actionSheetModel?.prActions}
-          statusLabel={actionSheetModel?.statusLabel}
-          watchStatus={actionSheetModel?.watchStatus}
-          suppressStatusDot={actionSheetModel?.suppressStatusDot}
-          workspaceLabel={actionSheetModel?.workspaceLabel}
-          parentSession={actionSheetModel?.parentSession}
-          childSessionCount={actionSheetModel?.childSessionCount}
-          stack={actionSheetModel?.stack}
-          readOnly={actionSheetModel?.readOnly}
-          showDetails={sessionActionItems.has('details')}
-          actions={actionSheetModel?.items ?? []}
-          groupPicker={actionSheetModel?.groupPicker}
-          returnFocusEl={actionSheetTarget?.returnFocusEl ?? null}
-        />
+        <PrConsoleOpenerContext.Provider value={openPrConsole}>
+          <SessionActionSheet
+            open={actionSheetModel !== null}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) {
+                closeActionSheet();
+              }
+            }}
+            session={actionSheetModel?.session ?? null}
+            label={actionSheetModel?.label ?? ''}
+            time={actionSheetModel?.time ?? ''}
+            completedUnread={actionSheetModel?.completedUnread ?? false}
+            onRefreshPr={actionSheetModel?.onRefreshPr}
+            prActions={actionSheetModel?.prActions}
+            statusLabel={actionSheetModel?.statusLabel}
+            watchStatus={actionSheetModel?.watchStatus}
+            suppressStatusDot={actionSheetModel?.suppressStatusDot}
+            workspaceLabel={actionSheetModel?.workspaceLabel}
+            parentSession={actionSheetModel?.parentSession}
+            childSessionCount={actionSheetModel?.childSessionCount}
+            stack={actionSheetModel?.stack}
+            readOnly={actionSheetModel?.readOnly}
+            showDetails={sessionActionItems.has('details')}
+            actions={actionSheetModel?.items ?? []}
+            groupPicker={actionSheetModel?.groupPicker}
+            returnFocusEl={actionSheetTarget?.returnFocusEl ?? null}
+          />
+        </PrConsoleOpenerContext.Provider>
         {detailsDialogModel && (
           <DialogShell
             title={detailsDialogModel.label}
@@ -9698,6 +9751,7 @@ export function WebShellSidebar({
                 readOnly={detailsDialogModel.readOnly}
                 onRefreshPr={detailsDialogModel.onRefreshPr}
                 prActions={detailsDialogModel.prActions}
+                onOpenPrConsole={prConsoleOpener(detailsDialogModel.session)}
                 variant="sheet"
                 resetSignal
                 onActionTriggered={() => setDetailsDialogTarget(null)}

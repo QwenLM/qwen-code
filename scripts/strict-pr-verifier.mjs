@@ -51,6 +51,18 @@ const ROOT_DOC_FILES = new Set([
   '.github/PULL_REQUEST_TEMPLATE.md',
 ]);
 
+// Moved to the serve package while their tests stayed in the CLI, whose suites
+// load them through the re-exports at their old paths.
+const AUTOFIX_MODULES_TESTED_IN_CLI = new Set([
+  'fix.ts',
+  'refusal.ts',
+  'schedule.ts',
+]);
+// The autofix modules moved from packages/cli/src/commands/autofix-pr, with
+// their tests.
+const MOVED_AUTOFIX_RE =
+  /^packages\/serve\/src\/support\/commands\/autofix-pr\/(?:activity|cleanup|fix|refusal|schedule|state|status|watch-profile|worktree)(?:\.[\w-]+)*\.ts$/;
+
 // Topological order for rebuilding affected workspace packages before probes.
 const PACKAGE_BUILD_ORDER = [
   'packages/settings',
@@ -126,10 +138,35 @@ export function isNonExecutableDocFile(relPath) {
 export function parseVitestSummary(output) {
   const plain = stripAnsi(output);
   const testLine = [...plain.matchAll(/^\s*Tests\s+(.+)$/gm)].at(-1)?.[1] ?? '';
+  const fileLine =
+    [...plain.matchAll(/^\s*Test Files\s+(.+)$/gm)].at(-1)?.[1] ?? '';
+  const errorLine = [
+    ...plain.matchAll(/^\s*Errors\s+(\d+)\s+errors?\s*$/gm),
+  ].at(-1);
   const passed = Number(testLine.match(/(\d+)\s+passed/)?.[1] ?? 0);
   const failed = Number(testLine.match(/(\d+)\s+failed/)?.[1] ?? 0);
   const skipped = Number(testLine.match(/(\d+)\s+skipped/)?.[1] ?? 0);
-  return { passed, failed, skipped, summaryLine: testLine.trim() };
+  const failedFiles = Number(fileLine.match(/(\d+)\s+failed/)?.[1] ?? 0);
+  const errors = Number(errorLine?.[1] ?? 0);
+  return {
+    passed,
+    failed,
+    skipped,
+    failedFiles,
+    errors,
+    summaryLine: testLine.trim(),
+  };
+}
+
+function overlayRunCompleted(run) {
+  if (run.timedOut || run.code < 0) return false;
+  const { errors, failedFiles } = parseVitestSummary(run.output);
+  return (
+    errors === 0 &&
+    (run.code === 0 ||
+      (failedFiles > 0 &&
+        !/^Error: (?:Hook|Test) timed out in /m.test(stripAnsi(run.output))))
+  );
 }
 
 function isTestPath(relPath) {
@@ -184,6 +221,16 @@ function findVitestConfig(pkgDir, isScripts) {
   return null;
 }
 
+/** The old CLI path of a moved autofix module whose tests stayed there. */
+function autofixCliPathForTests(relPath) {
+  const dir = 'packages/serve/src/support/commands/autofix-pr/';
+  if (!relPath.startsWith(dir)) return null;
+  const file = relPath.slice(dir.length);
+  return AUTOFIX_MODULES_TESTED_IN_CLI.has(file)
+    ? `packages/cli/src/commands/autofix-pr/${file}`
+    : null;
+}
+
 function discoverCollocatedTests(
   checkout,
   relPath,
@@ -199,7 +246,7 @@ function discoverCollocatedTests(
     }
     return found;
   }
-  const absPath = join(checkout, relPath);
+  const absPath = join(checkout, autofixCliPathForTests(relPath) ?? relPath);
   const dir = dirname(absPath);
   if (!existsSync(dir)) return found;
   const stem = basename(relPath, extname(relPath));
@@ -246,11 +293,15 @@ export function classifyChangedFiles(checkout, changedFiles) {
     }
     if (
       relPath.startsWith('packages/cli/src/serve/') ||
+      relPath.startsWith('packages/serve/src/support/serve/stat-cache-utils') ||
       relPath === 'packages/cli/src/commands/serve.ts'
     ) {
       touchesServeRuntime = true;
     }
-    if (relPath.startsWith('packages/cli/src/commands/autofix-pr/')) {
+    if (
+      relPath.startsWith('packages/cli/src/commands/autofix-pr/') ||
+      MOVED_AUTOFIX_RE.test(relPath)
+    ) {
       touchesAutofixCli = true;
     }
     if (
@@ -273,7 +324,10 @@ export function classifyChangedFiles(checkout, changedFiles) {
       changedJsScripts.push(relPath);
     }
 
-    const pkgInfo = resolvePackageRoot(checkout, relPath);
+    const pkgInfo = resolvePackageRoot(
+      checkout,
+      autofixCliPathForTests(relPath) ?? relPath,
+    );
     if (!pkgInfo) continue;
     let bucket = byPackage.get(pkgInfo.pkgRel);
     if (!bucket) {
@@ -281,6 +335,9 @@ export function classifyChangedFiles(checkout, changedFiles) {
         ...pkgInfo,
         vitestConfig: findVitestConfig(pkgInfo.pkgDir, pkgInfo.isScripts),
         prodFiles: new Set(),
+        // Changed elsewhere and loaded by this package's tests: substituted in
+        // the base comparison only, mutated by the package that owns them.
+        abOnlyFiles: new Set(),
         changedTests: new Set(),
         collocatedTests: new Set(),
       };
@@ -300,6 +357,20 @@ export function classifyChangedFiles(checkout, changedFiles) {
       for (const t of discoverCollocatedTests(checkout, relPath, pkgInfo)) {
         bucket.collocatedTests.add(t);
       }
+    }
+  }
+
+  // A module tested in the CLI and the serve files changed with it compare
+  // against their base versions together in both packages' suites.
+  const cliBucket = byPackage.get('packages/cli');
+  const serveBucket = byPackage.get('packages/serve');
+  const remapped = [...(cliBucket?.prodFiles ?? [])].filter((relPath) =>
+    autofixCliPathForTests(relPath),
+  );
+  if (serveBucket && remapped.length > 0) {
+    for (const relPath of remapped) serveBucket.abOnlyFiles.add(relPath);
+    for (const relPath of serveBucket.prodFiles) {
+      cliBucket.abOnlyFiles.add(relPath);
     }
   }
 
@@ -1342,36 +1413,61 @@ export async function verifyCheckout(input) {
   }
 
   // 5. Zero-mutation Base vs Head A/B comparison (Vite pre-transform overlay).
-  const totalProdFiles = [...classified.byPackage.values()].reduce(
-    (sum, b) => sum + b.prodFiles.size,
-    0,
+  const changedProdFiles = [...classified.byPackage.values()].flatMap(
+    ({ prodFiles }) => [...prodFiles],
   );
+  // Head-tested buckets already have a Vitest config. Keep owner suites first;
+  // a test-only bucket can witness base divergence but never owns mutations.
+  const mutationBuckets = executedBuckets.filter(
+    ({ bucket }) => bucket.prodFiles.size > 0,
+  );
+  const abCandidates = [
+    ...mutationBuckets,
+    ...executedBuckets.filter(({ bucket }) => bucket.prodFiles.size === 0),
+  ];
+  // A build or probe stands in for the A/B comparison only once no candidate
+  // suite turns out to load a changed source. Deciding upfront would certify a
+  // related consumer without any base comparison just because no owner ran.
+  const probeFallbackAvailable = probes.length > 0 || builtPackages.length > 0;
+  let abInterceptedAny = false;
   let abSummary = '';
-  const overlayCandidates = executedBuckets.filter(
-    ({ bucket }) => bucket.prodFiles.size > 0 && bucket.vitestConfig,
-  );
-  if (totalProdFiles === 0) {
+  if (changedProdFiles.length === 0) {
     abSummary = `Test-only diff (${baseInfo.baseSha.slice(0, 8)}..${headSha.slice(0, 8)}): no production files changed`;
-  } else if (overlayCandidates.length > 0) {
+  } else {
     let abDiverged = false;
-    let abInterceptedAny = false;
     let abNonDivergentDesc = '';
-    for (const { bucket, testRelPaths, passed } of overlayCandidates) {
-      const vitestBin = findVitestBin(checkout, bucket.pkgDir);
-      if (!vitestBin) continue;
-      const substitutions = {};
-      for (const relPath of bucket.prodFiles) {
-        const absPath = join(checkout, relPath);
-        if (!existsSync(absPath)) continue;
-        const canon = realpathSync(absPath);
-        const baseBlob = tryGitRaw(checkout, [
-          'show',
-          `${baseInfo.baseSha}:${relPath}`,
-        ]);
-        // Missing base blob is a real divergence sentinel, not a skip.
-        substitutions[canon] = baseBlob;
+    const substitutions = {};
+    // Co-changed dependencies must all come from base, even across packages.
+    // The overlay only substitutes and records files the suite actually loads.
+    for (const relPath of changedProdFiles) {
+      const absPath = join(checkout, relPath);
+      if (!existsSync(absPath)) continue;
+      const canon = realpathSync(absPath);
+      const baseBlob = tryGitRaw(checkout, [
+        'show',
+        `${baseInfo.baseSha}:${relPath}`,
+      ]);
+      // Only an absent tree entry represents a genuinely new file.
+      if (
+        baseBlob === null &&
+        tryGitRaw(checkout, [
+          '--literal-pathspecs',
+          'ls-tree',
+          '-z',
+          baseInfo.baseSha,
+          '--',
+          relPath,
+        ]) !== ''
+      ) {
+        return reply('blocked', {
+          evidence: `Unable to read base source ${relPath} at ${baseInfo.baseSha.slice(0, 8)}.`,
+        });
       }
-      if (Object.keys(substitutions).length === 0) continue;
+      substitutions[canon] = baseBlob;
+    }
+    for (const { bucket, testRelPaths, passed } of abCandidates) {
+      const vitestBin = findVitestBin(checkout, bucket.pkgDir);
+      if (!vitestBin || Object.keys(substitutions).length === 0) continue;
       // Prefer changed tests first (most likely to assert new HEAD behavior),
       // keeping the first A/B pass fast.
       const changedFirst = testRelPaths.filter((t) =>
@@ -1411,6 +1507,11 @@ export async function verifyCheckout(input) {
           `A/B full retry ${bucket.pkgRel} exit=${baseRun.code} intercepted=${baseRun.intercepted.length} (${Date.now() - t1}ms)`,
         );
       }
+      if (!overlayRunCompleted(baseRun)) {
+        return reply('blocked', {
+          evidence: `A/B base overlay did not complete in ${bucket.pkgRel}.`,
+        });
+      }
       if (baseRun.intercepted.length > 0) {
         abInterceptedAny = true;
         if (baseRun.code !== 0) {
@@ -1428,68 +1529,80 @@ export async function verifyCheckout(input) {
           evidence: `A/B did not diverge: targeted tests also passed on base ${baseInfo.baseSha.slice(0, 8)} (${abNonDivergentDesc}).`,
         });
       }
-      return reply('inconclusive', {
-        evidence: `Targeted tests did not load any changed production file via Vite transform; refusing to certify ${headSha.slice(0, 10)} as passed.`,
-      });
+      if (mutationBuckets.length > 0 || !probeFallbackAvailable) {
+        return reply('inconclusive', {
+          evidence: `Targeted tests did not load any changed production file via Vite transform; refusing to certify ${headSha.slice(0, 10)} as passed.`,
+        });
+      }
+      abSummary = `No Vitest package paired with changed prod files; verified via ${probes.join(', ') || 'build'}`;
     }
-  } else {
-    abSummary = `No Vitest package paired with changed prod files; verified via ${probes.join(', ') || 'build'}`;
   }
 
   // 6. Zero-mutation Load-Bearing Mutation Verification.
   let mutationSummary = '';
-  if (totalProdFiles === 0) {
+  if (changedProdFiles.length === 0) {
     mutationSummary = 'Test-only diff: no changed production branch to mutate';
-  } else if (overlayCandidates.length > 0) {
+  } else if (mutationBuckets.length === 0) {
+    mutationSummary = abInterceptedAny
+      ? 'No production-owning suite ran; A/B divergence witnessed by a consumer suite'
+      : 'No Vitest overlay target for mutation; covered by build and isolated runtime probe';
+  } else {
     let attempted = 0;
     let probesRun = 0;
     let killed = 0;
     let firstKilled = '';
     let firstSurvived = '';
-    for (const { bucket, testRelPaths } of overlayCandidates) {
+    const owners = new Map();
+    for (const executed of mutationBuckets) {
+      for (const file of executed.bucket.prodFiles) owners.set(file, executed);
+    }
+    const candidates = extractMutationCandidates(
+      checkout,
+      baseInfo.baseSha,
+      headSha,
+      [...owners.keys()],
+    );
+    for (const candidate of candidates) {
       if (attempted >= MAX_MUTANTS || probesRun >= MAX_MUTATION_PROBES) break;
+      const { bucket, testRelPaths } = owners.get(candidate.relPath);
       const vitestBin = findVitestBin(checkout, bucket.pkgDir);
       if (!vitestBin) continue;
-      const candidates = extractMutationCandidates(
+      probesRun += 1;
+      const directTests = discoverCollocatedTests(
         checkout,
-        baseInfo.baseSha,
-        headSha,
-        [...bucket.prodFiles],
+        candidate.relPath,
+        bucket,
+        { includeTopicSplits: true },
+      ).filter((t) => testRelPaths.includes(t));
+      const mutTests =
+        directTests.length > 0
+          ? directTests.slice(0, 3)
+          : testRelPaths.slice(0, 3);
+      const t0 = Date.now();
+      logStep(`mutation ${candidate.label} on ${mutTests.length} test(s)...`);
+      const mutRun = await runVitestOverlay({
+        checkout,
+        bucket,
+        testRelPaths: mutTests,
+        vitestBin,
+        mode: 'mutate',
+        mutation: candidate,
+      });
+      logStep(
+        `mutation ${candidate.label} exit=${mutRun.code} intercepted=${mutRun.intercepted.length} (${Date.now() - t0}ms)`,
       );
-      for (const candidate of candidates) {
-        if (attempted >= MAX_MUTANTS || probesRun >= MAX_MUTATION_PROBES) break;
-        probesRun += 1;
-        const directTests = discoverCollocatedTests(
-          checkout,
-          candidate.relPath,
-          bucket,
-          { includeTopicSplits: true },
-        ).filter((t) => testRelPaths.includes(t));
-        const mutTests =
-          directTests.length > 0
-            ? directTests.slice(0, 3)
-            : testRelPaths.slice(0, 3);
-        const t0 = Date.now();
-        logStep(`mutation ${candidate.label} on ${mutTests.length} test(s)...`);
-        const mutRun = await runVitestOverlay({
-          checkout,
-          bucket,
-          testRelPaths: mutTests,
-          vitestBin,
-          mode: 'mutate',
-          mutation: candidate,
+      if (!overlayRunCompleted(mutRun)) {
+        return reply('blocked', {
+          evidence: `Mutation overlay did not complete in ${bucket.pkgRel} (${candidate.label}).`,
         });
-        logStep(
-          `mutation ${candidate.label} exit=${mutRun.code} intercepted=${mutRun.intercepted.length} (${Date.now() - t0}ms)`,
-        );
-        if (mutRun.intercepted.length === 0) continue;
-        attempted += 1;
-        if (mutRun.code !== 0) {
-          killed += 1;
-          if (!firstKilled) firstKilled = candidate.label;
-        } else if (!firstSurvived) {
-          firstSurvived = candidate.label;
-        }
+      }
+      if (mutRun.intercepted.length === 0) continue;
+      attempted += 1;
+      if (mutRun.code !== 0) {
+        killed += 1;
+        if (!firstKilled) firstKilled = candidate.label;
+      } else if (!firstSurvived) {
+        firstSurvived = candidate.label;
       }
     }
     if (attempted > 0) {
@@ -1505,9 +1618,6 @@ export async function verifyCheckout(input) {
           'No executable guard/branch mutant intersected loaded Vitest modules; refusing to certify as passed.',
       });
     }
-  } else {
-    mutationSummary =
-      'No Vitest overlay target for mutation; covered by build and isolated runtime probe';
   }
 
   // Confirm zero tracked contamination after build/tests/probes/overlays;

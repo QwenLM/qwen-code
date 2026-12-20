@@ -61,6 +61,8 @@ import {
   PrRepairModelRouter,
 } from './pr-repair-model-router.js';
 import type { AutofixConcurrencyGate } from './autofix-concurrency-gate.js';
+import { createCentralDriverPrecompressHook } from './autofix-round-precompress.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   AutofixCentralDriver,
   type CentralDriverPromptDeliveryResult,
@@ -94,7 +96,7 @@ import {
   readState,
   sameRepository,
   vouchedScanRoots,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import {
   SessionArchivedError,
   SessionNotFoundError,
@@ -705,6 +707,27 @@ export function createPrWatchDeps(sources: PrWatchDepsSources): PrWatchDeps {
                 : runBridgeReadOnlyAuditSession(request)),
           listAuditAvailableModels: (runtime) =>
             listRuntimeAuditModels(runtime),
+          preCompressSession: createCentralDriverPrecompressHook({
+            readUserAutofixPrConfig: (workspaceCwd) =>
+              loadSettings(workspaceCwd).user.settings.autofixPr,
+            admitCompressPrompt: async ({ runtime, sessionId, signal }) => {
+              if (signal.aborted) {
+                throw new Error('Autofix pre-compression aborted');
+              }
+              // Timeout bounds how long the driver waits here rather than
+              // cancelling an already-admitted /compress turn; if compaction
+              // outlives the wait, the follow-up repair prompt safely defers
+              // through the existing busy-session gate until the session idles.
+              const delivery = await admitPromptWithSettlement(
+                runtime as WorkspaceRuntime,
+                sessionId,
+                '/compress',
+                `autofix-precompress:${sessionId.slice(0, 48)}:${Date.now()}`,
+              );
+              await delivery.settled;
+            },
+            log,
+          }),
           ...(repairModelRouter
             ? {
                 applyRepairModel: async ({

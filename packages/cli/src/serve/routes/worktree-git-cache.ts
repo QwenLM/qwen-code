@@ -12,7 +12,7 @@ import {
   setBoundedLru,
   statSigAsync,
   touchLru,
-} from '../stat-cache-utils.js';
+} from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 
 /**
  * Bounded cache window for linked-worktree `GET /workspaces/:workspace/git`
