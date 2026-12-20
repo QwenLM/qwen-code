@@ -38,6 +38,7 @@ import {
   extractAutomaticMemoryMeta,
   SESSION_AUTOMATIC_MEMORY_META_KEY,
 } from '@qwen-code/qwen-code-core/memory/automatic-memory-policy.js';
+import { getRequestOnlyMemoryCatalog } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
 import { createStderrForwarder } from '@qwen-code/acp-bridge/spawnChannel';
 import {
@@ -562,7 +563,9 @@ class AcpSubagentExecutor implements SubagentExecutor {
     // the first turn carries it after the task; continuations keep the
     // turn-1 copy, as the bundle itself does.
     const catalog = system
-      ? this.params.runtimeContext.getAutoMemoryContext()
+      ? getRequestOnlyMemoryCatalog(
+          this.params.runtimeContext.getAutoMemoryContext(),
+        )
       : '';
     // The first turn's task is seeded into the transcript as the initial user
     // prompt by the dispatcher; a continuation turn (a resident external agent

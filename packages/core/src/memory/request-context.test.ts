@@ -12,11 +12,15 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   appendAutoMemoryContext,
   appendAutoMemorySnapshot,
+  AUTO_MEMORY_SNAPSHOT_METADATA,
   EMPTY_AUTO_MEMORY_CATALOG,
   getAutoMemorySnapshot,
+  getProjectedMemoryCatalogSnapshot,
+  projectMemoryCatalogHistory,
   restoreMemoryCatalogs,
   withoutAutoMemorySnapshots,
 } from './request-context.js';
+import { estimateTextTokens } from '../utils/request-tokenizer/textTokenizer.js';
 import { buildAutoMemoryIndexContext } from './prompt.js';
 import {
   buildManagedAutoMemoryIndex,
@@ -332,14 +336,12 @@ describe('incremental legacy catalogs', () => {
     expect(history[0].parts?.[0].text).toBe(baseline);
   });
 
-  it('re-anchors after eight updates and rejects a missing intermediate link', () => {
+  it('keeps cheap updates beyond eight edits and rejects a missing intermediate link', () => {
     const history: Content[] = [];
     for (let i = 0; i <= 9; i++) {
       const next = render([`- [Version ${i}](v.md)`, ...entries]);
       const part = getAutoMemorySnapshot(history, next)!;
-      expect(part.text).toContain(
-        i === 0 || i === 9 ? 'full snapshot' : 'update v1',
-      );
+      expect(part.text).toContain(i === 0 ? 'full snapshot' : 'update v1');
       appendAutoMemorySnapshot(history, part);
       expect(getAutoMemorySnapshot(history, next)).toBeUndefined();
     }
@@ -357,12 +359,12 @@ describe('incremental legacy catalogs', () => {
     expect(getAutoMemorySnapshot(broken, render(entries))?.text).toContain(
       'full snapshot',
     );
+    const fresh = getAutoMemorySnapshot([], render(entries))!;
     expect(
-      restoreMemoryCatalogs([
-        ...broken,
-        { role: 'user', parts: [parts[9]] },
-      ]).at(-1)?.parts,
-    ).toEqual([parts[9]]);
+      restoreMemoryCatalogs([...broken, { role: 'user', parts: [fresh] }]).at(
+        -1,
+      )?.parts,
+    ).toEqual([fresh]);
   });
 
   // The header digest authenticates the parent block only, so a body that
@@ -603,6 +605,106 @@ describe('legacy index rebuild on body-only edits', () => {
       buildAutoMemoryIndexContext(memoryRoot, updatedIndex),
     );
     expect(updatedSnapshot?.text).toContain('Revised alpha description');
+  });
+});
+
+describe('legacy catalog request budget', () => {
+  const rows = (scope: string) =>
+    Array.from(
+      { length: 100 },
+      (_, i) => `- [${scope} ${i}](${i}.md) — ${'保存的检查步骤'.repeat(10)}`,
+    );
+  const pinned = '- [Rule](pinned/rule.md) — always check';
+  const render = (project: string[]) =>
+    buildAutoMemoryIndexContext(
+      '/project',
+      [...project, pinned].join('\n'),
+      { memoryDir: '/user', indexContent: rows('user').join('\n') },
+      { memoryDir: '/team', indexContent: rows('team').join('\n') },
+    );
+
+  it('shares one snapshot across scopes and keeps the same selection through reorder and resume', () => {
+    const project = rows('project');
+    const source = render(project);
+    const snapshot = getAutoMemorySnapshot([], source)!;
+    expect(estimateTextTokens(snapshot.text!)).toBeLessThanOrEqual(4096);
+    expect(snapshot.text).toContain('Partial catalog');
+    expect(snapshot.text).toContain(pinned);
+    for (const name of ['user', 'project', 'team']) {
+      expect(snapshot.text).toContain(rows(name)[0]);
+      expect(snapshot.text).not.toContain(rows(name)[99]);
+    }
+    const history = [{ role: 'user', parts: [{ text: 'question' }, snapshot] }];
+    const restored = restoreMemoryCatalogs(structuredClone(history));
+    expect(
+      getAutoMemorySnapshot(restored, render([...project].reverse())),
+    ).toBeUndefined();
+    project[0] = project[0].replace('project 0', 'updated');
+    const current = render(project);
+    const update = getAutoMemorySnapshot(restored, current)!;
+    expect(update.text).toContain('update v1');
+    expect(update.text).toContain('[updated]');
+    appendAutoMemorySnapshot(restored, update);
+    expect(
+      getAutoMemorySnapshot(restored, render([...project].reverse())),
+    ).toBeUndefined();
+    const oneShot = appendAutoMemoryContext(history, source);
+    expect(oneShot[0].parts).toEqual([
+      { text: 'question' },
+      catalogPart(
+        snapshot.text!.slice(snapshot.text!.indexOf('<system-reminder>')),
+      ),
+    ]);
+    expect(
+      projectMemoryCatalogHistory(
+        { getLegacyMemoryCatalogRoots: () => ['/project', '/user'] },
+        restored,
+        buildAutoMemoryIndexContext('/project', project[0]),
+      ),
+    ).toEqual([{ role: 'user', parts: [{ text: 'question' }] }]);
+  });
+
+  it('bounds repeated edits and oversized legacy history without cutting chains or mutating the transcript', () => {
+    const project = rows('project');
+    const source = render(project);
+    const legacy = {
+      text: getAutoMemorySnapshot([], 'x')!.text!.slice(0, -1) + source,
+      partMetadata: { [AUTO_MEMORY_SNAPSHOT_METADATA]: true },
+    };
+    const question = { text: legacy.text };
+    const raw: Content[] = [
+      { role: 'user', parts: [question, legacy, legacy] },
+    ];
+    expect(projectMemoryCatalogHistory({}, raw, source)).toEqual([
+      { role: 'user', parts: [question] },
+    ]);
+    let anchors = 0;
+    for (let i = 0; i < 40; i++) {
+      project[0] = `- [Revision ${i}](0.md) — ${'新内容'.repeat(24)}`;
+      const current = render(project);
+      const pending = getProjectedMemoryCatalogSnapshot({}, raw, current)!;
+      if (pending.text!.startsWith('Current memory catalog')) anchors++;
+      expect(pending.text).toContain(`[Revision ${i}]`);
+      raw.push({ role: 'user', parts: [{ text: `turn ${i}` }, pending] });
+      const sent = projectMemoryCatalogHistory({}, raw, current);
+      const blocks = sent
+        .flatMap((entry) => entry.parts ?? [])
+        .filter(
+          (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
+        );
+      expect(blocks[0].text).toContain('full snapshot');
+      expect(
+        blocks.reduce((n, part) => n + estimateTextTokens(part.text!), 0),
+      ).toBeLessThanOrEqual(8192);
+      expect(restoreMemoryCatalogs(sent)).toBe(sent);
+      expect(getAutoMemorySnapshot(sent, current)).toBeUndefined();
+      expect(withoutAutoMemorySnapshots(sent)).toEqual(
+        withoutAutoMemorySnapshots(raw),
+      );
+    }
+    expect(anchors).toBeGreaterThan(1);
+    expect(anchors).toBeLessThan(4);
+    expect(raw[0].parts).toEqual([question, legacy, legacy]);
   });
 });
 
