@@ -124,6 +124,85 @@ export function resolveInboxAutopilotConfig(
   };
 }
 
+function collectAutopilotBlockedTargets(
+  events: readonly TriageEvent[],
+  tickNow: number,
+  settleMs: number,
+): Set<string> {
+  const blocked = new Set<string>();
+  for (const event of events) {
+    if (!event.workspaceId || !event.sessionId) continue;
+    if (
+      !AUTOPILOT_BENIGN_SIBLING_KINDS.has(event.kind) ||
+      tickNow - event.occurredAt < settleMs
+    ) {
+      blocked.add(`${event.workspaceId}\0${event.sessionId}`);
+    }
+  }
+  return blocked;
+}
+
+export function createInboxAutopilotTargetValidator(deps: {
+  events: () => readonly TriageEvent[];
+  trustedWorkspaceIds: () => ReadonlySet<string>;
+  inspect: InboxAutopilotInspector;
+  now: () => number;
+  settleMs: () => number;
+}): (target: {
+  workspaceId: string;
+  sessionId: string;
+  eventId: string;
+  eventVersion: string;
+}) => Promise<boolean> {
+  return async (target) => {
+    try {
+      if (!deps.trustedWorkspaceIds().has(target.workspaceId)) return false;
+      const settleMs = deps.settleMs();
+      const checkFreshEvents = () => {
+        const events = dedupeInboxEvents(deps.events());
+        const blocked = collectAutopilotBlockedTargets(
+          events,
+          deps.now(),
+          settleMs,
+        );
+        if (blocked.has(`${target.workspaceId}\0${target.sessionId}`)) {
+          return undefined;
+        }
+        const matched = events.find((event) => event.id === target.eventId);
+        if (
+          !matched ||
+          matched.version !== target.eventVersion ||
+          matched.kind !== 'pr_merged_cleanup' ||
+          matched.workspaceId !== target.workspaceId ||
+          matched.sessionId !== target.sessionId
+        ) {
+          return undefined;
+        }
+        return matched;
+      };
+      if (!checkFreshEvents()) return false;
+      const evidence = await deps.inspect({
+        workspaceId: target.workspaceId,
+        sessionId: target.sessionId,
+        signal: new AbortController().signal,
+      });
+      if (!evidence) return false;
+      const postMatched = checkFreshEvents();
+      if (!postMatched) return false;
+      const clustered = clusterInboxEvents(
+        [postMatched],
+        new Map([[postMatched.id, evidence]]),
+      );
+      return clustered.autoCleanEvents.some(
+        (event) =>
+          event.id === target.eventId && event.version === target.eventVersion,
+      );
+    } catch {
+      return false;
+    }
+  };
+}
+
 export function createInboxAutopilot(
   deps: InboxAutopilotDeps,
 ): InboxAutopilotHandle {
@@ -134,8 +213,6 @@ export function createInboxAutopilot(
     deps,
     'initialConfig',
   );
-  let lastObservedConfigEnabled: boolean | undefined;
-  let enabledOverride: boolean | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let nextTickAt: number | undefined;
   let lastTickAt: number | undefined;
@@ -143,6 +220,10 @@ export function createInboxAutopilot(
   let inFlight: Promise<InboxAuditEntry[]> | undefined;
   let inFlightController: AbortController | undefined;
   let toggleChain: Promise<void> = Promise.resolve();
+  const failureBackoff = new Map<
+    string,
+    { failures: number; retryAfter: number }
+  >();
 
   function countActiveAutoArchives(): number {
     return deps.executor
@@ -168,17 +249,47 @@ export function createInboxAutopilot(
   }
 
   function currentConfig(): InboxAutopilotConfig {
-    const resolved = resolveInboxAutopilotConfig(readRawConfig());
-    if (
-      lastObservedConfigEnabled !== undefined &&
-      resolved.enabled !== lastObservedConfigEnabled
-    ) {
-      enabledOverride = undefined;
+    return resolveInboxAutopilotConfig(readRawConfig());
+  }
+
+  function pruneFailureBackoffs(currentTime: number): void {
+    for (const [key, entry] of failureBackoff) {
+      if (currentTime >= entry.retryAfter) {
+        failureBackoff.delete(key);
+      }
     }
-    lastObservedConfigEnabled = resolved.enabled;
-    return enabledOverride !== undefined
-      ? { ...resolved, enabled: enabledOverride }
-      : resolved;
+  }
+
+  function recordTickOutcomes(
+    candidates: readonly InboxActionCandidate[],
+    results: readonly InboxAuditEntry[],
+    tickNow: number,
+    cfg: InboxAutopilotConfig,
+  ): void {
+    const byActionId = new Map(
+      candidates.map((candidate) => [candidate.actionId, candidate]),
+    );
+    for (const result of results) {
+      const candidate = byActionId.get(result.actionId);
+      if (!candidate) continue;
+      const key = `${candidate.workspaceId}\0${candidate.sessionId}`;
+      if (result.status === 'failed') {
+        const failures = Math.min(
+          (failureBackoff.get(key)?.failures ?? 0) + 1,
+          10,
+        );
+        failureBackoff.set(key, {
+          failures,
+          retryAfter: tickNow + cfg.intervalMs * (failures + 1),
+        });
+        if (failureBackoff.size > 500) {
+          const oldest = failureBackoff.keys().next().value;
+          if (oldest !== undefined) failureBackoff.delete(oldest);
+        }
+      } else {
+        failureBackoff.delete(key);
+      }
+    }
   }
 
   function clearTimer(): void {
@@ -191,36 +302,34 @@ export function createInboxAutopilot(
 
   function scheduleNext(cfg: InboxAutopilotConfig): void {
     clearTimer();
-    if (stopped || !started || deps.isClosing?.() || !cfg.enabled) return;
+    if (stopped || !started || deps.isClosing?.()) return;
     nextTickAt = now() + cfg.intervalMs;
     timer = setTimeout(() => {
       timer = undefined;
       nextTickAt = undefined;
+      if (stopped || !started || deps.isClosing?.()) return;
       void runTick();
     }, cfg.intervalMs);
     timer.unref?.();
   }
 
-  async function executeTick(): Promise<InboxAuditEntry[]> {
-    const cfg = currentConfig();
+  async function executeTick(
+    cfg: InboxAutopilotConfig,
+  ): Promise<InboxAuditEntry[]> {
     if (stopped || !cfg.enabled || deps.isClosing?.()) return [];
     const controller = new AbortController();
     inFlightController = controller;
     const tickNow = now();
     lastError = undefined;
     try {
+      pruneFailureBackoffs(tickNow);
       const trusted = deps.trustedWorkspaceIds();
       const events = dedupeInboxEvents(deps.events());
-      const blockedTargets = new Set<string>();
-      for (const event of events) {
-        if (!event.workspaceId || !event.sessionId) continue;
-        if (
-          !AUTOPILOT_BENIGN_SIBLING_KINDS.has(event.kind) ||
-          tickNow - event.occurredAt < cfg.settleMs
-        ) {
-          blockedTargets.add(`${event.workspaceId}\0${event.sessionId}`);
-        }
-      }
+      const blockedTargets = collectAutopilotBlockedTargets(
+        events,
+        tickNow,
+        cfg.settleMs,
+      );
 
       const eventsByTarget = new Map<string, TriageEvent[]>();
       for (const event of events) {
@@ -229,6 +338,7 @@ export function createInboxAutopilot(
         if (!trusted.has(event.workspaceId)) continue;
         const targetKey = `${event.workspaceId}\0${event.sessionId}`;
         if (blockedTargets.has(targetKey)) continue;
+        if (failureBackoff.has(targetKey)) continue;
         if (
           deps.executor.isAutopilotSuppressed({
             workspaceId: event.workspaceId,
@@ -306,6 +416,7 @@ export function createInboxAutopilot(
           eventId: eligible.id,
           eventVersion: eligible.version,
         })}`;
+        const prRef = /#(\d+)/.exec(eligible.summary ?? '')?.[1];
         candidates.push({
           actionId,
           kind: 'archive_session',
@@ -314,7 +425,9 @@ export function createInboxAutopilot(
           eventId: eligible.id,
           eventVersion: eligible.version,
           source: 'autopilot',
-          title: 'Auto-archive merged session',
+          title: prRef
+            ? `Auto-archive merged session (#${prRef})`
+            : 'Auto-archive merged session',
           reason:
             'Merged pull request with idle session and no active worktree',
           issuedAt: now(),
@@ -336,6 +449,7 @@ export function createInboxAutopilot(
         actionIds: candidates.map((c) => c.actionId),
         confirmed: true,
       });
+      recordTickOutcomes(candidates, results, tickNow, cfg);
       const succeeded = results.filter((r) => r.status === 'succeeded').length;
       if (succeeded > 0) {
         deps.onLog?.(
@@ -362,18 +476,22 @@ export function createInboxAutopilot(
 
   function runTick(): Promise<InboxAuditEntry[]> {
     if (inFlight) return inFlight;
-    if (stopped || !currentConfig().enabled || deps.isClosing?.()) {
+    if (stopped || deps.isClosing?.()) {
+      return Promise.resolve([]);
+    }
+    const cfg = currentConfig();
+    if (!cfg.enabled) {
+      if (started && timer === undefined) {
+        scheduleNext(cfg);
+      }
       return Promise.resolve([]);
     }
     let settled = false;
-    const p = executeTick().finally(() => {
+    const p = executeTick(cfg).finally(() => {
       settled = true;
       if (inFlight === p) inFlight = undefined;
       if (!stopped && started && timer === undefined) {
-        const nextCfg = currentConfig();
-        if (nextCfg.enabled) {
-          scheduleNext(nextCfg);
-        }
+        scheduleNext(currentConfig());
       }
     });
     if (!settled) {
@@ -384,12 +502,14 @@ export function createInboxAutopilot(
 
   function status(): InboxAutopilotStatus {
     const cfg = currentConfig();
-    if (started && !stopped && !deps.isClosing?.()) {
-      if (cfg.enabled && timer === undefined && inFlight === undefined) {
-        scheduleNext(cfg);
-      } else if (!cfg.enabled && timer !== undefined) {
-        clearTimer();
-      }
+    if (
+      started &&
+      !stopped &&
+      !deps.isClosing?.() &&
+      timer === undefined &&
+      inFlight === undefined
+    ) {
+      scheduleNext(cfg);
     }
     return {
       enabled: cfg.enabled,
@@ -408,10 +528,7 @@ export function createInboxAutopilot(
     start() {
       if (stopped || started) return;
       started = true;
-      const cfg = currentConfig();
-      if (cfg.enabled) {
-        scheduleNext(cfg);
-      }
+      scheduleNext(currentConfig());
     },
 
     async stop(): Promise<void> {
@@ -438,17 +555,28 @@ export function createInboxAutopilot(
         }
         await deps.persistEnabled(enabled);
         bootSnapshotPending = false;
-        const fresh = resolveInboxAutopilotConfig(readRawConfig());
-        lastObservedConfigEnabled = fresh.enabled;
-        enabledOverride = enabled;
+        let raw: Partial<InboxAutopilotConfig> | undefined;
+        let readable = true;
+        try {
+          raw = deps.getConfig();
+        } catch {
+          readable = false;
+        }
+        const fresh = resolveInboxAutopilotConfig(raw);
+        if (!readable || fresh.enabled !== enabled) {
+          throw new InboxExecutionError(
+            enabled
+              ? 'Inbox autopilot setting did not take effect (overridden by higher-priority settings or write rejected)'
+              : 'Inbox autopilot disable did not take effect (still enforced by higher-priority settings or write rejected)',
+            409,
+          );
+        }
         lastError = undefined;
-        if (enabled) {
-          if (started && !inFlight) {
-            scheduleNext({ ...fresh, enabled: true });
-          }
-        } else {
-          clearTimer();
+        if (!enabled) {
           inFlightController?.abort();
+        }
+        if (started && timer === undefined && inFlight === undefined) {
+          scheduleNext(fresh);
         }
         return status();
       });

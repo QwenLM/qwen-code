@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import express from 'express';
+import express, {
+  type Request,
+  type RequestHandler,
+  type Response,
+} from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { tagListener } from '../local-control/listener-identity.js';
 import type { InboxEvent } from '../inbox/events.js';
@@ -30,6 +34,8 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
     withAutopilot?: boolean;
     events?: InboxEvent[];
     rt?: WorkspaceRuntime;
+    effectiveEnabled?: (userEnabled: boolean) => boolean;
+    strictGate?: RequestHandler;
   }) {
     const u = gh(901);
     const evId = computePrEventId('ws-1', 's-merged', u);
@@ -72,11 +78,19 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
     const archiveSession = vi.fn(async () => ({ ok: true as const }));
     const unarchiveSession = vi.fn(async () => ({ ok: true as const }));
     let configEnabled = opts?.enabled ?? false;
+    const effectiveEnabled = opts?.effectiveEnabled ?? ((v: boolean) => v);
+    const strictGateCalls = vi.fn();
+    const strictGate: RequestHandler =
+      opts?.strictGate ??
+      ((req, res, next) => {
+        strictGateCalls(req, res, next);
+        next();
+      });
     const app = express();
     app.use(express.json());
     const handle = registerInboxAgentRoutes(app, {
       runtimeToken: 'tok',
-      strictGate: (_req, _res, next) => next(),
+      strictGate,
       events: () => events,
       config: () => ({
         env: { K: 'sec' },
@@ -115,7 +129,7 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
         : {
             autopilot: {
               getConfig: () => ({
-                enabled: configEnabled,
+                enabled: effectiveEnabled(configEnabled),
                 intervalMs: 60_000,
                 settleMs: 120_000,
                 maxActionsPerTick: 10,
@@ -154,7 +168,7 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
         },
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
-    return { req, handle, archiveSession, unarchiveSession };
+    return { req, handle, archiveSession, unarchiveSession, strictGateCalls };
   }
 
   it('enforces primary credential, strict body validation, fail-closed 503/500, and end-to-end toggle + auto-archive + undo anti-bounce', async () => {
@@ -177,7 +191,7 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
       .fn<(enabled: boolean) => Promise<void>>()
       .mockRejectedValueOnce(new Error('EACCES'))
       .mockResolvedValue(undefined);
-    const { req, handle, archiveSession } = await start({
+    const { req, handle, archiveSession, strictGateCalls } = await start({
       enabled: false,
       persistEnabled: persist,
     });
@@ -226,5 +240,44 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
     expect(undoRes.status).toBe(200);
     expect((await handle.autopilot!.runTick()).length).toBe(0);
     expect(archiveSession).toHaveBeenCalledTimes(1);
+    expect(strictGateCalls).toHaveBeenCalled();
+  });
+
+  it('runs every inbox route behind strictGate and never persists when the gate rejects', async () => {
+    const persist = vi.fn(async () => undefined);
+    const gate = vi.fn((_req: Request, res: Response) => {
+      res.status(403).json({ error: 'blocked by strict gate' });
+    });
+    const blocked = await start({
+      enabled: false,
+      persistEnabled: persist,
+      strictGate: gate as unknown as RequestHandler,
+    });
+    const attempts: Array<[string, string, unknown]> = [
+      ['GET', '', undefined],
+      ['POST', '', { modelServiceId: 'gpt-4o-mini' }],
+      ['POST', '/execute', { actionIds: ['x'], confirmed: true }],
+      ['POST', '/undo', { executionId: 'x' }],
+      ['PATCH', '/autopilot', { enabled: true }],
+    ];
+    for (const [method, suffix, body] of attempts) {
+      expect((await blocked.req(method, suffix, body)).status).toBe(403);
+    }
+    expect(gate).toHaveBeenCalledTimes(attempts.length);
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it('returns 409 when higher-priority system settings keep autopilot disabled after PATCH', async () => {
+    const persist = vi.fn(async () => undefined);
+    const { req, handle } = await start({
+      enabled: false,
+      persistEnabled: persist,
+      effectiveEnabled: () => false,
+    });
+    const res = await req('PATCH', '/autopilot', { enabled: true });
+    expect(res.status).toBe(409);
+    expect((await (await req('GET', '')).json()).autopilot.enabled).toBe(false);
+    expect(await handle.autopilot!.runTick()).toEqual([]);
+    expect(persist).toHaveBeenCalledWith(true);
   });
 });

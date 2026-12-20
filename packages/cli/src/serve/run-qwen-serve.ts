@@ -6160,6 +6160,7 @@ async function runQwenServeImpl(
       key: string,
       value: unknown,
       assertGenerationOpen?: () => void,
+      options?: { throwOnWriteFailure?: boolean },
     ) =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
@@ -6181,7 +6182,7 @@ async function runQwenServeImpl(
             assertGenerationOpen,
           );
         } else {
-          fresh.setValue(scope, key, value, assertGenerationOpen);
+          fresh.setValue(scope, key, value, assertGenerationOpen, options);
         }
         bumpVoiceCacheVersion();
         return fresh;

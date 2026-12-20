@@ -50,26 +50,30 @@ Slice 0+1（#21175）与 P1（#21343）已经补齐了 Layer 0 确定性去噪�
     1. 审计账本中存在 `(eventId, eventVersion)` 对应且 `status === 'undone'` 的 `archive_session` 记录；或
     2. 同一 `(workspaceId, sessionId)` 最新一条处于 `'succeeded' | 'undone'` 的 `archive_session` 记录为 `status === 'undone'`。
   - 该抑制仅作用于 Autopilot，永不阻塞用户手动点击 `POST /daemon/inbox/agent/execute`；若用户之后手动归档并成功，最新一条记录变为 `'succeeded'`。
-  - 对 `source === 'autopilot'` 的候选动作，`executeOne()` 在持有按目标 `inFlightTargets` 锁期间还会再次复核 `isAutopilotSuppressed`，彻底关闭 `inspect()` 与并发 `undo()` 之间的 TOCTOU 窗口。
+  - 对 `source === 'autopilot'` 的候选动作，`executeOne()` 在持有按目标 `inFlightTargets` 锁期间复核 `isAutopilotSuppressed`，并调用 `revalidateAutopilotCandidate` 以最新事件、全新运行时 inspector 与 Layer 0 `clusterInboxEvents` 资格复核，避免批量检查后续会话期间已失效的候选凭旧缓存被归档（证据变化或读取失败一律 fail-closed 跳过）。
+  - 审计账本裁剪（`maxAuditEntries`）优先保留 `status === 'undone'` 撤销墓碑，避免持续失败的自动尝试挤掉撤销防回弹保护。
 
 ### 3. 后台 Autopilot 调度器（`packages/cli/src/serve/inbox/autopilot.ts`）
 
 `createInboxAutopilot(deps)` 运行单飞互斥的后台循环：
 
-1. `start()` 复用 daemon 启动期已读取的 `liveSettingsAtBoot` 快照（启动零额外读盘、兼容 standby 配置不可读场景）；后续 `status()`、`setEnabled()`、`runTick()` 通过 `deps.getConfig()` 以 fail-closed 方式实时读取操作者配置（自动钳制到合法边界），且 `status()` 会在外部修改 `settings.json` 翻转 `enabled` 时同步启/停定时器。
-2. `start()` 时若 `enabled` 为 `true`，以 `setTimeout(..., intervalMs).unref()` 安排首次扫描（不阻止 Node 进程退出）。
+1. `start()` 复用 daemon 启动期已读取的 `liveSettingsAtBoot` 快照（启动零额外读盘、兼容 standby 配置不可读场景）；后续 `status()`、`setEnabled()`、定时器唤醒与 `runTick()` 通过 `deps.getConfig()` 以 fail-closed 方式实时读取有效配置（自动钳制到合法边界），不再保存任何遮蔽落盘配置的请求期覆盖值。
+2. `start()` 始终武装单个 `setTimeout(..., intervalMs).unref()` 观察定时器（不阻止 Node 进程退出）：`enabled` 为 `true` 时唤醒后执行一轮扫描；`enabled` 为 `false` 时仅重读有效配置并重新排程，因此操作者运行中直接修改用户 `settings.json` 即可在下一周期热启用/热停用 Autopilot，无需重启或调用 PATCH。
 3. 每轮 `runTick()`：
    - 单飞守卫：正在执行、已禁用或已停止时直接跳过。
    - 经 `dedupeInboxEvents(deps.events())` 读取当前去重事件。
    - 会话级 fail-closed 保护：若同一 `(workspaceId, sessionId)` 存在任何非良性兄弟事件（`pr_merged_cleanup`、`turn_completed`、`sub_session_completed`、`session_idle_resident` 之外的一切事件——含 `turn_errored`、`sub_session_failed`、`background_running`、`pr_attention`、`pr_ready_to_merge`、交互阻塞或未知未来类型）或存在距今不足 `settleMs` 的近期事件，本轮整会话跳过。
-   - 将剩余受信任且未被 `isAutopilotSuppressed` 抑制的 `pr_merged_cleanup` 事件按 `(workspaceId, sessionId)` 分组。
-   - 逐目标调用 `deps.createInspector`/`deps.inspect`（响应 `AbortSignal`），逐目标交由 `clusterInboxEvents` 完整复用全部 Layer 0 安全闸门（`state === 'idle'`、`watching === false`、`!sessionHasOpenPr`、唯一已合并 PR 证据、`!hasWorktree || worktreeRemoved === true`），`inspect` 返回后复核 `isAutopilotSuppressed`，采用独立 `auto:` 前缀 `actionId` 命名空间避免覆盖用户待执行的手动计划，凑满 `maxActionsPerTick` 条候选后立即停止继续扫描。
-   - 以 `source: 'autopilot'` 登记到共享执行器并调用 `executor.execute({ actionIds, confirmed: true })`。
-   - `autoArchivedCount` 改为每次 `status()` 从 `executor.listAudit()` 实时派生（统计 `source === 'autopilot' && kind === 'archive_session' && status === 'succeeded'`），撤销后即时递减且与重启后口径完全一致。
-   - 若仍启用且未停止，重新排程下一轮定时器；轮次异常时经 `onLog` 记录脱敏错误名并对外保持泛化 `lastError`。
+   - 将剩余受信任、未被退避且未被 `isAutopilotSuppressed` 抑制的 `pr_merged_cleanup` 事件按 `(workspaceId, sessionId)` 分组。
+   - 逐目标调用 `deps.createInspector`/`deps.inspect`（响应 `AbortSignal`），逐目标交由 `clusterInboxEvents` 完整复用全部 Layer 0 安全闸门（`state === 'idle'`、`watching === false`、`!sessionHasOpenPr`、唯一已合并 PR 证据、`!hasWorktree || worktreeRemoved === true`），`inspect` 返回后复核 `isAutopilotSuppressed`，采用独立 `auto:` 前缀 `actionId` 命名空间避免覆盖用户待执行的手动计划，标题在事件摘要含 PR 号时写入 `Auto-archive merged session (#N)`，凑满 `maxActionsPerTick` 条候选后立即停止继续扫描。
+   - 以 `source: 'autopilot'` 登记到共享执行器并调用 `executor.execute({ actionIds, confirmed: true })`；执行器在按目标锁内用最新证据再次复核资格。
+   - 对 `failed` 结果按 `(workspaceId, sessionId)` 退避（`intervalMs * (failures + 1)`，连续失败步数上限 10，非失败结果清零），避免单个持续失败目标占满 `maxActionsPerTick` 饿死其他合格会话。
+   - `autoArchivedCount` 每次 `status()` 从 `executor.listAudit()` 实时派生（统计 `source === 'autopilot' && kind === 'archive_session' && status === 'succeeded'`），撤销后即时递减且与重启后口径完全一致。
+   - 若仍处于启动状态则重排下一轮观察定时器；轮次异常时经 `onLog` 记录脱敏错误名并对外保持泛化 `lastError`。
 4. `setEnabled(enabled: boolean)`：
    - 内部串行化防并发竞态；若未提供 `deps.persistEnabled` 则 fail-closed 抛 `503`。
-   - **先** `await deps.persistEnabled(enabled)` 落盘用户级 `settings.json`，成功后才翻转内存态并启/停定时器；落盘失败保持原状态不变。
+   - **先** 经严格持久化路径（`persistSetting(..., { throwOnWriteFailure: true })`）落盘用户级 `settings.json`；写入失败（如 JSONC 文件不可写）直接报错且不改变内存态或定时器。
+   - 落盘后重新读取有效合并配置并校验 `effective.enabled === enabled`；若被系统级配置覆盖或写入未生效导致不一致，抛 `409` 明确报错而不是返回成功或强设覆盖值。不保存任何覆盖字段。
+   - `true -> false` 时中止在途轮次；unref 观察定时器保持武装以感知后续外部配置修改。
 5. `stop()`：标记停止、清理定时器、中止在途 `AbortController` 并等待在途轮次结束（接入 `serveAppLifecycle.addAppDrain`）。
 
 ### 4. HTTP 与 TypeScript SDK 契约
@@ -79,17 +83,18 @@ Slice 0+1（#21175）与 P1（#21343）已经补齐了 Layer 0 确定性去噪�
   - `audit` 条目可选包含 `source?: 'manual' | 'autopilot'`。
 - `PATCH /daemon/inbox/agent/autopilot`（进程全局，主凭证 + `strictGate`，`Cache-Control: no-store`）：
   - 严格入参 `z.strictObject({ enabled: z.boolean() })`。
-  - 成功返回 `200 { autopilot }`；入参非法 `400`；缺主凭证 `403`；Autopilot 或用户设置持久化不可用 `503`；写盘失败 `500`。
+  - 成功返回 `200 { autopilot }`；入参非法 `400`；缺主凭证 `403`；落盘设置未改变有效启用态（系统级覆盖或写入被拒）返回 `409`；Autopilot 或用户设置持久化不可用 `503`；写盘失败 `500`。
 - `packages/sdk-typescript`：
-  - 新增 `DaemonInboxAutopilotStatus`、`DaemonInboxAuditEntry.source`、`DaemonInboxAgentState.autopilot` 及 `DaemonClient.setInboxAutopilot(enabled, signal?)`。
+  - 新增 `DaemonInboxAutopilotStatus`、`DaemonInboxAuditEntry.source`、`DaemonInboxAgentState.autopilot` 及 `DaemonClient.setInboxAutopilot({ enabled: boolean }, signal?)`。
 
 ### 5. Web Shell UI（`packages/web-shell/client/components/event-inbox/`）
 
 - 在 `InboxAgent.tsx` 顶部单行栏位中（不增加独立占屏横幅）：
   - 当服务端返回 `autopilot` 时渲染紧凑的 `Autopilot` 开关按钮（带 `aria-pressed`），开启或有自动归档记录时同行展示紧凑计数。
-  - 点击调用 `client.setInboxAutopilot(!enabled)`，带防重入锁与失败内联提示。
+  - 点击调用 `client.setInboxAutopilot({ enabled: !status.enabled }, signal)`，带防重入锁与失败内联提示。
+  - `useInboxAgent` 在 `models: []` 时仍保留 `audit` 与 `autopilot`（无可用模型时隐藏模型分析控件，但自动归档管理与一键撤销仍可用）；`applyUndo` 在父级同步更新审计与 `autoArchivedCount`，关闭/重新打开助手后计数仍一致；`refresh()` 重新拉取 `GET /daemon/inbox/agent`，`EventInboxPanel` 每次打开 Inbox Agent 时调用。
 - 在“已执行记录（Audit）”中：
-  - `source === 'autopilot'` 的记录展示紧凑 `Auto` 徽章，与既有的一键 `Undo` 按钮无缝配合。
+  - `source === 'autopilot'` 的记录展示紧凑 `Auto` 徽章，与既有的一键 `Undo` 按钮无缝配合，并补充工作区/会话标识便于区分同批记录；标题在可用时带 PR 号。
 - 在 `event-inbox-messages.ts` 补齐 5 种语言（EN / ZH / ZH-TW / RU / AR）文案。
 
 ## 验证计划
@@ -97,8 +102,9 @@ Slice 0+1（#21175）与 P1（#21343）已经补齐了 Layer 0 确定性去噪�
 1. 单元测试：
    - `packages/settings`：配置边界与 `WORKSPACE_RESTRICTED_SETTINGS` 覆盖。
    - `packages/cli/src/serve/inbox/executor.test.ts`：`source` 落盘恢复与 `isAutopilotSuppressed`（撤销、重启保持、手动重归档）。
-   - `packages/cli/src/serve/inbox/autopilot.test.ts`：默认关闭、冷却期、全部 Layer 0 安全闸门（活跃 worktree / Open PR / 忙 / 监听 / 非受信任跳过）、单轮上限、单飞互斥、撤销防回弹、写盘失败 fail-closed、`stop()` 零定时器泄漏。
-   - `packages/cli/src/serve/routes/inbox-agent.autopilot.test.ts`：`GET` 返回 `autopilot` 状态、`PATCH /autopilot` 鉴权/入参/落盘/503/500。
+   - `packages/cli/src/serve/inbox/autopilot.test.ts`：默认关闭、冷却期、全部 Layer 0 安全闸门（活跃 worktree / Open PR / 忙 / 监听 / 非受信任跳过）、单轮上限、单飞互斥、外部配置热启用/热停用、撤销防回弹、写盘失败 fail-closed、系统级覆盖 409、失败退避轮转、执行期资格复核、`stop()` 零定时器泄漏。
+   - `packages/cli/src/serve/inbox/executor.test.ts` 与 `executor.autopilot.test.ts`：`source` 落盘恢复、`isAutopilotSuppressed`、锁内 `revalidateAutopilotCandidate`、审计裁剪保留 `undone` 墓碑。
+   - `packages/cli/src/serve/routes/inbox-agent.autopilot.test.ts`：`GET` 返回 `autopilot` 状态、`PATCH /autopilot` 鉴权/入参/strictGate/落盘/503/500/409。
    - `packages/sdk-typescript/test/unit/DaemonClient.inbox-agent.test.ts`：`autopilot` 与 `audit[].source` 解析及 `setInboxAutopilot` 请求。
-   - `packages/web-shell/client/components/event-inbox/InboxAutopilotControl.test.tsx`：顶栏 Autopilot 开关、防连点、报错提示、`Auto` 审计徽章 + Undo（含顶栏计数联动）、旧版省略 `autopilot` 兼容。
+   - `packages/web-shell/client/components/event-inbox/InboxAutopilotControl.test.tsx`：顶栏 Autopilot 开关、防连点、报错提示、`Auto` 审计徽章 + Undo（含父级计数同步与重新打开刷新）、`models: []` 保留自动归档入口、可区分目标元数据、旧版省略 `autopilot` 兼容。
 2. 全量 `npm run build && npm run typecheck`、全部静态/棘轮/测试体积门禁、多轮无方向与对抗审计，以及本地真实编译环境端到端验证（编译后 `packages/cli/dist` Express + 真实用户 `settings.json` 持久化 + `0600` 审计 + 撤销防回弹 + 真实 Playwright headless Chromium 加载 `packages/web-shell/dist`）。

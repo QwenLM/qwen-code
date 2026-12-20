@@ -7,6 +7,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createInboxAutopilot,
+  createInboxAutopilotTargetValidator,
   resolveInboxAutopilotConfig,
   type InboxAutopilotConfig,
 } from './autopilot.js';
@@ -70,6 +71,9 @@ describe('createInboxAutopilot', () => {
       sessionId: string,
     ) => Promise<{ ok: true } | { ok: false; reason: string }>;
     inspect?: Parameters<typeof createInboxAutopilot>[0]['inspect'];
+    revalidateAutopilotCandidate?: Parameters<
+      typeof createInboxActionExecutor
+    >[0]['revalidateAutopilotCandidate'];
   }) {
     let currentTime = 500_000;
     const now = opts?.now ?? (() => currentTime);
@@ -89,6 +93,9 @@ describe('createInboxAutopilot', () => {
       archiveSession,
       unarchiveSession,
       dispatchPrompt,
+      ...(opts?.revalidateAutopilotCandidate
+        ? { revalidateAutopilotCandidate: opts.revalidateAutopilotCandidate }
+        : {}),
     });
     const config: Partial<InboxAutopilotConfig> = {
       enabled: true,
@@ -119,7 +126,14 @@ describe('createInboxAutopilot', () => {
       });
     const autopilot = createInboxAutopilot({
       getConfig: () => config,
-      ...(opts?.persistEnabled ? { persistEnabled: opts.persistEnabled } : {}),
+      ...(opts?.persistEnabled
+        ? {
+            persistEnabled: async (enabled: boolean) => {
+              await opts.persistEnabled!(enabled);
+              config.enabled = enabled;
+            },
+          }
+        : {}),
       events: () => events,
       trustedWorkspaceIds: () => trusted,
       inspect,
@@ -407,31 +421,6 @@ describe('createInboxAutopilot', () => {
     expect(onStatus.enabled).toBe(true);
     expect(onStatus.nextTickAt).toBeDefined();
 
-    // External settings edit still takes effect after a UI toggle and reconciles timers
-    let extEnabled = false;
-    const extAutopilot = createInboxAutopilot({
-      getConfig: () => ({ enabled: extEnabled, intervalMs: 15_000 }),
-      persistEnabled: async (next) => {
-        extEnabled = next;
-      },
-      events: () => [],
-      trustedWorkspaceIds: () => new Set(['w1']),
-      inspect: async () => undefined,
-      executor: setup().executor,
-    });
-    extAutopilot.start();
-    expect(extAutopilot.status().nextTickAt).toBeUndefined();
-    extEnabled = true;
-    expect(extAutopilot.status()).toMatchObject({
-      enabled: true,
-      nextTickAt: expect.any(Number),
-    });
-    extEnabled = false;
-    const extOff = extAutopilot.status();
-    expect(extOff.enabled).toBe(false);
-    expect(extOff.nextTickAt).toBeUndefined();
-    await extAutopilot.stop();
-
     // Single-flight: concurrent runTick calls share one in-flight execution,
     // and bounded inspection stops after reaching maxActionsPerTick (2 of 5)
     const p1 = autopilot.runTick();
@@ -602,5 +591,361 @@ describe('createInboxAutopilot', () => {
     await flying;
     expect(rearm.autopilot.status().nextTickAt).toBeDefined();
     await rearm.autopilot.stop();
+  });
+
+  it('hot-enables and hot-disables via external settings edits through the always-armed watcher', async () => {
+    vi.useFakeTimers();
+    const extEvents = [
+      mkEvent({
+        id: 'ext-1',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'w1',
+        sessionId: 's-ext',
+        occurredAt: 100_000,
+      }),
+    ];
+    let extEnabled = false;
+    const extArchive = vi.fn(async () => ({ ok: true as const }));
+    const extExec = createInboxActionExecutor({
+      now: () => 500_000,
+      getTrustedRuntime: (ws) => (ws === 'w1' ? { ws } : undefined),
+      isEventVersionCurrent: (id, ver) =>
+        extEvents.some((e) => e.id === id && e.version === ver),
+      isSessionIdle: async () => true,
+      hasActivePrWatch: async () => false,
+      archiveSession: extArchive,
+      unarchiveSession: async () => ({ ok: true as const }),
+      dispatchPrompt: async () => ({ ok: true as const }),
+    });
+    const extAutopilot = createInboxAutopilot({
+      initialConfig: { enabled: false, intervalMs: 15_000 },
+      getConfig: () => ({ enabled: extEnabled, intervalMs: 15_000 }),
+      events: () => extEvents,
+      trustedWorkspaceIds: () => new Set(['w1']),
+      inspect: async ({ workspaceId, sessionId }) =>
+        mkEv({
+          workspaceId,
+          sessionId,
+          hasWorktree: false,
+          prs: [
+            mkPr('ext-1', {
+              number: 400,
+              url: gh(400),
+              status: 'clear',
+              signal: 'merged',
+            }),
+          ],
+        }),
+      executor: extExec,
+      now: () => 500_000,
+    });
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+    };
+    extAutopilot.start();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flushMicrotasks();
+    expect(extArchive).not.toHaveBeenCalled();
+    extEnabled = true;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flushMicrotasks();
+    expect(extArchive).toHaveBeenCalledTimes(1);
+    expect(extAutopilot.status().autoArchivedCount).toBe(1);
+    extEnabled = false;
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flushMicrotasks();
+    expect(extArchive).toHaveBeenCalledTimes(1);
+    await extAutopilot.stop();
+  });
+
+  it('rejects setEnabled with 409 when effective config stays overridden and fails closed when re-read throws', async () => {
+    vi.useFakeTimers();
+    const events = [
+      mkEvent({
+        id: 'ov-1',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'w1',
+        sessionId: 's-ov',
+        occurredAt: 100_000,
+      }),
+    ];
+    const archive = vi.fn(async () => ({ ok: true as const }));
+    const executor = createInboxActionExecutor({
+      now: () => 500_000,
+      getTrustedRuntime: (ws) => (ws === 'w1' ? { ws } : undefined),
+      isEventVersionCurrent: (id, ver) =>
+        events.some((e) => e.id === id && e.version === ver),
+      isSessionIdle: async () => true,
+      hasActivePrWatch: async () => false,
+      archiveSession: archive,
+      unarchiveSession: async () => ({ ok: true as const }),
+      dispatchPrompt: async () => ({ ok: true as const }),
+    });
+    let writes = 0;
+    const overridden = createInboxAutopilot({
+      initialConfig: { enabled: false, intervalMs: 15_000 },
+      getConfig: () => ({ enabled: false, intervalMs: 15_000 }),
+      persistEnabled: async () => {
+        writes += 1;
+      },
+      events: () => events,
+      trustedWorkspaceIds: () => new Set(['w1']),
+      inspect: async ({ workspaceId, sessionId }) =>
+        mkEv({
+          workspaceId,
+          sessionId,
+          hasWorktree: false,
+          prs: [
+            mkPr('ov-1', {
+              number: 600,
+              url: gh(600),
+              status: 'clear',
+              signal: 'merged',
+            }),
+          ],
+        }),
+      executor,
+      now: () => 500_000,
+    });
+    overridden.start();
+    await expect(overridden.setEnabled(true)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(writes).toBe(1);
+    expect(overridden.status().enabled).toBe(false);
+    await vi.advanceTimersByTimeAsync(15_000);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(archive).not.toHaveBeenCalled();
+    await overridden.stop();
+
+    const unreadable = createInboxAutopilot({
+      getConfig: () => {
+        throw new Error('settings unavailable');
+      },
+      persistEnabled: async () => undefined,
+      events: () => events,
+      trustedWorkspaceIds: () => new Set(['w1']),
+      inspect: async () => undefined,
+      executor,
+    });
+    await expect(unreadable.setEnabled(false)).rejects.toMatchObject({
+      status: 409,
+    });
+  });
+
+  it('backs off a persistently failing target so eligible sessions still run within maxActionsPerTick', async () => {
+    let nowMs = 500_000;
+    const events = ['s-a', 's-b', 's-c'].map((sessionId, i) =>
+      mkEvent({
+        id: `f-${i}`,
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'w1',
+        sessionId,
+        occurredAt: 100_000,
+      }),
+    );
+    let aFailures = 0;
+    const archiveSession = vi.fn(async (_rt: unknown, sessionId: string) => {
+      if (sessionId === 's-a' && aFailures < 2) {
+        aFailures += 1;
+        return { ok: false as const, reason: 'locked' };
+      }
+      const archivedIndex = events.findIndex(
+        (event) => event.sessionId === sessionId,
+      );
+      if (archivedIndex >= 0) events.splice(archivedIndex, 1);
+      return { ok: true as const };
+    });
+    const { autopilot } = setup({
+      config: { enabled: true, intervalMs: 60_000, maxActionsPerTick: 1 },
+      events,
+      archiveSession,
+      now: () => nowMs,
+    });
+    const results: Array<[string, string]> = [];
+    for (const step of [0, 60_000, 60_000, 60_000, 120_000]) {
+      nowMs += step;
+      const [result] = await autopilot.runTick();
+      results.push([result!.sessionId, result!.status]);
+    }
+    expect(results).toEqual([
+      ['s-a', 'failed'],
+      ['s-b', 'succeeded'],
+      ['s-a', 'failed'],
+      ['s-c', 'succeeded'],
+      ['s-a', 'succeeded'],
+    ]);
+    expect(archiveSession.mock.calls.map((call) => call[1])).toEqual([
+      's-a',
+      's-b',
+      's-a',
+      's-c',
+      's-a',
+    ]);
+  });
+
+  it('revalidates autopilot candidates inside the executor lock with fresh evidence', async () => {
+    const events = [
+      mkEvent({
+        id: 'rv-a',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'w1',
+        sessionId: 's-a',
+        summary: 'Pull request merged #500',
+        occurredAt: 100_000,
+      }),
+      mkEvent({
+        id: 'rv-b',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'w1',
+        sessionId: 's-b',
+        summary: 'Pull request merged #501',
+        occurredAt: 100_000,
+      }),
+    ];
+    let aWatching = false;
+    const liveEvidence = async (target: {
+      workspaceId: string;
+      sessionId: string;
+    }) => {
+      const prNumber = target.sessionId === 's-a' ? 500 : 501;
+      const eventId = target.sessionId === 's-a' ? 'rv-a' : 'rv-b';
+      return mkEv({
+        workspaceId: target.workspaceId,
+        sessionId: target.sessionId,
+        hasWorktree: false,
+        ...(target.sessionId === 's-a' && aWatching ? { watching: true } : {}),
+        prs: [
+          mkPr(eventId, {
+            number: prNumber,
+            url: gh(prNumber),
+            status: 'clear',
+            signal: 'merged',
+          }),
+        ],
+      });
+    };
+    const validator = createInboxAutopilotTargetValidator({
+      events: () => events,
+      trustedWorkspaceIds: () => new Set(['w1']),
+      inspect: (target) =>
+        liveEvidence({
+          workspaceId: target.workspaceId,
+          sessionId: target.sessionId,
+        }),
+      now: () => 500_000,
+      settleMs: () => 120_000,
+    });
+    const archiveSession = vi.fn(async (_rt: unknown, _sessionId: string) => ({
+      ok: true as const,
+    }));
+    const { autopilot } = setup({
+      events,
+      archiveSession,
+      revalidateAutopilotCandidate: validator,
+      inspect: async (target) => {
+        if (target.sessionId === 's-b') aWatching = true;
+        return liveEvidence(target);
+      },
+    });
+    const results = await autopilot.runTick();
+    expect(results.map((r) => [r.sessionId, r.status])).toEqual([
+      ['s-a', 'skipped_stale'],
+      ['s-b', 'succeeded'],
+    ]);
+    expect(archiveSession).toHaveBeenCalledTimes(1);
+    expect(archiveSession.mock.calls[0]![1]).toBe('s-b');
+    expect(results[1]!.title).toBe('Auto-archive merged session (#501)');
+  });
+
+  it('rejects autopilot targets when watch, worktree, open PR, or sibling attention appears during batch checks', async () => {
+    for (const mutation of [
+      'watching',
+      'worktree',
+      'openPr',
+      'attention',
+    ] as const) {
+      const events = [
+        mkEvent({
+          id: 'mut-a',
+          kind: 'pr_merged_cleanup',
+          workspaceId: 'w1',
+          sessionId: 's-a',
+          summary: 'Pull request merged #700',
+          occurredAt: 100_000,
+        }),
+        mkEvent({
+          id: 'mut-b',
+          kind: 'pr_merged_cleanup',
+          workspaceId: 'w1',
+          sessionId: 's-b',
+          summary: 'Pull request merged #701',
+          occurredAt: 100_000,
+        }),
+      ];
+      let mutated = false;
+      const inspect = async (target: {
+        workspaceId: string;
+        sessionId: string;
+      }) => {
+        if (target.sessionId === 's-b') mutated = true;
+        const isA = target.sessionId === 's-a';
+        if (isA && mutated && mutation === 'attention') {
+          events.push(
+            mkEvent({
+              id: 'mut-att',
+              kind: 'pr_attention',
+              workspaceId: 'w1',
+              sessionId: 's-a',
+              summary: 'Pull request needs attention #700',
+              occurredAt: 100_000,
+            }),
+          );
+        }
+        const prNumber = isA ? 700 : 701;
+        return mkEv({
+          workspaceId: target.workspaceId,
+          sessionId: target.sessionId,
+          hasWorktree: isA && mutated && mutation === 'worktree',
+          ...(isA && mutated && mutation === 'openPr'
+            ? { hasOpenPr: true }
+            : {}),
+          ...(isA && mutated && mutation === 'watching'
+            ? { watching: true }
+            : {}),
+          prs: [
+            mkPr(isA ? 'mut-a' : 'mut-b', {
+              number: prNumber,
+              url: gh(prNumber),
+              status: 'clear',
+              signal: 'merged',
+            }),
+          ],
+        });
+      };
+      const validator = createInboxAutopilotTargetValidator({
+        events: () => events,
+        trustedWorkspaceIds: () => new Set(['w1']),
+        inspect,
+        now: () => 500_000,
+        settleMs: () => 120_000,
+      });
+      const archiveSession = vi.fn(
+        async (_rt: unknown, _sessionId: string) => ({ ok: true as const }),
+      );
+      const { autopilot } = setup({
+        events,
+        archiveSession,
+        revalidateAutopilotCandidate: validator,
+        inspect,
+      });
+      const results = await autopilot.runTick();
+      expect(results.map((r) => [r.sessionId, r.status])).toEqual([
+        ['s-a', 'skipped_stale'],
+        ['s-b', 'succeeded'],
+      ]);
+      expect(archiveSession).toHaveBeenCalledTimes(1);
+      expect(archiveSession.mock.calls[0]![1]).toBe('s-b');
+    }
   });
 });

@@ -10,6 +10,8 @@ import { z } from 'zod';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import {
   createInboxAutopilot,
+  createInboxAutopilotTargetValidator,
+  resolveInboxAutopilotConfig,
   type InboxAutopilotConfig,
   type InboxAutopilotHandle,
 } from '../inbox/autopilot.js';
@@ -135,21 +137,48 @@ export function registerInboxAgentRoutes(
     if (authorized(req)) next();
     else res.status(403).json({ error: 'Primary daemon credential required' });
   };
-  const executor = createInboxActionExecutor(
-    deps.executorDeps ?? createFailClosedExecutorDeps(deps.events),
-  );
+  const trustedWorkspaceIds = () =>
+    new Set(
+      deps.registry
+        .list()
+        .filter((r) => r.trusted)
+        .map((r) => r.workspaceId),
+    );
+  const baseExecutorDeps =
+    deps.executorDeps ?? createFailClosedExecutorDeps(deps.events);
+  const validateAutopilotTarget = createInboxAutopilotTargetValidator({
+    events: deps.events,
+    trustedWorkspaceIds,
+    inspect: (target) => {
+      const freshEvents = dedupeInboxEvents(deps.events());
+      const inspect = createInboxRuntimeInspector(
+        deps.registry,
+        () => freshEvents as readonly InboxEvent[],
+        deps.inspectorOptions,
+      );
+      return inspect(target);
+    },
+    now: () => {
+      const autopilotNow = deps.autopilot?.now;
+      if (autopilotNow) return autopilotNow();
+      const executorNow = deps.executorDeps?.now;
+      if (executorNow) return executorNow();
+      return Date.now();
+    },
+    settleMs: () =>
+      resolveInboxAutopilotConfig(deps.autopilot?.getConfig()).settleMs,
+  });
+  const executor = createInboxActionExecutor({
+    ...baseExecutorDeps,
+    revalidateAutopilotCandidate:
+      baseExecutorDeps.revalidateAutopilotCandidate ?? validateAutopilotTarget,
+  });
   const autopilot = deps.autopilot
     ? createInboxAutopilot({
         ...deps.autopilot,
         now: deps.autopilot.now ?? deps.executorDeps?.now,
         events: deps.events,
-        trustedWorkspaceIds: () =>
-          new Set(
-            deps.registry
-              .list()
-              .filter((r) => r.trusted)
-              .map((r) => r.workspaceId),
-          ),
+        trustedWorkspaceIds,
         createInspector: (tickEvents) =>
           createInboxRuntimeInspector(
             deps.registry,

@@ -653,8 +653,9 @@ describe('createInboxActionExecutor', () => {
     await run(after, ['a4']);
     eq(
       after.listAudit().map((e) => e.actionId),
-      ['a4', 'a3', 'a2'],
+      ['a4', 'a3', 'a1'],
     );
+    eq(after.listAudit()[2].status, 'undone');
     const bad = {
       version: 1,
       entries: [

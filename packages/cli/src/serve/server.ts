@@ -3213,6 +3213,8 @@ export function createServeApp(
                   SettingScope.User,
                   'serve.inboxAutopilot.enabled',
                   enabled,
+                  undefined,
+                  { throwOnWriteFailure: true },
                 );
               },
             }

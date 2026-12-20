@@ -50,28 +50,31 @@ Invalid or out-of-range values fall back safely to clamped/default values in `re
     1. Any persisted `archive_session` audit entry for `(eventId, eventVersion)` has `status === 'undone'`, **or**
     2. The newest `archive_session` audit entry for `(workspaceId, sessionId)` with `status === 'succeeded' || status === 'undone'` has `status === 'undone'`.
   - Manual execution (`POST /daemon/inbox/agent/execute`) is never blocked by this predicate; if the user later manually archives the session successfully, the newest entry becomes `'succeeded'`.
-  - For candidates with `source === 'autopilot'`, `executeOne()` also re-checks `isAutopilotSuppressed` inside the per-target `inFlightTargets` lock so a concurrent `undo()` during inspection cannot be overwritten by a racing tick.
+  - For candidates with `source === 'autopilot'`, `executeOne()` re-checks `isAutopilotSuppressed` and invokes `revalidateAutopilotCandidate` inside the per-target `inFlightTargets` lock (using fresh events, a fresh runtime inspector, and Layer 0 `clusterInboxEvents` eligibility) so batches invalidated while later sessions are inspected are skipped fail-closed instead of archived from stale tick caches.
+  - Audit ledger trimming (`maxAuditEntries`) preserves `status === 'undone'` tombstones from eviction first, so repeated failed autopilot attempts cannot silently erase undo anti-bounce protection.
 
 ### 3. Background Autopilot Scheduler (`packages/cli/src/serve/inbox/autopilot.ts`)
 
 `createInboxAutopilot(deps)` runs an isolated single-flight loop:
 
-1. Reuses the daemon's boot-time `liveSettingsAtBoot` snapshot on `start()` (zero extra startup disk reads and tolerant of unreadable standby settings), then reads live operator config via `deps.getConfig()` fail-closed (clamped to schema bounds) on subsequent `status()`, `setEnabled()`, and `runTick()` calls; `status()` reconciles timer state when external edits to `settings.json` flip `enabled`.
-2. On `start()`, if `enabled` is `true`, schedules the first tick via `setTimeout(..., intervalMs).unref()` (never keeping the Node process alive on exit).
+1. Reuses the daemon's boot-time `liveSettingsAtBoot` snapshot on `start()` (zero extra startup disk reads and tolerant of unreadable standby settings), then reads live operator config via `deps.getConfig()` fail-closed (clamped to schema bounds) on subsequent `status()`, `setEnabled()`, timer wakes, and `runTick()` calls. No request-time override shadows persisted settings.
+2. On `start()`, always arms a single `setTimeout(..., intervalMs).unref()` watcher (never keeping the Node process alive on exit). When `enabled` is `true` the watcher runs a tick; when `false` it only re-reads the effective config and re-arms, so operator edits to user `settings.json` hot-enable or hot-disable Autopilot on the next interval without a daemon restart or PATCH.
 3. On each tick (`runTick()`):
    - Single-flight guard: skips if already running, disabled, or stopped.
    - Reads deduplicated events via `dedupeInboxEvents(deps.events())`.
    - Fails closed at the session level: any `(workspaceId, sessionId)` that has a non-benign sibling event (anything outside `pr_merged_cleanup`, `turn_completed`, `sub_session_completed`, `session_idle_resident` — including `turn_errored`, `sub_session_failed`, `background_running`, `pr_attention`, `pr_ready_to_merge`, interaction blockers, or unknown future kinds) or any event newer than `settleMs` is blocked for that tick.
-   - Pre-filters remaining `pr_merged_cleanup` events to trusted `workspaceId` (`deps.trustedWorkspaceIds()`), valid `sessionId`, and `!deps.executor.isAutopilotSuppressed(...)`, grouped by `(workspaceId, sessionId)`.
-   - Inspects targets one by one via `deps.createInspector`/`deps.inspect` (honoring `AbortSignal`), runs `clusterInboxEvents` per target to reuse every Layer 0 safety gate (`state === 'idle'`, `watching === false`, `!sessionHasOpenPr`, unique merged PR evidence, `!hasWorktree || worktreeRemoved === true`), re-checks `isAutopilotSuppressed`, uses a disjoint `auto:` `actionId` namespace so pending manual plans are never evicted, and stops inspecting as soon as `maxActionsPerTick` candidates are collected.
-   - Registers candidates with `source: 'autopilot'` and runs `executor.execute({ actionIds, confirmed: true })`.
+   - Pre-filters remaining `pr_merged_cleanup` events to trusted `workspaceId` (`deps.trustedWorkspaceIds()`), valid `sessionId`, non-backed-off targets, and `!deps.executor.isAutopilotSuppressed(...)`, grouped by `(workspaceId, sessionId)`.
+   - Inspects targets one by one via `deps.createInspector`/`deps.inspect` (honoring `AbortSignal`), runs `clusterInboxEvents` per target to reuse every Layer 0 safety gate (`state === 'idle'`, `watching === false`, `!sessionHasOpenPr`, unique merged PR evidence, `!hasWorktree || worktreeRemoved === true`), re-checks `isAutopilotSuppressed`, uses a disjoint `auto:` `actionId` namespace so pending manual plans are never evicted, titles entries with the event's PR number when available (`Auto-archive merged session (#N)`), and stops inspecting as soon as `maxActionsPerTick` candidates are collected.
+   - Registers candidates with `source: 'autopilot'` and runs `executor.execute({ actionIds, confirmed: true })`; the executor re-validates each candidate with fresh evidence inside its per-target lock.
+   - Backs off per target `(workspaceId, sessionId)` after `failed` results (`intervalMs * (failures + 1)`, capped at 10 consecutive failure steps, cleared on any non-failed outcome) so a persistently failing session cannot monopolize `maxActionsPerTick` and starve eligible sessions.
    - Derives `autoArchivedCount` live from `executor.listAudit()` (active entries with `source === 'autopilot' && kind === 'archive_session' && status === 'succeeded'`), so undo decrements it immediately and restarts remain consistent.
-   - Re-arms the next timer only if still enabled and not stopped; logs sanitized error names via `onLog` if a tick throws while keeping `lastError` generic.
+   - Re-arms the next watcher timer when still started; logs sanitized error names via `onLog` if a tick throws while keeping `lastError` generic.
 4. `setEnabled(enabled: boolean)`:
    - Serialized via an internal toggle promise so concurrent requests cannot race on settings persistence or timer state.
    - If `deps.persistEnabled` is absent, throws `503` fail-closed.
-   - Awaits `deps.persistEnabled(enabled)` **before** mutating memory state; on error, memory state and running timer remain untouched.
-   - When flipping `false -> true`, arms the scheduler immediately (next tick scheduled at `intervalMs`); when flipping `true -> false`, cancels any pending timer and aborts any in-flight tick cleanly.
+   - Awaits strict persistence (`persistSetting(..., { throwOnWriteFailure: true })`) **before** mutating memory state; a rejected write (e.g. unwritable JSONC user file) throws and leaves memory state and timers untouched.
+   - Re-reads the effective merged config after persistence and verifies `effective.enabled === enabled`; a mismatch (e.g. system-scope `serve.inboxAutopilot.enabled=false` overriding the user write) throws `409` instead of returning success or forcing an override. No override is stored.
+   - When `true -> false` it aborts any in-flight tick; the unref watcher remains armed to observe future external settings edits.
 5. `stop()`: marks stopped, clears pending timer, aborts any in-flight tick, and awaits settlement cleanly (wired into `serveAppLifecycle.addAppDrain`).
 
 ### 4. HTTP & TypeScript SDK Contract
@@ -81,17 +84,18 @@ Invalid or out-of-range values fall back safely to clamped/default values in `re
   - `audit` entries optionally include `source?: 'manual' | 'autopilot'`.
 - `PATCH /daemon/inbox/agent/autopilot` (process-global, primary operator credential + `strictGate`, `Cache-Control: no-store`):
   - Strict body `z.strictObject({ enabled: z.boolean() })`.
-  - Returns `200 { autopilot }` on success; `400` on invalid payload; `403` without primary credential; `503` if autopilot or user-settings persistence is unavailable; `500` if persisting user settings fails.
+  - Returns `200 { autopilot }` on success; `400` on invalid payload; `403` without primary credential; `409` if the persisted setting does not change the effective enabled state (higher-priority system override or rejected write); `503` if autopilot or user-settings persistence is unavailable; `500` if persisting user settings fails.
 - `packages/sdk-typescript`:
-  - Adds `DaemonInboxAutopilotStatus`, `DaemonInboxAuditEntry.source`, `DaemonInboxAgentState.autopilot`, and `DaemonClient.setInboxAutopilot(enabled, signal?)`.
+  - Adds `DaemonInboxAutopilotStatus`, `DaemonInboxAuditEntry.source`, `DaemonInboxAgentState.autopilot`, and `DaemonClient.setInboxAutopilot({ enabled: boolean }, signal?)`.
 
 ### 5. Web Shell UI (`packages/web-shell/client/components/event-inbox/`)
 
 - In `InboxAgent.tsx` header (single compact row, no new full-width banner):
   - When `initial.autopilot` is present, renders a compact toggle button (`Autopilot: Off` / `Autopilot: On`, with `aria-pressed`) plus a subtle auto-archived count when `> 0`.
-  - Clicking calls `client.setInboxAutopilot(!enabled)` with double-click protection and inline error notice on failure.
+  - Clicking calls `client.setInboxAutopilot({ enabled: !status.enabled }, signal)` with double-click protection and inline error notice on failure.
+  - `useInboxAgent` retains `audit` and `autopilot` even when `models: []` (model analysis controls are hidden without models, while Autopilot management and Undo stay usable); `applyUndo` updates parent audit + `autoArchivedCount` so counts stay consistent across close/reopen; `refresh()` re-fetches `GET /daemon/inbox/agent`, called by `EventInboxPanel` whenever the Inbox Agent is opened.
 - In the Executed Actions (`Audit`) section:
-  - Entries with `source === 'autopilot'` display a compact `Auto` badge alongside status and the existing one-click `Undo` button.
+  - Entries with `source === 'autopilot'` display a compact `Auto` badge alongside status and the existing one-click `Undo` button, plus workspace/session metadata to distinguish batch entries; titles include the PR number when available.
 - Localized across all 5 locales (`EN`, `ZH`, `ZH-TW`, `RU`, `AR`) in `event-inbox-messages.ts`.
 
 ## Validation Plan
@@ -99,8 +103,9 @@ Invalid or out-of-range values fall back safely to clamped/default values in `re
 1. Unit tests:
    - `packages/settings`: schema bounds + `WORKSPACE_RESTRICTED_SETTINGS` coverage.
    - `packages/cli/src/serve/inbox/executor.test.ts`: `source` persistence/restore + `isAutopilotSuppressed` across undo, restart, and manual re-archive.
-   - `packages/cli/src/serve/inbox/autopilot.test.ts`: opt-in default off, settle cooldown, Layer 0 safety gates (active worktree / open PR / busy / watching / untrusted skipped), per-tick cap, single-flight, undo anti-bounce, fail-closed `persistEnabled` error, clean `stop()` timer teardown.
-   - `packages/cli/src/serve/routes/inbox-agent.autopilot.test.ts`: `GET` autopilot status, `PATCH /autopilot` auth/strict-body/persist/fail-closed 503/500.
+   - `packages/cli/src/serve/inbox/autopilot.test.ts`: opt-in default off, settle cooldown, Layer 0 safety gates (active worktree / open PR / busy / watching / untrusted skipped), per-tick cap, single-flight, hot-enable/disable via external settings watcher, undo anti-bounce, fail-closed `persistEnabled` error, 409 effective-config mismatch (system override), failure backoff rotation, lock-time revalidation, clean `stop()` timer teardown.
+   - `packages/cli/src/serve/inbox/executor.test.ts` and `executor.autopilot.test.ts`: `source` persistence/restore, `isAutopilotSuppressed`, lock-time `revalidateAutopilotCandidate`, and audit-trim preservation of `undone` tombstones.
+   - `packages/cli/src/serve/routes/inbox-agent.autopilot.test.ts`: `GET` autopilot status, `PATCH /autopilot` auth/strict-body/strictGate/persist/fail-closed 503/500/409.
    - `packages/sdk-typescript/test/unit/DaemonClient.inbox-agent.test.ts`: parsing `autopilot` and `audit[].source`, `setInboxAutopilot` wire request.
-   - `packages/web-shell/client/components/event-inbox/InboxAutopilotControl.test.tsx`: header Autopilot toggle, double-submit guard, error handling, `Auto` audit badge + Undo (including header count sync), backwards compatibility when `autopilot` is omitted.
+   - `packages/web-shell/client/components/event-inbox/InboxAutopilotControl.test.tsx`: header Autopilot toggle, double-submit guard, error handling, `Auto` audit badge + Undo (including parent-synced header count and reopen refresh), `models: []` retention, distinguishable autopilot target metadata, backwards compatibility when `autopilot` is omitted.
 2. Full build (`npm run build`), `npm run typecheck`, static/ratchet/test-size gates, multi-pass open-ended & adversarial audit, and local real-environment verification (compiled `packages/cli/dist` Express + real `settings.json` persistence + `0600` audit + undo anti-bounce + real Playwright headless Chromium against compiled `packages/web-shell/dist`).

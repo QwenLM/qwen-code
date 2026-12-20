@@ -119,6 +119,17 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
   ) => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Optional private audit persistence path (0600 atomic write). */
   auditFilePath?: string;
+  /**
+   * Optional live revalidation invoked inside the per-target lock right before
+   * executing an autopilot candidate. Must re-read current event and session
+   * evidence; false or thrown failures skip the target fail-closed.
+   */
+  revalidateAutopilotCandidate?: (target: {
+    workspaceId: string;
+    sessionId: string;
+    eventId: string;
+    eventVersion: string;
+  }) => Promise<boolean>;
   now?: () => number;
   candidateTtlMs?: number;
   maxCandidates?: number;
@@ -522,8 +533,16 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       }
     }
     auditEntries.unshift(entry);
-    if (auditEntries.length > maxAuditEntries) {
-      auditEntries.length = maxAuditEntries;
+    while (auditEntries.length > maxAuditEntries) {
+      let dropIndex = -1;
+      for (let i = auditEntries.length - 1; i >= 0; i--) {
+        if (auditEntries[i].status !== 'undone') {
+          dropIndex = i;
+          break;
+        }
+      }
+      if (dropIndex === -1) dropIndex = auditEntries.length - 1;
+      auditEntries.splice(dropIndex, 1);
     }
     persistAudit();
     return { ...entry };
@@ -753,6 +772,30 @@ export function createInboxActionExecutor<TRuntime = unknown>(
               ),
             );
           }
+        }
+      }
+
+      if (
+        candidate.source === 'autopilot' &&
+        deps.revalidateAutopilotCandidate
+      ) {
+        let stillEligible = false;
+        try {
+          stillEligible =
+            (await deps.revalidateAutopilotCandidate({
+              workspaceId: candidate.workspaceId,
+              sessionId: candidate.sessionId,
+              eventId: candidate.eventId,
+              eventVersion: candidate.eventVersion,
+            })) === true;
+        } catch {
+          stillEligible = false;
+        }
+        if (!stillEligible) {
+          return finish(
+            'skipped_stale',
+            'Target session is no longer eligible for auto-archive',
+          );
         }
       }
 
