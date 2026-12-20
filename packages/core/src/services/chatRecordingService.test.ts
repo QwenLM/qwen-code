@@ -3264,12 +3264,13 @@ describe('ChatRecordingService', () => {
       await recordModel();
       await recordModelFresh(svc, modelPayload('qwen3-coder-flash'));
       svc.rewindRecording(1, { truncatedCount: 1 });
+      await svc.flush();
       expect(svc.getModelHistory().map((row) => row.modelId)).toEqual([
         'qwen3-coder-flash',
       ]);
     });
 
-    it('drops abandoned model-history bindings after a projected restore', () => {
+    it('drops abandoned model-history bindings after a projected restore', async () => {
       const restored = new ChatRecordingService(mockConfig, undefined, false, {
         lastCompletedUuid: 'leaf',
         turnParentUuids: [null, 'u1'],
@@ -3280,6 +3281,7 @@ describe('ChatRecordingService', () => {
         sessionModel: modelPayload('qwen3-coder-latest'),
       });
       restored.rewindRecording(1, { truncatedCount: 1 });
+      await restored.flush();
       expect(restored.getModelHistory().map((row) => row.modelId)).toEqual([
         'qwen3-coder-plus',
         'qwen3-coder-latest',
