@@ -421,13 +421,27 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children.',
       accesses: {
-        'key:OTEL_SERVICE_NAME': 2,
-        'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
         'key:QWEN_SERVER_TOKEN': 1,
         whole: 2,
       },
+    },
+  ],
+  [
+    'packages/cli/src/serve/managed/local-harness-pool.ts',
+    {
+      reason:
+        'Hosted Harness worker specifications default to the launcher deployment environment and derive their OTEL_SERVICE_NAME from it when no explicit base environment is supplied.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/managed-ssh-worktree.ts',
+    {
+      reason:
+        'Remote SSH worktree git subprocesses inherit the worker environment with GIT_TERMINAL_PROMPT disabled so operations cannot block on credential prompts.',
+      accesses: { whole: 1 },
     },
   ],
   [
