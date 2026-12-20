@@ -121,6 +121,44 @@ function parseBaseUrlStrict(raw: string, fieldName: string): string {
   return parsed.toString().replace(/\/+$/, '');
 }
 
+function parseOptionalBaseUrl(
+  value: unknown,
+  fieldName: string,
+  fallback: string,
+): string {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'string') {
+    throw new Error(`qwen serve: ${fieldName} must be a valid URL.`);
+  }
+  return parseBaseUrlStrict(value, fieldName);
+}
+
+function rejectDingTalkOnlyFields(
+  input: RemoteOAuthProviderInput,
+  prefix: string,
+  providerType: 'github' | 'oidc',
+): void {
+  const unexpectedCorpIds = parseStringList(
+    input.allowedCorpIds,
+    `${prefix}.allowedCorpIds`,
+  );
+  if (unexpectedCorpIds.length > 0) {
+    throw new Error(
+      `qwen serve: ${prefix} (${providerType}) does not support allowedCorpIds; allowedCorpIds is only valid for dingtalk providers.`,
+    );
+  }
+  if (input.corpId !== undefined) {
+    throw new Error(
+      `qwen serve: ${prefix} (${providerType}) does not support corpId; corpId is only valid for dingtalk providers.`,
+    );
+  }
+  if (input.authBaseUrl !== undefined) {
+    throw new Error(
+      `qwen serve: ${prefix} (${providerType}) does not support authBaseUrl; authBaseUrl is only valid for dingtalk providers.`,
+    );
+  }
+}
+
 function parseStringList(
   value: unknown,
   fieldName: string,
@@ -258,6 +296,7 @@ function resolveProvider(
   );
 
   if (input.type === 'github') {
+    rejectDingTalkOnlyFields(input, prefix, 'github');
     const allowedLogins = new Set(
       parseStringList(input.allowedLogins, `${prefix}.allowedLogins`, {
         lowerCase: true,
@@ -280,14 +319,16 @@ function resolveProvider(
       label,
       clientId,
       clientSecret,
-      webBaseUrl:
-        input.webBaseUrl !== undefined
-          ? parseBaseUrlStrict(input.webBaseUrl, `${prefix}.webBaseUrl`)
-          : DEFAULT_GITHUB_WEB_BASE_URL,
-      apiBaseUrl:
-        input.apiBaseUrl !== undefined
-          ? parseBaseUrlStrict(input.apiBaseUrl, `${prefix}.apiBaseUrl`)
-          : DEFAULT_GITHUB_API_BASE_URL,
+      webBaseUrl: parseOptionalBaseUrl(
+        input.webBaseUrl,
+        `${prefix}.webBaseUrl`,
+        DEFAULT_GITHUB_WEB_BASE_URL,
+      ),
+      apiBaseUrl: parseOptionalBaseUrl(
+        input.apiBaseUrl,
+        `${prefix}.apiBaseUrl`,
+        DEFAULT_GITHUB_API_BASE_URL,
+      ),
       scopes: scopes.length > 0 ? scopes : ['read:user'],
       allowedSubjects,
       allowedLogins,
@@ -344,43 +385,38 @@ function resolveProvider(
         );
       }
       corpId = input.corpId.trim();
+      if (allowedCorpIds.size > 0 && !allowedCorpIds.has(corpId)) {
+        throw new Error(
+          `qwen serve: ${prefix}.corpId ("${corpId}") must be included in ${prefix}.allowedCorpIds when allowedCorpIds is configured.`,
+        );
+      }
     }
 
-    const authBaseUrl =
-      input.authBaseUrl !== undefined
-        ? typeof input.authBaseUrl === 'string'
-          ? parseBaseUrlStrict(input.authBaseUrl, `${prefix}.authBaseUrl`)
-          : (() => {
-              throw new Error(
-                `qwen serve: ${prefix}.authBaseUrl must be a valid URL.`,
-              );
-            })()
-        : DEFAULT_DINGTALK_AUTH_BASE_URL;
-    const apiBaseUrl =
-      input.apiBaseUrl !== undefined
-        ? typeof input.apiBaseUrl === 'string'
-          ? parseBaseUrlStrict(input.apiBaseUrl, `${prefix}.apiBaseUrl`)
-          : (() => {
-              throw new Error(
-                `qwen serve: ${prefix}.apiBaseUrl must be a valid URL.`,
-              );
-            })()
-        : DEFAULT_DINGTALK_API_BASE_URL;
+    const authBaseUrl = parseOptionalBaseUrl(
+      input.authBaseUrl,
+      `${prefix}.authBaseUrl`,
+      DEFAULT_DINGTALK_AUTH_BASE_URL,
+    );
+    const apiBaseUrl = parseOptionalBaseUrl(
+      input.apiBaseUrl,
+      `${prefix}.apiBaseUrl`,
+      DEFAULT_DINGTALK_API_BASE_URL,
+    );
 
     const configuredScopes = parseStringList(input.scopes, `${prefix}.scopes`);
     const normalizedScopes: string[] = [];
     const appendScope = (scope: string) => {
-      if (hasAsciiControlChar(scope)) {
-        throw new Error(
-          `qwen serve: ${prefix}.scopes entries must not contain control characters.`,
-        );
-      }
       if (scope && !normalizedScopes.includes(scope)) {
         normalizedScopes.push(scope);
       }
     };
     appendScope('openid');
     for (const rawScope of configuredScopes) {
+      if (hasAsciiControlChar(rawScope)) {
+        throw new Error(
+          `qwen serve: ${prefix}.scopes entries must not contain control characters.`,
+        );
+      }
       for (const token of rawScope.split(/\s+/)) {
         appendScope(token);
       }
@@ -403,6 +439,7 @@ function resolveProvider(
     return resolved;
   }
 
+  rejectDingTalkOnlyFields(input, prefix, 'oidc');
   if (typeof input.issuer !== 'string' || input.issuer.trim() === '') {
     throw new Error(
       `qwen serve: ${prefix}.issuer is required for OIDC providers.`,

@@ -221,4 +221,94 @@ describe('runQwenServe pure OAuth bootstrap', () => {
       /--allow-origin "https:\/\/app\.example\.com"[\s\S]*no bearer token[\s\S]*configure remote OAuth/,
     );
   }, 60_000);
+
+  it('boots with a valid dingtalk provider and fails closed on empty dingtalk allowedSubjects', async () => {
+    const validPath = path.join(tmpDir, 'oauth-dingtalk-valid.json');
+    fs.writeFileSync(
+      validPath,
+      JSON.stringify({
+        enabled: true,
+        publicOrigin: 'https://qwen.example.com',
+        allowBearer: false,
+        persistSessions: false,
+        providers: [
+          {
+            id: 'dingtalk',
+            type: 'dingtalk',
+            clientId: 'ding-cid',
+            clientSecret: 'ding-secret',
+            allowedSubjects: ['union-alice-1'],
+          },
+        ],
+      }),
+    );
+
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+        requireAuth: true,
+        allowOrigins: ['https://qwen.example.com'],
+        oauthConfig: validPath,
+      },
+      {
+        bridge: makeFakeBridge(),
+        daemonLogBaseDir: path.join(tmpDir, 'debug'),
+        resolveOnListen: true,
+      },
+    );
+    await handle.runtimeReady.catch(() => undefined);
+
+    const configRes = await fetch(`${handle.url}/auth/oauth/config`);
+    expect(configRes.status).toBe(200);
+    expect(await configRes.json()).toEqual({
+      enabled: true,
+      allowBearer: false,
+      providers: [{ id: 'dingtalk', type: 'dingtalk', label: 'DingTalk' }],
+    });
+    await handle.close();
+    handle = undefined;
+
+    const invalidPath = path.join(tmpDir, 'oauth-dingtalk-invalid.json');
+    fs.writeFileSync(
+      invalidPath,
+      JSON.stringify({
+        enabled: true,
+        publicOrigin: 'https://qwen.example.com',
+        allowBearer: false,
+        persistSessions: false,
+        providers: [
+          {
+            id: 'dingtalk',
+            type: 'dingtalk',
+            clientId: 'ding-cid',
+            clientSecret: 'ding-secret',
+            allowedCorpIds: ['ding-corp-1'],
+          },
+        ],
+      }),
+    );
+
+    await expect(
+      runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace,
+          serveWebShell: false,
+          requireAuth: true,
+          allowOrigins: ['https://qwen.example.com'],
+          oauthConfig: invalidPath,
+        },
+        {
+          bridge: makeFakeBridge(),
+          daemonLogBaseDir: path.join(tmpDir, 'debug'),
+        },
+      ),
+    ).rejects.toThrow(/allowedSubjects/);
+  }, 60_000);
 });

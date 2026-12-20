@@ -18,8 +18,6 @@ import express from 'express';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
-  DEFAULT_DINGTALK_API_BASE_URL,
-  DEFAULT_DINGTALK_AUTH_BASE_URL,
   createRemoteOAuthRuntime,
   registerRemoteOAuthPreAuthRoutes,
   registerRemoteOAuthSessionRoutes,
@@ -75,17 +73,31 @@ function createFakeDingTalkServer(options?: {
   userBody?: Record<string, unknown>;
 }) {
   const tokenRequests: Array<{
+    accept?: string;
     contentType?: string;
+    userAgent?: string;
     body: Record<string, unknown>;
   }> = [];
-  const userRequests: Array<{ accessTokenHeader?: string }> = [];
+  const userRequests: Array<{
+    accept?: string;
+    accessTokenHeader?: string;
+    userAgent?: string;
+  }> = [];
 
   const serverPromise = startServer((req, res) => {
     void (async () => {
       if (req.method === 'POST' && req.url === '/v1.0/oauth2/userAccessToken') {
         const raw = await readBody(req);
         tokenRequests.push({
+          accept:
+            typeof req.headers['accept'] === 'string'
+              ? req.headers['accept']
+              : undefined,
           contentType: req.headers['content-type'],
+          userAgent:
+            typeof req.headers['user-agent'] === 'string'
+              ? req.headers['user-agent']
+              : undefined,
           body: JSON.parse(raw) as Record<string, unknown>,
         });
         res.statusCode = options?.tokenStatus ?? 200;
@@ -106,7 +118,15 @@ function createFakeDingTalkServer(options?: {
       if (req.method === 'GET' && req.url === '/v1.0/contact/users/me') {
         const header = req.headers['x-acs-dingtalk-access-token'];
         userRequests.push({
+          accept:
+            typeof req.headers['accept'] === 'string'
+              ? req.headers['accept']
+              : undefined,
           accessTokenHeader: typeof header === 'string' ? header : undefined,
+          userAgent:
+            typeof req.headers['user-agent'] === 'string'
+              ? req.headers['user-agent']
+              : undefined,
         });
         res.statusCode = options?.userStatus ?? 200;
         res.setHeader('Content-Type', 'application/json');
@@ -154,8 +174,8 @@ describe('DingTalk remote OAuth config validation', () => {
     const pBasic = basic!.providers[0] as ResolvedDingTalkOAuthProvider;
     expect(pBasic.type).toBe('dingtalk');
     expect(pBasic.label).toBe('DingTalk');
-    expect(pBasic.authBaseUrl).toBe(DEFAULT_DINGTALK_AUTH_BASE_URL);
-    expect(pBasic.apiBaseUrl).toBe(DEFAULT_DINGTALK_API_BASE_URL);
+    expect(pBasic.authBaseUrl).toBe('https://login.dingtalk.com');
+    expect(pBasic.apiBaseUrl).toBe('https://api.dingtalk.com');
     expect(pBasic.scopes).toEqual(['openid']);
     expect([...pBasic.allowedSubjects]).toEqual(['union-alice-1']);
     expect(pBasic.allowedCorpIds.size).toBe(0);
@@ -174,8 +194,8 @@ describe('DingTalk remote OAuth config validation', () => {
             clientSecretEnv: 'DT_SECRET',
             allowedSubjects: ['union-alice-1'],
             allowedCorpIds: ['ding-corp-1'],
-            corpId: 'ding-corp-1',
-            scopes: ['openid corpid', 'openid'],
+            corpId: ' ding-corp-1 ',
+            scopes: ['openid'],
             authBaseUrl: 'https://exclusive-login.example.com/',
             apiBaseUrl: 'https://exclusive-api.example.com/',
           },
@@ -487,7 +507,9 @@ describe('DingTalk remote OAuth protocol, routes, persistence, and proxy', () =>
     expect(cb1.headers.get('location')).toBe('/session/dt-1');
 
     expect(fake.tokenRequests).toHaveLength(1);
+    expect(fake.tokenRequests[0]!.accept).toBe('application/json');
     expect(fake.tokenRequests[0]!.contentType).toContain('application/json');
+    expect(fake.tokenRequests[0]!.userAgent).toBe('qwen-code-daemon');
     expect(fake.tokenRequests[0]!.body).toEqual({
       clientId: 'ding-client-id',
       clientSecret: 'ding-client-secret',
@@ -495,7 +517,11 @@ describe('DingTalk remote OAuth protocol, routes, persistence, and proxy', () =>
       grantType: 'authorization_code',
     });
     expect(fake.userRequests).toEqual([
-      { accessTokenHeader: 'dt-access-token-1' },
+      {
+        accept: 'application/json',
+        accessTokenHeader: 'dt-access-token-1',
+        userAgent: 'qwen-code-daemon',
+      },
     ]);
 
     const sessionCookies = extractCookiePairs(cb1.headers.getSetCookie());
@@ -770,7 +796,7 @@ describe('DingTalk remote OAuth protocol, routes, persistence, and proxy', () =>
     });
     const cookieHeader = `__Host-qwen_session=${cookieValue}`;
 
-    // Same config reloads persisted dingtalk session
+    // Same config reloads persisted dingtalk session; reordering scopes or changing UI-only corpId hint also preserves it
     const rtSame = createRemoteOAuthRuntime({
       config: baseConfig,
       stateFilePath,
@@ -780,11 +806,42 @@ describe('DingTalk remote OAuth protocol, routes, persistence, and proxy', () =>
       subject: 'union-alice-1',
     });
 
-    // Any dingtalk-specific config change invalidates persisted session
+    const reorderedAndHintChanged = resolveRemoteOAuthConfig(
+      {
+        enabled: true,
+        publicOrigin: 'https://daemon.example.com',
+        persistSessions: true,
+        providers: [
+          {
+            id: 'dingtalk',
+            type: 'dingtalk',
+            clientId: 'ding-id',
+            clientSecret: 'ding-secret',
+            allowedSubjects: ['union-alice-1'],
+            allowedCorpIds: ['ding-corp-1'],
+            scopes: ['corpid', 'openid'],
+          },
+        ],
+      },
+      {},
+    )!;
+    const rtCosmetic = createRemoteOAuthRuntime({
+      config: reorderedAndHintChanged,
+      stateFilePath,
+    });
+    expect(
+      rtCosmetic.sessionStore.verifyCookieHeader(cookieHeader),
+    ).toMatchObject({
+      providerType: 'dingtalk',
+      subject: 'union-alice-1',
+    });
+
+    // Any identity/authorization-relevant dingtalk config change invalidates persisted session
     const mutations: Array<Record<string, unknown>> = [
+      { clientId: 'ding-id-2' },
       { allowedSubjects: ['union-alice-2'] },
-      { allowedCorpIds: ['ding-corp-2'] },
-      { corpId: 'ding-corp-2' },
+      { allowedCorpIds: ['ding-corp-2'], corpId: 'ding-corp-2' },
+      { scopes: ['openid', 'extra-scope'] },
       { authBaseUrl: 'https://exclusive-login.example.com' },
       { apiBaseUrl: 'https://exclusive-api.example.com' },
     ];
@@ -826,14 +883,20 @@ describe('DingTalk remote OAuth protocol, routes, persistence, and proxy', () =>
     const targetUrl = new URL(fakeServer.baseUrl);
 
     const connects: string[] = [];
+    const tunnels = new Set<net.Socket>();
     const proxyRaw = createServer((_req, res) => {
       res.statusCode = 405;
       res.end();
     });
     proxyRaw.on('connect', (req, clientSocket, head) => {
       connects.push(req.url ?? '');
+      const sock = clientSocket as net.Socket;
+      tunnels.add(sock);
+      sock.once('close', () => tunnels.delete(sock));
       const [host, portStr] = (req.url ?? '').split(':');
       const upstream = net.connect(Number(portStr), host, () => {
+        tunnels.add(upstream);
+        upstream.once('close', () => tunnels.delete(upstream));
         clientSocket.write(
           'HTTP/1.1 200 Connection Established\r\nProxy-Agent: test\r\n\r\n',
         );
@@ -855,6 +918,8 @@ describe('DingTalk remote OAuth protocol, routes, persistence, and proxy', () =>
     cleanups.push(
       () =>
         new Promise<void>((resolve, reject) => {
+          for (const sock of tunnels) sock.destroy();
+          proxyRaw.closeAllConnections();
           proxyRaw.close((err) => (err ? reject(err) : resolve()));
         }),
     );

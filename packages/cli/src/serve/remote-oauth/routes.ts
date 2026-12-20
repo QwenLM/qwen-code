@@ -98,10 +98,9 @@ function computeOAuthConfigFingerprint(
           clientId: provider.clientId,
           authBaseUrl: provider.authBaseUrl,
           apiBaseUrl: provider.apiBaseUrl,
-          scopes: [...provider.scopes],
+          scopes: [...provider.scopes].sort(),
           allowedSubjects: [...provider.allowedSubjects].sort(),
           allowedCorpIds: [...provider.allowedCorpIds].sort(),
-          ...(provider.corpId !== undefined ? { corpId: provider.corpId } : {}),
         };
       }
       return {

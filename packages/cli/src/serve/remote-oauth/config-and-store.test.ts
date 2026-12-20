@@ -606,4 +606,41 @@ describe('RemoteOAuthSessionStore', () => {
       runtimeChanged.sessionStore.verifyCookieHeader(cookie),
     ).toBeUndefined();
   });
+
+  it('discards persisted sessions whose providerType is unrecognized on reload', () => {
+    const dir = makeTempDir('unknown-type-');
+    const config = resolveRemoteOAuthConfig({
+      enabled: true,
+      publicOrigin: 'http://127.0.0.1:4170',
+      persistSessions: true,
+      providers: [
+        {
+          id: 'github',
+          type: 'github',
+          clientId: 'cid',
+          clientSecret: 'cs',
+          allowedSubjects: ['42'],
+        },
+      ],
+    })!;
+    const runtime1 = createRemoteOAuthRuntime({ config, runtimeDir: dir });
+    const created = runtime1.sessionStore.createSession({
+      providerId: 'github',
+      providerType: 'github',
+      subject: '42',
+      displayName: '@alice',
+    });
+    const cookie = `qwen_session=${created.cookieValue}`;
+    const stateFile = join(dir, 'daemon', 'oauth-sessions.json');
+    const persisted = JSON.parse(readFileSync(stateFile, 'utf8')) as {
+      version: number;
+      configFingerprint: string;
+      sessions: Array<Record<string, unknown>>;
+    };
+    persisted.sessions[0]!['providerType'] = 'unknown';
+    writeFileSync(stateFile, JSON.stringify(persisted), { mode: 0o600 });
+
+    const runtime2 = createRemoteOAuthRuntime({ config, runtimeDir: dir });
+    expect(runtime2.sessionStore.verifyCookieHeader(cookie)).toBeUndefined();
+  });
 });

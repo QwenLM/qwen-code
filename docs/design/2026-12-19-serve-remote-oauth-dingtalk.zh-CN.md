@@ -23,18 +23,18 @@
 
 基于 `5e03aefe1085` 核实（按文件路径与符号名指代，避免行号漂移）：
 
-| 领域                   | 文件与符号                                                                                                                                                                                                                                                                     | 当前限制                                                                                                                         |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
-| Provider 类型定义      | `packages/cli/src/serve/remote-oauth/types.ts`（`RemoteOAuthProviderType`、`RemoteOAuthProviderInput`、`ResolvedRemoteOAuthProvider`）                                                                                                                                         | 仅允许 `'github' \| 'oidc'`。                                                                                                    |
-| 配置校验               | `packages/cli/src/serve/remote-oauth/config.ts`（`resolveProvider`）                                                                                                                                                                                                           | 拒绝 `'github'` 和 `'oidc'` 之外的任何 `type`。                                                                                  |
-| 上游协议客户端         | `packages/cli/src/serve/remote-oauth/providers.ts`（`RemoteOAuthProviderClient.buildAuthorizationUrl`、`RemoteOAuthProviderClient.exchangeCodeAndVerify`）                                                                                                                     | 仅分发 `'github'` 与 `'oidc'`；两者均发送 PKCE `code_challenge`。                                                                |
-| 路由与配置指纹         | `packages/cli/src/serve/remote-oauth/routes.ts`（`computeOAuthConfigFingerprint`、`registerRemoteOAuthPreAuthRoutes`）                                                                                                                                                         | 配置指纹仅覆盖 `'github'` 与 `'oidc'`；回调仅读 `req.query['code']`，仅将 `error === 'access_denied'` 映射为拒绝授权。           |
-| 会话持久化恢复         | `packages/cli/src/serve/remote-oauth/session-store.ts`（`RemoteOAuthSessionStore.#loadFromDisk`）                                                                                                                                                                              | 硬编码 `entry.providerType !== 'github' && entry.providerType !== 'oidc'`，Daemon 重启时会静默丢弃新类型 Provider 的持久化会话。 |
-| 模块导出               | `packages/cli/src/serve/remote-oauth/index.ts`                                                                                                                                                                                                                                 | 仅导出 GitHub 默认基础 URL 及 GitHub/OIDC 解析类型。                                                                             |
-| Web Shell 登录门禁     | `packages/web-shell/client/components/StandaloneAuth.tsx`（`PublicOAuthProvider`、`/auth/oauth/config` 过滤逻辑）                                                                                                                                                              | 硬编码 `p.type === 'github' \|\| p.type === 'oidc'`，会静默过滤掉新类型 Provider 的登录按钮。                                    |
-| Web Shell 401 重登横幅 | `packages/web-shell/client/components/DaemonConnectionBanner.tsx`（`BannerOAuthProvider`、`/auth/oauth/config` 过滤逻辑）                                                                                                                                                      | 硬编码 `'github' \|\| 'oidc'`，钉钉会话过期或被吊销时会错误退回 Bearer 提示。                                                    |
-| Web Shell 会话卡片     | `packages/web-shell/client/components/OAuthSessionCard.tsx`（`OAuthSessionItem.providerType`）                                                                                                                                                                                 | 将 `providerType` 类型收窄为 `'github' \| 'oidc'`。                                                                              |
-| Schema、CLI 帮助与文档 | `packages/settings/src/config/serve-oauth-settings-schema.ts`、`packages/vscode-ide-companion/schemas/settings.schema.json`、`packages/cli/src/commands/serve.ts`、`packages/cli/src/serve/types.ts`、`docs/users/qwen-serve-security*.md`、`docs/users/qwen-serve-config*.md` | 描述中仅列出 GitHub / OIDC。                                                                                                     |
+| 领域                   | 文件与符号                                                                                                                                                                                                                                                                                                         | 当前限制                                                                                                                         |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------- |
+| Provider 类型定义      | `packages/cli/src/serve/remote-oauth/types.ts`（`RemoteOAuthProviderType`、`RemoteOAuthProviderInput`、`ResolvedRemoteOAuthProvider`）                                                                                                                                                                             | 仅允许 `'github' \| 'oidc'`。                                                                                                    |
+| 配置校验               | `packages/cli/src/serve/remote-oauth/config.ts`（`resolveProvider`）                                                                                                                                                                                                                                               | 拒绝 `'github'` 和 `'oidc'` 之外的任何 `type`。                                                                                  |
+| 上游协议客户端         | `packages/cli/src/serve/remote-oauth/providers.ts`（`RemoteOAuthProviderClient.buildAuthorizationUrl`、`RemoteOAuthProviderClient.exchangeCodeAndVerify`）                                                                                                                                                         | 仅分发 `'github'` 与 `'oidc'`；两者均发送 PKCE `code_challenge`。                                                                |
+| 路由与配置指纹         | `packages/cli/src/serve/remote-oauth/routes.ts`（`computeOAuthConfigFingerprint`、`registerRemoteOAuthPreAuthRoutes`）                                                                                                                                                                                             | 配置指纹仅覆盖 `'github'` 与 `'oidc'`；回调仅读 `req.query['code']`，仅将 `error === 'access_denied'` 映射为拒绝授权。           |
+| 会话持久化恢复         | `packages/cli/src/serve/remote-oauth/session-store.ts`（`RemoteOAuthSessionStore.#loadFromDisk`）                                                                                                                                                                                                                  | 硬编码 `entry.providerType !== 'github' && entry.providerType !== 'oidc'`，Daemon 重启时会静默丢弃新类型 Provider 的持久化会话。 |
+| 模块导出               | `packages/cli/src/serve/remote-oauth/index.ts`                                                                                                                                                                                                                                                                     | 仅导出 GitHub 默认基础 URL 及 GitHub/OIDC 解析类型。                                                                             |
+| Web Shell 登录门禁     | `packages/web-shell/client/components/StandaloneAuth.tsx`（`PublicOAuthProvider`、`/auth/oauth/config` 过滤逻辑）                                                                                                                                                                                                  | 硬编码 `p.type === 'github' \|\| p.type === 'oidc'`，会静默过滤掉新类型 Provider 的登录按钮。                                    |
+| Web Shell 401 重登横幅 | `packages/web-shell/client/components/DaemonConnectionBanner.tsx`（`BannerOAuthProvider`、`/auth/oauth/config` 过滤逻辑）                                                                                                                                                                                          | 硬编码 `'github' \|\| 'oidc'`，钉钉会话过期或被吊销时会错误退回 Bearer 提示。                                                    |
+| Web Shell 会话卡片     | `packages/web-shell/client/components/OAuthSessionCard.tsx`（`OAuthSessionItem.providerType`）                                                                                                                                                                                                                     | 将 `providerType` 类型收窄为 `'github' \| 'oidc'`。                                                                              |
+| Schema、CLI 帮助与文档 | `packages/settings/src/config/serve-oauth-settings-schema.ts`、`packages/vscode-ide-companion/schemas/settings.schema.json`、`packages/cli/src/commands/serve.ts`、`packages/cli/src/serve/types.ts`、`docs/users/qwen-serve-security*.md`、`docs/users/qwen-serve-config*.md`、`docs/users/qwen-serve-remote*.md` | 描述中仅列出 GitHub / OIDC。                                                                                                     |
 
 ## 目标与非目标
 
@@ -102,11 +102,11 @@ export type RemoteOAuthProviderType =
 3. `allowedSubjects`：**必填且非空**的字符串数组（去首尾空白，大小写敏感的钉钉 `unionId`）。即使配置了 `allowedCorpIds`，`allowedSubjects` 为空时启动仍直接失败。
 4. `allowedEmails` 与 `allowedLogins`：若在 `dingtalk` Provider 中传入非空数组，**启动期直接 fail-closed 报错**，明确提示钉钉授权必须使用 `allowedSubjects` 中的不可变 `unionId`（钉钉返回的 `email` 不含 `email_verified`）。
 5. `allowedCorpIds`：可选的非空字符串数组（去首尾空白，大小写敏感的钉钉 `corpId`）。非空时作为 **AND** 约束：仅当 `unionId` 命中 `allowedSubjects` **且** `/v1.0/oauth2/userAccessToken` 返回的 `corpId` 命中 `allowedCorpIds` 时才允许登录。
-6. `corpId`：可选的非空字符串（禁止 ASCII 控制字符），作为授权跳转查询参数预选钉钉登录页组织；仅用于前端引导，绝不替代 `allowedCorpIds` 服务端校验。
-7. `authBaseUrl` 与 `apiBaseUrl`：可选基础地址，均通过 `parseBaseUrlStrict` 校验（非 loopback 主机强制 `https://`；禁止凭据、查询参数与片段；去除末尾斜杠）。默认值：
+6. `corpId`：可选的非空字符串（禁止 ASCII 控制字符），作为授权跳转查询参数预选钉钉登录页组织；仅用于前端引导，绝不替代 `allowedCorpIds` 服务端校验。当同时配置 `allowedCorpIds` 时，若 `corpId` 不属于 `allowedCorpIds`，启动期直接 fail-closed 报错（避免自相矛盾的配置导致全员登录被拒）。对称地，`github` 与 `oidc` Provider 若传入钉钉专属字段（`allowedCorpIds`、`corpId`、`authBaseUrl`）也会在启动期 fail-closed 报错。
+7. `authBaseUrl` 与 `apiBaseUrl`：可选基础地址，均通过共享的 `parseOptionalBaseUrl`（`parseBaseUrlStrict`；非 loopback 主机强制 `https://`；禁止凭据、查询参数与片段；去除末尾斜杠）校验。默认值：
    - `DEFAULT_DINGTALK_AUTH_BASE_URL = 'https://login.dingtalk.com'`
    - `DEFAULT_DINGTALK_API_BASE_URL = 'https://api.dingtalk.com'`
-8. `scopes`：可选字符串数组，归一化规则：
+8. `scopes`：可选字符串数组（按空格拆分前先对原始项校验 ASCII 控制字符），归一化规则：
    - 默认 `['openid']`。
    - 始终确保包含 `'openid'`（缺失时前置补齐，与 OIDC 行为一致）。
    - 当 `allowedCorpIds.size > 0` 时，自动确保包含 `'corpid'`，使 `/v1.0/oauth2/userAccessToken` 返回 `corpId`。
@@ -133,11 +133,11 @@ export type RemoteOAuthProviderType =
 保持既有事务校验与单次消费逻辑不变（`consumeTransaction` + `clearTxCookie`），在 `packages/cli/src/serve/remote-oauth/routes.ts` 中新增两个按 Provider 分发的小辅助函数：
 
 - `mapCallbackError(provider, rawError)`：将所有 Provider 的 `rawError === 'access_denied'` 及 `provider.type === 'dingtalk' && rawError === 'deny'` 映射为 `'access_denied'`；其他非空 `error` 一律映射为 `'provider_error'`。
-- `extractCallbackCode(provider, query)`：
-  - 对 `'github'` 与 `'oidc'`：仅读取 `query['code']`（既有行为不变）。
-  - 对 `'dingtalk'`：读取 `query['authCode']` 与 `query['code']`。若两者均非空且不相等，则 fail-closed 抛出 `RemoteOAuthFlowError('provider_error', ...)`（防参数混淆）；否则返回非空值（优先 `authCode`，无则回退 `code`）。
+- `extractCallbackCode(provider, query)`：返回 `{ ok: true; code }` 或 `{ ok: false; reason }`（回调路由在 `!ok` 时记录 `reason` 并 302 重定向到 `provider_error`）：
+  - 对 `'github'` 与 `'oidc'`：校验单个 `query['code']` 并返回 `{ ok: true, code }`（重复 `code` 查询参数返回 `{ ok: false, reason }`）。
+  - 对 `'dingtalk'`：校验单个 `query['authCode']` 与 `query['code']`。任一参数重复，或两者均非空且不相等时，返回 `{ ok: false, reason }`（防参数混淆）；否则返回 `{ ok: true, code }`（优先 `authCode`，无则回退 `code`）。
 
-#### 步骤 3：令牌兑换与用户信息校验（`RemoteOAuthProviderClient.#exchangeDingTalk`）
+#### 步骤 3：令牌兑换与用户信息校验（`packages/cli/src/serve/remote-oauth/dingtalk.ts` 中的 `exchangeDingTalkCode`，由 `RemoteOAuthProviderClient.exchangeCodeAndVerify` 调用）
 
 全部出站请求复用既有 `createOutboundFetch`（支持 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`）与 `#fetchJson`（10s 超时、1 MiB 响应上限、`redirect: 'error'`）：
 
@@ -169,7 +169,7 @@ export type RemoteOAuthProviderType =
 
 ### 3. 配置指纹与持久化会话恢复
 
-- 在 `packages/cli/src/serve/remote-oauth/routes.ts` 的 `computeOAuthConfigFingerprint` 中补齐 `dingtalk` 分支，纳入 `authBaseUrl`、`apiBaseUrl`、排序后的 `allowedSubjects`、排序后的 `allowedCorpIds`、`corpId` 与 `scopes`。任意收紧白名单或变更端点后重启均自动失效旧磁盘会话。
+- 在 `packages/cli/src/serve/remote-oauth/routes.ts` 的 `computeOAuthConfigFingerprint` 中补齐 `dingtalk` 分支，纳入 `clientId`、`authBaseUrl`、`apiBaseUrl`、排序后的 `scopes`、排序后的 `allowedSubjects` 与排序后的 `allowedCorpIds`（不包含展示字段 `label` 与纯前端提示 `corpId`）。更换 OAuth 应用 `clientId`、收紧 `allowedSubjects` / `allowedCorpIds`、变更 `scopes` 集合或变更端点后重启均自动失效旧磁盘会话；仅重排相同 `scopes` 顺序或修改 `corpId` 提示不失效会话。
 - 在 `packages/cli/src/serve/remote-oauth/session-store.ts` 的 `RemoteOAuthSessionStore.#loadFromDisk` 中改用 `isRemoteOAuthProviderType(entry.providerType)`，替代手写的 `'github'` / `'oidc'` 判断。
 
 ### 4. 路由归属分类与安全边界
@@ -183,11 +183,11 @@ export type RemoteOAuthProviderType =
 
 ### 5. Web Shell 端到端集成
 
-`StandaloneAuth.tsx` 与 `DaemonConnectionBanner.tsx` 当前重复实现了 `/auth/oauth/config` 响应过滤，并硬编码拒绝 `'github'` 与 `'oidc'` 之外的 `provider.type`。两者在运行时均不按 `provider.type` 做协议分支，仅使用 `provider.label` 渲染按钮与 `provider.id` 跳转 `/auth/oauth/login/<provider.id>`。
+`StandaloneAuth.tsx` 与 `DaemonConnectionBanner.tsx` 当前重复实现了 `/auth/oauth/config` 响应过滤，并硬编码拒绝 `'github'` 与 `'oidc'` 之外的 `provider.type`。两者在运行时均不按 `provider.type` 做协议分支：`StandaloneAuth` 按 Provider 渲染 `provider.label` 并使用 `provider.id` 跳转 `/auth/oauth/login/<provider.id>`，而 `DaemonConnectionBanner` 渲染单个通用的本地化重登按钮，仅在配置了单个 Provider 时通过 `provider.id` 直接跳转，多 Provider 时调用 `onReload()`。
 
 - 在 `packages/web-shell/client/utils/oauth-login-url.ts` 中抽取共享辅助函数 `parsePublicOAuthProviders(raw: unknown): PublicOAuthProvider[]`（保持工具模块精简单一）。
 - 校验每个条目具备合法 slug `id`（`/^[a-z0-9][a-z0-9_-]{0,31}$/`）、合法 slug `type`（`/^[a-z0-9][a-z0-9_-]{0,31}$/`）及非空字符串 `label`。
-- 将 `PublicOAuthProvider.type` 与 `OAuthSessionItem.providerType` 类型更新为 `'github' | 'oidc' | 'dingtalk' | (string & {})`（若倾向严格联合类型也可收窄为 `'github' | 'oidc' | 'dingtalk'`，见待拍板问题）。
+- 将 `PublicOAuthProvider.type` 与 `OAuthSessionItem.providerType` 类型更新为 `'github' | 'oidc' | 'dingtalk' | (string & {})`（见已拍板决策第 3 条）。
 - 更新 `StandaloneAuth.tsx`、`DaemonConnectionBanner.tsx` 与 `OAuthSessionCard.tsx` 复用该共享类型与解析函数。
 
 ## 设计决策与权衡
@@ -211,35 +211,35 @@ export type RemoteOAuthProviderType =
 
 ## 切片提案
 
-本次工作自然拆分为两个小而清晰、可独立验证的切片（若偏好单 PR 闭环，亦可直接合并为一个 ~250–350 行生产代码的端到端 PR）：
+本次工作自然拆分为两个小而清晰、可独立验证的切片（若偏好单 PR 闭环，亦可直接合并为单个端到端 PR——方案 B 实测生产代码改动约 +520 / 净 +410 行，覆盖 CLI、Web Shell、settings 与 VS Code schema）：
 
-| 切片                                                 | 范围                                                                                                                                                                                                                                                                         | 主要文件                                                                                                                                                                                                                                                                                                                                                                       | 依赖关系                                            | 验证方式                                                                                                                                                                                                    |
-| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **S1：Web Shell OAuth Provider 解耦**                | 抽取共享 `parsePublicOAuthProviders` 解析函数；移除 `StandaloneAuth` 与 `DaemonConnectionBanner` 中硬编码的 `'github' \| 'oidc'` 运行时过滤；扩展 `OAuthSessionCard` 类型；补充 `dingtalk` 登录按钮、401 重登横幅与会话卡片单测。                                            | `packages/web-shell/client/utils/oauth-login-url.ts`、`packages/web-shell/client/components/StandaloneAuth.tsx`、`packages/web-shell/client/components/DaemonConnectionBanner.tsx`、`packages/web-shell/client/components/OAuthSessionCard.tsx` 及同目录 `.test.tsx`                                                                                                           | 无（直接基于 `origin/main`）                        | 运行 Web Shell vitest 套件（`StandaloneAuth.oauth.test.tsx`、`OAuthSessionCard.test.tsx`、`DaemonConnectionBanner` 测试）+ `npm run build && npm run typecheck`                                             |
-| **S2：`qwen serve` 内置 `dingtalk` Provider 与文档** | 新增 `'dingtalk'` Provider 类型、配置解析与 fail-closed 守卫、授权跳转与 JSON 换票 + `contact/users/me` 校验、回调 `authCode`/`code` 与 `deny` 映射、配置指纹与磁盘会话恢复、出站代理兼容、settings schema 与 CLI 帮助、双语用户文档、单测及真实隔离 `qwen serve` E2E 验证。 | `packages/cli/src/serve/remote-oauth/{types,config,providers,routes,session-store,index}.ts`、`packages/cli/src/commands/serve.ts`、`packages/cli/src/serve/types.ts`、`packages/settings/src/config/serve-oauth-settings-schema.ts`、`packages/vscode-ide-companion/schemas/settings.schema.json`、`docs/users/qwen-serve-{security,config}{,.zh-CN}.md` 及 remote-oauth 单测 | 代码层面独立于 S1；与 S1 合流后完成浏览器全链路登录 | `packages/cli/src/serve/remote-oauth/*.test.ts`、`process-env-guard.test.ts`、`run-qwen-serve.oauth-boot.test.ts`，以及真实隔离 `qwen serve` + 本地伪造钉钉服务 E2E rig（覆盖重启恢复、吊销断连与出站代理） |
+| 切片                                                 | 范围                                                                                                                                                                                                                                                                         | 主要文件                                                                                                                                                                                                                                                                                                                                                                                                                                        | 依赖关系                                            | 验证方式                                                                                                                                                                                                    |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **S1：Web Shell OAuth Provider 解耦**                | 抽取共享 `parsePublicOAuthProviders` 解析函数；移除 `StandaloneAuth` 与 `DaemonConnectionBanner` 中硬编码的 `'github' \| 'oidc'` 运行时过滤；扩展 `OAuthSessionCard` 类型；补充 `dingtalk` 登录按钮、401 重登横幅与会话卡片单测。                                            | `packages/web-shell/client/utils/oauth-login-url.ts`、`packages/web-shell/client/components/StandaloneAuth.tsx`、`packages/web-shell/client/components/DaemonConnectionBanner.tsx`、`packages/web-shell/client/components/OAuthSessionCard.tsx` 及同目录 `.test.tsx`                                                                                                                                                                            | 无（直接基于 `origin/main`）                        | 运行 Web Shell vitest 套件（`oauth-login-url.test.ts`、`StandaloneAuth.oauth.test.tsx`、`OAuthSessionCard.test.tsx`、`DaemonConnectionBanner.test.tsx`）+ `npm run build && npm run typecheck`              |
+| **S2：`qwen serve` 内置 `dingtalk` Provider 与文档** | 新增 `'dingtalk'` Provider 类型、配置解析与 fail-closed 守卫、授权跳转与 JSON 换票 + `contact/users/me` 校验、回调 `authCode`/`code` 与 `deny` 映射、配置指纹与磁盘会话恢复、出站代理兼容、settings schema 与 CLI 帮助、双语用户文档、单测及真实隔离 `qwen serve` E2E 验证。 | `packages/cli/src/serve/remote-oauth/{types,config,dingtalk,providers,routes,session-store,index}.ts`、`packages/cli/src/serve/remote-oauth/dingtalk{.validation,}.test.ts`、`packages/cli/src/commands/serve.ts`、`packages/cli/src/serve/types.ts`、`packages/settings/src/config/serve-oauth-settings-schema.ts`、`packages/vscode-ide-companion/schemas/settings.schema.json`、`docs/users/qwen-serve-{security,config,remote}{,.zh-CN}.md` | 代码层面独立于 S1；与 S1 合流后完成浏览器全链路登录 | `packages/cli/src/serve/remote-oauth/*.test.ts`、`process-env-guard.test.ts`、`run-qwen-serve.oauth-boot.test.ts`，以及真实隔离 `qwen serve` + 本地伪造钉钉服务 E2E rig（覆盖重启恢复、吊销断连与出站代理） |
 
 ### 交付形态选择
 
 - **方案 A（两片并行 PR：S1 + S2）**：Web Shell 前端与 CLI 后端评审关注点分离，适合并行派发两个子会话；完整浏览器端到端截图验证需等两片合流后执行。
-- **方案 B（单端到端 PR：合并 S1 + S2）**：预计总生产代码增量约 250–350 行（远低于大 PR 门槛），单 PR 即可提供从登录按钮到会话吊销的完整真实浏览器前后对比截图。
+- **方案 B（单端到端 PR：合并 S1 + S2）**：首版实测生产代码增量约 +520 / 净 +410 行，单 PR 即可提供从登录按钮到会话吊销的完整真实浏览器前后对比截图。
 
 ## 验证计划与验收标准
 
 ### 自动化测试
 
-1. **配置与 fail-closed 校验**（`config-and-store.test.ts`）：
-   - 合法 `dingtalk` 配置正确解析（`clientSecretEnv`、默认 `label: 'DingTalk'`、默认 URL、`scopes: ['openid']`、配置 `allowedCorpIds` 时自动追加 `'corpid'`）。
-   - 拒绝空 `allowedSubjects`（包括配置了 `allowedCorpIds` 的情形）、拒绝 `dingtalk` 上配置 `allowedEmails` 与 `allowedLogins`、拒绝非 loopback `http://` 的 `authBaseUrl`/`apiBaseUrl`、拒绝含控制字符的 `corpId`。
-   - 指纹一致时持久化 `dingtalk` 会话在 Daemon 重启后保留；变更 `allowedSubjects`、`allowedCorpIds`、`corpId`、`authBaseUrl` 或 `apiBaseUrl` 时自动失效。
-2. **协议与路由测试**（`routes-and-providers.test.ts`、`providers-proxy.test.ts`）：
-   - 授权跳转指向 `${authBaseUrl}/oauth2/auth`，包含 `response_type=code`、`prompt=consent`、`scope`、`state`、可选 `corpId`，且**不含** `code_challenge` 与 `nonce`。
-   - 回调同时覆盖仅 `authCode`、仅 `code`、相等的 `authCode === code` 三种成功路径；`authCode !== code` fail-closed 返回 `provider_error`；`error=deny` 与 `error=access_denied` 均映射为 `access_denied`。
-   - 换票发送 JSON `POST /v1.0/oauth2/userAccessToken`，用户信息以 `x-acs-dingtalk-access-token` 请求 `GET /v1.0/contact/users/me`；校验 `unionId` 白名单、`allowedCorpIds` AND 门禁与 `visitor: true` 拒绝。
-   - 钉钉换票与用户信息请求走 `HTTPS_PROXY` / `NO_PROXY` 代理通路，且 `process-env-guard.test.ts` 保持全绿。
-3. **Web Shell 测试**：
-   - `StandaloneAuth` 能从 `/auth/oauth/config` 渲染钉钉按钮并跳转 `/auth/oauth/login/dingtalk?returnTo=...`。
+1. **配置与 fail-closed 校验**（`dingtalk.test.ts`、`dingtalk.validation.test.ts`、`config-and-store.test.ts`、`run-qwen-serve.oauth-boot.test.ts`）：
+   - 合法 `dingtalk` 配置正确解析（`clientSecretEnv`、默认 `label: 'DingTalk'`、默认字面量 URL、`scopes: ['openid']`、配置 `allowedCorpIds` 时自动追加 `'corpid'`）。
+   - 拒绝空 `allowedSubjects`（含 `runQwenServe` 启动级校验与配置了 `allowedCorpIds` 的情形）、拒绝 `dingtalk` 上配置 `allowedEmails` 与 `allowedLogins`、拒绝在 `github`/`oidc` 上配置钉钉专属字段、拒绝 `corpId` 不在 `allowedCorpIds` 中、拒绝非 loopback `http://` 的 `authBaseUrl`/`apiBaseUrl`、拒绝 `corpId`、`allowedCorpIds` 与 `scopes` 中的控制字符或非法类型。
+   - 指纹一致时持久化 `dingtalk` 会话在 Daemon 重启后保留（包括仅重排 `scopes` 顺序或修改纯前端提示 `corpId`），丢弃未知的持久化 `providerType` 条目；变更 `clientId`、`allowedSubjects`、`allowedCorpIds`、`scopes`、`authBaseUrl` 或 `apiBaseUrl` 时自动失效。
+2. **协议与路由测试**（`dingtalk.test.ts`、`dingtalk.validation.test.ts`、`routes-and-providers.test.ts`）：
+   - 授权跳转指向 `${authBaseUrl}/oauth2/auth`，包含 `response_type=code`、`prompt=consent`、`scope`、`state`、可选 `corpId`（未配置时省略），且**不含** `code_challenge` 与 `nonce`。
+   - 回调同时覆盖仅 `authCode`、仅 `code`、相等的 `authCode === code` 三种成功路径；`authCode !== code` 冲突或重复 `code`/`authCode`/`error` 查询参数（覆盖钉钉与 GitHub）均 fail-closed 返回 `provider_error`；钉钉 `error=deny` 与 `error=access_denied` 映射为 `access_denied`，且 `deny` 仅限钉钉。
+   - 换票发送 JSON `POST /v1.0/oauth2/userAccessToken`，用户信息携带 `x-acs-dingtalk-access-token`、`Accept: application/json` 与 `User-Agent: qwen-code-daemon` 请求 `GET /v1.0/contact/users/me`；校验 `unionId` 白名单、`allowedCorpIds` AND 门禁（含服务端告警日志）、`visitor: true` 拒绝、上游非 2xx 错误与纯空白字段守卫。
+   - 钉钉换票与用户信息请求走 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` 代理通路，且 `process-env-guard.test.ts` 保持全绿。
+3. **Web Shell 测试**（`oauth-login-url.test.ts`、`StandaloneAuth.oauth.test.tsx`、`DaemonConnectionBanner.test.tsx`、`OAuthSessionCard.test.tsx`）：
+   - `StandaloneAuth` 能从 `/auth/oauth/config` 渲染钉钉按钮，点击后跳转 `/auth/oauth/login/dingtalk?returnTo=...`。
    - `DaemonConnectionBanner` 在 401 时识别钉钉 OAuth 会话并提供一键重登。
-   - `OAuthSessionCard` 正常展示并吊销活跃 `dingtalk` 会话。
+   - `OAuthSessionCard` 使用编译期 `OAuthSessionItem` 类型校验展示并吊销活跃 `dingtalk` 会话。
 4. **真实隔离 Daemon E2E**：
    - 启动打包后的 `dist/cli.js serve` 对接本地伪造钉钉服务；验证登录 -> `HttpOnly` Cookie -> REST/SSE/WS 通路 -> Daemon 重启会话保持 -> 吊销主动断开活跃 WS/SSE -> 浏览器截图证据。
 5. **真实钉钉人工冒烟（运维侧）**：
@@ -247,12 +247,12 @@ export type RemoteOAuthProviderType =
 
 ### 验收标准
 
-1. `dingtalk` 配置非法、白名单为空或误配 `allowedEmails`/`allowedLogins` 时，`qwen serve` 启动 fail-closed 报错拒绝。
+1. `dingtalk` 配置非法、白名单为空或误配 `allowedEmails`/`allowedLogins` 时，`qwen serve` 启动 fail-closed 报错拒绝（由 `run-qwen-serve.oauth-boot.test.ts` 与 `dingtalk*.test.ts` 覆盖验证）。
 2. 仓库 `.qwen/settings.json` 依然无法配置或篡改 `dingtalk` OAuth。
 3. 完整钉钉登录流可签发 `HttpOnly; SameSite=Lax` 会话 Cookie、跨 Daemon 重启保持、遵守 CSRF/CSWSH 墙并在吊销时主动断开活跃 WS/SSE。
 4. 未授权 `unionId`、未命中或缺失 `corpId`（启用 `allowedCorpIds` 时）、`visitor: true`、`authCode`/`code` 冲突、非法 `state`/事务 Cookie 以及重放授权码均被拒绝。
 5. Web Shell 登录页、401 重登横幅与 Daemon Status 会话管理卡片在 `type: "dingtalk"` 下端到端正常工作。
-6. 双语用户文档（`qwen-serve-security*.md`、`qwen-serve-config*.md`）、settings schema 与 CLI 帮助同步更新，且零新增 npm 依赖。
+6. 双语用户文档（`qwen-serve-security*.md`、`qwen-serve-config*.md`、`qwen-serve-remote*.md`）、settings schema 与 CLI 帮助同步更新，且零新增 npm 依赖。
 
 ## 已拍板决策
 
