@@ -252,6 +252,7 @@ export type {
   ManagedChannelAdapter,
   ManagedChannelCapabilities,
   ManagedChannelPolicy,
+  ManagedChannelCredential,
   ManagedInboundEvent,
   ManagedClaimedDelivery,
   ManagedReceipt,

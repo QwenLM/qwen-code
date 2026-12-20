@@ -171,6 +171,12 @@ export function fitInboundText(text: string): string {
   return core + notice;
 }
 
+/** A channel credential pushed with registration when the adapter carries one. */
+export interface ManagedChannelCredential {
+  token: string;
+  host?: string;
+}
+
 /** The trusted control-plane surface the adapter talks to. */
 export interface ManagedChannelControlPlane {
   /**
@@ -190,6 +196,7 @@ export interface ManagedChannelControlPlane {
     accountId: string;
     accountGeneration: number;
     policy: ManagedChannelPolicy;
+    credential?: ManagedChannelCredential;
   }): Promise<void>;
   disconnect(): Promise<void>;
   submitInbound(

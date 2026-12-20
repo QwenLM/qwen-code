@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.channel;
 
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelCredential;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelInstanceView;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimResponse;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimedDelivery;
@@ -41,6 +42,7 @@ import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.Instan
 import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.InstancePage;
 import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.PendingDelivery;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -101,10 +103,16 @@ public class ManagedChannelService {
     private final boolean enabled;
     private final Supplier<Long> clock;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+    private volatile WorkspaceGitHubCredentialStore githubCredentials;
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    @Autowired(required = false)
+    public void configureGitHubCredentials(WorkspaceGitHubCredentialStore value) {
+        this.githubCredentials = value;
     }
 
     @Autowired
@@ -192,7 +200,25 @@ public class ManagedChannelService {
                     "The channel registration conflicts with the stored"
                             + " connection.");
         }
+        syncGitHubCredential(tenantId, channelId, request);
         return view(stored);
+    }
+
+    private void syncGitHubCredential(String tenantId, String channelId,
+            RegisterChannelRequest request) {
+        ChannelCredential credential = request.credential();
+        WorkspaceGitHubCredentialStore store = githubCredentials;
+        if (credential == null || store == null
+                || !"github".equalsIgnoreCase(request.platform())) {
+            return;
+        }
+        try {
+            store.setChannelCredential(tenantId, request.workspaceId(),
+                    channelId, credential.token(), credential.host());
+        } catch (RuntimeException error) {
+            LOG.warn("GitHub channel credential was not stored for channel {}: {}",
+                    channelId, error.getMessage());
+        }
     }
 
     public ChannelInstanceView disconnect(String tenantId,

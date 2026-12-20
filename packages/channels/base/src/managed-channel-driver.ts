@@ -9,6 +9,7 @@ import {
   MANAGED_OUTBOUND_LIMIT,
   type ManagedChannelAdapter,
   type ManagedChannelControlPlane,
+  type ManagedChannelCredential,
   type ManagedChannelPolicy,
   type ManagedClaimedDelivery,
   type ManagedInboundEvent,
@@ -253,6 +254,11 @@ export interface ManagedChannelDriverOptions {
    */
   readonly onRegisterError?: (generation: number, error: unknown) => void;
   /**
+   * Optional channel credential sent with registration. GitHub supplies its
+   * token so the control plane can offer it as a same-workspace fallback.
+   */
+  readonly registrationCredential?: () => ManagedChannelCredential | undefined;
+  /**
    * When true (default, shared by DingTalk and GitHub), format local ledger
    * persistence errors via `(error.cause ?? error)` so ENOSPC/EACCES stay
    * distinguishable (#17432 R1-3). WeCom and email opt out to keep `String(error)`.
@@ -384,6 +390,9 @@ export class ManagedChannelDriver<
     generation: number,
     error: unknown,
   ) => void;
+  private readonly registrationCredential?: () =>
+    | ManagedChannelCredential
+    | undefined;
   private readonly formatPersistError: (error: unknown) => string;
   private readonly rollbackOnSettlePersistFailure: boolean;
   private readonly containRefusalPersistFailure: boolean;
@@ -407,6 +416,7 @@ export class ManagedChannelDriver<
       options.policyDropReason ?? 'the current sender policy';
     this.recordSettledEvent = options.recordSettledEvent;
     this.onRegisterError = options.onRegisterError;
+    this.registrationCredential = options.registrationCredential;
     this.formatPersistError =
       (options.formatPersistErrorWithCause ?? true)
         ? managedPersistErrorText
@@ -449,11 +459,13 @@ export class ManagedChannelDriver<
   ): Promise<void> {
     if (this.registeredGeneration === generation) return;
     try {
+      const credential = this.registrationCredential?.();
       await this.controlPlane.register({
         platform,
         accountId,
         accountGeneration: generation,
         policy: this.policy,
+        ...(credential ? { credential } : {}),
       });
       this.registeredGeneration = generation;
       this.loggedRegistrationFailure = false;

@@ -19,6 +19,7 @@ import type {
   ManagedInboundEvent,
   ManagedChannelControlPlane,
 } from '@qwen-code/channel-base';
+import { resolveGithubWebOrigin } from './web-origin.js';
 import {
   DISPATCHED_COMMENTS_LIMIT,
   MANAGED_GITHUB_PENDING_LIMIT,
@@ -494,6 +495,12 @@ export class ManagedGithubAdapter {
       isRunning: () => this.running,
       persist: () => this.persist(),
       itemNoun: 'comment',
+      registrationCredential: () => ({
+        token: this.settings.token,
+        host: new URL(
+          resolveGithubWebOrigin(this.settings.baseUrl),
+        ).hostname.toLowerCase(),
+      }),
       // Re-check both the sender policy and the repository allowlist before
       // re-driving a persisted claim: a claim staged under a wider filter must
       // not post into a repo the operator has since excluded.

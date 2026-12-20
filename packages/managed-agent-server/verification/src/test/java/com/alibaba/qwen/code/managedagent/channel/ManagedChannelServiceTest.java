@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.channel;
 
 import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelCredential;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimResponse;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ClaimedDelivery;
@@ -29,6 +30,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelRouteRepository
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelSegmentRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
+import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -57,6 +59,9 @@ import java.util.concurrent.atomic.AtomicLong;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * H5b/H5c: the control plane's channel service against the real stores on
@@ -151,7 +156,36 @@ class ManagedChannelServiceTest {
         return new RegisterChannelRequest("email", "agent@example.com",
                 generation, ACTOR, WORKSPACE, ".", new ChannelPolicy("email",
                         "allowlist", List.of("alice@example.com"),
-                        "followup"));
+                        "followup"), null);
+    }
+
+    @Test
+    void registerStoresGitHubChannelCredentialForFallback() {
+        WorkspaceGitHubCredentialStore credentials =
+                mock(WorkspaceGitHubCredentialStore.class);
+        service.configureGitHubCredentials(credentials);
+        String ghChannel = "gh-" + UUID.randomUUID();
+        service.register(TENANT, ghChannel, new RegisterChannelRequest(
+                "github", "octocat", 1, ACTOR, WORKSPACE, ".",
+                new ChannelPolicy("github", "allowlist",
+                        List.of("octocat"), "followup"),
+                new ChannelCredential("ghp_channel_token", "github.com")));
+        verify(credentials).setChannelCredential(TENANT, WORKSPACE, ghChannel,
+                "ghp_channel_token", "github.com");
+    }
+
+    @Test
+    void registerIgnoresCredentialForNonGitHubPlatform() {
+        WorkspaceGitHubCredentialStore credentials =
+                mock(WorkspaceGitHubCredentialStore.class);
+        service.configureGitHubCredentials(credentials);
+        String other = "mail-" + UUID.randomUUID();
+        service.register(TENANT, other, new RegisterChannelRequest(
+                "email", "agent@example.com", 1, ACTOR, WORKSPACE, ".",
+                new ChannelPolicy("email", "allowlist",
+                        List.of("alice@example.com"), "followup"),
+                new ChannelCredential("not-a-github-token", "github.com")));
+        verifyNoInteractions(credentials);
     }
 
     private static InboundEventRequest event(long generation, String eventId,
@@ -261,7 +295,7 @@ class ManagedChannelServiceTest {
         service.register(TENANT, tabbed, new RegisterChannelRequest(
                 "emai\til", "agent@example.com", 1, ACTOR, WORKSPACE, ".",
                 new ChannelPolicy("emai\til", "allowlist",
-                        List.of("alice@example.com"), "followup")));
+                        List.of("alice@example.com"), "followup"), null));
         InboundAdmission admitted = service.submitInbound(TENANT, tabbed,
                 new InboundEventRequest(1, "1700:97", 1,
                         new RouteScope("chat_thread", null,
@@ -332,7 +366,7 @@ class ManagedChannelServiceTest {
         RegisterChannelRequest padded = new RegisterChannelRequest("email",
                 "agent@example.com", 1, ACTOR + " ", WORKSPACE, ".",
                 new ChannelPolicy("email", "allowlist",
-                        List.of("alice@example.com"), "followup"));
+                        List.of("alice@example.com"), "followup"), null);
         assertThatThrownBy(() -> service.register(TENANT, "padded-actor",
                 padded))
                 .isInstanceOf(ManagedAgentException.class)
@@ -1717,7 +1751,7 @@ class ManagedChannelServiceTest {
         RegisterChannelRequest moved = new RegisterChannelRequest("email",
                 "agent@example.com", 2, "other-actor", "other-workspace",
                 ".", new ChannelPolicy("email", "allowlist",
-                        List.of("alice@example.com"), "followup"));
+                        List.of("alice@example.com"), "followup"), null);
         assertThatThrownBy(() -> service.register(TENANT, channel, moved))
                 .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
                     assertThat(error.getStatus())
