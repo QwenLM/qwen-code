@@ -36,7 +36,11 @@ import type { WebShellLanguage } from '../i18n';
 import { WebShellThemeId, type WebShellTheme } from '../themeContext';
 import { readCareMode } from '../care-mode/care-mode';
 import { resolvePreset, editStyle, type Appearance } from '../themes/presets';
-import { buildOAuthLoginUrlForHref } from '../utils/oauth-login-url.js';
+import {
+  buildOAuthLoginUrlForHref,
+  parsePublicOAuthProviders,
+  type PublicOAuthProvider,
+} from '../utils/oauth-login-url.js';
 import { Button } from './ui/button';
 import {
   Card,
@@ -74,12 +78,6 @@ const REMOTE_BACKOFF_DELAYS_MS = [
   15_000,
   MAX_RETRY_DELAY_MS,
 ] as const;
-
-interface PublicOAuthProvider {
-  id: string;
-  type: 'github' | 'oidc';
-  label: string;
-}
 
 interface PublicOAuthConfig {
   enabled: boolean;
@@ -618,15 +616,8 @@ export function StandaloneAuth({
           return;
         }
         const body = (await res.json()) as Partial<PublicOAuthConfig>;
-        if (body.enabled !== true || !Array.isArray(body.providers)) return;
-        const providers = body.providers.filter(
-          (p): p is PublicOAuthProvider =>
-            typeof p === 'object' &&
-            p !== null &&
-            typeof p.id === 'string' &&
-            (p.type === 'github' || p.type === 'oidc') &&
-            typeof p.label === 'string',
-        );
+        if (body.enabled !== true) return;
+        const providers = parsePublicOAuthProviders(body.providers);
         if (providers.length === 0) return;
         setOauthConfig({
           enabled: true,
