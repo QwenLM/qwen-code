@@ -486,7 +486,18 @@ export function AutofixPrSettingsCard({
       }
 
       if (saveGenerationRef.current !== generation) return;
+      const deferredSnapshot = deferredServerDraftRef.current;
       deferredServerDraftRef.current = null;
+      if (deferredSnapshot) {
+        // A snapshot that arrived while the save was in flight is now the
+        // saved server state; reconcile it and drop editor-local leftovers so
+        // the card matches the same clean-reload outcome as a later snapshot.
+        lastServerDraftRef.current = deferredSnapshot;
+        setBaseline(deferredSnapshot);
+        setDraft(deferredSnapshot);
+        setNumericStrings(numericStringsFromDraft(deferredSnapshot));
+        setEditorResetKey((key) => key + 1);
+      }
       setSavedStatus(needsRestart ? 'restart' : 'hot');
     } catch (error) {
       if (saveGenerationRef.current !== generation) return;

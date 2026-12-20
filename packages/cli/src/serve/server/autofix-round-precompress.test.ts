@@ -810,14 +810,14 @@ describe('createCentralDriverPrecompressHook', () => {
   });
 
   it('admits its own caller when an overlapping owner skips synchronously', async () => {
-    const admittedPrKeys: string[] = [];
+    const admitted: Array<{ prKey: string; runtime: unknown }> = [];
     const hook = createCentralDriverPrecompressHook({
       readUserAutofixPrConfig: () => ({
         autoCompressBeforeRound: true,
         autoCompressContextRatio: 0.65,
       }),
-      admitCompressPrompt: async ({ prKey }) => {
-        admittedPrKeys.push(prKey);
+      admitCompressPrompt: async ({ prKey, runtime }) => {
+        admitted.push({ prKey, runtime });
       },
     });
     const runtimeAt = (ratio: number) => ({
@@ -840,14 +840,16 @@ describe('createCentralDriverPrecompressHook', () => {
       },
     });
 
+    const lowRuntime = runtimeAt(0.1);
+    const highRuntime = runtimeAt(0.9);
     const low = hook({
-      runtime: runtimeAt(0.1),
+      runtime: lowRuntime,
       sessionId: 'sess-skip-owner',
       workspaceCwd: '/ws',
       prKey: 'github.com/org/repo#LOW',
     });
     const high = hook({
-      runtime: runtimeAt(0.9),
+      runtime: highRuntime,
       sessionId: 'sess-skip-owner',
       workspaceCwd: '/ws',
       prKey: 'github.com/org/repo#HIGH',
@@ -859,9 +861,12 @@ describe('createCentralDriverPrecompressHook', () => {
       reason: 'below_threshold',
     });
     // A reported compression must always correspond to a real admission using
-    // this caller's own prKey — never a silent success against a stale context.
+    // this caller's own prKey and runtime — never a silent success against a
+    // stale context, and never dispatching through the sibling's runtime.
     expect(highResult).toMatchObject({ action: 'compressed' });
-    expect(admittedPrKeys).toEqual(['github.com/org/repo#HIGH']);
+    expect(admitted).toHaveLength(1);
+    expect(admitted[0]?.prKey).toBe('github.com/org/repo#HIGH');
+    expect(admitted[0]?.runtime).toBe(highRuntime);
   });
 
   it('fails open as session_busy when bridge.getSessionSummary throws synchronously', async () => {
