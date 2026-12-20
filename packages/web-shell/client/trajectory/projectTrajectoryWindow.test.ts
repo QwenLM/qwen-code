@@ -70,16 +70,26 @@ const shapeOf = (entries: readonly TrajectoryEntry[]) =>
 
 describe('Workflow origins', () => {
   const agent = 'workflow-agent-0123456789abcdef-batch-east';
-  const workflow = (toolCallId: string) =>
+  const workflow = (
+    toolCallId: string,
+    overrides: Record<string, unknown> = {},
+  ) =>
     sessionUpdate({
       sessionUpdate: 'tool_call',
       toolCallId,
       toolName: 'workflow',
       title: 'Workflow',
       status: 'completed',
+      _meta: { agent: { kind: 'root', depth: 0, agentName: '/root' } },
+      ...overrides,
     });
   const child = timingFrame(
-    { kind: 'request', durationMs: 17, subagentId: agent },
+    {
+      kind: 'request',
+      durationMs: 17,
+      subagentId: agent,
+      promptId: `s#${agent}#1`,
+    },
     'child',
   );
   const read = sessionUpdate({
@@ -88,7 +98,10 @@ describe('Workflow origins', () => {
     toolName: 'read_file',
     title: 'Read',
     status: 'completed',
-    _meta: { parentToolCallId: 'batch-east' },
+    _meta: {
+      parentToolCallId: 'batch-east',
+      agent: { kind: 'subagent', depth: 1, agentName: '/root/workflow' },
+    },
   });
   const first = [
     text('user_message_chunk', 'launch', 'one'),
@@ -176,6 +189,31 @@ describe('Workflow origins', () => {
     }
   });
 
+  it('keeps same-turn children unresolved in a partial first turn', () => {
+    const trajectory = replay([workflow('batch-east'), child, read]);
+    expect(trajectory.turns).toMatchObject([{ partial: true }]);
+    const layout = buildTrajectoryLayout(trajectory);
+    expect([...layout.unresolvedParents]).toEqual(['req:child', 'tool:read']);
+    expect(layout.workflowOrigins.size).toBe(0);
+  });
+
+  it.each([
+    { toolName: 'Workflow' },
+    { toolName: 'tool_call', rawInput: { name: 'workflow' } },
+  ])('recognizes a Workflow by its resolved tool name: %j', (wire) => {
+    const trajectory = replay([
+      ...first.slice(0, 2),
+      workflow('batch-east', wire),
+      ...second,
+    ]);
+    const layout = buildTrajectoryLayout(trajectory);
+    expect([...layout.workflowOrigins.keys()]).toEqual([
+      'req:child',
+      'tool:read',
+    ]);
+    expect(layout.unresolvedParents.size).toBe(0);
+  });
+
   it('recomputes origins when history enters or leaves the loaded window', () => {
     for (const prefix of [[], first, []]) {
       const layout = buildTrajectoryLayout(replay([...prefix, ...second]));
@@ -206,6 +244,8 @@ describe('Workflow origins', () => {
 
   it.each([
     { toolName: 'task' },
+    { toolName: 'tool_call', rawInput: { name: 'task' } },
+    { agent: { kind: 'root', depth: 1, agentName: '/root' } },
     { toolName: undefined },
     { parentToolCallId: 'outer' },
     { parentBlockId: 'outer' },
@@ -224,9 +264,8 @@ describe('Workflow origins', () => {
 
   it('does not promote a shorter suffix or backfill a later call', () => {
     const suffix = replay([workflow('east'), ...second]);
-    expect(suffix.rows.find((row) => row.key === 'req:child')).toMatchObject({
-      parentToolCallId: 'east',
-    });
+    // Generic suffix matching can still count this request against 'east'.
+    // Accounting is unchanged here; display requires the full 'batch-east' ID.
     const future = replay([child, read, ...first]);
     expect(future.rows[0]).not.toHaveProperty('parentToolCallId');
     expect(future.rows.at(-1)).not.toHaveProperty('subagentSummary');

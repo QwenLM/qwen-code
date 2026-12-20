@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { resolveToolCallName } from '../adapters/toolClassification';
+import { isWorkflowToolName } from '../components/messages/toolFormatting';
 import { subagentIdFromPromptId } from './buildTrajectory';
 import type {
   Trajectory,
@@ -69,7 +71,6 @@ function earlierWorkflow(
     !parent ||
     parent.turnIndex >= row.turnIndex ||
     parent.depth !== 0 ||
-    parent.block.toolName !== 'workflow' ||
     parent.block.parentToolCallId !== undefined ||
     parent.block.parentBlockId !== undefined ||
     parent.block.subagentType !== undefined ||
@@ -78,7 +79,14 @@ function earlierWorkflow(
     (blockId !== undefined && blockId !== parent.block.id)
   )
     return undefined;
+  const toolName = resolveToolCallName(
+    parent.block.toolName,
+    parent.block.rawInput,
+  );
+  if (!toolName || !isWorkflowToolName(toolName)) return undefined;
   if (row.kind === 'request') {
+    // Keep the full call ID in step with core/src/agents/runtime/workflow-orchestrator.ts
+    // (producer) and core/src/agents/agent-transcript.ts (reader).
     const encoded = /^workflow-agent-[a-f0-9]{16}-(.+)$/.exec(
       row.subagentId ?? '',
     )?.[1];
