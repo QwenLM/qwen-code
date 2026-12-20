@@ -566,13 +566,10 @@ export interface DaemonPrWatchDiagnosticEntry {
   key: string;
   observedAt?: string;
   detailObservedAt?: string;
-  state?: 'open' | 'merged' | 'closed';
-  checks?: 'passing' | 'failing' | 'pending' | 'none';
   eval?: {
-    awaitingBaseline?: 'all' | 'checks';
+    awaitingBaseline?: 'checks';
     checksPending?: boolean;
     checksAwaitedSince?: string | null;
-    conflicting?: boolean;
   };
   ended: boolean;
   pendingCount: number;
