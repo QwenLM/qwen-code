@@ -19,10 +19,13 @@ const workflow = parse(
 );
 
 describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
-  it('is manual-only, defaults to dry_run and draft, and keeps top-level permissions read-only', () => {
+  it('is manual-only, defaults to dry_run, offers no public-publish switch, and keeps top-level permissions read-only', () => {
     expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
+    expect(Object.keys(workflow.on.workflow_dispatch.inputs)).toEqual([
+      'dry_run',
+      'tag_revision',
+    ]);
     expect(workflow.on.workflow_dispatch.inputs.dry_run.default).toBe(true);
-    expect(workflow.on.workflow_dispatch.inputs.draft.default).toBe(true);
     expect(workflow.permissions).toEqual({ contents: 'read' });
     expect(workflow.jobs.build_and_qualify.permissions).toEqual({
       contents: 'read',
@@ -52,7 +55,7 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
     expect(pkgStep.run).toContain('--single-process');
   });
 
-  it('publishes only isolated non-v prereleases with --latest=false when dry_run is false', () => {
+  it('creates only isolated non-v draft prereleases with --latest=false when dry_run is false', () => {
     const publish = workflow.jobs.publish;
     expect(publish.needs).toBe('build_and_qualify');
     expect(publish.permissions).toEqual({ contents: 'write' });
@@ -64,9 +67,12 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
       (step) => step.id === 'meta',
     );
     expect(metaStep.run).toContain('release_tag="bun-aot-preview-v${version}"');
+    // Same reserved-suffix rule the installer applies, so a generated tag has
+    // exactly one reading.
+    expect(metaStep.run).toContain('-r[0-9]*$');
 
     const releaseStep = publish.steps.find(
-      (step) => step.name === 'Create isolated GitHub prerelease',
+      (step) => step.name === 'Create isolated GitHub draft prerelease',
     );
     expect(releaseStep).toBeDefined();
     expect(releaseStep.run).toContain('bun-aot-preview-v[0-9]*)');
@@ -75,5 +81,6 @@ describe('bun-aot-preview-release.yml isolation and safety contracts', () => {
     expect(releaseStep.run).toContain('--prerelease');
     expect(releaseStep.run).toContain('--latest=false');
     expect(releaseStep.run).toContain('--draft');
+    expect(releaseStep.run).not.toContain('RELEASE_DRAFT');
   });
 });

@@ -330,43 +330,39 @@ if [ -n "${expected_sha256}" ]; then
     [ "${#expected_sha256}" -eq 64 ] || fail "--sha256 must be a 64-character hex digest"
 fi
 
+tag_shape="--tag must look like bun-aot-preview-v0.30.8 or v0.30.8-preview.0 (required unless --archive)"
+matches() { printf '%s' "$1" | grep -qE -- "$2"; }
+
+# Contract shared with .github/workflows/bun-aot-preview-release.yml: a tag is
+# bun-aot-preview-v<version>[-r<revision>], and <version> never ends in
+# -r<digits> because that suffix is reserved for the revision. Without the
+# reservation one tag would have two readings.
 expected_version=""
 if [ -n "${tag}" ]; then
     case "${tag}" in
         *[!0-9A-Za-z.-]* | *..*)
-            fail "--tag must look like bun-aot-preview-v0.30.8 or v0.30.8-preview.0 (required unless --archive)"
+            fail "${tag_shape}"
             ;;
-        bun-aot-preview-v[0-9]*)
+        bun-aot-preview-v*)
             expected_version="${tag#bun-aot-preview-v}"
-            case "${expected_version}" in
-                *-r)
-                    fail "--tag revision suffix must be a positive integer (e.g. -r2)"
-                    ;;
-                *-r0*)
-                    rev_part="${expected_version##*-r}"
-                    case "${rev_part}" in
-                        *[!0-9]*) ;;
-                        *) fail "--tag revision suffix must be a positive integer (e.g. -r2)" ;;
-                    esac
-                    ;;
-                *-r[1-9]*)
-                    rev_part="${expected_version##*-r}"
-                    case "${rev_part}" in
-                        *[!0-9]*) ;;
-                        *) expected_version="${expected_version%-r*}" ;;
-                    esac
-                    ;;
-            esac
+            if matches "${expected_version}" '-r[1-9][0-9]*$'; then
+                expected_version="${expected_version%-r*}"
+            fi
+            matches "${expected_version}" '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' ||
+                fail "${tag_shape}"
+            if matches "${expected_version}" '-r[0-9]*$'; then
+                fail "--tag revision suffix must be a positive integer (e.g. -r2), and a package version must not end in -r<digits>"
+            fi
             ;;
         v[0-9]*)
             expected_version="${tag#v}"
             ;;
         *)
-            fail "--tag must look like bun-aot-preview-v0.30.8 or v0.30.8-preview.0 (required unless --archive)"
+            fail "${tag_shape}"
             ;;
     esac
 elif [ -z "${archive}" ]; then
-    fail "--tag must look like bun-aot-preview-v0.30.8 or v0.30.8-preview.0 (required unless --archive)"
+    fail "${tag_shape}"
 fi
 
 if [ -z "${target}" ]; then

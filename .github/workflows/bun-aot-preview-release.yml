@@ -8,11 +8,6 @@ on:
         required: true
         default: true
         type: 'boolean'
-      draft:
-        description: 'Create the isolated GitHub prerelease as a draft (ignored when dry_run is true).'
-        required: true
-        default: true
-        type: 'boolean'
       tag_revision:
         description: 'Optional positive integer revision suffix (e.g. 2 -> bun-aot-preview-v<version>-r2).'
         required: false
@@ -56,6 +51,12 @@ jobs:
           version=$(node -p "require('./package.json').version")
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
             echo "::error::Invalid package.json version: $version" >&2
+            exit 1
+          fi
+          # The installer reads a trailing -r<digits> as tag_revision, so a
+          # version carrying that suffix would make its tag ambiguous.
+          if [[ "$version" =~ -r[0-9]*$ ]]; then
+            echo "::error::package.json version '$version' ends with the -r<digits> suffix reserved for tag_revision." >&2
             exit 1
           fi
           if [[ -n "$TAG_REVISION" && ! "$TAG_REVISION" =~ ^[1-9][0-9]*$ ]]; then
@@ -117,8 +118,10 @@ jobs:
           overwrite: true
           path: '${{ runner.temp }}/release-assets/'
 
+  # Always a draft: the checks above are build sanity checks, not the #21268
+  # qualification plan, which no single workflow run can complete.
   publish:
-    name: 'Publish isolated Linux x64 AOT prerelease'
+    name: 'Create isolated Linux x64 AOT draft prerelease'
     needs: 'build_and_qualify'
     if: "github.repository == 'QwenLM/qwen-code' && github.ref == 'refs/heads/main' && inputs.dry_run == false"
     runs-on: 'ubuntu-24.04'
@@ -130,12 +133,11 @@ jobs:
         with:
           name: 'qwen-code-linux-x64-bun-aot-preview'
           path: '${{ runner.temp }}/release-assets'
-      - name: 'Create isolated GitHub prerelease'
+      - name: 'Create isolated GitHub draft prerelease'
         env:
           GH_TOKEN: '${{ github.token }}'
           RELEASE_TAG: '${{ needs.build_and_qualify.outputs.release_tag }}'
           RELEASE_VERSION: '${{ needs.build_and_qualify.outputs.version }}'
-          RELEASE_DRAFT: '${{ inputs.draft }}'
           TARGET_SHA: '${{ github.sha }}'
         run: |
           set -euo pipefail
@@ -157,6 +159,8 @@ jobs:
           Opt-in Linux x64 (glibc) Bun AOT preview archive built from \`${TARGET_SHA}\` (CLI version \`${RELEASE_VERSION}\`).
 
           This prerelease uses an isolated \`bun-aot-preview-v*\` tag and does not replace or affect npm, classic Node.js standalone archives, OpenTUI previews, or Aliyun OSS release mirroring.
+
+          It is created as a draft on purpose: the checks in this workflow are build sanity checks, not the qualification plan tracked in #21268. Publish this exact archive only after that plan passes for it.
 
           ### Side-by-side install
 
@@ -180,8 +184,6 @@ jobs:
             --notes-file "$notes_file"
             --prerelease
             --latest=false
+            --draft
           )
-          if [[ "$RELEASE_DRAFT" == "true" ]]; then
-            args+=(--draft)
-          fi
           gh release create "${args[@]}"

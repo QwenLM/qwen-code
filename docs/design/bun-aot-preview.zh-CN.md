@@ -16,4 +16,4 @@
 
 ## 验收与待办
 
-移动解压目录，在没有全局 Node 和 Bun 的其他工作目录下验证 JS 工作进程、PTY、Rust 扫描、ripgrep、守护进程会话与取消。验证两版间升级、错误摘要、错误发行包以及恢复旧版。与对应的 Node 安装包比较归档大小、RSS 和耗时。公开预览需通过[验收计划](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7868827296)，包括冷分页、长会话和真实模型任务。手动构建候选包不得发布或阻塞常规版本。通过 `.github/workflows/bun-aot-preview-release.yml` 发布可选 Linux x64 预览版时，仅支持手动触发（默认 `dry_run: true`、`draft: true`）并使用隔离的 `bun-aot-preview-v<version>` 预发布标签（`--latest=false`），确保不会触发任何现有 `v*` 发布联动或阿里云 OSS 同步工作流。macOS 公开分发还需检查签名与公证。
+移动解压目录，在没有全局 Node 和 Bun 的其他工作目录下验证 JS 工作进程、PTY、Rust 扫描、ripgrep、守护进程会话与取消。验证两版间升级、错误摘要、错误发行包以及恢复旧版。与对应的 Node 安装包比较归档大小、RSS 和耗时。公开预览需通过[验收计划](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7868827296)，包括冷分页、长会话和真实模型任务。手动构建候选包不得发布或阻塞常规版本。通过 `.github/workflows/bun-aot-preview-release.yml` 发布可选 Linux x64 预览版时，仅支持手动触发（默认 `dry_run: true`）并使用隔离的 `bun-aot-preview-v<version>` 标签（`--latest=false`），确保不会触发任何现有 `v*` 发布联动或阿里云 OSS 同步工作流。该工作流始终以草稿创建 Release，因为它自带的检查只是构建冒烟；把这份确切的归档提升为公开预发布版仍是人工步骤，且必须先通过本验收计划。macOS 公开分发还需检查签名与公证。
