@@ -1342,25 +1342,33 @@ export async function verifyCheckout(input) {
   }
 
   // 5. Zero-mutation Base vs Head A/B comparison (Vite pre-transform overlay).
-  const totalProdFiles = [...classified.byPackage.values()].reduce(
-    (sum, b) => sum + b.prodFiles.size,
-    0,
+  const changedProdFiles = [...classified.byPackage.values()].flatMap(
+    ({ prodFiles }) => [...prodFiles],
   );
+  // Head-tested buckets already have a Vitest config. Keep owner suites first;
+  // a test-only bucket can witness base divergence but never owns mutations.
+  const mutationBuckets = executedBuckets.filter(
+    ({ bucket }) => bucket.prodFiles.size > 0,
+  );
+  const abCandidates = [
+    ...mutationBuckets,
+    ...executedBuckets.filter(({ bucket }) => bucket.prodFiles.size === 0),
+  ];
   let abSummary = '';
-  const overlayCandidates = executedBuckets.filter(
-    ({ bucket }) => bucket.prodFiles.size > 0 && bucket.vitestConfig,
-  );
-  if (totalProdFiles === 0) {
+  if (changedProdFiles.length === 0) {
     abSummary = `Test-only diff (${baseInfo.baseSha.slice(0, 8)}..${headSha.slice(0, 8)}): no production files changed`;
-  } else if (overlayCandidates.length > 0) {
+  } else if (abCandidates.length > 0) {
     let abDiverged = false;
     let abInterceptedAny = false;
     let abNonDivergentDesc = '';
-    for (const { bucket, testRelPaths, passed } of overlayCandidates) {
+    for (const { bucket, testRelPaths, passed } of abCandidates) {
       const vitestBin = findVitestBin(checkout, bucket.pkgDir);
       if (!vitestBin) continue;
       const substitutions = {};
-      for (const relPath of bucket.prodFiles) {
+      // The overlay records only changed files the suite actually loads.
+      const abProdFiles =
+        bucket.prodFiles.size > 0 ? bucket.prodFiles : changedProdFiles;
+      for (const relPath of abProdFiles) {
         const absPath = join(checkout, relPath);
         if (!existsSync(absPath)) continue;
         const canon = realpathSync(absPath);
@@ -1411,6 +1419,11 @@ export async function verifyCheckout(input) {
           `A/B full retry ${bucket.pkgRel} exit=${baseRun.code} intercepted=${baseRun.intercepted.length} (${Date.now() - t1}ms)`,
         );
       }
+      if (baseRun.timedOut || baseRun.code < 0) {
+        return reply('blocked', {
+          evidence: `A/B base overlay did not complete in ${bucket.pkgRel}.`,
+        });
+      }
       if (baseRun.intercepted.length > 0) {
         abInterceptedAny = true;
         if (baseRun.code !== 0) {
@@ -1438,15 +1451,15 @@ export async function verifyCheckout(input) {
 
   // 6. Zero-mutation Load-Bearing Mutation Verification.
   let mutationSummary = '';
-  if (totalProdFiles === 0) {
+  if (changedProdFiles.length === 0) {
     mutationSummary = 'Test-only diff: no changed production branch to mutate';
-  } else if (overlayCandidates.length > 0) {
+  } else if (abCandidates.length > 0) {
     let attempted = 0;
     let probesRun = 0;
     let killed = 0;
     let firstKilled = '';
     let firstSurvived = '';
-    for (const { bucket, testRelPaths } of overlayCandidates) {
+    for (const { bucket, testRelPaths } of mutationBuckets) {
       if (attempted >= MAX_MUTANTS || probesRun >= MAX_MUTATION_PROBES) break;
       const vitestBin = findVitestBin(checkout, bucket.pkgDir);
       if (!vitestBin) continue;

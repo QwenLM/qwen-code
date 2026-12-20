@@ -285,6 +285,60 @@ describe('strict-pr-verifier', () => {
     expect(survived.evidence).toContain('mutation survived');
   });
 
+  it('uses changed consumer tests for A/B without duplicating the producer mutation', async () => {
+    const dir = makeTempRepo();
+    const config = "export default { test: { environment: 'node' } };\n";
+    const producer = 'packages/producer/src/guard.ts';
+    const consumerTest = 'packages/consumer/src/guard.test.ts';
+    const consumerImports =
+      "import { expect, it } from 'vitest';\nimport { allowed } from '../../producer/src/guard.js';\n";
+    commitFiles(
+      dir,
+      {
+        '.gitignore': 'node_modules\n',
+        'packages/producer/package.json': '{"type":"module"}',
+        'packages/producer/vitest.config.ts': config,
+        'packages/consumer/package.json': '{"type":"module"}',
+        'packages/consumer/vitest.config.ts': config,
+        [producer]:
+          'export function allowed(flag: boolean) {\n  return false;\n}\n',
+        'packages/producer/src/guard.test.ts':
+          "import { expect, it } from 'vitest';\nimport { allowed } from './guard.js';\nit('rejects false', () => expect(allowed(false)).toBe(false));\n",
+        [consumerTest]:
+          consumerImports +
+          "it('rejects false', () => expect(allowed(false)).toBe(false));\n",
+      },
+      'base',
+    );
+    git(dir, ['checkout', '-b', 'cross-package']);
+    const head = commitFiles(
+      dir,
+      {
+        [producer]:
+          'export function allowed(flag: boolean) {\n  return flag === true;\n}\n',
+        [consumerTest]:
+          consumerImports +
+          "it('accepts true', () => expect(allowed(true)).toBe(true));\n",
+      },
+      'change producer behavior and assert it in the consumer',
+    );
+
+    const result = await verifyCheckout({
+      prKey: 'github.com/o/r#30',
+      headSha: head,
+      checkout: dir,
+      baseRefName: 'main',
+    });
+
+    expect(result.status, result.evidence).toBe('passed');
+    expect(result.ab).toContain('base FAIL vs head PASS');
+    expect(result.ab).toContain(
+      '1 prod files substituted in packages/consumer',
+    );
+    expect(result.mutation).toContain('killed 1/1');
+    expect(git(dir, ['status', '--porcelain'])).toBe('');
+  });
+
   it('blocks when no base ref is available instead of guessing HEAD~1', async () => {
     const dir = makeTempRepo({ linkNodeModules: false });
     commitFiles(
