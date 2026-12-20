@@ -3644,8 +3644,6 @@ export class LlmChat {
     let boundRoute = exactRoute ? undefined : snapshotBoundRoute(this.config);
     const routeConfig =
       exactRoute?.contentGeneratorConfig ?? boundRoute?.contentGeneratorConfig;
-    const cgConfigForThresholds =
-      routeConfig ?? this.config.getContentGeneratorConfig();
     let requestRouteKey = this.config.getModelRouteIdentity(model, routeConfig);
     // Counts recorded for a route other than this request's target must not
     // anchor its admission/clamp/compression decisions (#9454). Comparing
@@ -3707,6 +3705,8 @@ export class LlmChat {
     // or QWEN_CODE_MAX_OUTPUT_TOKENS from user config), else
     // defaultOutputCeiling(model) (the model's output limit clipped to
     // OUTPUT_TOKEN_CEILING).
+    const cgConfigForThresholds =
+      routeConfig ?? this.config.getContentGeneratorConfig();
     const parsedEnvMaxTokensForClamp = parsePositiveIntegerEnvValue(
       process.env['QWEN_CODE_MAX_OUTPUT_TOKENS'],
     );
