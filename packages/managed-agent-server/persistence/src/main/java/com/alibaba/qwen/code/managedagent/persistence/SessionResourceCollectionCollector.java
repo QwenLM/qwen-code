@@ -119,7 +119,7 @@ public final class SessionResourceCollectionCollector {
             if (!mysqlOnly && !properties.getToolPublication().isGcEnabled()) {
                 return false;
             }
-            boolean projectionChanged = !mysqlOnly && projections.runOnce();
+            boolean projectionChanged = projections.runOnce();
             // Bounded reconciliation pages run at a coarse cadence; claim-time re-evaluation is authoritative.
             // The cadence reads a monotonic clock: a wall-clock step back (NTP, VM resume) would
             // otherwise keep the difference negative and silently stall ledger creation for the step.
@@ -218,7 +218,7 @@ public final class SessionResourceCollectionCollector {
                     + " AND o.tenant_id = s.tenant_id AND o.session_id = s.session_id"
                     + " LIMIT 1) THEN 1 ELSE 0 END AS needs_ledger FROM"
                     + " (SELECT id, tenant_id, session_id, retired_at"
-                    + " FROM ma_session /*! FORCE INDEX (uk_ma_session_id) */"
+                    + " FROM ma_session /*! FORCE INDEX (PRIMARY) */"
                     + " WHERE id > ? AND id <= ? ORDER BY id LIMIT " + SCAN_ROWS + ") s ORDER BY s.id",
                 (row, index) -> ManagedSchemaRows.read(row), due, ledgerScanId, ledgerScanRoundEnd);
         for (var row : page) {

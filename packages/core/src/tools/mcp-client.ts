@@ -11,6 +11,7 @@ import {
   StreamableHTTPClientTransport,
   type GetPromptResult,
   type JSONRPCMessage,
+  type ListChangedHandlers,
   type Prompt,
   type ReadResourceResult,
   type Resource,
@@ -33,6 +34,7 @@ import { AuthProviderType, isSdkMcpServerConfig } from '../config/config.js';
 import { validateAgentPluginStdioRuntimePaths } from '../extension/agent-plugins-v1/mcp.js';
 import { DiscoveredMCPTool } from './mcp-tool.js';
 import type { McpToolAnnotations } from './mcp-tool.js';
+import { McpToolsRefresh } from './mcp-tools-refresh.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
 import {
   collectExpandedMcpSecretValues,
@@ -495,11 +497,16 @@ export function mcpVersionNegotiationFor(
   };
 }
 
-export function createMcpClient(name: string, cfg: MCPServerConfig): Client {
+export function createMcpClient(
+  name: string,
+  cfg: MCPServerConfig,
+  listChanged?: ListChangedHandlers,
+): Client {
   return new Client(
     { name, version: '0.0.1' },
     {
       versionNegotiation: mcpVersionNegotiationFor(cfg),
+      listChanged,
       // Keep listing until the server ends pagination. The SDK still stops on
       // repeated cursors, while its default 64-page cap turns larger valid
       // catalogs into a discovery failure that this module reports as empty.
@@ -596,22 +603,83 @@ export class McpClient {
    * consumer post-disconnect.
    */
   private lastTransportError?: Error;
+  private modernConnection = false;
   private instructions: string | undefined;
   private unlistenDirectories?: Unsubscribe;
+  /** Re-lists tools on `notifications/tools/list_changed`; one per connection. */
+  private toolsRefresh?: McpToolsRefresh;
+  /** How the last discovery listed tools, so that a refresh lists the same way. */
+  private lastToolsListing?: {
+    cliConfig: Config;
+    applyConfigFilters: boolean;
+    resources: DiscoveredMCPResource[];
+  };
 
   constructor(
     private readonly serverName: string,
     private readonly serverConfig: MCPServerConfig,
-    private readonly toolRegistry: ToolRegistry,
-    private readonly promptRegistry: PromptRegistry,
+    // Structural subset: McpClient only registers discovered tools/prompts and
+    // reads the isolation flag. Accepting a `Pick` lets the pool's unpooled
+    // path pass its session-registry views without a full ToolRegistry.
+    private readonly toolRegistry: Pick<
+      ToolRegistry,
+      'registerTool' | 'mcpStatusIsolated'
+    >,
+    private readonly promptRegistry: Pick<PromptRegistry, 'registerPrompt'>,
     private readonly workspaceContext: WorkspaceContext,
     private readonly debugMode: boolean,
     private readonly sendSdkMcpMessage?: SendSdkMcpMessage,
   ) {
+    // The SDK only reports the notification: refreshing goes through this
+    // module's discovery path, which applies the config filters, the
+    // conversion and the duplicate-name rule. The SDK registers its handler
+    // only when the server declares the capability, replacing the one below,
+    // which serves servers that send the notification without declaring it.
     this.client = createMcpClient(
       `qwen-cli-mcp-client-${this.serverName}`,
       this.serverConfig,
+      {
+        tools: {
+          autoRefresh: false,
+          debounceMs: 0,
+          onChanged: () => this.toolsListChanged(),
+        },
+      },
     );
+    this.client.setNotificationHandler?.(
+      'notifications/tools/list_changed',
+      () => this.toolsListChanged(),
+    );
+  }
+
+  /**
+   * Installs the owner's apply function for this connection's tool refreshes.
+   * The owner calls it once it has applied a discovery result; a change the
+   * server reported since that discovery started is listed right away.
+   */
+  onToolsListChanged(apply: (tools: DiscoveredMCPTool[]) => void): void {
+    this.toolsRefresh?.install(apply);
+  }
+
+  private toolsListChanged(): void {
+    if (this.status === MCPServerStatus.CONNECTED) this.toolsRefresh?.notify();
+  }
+
+  private async listToolsAgain(): Promise<DiscoveredMCPTool[]> {
+    const listing = this.lastToolsListing;
+    if (!listing) throw new Error('no discovery to repeat');
+    const { tools } = await runWithTimeout(
+      discoverToolsWithMetadata(
+        this.serverName,
+        this.serverConfig,
+        this.client,
+        listing.cliConfig,
+        { applyConfigFilters: listing.applyConfigFilters, relist: true },
+      ),
+      discoveryTimeoutFor(this.serverConfig),
+      `tools/list after '${this.serverName}' reported a change`,
+    );
+    return applyListingAppResourceUi(tools, listing.resources);
   }
 
   /**
@@ -629,6 +697,15 @@ export class McpClient {
     // synthetic marker — but a stale error from a previous incarnation
     // would mis-attribute a fresh transport drop to an old cause.
     this.lastTransportError = undefined;
+    this.modernConnection = false;
+    this.toolsRefresh?.close();
+    this.toolsRefresh = new McpToolsRefresh(
+      () => this.listToolsAgain(),
+      (error) =>
+        debugLogger.warn(
+          `MCP server '${this.serverName}' reported a change to its tools, but refreshing them failed; keeping the previous tools: ${redactMcpServerError(this.serverName, getErrorMessage(error))}`,
+        ),
+    );
     this.updateStatus(MCPServerStatus.CONNECTING);
     // This attempt's transport, held locally: `this.transport` still points at
     // the previous incarnation when the factory itself throws, which would
@@ -668,6 +745,42 @@ export class McpClient {
         debugLogger.error(
           `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, enriched.message)}`,
         );
+        // On a 2026-07-28 connection the SDK also reports errors it recovers
+        // from (a stdout line it skips, a stream it reopens, a listen stream
+        // it could not open); that connection ends when its transport closes,
+        // which `onclose` handles. The SDK reports a failed listen open inside
+        // its `connect()`, before `modernConnection` is set, so ask it too.
+        if (
+          !this.modernConnection &&
+          this.client.getProtocolEra?.() !== 'modern'
+        ) {
+          this.updateStatus(MCPServerStatus.DISCONNECTED);
+        }
+      };
+
+      // Set before `bindWorkspaceRoots`, which chains onto it. Legacy
+      // connections keep their status on a close, as before: the next failed
+      // request reconnects them.
+      let transportClosed = false;
+      this.client.onclose = () => {
+        transportClosed = true;
+        if (this.isDisconnecting || !this.modernConnection) {
+          return;
+        }
+        // Recorded in place of any earlier error on this connection, which the
+        // SDK had recovered from; the stderr tail explains a crash better.
+        const closed = enrichErrorWithStderr(
+          undefined,
+          attemptTransport,
+          'Connection closed',
+        );
+        this.lastTransportError = closed.error;
+        if (this.publishesMcpStatus) {
+          recordMCPServerLastError(this.serverName, closed.message);
+        }
+        debugLogger.error(
+          `MCP ERROR (${this.serverName}): ${redactMcpServerError(this.serverName, closed.message)}`,
+        );
         this.updateStatus(MCPServerStatus.DISCONNECTED);
       };
 
@@ -679,6 +792,12 @@ export class McpClient {
       await this.client.connect(this.transport, {
         timeout: this.serverConfig.timeout,
       });
+      // A 2026-07-28 `connect()` resolves even when the transport closed
+      // while it waited for the listen stream to be acknowledged.
+      if (transportClosed) {
+        throw new Error('Connection closed');
+      }
+      this.modernConnection = this.client.getProtocolEra?.() === 'modern';
       this.instructions = this.client.getInstructions();
       bindInvocationContextPolicy(this.client, this.transport);
 
@@ -853,6 +972,8 @@ export class McpClient {
       throw new Error('Client is not connected.');
     }
 
+    // This listing covers every tool change reported until now.
+    this.toolsRefresh?.listingStarted();
     try {
       // Prompts, resources, and tools are independent reads with no data
       // dependency; run them concurrently (the SDK client multiplexes
@@ -885,6 +1006,11 @@ export class McpClient {
         throw new Error(DISCOVERY_EMPTY_SENTINEL);
       }
 
+      this.lastToolsListing = {
+        cliConfig,
+        applyConfigFilters: opts?.applyConfigFilters ?? true,
+        resources,
+      };
       return { tools, prompts, resources };
     } catch (error) {
       // Same carrier as `connect()`'s catch: the manager swallows this error
@@ -931,15 +1057,16 @@ export class McpClient {
    * shut down propagation from any in-flight `connect()` / `discover()`
    * whose catch will fire after the transport has been torn down.
    */
-  async disconnect(): Promise<void> {
+  async disconnect(opts?: { suppressStatusUpdate?: boolean }): Promise<void> {
     // Set the local status BEFORE flipping `isDisconnecting`. A concurrent
     // `discover()` reading `this.status` would otherwise see the stale
     // CONNECTED value and try to register tools that we're about to drop.
     this.status = MCPServerStatus.DISCONNECTED;
-    if (this.publishesMcpStatus) {
+    if (this.publishesMcpStatus && !opts?.suppressStatusUpdate) {
       updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
     }
     this.isDisconnecting = true;
+    this.toolsRefresh?.close();
     this.unlistenDirectories?.();
     this.unlistenDirectories = undefined;
     if (this.transport) {
@@ -990,6 +1117,10 @@ export class McpClient {
    */
   getStatus(): MCPServerStatus {
     return this.status;
+  }
+
+  getDirectClient(): Client {
+    return this.client;
   }
 
   /**
@@ -1870,7 +2001,9 @@ async function discoverToolsWithMetadata(
   mcpServerConfig: MCPServerConfig,
   mcpClient: Client,
   cliConfig: Config,
-  opts?: { applyConfigFilters?: boolean },
+  // `relist`, after the server reported a change: skip the SDK's cached
+  // listing, and report a failed listing instead of returning no tools.
+  opts?: { applyConfigFilters?: boolean; relist?: boolean },
 ): Promise<ToolDiscoveryResult> {
   try {
     const { mcpToTool } = await import('@google/genai');
@@ -1885,7 +2018,9 @@ async function discoverToolsWithMetadata(
     const requestTools = async (params?: { cursor?: string }) =>
       typeof mcpClient.getProtocolEra !== 'function' ||
       canUseModernTypedHelper(mcpClient, 'tools')
-        ? await mcpClient.listTools(params)
+        ? await (opts?.relist
+            ? mcpClient.listTools(params, { cacheMode: 'refresh' })
+            : mcpClient.listTools(params))
         : await mcpClient.request(
             { method: 'tools/list', params: params ?? {} },
             ListToolsResultSchema,
@@ -2091,6 +2226,7 @@ async function discoverToolsWithMetadata(
         hadVisibilityFilteredTools || collidedToolNames.length > 0,
     };
   } catch (error) {
+    if (opts?.relist) throw error;
     if (!isMethodNotFound(error)) {
       debugLogger.error(
         `Error discovering tools from ${mcpServerName}: ${redactMcpServerError(

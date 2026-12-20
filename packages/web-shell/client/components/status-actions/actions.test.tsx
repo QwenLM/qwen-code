@@ -16,6 +16,7 @@ import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { statusActions, type StatusInput } from './actions';
 import { statusMessages } from './messages';
 import { useStatusTail } from './StatusTail';
+import { ComposerTaskChips } from '../ComposerTaskChips';
 
 const now = Date.parse('2026-12-15T02:00:00Z');
 const observedAt = new Date(now).toISOString();
@@ -167,11 +168,22 @@ it.each(WEB_SHELL_LANGUAGES)(
     };
     let showDetails = false;
     function Probe({ props }: { props: Parameters<typeof useStatusTail>[0] }) {
-      const { leadingTail, prDetails, hasStatusActions } = useStatusTail(props);
+      const { leadingTail, intents, prDetails, hasStatusActions } =
+        useStatusTail(props);
       return (
         <I18nProvider language={props.language}>
           <div data-priority={hasStatusActions}>
             {showDetails ? prDetails : leadingTail}
+            {!showDetails && (
+              <div data-composer>
+                <ComposerTaskChips
+                  tasks={[]}
+                  includeAgents
+                  onSelectTask={vi.fn()}
+                  intents={intents}
+                />
+              </div>
+            )}
           </div>
         </I18nProvider>
       );
@@ -219,13 +231,15 @@ it.each(WEB_SHELL_LANGUAGES)(
           'false',
         );
       }
+      const composer = host.querySelector('[data-composer]')!;
       render({ tasks: [], summary });
-      expect(host.textContent).toContain(text.review);
-      expect(host.querySelector('.lucide-git-pull-request')).not.toBeNull();
+      expect(composer.textContent).toContain(text.review);
+      expect(composer.querySelector('.lucide-git-pull-request')).not.toBeNull();
       expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
         'true',
       );
       render({});
+      expect(composer.childElementCount).toBe(0);
       expect(host.firstElementChild?.getAttribute('data-priority')).toBe(
         'true',
       );
@@ -239,7 +253,7 @@ it.each(WEB_SHELL_LANGUAGES)(
         worktreePath: '/tree',
         tasks: input.tasks,
       });
-      const buttons = host.querySelectorAll('button');
+      const buttons = composer.querySelectorAll('button');
       expect(buttons[0]!.querySelector('.lucide-git-branch')).not.toBeNull();
       expect(buttons[1]!.querySelector('.lucide-list-x')).not.toBeNull();
       act(() => {
@@ -248,6 +262,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       });
       expect(onGit).toHaveBeenCalledOnce();
       expect(onTasks).toHaveBeenCalledOnce();
+      expect(editor.insertText).not.toHaveBeenCalled();
       const submit = vi.fn((_prompt: string, commit: () => void) => {
         commit();
         return true;
@@ -320,6 +335,7 @@ it.each(WEB_SHELL_LANGUAGES)(
       }
       render({ prOptions, summary });
       expect(chips()).toHaveLength(3);
+      expect(composer.childElementCount).toBe(0);
       expect(
         chips()[0]!.closest(`[aria-label="${text.title}"]`)?.textContent,
       ).toContain(text.draft);

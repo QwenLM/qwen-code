@@ -8,7 +8,6 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DaemonSessionProvider,
   useConnection,
-  useSession,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonSessionSummary,
@@ -25,10 +24,6 @@ import {
   XIcon,
 } from 'lucide-react';
 import { AssistantTurnSettlementObserver } from '../../assistant-turn-settlement';
-import {
-  WEB_SHELL_HISTORY_PAGE_SIZE,
-  WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
-} from '../../constants/sessions';
 import { WebShellCustomizationProvider } from '../../customization';
 import { useSuspendDaemonSessionEventStream } from '../../daemon/session/session-event-stream.js';
 import { useI18n } from '../../i18n';
@@ -44,6 +39,14 @@ import { workspaceLabelForCwd } from '../../utils/workspace';
 import { ChatPane } from '../ChatPane';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { openableSessionPrs, SessionPrBadge } from '../SessionPrBadge';
+import {
+  SidePaneArchivedReporter,
+  SidePaneLiveReporter,
+} from '../side-session/SidePaneSessionReporters';
+import {
+  resolveSidePaneHistoryPageSize,
+  SIDE_PANE_EMBEDDED_SESSION_DEFAULTS,
+} from '../side-session/side-pane-shared';
 import { Button } from '../ui/button';
 import {
   DropdownMenu,
@@ -58,45 +61,8 @@ import {
 } from './overview-model';
 import type { OverviewSideSessionNavigation } from './overview-side-session-model';
 import type { OverviewSideSessionHost } from './overview-side-session-types';
+import { OverviewSideStackBar } from './OverviewSideStackBar';
 import styles from './OverviewSideSessionPane.module.css';
-
-function SidePaneLiveReporter({
-  identity,
-  sessionId,
-  onReport,
-}: {
-  identity: string;
-  sessionId: string;
-  onReport: (identity: string, live: boolean) => void;
-}) {
-  const { connection } = useSession();
-  const live =
-    connection.status === 'connected' && connection.sessionId === sessionId;
-  useEffect(() => {
-    onReport(identity, live);
-    return () => onReport(identity, false);
-  }, [identity, live, onReport]);
-  return null;
-}
-
-function SidePaneArchivedReporter({
-  identity,
-  onArchived,
-}: {
-  identity: string;
-  onArchived: (identity: string, archived: boolean) => void;
-}) {
-  const { connection } = useSession();
-  const archived =
-    connection.sessionArchived === true &&
-    connection.status === 'disconnected' &&
-    connection.sessionId === undefined;
-  useEffect(() => {
-    onArchived(identity, archived);
-    return () => onArchived(identity, false);
-  }, [archived, identity, onArchived]);
-  return null;
-}
 
 const BLOCKED_KEYBOARD_SCOPE_SELECTOR =
   '[data-web-terminal], ' +
@@ -163,23 +129,30 @@ function shouldIgnoreSidePaneShortcut(
 export function OverviewSidePanelToggle({
   enabled,
   onToggle,
+  compact = false,
 }: {
   enabled: boolean;
   onToggle: () => void;
+  compact?: boolean;
 }) {
   const { t } = useI18n();
+  const label = t('sessionsOverview.sidePanelToggle');
   return (
     <Button
       type="button"
       size="sm"
       variant={enabled ? 'secondary' : 'outline'}
       aria-pressed={enabled}
+      aria-label={label}
       title={t('sessionsOverview.sidePanelToggleHint')}
+      className={
+        compact ? 'min-h-11 min-w-11 px-2 sm:min-h-7 sm:min-w-7' : undefined
+      }
       data-web-shell-overview-side-toggle
       onClick={onToggle}
     >
       <PanelRightIcon data-icon="inline-start" />
-      {t('sessionsOverview.sidePanelToggle')}
+      {compact ? <span className="hidden sm:inline">{label}</span> : label}
     </Button>
   );
 }
@@ -188,6 +161,7 @@ export interface OverviewSideSessionPaneProps {
   card: SessionCard;
   identity: string;
   sessionSummary?: DaemonSessionSummary;
+  cardsById: ReadonlyMap<string, SessionCard>;
   registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
   scopeByWorkspace: boolean;
   overlay: boolean;
@@ -204,6 +178,7 @@ export function OverviewSideSessionPane({
   card,
   identity,
   sessionSummary,
+  cardsById,
   registeredWorkspaces,
   scopeByWorkspace,
   overlay,
@@ -261,6 +236,11 @@ export function OverviewSideSessionPane({
     [],
   );
 
+  // Keep the document listener stable across overview polls that refresh card
+  // objects; the handler reads the latest navigation through a ref.
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (shouldIgnoreSidePaneShortcut(event, portalRoot)) {
@@ -280,7 +260,9 @@ export function OverviewSideSessionPane({
         (event.key === 'ArrowUp' || event.key === 'ArrowDown')
       ) {
         const target =
-          event.key === 'ArrowUp' ? navigation.previous : navigation.next;
+          event.key === 'ArrowUp'
+            ? navigationRef.current.previous
+            : navigationRef.current.next;
         if (!target) return;
         event.preventDefault();
         event.stopPropagation();
@@ -304,7 +286,7 @@ export function OverviewSideSessionPane({
     // overview panel.
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [navigation.next, navigation.previous, onClose, onNavigate, portalRoot]);
+  }, [onClose, onNavigate, portalRoot]);
 
   const composerInteractionRef = useRef(false);
 
@@ -439,7 +421,13 @@ export function OverviewSideSessionPane({
               {card.label}
             </span>
             {!overlay && (
-              <SessionPrBadge prs={card.prs ?? []} sessionId={card.sessionId} />
+              <SessionPrBadge
+                prs={card.prs ?? []}
+                sessionId={card.sessionId}
+                workspaceCwd={sessionContext ? undefined : card.workspaceCwd}
+                gitCwd={card.worktree?.path}
+                gitSessionId={card.worktree ? card.sessionId : undefined}
+              />
             )}
           </div>
           {overlay ? (
@@ -457,6 +445,11 @@ export function OverviewSideSessionPane({
                   <SessionPrBadge
                     prs={card.prs ?? []}
                     sessionId={card.sessionId}
+                    workspaceCwd={
+                      sessionContext ? undefined : card.workspaceCwd
+                    }
+                    gitCwd={card.worktree?.path}
+                    gitSessionId={card.worktree ? card.sessionId : undefined}
                   />
                 </span>
               )}
@@ -638,6 +631,12 @@ export function OverviewSideSessionPane({
           {t('sessionsOverview.sidePaneArchivedNotice')}
         </div>
       )}
+      <OverviewSideStackBar
+        card={card}
+        cardsById={cardsById}
+        onNavigate={onNavigate}
+        t={t}
+      />
       {navigation.departed && navigation.total === 0 && (
         <div
           className={styles.queueDoneBanner}
@@ -685,23 +684,21 @@ export function OverviewSideSessionPane({
             sessionContext={sessionContext}
             workspaceCwd={providerWorkspaceCwd}
             clientId={`overview-side:${instanceId}:${sessionContext ? 'standalone' : 'ws'}:${card.sessionId}`}
-            autoConnect
-            historyPageSize={
-              host.historyPageSize ?? WEB_SHELL_HISTORY_PAGE_SIZE
-            }
-            subagentTranscriptMode="summary"
-            maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
-            suppressOwnUserEcho
+            historyPageSize={resolveSidePaneHistoryPageSize(
+              host.historyPageSize,
+            )}
+            {...SIDE_PANE_EMBEDDED_SESSION_DEFAULTS}
             restartEventStreamOnPrompt={host.restartSseOnPrompt}
           >
             <SidePaneLiveReporter
-              identity={identity}
+              reportKey={identity}
               sessionId={card.sessionId}
               onReport={handleReportLive}
             />
             <SidePaneArchivedReporter
-              identity={identity}
-              onArchived={handleReportArchived}
+              reportKey={identity}
+              sessionId={card.sessionId}
+              onReport={handleReportArchived}
             />
             {host.onAssistantTurnSettled ? (
               <AssistantTurnSettlementObserver

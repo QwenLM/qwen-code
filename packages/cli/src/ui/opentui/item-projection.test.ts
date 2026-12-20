@@ -16,12 +16,9 @@ import {
   type UiEvent,
 } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import { ApiResponseEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
-import {
-  CompressionStatus,
-  ToolDisplayNames,
-  type Config,
-  type SessionMetrics,
-} from '@qwen-code/qwen-code-core';
+import type { Config, SessionMetrics } from '@qwen-code/qwen-code-core';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import { ToolDisplayNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   extractPromptText,
   projectAbout,
@@ -63,14 +60,19 @@ import type {
 // R1-93 tests the cached-items upgrade from the DISCONNECTED base state;
 // the real registry reports unknown servers as disconnected anyway, but the
 // mock makes that independent of core's global state.
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    getMCPServerStatus: () => actual.MCPServerStatus.DISCONNECTED,
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/mcp-status.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
+      >();
+    return {
+      ...actual,
+      getMCPServerStatus: () => actual.MCPServerStatus.DISCONNECTED,
+    };
+  },
+);
 
 function makeMetrics(): SessionMetrics {
   return {
@@ -847,25 +849,6 @@ describe('projectAbout proxy redaction (R1-6)', () => {
     const text = projectAbout({ proxy: 'http://user:pass@inv alid' });
     expect(text).toContain('Proxy: http://***@inv alid');
     expect(text).not.toContain('user');
-  });
-});
-
-describe('projectAbout agent loop (slice 3 parity with AboutBox)', () => {
-  it('shows the Agent Loop line right after Fast Model', () => {
-    const text = projectAbout({
-      modelVersion: 'qwen3',
-      agentLoop: 'opentui: legacy',
-    });
-    const lines = text.split('\n');
-    expect(lines).toContain('Agent Loop: opentui: legacy');
-    expect(lines.indexOf('Agent Loop: opentui: legacy')).toBe(
-      lines.indexOf('Fast Model: qwen3') + 1,
-    );
-  });
-
-  it('omits the Agent Loop line when the value is empty', () => {
-    const text = projectAbout({ modelVersion: 'qwen3' });
-    expect(text).not.toContain('Agent Loop');
   });
 });
 

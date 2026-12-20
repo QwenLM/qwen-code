@@ -18,8 +18,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createInboxConversation } from './conversation.js';
+import {
+  complete,
+  completeSupervisor,
+  type CompletionError,
+  inboxRoutes,
+} from './conversation-model.js';
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -112,13 +119,24 @@ it('uses only registered chat credentials and sends nothing during discovery or 
     { modelServiceId: 'demo' },
     { modelServiceId: model.baseUrl },
     { prompt: ' ' },
-    { prompt: '字'.repeat(12000) },
+    { prompt: '字'.repeat(33000) },
     { signal: AbortSignal.abort() },
   ])
     await expect(engine.run({ ...input, ...patch })).rejects.toThrow();
+  expect(t.requests).toHaveLength(0);
+  const long = '字'.repeat(12000);
+  await expect(engine.run({ ...input, prompt: long })).resolves.toBe('ok');
+  await expect(engine.run({ ...input, prompt: 'next' })).resolves.toBe('ok');
+  expect(t.requests.map((r) => r.body.messages)).toEqual([
+    [{ role: 'user', content: long }],
+    [
+      { role: 'user', content: long },
+      { role: 'assistant', content: 'ok' },
+      { role: 'user', content: 'next' },
+    ],
+  ]);
   t.scope.key = undefined;
   await expect(engine.run(input)).rejects.toThrow();
-  expect(t.requests).toHaveLength(0);
 });
 
 it('sends only text, resumes private state and bounds complete pairs', async () => {
@@ -248,4 +266,417 @@ it('rejects redirects, provider errors, oversized bodies and tool responses with
   }
   expect(t.requests).toHaveLength(4);
   expect(existsSync(t.file)).toBe(false);
+});
+
+it('uses Anthropic native x-api-key vs proxy Bearer/x-app/claude-cli headers and enforces strict end_turn text replies', async () => {
+  const routes = inboxRoutes({
+    modelProviders: {
+      anthropic: [
+        {
+          id: 'claude-native',
+          name: 'Native',
+          envKey: 'ANT_NATIVE_KEY',
+          baseUrl: 'https://api.anthropic.com',
+        },
+        {
+          id: 'claude-subdomain',
+          name: 'Subdomain',
+          envKey: 'ANT_NATIVE_KEY',
+          baseUrl: 'https://us.api.anthropic.com',
+        },
+        {
+          id: 'claude-proxy',
+          name: 'Proxy',
+          envKey: 'ANT_PROXY_KEY',
+          baseUrl: 'https://idealab.example/api/anthropic',
+        },
+        {
+          id: 'claude-unsafe',
+          name: 'Unsafe',
+          envKey: 'ANT_PROXY_KEY',
+          baseUrl: 'http://idealab.example/api/anthropic',
+        },
+        {
+          id: 'claude-loopback',
+          name: 'Loopback',
+          envKey: 'ANT_PROXY_KEY',
+          baseUrl: 'http://[::1]:8080/anthropic',
+        },
+      ],
+    },
+    env: { ANT_NATIVE_KEY: 'native-secret', ANT_PROXY_KEY: 'proxy-secret' },
+  });
+  expect(routes.map((r) => [r.id, r.protocol, r.endpoint])).toEqual([
+    [
+      'claude-native(anthropic)',
+      'anthropic',
+      'https://api.anthropic.com/v1/messages',
+    ],
+    [
+      'claude-subdomain(anthropic)',
+      'anthropic',
+      'https://us.api.anthropic.com/v1/messages',
+    ],
+    [
+      'claude-proxy(anthropic)',
+      'anthropic',
+      'https://idealab.example/api/anthropic/v1/messages',
+    ],
+    [
+      'claude-loopback(anthropic)',
+      'anthropic',
+      'http://[::1]:8080/anthropic/v1/messages',
+    ],
+  ]);
+
+  const calls: Array<{ url: string; init: RequestInit }> = [];
+  const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    return Response.json({
+      type: 'message',
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'anthropic ok' }],
+    });
+  });
+  vi.stubGlobal('fetch', fetchMock);
+
+  const nativeRoute = routes.find((r) => r.model === 'claude-native')!;
+  const proxyRoute = routes.find((r) => r.model === 'claude-proxy')!;
+  await expect(
+    completeSupervisor(
+      nativeRoute,
+      [
+        { role: 'system', content: 'be strict' },
+        { role: 'user', content: 'hello' },
+      ],
+      new AbortController().signal,
+    ),
+  ).resolves.toBe('anthropic ok');
+  await expect(
+    completeSupervisor(
+      proxyRoute,
+      [
+        { role: 'system', content: 'be strict' },
+        { role: 'user', content: 'hello' },
+      ],
+      new AbortController().signal,
+    ),
+  ).resolves.toBe('anthropic ok');
+
+  const nativeHeaders = calls[0].init.headers as Record<string, string>;
+  expect(calls[0].init.redirect).toBe('error');
+  expect(nativeHeaders['x-api-key']).toBe('native-secret');
+  expect(nativeHeaders['anthropic-version']).toBe('2023-06-01');
+  expect(nativeHeaders['Authorization']).toBeUndefined();
+  expect(nativeHeaders['x-app']).toBeUndefined();
+  expect(nativeHeaders['User-Agent']).toMatch(/^QwenCode\//);
+  expect(nativeHeaders['User-Agent']).not.toContain('claude-cli');
+
+  const proxyHeaders = calls[1].init.headers as Record<string, string>;
+  expect(proxyHeaders['Authorization']).toBe('Bearer proxy-secret');
+  expect(proxyHeaders['anthropic-version']).toBe('2023-06-01');
+  expect(proxyHeaders['x-app']).toBe('cli');
+  expect(proxyHeaders['x-api-key']).toBeUndefined();
+  expect(proxyHeaders['User-Agent']).toMatch(
+    /^claude-cli\/.* \(external, cli\)$/,
+  );
+
+  const subdomainRoute = routes.find((r) => r.model === 'claude-subdomain')!;
+  await expect(
+    completeSupervisor(
+      subdomainRoute,
+      [{ role: 'user', content: 'hello' }],
+      new AbortController().signal,
+    ),
+  ).resolves.toBe('anthropic ok');
+  const subdomainHeaders = calls[2].init.headers as Record<string, string>;
+  expect(subdomainHeaders['x-api-key']).toBe('native-secret');
+  expect(subdomainHeaders['Authorization']).toBeUndefined();
+  expect(subdomainHeaders['x-app']).toBeUndefined();
+  expect(subdomainHeaders['User-Agent']).toMatch(/^QwenCode\//);
+
+  const sentBody = JSON.parse(String(calls[1].init.body));
+  expect(sentBody).toEqual({
+    model: 'claude-proxy',
+    system: 'be strict',
+    messages: [{ role: 'user', content: 'hello' }],
+    max_tokens: 8192,
+  });
+  expect(Object.keys(sentBody)).not.toContain('tools');
+
+  // Allow thinking and redacted_thinking blocks while concatenating only text blocks
+  fetchMock.mockResolvedValueOnce(
+    Response.json({
+      type: 'message',
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [
+        {
+          type: 'thinking',
+          thinking: 'private chain of thought',
+          signature: 'sig-1',
+        },
+        { type: 'text', text: 'part-1 ' },
+        { type: 'text', text: 'part-2' },
+      ],
+    }),
+  );
+  await expect(
+    completeSupervisor(
+      proxyRoute,
+      [{ role: 'user', content: 'hi' }],
+      new AbortController().signal,
+    ),
+  ).resolves.toBe('part-1 part-2');
+
+  fetchMock.mockResolvedValueOnce(
+    Response.json({
+      type: 'message',
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'redacted_thinking', data: 'opaque-redacted-payload' },
+        { type: 'text', text: 'after redacted' },
+      ],
+    }),
+  );
+  await expect(
+    completeSupervisor(
+      proxyRoute,
+      [{ role: 'user', content: 'hi' }],
+      new AbortController().signal,
+    ),
+  ).resolves.toBe('after redacted');
+
+  for (const bad of [
+    // thinking-only response without text block rejected
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [{ type: 'thinking', thinking: 'only thoughts' }],
+    }),
+    // redacted_thinking-only response without text block rejected
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [{ type: 'redacted_thinking', data: 'opaque' }],
+    }),
+    // tool_use block rejected even when paired with thinking and text
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: 'plan' },
+        { type: 'tool_use', id: 'tu_1', name: 'bash', input: {} },
+        { type: 'text', text: 'ok' },
+      ],
+    }),
+    // server_tool_use / mcp_tool_use / unknown blocks rejected even with thinking and text
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: 'plan' },
+        { type: 'server_tool_use', id: 'stu_1', name: 'web_search', input: {} },
+        { type: 'text', text: 'ok' },
+      ],
+    }),
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: 'plan' },
+        { type: 'mcp_tool_use', id: 'mtu_1', name: 'mcp', input: {} },
+        { type: 'text', text: 'ok' },
+      ],
+    }),
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: 'plan' },
+        { type: 'image', source: {} },
+        { type: 'text', text: 'ok' },
+      ],
+    }),
+    // tool_use block rejected even with end_turn
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'text', text: 'ok' },
+        { type: 'tool_use', id: 'tu_1', name: 'bash', input: {} },
+      ],
+    }),
+    // tool_use stop_reason rejected
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'tool_use',
+      content: [{ type: 'tool_use', id: 'tu_1', name: 'bash', input: {} }],
+    }),
+    // non-end_turn stop_reason rejected (including with thinking + text)
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'max_tokens',
+      content: [
+        { type: 'thinking', thinking: 'long reasoning' },
+        { type: 'text', text: 'truncated' },
+      ],
+    }),
+    // blank text paired with thinking rejected
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: 'thoughts' },
+        { type: 'text', text: '   ' },
+      ],
+    }),
+    // concatenated text > 32 KiB rejected
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [
+        { type: 'thinking', thinking: 'thoughts' },
+        { type: 'text', text: 'a'.repeat(32 * 1024 + 1) },
+      ],
+    }),
+    // empty content rejected
+    Response.json({
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [],
+    }),
+    // oversized >256 KiB response rejected
+    new Response(
+      ' '.repeat(262145) +
+        JSON.stringify({
+          role: 'assistant',
+          stop_reason: 'end_turn',
+          content: [{ type: 'text', text: 'ok' }],
+        }),
+    ),
+  ]) {
+    fetchMock.mockResolvedValueOnce(bad);
+    await expect(
+      completeSupervisor(
+        proxyRoute,
+        [{ role: 'user', content: 'hi' }],
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({
+      code: 'invalid',
+    } satisfies Partial<CompletionError>);
+  }
+});
+
+it('supports Anthropic routes over loopback in inbox conversation without breaking OpenAI routes', async () => {
+  await using t = await setup();
+  const seenHeaders: Array<Record<string, string | string[] | undefined>> = [];
+  const server = createServer(async (req, res) => {
+    seenHeaders.push(req.headers);
+    let raw = '';
+    req.setEncoding('utf8');
+    for await (const piece of req) raw += piece;
+    const body = JSON.parse(raw);
+    expect(req.url).toBe('/api/anthropic/v1/messages');
+    expect(body.tools).toBeUndefined();
+    res.end(
+      JSON.stringify({
+        type: 'message',
+        role: 'assistant',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: 'anthropic reply' }],
+      }),
+    );
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  try {
+    const port = (server.address() as { port: number }).port;
+    (t.config.modelProviders as Record<string, unknown>)['anthropic'] = [
+      {
+        id: 'claude-local',
+        name: 'Claude Local',
+        envKey: 'S2_TOKEN',
+        baseUrl: `http://127.0.0.1:${port}/api/anthropic`,
+      },
+    ];
+    expect(t.engine.listModels()).toEqual(
+      expect.arrayContaining([
+        { id: 'demo(openai)', label: 'Label' },
+        { id: 'claude-local(anthropic)', label: 'Claude Local' },
+      ]),
+    );
+    await expect(
+      t.engine.run({
+        ...t.input,
+        modelServiceId: 'claude-local(anthropic)',
+      }),
+    ).resolves.toBe('anthropic reply');
+    expect(seenHeaders[0]['authorization']).toBeUndefined();
+    expect(seenHeaders[0]['anthropic-version']).toBe('2023-06-01');
+    expect(seenHeaders[0]['x-app']).toBeUndefined();
+    expect(seenHeaders[0]['x-api-key']).toBe('fixture-value');
+    expect(String(seenHeaders[0]['user-agent'])).not.toContain('claude-cli');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+it('rejects explicit non-STOP Gemini finishReason values for supervisor completion only', async () => {
+  const [route] = inboxRoutes({
+    modelProviders: {
+      gemini: [
+        {
+          id: 'gemini-test',
+          name: 'Gemini Test',
+          envKey: 'GEMINI_KEY',
+          baseUrl: 'https://gemini.example/v1beta',
+        },
+      ],
+    },
+    env: { GEMINI_KEY: 'gemini-secret' },
+  });
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  const reply = (finishReason?: string) =>
+    Response.json({
+      candidates: [
+        {
+          content: { role: 'model', parts: [{ text: 'ok' }] },
+          ...(finishReason ? { finishReason } : {}),
+        },
+      ],
+    });
+  for (const finishReason of ['STOP', undefined]) {
+    fetchMock.mockResolvedValueOnce(reply(finishReason));
+    await expect(
+      completeSupervisor(
+        route,
+        [{ role: 'user', content: 'hi' }],
+        new AbortController().signal,
+      ),
+    ).resolves.toBe('ok');
+  }
+  for (const finishReason of ['MAX_TOKENS', 'SAFETY']) {
+    fetchMock.mockResolvedValueOnce(reply(finishReason));
+    await expect(
+      completeSupervisor(
+        route,
+        [{ role: 'user', content: 'hi' }],
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid' });
+    fetchMock.mockResolvedValueOnce(reply(finishReason));
+    await expect(
+      complete(
+        route,
+        [{ role: 'user', content: 'hi' }],
+        new AbortController().signal,
+      ),
+    ).resolves.toBe('ok');
+  }
 });

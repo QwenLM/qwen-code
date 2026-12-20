@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.150.0",
+    "version": "1.152.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -8962,6 +8962,214 @@
         }
       }
     },
+    "/v1/agents/sessions/{sessionId}/component-timings": {
+      "parameters": [
+        {
+          "name": "sessionId",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      ],
+      "get": {
+        "description": "Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session component timing diagnostics snapshot.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionComponentTimings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionComponentTimings"
+      }
+    },
+    "/api/agent/web-shell/v1/session-component-timings/query": {
+      "post": {
+        "description": "Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session component timing diagnostics snapshot.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionComponentTimings"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellSessionComponentTimings",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/turn-timeline": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/SessionId"
+        }
+      ],
+      "get": {
+        "description": "Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session turn timeline and coarse platform wait summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedTurnTimeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["Public Sessions"],
+        "operationId": "getSessionTurnTimeline"
+      }
+    },
+    "/api/agent/web-shell/v1/session-turn-timeline/query": {
+      "post": {
+        "description": "Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Session turn timeline and coarse platform wait summary.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store, private"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedTurnTimeline"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "tags": ["WebShell"],
+        "operationId": "queryWebShellSessionTurnTimeline",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionRequest"
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/agents/sessions/{sessionId}/stats": {
       "parameters": [
         {
@@ -13774,6 +13982,265 @@
             "default": false,
             "description": "Browser local-files registration is available for this Session: the Session is bound to a Workspace, the caller holds current execution authority, the deployment enables the client-files relay and the Harness supports it. A Workspace-less Session never advertises this capability. Registration admission still checks the actor grant and idle state separately.",
             "x-qwen-implementation-status": "implemented"
+          },
+          "componentTimings": {
+            "type": "boolean",
+            "description": "Present and true only when process-local session component timing diagnostics are enabled on this deployment and the Session is visible with task diagnostics. Omitted when disabled.",
+            "x-qwen-implementation-status": "implemented"
+          }
+        }
+      },
+      "WebShellComponentTimingPhase": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "count", "totalMs", "maxMs"],
+        "properties": {
+          "key": { "type": "string" },
+          "count": { "type": "integer", "format": "int64", "minimum": 0 },
+          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 }
+        }
+      },
+      "WebShellComponentTimingGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "count", "errorCount", "totalMs", "maxMs", "phases"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "harness",
+              "runtime_worker",
+              "session_store",
+              "client_files",
+              "event_dispatch"
+            ]
+          },
+          "count": { "type": "integer", "format": "int64", "minimum": 0 },
+          "errorCount": { "type": "integer", "format": "int64", "minimum": 0 },
+          "totalMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "maxMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "phases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingPhase"
+            }
+          }
+        }
+      },
+      "WebShellComponentTimingSlowCall": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "spanName",
+          "groupId",
+          "route",
+          "startedAt",
+          "durationMs",
+          "outcome",
+          "traceId",
+          "turnId",
+          "phasesMs"
+        ],
+        "properties": {
+          "spanName": { "type": "string" },
+          "groupId": {
+            "type": "string",
+            "enum": [
+              "harness",
+              "runtime_worker",
+              "session_store",
+              "client_files",
+              "event_dispatch"
+            ]
+          },
+          "route": { "type": ["string", "null"] },
+          "startedAt": { "type": "integer", "format": "int64" },
+          "durationMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "outcome": { "type": "string" },
+          "traceId": { "type": ["string", "null"] },
+          "turnId": { "type": ["string", "null"] },
+          "phasesMs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "WebShellComponentTimingTurn": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "turnId",
+          "status",
+          "createdAt",
+          "completedAt",
+          "traceId",
+          "traceUrl"
+        ],
+        "properties": {
+          "turnId": { "type": "string" },
+          "status": { "type": "string" },
+          "createdAt": { "type": "integer", "format": "int64" },
+          "completedAt": { "type": ["integer", "null"], "format": "int64" },
+          "traceId": { "type": ["string", "null"] },
+          "traceUrl": { "type": ["string", "null"] }
+        }
+      },
+      "WebShellSessionComponentTimings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "scope",
+          "capturedSince",
+          "updatedAt",
+          "truncated",
+          "groups",
+          "slowCalls",
+          "recentTurns"
+        ],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 1 },
+          "sessionId": { "type": "string" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "not_recorded", "disabled"]
+          },
+          "scope": { "type": "string", "const": "process_memory" },
+          "capturedSince": { "type": ["integer", "null"], "format": "int64" },
+          "updatedAt": { "type": ["integer", "null"], "format": "int64" },
+          "truncated": { "type": "boolean" },
+          "groups": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingGroup"
+            }
+          },
+          "slowCalls": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingSlowCall"
+            }
+          },
+          "recentTurns": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/WebShellComponentTimingTurn"
+            }
+          }
+        }
+      },
+      "ManagedTurnTimelineSpan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "kind", "startMs", "endMs", "inferred"],
+        "properties": {
+          "id": { "type": "string" },
+          "kind": {
+            "type": "string",
+            "enum": ["model", "tool", "agent", "wait"]
+          },
+          "category": { "type": "string" },
+          "label": { "type": "string" },
+          "agentId": { "type": "string" },
+          "turnId": { "type": "string" },
+          "startMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "endMs": { "type": "integer", "format": "int64", "minimum": 0 },
+          "inferred": { "type": "boolean" }
+        }
+      },
+      "ManagedTurnTimelineTurnSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "turnId",
+          "status",
+          "createdAt",
+          "completedAt",
+          "wallMs",
+          "setupWaitMs",
+          "approvalWaitMs",
+          "workMs"
+        ],
+        "properties": {
+          "turnId": { "type": "string" },
+          "status": { "type": "string" },
+          "createdAt": { "type": "integer", "format": "int64", "minimum": 0 },
+          "completedAt": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "wallMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "setupWaitMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0,
+            "description": "Inferred gap from turn creation to the first observed span in milliseconds. Null when model history is unavailable/truncated or an unattributed work span overlaps the turn; upper bound on platform wait when coverageReasons is non-empty."
+          },
+          "approvalWaitMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0
+          },
+          "workMs": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 0,
+            "description": "Union duration of attributed model, tool, and child-run spans inside the turn window in milliseconds. Null when model history is unavailable/truncated, an unattributed work span overlaps the turn, or no work spans were observed; lower bound when coverageReasons is non-empty."
+          }
+        }
+      },
+      "ManagedTurnTimeline": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "sessionId",
+          "availability",
+          "coverageReasons",
+          "truncated",
+          "spans",
+          "turns"
+        ],
+        "properties": {
+          "schemaVersion": { "type": "integer", "const": 1 },
+          "sessionId": { "type": "string" },
+          "availability": {
+            "type": "string",
+            "enum": ["available", "partial", "not_recorded"]
+          },
+          "coverageReasons": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "truncated": { "type": "boolean" },
+          "spans": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/ManagedTurnTimelineSpan"
+            }
+          },
+          "turns": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/ManagedTurnTimelineTurnSummary"
+            }
           }
         }
       },

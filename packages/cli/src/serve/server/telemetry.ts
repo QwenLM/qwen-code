@@ -1131,8 +1131,17 @@ function computeDaemonTelemetryRoute(
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
   }
+  if (method === 'GET' && path === '/daemon/model-health') {
+    return { route: 'GET /daemon/model-health' };
+  }
+  if (method === 'POST' && path === '/daemon/model-health/provider') {
+    return { route: 'POST /daemon/model-health/provider' };
+  }
   if ((method === 'GET' || method === 'POST') && path === '/daemon/cleanup') {
     return { route: `${method} /daemon/cleanup` };
+  }
+  if (method === 'GET' && path === '/daemon/storage/inventory') {
+    return { route: 'GET /daemon/storage/inventory' };
   }
   if (method === 'GET' && path === '/events/multiplex') {
     // The physical stream is process-global and may carry subscriptions for
@@ -1294,6 +1303,9 @@ function computeDaemonTelemetryRoute(
   }
   if (method === 'GET' && /^\/autofix-pr\/fleet$/i.test(path)) {
     return { route: 'GET /autofix-pr/fleet' };
+  }
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics$/i.test(path)) {
+    return { route: 'GET /autofix-pr/watch-diagnostics' };
   }
   if (method === 'POST' && /^\/autofix-pr\/fleet\/pause$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/pause' };

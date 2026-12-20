@@ -1,0 +1,249 @@
+.row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--background);
+}
+
+.main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.main .selection {
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+}
+
+.selection input {
+  width: 16px;
+  height: 16px;
+}
+
+.content {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.lineOne {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.lineTwo {
+  overflow: hidden;
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.prLink,
+.prLinkText {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  font-size: var(--web-shell-text-sm, 13px);
+  font-weight: 600;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.repo {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.prLink {
+  color: var(--primary);
+  text-decoration: none;
+}
+
+.prLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.prLink:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+
+.chip {
+  flex: 0 1 auto;
+  max-width: 60%;
+  overflow: hidden;
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--foreground);
+  font-size: var(--web-shell-text-2xs, 11px);
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.toneReady {
+  border-color: color-mix(in srgb, var(--success-color) 55%, var(--border));
+  background: color-mix(in srgb, var(--success-color) 12%, var(--background));
+  color: var(--success-color);
+}
+
+.toneAttention {
+  border-color: color-mix(in srgb, var(--warning-color) 60%, var(--border));
+  background: color-mix(in srgb, var(--warning-color) 12%, var(--background));
+  color: var(--warning-color);
+}
+
+.toneDanger {
+  border-color: color-mix(in srgb, var(--error-color) 60%, var(--border));
+  background: color-mix(in srgb, var(--error-color) 12%, var(--background));
+  color: var(--error-color);
+}
+
+.toneRunning {
+  border-color: color-mix(
+    in srgb,
+    var(--status-running-fg, var(--primary)) 55%,
+    var(--border)
+  );
+  background: color-mix(
+    in srgb,
+    var(--status-running-fg, var(--primary)) 12%,
+    var(--background)
+  );
+  color: var(--status-running-fg, var(--primary));
+}
+
+.toneQueued {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+  color: var(--primary);
+}
+
+.toneMuted {
+  color: var(--muted-foreground);
+}
+
+.toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.toggle:hover {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.toggle:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+
+.toggle svg {
+  width: 16px;
+  height: 16px;
+  transition: transform 120ms ease;
+}
+
+.toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+
+.badgeSlot {
+  min-width: 0;
+}
+
+.workspace,
+.activity,
+.note {
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.kind {
+  color: var(--muted-foreground);
+}
+
+.title {
+  font-size: var(--web-shell-text-sm, 13px);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.actionSlot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (pointer: coarse), (max-width: 639px) {
+  .row {
+    padding-block: 3px;
+  }
+
+  .main .selection {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .selection input {
+    width: 20px;
+    height: 20px;
+  }
+
+  .prLink {
+    position: relative;
+    z-index: 1;
+    align-items: center;
+    height: 44px;
+    margin-block: -13px;
+  }
+
+  .toggle {
+    width: 44px;
+    height: 44px;
+  }
+}
+
+@media (min-width: 768px) and (pointer: fine) {
+  .toggle {
+    width: 28px;
+    height: 28px;
+  }
+}

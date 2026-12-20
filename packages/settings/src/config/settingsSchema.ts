@@ -944,6 +944,7 @@ const SETTINGS_SCHEMA = {
         category: 'General',
         requiresRestart: false,
         default: 0,
+        minimum: 0,
         description:
           'Lower the reverse-audit loop\'s round cap for every high-effort review. The cap is normally chosen from the diff topology (10 small / 5 chunked; a huge diff is 3 when the run has a review deadline and 5 when it does not, because that reduction answers a CI ceiling and applies only where one exists) because a round costs one agent on a small diff and ~90 minutes on a huge one; this setting can only LOWER whichever tier applies, never raise it — a value that is not a whole number above zero, or that is out of range (below 3, or above the plan\'s own tier), is ignored and leaves the tier alone — JSON Schema has no integer type here, so a fraction validates in an editor and is then discarded at runtime. Understand what it buys before enabling: the loop ends on two consecutive dry rounds, so cutting the cap does not make reviews converge sooner, it makes them stop before converging more often — and every such stop is disclosed as unreviewed scope and caps the verdict at Comment, so a cheaper review is also one that can no longer Approve. To spend LESS on reviews generally, prefer "effort". Nothing here makes a loop run LONGER: a review deadline bounds a run rather than extending it, and on a huge diff setting one lowers the cap from 5 to 3 rather than raising it. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot set review policy for its reviewers.',
         showInDialog: true,
@@ -954,6 +955,7 @@ const SETTINGS_SCHEMA = {
         category: 'General',
         requiresRestart: false,
         default: 0,
+        minimum: 0,
         description:
           'How many rounds a pull request must reach before the review may add one advisory paragraph saying the shape of the change, rather than the current patch, looks like the open question. It appears only when the diff has also grown several times over since the review first measured it, and never on an Approve. It is disclosure only: it adds no finding, changes no verdict, and blocks nothing — it exists because every finding is anchored to a line in the current diff, so the review can report where an approach leaks but never that a different approach would retire all of the leaks at once. Leave at 0 to keep the built-in threshold of 5 rounds; raise it to make the paragraph appear later, and set it very high to silence it. A value that is not a whole number above zero is ignored. Only honored from User, System, and SystemDefaults settings scopes; values set in Workspace settings are ignored, so a repository cannot set review policy for its reviewers.',
         showInDialog: true,
@@ -1192,6 +1194,16 @@ const SETTINGS_SCHEMA = {
             showInDialog: true,
           },
         },
+      },
+      showModelHealth: {
+        type: 'boolean',
+        label: 'Show Model Health',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
       },
       autoModeAcknowledged: {
         type: 'boolean',
@@ -1552,6 +1564,7 @@ const SETTINGS_SCHEMA = {
         category: 'UI',
         requiresRestart: false,
         default: 5,
+        minimum: 0,
         description:
           'Max number of shell output lines shown inline. Set to 0 to disable the cap and show full output. The hidden line count is still surfaced via the `+N lines` indicator.',
         showInDialog: true,
@@ -3341,19 +3354,15 @@ const SETTINGS_SCHEMA = {
             category: 'Tools',
             requiresRestart: true,
             default: 0,
-            description:
-              'Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback. Daemon ACP late registration leaves sub-session tools deferred.',
-            showInDialog: true,
+            minimum: 0,
             // A percentage of the context window: values above 100 would set a
             // budget larger than the window and unconditionally preload every
             // deferred tool, defeating the point of the threshold. Bound it the
             // way autoCompactThreshold bounds its fraction.
-            jsonSchemaOverride: {
-              type: 'number',
-              minimum: 0,
-              maximum: 100,
-              default: 0,
-            },
+            maximum: 100,
+            description:
+              'Context-window percentage used as the session-start budget for preloading ordinary deferred tools (bundled built-ins and MCP alike). Defaults to 0, which performs no threshold-based preload; ordinary deferred tools normally stay behind the stable ToolSearch + ToolCall bridge, at the cost of one tool_search round trip before first use. Raise it to N so that, when every eligible deferred schema fits within N% of the context window, all are declared upfront for direct calls with no bridge round trip; otherwise they stay behind the bridge while both bridge tools are registered. Tools demoted by tools.eager are excluded from this preload and stay reachable on demand through that bridge while it is registered; when either bridge tool is unregistered (tools.toolSearch.enabled false denies both; a tool_search or tool_call deny rule removes one) the demoted tools that remain hidden are not offered to the model and cannot be reached through the bridge for that session, and a warning is logged; these bridge and warning rules apply to direct tool mode. In Code Mode, exec lists eager signatures and ALL_TOOLS provides scoped signatures and parameter schemas for deferred tools. Code Mode skips deferred preload and startup reminders. In direct mode they stay registered, so a direct call by their own name is still evaluated and approved normally. Separate paths can still declare deferred tools at 0: tools.visible; the live-history compatibility scan on every tool-set refresh (including resume, MCP discovery, first plan-mode entry, and subagent definition changes); the incomplete-bridge eager fallback. Daemon ACP late registration leaves sub-session tools deferred.',
+            showInDialog: true,
           },
         },
       },
@@ -3814,7 +3823,7 @@ const SETTINGS_SCHEMA = {
         minimum: 10000,
         maximum: 3600000,
         description:
-          'Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable.',
+          'Idle timeout in milliseconds for MCP tool calls. If the MCP server does not produce any response or progress update within this time, the call is aborted. Default: 300000 (5 minutes). Can be overridden via QWEN_CODE_MCP_TOOL_IDLE_TIMEOUT_MS environment variable. Also controls idle reclaim of the bundled generated-ui MCP child (how long it stays resident after its last call); 0 disables both per-call abort and idle reclaim.',
         showInDialog: false,
       },
     },
@@ -5032,6 +5041,21 @@ const SETTINGS_SCHEMA = {
           'without disabling explicit snapshot restore. Roots with ambiguous ' +
           'ownership or unreadable settings are preserved. Does not apply to ' +
           'tool/agent worktrees or delete orphan snapshots.',
+        showInDialog: true,
+      },
+      cleanArchived: {
+        type: 'boolean',
+        label: 'Clean Archived Session Worktrees',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: false,
+        description:
+          'When true and `worktree.maxRetained` is 0, retention sweeps still ' +
+          'evict eligible archived session worktrees. Pinned, cron-bound, ' +
+          'and sessions owning an open non-review PR stay protected. Active ' +
+          'session worktrees remain untouched while `worktree.maxRetained` ' +
+          'is 0. Has no effect when `worktree.maxRetained` is greater than 0, ' +
+          'where archived worktrees are already reclaimed.',
         showInDialog: true,
       },
     },

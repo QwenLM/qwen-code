@@ -91,6 +91,61 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.logs.truncated': 'Truncated to bounded tail',
   'managedLocalOps.logs.redacted': (v) => `${v?.['count'] ?? 0} lines redacted`,
   'managedLocalOps.none': 'None',
+  'managedLocalOps.issue.inspect': 'Inspect Managed runtime',
+  'managedLocalOps.runtime.title': 'Runtime & config',
+  'managedLocalOps.runtime.totalRss': 'Managed stack RSS',
+  'managedLocalOps.runtime.approvalMode': 'Approval mode',
+  'managedLocalOps.runtime.models': 'Models',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `${v?.['count'] ?? 0} configured`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · default ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java runtime',
+  'managedLocalOps.runtime.javaSource.bundled': 'bundled',
+  'managedLocalOps.runtime.javaSource.system': 'system',
+  'managedLocalOps.runtime.serverBuild': 'Server JAR',
+  'managedLocalOps.runtime.bridges': 'Local bridges',
+  'managedLocalOps.runtime.bridgeOn': 'on',
+  'managedLocalOps.runtime.bridgeOff': 'off',
+  'managedLocalOps.harness.suspension': 'Suspension / cold open',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `${v?.['clean'] ?? 0} suspended · ${v?.['coldOpens'] ?? 0} cold opens`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `${v?.['clean'] ?? 0} suspended · ${v?.['coldOpens'] ?? 0} cold opens (avg ${v?.['avgMs'] ?? 0} ms)`,
+  'managedLocalOps.harness.suspensionAlerts': 'Suspension alerts',
+  'managedLocalOps.storage.workspacesSize': 'Workspaces',
+  'managedLocalOps.storage.backupsSize': 'H2 backups',
+  'managedLocalOps.storage.runtimeSize': 'Runtime state',
+  'managedLocalOps.storage.lastBackup': 'Last H2 backup',
+  'managedLocalOps.storage.backupSummary': (v) => `${v?.['count'] ?? 0} saved`,
+  'managedLocalOps.workers.rss': 'Workers RSS',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (${v?.['sampled'] ?? 0} sampled)`,
+  'managedLocalOps.java.jvmHeap': 'JVM heap',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} threads · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} ms)`,
+  'managedLocalOps.java.dbPool': 'DB pool',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `${v?.['active'] ?? 0} active · ${v?.['idle'] ?? 0} idle / ${v?.['max'] ?? 0} max`,
+  'managedLocalOps.java.dbPoolAlerts': 'DB pool pressure',
+  'managedLocalOps.workload.title': 'Control plane workload',
+  'managedLocalOps.workload.sessions': 'Active sessions',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `${v?.['active'] ?? 0} active · ${v?.['placed'] ?? 0} on Harness`,
+  'managedLocalOps.workload.turns': 'Active turns',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `${v?.['active'] ?? 0} active · ${v?.['parked'] ?? 0} parked`,
+  'managedLocalOps.workload.pendingActions': 'Pending actions',
+  'managedLocalOps.workload.claimQueue': 'Claim queue',
+  'managedLocalOps.workload.claimQueueEmpty': '0 waiting',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} waiting (oldest ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `Recovery blocked: ${v?.['turns'] ?? 0} turn(s), ${v?.['heads'] ?? 0} session head(s)`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Harness claim queue delayed: ${v?.['count'] ?? 0} waiting (oldest ${v?.['seconds'] ?? 0}s)`,
+  'managedLocalOps.workload.unavailable':
+    'Control-plane workload SQL query failed (JVM & DB pool metrics still live)',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -168,6 +223,61 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.logs.truncated': '已按有界尾部截断',
   'managedLocalOps.logs.redacted': (v) => `已脱敏 ${v?.['count'] ?? 0} 行`,
   'managedLocalOps.none': '无',
+  'managedLocalOps.issue.inspect': '查看 Managed 运行态',
+  'managedLocalOps.runtime.title': '运行配置与资源',
+  'managedLocalOps.runtime.totalRss': 'Managed 栈总内存 (RSS)',
+  'managedLocalOps.runtime.approvalMode': '审批模式',
+  'managedLocalOps.runtime.models': '模型目录',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `已配置 ${v?.['count'] ?? 0} 个`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} 个 · 默认 ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java 运行时',
+  'managedLocalOps.runtime.javaSource.bundled': '内置',
+  'managedLocalOps.runtime.javaSource.system': '系统',
+  'managedLocalOps.runtime.serverBuild': 'Server JAR 构建',
+  'managedLocalOps.runtime.bridges': '本地桥接',
+  'managedLocalOps.runtime.bridgeOn': '已启用',
+  'managedLocalOps.runtime.bridgeOff': '未启用',
+  'managedLocalOps.harness.suspension': '挂起与冷启动',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `挂起 ${v?.['clean'] ?? 0} 次 · 冷开 ${v?.['coldOpens'] ?? 0} 次`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `挂起 ${v?.['clean'] ?? 0} 次 · 冷开 ${v?.['coldOpens'] ?? 0} 次（均 ${v?.['avgMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.harness.suspensionAlerts': '挂起异常计数',
+  'managedLocalOps.storage.workspacesSize': '工作区数据',
+  'managedLocalOps.storage.backupsSize': 'H2 备份',
+  'managedLocalOps.storage.runtimeSize': 'Runtime 状态',
+  'managedLocalOps.storage.lastBackup': '最近 H2 备份',
+  'managedLocalOps.storage.backupSummary': (v) => `共 ${v?.['count'] ?? 0} 份`,
+  'managedLocalOps.workers.rss': 'Worker 总内存',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''}（已采样 ${v?.['sampled'] ?? 0} 个）`,
+  'managedLocalOps.java.jvmHeap': 'JVM 堆内存',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} 线程 · GC ${v?.['gcCount'] ?? 0} 次（${v?.['gcTimeMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.java.dbPool': '数据库连接池',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `活跃 ${v?.['active'] ?? 0} · 空闲 ${v?.['idle'] ?? 0} / 上限 ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': '连接池压力',
+  'managedLocalOps.workload.title': '控制面业务负载',
+  'managedLocalOps.workload.sessions': '活跃会话',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `活跃 ${v?.['active'] ?? 0} · 已挂 Harness ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': '活跃轮次',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `活跃 ${v?.['active'] ?? 0} · 审批挂起 ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': '待处理审批',
+  'managedLocalOps.workload.claimQueue': '认领队列',
+  'managedLocalOps.workload.claimQueueEmpty': '0 个等待',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} 个等待（最长 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `恢复阻塞：${v?.['turns'] ?? 0} 个轮次、${v?.['heads'] ?? 0} 个会话头`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Harness 认领队列积压：${v?.['count'] ?? 0} 个等待（最长 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.unavailable':
+    '控制面业务负载查询失败（JVM 与数据库连接池指标仍可用）',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -246,6 +356,61 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.logs.truncated': '已依有界尾部截斷',
   'managedLocalOps.logs.redacted': (v) => `已遮蔽 ${v?.['count'] ?? 0} 行`,
   'managedLocalOps.none': '無',
+  'managedLocalOps.issue.inspect': '檢視 Managed 執行態',
+  'managedLocalOps.runtime.title': '執行配置與資源',
+  'managedLocalOps.runtime.totalRss': 'Managed 堆疊總記憶體 (RSS)',
+  'managedLocalOps.runtime.approvalMode': '審批模式',
+  'managedLocalOps.runtime.models': '模型目錄',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `已配置 ${v?.['count'] ?? 0} 個`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} 個 · 預設 ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Java 執行環境',
+  'managedLocalOps.runtime.javaSource.bundled': '內建',
+  'managedLocalOps.runtime.javaSource.system': '系統',
+  'managedLocalOps.runtime.serverBuild': 'Server JAR 建置',
+  'managedLocalOps.runtime.bridges': '本機橋接',
+  'managedLocalOps.runtime.bridgeOn': '已啟用',
+  'managedLocalOps.runtime.bridgeOff': '未啟用',
+  'managedLocalOps.harness.suspension': '掛起與冷啟動',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `掛起 ${v?.['clean'] ?? 0} 次 · 冷開 ${v?.['coldOpens'] ?? 0} 次`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `掛起 ${v?.['clean'] ?? 0} 次 · 冷開 ${v?.['coldOpens'] ?? 0} 次（均 ${v?.['avgMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.harness.suspensionAlerts': '掛起異常計數',
+  'managedLocalOps.storage.workspacesSize': '工作區資料',
+  'managedLocalOps.storage.backupsSize': 'H2 備份',
+  'managedLocalOps.storage.runtimeSize': 'Runtime 狀態',
+  'managedLocalOps.storage.lastBackup': '最近 H2 備份',
+  'managedLocalOps.storage.backupSummary': (v) => `共 ${v?.['count'] ?? 0} 份`,
+  'managedLocalOps.workers.rss': 'Worker 總記憶體',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''}（已取樣 ${v?.['sampled'] ?? 0} 個）`,
+  'managedLocalOps.java.jvmHeap': 'JVM 堆積記憶體',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} 執行緒 · GC ${v?.['gcCount'] ?? 0} 次（${v?.['gcTimeMs'] ?? 0} 毫秒）`,
+  'managedLocalOps.java.dbPool': '資料庫連線池',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `使用中 ${v?.['active'] ?? 0} · 閒置 ${v?.['idle'] ?? 0} / 上限 ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': '連線池壓力',
+  'managedLocalOps.workload.title': '控制面業務負載',
+  'managedLocalOps.workload.sessions': '活躍工作階段',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `活躍 ${v?.['active'] ?? 0} · 已掛 Harness ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': '活躍輪次',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `活躍 ${v?.['active'] ?? 0} · 審批掛起 ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': '待處理審批',
+  'managedLocalOps.workload.claimQueue': '認領佇列',
+  'managedLocalOps.workload.claimQueueEmpty': '0 個等待',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} 個等待（最長 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `復原阻塞：${v?.['turns'] ?? 0} 個輪次、${v?.['heads'] ?? 0} 個工作階段頭`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Harness 認領佇列積壓：${v?.['count'] ?? 0} 個等待（最長 ${v?.['seconds'] ?? 0} 秒）`,
+  'managedLocalOps.workload.unavailable':
+    '控制面業務負載查詢失敗（JVM 與資料庫連線池指標仍可用）',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -327,6 +492,62 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.logs.redacted': (v) =>
     `Скрыто секретов в ${v?.['count'] ?? 0} строках`,
   'managedLocalOps.none': 'Нет',
+  'managedLocalOps.issue.inspect': 'Проверить Managed',
+  'managedLocalOps.runtime.title': 'Конфигурация и ресурсы',
+  'managedLocalOps.runtime.totalRss': 'Память стека Managed (RSS)',
+  'managedLocalOps.runtime.approvalMode': 'Режим подтверждения',
+  'managedLocalOps.runtime.models': 'Модели',
+  'managedLocalOps.runtime.modelsValue': (v) =>
+    `Настроено: ${v?.['count'] ?? 0}`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · по умолчанию ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'Среда Java',
+  'managedLocalOps.runtime.javaSource.bundled': 'встроенная',
+  'managedLocalOps.runtime.javaSource.system': 'системная',
+  'managedLocalOps.runtime.serverBuild': 'Сборка Server JAR',
+  'managedLocalOps.runtime.bridges': 'Локальные мосты',
+  'managedLocalOps.runtime.bridgeOn': 'вкл',
+  'managedLocalOps.runtime.bridgeOff': 'выкл',
+  'managedLocalOps.harness.suspension': 'Приостановка и запуск',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `Приостановлено: ${v?.['clean'] ?? 0} · холодных запусков: ${v?.['coldOpens'] ?? 0}`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `Приостановлено: ${v?.['clean'] ?? 0} · холодных запусков: ${v?.['coldOpens'] ?? 0} (ср. ${v?.['avgMs'] ?? 0} мс)`,
+  'managedLocalOps.harness.suspensionAlerts': 'Сбои приостановки',
+  'managedLocalOps.storage.workspacesSize': 'Рабочие области',
+  'managedLocalOps.storage.backupsSize': 'Резервные копии H2',
+  'managedLocalOps.storage.runtimeSize': 'Состояние runtime',
+  'managedLocalOps.storage.lastBackup': 'Последняя копия H2',
+  'managedLocalOps.storage.backupSummary': (v) =>
+    `Сохранено: ${v?.['count'] ?? 0}`,
+  'managedLocalOps.workers.rss': 'Память воркеров',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (измерено: ${v?.['sampled'] ?? 0})`,
+  'managedLocalOps.java.jvmHeap': 'Куча JVM',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `потоков: ${v?.['threads'] ?? 0} · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} мс)`,
+  'managedLocalOps.java.dbPool': 'Пул БД',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `акт.: ${v?.['active'] ?? 0} · своб.: ${v?.['idle'] ?? 0} / макс. ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': 'Нагрузка пула БД',
+  'managedLocalOps.workload.title': 'Нагрузка контрольной плоскости',
+  'managedLocalOps.workload.sessions': 'Активные сессии',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `активных: ${v?.['active'] ?? 0} · в Harness: ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': 'Активные ходы',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `активных: ${v?.['active'] ?? 0} · ожидают: ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': 'Ожидающие действия',
+  'managedLocalOps.workload.claimQueue': 'Очередь захвата',
+  'managedLocalOps.workload.claimQueueEmpty': '0 в очереди',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `в очереди: ${v?.['count'] ?? 0} (макс. ${v?.['seconds'] ?? 0} с)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `Блокировка восстановления: ходов ${v?.['turns'] ?? 0}, голов сессий ${v?.['heads'] ?? 0}`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `Задержка очереди захвата Harness: ${v?.['count'] ?? 0} (макс. ${v?.['seconds'] ?? 0} с)`,
+  'managedLocalOps.workload.unavailable':
+    'Ошибка SQL-запроса нагрузки контрольной плоскости (метрики JVM и пула БД доступны)',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -406,4 +627,59 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.logs.redacted': (v) =>
     `تم تنقيح الأسرار في ${v?.['count'] ?? 0} سطر`,
   'managedLocalOps.none': 'لا يوجد',
+  'managedLocalOps.issue.inspect': 'فحص تشغيل Managed',
+  'managedLocalOps.runtime.title': 'التكوين والموارد',
+  'managedLocalOps.runtime.totalRss': 'إجمالي ذاكرة Managed (RSS)',
+  'managedLocalOps.runtime.approvalMode': 'وضع الموافقة',
+  'managedLocalOps.runtime.models': 'النماذج',
+  'managedLocalOps.runtime.modelsValue': (v) => `تم تكوين ${v?.['count'] ?? 0}`,
+  'managedLocalOps.runtime.modelsWithDefault': (v) =>
+    `${v?.['count'] ?? 0} · الافتراضي ${v?.['defaultModel'] ?? ''}`,
+  'managedLocalOps.runtime.javaRuntime': 'بيئة Java',
+  'managedLocalOps.runtime.javaSource.bundled': 'مضمنة',
+  'managedLocalOps.runtime.javaSource.system': 'النظام',
+  'managedLocalOps.runtime.serverBuild': 'حزمة Server JAR',
+  'managedLocalOps.runtime.bridges': 'الجسور المحلية',
+  'managedLocalOps.runtime.bridgeOn': 'مفعّل',
+  'managedLocalOps.runtime.bridgeOff': 'معطّل',
+  'managedLocalOps.harness.suspension': 'التعليق وإعادة الفتح',
+  'managedLocalOps.harness.suspensionSummary': (v) =>
+    `تعليق ${v?.['clean'] ?? 0} · إعادة فتح باردة ${v?.['coldOpens'] ?? 0}`,
+  'managedLocalOps.harness.suspensionSummaryWithAvg': (v) =>
+    `تعليق ${v?.['clean'] ?? 0} · إعادة فتح باردة ${v?.['coldOpens'] ?? 0} (متوسط ${v?.['avgMs'] ?? 0} مللي ثانية)`,
+  'managedLocalOps.harness.suspensionAlerts': 'تنبيهات التعليق',
+  'managedLocalOps.storage.workspacesSize': 'مساحات العمل',
+  'managedLocalOps.storage.backupsSize': 'نسخ H2 الاحتياطية',
+  'managedLocalOps.storage.runtimeSize': 'حالة التشغيل',
+  'managedLocalOps.storage.lastBackup': 'آخر نسخة H2 احتياطية',
+  'managedLocalOps.storage.backupSummary': (v) =>
+    `محفوظة: ${v?.['count'] ?? 0}`,
+  'managedLocalOps.workers.rss': 'ذاكرة العمّال',
+  'managedLocalOps.workers.rssValue': (v) =>
+    `${v?.['rss'] ?? ''} (تم قياس ${v?.['sampled'] ?? 0})`,
+  'managedLocalOps.java.jvmHeap': 'كومة JVM',
+  'managedLocalOps.java.jvmMeta': (v) =>
+    `${v?.['threads'] ?? 0} خيط · GC ${v?.['gcCount'] ?? 0} (${v?.['gcTimeMs'] ?? 0} مللي ثانية)`,
+  'managedLocalOps.java.dbPool': 'تجمع قاعدة البيانات',
+  'managedLocalOps.java.dbPoolValue': (v) =>
+    `نشط ${v?.['active'] ?? 0} · خامل ${v?.['idle'] ?? 0} / الحد الأقصى ${v?.['max'] ?? 0}`,
+  'managedLocalOps.java.dbPoolAlerts': 'ضغط تجمع قاعدة البيانات',
+  'managedLocalOps.workload.title': 'حمل عمل مستوى التحكم',
+  'managedLocalOps.workload.sessions': 'الجلسات النشطة',
+  'managedLocalOps.workload.sessionsValue': (v) =>
+    `نشطة ${v?.['active'] ?? 0} · على Harness ${v?.['placed'] ?? 0}`,
+  'managedLocalOps.workload.turns': 'الأدوار النشطة',
+  'managedLocalOps.workload.turnsValue': (v) =>
+    `نشطة ${v?.['active'] ?? 0} · متوقفة مؤقتاً ${v?.['parked'] ?? 0}`,
+  'managedLocalOps.workload.pendingActions': 'إجراءات معلقة',
+  'managedLocalOps.workload.claimQueue': 'قائمة انتظار المطالبة',
+  'managedLocalOps.workload.claimQueueEmpty': '0 في الانتظار',
+  'managedLocalOps.workload.claimQueueWaiting': (v) =>
+    `${v?.['count'] ?? 0} في الانتظار (الأقدم ${v?.['seconds'] ?? 0} ثانية)`,
+  'managedLocalOps.workload.recoveryBlocked': (v) =>
+    `الاسترداد محجوب: ${v?.['turns'] ?? 0} دور، ${v?.['heads'] ?? 0} رأس جلسة`,
+  'managedLocalOps.workload.claimBacklogAlert': (v) =>
+    `تأخر قائمة مطالبة Harness: ${v?.['count'] ?? 0} في الانتظار (الأقدم ${v?.['seconds'] ?? 0} ثانية)`,
+  'managedLocalOps.workload.unavailable':
+    'تعذر استعلام حمل عمل مستوى التحكم (لا تزال مقاييس JVM وتجمع قاعدة البيانات متاحة)',
 };

@@ -1009,6 +1009,9 @@ describe('ManagedSessionsPage right-panel wiring', () => {
     await act(async () => {
       emitDelta(' on it');
       await flush();
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => resolve()),
+      );
     });
     await act(async () => {
       emitDelta('...');

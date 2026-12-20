@@ -62,6 +62,7 @@ import {
   getSessionIdentity,
   isCancellableCard,
   isLiveVoiceCard,
+  isStackBlockingCard,
   openSessionContext,
   type OverviewDisplayRow,
   type OverviewPrSummary,
@@ -73,6 +74,7 @@ import {
   formatPrSummaryLabel,
   OverviewGroupBadges,
 } from './OverviewProgressBadges';
+import { OverviewStackBadge } from './OverviewStackBadge';
 import { useStableMobileRowOrder } from './use-stable-mobile-row-order';
 import styles from './OverviewMobileList.module.css';
 
@@ -157,6 +159,7 @@ export interface OverviewMobileListProps {
   footer?: ReactNode;
   emptyContent: ReactNode;
   activeIdentity: string | null;
+  cardsById?: ReadonlyMap<string, SessionCard>;
   registeredWorkspaces?: readonly DaemonWorkspaceCapability[];
   modelEnabled: boolean;
   modelRows: ReadonlyMap<string, ModelRow>;
@@ -199,6 +202,7 @@ export function OverviewMobileList({
   footer,
   emptyContent,
   activeIdentity,
+  cardsById,
   registeredWorkspaces,
   modelEnabled,
   modelRows,
@@ -605,6 +609,7 @@ export function OverviewMobileList({
                 depth,
                 isGroupParent,
                 isExpanded,
+                groupKind,
                 childAggregate,
                 groupMembers,
                 isOrphanChild,
@@ -623,6 +628,13 @@ export function OverviewMobileList({
               const relativeTime = card.updatedAt
                 ? formatRelativeTime(card.updatedAt, t)
                 : '';
+              const waitingUpstreamCount =
+                card.stackImpact?.blockedUpstreamCount ?? 0;
+              const downstreamCount = card.stackImpact?.downstreamCount ?? 0;
+              const showDownstreamImpact =
+                downstreamCount > 0 &&
+                isStackBlockingCard(card) &&
+                !(isGroupParent && groupKind === 'stack');
               const showThirdRow =
                 card.status !== 'idle' ||
                 card.pendingPromptCount > 0 ||
@@ -630,7 +642,9 @@ export function OverviewMobileList({
                 Boolean(card.prSummary) ||
                 Boolean(childAggregate) ||
                 Boolean(card.worktree?.worktreeRemoved) ||
-                Boolean(groupMembers);
+                Boolean(groupMembers) ||
+                waitingUpstreamCount > 0 ||
+                showDownstreamImpact;
               const hasWorkspace = Boolean(workspaceText);
               const hasBeforeBranch = hasWorkspace || hasOpenablePrs;
               const hasBeforeModel = hasBeforeBranch || Boolean(card.gitBranch);
@@ -867,6 +881,15 @@ export function OverviewMobileList({
                                 {t('sessionsOverview.current')}
                               </Badge>
                             )}
+                            {card.stack && cardsById && (
+                              <OverviewStackBadge
+                                stack={card.stack}
+                                currentSessionId={card.sessionId}
+                                cardsById={cardsById}
+                                onOpenCard={onOpenSession}
+                                t={t}
+                              />
+                            )}
                             {isOrphanChild && (
                               <Badge
                                 variant="outline"
@@ -913,6 +936,13 @@ export function OverviewMobileList({
                               <SessionPrBadge
                                 prs={card.prs ?? []}
                                 sessionId={card.sessionId}
+                                workspaceCwd={
+                                  isStandalone ? undefined : card.workspaceCwd
+                                }
+                                gitCwd={card.worktree?.path}
+                                gitSessionId={
+                                  card.worktree ? card.sessionId : undefined
+                                }
                                 watchIconOnly
                               />
                             </span>
@@ -1050,9 +1080,38 @@ export function OverviewMobileList({
                         {childAggregate && (
                           <OverviewGroupBadges
                             aggregate={childAggregate}
+                            groupKind={groupKind}
                             t={t}
                             mobile
                           />
+                        )}
+                        {waitingUpstreamCount > 0 && (
+                          <span
+                            className={cx(
+                              styles.progressPill,
+                              styles.progressPillMuted,
+                            )}
+                            data-web-shell-overview-waiting-upstream={
+                              waitingUpstreamCount
+                            }
+                          >
+                            {t('sessionsOverview.waitingUpstream')}
+                          </span>
+                        )}
+                        {showDownstreamImpact && (
+                          <span
+                            className={cx(
+                              styles.progressPill,
+                              styles.progressPillMuted,
+                            )}
+                            data-web-shell-overview-downstream-impact={
+                              downstreamCount
+                            }
+                          >
+                            {t('sessionsOverview.downstreamImpactCount', {
+                              count: downstreamCount,
+                            })}
+                          </span>
                         )}
                         {card.worktree?.worktreeRemoved && (
                           <span
