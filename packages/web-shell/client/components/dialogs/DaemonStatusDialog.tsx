@@ -77,6 +77,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
 import { OAuthSessionCard } from '../OAuthSessionCard';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
+import { ManagedComputeNodesCard } from '../managed/compute-nodes/ManagedComputeNodesCard';
 import { ManagedLocalOpsCard } from '../managed/ManagedLocalOpsCard';
 import { hasManagedAppMarker } from '../../ManagedStandaloneApp';
 import { Button } from '../ui/button';
@@ -2659,16 +2660,28 @@ function DaemonStatusDialogInner({
           </div>
 
           {managedLocalOpsEnabled && (
-            <ErrorBoundary
-              label="managed-local-ops"
-              fallback={
-                <div className={styles.empty}>
-                  {t('managedLocalOps.loadFailed')}
-                </div>
-              }
-            >
-              <ManagedLocalOpsCard refreshKey={managedOpsRefreshKey} />
-            </ErrorBoundary>
+            <>
+              <ErrorBoundary
+                label="managed-local-ops"
+                fallback={
+                  <div className={styles.empty}>
+                    {t('managedLocalOps.loadFailed')}
+                  </div>
+                }
+              >
+                <ManagedLocalOpsCard refreshKey={managedOpsRefreshKey} />
+              </ErrorBoundary>
+              <ErrorBoundary
+                label="managed-compute-nodes"
+                fallback={
+                  <div className={styles.empty}>
+                    {t('managedLocalOps.loadFailed')}
+                  </div>
+                }
+              >
+                <ManagedComputeNodesCard refreshKey={managedOpsRefreshKey} />
+              </ErrorBoundary>
+            </>
           )}
 
           <StaticConfigCollapsibleSection

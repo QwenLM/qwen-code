@@ -920,6 +920,14 @@ export function createJavaManagedAgentProvider(
             modelPresets: options.modelPresets,
             registration: {
               listNodes: (request) => client.listRuntimeNodes(request.signal),
+              registerNode: (request, opts) =>
+                client.registerRuntimeNode(request, opts.signal),
+              updateNode: (request, opts) =>
+                client.updateRuntimeNode(request, opts.signal),
+              probeNode: (nodeId, opts) =>
+                client.probeRuntimeNode(nodeId, opts.signal),
+              removeNode: (nodeId, opts) =>
+                client.removeRuntimeNode(nodeId, opts.signal),
               async checkDirectory(request, options) {
                 const checked = await client.checkWorkspaceDirectory(
                   request,
@@ -957,6 +965,22 @@ export function createJavaManagedAgentProvider(
                   throw new Error('Workspace operation identity mismatch');
                 return operation;
               },
+            },
+            pools: {
+              list: (poolWorkspaceId, request) =>
+                client.listWorkspacePoolMembers(
+                  poolWorkspaceId,
+                  request.signal,
+                ),
+              bind: (request, opts) =>
+                client.bindWorkspacePoolMember(request, opts.signal),
+              unbind: (request, opts) =>
+                client.unbindWorkspacePoolMember(request, opts.signal),
+              select: (poolWorkspaceId, request) =>
+                client.selectWorkspacePoolPlacement(
+                  poolWorkspaceId,
+                  request.signal,
+                ),
             },
             async list(request) {
               const page = await client.listWorkspaces(

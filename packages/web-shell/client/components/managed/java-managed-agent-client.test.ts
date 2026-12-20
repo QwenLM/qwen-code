@@ -318,11 +318,51 @@ describe('JavaManagedAgentClient', () => {
       abort.signal,
     );
     await client.getWorkspaceOperation('operation-a', abort.signal);
+    await client.registerRuntimeNode(
+      {
+        nodeId: 'build-01',
+        sshHost: 'dev@10.0.0.21',
+        nodeExecutable: '/usr/bin/node',
+        qwenEntry: '/usr/local/bin/qwen',
+        stateDirectory: '/var/qwen-state',
+        allowedRoots: ['/data/work'],
+      },
+      abort.signal,
+    );
+    await client.updateRuntimeNode(
+      { nodeId: 'build-01', status: 'DRAINING' },
+      abort.signal,
+    );
+    await client.probeRuntimeNode('build-01', abort.signal);
+    await client.removeRuntimeNode('build-01', abort.signal);
+    await client.listWorkspacePoolMembers('ws-pool', abort.signal);
+    await client.bindWorkspacePoolMember(
+      {
+        poolWorkspaceId: 'ws-pool',
+        nodeId: 'build-01',
+        memberWorkspaceId: 'ws-b1',
+        priorityWeight: 200,
+      },
+      abort.signal,
+    );
+    await client.selectWorkspacePoolPlacement('ws-pool', abort.signal);
+    await client.unbindWorkspacePoolMember(
+      { poolWorkspaceId: 'ws-pool', nodeId: 'build-01' },
+      abort.signal,
+    );
     expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([
       'https://product.example/gateway/api/agent/web-shell/v1/runtime-nodes/query',
       'https://product.example/gateway/api/agent/web-shell/v1/workspaces/check-directory',
       'https://product.example/gateway/api/agent/web-shell/v1/workspaces/register',
       'https://product.example/gateway/api/agent/web-shell/v1/workspaces/operations/get',
+      'https://product.example/gateway/api/agent/web-shell/v1/runtime-nodes/register',
+      'https://product.example/gateway/api/agent/web-shell/v1/runtime-nodes/update',
+      'https://product.example/gateway/api/agent/web-shell/v1/runtime-nodes/probe',
+      'https://product.example/gateway/api/agent/web-shell/v1/runtime-nodes/remove',
+      'https://product.example/gateway/api/agent/web-shell/v1/workspace-pools/query',
+      'https://product.example/gateway/api/agent/web-shell/v1/workspace-pools/bind',
+      'https://product.example/gateway/api/agent/web-shell/v1/workspace-pools/select',
+      'https://product.example/gateway/api/agent/web-shell/v1/workspace-pools/unbind',
     ]);
     expect(
       fetchImpl.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
@@ -336,6 +376,26 @@ describe('JavaManagedAgentClient', () => {
         idempotencyKey: 'original',
       },
       { operationId: 'operation-a' },
+      {
+        nodeId: 'build-01',
+        sshHost: 'dev@10.0.0.21',
+        nodeExecutable: '/usr/bin/node',
+        qwenEntry: '/usr/local/bin/qwen',
+        stateDirectory: '/var/qwen-state',
+        allowedRoots: ['/data/work'],
+      },
+      { nodeId: 'build-01', status: 'DRAINING' },
+      { nodeId: 'build-01' },
+      { nodeId: 'build-01' },
+      { poolWorkspaceId: 'ws-pool' },
+      {
+        poolWorkspaceId: 'ws-pool',
+        nodeId: 'build-01',
+        memberWorkspaceId: 'ws-b1',
+        priorityWeight: 200,
+      },
+      { poolWorkspaceId: 'ws-pool' },
+      { poolWorkspaceId: 'ws-pool', nodeId: 'build-01' },
     ]);
     for (const [, request] of fetchImpl.mock.calls) {
       expect(request?.method).toBe('POST');

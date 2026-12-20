@@ -252,6 +252,82 @@ export class JavaManagedAgentClient {
     );
   }
 
+  registerRuntimeNode(
+    request: Schemas['WebShellRuntimeNodeRegisterRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellRuntimeNode']>(
+      '/runtime-nodes/register',
+      request,
+      signal,
+    );
+  }
+
+  updateRuntimeNode(
+    request: Schemas['WebShellRuntimeNodeUpdateRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellRuntimeNode']>(
+      '/runtime-nodes/update',
+      request,
+      signal,
+    );
+  }
+
+  probeRuntimeNode(nodeId: string, signal?: AbortSignal) {
+    return this.post<Schemas['WebShellRuntimeNode']>(
+      '/runtime-nodes/probe',
+      { nodeId },
+      signal,
+    );
+  }
+
+  removeRuntimeNode(nodeId: string, signal?: AbortSignal) {
+    return this.post<Schemas['WebShellRuntimeNodeRemoved']>(
+      '/runtime-nodes/remove',
+      { nodeId },
+      signal,
+    );
+  }
+
+  listWorkspacePoolMembers(poolWorkspaceId: string, signal?: AbortSignal) {
+    return this.post<Schemas['WebShellWorkspacePoolMemberPage']>(
+      '/workspace-pools/query',
+      { poolWorkspaceId },
+      signal,
+    );
+  }
+
+  bindWorkspacePoolMember(
+    request: Schemas['WebShellWorkspacePoolBindRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellWorkspacePoolMember']>(
+      '/workspace-pools/bind',
+      request,
+      signal,
+    );
+  }
+
+  unbindWorkspacePoolMember(
+    request: Schemas['WebShellWorkspacePoolUnbindRequest'],
+    signal?: AbortSignal,
+  ) {
+    return this.post<Schemas['WebShellWorkspacePoolUnbound']>(
+      '/workspace-pools/unbind',
+      request,
+      signal,
+    );
+  }
+
+  selectWorkspacePoolPlacement(poolWorkspaceId: string, signal?: AbortSignal) {
+    return this.post<Schemas['WebShellWorkspacePoolDecision']>(
+      '/workspace-pools/select',
+      { poolWorkspaceId },
+      signal,
+    );
+  }
+
   checkWorkspaceDirectory(
     request: Schemas['WebShellWorkspaceDirectoryRequest'],
     signal?: AbortSignal,

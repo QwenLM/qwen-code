@@ -392,6 +392,36 @@ export type ManagedTaskCancelOperation =
 
 export type ManagedRuntimeNode = components['schemas']['WebShellRuntimeNode'];
 
+export type ManagedRuntimeNodeRegisterRequest =
+  components['schemas']['WebShellRuntimeNodeRegisterRequest'];
+
+export type ManagedRuntimeNodeUpdateRequest =
+  components['schemas']['WebShellRuntimeNodeUpdateRequest'];
+
+export type ManagedRuntimeNodeRemoved =
+  components['schemas']['WebShellRuntimeNodeRemoved'];
+
+export type ManagedWorkspacePoolMember =
+  components['schemas']['WebShellWorkspacePoolMember'];
+
+export type ManagedWorkspacePoolMemberPage =
+  components['schemas']['WebShellWorkspacePoolMemberPage'];
+
+export type ManagedWorkspacePoolBindRequest =
+  components['schemas']['WebShellWorkspacePoolBindRequest'];
+
+export type ManagedWorkspacePoolUnbindRequest =
+  components['schemas']['WebShellWorkspacePoolUnbindRequest'];
+
+export type ManagedWorkspacePoolUnbound =
+  components['schemas']['WebShellWorkspacePoolUnbound'];
+
+export type ManagedWorkspacePoolCandidate =
+  components['schemas']['WebShellWorkspacePoolCandidate'];
+
+export type ManagedWorkspacePoolDecision =
+  components['schemas']['WebShellWorkspacePoolDecision'];
+
 export type ManagedWorkspaceDirectory =
   components['schemas']['WebShellWorkspaceDirectory'];
 
@@ -402,6 +432,22 @@ export interface ManagedWorkspaceRegistration {
   listNodes(
     options: ManagedAgentRequestOptions,
   ): Promise<components['schemas']['WebShellRuntimeNodePage']>;
+  registerNode?(
+    request: ManagedRuntimeNodeRegisterRequest,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedRuntimeNode>;
+  updateNode?(
+    request: ManagedRuntimeNodeUpdateRequest,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedRuntimeNode>;
+  probeNode?(
+    nodeId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedRuntimeNode>;
+  removeNode?(
+    nodeId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedRuntimeNodeRemoved>;
   checkDirectory(
     request: components['schemas']['WebShellWorkspaceDirectoryRequest'],
     options: ManagedAgentRequestOptions,
@@ -417,6 +463,25 @@ export interface ManagedWorkspaceRegistration {
     operationId: string,
     options: ManagedAgentRequestOptions,
   ): Promise<ManagedWorkspaceCreateOperation>;
+}
+
+export interface ManagedWorkspacePools {
+  list(
+    poolWorkspaceId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedWorkspacePoolMemberPage>;
+  bind(
+    request: ManagedWorkspacePoolBindRequest,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedWorkspacePoolMember>;
+  unbind(
+    request: ManagedWorkspacePoolUnbindRequest,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedWorkspacePoolUnbound>;
+  select(
+    poolWorkspaceId: string,
+    options: ManagedAgentRequestOptions,
+  ): Promise<ManagedWorkspacePoolDecision>;
 }
 
 interface ManagedAgentActionIdentity {
@@ -786,6 +851,7 @@ export interface ManagedAgentProvider {
   readonly workspaceBinding?: {
     readonly agentId: string;
     readonly registration?: ManagedWorkspaceRegistration;
+    readonly pools?: ManagedWorkspacePools;
     /** Host-published models and legacy AgentDefinition presets for new Sessions. */
     readonly modelPresets?: readonly ManagedModelPreset[];
     list(

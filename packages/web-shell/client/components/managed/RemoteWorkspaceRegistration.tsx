@@ -237,7 +237,9 @@ export function RemoteWorkspaceRegistration({
 
   useEffect(() => {
     const abort = new AbortController();
-    setNodes([]);
+    if (!open) {
+      setNodes([]);
+    }
     if (registration) {
       void registration
         .listNodes({ clientId, signal: abort.signal })
@@ -251,7 +253,7 @@ export function RemoteWorkspaceRegistration({
         });
     }
     return () => abort.abort();
-  }, [registration, clientId]);
+  }, [registration, clientId, open]);
 
   useEffect(() => {
     current.current.onAvailable(nodes.length > 0 || Boolean(pending));
@@ -360,11 +362,21 @@ export function RemoteWorkspaceRegistration({
             />
           </SelectTrigger>
           <SelectContent>
-            {nodes.map((node) => (
-              <SelectItem key={node.nodeId} value={node.nodeId}>
-                {node.displayName}
-              </SelectItem>
-            ))}
+            {nodes.map((node) => {
+              const statusSuffix =
+                node.status && node.status !== 'ONLINE'
+                  ? ` (${node.status})`
+                  : '';
+              return (
+                <SelectItem
+                  key={node.nodeId}
+                  value={node.nodeId}
+                  disabled={node.status === 'DISABLED'}
+                >
+                  {`${node.displayName}${statusSuffix}`}
+                </SelectItem>
+              );
+            })}
           </SelectContent>
         </Select>
         <label htmlFor="managed-runtime-directory">
