@@ -736,14 +736,15 @@ These commands are run from the shell as `qwen <subcommand>` before starting an 
 
 #### `qwen sessions list`
 
-Lists your recent Qwen Code sessions with metadata.
+Lists recent active sessions by default. Use `--archived` to list only archived sessions without restoring them.
 
 **Flags:**
 
-| Flag      | Type    | Default | Description                                     |
-| --------- | ------- | ------- | ----------------------------------------------- |
-| `--json`  | boolean | `false` | Output as JSON Lines (one JSON object per line) |
-| `--limit` | number  | `20`    | Maximum number of sessions to show              |
+| Flag         | Type    | Default | Description                                     |
+| ------------ | ------- | ------- | ----------------------------------------------- |
+| `--archived` | boolean | `false` | List only archived sessions                     |
+| `--json`     | boolean | `false` | Output as JSON Lines (one JSON object per line) |
+| `--limit`    | number  | `20`    | Maximum number of sessions to show              |
 
 **Human-readable output (default):**
 
@@ -767,6 +768,9 @@ qwen sessions list
 
 # Show last 50 sessions
 qwen sessions list --limit 50
+
+# List the 10 most recently modified archived sessions as JSON Lines
+qwen sessions list --archived --limit 10 --json
 
 # Output as JSON for scripting
 qwen sessions list --json | jq .

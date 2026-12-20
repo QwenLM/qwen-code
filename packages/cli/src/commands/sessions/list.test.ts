@@ -5,7 +5,14 @@
  */
 
 import { vi, describe, it, expect, beforeEach } from 'vitest';
-import { handleList, SESSION_COL, TIME_COL, TITLE_COL } from './list.js';
+import yargs from 'yargs';
+import {
+  handleList,
+  listCommand,
+  SESSION_COL,
+  TIME_COL,
+  TITLE_COL,
+} from './list.js';
 
 const mockWriteStdoutLine = vi.hoisted(() => vi.fn());
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
@@ -183,16 +190,29 @@ describe('sessions list command', () => {
     expect(parsed.gitBranch).toBeNull();
   });
 
-  it('should pass limit option to listSessions', async () => {
-    mockListSessions.mockResolvedValue({ items: [], hasMore: false });
+  it.each([
+    { flags: [], archiveState: 'active' },
+    { flags: ['--archived'], archiveState: 'archived' },
+    { flags: ['--archived=false'], archiveState: 'active' },
+  ])(
+    'lists $archiveState sessions with $flags',
+    async ({ flags, archiveState }) => {
+      mockListSessions.mockResolvedValue({ items: [], hasMore: false });
 
-    await handleList({ limit: 10 });
+      await yargs([])
+        .exitProcess(false)
+        .strict()
+        .command(listCommand)
+        .parseAsync(['list', ...flags, '--limit', '10', '--json']);
 
-    expect(mockListSessions).toHaveBeenCalledWith({
-      size: 10,
-      excludeSourceTypes: ['agent-host', 'agent'],
-    });
-  });
+      expect(mockListSessions).toHaveBeenCalledWith({
+        archiveState,
+        size: 10,
+        excludeSourceTypes: ['agent-host', 'agent'],
+      });
+      expect(mockWriteStdoutLine).not.toHaveBeenCalled();
+    },
+  );
 
   it('should default limit to 20', async () => {
     mockListSessions.mockResolvedValue({ items: [], hasMore: false });
@@ -200,6 +220,7 @@ describe('sessions list command', () => {
     await handleList({});
 
     expect(mockListSessions).toHaveBeenCalledWith({
+      archiveState: 'active',
       size: 20,
       excludeSourceTypes: ['agent-host', 'agent'],
     });
