@@ -331,6 +331,43 @@ describe('boot watchdog', () => {
       );
     });
 
+    it('immediately surfaces a runtime error arriving after the 15s slow-load notice instead of waiting for 60s', async () => {
+      installBootWatchdog();
+      parseRoot();
+
+      vi.advanceTimersByTime(15_001);
+      await flushObservers();
+      expect(slowNotice()).not.toBeNull();
+      expect(fallback()).toBeNull();
+
+      vi.advanceTimersByTime(5_000);
+      inlineScriptErrorEvent('boot-crash');
+
+      expect(slowNotice()).toBeNull();
+      expect(fallback()?.textContent).toContain('boot-crash');
+      expect(fallback()?.querySelector('pre')?.textContent).toContain(
+        'boot-crash',
+      );
+    });
+
+    it('immediately surfaces an unhandled rejection arriving after the 15s slow-load notice', async () => {
+      installBootWatchdog();
+      parseRoot();
+
+      vi.advanceTimersByTime(15_001);
+      await flushObservers();
+      expect(slowNotice()).not.toBeNull();
+
+      vi.advanceTimersByTime(5_000);
+      rejectionEvent(new Error('late-module-crash'));
+
+      expect(slowNotice()).toBeNull();
+      expect(fallback()?.textContent).toContain('late-module-crash');
+      expect(fallback()?.querySelector('pre')?.textContent).toContain(
+        'late-module-crash',
+      );
+    });
+
     it('shows the terminal fallback at 15s when an unhandled rejection was already captured', () => {
       installBootWatchdog();
       parseRoot();

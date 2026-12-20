@@ -6,7 +6,7 @@
 
 - **日期**：2026-12-20
 - **分支**：`feat/web-shell-weak-net-s1-static-compression`
-- **已实现**：构建期 Brotli/Gzip 预压缩插件（`packages/web-shell/static-compression-build.ts` 并接入 `packages/web-shell/vite.config.ts`）、`scripts/copy_bundle_assets.js` 随包复制根文件 `.br`/`.gz` 伴随产物、`packages/cli/src/serve/web-shell-static.ts` 中的 RFC 9110 静态内容协商、以及 `packages/web-shell/client/index.html` 中的两阶段慢网/离线 Boot Watchdog。
+- **已实现**：构建期 Brotli/Gzip 预压缩插件（`packages/web-shell/static-compression-build.ts` 并接入 `packages/web-shell/vite.config.ts`）、`scripts/copy_bundle_assets.js` 随包复制根文件 `.br`/`.gz` 伴随产物、`scripts/prepare-package.js` 在 `--host-runtime` 桌面运行时打包中裁剪 `.br` 仅保留 `.gz` + 原文以稳居 161 MiB 上限之下、`packages/cli/src/serve/web-shell-static.ts` 中的 RFC 9110 静态内容协商、以及 `packages/web-shell/client/index.html` 中的两阶段慢网/离线 Boot Watchdog。
 - **已验证**：单元测试（`packages/web-shell`：8 个套件 / 217 条用例；`packages/cli`：5 个套件 / 331 条用例；`scripts/tests/package-assets.test.js`）、双包生产构建、`node scripts/copy_bundle_assets.js` 产出的 `dist/web-shell/` 伴随文件逐字节核对、TypeScript 类型检查、`oxlint`/`eslint`/`prettier`、`verify-publish-artifacts.mjs`、隔离真实 daemon 上的 `curl` 线上传输字节与条件请求校验，以及真实 Chromium CDP 弱网限速下的前后双臂 A/B 对比验证。
 
 ## 问题陈述
@@ -55,24 +55,27 @@
 ### 2. 服务端静态资产预压缩内容协商
 
 - 在 `packages/cli/src/serve/web-shell-static.ts` 中新增并集成：
-  - `preferredStaticEncodings(headerValue)`：严格按 RFC 9110 §12.5.3 解析 `Accept-Encoding`，支持大小写不敏感、合法 quality 值（`0`–`1`）、显式拒绝（`q=0`、`q=0.0`、`q="0"`）、同一 token 重复 `q` 参数拒收、`*` 通配符不覆盖显式 `q=0` 拒绝、显式 `identity` 权重高于压缩编码时回退 `identity`，以及同权重下 `br` > `gzip` 排序。
+  - `negotiateStaticEncoding(headerValue)` / `preferredStaticEncodings(headerValue)`：严格按 RFC 9110 §12.5.3 解析 `Accept-Encoding`，支持大小写不敏感、合法 quality 值（`0`–`1`，含 §12.4.2 尾点写法如 `q=0.` 与 `q=1.`）、显式拒绝（`q=0`、`q=0.0`、`q=0.`、`q="0"`）、同一 token 重复 `q` 参数拒收、`*` 通配符不覆盖显式 `q=0` 拒绝、显式 `identity` 权重与 `identityAllowed` 追踪，以及同权重下 `br` > `gzip` 排序。
   - 安全路径与伴随文件解析（`resolveAssetRelativePath` + `isPathInside` + `lstat`/`realpath`）：
+    - 保留 `express.static` 对裸 `/assets` 的 `301` → `/assets/` 重定向，同时 `/assets/` 仍回落至 `404`。
     - 直接请求 `.br` 或 `.gz`（不区分大小写）、dotfile 路径段、空字节、反斜杠、`..` 穿越与非法 percent-encoding 一律返回 `404`。
     - 仅在通过路径校验且**原始静态文件确实存在于 `realpath(rootDir)` 内**时才探测伴随文件，孤立的 `.br`/`.gz` 文件绝不会暴露。
     - 通过 `lstat` 拒绝符号链接伴随文件，并用 `realpath` 复核原文件与伴随文件均严格位于 `realpath(rootDir)` 内部。
   - 覆盖 `/assets/*`、`/sw.js`、`/manifest.webmanifest`、`/`、`/index.html`、`WEB_SHELL_PAGE_PATHS`、`/session/:id` 与 SPA fallback 的响应语义：
-    - 对所有支持协商的资源一律设置 `Vary: Accept-Encoding`（无论本次返回 `br`、`gzip` 还是 `identity`）。
+    - 对所有支持协商的资源一律设置 `Vary: Accept-Encoding`（无论本次返回 `br`、`gzip`、`identity` 还是 `406`）。
+    - 当 `identity` 被显式拒绝（`identity;q=0` 或 `*;q=0`）且无可用压缩表示时返回 `406 Not Acceptable`（携带 `Vary: Accept-Encoding`）。
     - 压缩响应保留原始资源的 `Content-Type`（通过 `res.type(path.extname(filePath))` 或路由声明的 PWA MIME）、`Cache-Control` 与全部安全头。
     - 为不同编码表示生成独立弱 ETag（`W/"<size-hex>-<mtime-hex>-br"`、`W/"<size-hex>-<mtime-hex>-gzip"`，identity 无后缀），避免 identity validator 误命中 `br`/`gzip` 的 `If-None-Match`。
     - 通过 `res.sendFile(..., { acceptRanges: false, etag: false })` 统一流式发送并原生支持 `304` 与 `HEAD`；遇到 `Range` 请求头时跳过预压缩、以 identity 响应保持 `206 Partial Content` 字节偏移语义正确。
-    - 若伴随文件发送出错且响应头尚未发送，先清除 `Content-Encoding`、`ETag` 与 `Cache-Control`，并在 `ENOENT` 竞态下自动回退发送原始文件。
-  - `managedApp === true` 动态 HTML 分支：按源 `index.html` 全文内容作为缓存键，在内存中缓存注入 `<meta name="qwen-managed-app" content="true">` 后的原始 Buffer 及其 Brotli/Gzip Buffer，配独立编码弱 ETag（`W/"<sha256-16>-br|gzip"`）、`Vary: Accept-Encoding`、`304` 与 `HEAD` 支持，绝不误发静态 `index.html.br`。
+    - 若伴随文件发送出错且响应头尚未发送，先清除 `Content-Encoding`、`ETag` 与 `Cache-Control`，并在 `ENOENT` 竞态下自动回退发送原始文件（若客户端拒绝 `identity` 则返回 `406`）。
+  - `managedApp === true` 动态 HTML 分支：按源 `index.html` 全文内容作为缓存键，在内存中缓存注入 `<meta name="qwen-managed-app" content="true">` 后的原始 Buffer 及其 Brotli/Gzip Buffer，配独立编码弱 ETag（`W/"<sha256-16>-br|gzip"`）、`Vary: Accept-Encoding`、`304`、`HEAD`、无可用表示且拒绝 `identity` 时的 `406`，以及与静态模式一致的 `Range` 跳过压缩与字节区间响应（`206` / `416`），绝不误发静态 `index.html.br`。
 
 ### 3. 慢网友好 Boot Watchdog
 
 - 保持 `packages/web-shell/client/index.html` 内联脚本为纯 ES5、零依赖，`#root` 在下发 HTML 中严格为空，并复用现有主题 CSS 变量（`--web-shell-canvas`、`--web-shell-boot-text`、`--web-shell-text`、`--web-shell-boot-border`、`--web-shell-boot-button`）。
 - 真实资源加载失败（`<script src>` 或非 favicon 的 `<link href>` 触发 error）、不支持的浏览器以及 15 秒前已捕获运行时异常或 `unhandledrejection`（`errors.length > 0`）仍维持既有终端失败面板（`[data-boot-fallback]`）行为。
 - 当 `GRACE_MS = 15000` 到达且 `errors.length === 0` 时：
+  - 置位 `graceElapsed = true`。此后若在尚未挂载期间收到运行时异常或 `unhandledrejection`，立即切换为 `[data-boot-fallback]` 展示已捕获错误，不再遮挡至 60 秒硬超时（同时保留前 15 秒的错误收集行为）。
   - 若 `navigator.onLine === false`，渲染非终端双语离线提示（`[data-boot-slow="offline"]`）及重新加载按钮。
   - 否则渲染非终端双语慢加载提示（`[data-boot-slow="slow"]`）及重新加载按钮。
   - 注册 `window` 的 `online`/`offline` 监听器：仅当当前处于 `offline` 提示态时，网络恢复触发 `online` 后切换为 `[data-boot-slow="online-recovered"]`；若再次断网则切回 `offline`。
@@ -89,7 +92,7 @@
 ## 约束与风险
 
 - **构建耗时**：对 `packages/web-shell/dist/` 下 399 个符合条件的产物并发执行 Brotli q6 + Gzip level 9（最多 8 并发 worker）仅在约 2.7 分钟的 `web-shell` 生产构建中增加数秒；dev server 启动零影响（仅 `command === 'build'` 挂载）。
-- **磁盘与发布包体占用**：`packages/web-shell/dist/assets/` 下新增 `.br`（`7.38 MiB`）+ `.gz`（`8.34 MiB`）伴随文件合计约 `15.7 MiB`，会随 `dist/web-shell/assets/` 进入 CLI bundle 包体。`@qwen-code/web-shell` 独立 npm 库包的 `package.json` `files` 仅含 `NOTICES.txt`、`dist/*.js` 和 `dist/types`，且 `vite.lib.config.ts` 不加载 `staticCompression()`，发布面零污染。
+- **磁盘与发布包体占用**：`packages/web-shell/dist/assets/` 下新增 `.br`（`7.38 MiB`）+ `.gz`（`8.34 MiB`）伴随文件合计约 `15.7 MiB`，会随 `dist/web-shell/` 进入 npm CLI 分发包（原生工具已拆入可选平台包）。对于桌面端 `--host-runtime` 打包（`scripts/prepare-package.js` 中 `npmDistribution: false`，需在 `dist/vendor` 保留跨平台原生二进制），`prepare-package.js` 会裁剪 `dist/web-shell/**/*.br`、保留 `.gz` 与原文件，在 161 MiB 解包上限下释放约 `7.4 MiB` 余量，同时保证本机 localhost 与局域网纯 HTTP 客户端均可命中预压缩。`@qwen-code/web-shell` 独立 npm 库包的 `package.json` `files` 仅含 `NOTICES.txt`、`dist/*.js` 和 `dist/types`，且 `vite.lib.config.ts` 不加载 `staticCompression()`，发布面零污染。
 - **`Vary`、缓存与 `Range`**：所有支持协商的资源一律返回 `Vary: Accept-Encoding`（含 `identity`），防止共享缓存跨编码串用；带 `Range` 头的请求绕过预压缩以保证 `206 Partial Content` 字节区间与原始文件一致。
 - **路径与符号链接安全**：直访 `.br`/`.gz`、dotfile、`..`、空字节与反斜杠一律返回 `404`；通过 `lstat` 拒绝伴随文件符号链接，并通过 `realpath` 校验原文件与伴随文件均不逃逸 `rootDir`。发送伴随文件失败时在写错误响应前清除 `Content-Encoding`、`ETag` 与 `Cache-Control`，避免 `500` 纯文本响应被误标为 `br` 或被缓存为 `immutable`。
 - **`managedApp` 动态 HTML**：`managedApp` 依赖动态注入 `<meta name="qwen-managed-app" content="true">`，直接发送静态 `index.html.br` 会丢失该标记；按源 HTML 内容精确缓存压缩后 Buffer 既保证语义完整又支持文件热更新自动失效。

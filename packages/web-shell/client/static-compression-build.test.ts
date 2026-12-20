@@ -11,6 +11,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -31,7 +32,9 @@ import viteConfig from '../vite.config';
 const tempDirs: string[] = [];
 
 async function createTempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), 'web-shell-compress-'));
+  const dir = await realpath(
+    await mkdtemp(join(tmpdir(), 'web-shell-compress-')),
+  );
   tempDirs.push(dir);
   return dir;
 }

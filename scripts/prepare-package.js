@@ -477,6 +477,8 @@ export function preparePackage({
   if (npmDistribution) {
     prepareNpmOpenTuiAssets(distDir, opentuiModulesDir);
     stageNativePlatformPackages(rootDir, distDir);
+  } else {
+    pruneHostRuntimeWebShellBrotli(distDir);
   }
   copyDocumentationFiles(rootDir, distDir);
   copyLocales(rootDir, distDir);
@@ -1310,6 +1312,26 @@ function assertPreparedPackageSize(distDir, maxUnpackedBytes) {
   throw new Error(
     `Prepared package unpacked size ${unpackedBytes} bytes exceeds ${maxUnpackedBytes} bytes`,
   );
+}
+
+// Host-runtime builds (used by the desktop app) keep cross-platform vendor
+// binaries inside dist/vendor, leaving less headroom under the 161 MiB cap.
+// Drop .br companions and keep .gz + raw files so every client (localhost and
+// plain-HTTP LAN) still receives precompressed assets while freeing ~7.4 MiB.
+function pruneHostRuntimeWebShellBrotli(distDir) {
+  const webShellDir = path.join(distDir, 'web-shell');
+  if (!fs.existsSync(webShellDir)) return;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith('.br')) {
+        fs.rmSync(fullPath, { force: true });
+      }
+    }
+  };
+  walk(webShellDir);
 }
 
 function collectPreparedPackageFiles(distDir) {

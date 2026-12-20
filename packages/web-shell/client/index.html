@@ -195,6 +195,7 @@
         var observer = null;
         var pendingInstall = false;
         var networkListening = false;
+        var graceElapsed = false;
         function rootEl() {
           return document.getElementById('root');
         }
@@ -402,23 +403,37 @@
           if (isResource) msg += ' (' + (t.src || t.href) + ')';
           if (!isIcon) pushError(msg);
           if (appMounted()) return;
-          // Runtime errors and rejections are captured and surfaced by the
-          // grace timer (or by a later resource failure) so a burst of boot
-          // errors accumulates in the panel instead of being truncated to
-          // the first one.
+          // Runtime errors and rejections are captured during the initial 15s
+          // grace window so a burst of boot errors accumulates in the panel.
+          // Once the 15s slow-load notice is showing, surface any runtime
+          // failure immediately instead of masking it until the 60s hard timeout.
           if (isResource) {
             show(
               'A required resource failed to load: ' +
                 msg +
                 '. This usually happens right after a dev-server or daemon restart — reload the page.'
             );
+          } else if (graceElapsed && !isIcon) {
+            show(
+              'The app encountered an error while starting: ' +
+                msg +
+                '. Reload the page.'
+            );
           }
         }
         function onRejection(e) {
           var reason = e && e.reason;
-          pushError(
-            String((reason && reason.message) || reason || 'unhandled rejection')
+          var msg = String(
+            (reason && reason.message) || reason || 'unhandled rejection'
           );
+          pushError(msg);
+          if (graceElapsed && !appMounted()) {
+            show(
+              'The app encountered an error while starting: ' +
+                msg +
+                '. Reload the page.'
+            );
+          }
         }
         function installObserver() {
           if (pendingInstall) {
@@ -477,6 +492,7 @@
             uninstall();
             return;
           }
+          graceElapsed = true;
           showSlowNotice(isOffline() ? 'offline' : 'slow');
           if (!networkListening) {
             window.addEventListener('online', onOnline);

@@ -40,22 +40,31 @@ const NEGOTIABLE_STATIC_EXTENSIONS = new Set([
   '.wasm',
 ]);
 const MANAGED_INDEX_COMPRESS_MIN_BYTES = 1024;
-const QVALUE_RE = /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/u;
+const QVALUE_RE = /^(?:0(?:\.\d*)?|1(?:\.0*)?)$/u;
+
+export interface StaticEncodingNegotiation {
+  encodings: StaticContentEncoding[];
+  identityAllowed: boolean;
+}
 
 /**
  * Parse an RFC 9110 §12.5.3 `Accept-Encoding` header and return acceptable
  * pre-compressed static encodings ordered by preference (`q` descending,
- * `br` before `gzip` on ties). Rejects `q=0` (including `q=0.0` / `q="0"`),
- * respects explicit `identity` preferences over lower-weighted encodings, and
- * honors `*` wildcards without overriding explicit `q=0` rejections.
+ * `br` before `gzip` on ties) together with whether `identity` is acceptable.
+ * Supports RFC 9110 §12.4.2 trailing-dot qvalues (e.g. `q=0.`, `q=1.`),
+ * rejects `q=0` (including `q=0.0` / `q=0.` / `q="0"`), respects explicit
+ * `identity` preferences over lower-weighted encodings, and honors `*`
+ * wildcards without overriding explicit `q=0` rejections.
  */
-export function preferredStaticEncodings(
+export function negotiateStaticEncoding(
   headerValue: unknown,
-): StaticContentEncoding[] {
+): StaticEncodingNegotiation {
   const raw = Array.isArray(headerValue)
     ? headerValue.filter((v): v is string => typeof v === 'string').join(',')
     : headerValue;
-  if (typeof raw !== 'string' || raw.length === 0) return [];
+  if (typeof raw !== 'string' || raw.length === 0) {
+    return { encodings: [], identityAllowed: true };
+  }
 
   const weights = new Map<string, number>();
   const rejected = new Set<string>();
@@ -105,6 +114,11 @@ export function preferredStaticEncodings(
   const explicitIdentityWeight = rejected.has('identity')
     ? 0
     : (weights.get('identity') ?? 0);
+  const identityAllowed = rejected.has('identity')
+    ? false
+    : weights.has('identity')
+      ? true
+      : !rejected.has('*');
 
   const candidates: Array<{ encoding: StaticContentEncoding; weight: number }> =
     [];
@@ -123,7 +137,16 @@ export function preferredStaticEncodings(
   }
 
   candidates.sort((a, b) => b.weight - a.weight);
-  return candidates.map((entry) => entry.encoding);
+  return {
+    encodings: candidates.map((entry) => entry.encoding),
+    identityAllowed,
+  };
+}
+
+export function preferredStaticEncodings(
+  headerValue: unknown,
+): StaticContentEncoding[] {
+  return negotiateStaticEncoding(headerValue).encodings;
 }
 
 function isPathInside(rootDir: string, targetPath: string): boolean {
@@ -269,18 +292,18 @@ async function sendNegotiatedStaticFile(
   }
 
   if (res.headersSent || res.writableEnded) return;
+  const negotiation = negotiateStaticEncoding(req.headers['accept-encoding']);
   options.beforeSend?.();
   if (options.allowNegotiation) {
     res.vary('Accept-Encoding');
   }
 
   if (options.allowNegotiation && req.headers.range === undefined) {
-    const encodings = preferredStaticEncodings(req.headers['accept-encoding']);
-    if (encodings.length > 0) {
+    if (negotiation.encodings.length > 0) {
       const companion = await resolveCompanionFile(
         realRoot,
         options.filePath,
-        encodings,
+        negotiation.encodings,
       );
       if (res.headersSent || res.writableEnded) return;
       if (companion) {
@@ -311,6 +334,11 @@ async function sendNegotiatedStaticFile(
               res.removeHeader('Content-Encoding');
               res.removeHeader('ETag');
               if (sendErr.code === 'ENOENT') {
+                if (!negotiation.identityAllowed) {
+                  res.removeHeader('Cache-Control');
+                  res.status(406).type('text/plain').send('Not acceptable');
+                  return;
+                }
                 res.sendFile(
                   options.filePath,
                   { cacheControl: false, dotfiles: 'allow' },
@@ -329,6 +357,13 @@ async function sendNegotiatedStaticFile(
         return;
       }
     }
+  }
+
+  if (!negotiation.identityAllowed) {
+    res.vary('Accept-Encoding');
+    res.removeHeader('Cache-Control');
+    res.status(406).type('text/plain').send('Not acceptable');
+    return;
   }
 
   res.sendFile(
@@ -587,29 +622,73 @@ function createSendIndex(
           if (res.headersSent || res.writableEnded) return;
 
           res.vary('Accept-Encoding');
+          const negotiation = negotiateStaticEncoding(
+            req.headers['accept-encoding'],
+          );
+          const hasRange = req.headers.range !== undefined;
           let encoding: StaticContentEncoding | undefined;
           let payload = entry.identity;
-          for (const candidate of preferredStaticEncodings(
-            req.headers['accept-encoding'],
-          )) {
-            const compressed = candidate === 'br' ? entry.br : entry.gzip;
-            if (compressed) {
-              encoding = candidate;
-              payload = compressed;
-              break;
+          if (!hasRange) {
+            for (const candidate of negotiation.encodings) {
+              const compressed = candidate === 'br' ? entry.br : entry.gzip;
+              if (compressed) {
+                encoding = candidate;
+                payload = compressed;
+                break;
+              }
             }
+          }
+          if (!encoding && !negotiation.identityAllowed) {
+            res.removeHeader('Cache-Control');
+            res.status(406).type('text/plain').send('Not acceptable');
+            return;
           }
           const etag = encoding
             ? `W/"${entry.etagBase}-${encoding}"`
             : `W/"${entry.etagBase}"`;
           res.setHeader('ETag', etag);
-          if (req.fresh) {
+          if (!hasRange && req.fresh) {
             res.status(304).end();
             return;
+          }
+          if (hasRange) {
+            const totalSize = entry.identity.byteLength;
+            const parsed = req.range(totalSize);
+            if (parsed === -1) {
+              res
+                .status(416)
+                .set('Content-Range', `bytes */${totalSize}`)
+                .type('text/plain')
+                .send('Range Not Satisfiable');
+              return;
+            }
+            if (
+              Array.isArray(parsed) &&
+              parsed.type === 'bytes' &&
+              parsed.length === 1 &&
+              parsed[0]
+            ) {
+              const { start, end } = parsed[0];
+              const slice = entry.identity.subarray(start, end + 1);
+              res
+                .status(206)
+                .type('html')
+                .set('Accept-Ranges', 'bytes')
+                .set('Content-Range', `bytes ${start}-${end}/${totalSize}`)
+                .set('Content-Length', String(slice.byteLength));
+              if (req.method === 'HEAD') {
+                res.end();
+                return;
+              }
+              res.end(slice);
+              return;
+            }
           }
           res.type('html');
           if (encoding) {
             res.setHeader('Content-Encoding', encoding);
+          } else {
+            res.setHeader('Accept-Ranges', 'bytes');
           }
           res.setHeader('Content-Length', String(payload.byteLength));
           if (req.method === 'HEAD') {
@@ -698,6 +777,28 @@ export function mountWebShellAssets(
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       next();
       return;
+    }
+    // Preserve express.static's mount-point redirect so bare `/assets`
+    // (without trailing slash) answers 301 → `/assets/` (matching the warm
+    // app and deferred-runtime gate tests) while `/assets/` falls through to 404.
+    if (req.path === '/') {
+      const queryIndex = req.originalUrl.indexOf('?');
+      const originalPath =
+        queryIndex === -1
+          ? req.originalUrl
+          : req.originalUrl.slice(0, queryIndex);
+      const query = queryIndex === -1 ? '' : req.originalUrl.slice(queryIndex);
+      if (!originalPath.endsWith('/')) {
+        const location = `${originalPath.replace(/^\/+/u, '/')}/${query}`;
+        res
+          .status(301)
+          .set('Content-Security-Policy', "default-src 'none'")
+          .set('X-Content-Type-Options', 'nosniff')
+          .set('Location', location)
+          .type('text/plain')
+          .send(`Redirecting to ${location}`);
+        return;
+      }
     }
     const relPath = resolveAssetRelativePath(req.path);
     if (!relPath) {
