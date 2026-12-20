@@ -1,0 +1,429 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+
+const installer = path.resolve(
+  'scripts/installation/install-bun-aot-preview.sh',
+);
+const hostTarget = `${process.platform}-${process.arch}`;
+const supportsHostTarget =
+  hostTarget === 'linux-x64' || hostTarget === 'darwin-arm64';
+const hash = (data) => createHash('sha256').update(data).digest('hex');
+
+const roots = [];
+afterEach(() => {
+  while (roots.length > 0) {
+    rmSync(roots.pop(), { recursive: true, force: true });
+  }
+});
+
+function makeRoot() {
+  const root = mkdtempSync(path.join(tmpdir(), 'qwen-aot-preview-test-'));
+  roots.push(root);
+  return root;
+}
+
+function put(file, content, executable = false) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, content);
+  if (executable) chmodSync(file, 0o755);
+}
+
+function tree(root) {
+  if (!existsSync(root)) return null;
+  const entries = {};
+  const visit = (file) => {
+    const stat = lstatSync(file);
+    const row = { mode: stat.mode & 0o777 };
+    if (stat.isSymbolicLink()) row.link = readlinkSync(file);
+    else if (stat.isDirectory()) {
+      row.directory = true;
+      for (const child of readdirSync(file).sort()) {
+        visit(path.join(file, child));
+      }
+    } else {
+      row.sha256 = hash(readFileSync(file));
+    }
+    entries[path.relative(root, file)] = row;
+  };
+  visit(root);
+  return entries;
+}
+
+function buildArchive(
+  root,
+  name,
+  {
+    version = '0.30.8-preview.0',
+    target = supportsHostTarget ? hostTarget : 'linux-x64',
+    runtime = 'bun',
+    flavor = 'bun-aot-preview',
+    packageName = '@qwen-code/qwen-code',
+    reportedVersion = version,
+    exitCode = 0,
+    omit = [],
+    symlinkEntry = false,
+  } = {},
+) {
+  const pkgBase = path.join(root, `stage-${name}`);
+  const pkg = path.join(pkgBase, 'qwen-code');
+  const manifest = {
+    name: packageName,
+    version,
+    target,
+    runtime,
+    ...(flavor ? { flavor } : {}),
+  };
+  const omitSet = new Set(omit);
+  if (!omitSet.has('manifest.json')) {
+    put(path.join(pkg, 'manifest.json'), JSON.stringify(manifest, null, 2));
+  }
+  if (!omitSet.has('lib/package.json')) {
+    put(
+      path.join(pkg, 'lib/package.json'),
+      JSON.stringify({ name: packageName, version }),
+    );
+  }
+  if (!omitSet.has('lib/cli.js')) {
+    put(path.join(pkg, 'lib/cli.js'), 'export {};\n');
+  }
+  if (!omitSet.has('lib/qwen-aot')) {
+    put(path.join(pkg, 'lib/qwen-aot'), '#!/usr/bin/env sh\nexit 0\n', true);
+  }
+  if (!omitSet.has('bun/bin/bun')) {
+    put(path.join(pkg, 'bun/bin/bun'), '#!/usr/bin/env sh\nexit 0\n', true);
+  }
+  if (!omitSet.has('bin/qwen')) {
+    put(
+      path.join(pkg, 'bin/qwen'),
+      `#!/usr/bin/env sh\nif [ "$1" = "--version" ]; then printf '%s\\n' ${JSON.stringify(reportedVersion)}; exit ${exitCode}; fi\nprintf 'aot-%s\\n' ${JSON.stringify(version)}\n`,
+      true,
+    );
+  }
+  if (symlinkEntry) {
+    symlinkSync('/etc/hosts', path.join(pkg, 'lib/escape'));
+  }
+
+  const archivePath = path.join(root, `${name}.tar.gz`);
+  execFileSync('tar', ['-czf', archivePath, '-C', pkgBase, 'qwen-code'], {
+    env: { ...process.env, LC_ALL: 'C' },
+    stdio: 'ignore',
+  });
+  return archivePath;
+}
+
+function runInstaller(args, envOverrides = {}) {
+  const result = spawnSync('sh', [installer, ...args], {
+    encoding: 'utf8',
+    timeout: 15_000,
+    env: {
+      PATH: process.env.PATH,
+      HOME: envOverrides.HOME ?? tmpdir(),
+      LC_ALL: 'C',
+      ...envOverrides,
+    },
+  });
+  assert.equal(result.error, undefined, String(result.error));
+  assert.equal(result.signal, null, result.stderr);
+  return result;
+}
+
+describe.skipIf(process.platform === 'win32')(
+  'install-bun-aot-preview.sh',
+  () => {
+    it('installs side-by-side, upgrades A -> B, rolls back B -> A, and leaves Node/HOME untouched', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const classic = path.join(root, 'classic-node');
+      const installDir = path.join(root, 'prefix with spaces');
+      put(path.join(home, '.profile'), 'export PATH="/usr/local/bin:$PATH"\n');
+      put(path.join(home, '.qwen/settings.json'), '{"theme":"default"}\n');
+      put(
+        path.join(classic, 'bin/qwen'),
+        '#!/usr/bin/env sh\necho node-cli\n',
+        true,
+      );
+
+      const beforeHome = tree(home);
+      const beforeClassic = tree(classic);
+      const target = supportsHostTarget ? hostTarget : 'linux-x64';
+      const archiveA = buildArchive(root, 'aot-a', {
+        version: '0.30.8-preview.0',
+        target,
+      });
+      const archiveB = buildArchive(root, 'aot-b', {
+        version: '0.30.9-preview.0',
+        target,
+      });
+
+      const installA = runInstaller(
+        [
+          '--archive',
+          archiveA,
+          '--sha256',
+          hash(readFileSync(archiveA)),
+          '--target',
+          target,
+          '--dir',
+          installDir,
+        ],
+        { HOME: home },
+      );
+      expect(installA.status, installA.stderr).toBe(0);
+      expect(installA.stdout).toContain('0.30.8-preview.0');
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          {
+            encoding: 'utf8',
+          },
+        ).trim(),
+      ).toBe('0.30.8-preview.0');
+
+      const installB = runInstaller(
+        [
+          '--archive',
+          archiveB,
+          '--sha256',
+          hash(readFileSync(archiveB)),
+          '--target',
+          target,
+          '--dir',
+          installDir,
+        ],
+        { HOME: home },
+      );
+      expect(installB.status, installB.stderr).toBe(0);
+      expect(installB.stdout).toContain('--rollback');
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          {
+            encoding: 'utf8',
+          },
+        ).trim(),
+      ).toBe('0.30.9-preview.0');
+      expect(existsSync(path.join(installDir, 'qwen-code.previous'))).toBe(
+        true,
+      );
+
+      const rolledBack = runInstaller(['--rollback', '--dir', installDir], {
+        HOME: home,
+      });
+      expect(rolledBack.status, rolledBack.stderr).toBe(0);
+      expect(rolledBack.stdout).toContain('0.30.8-preview.0');
+      expect(
+        execFileSync(
+          path.join(installDir, 'qwen-code/bin/qwen'),
+          ['--version'],
+          {
+            encoding: 'utf8',
+          },
+        ).trim(),
+      ).toBe('0.30.8-preview.0');
+
+      expect(tree(home)).toEqual(beforeHome);
+      expect(tree(classic)).toEqual(beforeClassic);
+    });
+
+    it('rejects bad SHA256, wrong flavor, wrong target, symlink entries, and failing smoke tests without corrupting an existing install', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'aot-dir');
+      const target = supportsHostTarget ? hostTarget : 'linux-x64';
+      const otherTarget = target === 'linux-x64' ? 'darwin-arm64' : 'linux-x64';
+
+      const good = buildArchive(root, 'good', {
+        version: '0.30.8-preview.0',
+        target,
+      });
+      expect(
+        runInstaller(
+          ['--archive', good, '--target', target, '--dir', installDir],
+          { HOME: home },
+        ).status,
+      ).toBe(0);
+      const liveBefore = tree(path.join(installDir, 'qwen-code'));
+
+      const badHash = runInstaller(
+        [
+          '--archive',
+          good,
+          '--sha256',
+          '0'.repeat(64),
+          '--target',
+          target,
+          '--dir',
+          installDir,
+        ],
+        { HOME: home },
+      );
+      expect(badHash.status).not.toBe(0);
+      expect(badHash.stderr).toContain('SHA256 mismatch');
+
+      const wrongFlavor = buildArchive(root, 'opentui', {
+        version: '0.30.9-preview.0',
+        target,
+        flavor: '',
+      });
+      const flavorRes = runInstaller(
+        ['--archive', wrongFlavor, '--target', target, '--dir', installDir],
+        { HOME: home },
+      );
+      expect(flavorRes.status).not.toBe(0);
+      expect(flavorRes.stderr).toContain('flavor mismatch');
+
+      const wrongPlatform = buildArchive(root, 'other-platform', {
+        version: '0.30.9-preview.0',
+        target: otherTarget,
+      });
+      const platformRes = runInstaller(
+        ['--archive', wrongPlatform, '--target', target, '--dir', installDir],
+        { HOME: home },
+      );
+      expect(platformRes.status).not.toBe(0);
+      expect(platformRes.stderr).toContain('target mismatch');
+
+      const symlinkArchive = buildArchive(root, 'symlink', {
+        version: '0.30.9-preview.0',
+        target,
+        symlinkEntry: true,
+      });
+      const symlinkRes = runInstaller(
+        ['--archive', symlinkArchive, '--target', target, '--dir', installDir],
+        { HOME: home },
+      );
+      expect(symlinkRes.status).not.toBe(0);
+      expect(symlinkRes.stderr).toContain('link or special entry');
+
+      if (supportsHostTarget) {
+        const badSmoke = buildArchive(root, 'bad-smoke', {
+          version: '0.30.9-preview.0',
+          reportedVersion: '0.0.0-stale',
+          target,
+        });
+        const smokeRes = runInstaller(
+          ['--archive', badSmoke, '--target', target, '--dir', installDir],
+          { HOME: home },
+        );
+        expect(smokeRes.status).not.toBe(0);
+        expect(smokeRes.stderr).toContain('smoke test failed');
+      }
+
+      expect(tree(path.join(installDir, 'qwen-code'))).toEqual(liveBefore);
+    });
+
+    it('downloads by --tag, verifies SHA256SUMS, and rejects mismatched release checksums', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+      const installDir = path.join(root, 'release-dir');
+      const target = supportsHostTarget ? hostTarget : 'linux-x64';
+      const version = '0.30.8-preview.0';
+      const archiveName = `qwen-code-${target}-bun-aot-preview.tar.gz`;
+      const built = buildArchive(root, 'release-pkg', { version, target });
+      const digest = hash(readFileSync(built));
+      const releaseDir = path.join(root, 'mock-release');
+      mkdirSync(releaseDir, { recursive: true });
+      writeFileSync(path.join(releaseDir, archiveName), readFileSync(built));
+      writeFileSync(
+        path.join(releaseDir, 'SHA256SUMS'),
+        `${digest}  ${archiveName}\n`,
+      );
+
+      const fakeBin = path.join(root, 'fake-bin');
+      put(
+        path.join(fakeBin, 'curl'),
+        `#!/usr/bin/env sh
+out=""
+url=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+name=$(basename "$url")
+cp "${releaseDir}/$name" "$out"
+`,
+        true,
+      );
+
+      const env = { HOME: home, PATH: `${fakeBin}:${process.env.PATH}` };
+      const ok = runInstaller(
+        ['--tag', `v${version}`, '--target', target, '--dir', installDir],
+        env,
+      );
+      expect(ok.status, ok.stderr).toBe(0);
+      expect(ok.stdout).toContain(`version ${version}`);
+
+      writeFileSync(
+        path.join(releaseDir, 'SHA256SUMS'),
+        `${'f'.repeat(64)}  ${archiveName}\n`,
+      );
+      const bad = runInstaller(
+        ['--tag', `v${version}`, '--target', target, '--dir', installDir],
+        env,
+      );
+      expect(bad.status).not.toBe(0);
+      expect(bad.stderr).toContain('SHA256 mismatch');
+    });
+
+    it('rejects unsupported targets and non-glibc Linux before downloading', () => {
+      const root = makeRoot();
+      const home = path.join(root, 'home');
+
+      const badTarget = runInstaller(
+        ['--tag', 'v0.30.8-preview.0', '--target', 'linux-arm64'],
+        { HOME: home },
+      );
+      expect(badTarget.status).not.toBe(0);
+      expect(badTarget.stderr).toContain('unsupported --target');
+
+      const muslBin = path.join(root, 'musl-bin');
+      put(
+        path.join(muslBin, 'uname'),
+        `#!/usr/bin/env sh
+if [ "$1" = "-s" ]; then echo Linux; else echo x86_64; fi
+`,
+        true,
+      );
+      put(path.join(muslBin, 'getconf'), '#!/usr/bin/env sh\nexit 1\n', true);
+      put(
+        path.join(muslBin, 'ldd'),
+        '#!/usr/bin/env sh\necho "musl libc (x86_64)" >&2\nexit 1\n',
+        true,
+      );
+      const muslRes = runInstaller(['--tag', 'v0.30.8-preview.0'], {
+        HOME: home,
+        PATH: `${muslBin}:${process.env.PATH}`,
+      });
+      expect(muslRes.status).not.toBe(0);
+      expect(muslRes.stderr).toContain('requires glibc');
+    });
+  },
+);

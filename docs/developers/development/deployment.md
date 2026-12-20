@@ -121,3 +121,10 @@ The release process is automated through GitHub Actions. The release workflow pe
 Standalone archives ship in the classic Node.js flavor by default. Setting the `OPENTUI_PREVIEW_RELEASE_ENABLED` repository variable to `true` additionally builds the bun/OpenTUI preview flavor, whose archives carry an `-opentui-preview` suffix and whose launcher defaults `QWEN_TUI_RENDERER` to `opentui`. Leaving the variable unset keeps that flavor off.
 
 The variable decides only what a new release builds. The workflow that mirrors a release to Aliyun OSS does not read it: that workflow can be re-dispatched for any tag, and a tag cut before the flavor existed has no preview archives to verify, so it derives the flavor from the archives the release actually shipped.
+
+**Bun AOT preview flavor (opt-in)**
+
+The Bun AOT preview ships in a separate opt-in channel (`qwen-code-<target>-bun-aot-preview.tar.gz`) and never replaces the default npm package, classic Node.js standalone archives, or OpenTUI preview builds. Install it side-by-side with `scripts/installation/install-bun-aot-preview.sh` (defaults to `~/.qwen-aot-preview` without editing `PATH` or shell profiles).
+
+- **Supported platforms & limitations**: Linux x64 (glibc required; musl/non-glibc is rejected) is the primary preview target; macOS arm64 is for local qualification until signing and notarization are qualified; Windows remains on Node.js until Bun PTY support is enabled. Enforced ACP V8 heap limits require the Node.js CLI.
+- **Updates & rollback**: Automatic npm update discovery is disabled on AOT installs; update explicitly with `<dir>/qwen-code/bin/qwen update --target-version <version>`, roll back to the previous preview with `scripts/installation/install-bun-aot-preview.sh --rollback --dir <dir>`, or opt out at any time by removing `<dir>` and continuing to use your existing `qwen` command.
