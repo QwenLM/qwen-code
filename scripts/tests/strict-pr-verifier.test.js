@@ -452,7 +452,7 @@ describe('strict-pr-verifier', () => {
           ? {
               'packages/b/src/flag.test.ts':
                 fault === 'timeout'
-                  ? "import { afterEach, expect, it } from 'vitest';\nimport { newFlag } from './flag.js';\nit('returns a boolean', () => expect(typeof newFlag()).toBe('boolean'));\nafterEach(() => { if (newFlag()) return new Promise(() => {}); }, 50);\n"
+                  ? "import { afterEach, expect, it } from 'vitest';\nimport { newFlag } from './flag.js';\nit('returns a boolean', () => expect(typeof newFlag()).toBe('boolean'));\nafterEach(() => { if (newFlag()) return new Promise(() => {}); }, 50.5);\n"
                   : "import { expect, it } from 'vitest';\nimport { newFlag } from './flag.js';\nit('rejects the flag', () => expect(newFlag()).toBe(false));\n",
             }
           : {}),

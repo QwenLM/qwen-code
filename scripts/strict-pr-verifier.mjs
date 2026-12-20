@@ -153,9 +153,7 @@ function overlayRunCompleted(run) {
     errors === 0 &&
     (run.code === 0 ||
       (failedFiles > 0 &&
-        !/^Error: (?:Hook|Test) timed out in \d+ms\./m.test(
-          stripAnsi(run.output),
-        )))
+        !/^Error: (?:Hook|Test) timed out in /m.test(stripAnsi(run.output))))
   );
 }
 
