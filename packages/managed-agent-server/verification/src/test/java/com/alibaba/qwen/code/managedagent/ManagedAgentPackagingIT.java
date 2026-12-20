@@ -156,9 +156,23 @@ class ManagedAgentPackagingIT {
             }
             assertThat(localLibs).noneMatch(name -> name.startsWith("lombok-"));
 
+            String serverLibraryEntryName = "qwen-managed-agent-server-" + version + ".jar";
+            var serverLibraryEntry = local.getEntry("BOOT-INF/lib/" + serverLibraryEntryName);
+            assertThat(serverLibraryEntry).as("embedded server library entry").isNotNull();
+            Path serverLibraryJar = Path.of(System.getProperty("managed.artifact.directory"),
+                    serverLibraryEntryName);
+            byte[] embeddedServerLibrary;
+            try (var entryStream = local.getInputStream(serverLibraryEntry)) {
+                embeddedServerLibrary = entryStream.readAllBytes();
+            }
+            assertThat(embeddedServerLibrary)
+                    .as("embedded %s must match freshly built %s",
+                            serverLibraryEntryName, serverLibraryJar.getFileName())
+                    .isEqualTo(Files.readAllBytes(serverLibraryJar));
+
             Set<String> extraInLocal = new TreeSet<>(localLibs);
             extraInLocal.removeAll(cloudLibs);
-            assertThat(extraInLocal).containsExactly("qwen-managed-agent-server-" + version + ".jar");
+            assertThat(extraInLocal).containsExactly(serverLibraryEntryName);
         }
 
         long cloudBytes = Files.size(cloudJar);

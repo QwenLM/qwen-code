@@ -126,6 +126,7 @@
                         </goals>
                         <configuration>
                             <classifier>exec</classifier>
+                            <forceCreation>true</forceCreation>
                         </configuration>
                     </execution>
                 </executions>
