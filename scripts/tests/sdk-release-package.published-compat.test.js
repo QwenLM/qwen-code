@@ -164,28 +164,44 @@ it.skipIf(process.platform === 'win32')(
           .name,
       ).toBe('@qwen-code/sdk');
 
-      // Negative control: from 0.30.7 the same omission must fail closed,
-      // both when bundling and when validating the historical shape.
-      const post = seedPublishedCli('0.30.7', { withLateSessionScan: false });
+      // A later stable release cut before this change landed ships ripgrep
+      // only on the same two targets and must stay bundleable too.
+      for (const releasedVersion of ['0.30.8']) {
+        const released = seedPublishedCli(releasedVersion, {
+          withLateSessionScan: false,
+        });
+        bundleCliFromNpm({
+          cliDistDir: released.cliDir,
+          sdkRoot: released.sdkRoot,
+        });
+        for (const path of LATE_PATHS) {
+          expect(existsSync(join(released.sdkRoot, path)), path).toBe(false);
+        }
+      }
+
+      // Negative control: from the first release that can carry the change the
+      // same omission must fail closed, both when bundling and when validating
+      // the historical shape.
+      const post = seedPublishedCli('0.30.9', { withLateSessionScan: false });
       expect(() =>
         bundleCliFromNpm({ cliDistDir: post.cliDir, sdkRoot: post.sdkRoot }),
       ).toThrow(/Missing required native binary.*session-scan\/x64-darwin/);
       writeFileSync(
         join(pre.sdkRoot, 'dist', 'BUNDLED_CLI_VERSION'),
-        '0.30.7\n',
+        '0.30.9\n',
       );
       expect(() =>
         packSdk(
           pre.sdkRoot,
-          join(pre.sdkRoot, 'handoff-0307'),
+          join(pre.sdkRoot, 'handoff-0309'),
           '1.2.3',
-          '0.30.7',
+          '0.30.9',
         ),
       ).toThrow(
         /SDK tarball is missing dist\/cli\/vendor\/session-scan\/x64-darwin/,
       );
 
-      const complete = seedPublishedCli('0.30.7', {
+      const complete = seedPublishedCli('0.30.9', {
         withLateSessionScan: true,
       });
       bundleCliFromNpm({
@@ -217,8 +233,8 @@ it('keeps the inline session-scan version cutoff aligned with scripts/release-pa
       '0.30.0',
       '0.30.6',
       '0.30.6-nightly.20261220.abc1234',
-      '0.30.7',
       '0.30.8',
+      '0.30.9',
       '0.31.0',
       '1.0.0',
     ]) {

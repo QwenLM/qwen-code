@@ -112,10 +112,11 @@ const REQUIRED_BINARIES_SIDECAR = 'required-native-binaries.json';
 
 // Inline mirror of nativeToolShipsAtVersion in scripts/release-packages.mjs
 // (pinned by the alignment test): session-scan reaches the Intel Mac and
-// Windows targets in 0.30.7, so published CLI packages before that ship
-// ripgrep only on those two platforms.
+// Windows targets in 0.30.9, so published CLI packages before that ship
+// ripgrep only on those two platforms. Bump this floor alongside the original
+// if another stable release ships first.
 const SESSION_SCAN_LATE_VENDOR_DIRS = new Set(['x64-darwin', 'x64-win32']);
-const SESSION_SCAN_LATE_MIN_CORE = [0, 30, 7];
+const SESSION_SCAN_LATE_MIN_CORE = [0, 30, 9];
 
 function nativeToolShipsAtVersion(tool, vendorDir, cliVersion) {
   if (

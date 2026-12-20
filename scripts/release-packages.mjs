@@ -128,12 +128,14 @@ export function selectNativePlatformSpecsForManifest(
   );
 }
 
-// session-scan reaches the Intel Mac and Windows targets in 0.30.7. Released
-// CLI packages before that ship ripgrep only on those two platforms, and
-// release-sdk.yml's default npm_latest mode bundles those packages verbatim,
-// so consumers that read a published CLI must gate the requirement by version.
+// session-scan reaches the Intel Mac and Windows targets in 0.30.9. Released
+// CLI packages before that ship ripgrep only on those two platforms — 0.30.6
+// and 0.30.8 were cut from main before this landed, and 0.30.7 never shipped —
+// and release-sdk.yml's default npm_latest mode bundles those packages
+// verbatim, so consumers that read a published CLI must gate the requirement
+// by version. Bump this floor if another stable release ships first.
 const SESSION_SCAN_LATE_VENDOR_DIRS = new Set(['x64-darwin', 'x64-win32']);
-const SESSION_SCAN_LATE_MIN_CORE = [0, 30, 7];
+const SESSION_SCAN_LATE_MIN_CORE = [0, 30, 9];
 
 export function nativeToolShipsAtVersion(tool, vendorDir, cliVersion) {
   if (
