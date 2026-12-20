@@ -292,6 +292,47 @@ it('requires a completed job and previously seen lines for status windows', () =
   expect(read(2)).toBe('warn');
 });
 
+it('keeps paced completed reads exempt across a coverage-cache reset', () => {
+  const send = sequence(() => true);
+  let now = 0;
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const path = '/tmp/job.status';
+  const read = (limit: number, delay = 10_000) => {
+    now += delay;
+    return send(
+      'read_file',
+      { file_path: path, limit },
+      `Showing lines 1-${limit} of 13 total lines.\n\n---\n\n` +
+        ['{', '  "id": "bg_1",', '  "status": "completed",']
+          .slice(0, limit)
+          .join('\n'),
+      true,
+    );
+  };
+  try {
+    send(
+      'run_shell_command',
+      { command: 'sleep 40', is_background: true },
+      `Background shell started.\nid: bg_1\nstatus file: ${path}\n`,
+    );
+    // The weighted charge is text plus path plus 64 per line, so eight
+    // 250,000-character reads cross the 2,000,000-character bound.
+    const filler = 'x'.repeat(250_000);
+    for (let i = 0; i < 8; i++)
+      expect(
+        send('read_file', { file_path: `/f${i}` }, filler),
+      ).toBeUndefined();
+    for (let i = 0; i < 12; i++) expect(read(3)).toBeUndefined();
+    // The exemption comes from the pacing, not from a disarmed detector.
+    expect(Array.from({ length: 9 }, () => read(3, 0)).filter(Boolean)).toEqual(
+      ['warn', 'compact'],
+    );
+    expect(read(3, 0)).toBe('stop');
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it('leaves a productive shell command after a rapid wait alone', () => {
   const { send, launch, elapse, clock } = waitSequence();
   try {

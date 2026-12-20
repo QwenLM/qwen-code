@@ -341,7 +341,9 @@ export class StalledToolGuard {
       seen.clear();
     this.storedChars += output.length + path.length + lines.length * 64;
     if (this.storedChars > 2_000_000) {
-      this.reset();
+      // The bound covers stored lines only. Dropping the job identity here
+      // would leave paced completed reads without their exemption.
+      this.resetProgress();
       return false;
     }
     lines.forEach((line, i) => seen.set(offset + i, line));
