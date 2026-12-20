@@ -621,6 +621,35 @@ describe('Managed runtime publication gates', () => {
     expect(javadocStep['continue-on-error']).toBeUndefined();
   });
 
+  it('runs ManagedSurfaceCaptureTest in the PR fast tier (sdk-java.yml) on both self-hosted and GitHub-hosted runners', () => {
+    expect(
+      fs.existsSync(
+        path.join(
+          root,
+          'packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/api/ManagedSurfaceCaptureTest.java',
+        ),
+      ),
+    ).toBe(true);
+    const sdkWorkflow = parse(
+      fs.readFileSync(
+        path.join(root, '.github/workflows/sdk-java.yml'),
+        'utf8',
+      ),
+    );
+    for (const stepName of [
+      'Run Java SDK tests (self-hosted)',
+      'Run Runtime Broker state tests',
+    ]) {
+      const testStep = sdkWorkflow.jobs.test.steps.find(
+        (s) => s.name === stepName,
+      );
+      expect(testStep, stepName).toBeDefined();
+      expect(testStep.run).toMatch(
+        /if \[ "\$\{TIER\}" = "fast" \]; then[\s\S]*?-pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire\.failIfNoSpecifiedTests=false clean test[\s\S]*?else/,
+      );
+    }
+  });
+
   it('ships a single executable JAR and keeps the Central release plugins', () => {
     const pom = fs.readFileSync(
       path.join(root, 'packages/managed-agent-server/pom.xml'),

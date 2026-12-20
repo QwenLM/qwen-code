@@ -241,7 +241,7 @@ export function RemoteAccessSettingsCard() {
       .map((value) => value.trim())
       .filter(Boolean);
   const allowOrigin = (origin: string) => {
-    const next = configuredOrigins();
+    const next = [...(status?.origins ?? [])];
     if (!next.includes(origin)) next.push(origin);
     void perform('origins', { origins: next });
   };

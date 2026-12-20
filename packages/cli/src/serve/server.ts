@@ -819,7 +819,6 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   ) => Promise<void>;
   /** Monotonic invalidation version bumped on daemon-wide settings/env changes. */
   getVoiceCacheVersion?: () => number;
-  updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
   /**
    * Test/embed override for the native directory picker probe. Production
@@ -3812,8 +3811,8 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSetting,
-      syncImageModel: (scope) =>
-        syncModelProvidersRuntime('POST /workspace/settings imageModel', scope),
+      syncAuxModel: (scope, key, routeLabel) =>
+        syncModelProvidersRuntime(`${routeLabel} ${key}`, scope),
       updateSessionWorkflow: (enabled) =>
         primaryBridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
@@ -3986,12 +3985,15 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSettings: deps.persistSettings,
-      updateModelContextWindow: deps.updateModelContextWindow,
+      allowPrivateAuthBaseUrl: opts.allowPrivateAuthBaseUrl === true,
       broadcastSettingsChanged,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
-      syncModelProvidersRuntime: (writeScope, method) =>
-        syncModelProvidersRuntime(`${method} /workspace/models`, writeScope),
+      syncModelProvidersRuntime: (writeScope, method, route) =>
+        syncModelProvidersRuntime(
+          route ?? `${method} /workspace/models`,
+          writeScope,
+        ),
     });
   }
 
@@ -4312,6 +4314,7 @@ export function createServeApp(
     conversationRuntimeActivity,
   });
   registerWorkspaceLifecycleRoutes(app, {
+    workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
     workspace: primaryWorkspace,
     mutate,
