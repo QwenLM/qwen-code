@@ -358,6 +358,9 @@ export function AutofixPrSettingsCard({
   const lastServerDraftRef = useRef<AutofixPrSettingsDraft>(serverDraft);
   const deferredServerDraftRef = useRef<AutofixPrSettingsDraft | null>(null);
   const saveGenerationRef = useRef(0);
+  // Bumped whenever the draft is reset so the fallback editors drop their
+  // editor-local pending input and notices along with the list they describe.
+  const [editorResetKey, setEditorResetKey] = useState(0);
 
   const savePlan = useMemo(
     () => diffAutofixPrSettingsDraft(baseline, draft, settings),
@@ -405,6 +408,7 @@ export function AutofixPrSettingsCard({
       setNumericStrings(numericStringsFromDraft(target));
       setSaveError(null);
       setSavedStatus(null);
+      setEditorResetKey((key) => key + 1);
     }
   }, [isReadOnly, serverDraft]);
 
@@ -437,6 +441,7 @@ export function AutofixPrSettingsCard({
     setNumericStrings(numericStringsFromDraft(target));
     setSaveError(null);
     setSavedStatus(null);
+    setEditorResetKey((key) => key + 1);
   };
 
   const handleSave = async () => {
@@ -739,6 +744,7 @@ export function AutofixPrSettingsCard({
             </Field>
 
             <FallbackModelListEditor
+              key={`repair-${editorResetKey}`}
               id={`${idPrefix}-repair-fallbacks`}
               label={messages.repairFallbacksLabel}
               description={messages.repairFallbacksDescription}
@@ -916,6 +922,7 @@ export function AutofixPrSettingsCard({
             </Field>
 
             <FallbackModelListEditor
+              key={`audit-${editorResetKey}`}
               id={`${idPrefix}-audit-fallbacks`}
               label={messages.auditFallbacksLabel}
               description={messages.auditFallbacksDescription}

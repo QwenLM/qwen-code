@@ -263,6 +263,52 @@ describe('AutofixPrSettingsCard', () => {
     expect(discardBtn.disabled).toBe(true);
   });
 
+  it('clears the fallback editor pending input and notice on discard', () => {
+    const container = renderCard(
+      {
+        settings: makeSettings(),
+        scope: 'user',
+        onSaveSetting: vi.fn(),
+      },
+      'en',
+    );
+
+    const fallbackInput = findControlByLabel<HTMLInputElement>(
+      container,
+      'Repair Failover Models',
+    );
+    // A control-character entry is skipped and surfaces the notice.
+    setTextInput(fallbackInput, 'bad\u0007id');
+    act(() =>
+      fallbackInput
+        .parentElement!.querySelector<HTMLButtonElement>('button')!
+        .click(),
+    );
+    expect(container.textContent).toContain('Skipped empty entries');
+    expect(fallbackInput.value).toBe('');
+
+    // Pending text plus a dirty field so Discard becomes available.
+    setTextInput(fallbackInput, 'pending-model(p)');
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    expect(fallbackInput.value).toBe('pending-model(p)');
+
+    const discardBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Discard'))!;
+    act(() => discardBtn.click());
+
+    // Editor-local state must not outlive the list state it described.
+    const resetInput = findControlByLabel<HTMLInputElement>(
+      container,
+      'Repair Failover Models',
+    );
+    expect(resetInput.value).toBe('');
+    expect(container.textContent).not.toContain('Skipped empty entries');
+  });
+
   it('disables deleteMergedBranch unless onMerged is safe_closeout', () => {
     const notifyContainer = renderCard(
       {

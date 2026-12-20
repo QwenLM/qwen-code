@@ -449,8 +449,112 @@ const RU_MESSAGES: AutofixPrSettingsMessages = {
   savedHotReload: 'Сохранено и применено немедленно.',
   savedRestartRequired:
     'Сохранено. Перезапустите демон для применения изменений оркестрации и маршрутизации.',
+  // Field-level tier is complete: the settings list already ships Russian
+  // labels for these keys, so a Russian header over English controls would
+  // read as a half-translated surface.
+  centralDriverLabel: 'Центральный драйвер Autofix',
+  centralDriverDescription:
+    'Направлять события наблюдения PR через центральный планировщик демона с общим ограничением параллельности.',
+  maxConcurrentRoundsLabel: 'Максимум параллельных раундов',
+  maxConcurrentRoundsDescription:
+    'Общий предел одновременных раундов autofix PR по всем рабочим областям (1–16).',
+  onMergedLabel: 'Действие после слияния',
+  onMergedDescription: 'Действие после обнаружения, что отслеживаемый PR слит.',
+  onMergedNotifyOnly: 'Только уведомить',
+  onMergedSafeCloseout:
+    'Безопасное завершение (архивировать и очистить worktree)',
+  deleteMergedBranchLabel: 'Удалить слитую локальную ветку',
+  deleteMergedBranchDescription:
+    'Удалить локальную ветку PR после того, как безопасное завершение подтвердит отсутствие неслитых коммитов.',
+  deleteMergedBranchDisabledHint:
+    'Доступно только если «Действие после слияния» — безопасное завершение.',
+  repairGroupTitle: 'Маршрутизация ремонта PR (serve.autofixPr.repair)',
+  repairPrimaryModelLabel: 'Основная модель ремонта',
+  repairPrimaryModelDescription:
+    'Необязательная model(provider) для автоматических раундов ремонта PR. Оставьте пустым, чтобы наследовать модель сессии.',
+  repairFallbacksLabel: 'Резервные модели ремонта',
+  repairFallbacksDescription:
+    'Упорядоченный резервный пул при лимитах запросов или сбоях канала (поддерживается ввод через запятую, до 8).',
+  repairEscalationModelLabel: 'Модель эскалации',
+  repairEscalationModelDescription:
+    'Более сильная model(provider), на которую переключаются после подряд идущих неудачных раундов ремонта.',
+  repairEscalateFailuresLabel: 'Эскалация после подряд неудач',
+  repairEscalateFailuresDescription:
+    'Число подряд неудачных раундов ремонта до переключения на модель эскалации (1–10).',
+  auditGroupTitle: 'Маршрутизация аудита после ремонта (serve.autofixPr.audit)',
+  auditEnabledLabel: 'Включить строгий аудит только для чтения',
+  auditEnabledDescription:
+    'Запускать независимый аудит только для чтения после раундов ремонта перед остановкой.',
+  auditPrimaryModelLabel: 'Основная модель аудита',
+  auditPrimaryModelDescription:
+    'Необязательная model(provider) для сессий аудита только для чтения. Оставьте пустым, чтобы наследовать модель рабочей области.',
+  auditFallbacksLabel: 'Резервные модели аудита',
+  auditFallbacksDescription:
+    'Упорядоченный резервный список для восстановления при квотах/лимитах аудита (до 8).',
+  auditReasoningEffortLabel: 'Усилия рассуждения аудита',
+  auditReasoningEffortDescription:
+    'Уровень рассуждения, запрашиваемый для проходов аудита только для чтения.',
+  auditAdversarialLabel: 'Состязательный проход red-team',
+  auditAdversarialDescription:
+    'Запускать состязательную проверку этапа 2 после чистых открытых проходов.',
+  effortDefault: 'По умолчанию',
+  effortNone: 'Нет',
+  effortLow: 'Низкий',
+  effortMedium: 'Средний',
+  effortHigh: 'Высокий',
+  effortMax: 'Максимальный',
+  effortXhigh: 'Очень высокий',
+  modelIdPlaceholder: 'model(provider), например deepseek-v4.1-flash(idealab)',
+  fallbackInputPlaceholder: 'Добавьте model(provider), через запятую…',
+  fallbackAddButton: 'Добавить',
+  fallbackEmpty: 'Резервные модели не настроены.',
+  fallbackLimitHint: (count, max) => `${count} / ${max}`,
+  fallbackMoveUpAria: (modelId) => `Переместить ${modelId} выше`,
+  fallbackMoveDownAria: (modelId) => `Переместить ${modelId} ниже`,
+  fallbackRemoveAria: (modelId) => `Удалить ${modelId}`,
+  fallbackTruncatedNotice: (max) =>
+    `Список ограничен ${max} моделями; лишние записи пропущены.`,
+  fallbackInvalidNotice:
+    'Пропущены пустые записи, управляющие символы или ID длиннее 256 символов.',
+  defaultInstructionsLabel: 'Инструкции раунда по умолчанию',
+  defaultInstructionsDescription:
+    'Контрольный список по умолчанию, добавляемый при запуске цикла /autofix-pr без явных инструкций.',
+  defaultInstructionsPlaceholder:
+    'Опишите, как автоматические раунды обслуживания PR должны обрабатывать комментарии, CI, конфликты и проверку…',
+  triplePresetInstructions:
+    '1. Обработать все неразрешённые комментарии ревью, сбои CI и конфликты слияния.\n' +
+    '2. Провести несколько открытых и состязательных раундов самоаудита, пока два прохода подряд не найдут новых проблем.\n' +
+    '3. Проверить сквозной сценарий в реальном локальном окружении (не только на моках) перед отправкой.',
+  charCount: (count, max) => `${count} / ${max}`,
+  auditOnStartLabel: 'Упреждающий аудит первого раунда',
+  auditOnStartDescription:
+    'Запускать упреждающий самоаудит при старте, даже если внешних блокеров CI или ревью нет.',
+  maxPushesLabel: 'Максимум авто-push',
+  maxPushesDescription:
+    'Максимальное число push за один цикл наблюдения /autofix-pr (1–100).',
+  autoCompressBeforeRoundLabel: 'Авто-сжатие перед раундом',
+  autoCompressBeforeRoundDescription:
+    'Автоматически сжимать простаивающие сессии перед новым раундом ремонта, когда использование контекста достигает порога ниже.',
+  autoCompressRatioLabel: 'Порог контекста авто-сжатия',
+  autoCompressRatioDescription:
+    'Доля использования контекста, запускающая сжатие перед раундом (0.20–0.95).',
+  saveErrorPrefix: 'Не удалось сохранить настройки автоматизации PR:',
+  validationErrors: {
+    maxConcurrentRoundsRange: 'Должно быть целым числом от 1 до 16.',
+    escalateFailuresRange: 'Должно быть целым числом от 1 до 10.',
+    maxPushesRange: 'Должно быть целым числом от 1 до 100.',
+    autoCompressRatioRange: 'Должно быть числом от 0.20 до 0.95.',
+    modelIdInvalid: 'Не более 256 символов и без управляющих символов.',
+    fallbacksTooMany: 'Допускается не более 8 резервных моделей.',
+    instructionsTooLong: 'Не более 2000 символов.',
+    instructionsInvalid: 'Не должно содержать управляющие символы.',
+  },
 };
 
+// Arabic intentionally keeps the EN field-level tier: the settings list in
+// client/settings/messages.ts also leaves these autofixPr keys in English, so
+// chrome-only overrides here stay consistent with that surface. Locales whose
+// settings-list keys are translated (zh-CN, zh-TW, ru) carry a full field tier.
 const AR_MESSAGES: AutofixPrSettingsMessages = {
   ...EN_MESSAGES,
   title: 'أتمتة إصلاح PR',

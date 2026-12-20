@@ -360,4 +360,52 @@ describe('autofix-pr-settings-model', () => {
     const fallback = getAutofixPrSettingsMessages('unknown-locale');
     expect(fallback.title).toBe(getAutofixPrSettingsMessages('en').title);
   });
+
+  it('translates the field tier for every locale whose settings-list keys are translated', () => {
+    const en = getAutofixPrSettingsMessages('en');
+    // Locales with translated autofixPr keys in client/settings/messages.ts must
+    // not render a localized header over English controls.
+    const fieldKeys = [
+      'centralDriverLabel',
+      'repairPrimaryModelLabel',
+      'repairFallbacksLabel',
+      'auditReasoningEffortLabel',
+      'effortNone',
+      'effortMax',
+      'fallbackAddButton',
+      'fallbackEmpty',
+      'fallbackInvalidNotice',
+      'defaultInstructionsLabel',
+      'maxPushesLabel',
+      'autoCompressBeforeRoundLabel',
+      'saveErrorPrefix',
+    ] as const;
+    const errorKeys = Object.keys(en.validationErrors) as Array<
+      keyof typeof en.validationErrors
+    >;
+
+    const untranslated: string[] = [];
+    for (const locale of ['zh-CN', 'zh-TW', 'ru'] as const) {
+      const messages = getAutofixPrSettingsMessages(locale);
+      for (const key of fieldKeys) {
+        if (messages[key] === en[key]) untranslated.push(`${locale}.${key}`);
+      }
+      for (const key of errorKeys) {
+        if (messages.validationErrors[key] === en.validationErrors[key]) {
+          untranslated.push(`${locale}.validationErrors.${key}`);
+        }
+      }
+      if (
+        messages.fallbackRemoveAria('m(p)') === en.fallbackRemoveAria('m(p)')
+      ) {
+        untranslated.push(`${locale}.fallbackRemoveAria`);
+      }
+      if (
+        messages.fallbackTruncatedNotice(8) === en.fallbackTruncatedNotice(8)
+      ) {
+        untranslated.push(`${locale}.fallbackTruncatedNotice`);
+      }
+    }
+    expect(untranslated).toEqual([]);
+  });
 });

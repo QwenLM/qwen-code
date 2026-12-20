@@ -809,6 +809,61 @@ describe('createCentralDriverPrecompressHook', () => {
     expect(admittedPrKeys).toEqual(['github.com/org/repo#A']);
   });
 
+  it('admits its own caller when an overlapping owner skips synchronously', async () => {
+    const admittedPrKeys: string[] = [];
+    const hook = createCentralDriverPrecompressHook({
+      readUserAutofixPrConfig: () => ({
+        autoCompressBeforeRound: true,
+        autoCompressContextRatio: 0.65,
+      }),
+      admitCompressPrompt: async ({ prKey }) => {
+        admittedPrKeys.push(prKey);
+      },
+    });
+    const runtimeAt = (ratio: number) => ({
+      bridge: {
+        getSessionSummary: () => ({
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        }),
+        getSessionContextUsageStatus: async () => {
+          // Yield inside the probe so the below-threshold owner reaches its
+          // synchronous skip (and queues its cleanup) before the other resumes.
+          await Promise.resolve();
+          return {
+            usage: {
+              totalTokens: ratio * 200_000,
+              contextWindowSize: 200_000,
+            },
+          };
+        },
+      },
+    });
+
+    const low = hook({
+      runtime: runtimeAt(0.1),
+      sessionId: 'sess-skip-owner',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#LOW',
+    });
+    const high = hook({
+      runtime: runtimeAt(0.9),
+      sessionId: 'sess-skip-owner',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#HIGH',
+    });
+    const [lowResult, highResult] = await Promise.all([low, high]);
+
+    expect(lowResult).toMatchObject({
+      action: 'skipped',
+      reason: 'below_threshold',
+    });
+    // A reported compression must always correspond to a real admission using
+    // this caller's own prKey — never a silent success against a stale context.
+    expect(highResult).toMatchObject({ action: 'compressed' });
+    expect(admittedPrKeys).toEqual(['github.com/org/repo#HIGH']);
+  });
+
   it('fails open as session_busy when bridge.getSessionSummary throws synchronously', async () => {
     const admitCompressPrompt = vi.fn(async () => {});
     const hook = createCentralDriverPrecompressHook({
