@@ -37,22 +37,24 @@ function shellTool(overrides: Partial<ACPToolCall> = {}): ACPToolCall {
 }
 
 describe('live command group chevron', () => {
-  let root: Root | undefined;
-  let container: HTMLDivElement | undefined;
+  // Both groups stay mounted: the test clicks the running one after rendering
+  // the completed one, so cleanup has to cover every root, not just the last.
+  const mounted: { root: Root; container: HTMLDivElement }[] = [];
 
   afterEach(() => {
-    if (root) act(() => root!.unmount());
-    container?.remove();
-    root = undefined;
-    container = undefined;
+    for (const { root, container } of mounted.splice(0)) {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 
   function renderGroup(tool: ACPToolCall): HTMLElement {
-    container = document.createElement('div');
+    const container = document.createElement('div');
     document.body.appendChild(container);
-    root = createRoot(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
     act(() => {
-      root!.render(
+      root.render(
         <I18nProvider language="en">
           <WebShellCustomizationProvider value={{}}>
             <ToolGroup tools={[tool]} />

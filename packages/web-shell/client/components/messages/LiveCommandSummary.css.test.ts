@@ -27,14 +27,29 @@ function declsOf(selector: string): Map<string, string> {
   return decls;
 }
 
+// The stylesheet expresses shrinking through the `flex` shorthand, so reading
+// only the `flex-shrink` longhand would let `flex: 0 0 auto` pass as shrinkable.
+function effectiveFlexShrink(selector: string): string {
+  const decls = declsOf(selector);
+  const longhand = decls.get('flex-shrink');
+  if (longhand !== undefined) return longhand;
+  const flex = decls.get('flex');
+  if (flex === undefined) return '1';
+  if (flex === 'none') return '0';
+  const parts = flex.split(/\s+/);
+  return parts.length >= 2 ? parts[1] : '1';
+}
+
 describe('live command summary row layout', () => {
-  it('lets the command core shrink and clip instead of overlapping the clock', () => {
-    const command = declsOf('.command');
-    expect(command.get('min-width')).toBe('0');
-    expect(command.get('overflow')).toBe('hidden');
-    expect(command.get('text-overflow')).toBe('ellipsis');
-    expect(command.get('white-space')).toBe('nowrap');
-    expect(command.get('flex-shrink')).not.toBe('0');
+  it('lets the command core and description shrink and clip instead of overlapping the clock', () => {
+    for (const selector of ['.command', '.description']) {
+      const decls = declsOf(selector);
+      expect(decls.get('min-width')).toBe('0');
+      expect(decls.get('overflow')).toBe('hidden');
+      expect(decls.get('text-overflow')).toBe('ellipsis');
+      expect(decls.get('white-space')).toBe('nowrap');
+      expect(effectiveFlexShrink(selector)).not.toBe('0');
+    }
   });
 
   it('keeps state, separators and clocks at their intrinsic width', () => {
