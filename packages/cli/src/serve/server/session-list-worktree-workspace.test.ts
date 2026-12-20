@@ -482,12 +482,18 @@ describe('persisted worktree session summaries report owning workspaceCwd', () =
       expect.objectContaining({
         sessionId: seeded.sessionId,
         workspaceCwd: secondaryCwd,
+        initialCwd: expect.objectContaining({ path: seeded.worktreePath }),
       }),
     );
-    expect(secondaryBridge.changeSessionCwd).toHaveBeenCalledWith(
+    expect(secondaryBridge.changeSessionCwd).not.toHaveBeenCalled();
+    expect(secondaryBridge.setSessionWorktree).toHaveBeenCalledWith(
       seeded.sessionId,
       expect.objectContaining({ path: seeded.worktreePath }),
     );
+    expect(loadRes.body).toMatchObject({
+      currentCwd: seeded.worktreePath,
+      worktree: expect.objectContaining({ path: seeded.worktreePath }),
+    });
     expect(primaryBridge.loadSession).not.toHaveBeenCalled();
 
     // Direct load with the raw worktree path or an unrelated registered workspace must still fail closed.

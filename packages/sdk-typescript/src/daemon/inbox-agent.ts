@@ -319,7 +319,7 @@ export function analyzeInboxRequest(
 }
 
 export function executeInboxActionsRequest(
-  body: { actionIds: string[]; confirmed: true },
+  body: { actionIds: string[]; confirmed: true; modelServiceId?: string },
   signal?: AbortSignal,
 ) {
   return [

@@ -18,6 +18,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
 import { ManagedTrajectoryView } from './ManagedTrajectoryView';
+import type { ManagedTrajectoryNavigation } from './use-managed-trajectory-navigation';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionEvent,
@@ -306,6 +307,10 @@ async function render(
   capabilities:
     | ManagedAgentSessionSummary['capabilities']
     | undefined = SESSION_CAPABILITIES,
+  options?: {
+    active?: boolean;
+    navigation?: ManagedTrajectoryNavigation;
+  },
 ): Promise<HTMLElement> {
   const container = document.createElement('div');
   document.body.appendChild(container);
@@ -318,6 +323,8 @@ async function render(
           provider={provider}
           sessionId={sessionId}
           clientId="client-1"
+          active={options?.active ?? true}
+          navigation={options?.navigation}
           session={capabilities ? { capabilities } : undefined}
         />
       </I18nProvider>,
@@ -924,5 +931,105 @@ describe('ManagedTrajectoryView', () => {
     await flush();
     // s2 is idle by now, so a late bump from s1 would re-read its window.
     expect(getTranscript.mock.calls.length).toBe(before);
+  });
+
+  it('renders repeated tool call ids as separate rows per persisted item', async () => {
+    const { provider } = stubProvider(
+      [
+        event(1, 'accepted', {
+          itemId: 'item_t1_input',
+          prompt: [{ type: 'text', text: 'first prompt' }],
+        }),
+        event(
+          2,
+          'tool_requested',
+          {
+            itemId: 'item_t1_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'read_file',
+            title: 'Read README.md',
+            status: 'pending',
+          },
+          2000,
+        ),
+        event(
+          3,
+          'tool_completed',
+          {
+            itemId: 'item_t1_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'read_file',
+            title: 'Read README.md',
+            status: 'completed',
+          },
+          3000,
+        ),
+        event(
+          4,
+          'accepted',
+          {
+            itemId: 'item_t2_input',
+            prompt: [{ type: 'text', text: 'second prompt' }],
+          },
+          4000,
+        ),
+        event(
+          5,
+          'tool_requested',
+          {
+            itemId: 'item_t2_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'grep_search',
+            title: 'Search CHANGELOG.md',
+            status: 'pending',
+          },
+          5000,
+        ),
+        event(
+          6,
+          'tool_completed',
+          {
+            itemId: 'item_t2_tool_1',
+            toolCallId: 'call_shared',
+            toolName: 'grep_search',
+            title: 'Search CHANGELOG.md',
+            status: 'completed',
+          },
+          6000,
+        ),
+      ],
+      [],
+    );
+    const container = await render(provider);
+    await flush();
+    const panel = container.querySelector('[data-testid="trajectory-panel"]');
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain('first prompt');
+    expect(panel!.textContent).toContain('second prompt');
+    expect(panel!.textContent).toContain('Read README.md');
+    expect(panel!.textContent).toContain('Search CHANGELOG.md');
+  });
+
+  it('does not apply a navigation target while the keep-alive view is inactive', async () => {
+    const consume = vi.fn();
+    const { provider } = stubProvider(HISTORY_EVENTS);
+    const container = await render(provider, 's1', SESSION_CAPABILITIES, {
+      active: false,
+      navigation: {
+        sessionId: 's1',
+        target: { callId: 'call-1', records: ['i1'] },
+        consume,
+        locate: () => true,
+      },
+    });
+    await flush();
+    const panel = container.querySelector('[data-testid="trajectory-panel"]');
+    expect(panel).not.toBeNull();
+    expect(panel!.textContent).toContain('Read note.txt');
+    expect(consume).not.toHaveBeenCalled();
+    expect(panel!.querySelectorAll('[aria-selected="true"]').length).toBe(0);
+    expect(container.textContent).not.toContain(
+      'No unique match in the loaded history of the current session.',
+    );
   });
 });

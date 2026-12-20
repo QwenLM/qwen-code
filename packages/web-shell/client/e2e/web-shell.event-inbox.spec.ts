@@ -99,10 +99,7 @@ test('desktop wide Event Inbox navigates from sidebar, opens right split pane, c
     route.fulfill({ json: { models: [], messages: [] } }),
   );
   await page.goto('/');
-  const directNavButton = page.getByRole('button', {
-    name: 'Event Inbox',
-    exact: true,
-  });
+  const directNavButton = page.getByRole('button', { name: /^Event Inbox/ });
   if (!(await directNavButton.isVisible().catch(() => false))) {
     const moreButton = page.getByRole('button', { name: 'More', exact: true });
     if (await moreButton.isVisible().catch(() => false)) {

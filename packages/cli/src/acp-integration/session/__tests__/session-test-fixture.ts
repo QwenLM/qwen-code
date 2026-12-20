@@ -362,20 +362,6 @@ function createFailingStream(message: string, beforeThrow?: () => void) {
   })();
 }
 
-function expectCompressBeforeSend(
-  compressMock: ReturnType<typeof vi.fn>,
-  sendMock: ReturnType<typeof vi.fn>,
-  callIndex: number,
-) {
-  expect(compressMock.mock.invocationCallOrder.length).toBeGreaterThan(
-    callIndex,
-  );
-  expect(sendMock.mock.invocationCallOrder.length).toBeGreaterThan(callIndex);
-  expect(compressMock.mock.invocationCallOrder[callIndex]).toBeLessThan(
-    sendMock.mock.invocationCallOrder[callIndex],
-  );
-}
-
 let mockChat: LlmChat;
 let mockConfig: Config;
 type SessionTestClient = AgentSideConnection & {
@@ -832,14 +818,6 @@ const allowOutput = (decision: object = {}) => ({
 });
 
 /**
- * Runs this case on ACP's legacy loop: it still depends on that loop, and
- * moves onto the shared loop or is deleted with the legacy code.
- */
-function pinLegacyLoop(): void {
-  mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(false);
-}
-
-/**
  * Has the mocked chat count a user-content push for each send, as LlmChat
  * pushes each request's message into history: the shared loop tells a sent
  * message from an unsent one, and one response from the next, by that count.
@@ -931,7 +909,6 @@ export {
   createPreparationResponse,
   createOpenStream,
   createFailingStream,
-  expectCompressBeforeSend,
   mockChat,
   mockConfig,
   mockClient,
@@ -966,7 +943,6 @@ export {
   channelWorkflowOrigin,
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
-  pinLegacyLoop,
   countChatPushes,
   reportLastPromptTokens,
   sharedLlmClient,
@@ -1435,9 +1411,6 @@ export function setupSessionTests() {
       // Threaded into resolveDeferredToolCall so the ACP bridge applies the
       // same depth-gated AgentTool re-admission as the terminal scheduler.
       getMaxSubagentDepth: vi.fn().mockReturnValue(5),
-      // Keep the production loop defaults when teardown restores mocks.
-      isUnifiedAgentLoopEnabled: vi.fn(() => true),
-      isEventBusAgentLoopEnabled: vi.fn(() => true),
       // Read by the real LlmClient; each reads as an unset setting.
       applyReasoningOverrides: vi.fn(),
       getAdvisorModel: vi.fn(),

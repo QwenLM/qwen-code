@@ -4,6 +4,44 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+const OAUTH_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+
+export type PublicOAuthProviderType =
+  | 'github'
+  | 'oidc'
+  | 'dingtalk'
+  | (string & {});
+
+export interface PublicOAuthProvider {
+  id: string;
+  type: PublicOAuthProviderType;
+  label: string;
+}
+
+export function parsePublicOAuthProviders(raw: unknown): PublicOAuthProvider[] {
+  if (!Array.isArray(raw)) return [];
+  const providers: PublicOAuthProvider[] = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue;
+    const item = entry as { id?: unknown; type?: unknown; label?: unknown };
+    if (
+      typeof item.id === 'string' &&
+      OAUTH_SLUG_RE.test(item.id) &&
+      typeof item.type === 'string' &&
+      OAUTH_SLUG_RE.test(item.type) &&
+      typeof item.label === 'string' &&
+      item.label.trim().length > 0
+    ) {
+      providers.push({
+        id: item.id,
+        type: item.type,
+        label: item.label,
+      });
+    }
+  }
+  return providers;
+}
+
 export function getOAuthReturnTo(href: string): string {
   try {
     const url = new URL(href);

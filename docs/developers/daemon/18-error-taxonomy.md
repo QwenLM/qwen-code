@@ -102,12 +102,13 @@ These are surfaced through the preflight cell's `errorKind` so client UIs render
 
 ## Auth error shapes
 
-| Status | Body                                         | When                                                                                                                                      |
-| ------ | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `401`  | `{ error: 'Unauthorized' }`                  | Missing / wrong / no-scheme bearer token. Uniform across `missing header` / `wrong scheme` / `wrong token` so probing cannot distinguish. |
-| `401`  | `{ error: '...', code: 'token_required' }`   | Strict route on a non-trusted token-less embed. Trusted-loopback primary requests pass. SDKs render a token-configuration hint.           |
-| `403`  | `{ error: 'Request denied by CORS policy' }` | `allowOriginCors` (runtime) / `denyBrowserOriginCors` (bootstrap) rejected an `Origin`-bearing request.                                   |
-| `403`  | `{ error: 'Invalid Host header' }`           | `hostAllowlist` rejected the `Host` header (DNS rebinding defense).                                                                       |
+| Status | Body                                                                     | When                                                                                                                                                                                       |
+| ------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `401`  | `{ error: 'Unauthorized' }`                                              | Missing / wrong / no-scheme bearer token. Uniform across `missing header` / `wrong scheme` / `wrong token` so probing cannot distinguish.                                                  |
+| `401`  | `{ error: '...', code: 'token_required' }`                               | Strict route on a non-trusted token-less embed. Trusted-loopback primary requests pass. SDKs render a token-configuration hint.                                                            |
+| `403`  | `{ error: 'Request denied by CORS policy', code: 'cors_origin_denied' }` | `allowOriginCors` (runtime) rejected an `Origin`-bearing request; non-`null` origins also get `Access-Control-Allow-Origin: <origin>` so simple cross-origin requests can read the denial. |
+| `403`  | `{ error: 'Request denied by CORS policy' }`                             | `Origin: null` or the bootstrap `denyBrowserOriginCors` wall rejected an `Origin`-bearing request without CORS headers.                                                                    |
+| `403`  | `{ error: 'Invalid Host header' }`                                       | `hostAllowlist` rejected the `Host` header (DNS rebinding defense).                                                                                                                        |
 
 See [`12-auth-security.md`](./12-auth-security.md) for the full auth model.
 

@@ -47,6 +47,7 @@ import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-a
 import { applyHostedModelPin } from './hosted-harness-model.js';
 import type { HostedAgentDefinition } from './hosted-agent-definition.js';
 import {
+  canProjectHostedHistoryFromCompaction,
   excludedHostedPrompts,
   filterHostedTurnHistory,
   isExcludedHostedRecord,
@@ -217,18 +218,27 @@ export class HostedContextCompression {
     try {
       const session = this.options.session;
       const historyCutSequence = session.authority.committedSequence;
+      const cutEvents = session.authority.eventsInSequenceRange(
+        1,
+        historyCutSequence,
+      );
       const settled = new Set(
-        session.authority
-          .eventsInSequenceRange(1, historyCutSequence)
+        cutEvents
           .filter((event) => event.kind === 'turn.settled')
           .map((event) => event.payload['turnId']),
       );
-      const projected =
-        await session.sink.projectModelRecords(historyCutSequence);
-      const unanswered = excludedHostedPrompts(
-        session.authority.eventsInSequenceRange(1, historyCutSequence),
-        projected,
+      const projected = await session.sink.projectModelRecords(
+        historyCutSequence,
+        {
+          fromLastCompaction: (summary, compactionSequence) =>
+            canProjectHostedHistoryFromCompaction(
+              cutEvents,
+              summary,
+              compactionSequence,
+            ),
+        },
       );
+      const unanswered = excludedHostedPrompts(cutEvents, projected);
       const records = normalizeHostedTurnRecords(projected, unanswered);
       const history = buildSessionHistoryFromConversation({
         messages: records.filter(
@@ -585,7 +595,14 @@ export class HostedContextCompression {
           result.info.compressionStatus !== CompressionStatus.COMPRESSED ||
           !result.newHistory
         ) {
-          const noop = result.info.compressionStatus === CompressionStatus.NOOP;
+          // Keep Core's growth guard intact, but settle a valid summary that
+          // would grow the history as a manual no-op instead of a retryable
+          // generic failure.
+          const noop =
+            result.info.compressionStatus === CompressionStatus.NOOP ||
+            (result.info.compressionStatus ===
+              CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT &&
+              result.info.newTokenCount > result.info.originalTokenCount);
           await this.commit({
             ...current,
             phase: 'settled',
