@@ -16,7 +16,10 @@ import {
 } from '@qwen-code/settings/config/settings.js';
 import { getTrustedFoldersPath } from '@qwen-code/settings/config/trustedFolders.js';
 import type { WorkspaceVoiceStatus } from '@qwen-code/serve/support/services/voice-service.js';
-import { realpathOr, statSig } from '../stat-cache-utils.js';
+import {
+  realpathOr,
+  statSig,
+} from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 
 export interface VoiceStatusCacheReadInput {
   workspaceCwd: string;
