@@ -2354,6 +2354,11 @@ function SessionOverviewPanelInner({
                 <SessionPrBadge
                   prs={card.prs ?? []}
                   sessionId={card.sessionId}
+                  workspaceCwd={
+                    openSessionContext(card) ? undefined : card.workspaceCwd
+                  }
+                  gitCwd={card.worktree?.path}
+                  gitSessionId={card.worktree ? card.sessionId : undefined}
                 />
               </div>
               {modelEnabled && row.original.groupMembers && (

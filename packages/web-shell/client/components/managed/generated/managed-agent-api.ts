@@ -1337,6 +1337,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/session-component-timings/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off. */
+        post: operations["queryWebShellSessionComponentTimings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-turn-timeline/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery. */
+        post: operations["queryWebShellSessionTurnTimeline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/session-stats/query": {
         parameters: {
             query?: never;
@@ -2155,6 +2189,120 @@ export interface components {
              * @default false
              */
             clientFiles?: boolean;
+            /** @description Present and true only when process-local session component timing diagnostics are enabled on this deployment and the Session is visible with task diagnostics. Omitted when disabled. */
+            componentTimings?: boolean;
+        };
+        WebShellComponentTimingPhase: {
+            key: string;
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            totalMs: number;
+            /** Format: int64 */
+            maxMs: number;
+        };
+        WebShellComponentTimingGroup: {
+            /** @enum {string} */
+            id: "harness" | "runtime_worker" | "session_store" | "client_files" | "event_dispatch";
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            errorCount: number;
+            /** Format: int64 */
+            totalMs: number;
+            /** Format: int64 */
+            maxMs: number;
+            phases: components["schemas"]["WebShellComponentTimingPhase"][];
+        };
+        WebShellComponentTimingSlowCall: {
+            spanName: string;
+            /** @enum {string} */
+            groupId: "harness" | "runtime_worker" | "session_store" | "client_files" | "event_dispatch";
+            route: string | null;
+            /** Format: int64 */
+            startedAt: number;
+            /** Format: int64 */
+            durationMs: number;
+            outcome: string;
+            traceId: string | null;
+            turnId: string | null;
+            phasesMs: {
+                [key: string]: number;
+            };
+        };
+        WebShellComponentTimingTurn: {
+            turnId: string;
+            status: string;
+            /** Format: int64 */
+            createdAt: number;
+            /** Format: int64 */
+            completedAt: number | null;
+            traceId: string | null;
+            traceUrl: string | null;
+        };
+        WebShellSessionComponentTimings: {
+            /** @constant */
+            schemaVersion: 1;
+            sessionId: string;
+            /** @enum {string} */
+            availability: "available" | "not_recorded" | "disabled";
+            /** @constant */
+            scope: "process_memory";
+            /** Format: int64 */
+            capturedSince: number | null;
+            /** Format: int64 */
+            updatedAt: number | null;
+            truncated: boolean;
+            groups: components["schemas"]["WebShellComponentTimingGroup"][];
+            slowCalls: components["schemas"]["WebShellComponentTimingSlowCall"][];
+            recentTurns: components["schemas"]["WebShellComponentTimingTurn"][];
+        };
+        ManagedTurnTimelineSpan: {
+            id: string;
+            /** @enum {string} */
+            kind: "model" | "tool" | "agent" | "wait";
+            category?: string;
+            label?: string;
+            agentId?: string;
+            turnId?: string;
+            /** Format: int64 */
+            startMs: number;
+            /** Format: int64 */
+            endMs: number;
+            inferred: boolean;
+        };
+        ManagedTurnTimelineTurnSummary: {
+            turnId: string;
+            status: string;
+            /** Format: int64 */
+            createdAt: number;
+            /** Format: int64 */
+            completedAt: number | null;
+            /** Format: int64 */
+            wallMs: number | null;
+            /**
+             * Format: int64
+             * @description Inferred gap from turn creation to the first observed span in milliseconds. Null when model history is unavailable/truncated or an unattributed work span overlaps the turn; upper bound on platform wait when coverageReasons is non-empty.
+             */
+            setupWaitMs: number | null;
+            /** Format: int64 */
+            approvalWaitMs: number | null;
+            /**
+             * Format: int64
+             * @description Union duration of attributed model, tool, and child-run spans inside the turn window in milliseconds. Null when model history is unavailable/truncated, an unattributed work span overlaps the turn, or no work spans were observed; lower bound when coverageReasons is non-empty.
+             */
+            workMs: number | null;
+        };
+        ManagedTurnTimeline: {
+            /** @constant */
+            schemaVersion: 1;
+            sessionId: string;
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded";
+            coverageReasons: string[];
+            truncated: boolean;
+            spans: components["schemas"]["ManagedTurnTimelineSpan"][];
+            turns: components["schemas"]["ManagedTurnTimelineTurnSummary"][];
         };
         WebShellSessionPage: {
             data: components["schemas"]["WebShellSession"][];
@@ -7183,6 +7331,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ManagedDiagnosticContextUsage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryWebShellSessionComponentTimings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Session component timing diagnostics snapshot. */
+            200: {
+                headers: {
+                    /** @description no-store, private */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionComponentTimings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryWebShellSessionTurnTimeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Session turn timeline and coarse platform wait summary. */
+            200: {
+                headers: {
+                    /** @description no-store, private */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedTurnTimeline"];
                 };
             };
             400: components["responses"]["BadRequest"];

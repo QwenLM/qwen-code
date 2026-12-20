@@ -872,6 +872,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'PR_WATCH_BINDING_LIST',
   'PR_WATCH_BINDING_RETIRE',
   'PR_WATCH_INJECT',
+  // Internal control-plane operational snapshot, confined to the internal
+  // listener behind the Harness bearer token, never a client capability.
+  'MANAGED_OPS_STATUS',
 ]);
 
 /**
@@ -912,9 +915,11 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'RUNTIME_SKILL_IMPORT',
   'SESSION_ACTIVITY',
   'SESSION_ACTIVITY_STATS',
+  'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
+  'SESSION_TURN_TIMELINE',
   'SESSION_WORKTREE',
   'SIDE_QUERY_CANCEL',
   'SIDE_QUERY_CONTEXT',
