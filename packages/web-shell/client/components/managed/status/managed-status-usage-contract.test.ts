@@ -62,5 +62,10 @@ describe('managed status usage request contract', () => {
       }
     }
     expect(request.heatmapDays).toBe(365);
+    expect(request.utcOffsetMinutes).toBe(-new Date().getTimezoneOffset());
+    expect(
+      buildManagedStatusUsageRequest('today', undefined, 365, 480)
+        .utcOffsetMinutes,
+    ).toBe(480);
   });
 });

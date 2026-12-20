@@ -869,7 +869,7 @@ public class ManagedStatusService {
                 && delivery.claimedAt() != null
                 && delivery.sourceSessionId() != null) {
             ResendResponse resent = channelService.resend(
-                    tenantId, delivery.channelId(), delivery.deliveryId());
+                    tenantId, delivery.channelId(), delivery.deliveryId(), idempotencyKey);
             return new ChannelDeliveryRetryResult(
                     delivery.channelId(),
                     delivery.deliveryId(),

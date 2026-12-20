@@ -282,6 +282,7 @@ export interface ManagedStatusSummaryQuery {
 export interface ManagedStatusUsageQuery {
   range: ManagedStatusUsageRange;
   workspaceId?: string;
+  utcOffsetMinutes?: number;
   heatmapDays?: number;
 }
 

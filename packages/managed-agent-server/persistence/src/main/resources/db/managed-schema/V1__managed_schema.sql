@@ -1870,6 +1870,7 @@ CREATE TABLE ma_usage_rollup_hourly (
     workspace_id VARCHAR(128) NOT NULL COMMENT 'Workspace identity within the tenant.',
     source_kind VARCHAR(32) NOT NULL COMMENT 'Rollup traffic source: main, side_query, sub_session, or schedule.',
     model_key CHAR(64) NOT NULL COMMENT 'Canonical opaque model key within the tenant.',
+    owner_actor_key VARCHAR(36) NOT NULL DEFAULT '' COMMENT 'Owner-only Session actor key; empty for shared workspace usage.',
     model_display_name VARCHAR(256) NOT NULL COMMENT 'Safe user-visible model display name.',
     requests_total BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total settled model requests in this hourly bucket.',
     requests_success BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Total succeeded model requests in this hourly bucket.',
@@ -1897,7 +1898,7 @@ CREATE TABLE ma_usage_rollup_hourly (
     claim_wait_count BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Count of queue claim wait samples in this hourly bucket.',
     gmt_create BIGINT UNSIGNED NOT NULL COMMENT 'Record creation time in Unix epoch milliseconds.',
     gmt_modified BIGINT UNSIGNED NOT NULL COMMENT 'Last record update time in Unix epoch milliseconds.',
-    CONSTRAINT uk_ma_usage_rollup_hourly_business_key UNIQUE (tenant_id, bucket_hour_ms, workspace_id, source_kind, model_key),
+    CONSTRAINT uk_ma_usage_rollup_hourly_business_key UNIQUE (tenant_id, bucket_hour_ms, workspace_id, source_kind, model_key, owner_actor_key),
     CONSTRAINT ck_ma_usage_rollup_hourly_source CHECK ((CASE source_kind WHEN 'main' THEN 4 WHEN 'side_query' THEN 10 WHEN 'sub_session' THEN 11 WHEN 'schedule' THEN 8 ELSE -1 END = CHAR_LENGTH(source_kind))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_usage_rollup_hourly_id PRIMARY KEY (id)

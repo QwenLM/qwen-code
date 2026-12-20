@@ -202,10 +202,12 @@ export function buildManagedStatusUsageRequest(
   range: ManagedStatusUsageRange,
   workspaceId: string | undefined,
   heatmapDays: number,
+  utcOffsetMinutes: number = -new Date().getTimezoneOffset(),
 ): ManagedStatusUsageQuery {
   return {
     range,
     ...(workspaceId ? { workspaceId } : {}),
+    utcOffsetMinutes,
     heatmapDays,
   };
 }

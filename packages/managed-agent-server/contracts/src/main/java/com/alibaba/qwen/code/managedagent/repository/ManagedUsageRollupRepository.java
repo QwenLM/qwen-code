@@ -18,6 +18,7 @@ public interface ManagedUsageRollupRepository {
 
     List<RollupRow> queryRange(
             String tenantId,
+            String actorId,
             Collection<String> workspaceIds,
             long fromBucketHourMs,
             long toBucketHourMsExclusive,
@@ -25,7 +26,7 @@ public interface ManagedUsageRollupRepository {
             String modelKeyFilter);
 
     AsyncWorkloadSnapshot countAsyncWorkloads(
-            String tenantId, Collection<String> workspaceIds);
+            String tenantId, String actorId, Collection<String> workspaceIds);
 
     default List<PhaseTimingSample> queryTurnPhaseSamples(
             String tenantId,
@@ -55,6 +56,7 @@ public interface ManagedUsageRollupRepository {
             String tenantId,
             long bucketHourMs,
             String workspaceId,
+            String ownerActorKey,
             String sourceKind,
             String modelKey,
             String modelDisplayName,

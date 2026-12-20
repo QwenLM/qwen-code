@@ -29,7 +29,8 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
     private static final int MAX_DISPLAY_NAME_LENGTH = 256;
 
     private static final String INSERT_COLUMNS =
-            "tenant_id, bucket_hour_ms, workspace_id, source_kind, model_key, model_display_name,"
+            "tenant_id, bucket_hour_ms, workspace_id, owner_actor_key, source_kind, model_key,"
+                    + " model_display_name,"
                     + " requests_total, requests_success, requests_error,"
                     + " prompt_tokens, output_tokens, cached_tokens,"
                     + " cache_known_prompt_tokens, cache_known_requests,"
@@ -40,7 +41,7 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
                     + " claim_wait_ms_sum, claim_wait_count, gmt_create, gmt_modified";
 
     private static final String INSERT_PLACEHOLDERS =
-            "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?";
+            "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?";
 
     private static final String UPDATE_SET_CLAUSE =
             "model_display_name = CASE WHEN CHAR_LENGTH(?) > 0 THEN ? ELSE model_display_name END,"
@@ -79,7 +80,7 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
     private static final String H2_UPDATE_SQL =
             "UPDATE ma_usage_rollup_hourly SET " + UPDATE_SET_CLAUSE
                     + " WHERE tenant_id = ? AND bucket_hour_ms = ? AND workspace_id = ?"
-                    + " AND source_kind = ? AND model_key = ?";
+                    + " AND owner_actor_key = ? AND source_kind = ? AND model_key = ?";
 
     private static final String SELECT_COLUMNS =
             "bucket_hour_ms, workspace_id, source_kind, model_key, model_display_name,"
@@ -112,12 +113,14 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
     @Override
     public List<RollupRow> queryRange(
             String tenantId,
+            String actorId,
             Collection<String> workspaceIds,
             long fromBucketHourMs,
             long toBucketHourMsExclusive,
             String sourceKindFilter,
             String modelKeyFilter) {
         requireNonBlank(tenantId, "tenantId");
+        requireNonBlank(actorId, "actorId");
         if (fromBucketHourMs < 0 || toBucketHourMsExclusive <= fromBucketHourMs) {
             return List.of();
         }
@@ -130,7 +133,7 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
             List<String> chunk = workspaces.subList(
                     start, Math.min(workspaces.size(), start + WORKSPACE_IN_CHUNK_SIZE));
             rows.addAll(queryRangeChunk(
-                    tenantId, chunk, fromBucketHourMs, toBucketHourMsExclusive,
+                    tenantId, actorId, chunk, fromBucketHourMs, toBucketHourMsExclusive,
                     sourceKindFilter, modelKeyFilter));
         }
         if (workspaces.size() > WORKSPACE_IN_CHUNK_SIZE) {
@@ -207,8 +210,9 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
 
     @Override
     public AsyncWorkloadSnapshot countAsyncWorkloads(
-            String tenantId, Collection<String> workspaceIds) {
+            String tenantId, String actorId, Collection<String> workspaceIds) {
         requireNonBlank(tenantId, "tenantId");
+        requireNonBlank(actorId, "actorId");
         List<String> workspaces = normalizeWorkspaces(workspaceIds);
         if (workspaces.isEmpty()) {
             return AsyncWorkloadSnapshot.EMPTY;
@@ -219,9 +223,9 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
         for (int start = 0; start < workspaces.size(); start += WORKSPACE_IN_CHUNK_SIZE) {
             List<String> chunk = workspaces.subList(
                     start, Math.min(workspaces.size(), start + WORKSPACE_IN_CHUNK_SIZE));
-            sideQueries += countSideQueriesChunk(tenantId, chunk);
-            worktrees += countWorktreesChunk(tenantId, chunk);
-            outputCaptures += countOutputCapturesChunk(tenantId, chunk);
+            sideQueries += countSideQueriesChunk(tenantId, actorId, chunk);
+            worktrees += countWorktreesChunk(tenantId, actorId, chunk);
+            outputCaptures += countOutputCapturesChunk(tenantId, actorId, chunk);
         }
         return new AsyncWorkloadSnapshot(sideQueries, worktrees, outputCaptures);
     }
@@ -250,12 +254,13 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
 
     private int updateExistingH2(RollupDelta delta) {
         Object[] updateArgs = updateSetArguments(delta);
-        Object[] allArgs = new Object[updateArgs.length + 5];
+        Object[] allArgs = new Object[updateArgs.length + 6];
         System.arraycopy(updateArgs, 0, allArgs, 0, updateArgs.length);
         int index = updateArgs.length;
         allArgs[index++] = delta.tenantId();
         allArgs[index++] = delta.bucketHourMs();
         allArgs[index++] = delta.workspaceId();
+        allArgs[index++] = delta.ownerActorKey();
         allArgs[index++] = delta.sourceKind();
         allArgs[index] = delta.modelKey();
         return jdbc.update(H2_UPDATE_SQL, allArgs);
@@ -263,23 +268,26 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
 
     private List<RollupRow> queryRangeChunk(
             String tenantId,
+            String actorId,
             List<String> workspaceChunk,
             long fromBucketHourMs,
             long toBucketHourMsExclusive,
             String sourceKindFilter,
             String modelKeyFilter) {
         String placeholders = String.join(", ", Collections.nCopies(workspaceChunk.size(), "?"));
-        StringBuilder sql = new StringBuilder(320)
+        StringBuilder sql = new StringBuilder(360)
                 .append("SELECT ").append(SELECT_COLUMNS)
                 .append(" FROM ma_usage_rollup_hourly")
                 .append(" WHERE tenant_id = ?")
                 .append(" AND bucket_hour_ms >= ? AND bucket_hour_ms < ?")
-                .append(" AND workspace_id IN (").append(placeholders).append(")");
-        List<Object> args = new ArrayList<>(workspaceChunk.size() + 5);
+                .append(" AND workspace_id IN (").append(placeholders).append(")")
+                .append(" AND (owner_actor_key = '' OR owner_actor_key = ?)");
+        List<Object> args = new ArrayList<>(workspaceChunk.size() + 6);
         args.add(tenantId);
         args.add(fromBucketHourMs);
         args.add(toBucketHourMsExclusive);
         args.addAll(workspaceChunk);
+        args.add(actorId);
         if (sourceKindFilter != null && !sourceKindFilter.isBlank()) {
             sql.append(" AND source_kind = ?");
             args.add(sourceKindFilter);
@@ -292,44 +300,55 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
         return jdbc.query(sql.toString(), ManagedUsageRollupStore::mapRow, args.toArray());
     }
 
-    private long countSideQueriesChunk(String tenantId, List<String> workspaceChunk) {
+    private long countSideQueriesChunk(
+            String tenantId, String actorId, List<String> workspaceChunk) {
         String placeholders = String.join(", ", Collections.nCopies(workspaceChunk.size(), "?"));
-        List<Object> args = new ArrayList<>(workspaceChunk.size() + 1);
+        List<Object> args = new ArrayList<>(workspaceChunk.size() + 2);
         args.add(tenantId);
         args.addAll(workspaceChunk);
+        args.add(actorId);
         Long count = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM ma_side_query q"
                         + " JOIN ma_session s ON s.tenant_id = q.tenant_id AND s.session_id = q.session_id"
                         + " WHERE q.tenant_id = ? AND q.state IN ('preparing', 'running')"
-                        + " AND s.workspace_id IN (" + placeholders + ")",
+                        + " AND s.workspace_id IN (" + placeholders + ")"
+                        + " AND (s.owner_only = 0 OR s.owner_actor_key = ?)",
                 Long.class,
                 args.toArray());
         return count == null ? 0L : count;
     }
 
-    private long countWorktreesChunk(String tenantId, List<String> workspaceChunk) {
+    private long countWorktreesChunk(
+            String tenantId, String actorId, List<String> workspaceChunk) {
         String placeholders = String.join(", ", Collections.nCopies(workspaceChunk.size(), "?"));
-        List<Object> args = new ArrayList<>(workspaceChunk.size() + 1);
+        List<Object> args = new ArrayList<>(workspaceChunk.size() + 2);
         args.add(tenantId);
         args.addAll(workspaceChunk);
+        args.add(actorId);
         Long count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM ma_session_worktree"
-                        + " WHERE tenant_id = ? AND state IN ('PREPARING', 'REMOVING')"
-                        + " AND workspace_id IN (" + placeholders + ")",
+                "SELECT COUNT(*) FROM ma_session_worktree w"
+                        + " JOIN ma_session s ON s.tenant_id = w.tenant_id AND s.session_id = w.session_id"
+                        + " WHERE w.tenant_id = ? AND w.state IN ('PREPARING', 'REMOVING')"
+                        + " AND w.workspace_id IN (" + placeholders + ")"
+                        + " AND (s.owner_only = 0 OR s.owner_actor_key = ?)",
                 Long.class,
                 args.toArray());
         return count == null ? 0L : count;
     }
 
-    private long countOutputCapturesChunk(String tenantId, List<String> workspaceChunk) {
+    private long countOutputCapturesChunk(
+            String tenantId, String actorId, List<String> workspaceChunk) {
         String placeholders = String.join(", ", Collections.nCopies(workspaceChunk.size(), "?"));
-        List<Object> args = new ArrayList<>(workspaceChunk.size() + 1);
+        List<Object> args = new ArrayList<>(workspaceChunk.size() + 2);
         args.add(tenantId);
         args.addAll(workspaceChunk);
+        args.add(actorId);
         Long count = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM ma_output_capture"
-                        + " WHERE tenant_id = ? AND state = 'OPEN'"
-                        + " AND workspace_id IN (" + placeholders + ")",
+                "SELECT COUNT(*) FROM ma_output_capture c"
+                        + " JOIN ma_session s ON s.tenant_id = c.tenant_id AND s.session_id = c.session_id"
+                        + " WHERE c.tenant_id = ? AND c.state = 'OPEN'"
+                        + " AND c.workspace_id IN (" + placeholders + ")"
+                        + " AND (s.owner_only = 0 OR s.owner_actor_key = ?)",
                 Long.class,
                 args.toArray());
         return count == null ? 0L : count;
@@ -352,6 +371,7 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
             delta.tenantId(),
             delta.bucketHourMs(),
             delta.workspaceId(),
+            delta.ownerActorKey(),
             delta.sourceKind(),
             delta.modelKey(),
             delta.modelDisplayName(),
@@ -467,6 +487,10 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
         Objects.requireNonNull(delta, "delta");
         requireNonBlank(delta.tenantId(), "tenantId");
         requireNonBlank(delta.workspaceId(), "workspaceId");
+        Objects.requireNonNull(delta.ownerActorKey(), "ownerActorKey");
+        if (delta.ownerActorKey().length() > 36) {
+            throw new IllegalArgumentException("ownerActorKey exceeds max length");
+        }
         requireNonBlank(delta.sourceKind(), "sourceKind");
         requireNonBlank(delta.modelKey(), "modelKey");
         Objects.requireNonNull(delta.modelDisplayName(), "modelDisplayName");

@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepositor
 import com.alibaba.qwen.code.managedagent.session.HarnessWorkPoll;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedStatusService;
+import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.PerformanceQuery;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.UsageQuery;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -223,6 +224,114 @@ class ManagedStatusExecutionWiringTest {
             assertThat(m.cacheHitUnknown()).isTrue();
             assertThat(m.cacheHitRate()).isNull();
         });
+    }
+
+    @Test
+    void ownerOnlyWorkspaceSessionUsageIsVisibleOnlyToItsOwner() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tenantId = "tenant-vis-" + suffix;
+        String wsId = "ws-vis-" + suffix;
+        String ownerA = "actor-a-" + suffix;
+        String ownerB = "actor-b-" + suffix;
+        String sharedSession = "sess-shared-" + suffix;
+        String privateSession = "sess-private-" + suffix;
+        long now = Instant.now().toEpochMilli();
+        seedWorkspaceAndSession(tenantId, wsId, ownerA, sharedSession, now);
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                + " VALUES (?, ?, ?, 'OWNER')", tenantId, wsId, ownerB);
+        seedOwnerOnlySession(tenantId, wsId, ownerA, privateSession, now);
+
+        String modelKey = "e".repeat(64);
+        ManagedModelRollupBridge.projectStatisticsDelta(
+                jdbc, usageRollupRepository, tenantId, wsId, sharedSession, null,
+                modelStats(modelKey, now, 1, 100, 20), now);
+        ManagedModelRollupBridge.projectStatisticsDelta(
+                jdbc, usageRollupRepository, tenantId, wsId, privateSession, null,
+                modelStats(modelKey, now, 2, 200, 40), now);
+
+        var ownerUsage = usageRollupService.queryUsage(
+                new TenantContext(tenantId, ownerA),
+                new UsageQuery(wsId, "today", null, null, 0, null, null, 1));
+        assertThat(ownerUsage.totals().requestsTotal()).isEqualTo(3L);
+        assertThat(ownerUsage.totals().promptTokens()).isEqualTo(300L);
+        assertThat(ownerUsage.heatmap()).isNotEmpty();
+        assertThat(ownerUsage.heatmap().stream().mapToLong(p -> p.promptTokens()).sum())
+                .isEqualTo(300L);
+
+        var otherUsage = usageRollupService.queryUsage(
+                new TenantContext(tenantId, ownerB),
+                new UsageQuery(wsId, "today", null, null, 0, null, null, 1));
+        assertThat(otherUsage.totals().requestsTotal()).isEqualTo(1L);
+        assertThat(otherUsage.totals().promptTokens()).isEqualTo(100L);
+        assertThat(otherUsage.heatmap().stream().mapToLong(p -> p.promptTokens()).sum())
+                .isEqualTo(100L);
+
+        var otherPerf = usageRollupService.queryPerformance(
+                new TenantContext(tenantId, ownerB),
+                new PerformanceQuery(wsId, "today", null, null, 0, null, null));
+        assertThat(otherPerf.summary().requestsTotal()).isEqualTo(1L);
+    }
+
+    private JsonNode modelStats(
+            String key, long now, long requests, long promptTokens, long outputTokens)
+            throws Exception {
+        return objectMapper.readTree("""
+                {
+                  "version": 1,
+                  "snapshotRevision": 1,
+                  "observedAt": %d,
+                  "rawOutputTokensTotal": %d,
+                  "coverage": { "gaps": [] },
+                  "sources": {
+                    "main": { "requests": { "total": %d, "success": %d, "error": 0, "cancelled": 0, "interrupted": 0 } },
+                    "hook": { "requests": { "total": 0, "success": 0, "error": 0, "cancelled": 0, "interrupted": 0 } },
+                    "compression": { "requests": { "total": 0, "success": 0, "error": 0, "cancelled": 0, "interrupted": 0 } }
+                  },
+                  "models": [
+                    {
+                      "key": "%s",
+                      "name": "qwen3-coder-plus",
+                      "nameTruncated": false,
+                      "metrics": {
+                        "requests": { "total": %d, "success": %d, "error": 0, "cancelled": 0, "interrupted": 0 },
+                        "tokens": { "prompt": %d, "candidates": %d, "total": %d, "cached": 0, "thoughts": 0 },
+                        "usageKnown": { "prompt": %d, "candidates": %d, "total": %d, "cached": 0, "thoughts": 0 },
+                        "latencyMs": 0,
+                        "timing": { "ttftCount": 0, "totalTtftMs": 0, "generationCount": 0, "totalGenerationMs": 0, "throughputOutputTokens": 0 },
+                        "failures": { "http": 0, "transport": 0, "timeout": 0, "other": 0 },
+                        "backoffRetries": 0
+                      }
+                    }
+                  ],
+                  "recent": []
+                }
+                """.formatted(now, outputTokens, requests, requests,
+                key, requests, requests,
+                promptTokens, outputTokens, promptTokens + outputTokens,
+                requests, requests, requests));
+    }
+
+    private void seedOwnerOnlySession(
+            String tenantId, String wsId, String actorId, String sessionId, long now) {
+        String storageId = "st-" + wsId;
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, title, status,"
+                        + " harness_boot_id, gmt_create, gmt_modified, workspace_id,"
+                        + " workspace_generation, workspace_storage_id, cwd_relative,"
+                        + " context_config_ref, context_revision, workspace_config_ref,"
+                        + " workspace_policy_ref, creator_actor_key, owner_actor_key,"
+                        + " owner_only, session_kind)"
+                        + " VALUES (?, ?, 'qwen-code', 'Private Wire Session', 'ACTIVE', 'boot-wire', ?, ?, ?,"
+                        + " 1, ?, '.', ?, 1, ?, ?, ?, ?, 1, 'PUBLIC')",
+                tenantId, sessionId, now, now, wsId, storageId,
+                JdbcManagedWorkspaceRegistry.descriptorRef("cfg", "pol")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "cfg".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                "pol".getBytes(java.nio.charset.StandardCharsets.UTF_8),
+                actorId, actorId);
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id,"
+                        + " last_sequence, replay_floor_sequence, gmt_modified)"
+                        + " VALUES (?, ?, 'SESSION', '', 0, 0, ?)",
+                tenantId, sessionId, now);
     }
 
     @Test

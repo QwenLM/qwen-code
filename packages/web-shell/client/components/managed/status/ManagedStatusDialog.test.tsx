@@ -458,6 +458,44 @@ describe('ManagedStatusDialog', () => {
     );
   });
 
+  it('reuses the same idempotency key and target payload after an uncertain retry failure', async () => {
+    const { provider, status } = createMockProvider();
+    status.retryChannelDeliveries.mockRejectedValueOnce(
+      new Error('request timed out'),
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-1"
+      />,
+    );
+
+    const clickRetry = async () => {
+      const row = host!.querySelector('[data-managed-status-channel="ch-gh"]')!;
+      const btn = Array.from(row.querySelectorAll('button')).find(
+        (b) => b.textContent === 'Retry failed',
+      );
+      await act(async () => btn!.click());
+    };
+
+    await clickRetry();
+    await clickRetry();
+    expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(2);
+    const firstRequest = status.retryChannelDeliveries.mock.calls[0]![0];
+    const firstOptions = status.retryChannelDeliveries.mock.calls[0]![1];
+    const secondRequest = status.retryChannelDeliveries.mock.calls[1]![0];
+    const secondOptions = status.retryChannelDeliveries.mock.calls[1]![1];
+    expect(secondRequest).toEqual(firstRequest);
+    expect(secondOptions.idempotencyKey).toBe(firstOptions.idempotencyKey);
+
+    await clickRetry();
+    expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(3);
+    const thirdOptions = status.retryChannelDeliveries.mock.calls[2]![1];
+    expect(thirdOptions.idempotencyKey).not.toBe(firstOptions.idempotencyKey);
+  });
+
   it('switches to Usage tab with honest cache-unknown reporting, dimension switcher, and CSV safety', async () => {
     const { provider } = createMockProvider();
     await mount(

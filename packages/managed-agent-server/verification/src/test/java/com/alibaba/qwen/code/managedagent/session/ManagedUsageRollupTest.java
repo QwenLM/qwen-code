@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedUsageRollupStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.RollupDelta;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.ModelPerformanceEntry;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.ModelUsageEntry;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.PerformanceQuery;
@@ -187,6 +188,112 @@ class ManagedUsageRollupTest {
                     assertThat(ex.getStatus()).isEqualTo(400);
                     assertThat(ex.getCode()).isEqualTo("invalid_usage_query");
                 });
+    }
+
+    @Test
+    void isolatesOwnerOnlyUsageAndAsyncCountsPerActor() {
+        grantWorkspace("tenant-a", "ws-1", "actor-2", "READER");
+        seedSession("tenant-a", "ws-1", "sess-shared-u");
+        seedSession("tenant-a", "ws-1", "sess-a1-u");
+        seedSession("tenant-a", "ws-1", "sess-a2-u");
+        jdbc.update("UPDATE ma_session SET owner_only = 1, owner_actor_key = 'actor-1'"
+                + " WHERE tenant_id = 'tenant-a' AND session_id = 'sess-a1-u'");
+        jdbc.update("UPDATE ma_session SET owner_only = 1, owner_actor_key = 'actor-2'"
+                + " WHERE tenant_id = 'tenant-a' AND session_id = 'sess-a2-u'");
+
+        store.upsertIncrement(ownerDelta("ws-1", "", "model-a", 1, 100, HOUR_12));
+        store.upsertIncrement(ownerDelta("ws-1", "actor-1", "model-a", 2, 200, HOUR_12));
+        store.upsertIncrement(ownerDelta("ws-1", "actor-2", "model-a", 4, 400, HOUR_12));
+
+        UsageQueryResult actor1Usage = service.queryUsage(
+                new TenantContext("tenant-a", "actor-1"),
+                new UsageQuery("ws-1", "today", null, null, 0, null, null, 1));
+        assertThat(actor1Usage.totals().requestsTotal()).isEqualTo(3L);
+        assertThat(actor1Usage.totals().promptTokens()).isEqualTo(300L);
+        assertThat(actor1Usage.models()).hasSize(1);
+        assertThat(actor1Usage.models().getFirst().requestsTotal()).isEqualTo(3L);
+        assertThat(actor1Usage.heatmap()).hasSize(1);
+        assertThat(actor1Usage.heatmap().getFirst().promptTokens()).isEqualTo(300L);
+
+        UsageQueryResult actor2Usage = service.queryUsage(
+                new TenantContext("tenant-a", "actor-2"),
+                new UsageQuery("ws-1", "today", null, null, 0, null, null, 1));
+        assertThat(actor2Usage.totals().requestsTotal()).isEqualTo(5L);
+        assertThat(actor2Usage.totals().promptTokens()).isEqualTo(500L);
+        assertThat(actor2Usage.heatmap().getFirst().promptTokens()).isEqualTo(500L);
+
+        seedSideQuery("tenant-a", "sess-shared-u", "sq-shared", "running");
+        seedSideQuery("tenant-a", "sess-a1-u", "sq-a1", "running");
+        seedSideQuery("tenant-a", "sess-a2-u", "sq-a2", "running");
+        seedWorktree("tenant-a", "ws-1", "sess-shared-u", "wt-shared", "PREPARING");
+        seedWorktree("tenant-a", "ws-1", "sess-a1-u", "wt-a1", "PREPARING");
+        seedWorktree("tenant-a", "ws-1", "sess-a2-u", "wt-a2", "PREPARING");
+        seedOutputCapture("tenant-a", "ws-1", "sess-shared-u", "pub-shared", "OPEN");
+        seedOutputCapture("tenant-a", "ws-1", "sess-a1-u", "pub-a1", "OPEN");
+        seedOutputCapture("tenant-a", "ws-1", "sess-a2-u", "pub-a2", "OPEN");
+
+        PerformanceQueryResult actor1Perf = service.queryPerformance(
+                new TenantContext("tenant-a", "actor-1"),
+                new PerformanceQuery("ws-1", "24h", null, null, 0, null, null));
+        assertThat(actor1Perf.summary().requestsTotal()).isEqualTo(3L);
+        assertThat(actor1Perf.asyncWorkloads().activeSideQueries()).isEqualTo(2L);
+        assertThat(actor1Perf.asyncWorkloads().activeWorktrees()).isEqualTo(2L);
+        assertThat(actor1Perf.asyncWorkloads().activeOutputCaptures()).isEqualTo(2L);
+
+        PerformanceQueryResult actor2Perf = service.queryPerformance(
+                new TenantContext("tenant-a", "actor-2"),
+                new PerformanceQuery("ws-1", "24h", null, null, 0, null, null));
+        assertThat(actor2Perf.summary().requestsTotal()).isEqualTo(5L);
+        assertThat(actor2Perf.asyncWorkloads().activeSideQueries()).isEqualTo(2L);
+        assertThat(actor2Perf.asyncWorkloads().activeWorktrees()).isEqualTo(2L);
+        assertThat(actor2Perf.asyncWorkloads().activeOutputCaptures()).isEqualTo(2L);
+    }
+
+    @Test
+    void alignsHeatmapToCallerCalendarDayAcrossUtcMidnight() {
+        ManagedUsageRollupService lateService = new ManagedUsageRollupService(
+                store, new JdbcManagedWorkspaceRegistry(jdbc),
+                Clock.fixed(Instant.parse("2026-12-19T16:30:00Z"), ZoneOffset.UTC),
+                Runnable::run);
+        long localMidnightBucket = Instant.parse("2026-12-19T16:00:00Z").toEpochMilli();
+        long previousLocalDayBucket = Instant.parse("2026-12-19T15:00:00Z").toEpochMilli();
+        lateService.recordSettledUsage(input(
+                "tenant-a", "ws-1", "main", "model-a", localMidnightBucket,
+                1, 1, 0, 123, 0, 0, 123, 1,
+                10, 1, 20, 1, 0, 10, 20,
+                0, 0, 0, 0, 0, 0, 0, 0, 0));
+        lateService.recordSettledUsage(input(
+                "tenant-a", "ws-1", "main", "model-a", previousLocalDayBucket,
+                1, 1, 0, 77, 0, 0, 77, 1,
+                10, 1, 20, 1, 0, 10, 20,
+                0, 0, 0, 0, 0, 0, 0, 0, 0));
+
+        UsageQueryResult utcPlus8 = lateService.queryUsage(
+                new TenantContext("tenant-a", "actor-1"),
+                new UsageQuery("ws-1", "today", null, null, 480, null, null, 1));
+        assertThat(utcPlus8.totals().requestsTotal()).isEqualTo(1L);
+        assertThat(utcPlus8.heatmap())
+                .extracting(point -> point.date())
+                .containsExactly("2026-12-20");
+        assertThat(utcPlus8.heatmap().getFirst().promptTokens()).isEqualTo(123L);
+
+        UsageQueryResult utcZero = lateService.queryUsage(
+                new TenantContext("tenant-a", "actor-1"),
+                new UsageQuery("ws-1", "today", null, null, 0, null, null, 1));
+        assertThat(utcZero.heatmap())
+                .extracting(point -> point.date())
+                .containsExactly("2026-12-19");
+        assertThat(utcZero.heatmap().getFirst().promptTokens()).isEqualTo(200L);
+
+        UsageQueryResult twoDays = lateService.queryUsage(
+                new TenantContext("tenant-a", "actor-1"),
+                new UsageQuery("ws-1", "today", null, null, 480, null, null, 2));
+        assertThat(twoDays.heatmap())
+                .extracting(point -> point.date())
+                .containsExactly("2026-12-19", "2026-12-20");
+        assertThat(twoDays.heatmap())
+                .extracting(point -> point.promptTokens())
+                .containsExactly(77L, 123L);
     }
 
     @Test
@@ -477,6 +584,22 @@ class ManagedUsageRollupTest {
                         assertThat(ex.getCode()).isEqualTo("invalid_usage_query");
                     });
         }
+    }
+
+    private static RollupDelta ownerDelta(
+            String workspaceId,
+            String ownerActorKey,
+            String modelName,
+            long requestsTotal,
+            long promptTokens,
+            long bucketHourMs) {
+        return new RollupDelta(
+                "tenant-a", bucketHourMs, workspaceId, ownerActorKey, "main",
+                ManagedUsageRollupService.canonicalModelKey(modelName), modelName,
+                requestsTotal, requestsTotal, 0L, promptTokens, 0L, 0L,
+                promptTokens, requestsTotal,
+                10L, 1L, 20L, 1L, 0L, 10L, 20L,
+                0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, bucketHourMs);
     }
 
     private static RollupRecordInput input(

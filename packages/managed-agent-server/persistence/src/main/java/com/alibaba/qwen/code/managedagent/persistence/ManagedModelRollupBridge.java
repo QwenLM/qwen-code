@@ -39,7 +39,16 @@ final class ManagedModelRollupBridge {
         }
         Map<String, JsonNode> prevModels = indexModels(previousStats);
         Map<String, long[]> recentHttpCodes = newHttpFailuresByModel(previousStats, currentStats);
-        String sourceKind = resolveSourceKind(jdbc, tenantId, sessionId, previousStats, currentStats);
+        SessionAttribution attribution =
+                resolveSessionAttribution(jdbc, tenantId, sessionId, previousStats, currentStats);
+        if (attribution == null || (attribution.ownerOnly()
+                && (attribution.ownerActorKey() == null
+                || attribution.ownerActorKey().isBlank()))) {
+            return;
+        }
+        String sourceKind = attribution.sourceKind();
+        String ownerActorKey = attribution.ownerOnly()
+                ? attribution.ownerActorKey() : "";
         long safeTimestamp = Math.max(0L, occurredAtMs);
         long bucketHourMs = ManagedUsageRollupRepository.floorToHour(safeTimestamp);
 
@@ -97,6 +106,7 @@ final class ManagedModelRollupBridge {
                     tenantId,
                     bucketHourMs,
                     workspaceId,
+                    ownerActorKey,
                     sourceKind,
                     key,
                     displayName,
@@ -178,18 +188,40 @@ final class ManagedModelRollupBridge {
         return counts;
     }
 
-    private static String resolveSourceKind(
+    private record SessionAttribution(
+            String sourceKind, String ownerActorKey, boolean ownerOnly) {
+    }
+
+    private static SessionAttribution resolveSessionAttribution(
             JdbcTemplate jdbc,
             String tenantId,
             String sessionId,
             JsonNode previousStats,
             JsonNode currentStats) {
-        List<String> parents = jdbc.queryForList(
-                "SELECT parent_session_id FROM ma_session WHERE tenant_id = ? AND session_id = ?",
-                String.class, tenantId, sessionId);
-        if (!parents.isEmpty() && parents.getFirst() != null && !parents.getFirst().isBlank()) {
-            return "sub_session";
+        List<SessionAttribution> rows = jdbc.query(
+                "SELECT parent_session_id, owner_only, owner_actor_key"
+                        + " FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                (rs, rowNum) -> {
+                    String parent = rs.getString("parent_session_id");
+                    boolean hasParent = parent != null && !parent.isBlank();
+                    boolean ownerOnly = rs.getInt("owner_only") == 1;
+                    return new SessionAttribution(
+                            hasParent ? "sub_session" : null,
+                            rs.getString("owner_actor_key"),
+                            ownerOnly);
+                },
+                tenantId, sessionId);
+        if (rows.isEmpty()) {
+            return null;
         }
+        SessionAttribution row = rows.getFirst();
+        String sourceKind = row.sourceKind() != null
+                ? row.sourceKind()
+                : resolveSourceKind(previousStats, currentStats);
+        return new SessionAttribution(sourceKind, row.ownerActorKey(), row.ownerOnly());
+    }
+
+    private static String resolveSourceKind(JsonNode previousStats, JsonNode currentStats) {
         long mainDelta = sourceRequestsDelta(previousStats, currentStats, "main");
         long auxDelta = sourceRequestsDelta(previousStats, currentStats, "hook")
                 + sourceRequestsDelta(previousStats, currentStats, "compression");

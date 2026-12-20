@@ -169,6 +169,7 @@ public class ManagedUsageRollupService implements DisposableBean {
                 ? List.of()
                 : rollupRepository.queryRange(
                         context.tenantId(),
+                        actorId,
                         scope.workspaceIds(),
                         window.fromBucketHourMs(),
                         window.toBucketHourMsExclusive(),
@@ -176,12 +177,16 @@ public class ManagedUsageRollupService implements DisposableBean {
                         modelFilter);
         List<DailyUsagePoint> heatmap = null;
         if (heatmapDays != null) {
-            long heatmapEndMs = ManagedUsageRollupRepository.floorToHour(clock.millis()) + HOUR_MS;
-            long heatmapStartMs = Math.max(0L, heatmapEndMs - heatmapDays * DAY_MS);
+            long offsetMs = window.utcOffsetMinutes() * 60_000L;
+            long localTodayStartMs = Math.floorDiv(clock.millis() + offsetMs, DAY_MS) * DAY_MS;
+            long heatmapStartMs = Math.max(0L,
+                    localTodayStartMs - (heatmapDays - 1L) * DAY_MS - offsetMs);
+            long heatmapEndMs = localTodayStartMs + DAY_MS - offsetMs;
             List<RollupRow> heatmapRows = scope.workspaceIds().isEmpty()
                     ? List.of()
                     : rollupRepository.queryRange(
                             context.tenantId(),
+                            actorId,
                             scope.workspaceIds(),
                             heatmapStartMs,
                             heatmapEndMs,
@@ -221,6 +226,7 @@ public class ManagedUsageRollupService implements DisposableBean {
                 ? List.of()
                 : rollupRepository.queryRange(
                         context.tenantId(),
+                        actorId,
                         scope.workspaceIds(),
                         window.fromBucketHourMs(),
                         window.toBucketHourMsExclusive(),
@@ -229,7 +235,8 @@ public class ManagedUsageRollupService implements DisposableBean {
 
         AsyncWorkloadSnapshot asyncWorkloads = scope.workspaceIds().isEmpty()
                 ? AsyncWorkloadSnapshot.EMPTY
-                : rollupRepository.countAsyncWorkloads(context.tenantId(), scope.workspaceIds());
+                : rollupRepository.countAsyncWorkloads(
+                        context.tenantId(), actorId, scope.workspaceIds());
         List<PhaseTimingSample> phaseSamples = scope.workspaceIds().isEmpty() || modelFilter != null
                 ? List.of()
                 : rollupRepository.queryTurnPhaseSamples(
@@ -326,6 +333,7 @@ public class ManagedUsageRollupService implements DisposableBean {
                 tenantId,
                 bucketHourMs,
                 workspaceId,
+                "",
                 sourceKind,
                 modelKey,
                 displayName,

@@ -205,17 +205,39 @@ class ManagedStatusExecutionWiringMySqlIT {
         long hourBucket = (now / 3_600_000L) * 3_600_000L;
         String modelKey = "c".repeat(64);
         RollupDelta delta = new RollupDelta(
-                tenantId, hourBucket, workspaceId, "main", modelKey, "qwen3-coder-plus",
+                tenantId, hourBucket, workspaceId, "", "main", modelKey, "qwen3-coder-plus",
                 1L, 1L, 0L, 1200L, 400L, 600L, 1200L, 1L,
                 180L, 1L, 900L, 1L, 400L, 180L, 900L,
                 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, now);
         rollupStore.upsertIncrement(delta);
         rollupStore.upsertIncrement(delta);
         var rows = rollupStore.queryRange(
-                tenantId, List.of(workspaceId), hourBucket, hourBucket + 3_600_000L, null, null);
+                tenantId, actorId, List.of(workspaceId), hourBucket, hourBucket + 3_600_000L, null, null);
         assertThat(rows).hasSize(1);
         assertThat(rows.getFirst().requestsTotal()).isEqualTo(2L);
         assertThat(rows.getFirst().promptTokens()).isEqualTo(2400L);
+
+        // Owner-only usage lives in a separate row and is invisible to other actors.
+        String privateModelKey = "d".repeat(64);
+        RollupDelta privateDelta = new RollupDelta(
+                tenantId, hourBucket, workspaceId, actorId, "main", privateModelKey, "private-model",
+                3L, 3L, 0L, 300L, 60L, 0L, 300L, 3L,
+                150L, 3L, 300L, 3L, 60L, 150L, 300L,
+                0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, now);
+        rollupStore.upsertIncrement(privateDelta);
+        rollupStore.upsertIncrement(privateDelta);
+        var ownerRows = rollupStore.queryRange(
+                tenantId, actorId, List.of(workspaceId), hourBucket, hourBucket + 3_600_000L, null, null);
+        assertThat(ownerRows).hasSize(2);
+        assertThat(ownerRows.stream().mapToLong(row -> row.requestsTotal()).sum()).isEqualTo(8L);
+        var otherRows = rollupStore.queryRange(
+                tenantId, "other-actor-" + suffix, List.of(workspaceId),
+                hourBucket, hourBucket + 3_600_000L, null, null);
+        assertThat(otherRows).hasSize(1);
+        assertThat(otherRows.getFirst().requestsTotal()).isEqualTo(2L);
+        assertThat(rollupStore.queryRange(
+                tenantId, "other-actor-" + suffix, List.of(workspaceId),
+                hourBucket, hourBucket + 3_600_000L, null, privateModelKey)).isEmpty();
 
         // Exercise Surface A & Surface B read queries on real MySQL 8.4.
         assertThat(statusQueryStore.listReadableWorkspaces(tenantId, actorId, workspaceId)).hasSize(1);

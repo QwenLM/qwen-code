@@ -373,6 +373,7 @@ test('Managed Service Status desktop & mobile E2E through Java wire JSON adapter
   const errors: string[] = [];
   const calledPaths: string[] = [];
   const recordedActions: Array<{ path: string; body: unknown }> = [];
+  const usageRequests: Array<Record<string, unknown>> = [];
   page.on('pageerror', (err) => errors.push(err.message));
 
   const fixtures = buildJavaWireFixtures('OPERATOR');
@@ -386,6 +387,7 @@ test('Managed Service Status desktop & mobile E2E through Java wire JSON adapter
       return route.fulfill({ json: fixtures.summary });
     }
     if (urlPath.endsWith('/status/usage/query')) {
+      usageRequests.push(body as Record<string, unknown>);
       return route.fulfill({ json: fixtures.usage });
     }
     if (urlPath.endsWith('/status/performance/query')) {
@@ -511,6 +513,11 @@ test('Managed Service Status desktop & mobile E2E through Java wire JSON adapter
   await dialog.locator('[data-managed-status-tab="usage"]').click();
   await expect(dialog).toContainText('qwen3-coder-plus');
   await expect(dialog).toContainText('third-party-reasoning');
+  expect(usageRequests.length).toBeGreaterThan(0);
+  expect(usageRequests.at(-1)?.['heatmapDays']).toBe(365);
+  expect(Number.isInteger(usageRequests.at(-1)?.['utcOffsetMinutes'])).toBe(
+    true,
+  );
   await maybeShot(page, 'desktop-usage');
 
   // Performance tab: verify KPI + inline SVG chart.

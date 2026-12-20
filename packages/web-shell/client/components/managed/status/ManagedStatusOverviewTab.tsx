@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '../../../i18n';
 import { Button } from '../../ui/button';
 import { managedRequestId } from '../managed-session-storage';
@@ -72,6 +72,27 @@ export function ManagedStatusOverviewTab({
   );
   const [feedback, setFeedback] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const pendingRetriesRef = useRef<
+    Map<
+      string,
+      {
+        idempotencyKey: string;
+        request: { channelId: string; deliveryIds?: string[] };
+      }
+    >
+  >(new Map());
+
+  useEffect(() => {
+    if (!summary) return;
+    for (const channelId of Array.from(pendingRetriesRef.current.keys())) {
+      const channel = summary.channels.find(
+        (candidate) => candidate.channelId === channelId,
+      );
+      if (!channel || channel.failedDeliveries === 0) {
+        pendingRetriesRef.current.delete(channelId);
+      }
+    }
+  }, [summary]);
 
   if (!summary && loading) {
     return <div className={styles.stateText}>{msg.loading}</div>;
@@ -133,19 +154,29 @@ export function ManagedStatusOverviewTab({
     setRetryingChannelId(ch.channelId);
     setActionError(null);
     setFeedback(null);
+    const pending = pendingRetriesRef.current.get(ch.channelId);
+    const retryRequest = pending?.request ?? {
+      channelId: ch.channelId,
+      ...(ch.failedDeliveryIds?.length
+        ? { deliveryIds: [...ch.failedDeliveryIds] }
+        : {}),
+    };
+    const idempotencyKey = pending?.idempotencyKey ?? managedRequestId();
+    if (!pending) {
+      pendingRetriesRef.current.set(ch.channelId, {
+        idempotencyKey,
+        request: retryRequest,
+      });
+    }
     try {
       const result = await provider.status.retryChannelDeliveries(
-        {
-          channelId: ch.channelId,
-          ...(ch.failedDeliveryIds?.length
-            ? { deliveryIds: ch.failedDeliveryIds }
-            : {}),
-        },
+        retryRequest,
         {
           clientId,
-          idempotencyKey: managedRequestId(),
+          idempotencyKey,
         },
       );
+      pendingRetriesRef.current.delete(ch.channelId);
       setFeedback(
         `${ch.displayName}: ${interpolateStatusMessage(msg.overviewRetryDone, {
           accepted: result.acceptedCount,
