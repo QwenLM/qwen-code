@@ -121,6 +121,17 @@ function startInspectingPage(markup: string): {
 }
 
 describe('preview bridge page script redaction', () => {
+  it('omits inert template contents from picks without changing the page', () => {
+    const page = startInspectingPage(
+      '<article>Visible<template><template><input type="hidden" value="private-value"></template><span data-sensitive>private-text</span></template></article>',
+    );
+    const article = document.querySelector('article')!;
+    const payload = page.pick(article)!.payload;
+    expect(JSON.stringify(payload)).not.toContain('private-');
+    expect(payload['outerHtmlSnippet']).toContain('Visible');
+    expect(article.innerHTML).toContain('private-value');
+  });
+
   it('keeps sensitive attributes out of the entire pick, including the selector', () => {
     const page = startInspectingPage(
       '<section data-sensitive id="private-parent"><img data-testid="private-test" alt="private-alt" class="private-class" role="private-role"></section>',
