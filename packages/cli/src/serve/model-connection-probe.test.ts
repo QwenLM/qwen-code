@@ -17,6 +17,38 @@ import {
 } from './model-connection-probe.js';
 import { Agent } from 'undici';
 
+type CapturedPinnedLookup = (
+  hostname: string,
+  options: { all?: boolean },
+  callback: (
+    error: NodeJS.ErrnoException | null,
+    address: string | Array<{ address: string; family: number }>,
+    family?: number,
+  ) => void,
+) => void;
+
+const capturedAgentLookups = vi.hoisted(
+  () => new WeakMap<object, CapturedPinnedLookup | undefined>(),
+);
+
+vi.mock('undici', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('undici')>();
+  class CapturingAgent extends actual.Agent {
+    constructor(options?: ConstructorParameters<typeof actual.Agent>[0]) {
+      super(options);
+      const lookup = (options as { connect?: { lookup?: unknown } } | undefined)
+        ?.connect?.lookup;
+      capturedAgentLookups.set(
+        this,
+        typeof lookup === 'function'
+          ? (lookup as CapturedPinnedLookup)
+          : undefined,
+      );
+    }
+  }
+  return { ...actual, Agent: CapturingAgent };
+});
+
 const asFetch = (impl: unknown): typeof fetch => impl as typeof fetch;
 const PUBLIC_LOOKUP = async () => [{ address: '93.184.216.34' }];
 
@@ -380,7 +412,77 @@ describe('probeModelConfigurationConnection', () => {
     },
   );
 
-  it('pins the validated DNS records on the fetch dispatcher', async () => {
+  it('blocks NAT64, 6to4, IPv4-compatible IPv6, and IPv4 multicast/reserved ranges both as literals and DNS answers', async () => {
+    const blockedAddresses = [
+      '64:ff9b::a9fe:a9fe',
+      '2002:a9fe:a9fe::1',
+      '::169.254.169.254',
+      '224.0.0.1',
+      '240.0.0.1',
+      '192.0.0.192',
+    ];
+    const fetchSpy = vi.fn();
+    const env = { API_KEY: 'sk-ssrf' };
+
+    for (const addr of blockedAddresses) {
+      const host = addr.includes(':') ? `[${addr}]` : addr;
+      writeUser({
+        modelProviders: {
+          openai: [
+            { id: 'm', baseUrl: `https://${host}/v1`, envKey: 'API_KEY' },
+          ],
+        },
+      });
+      const loaded = loadSnapshot(env);
+      const literalRes = await probe(loaded, firstKey(loaded), env, {
+        fetchImpl: asFetch(fetchSpy),
+      });
+      expect(literalRes?.code).toBe('blocked_host');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      writeUser({
+        modelProviders: {
+          openai: [
+            {
+              id: 'm',
+              baseUrl: 'https://rebind.example.com/v1',
+              envKey: 'API_KEY',
+            },
+          ],
+        },
+      });
+      const loadedDns = loadSnapshot(env);
+      const dnsRes = await probe(loadedDns, firstKey(loadedDns), env, {
+        fetchImpl: asFetch(fetchSpy),
+        lookupHost: async () => [{ address: addr }],
+      });
+      expect(dnsRes?.code).toBe('blocked_host');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+
+    // Positive control: Global Unicast IPv6 remains reachable.
+    writeUser({
+      modelProviders: {
+        openai: [
+          {
+            id: 'm',
+            baseUrl: 'https://ipv6-public.example.com/v1',
+            envKey: 'API_KEY',
+          },
+        ],
+      },
+    });
+    const loadedV6 = loadSnapshot(env);
+    const v6Res = await probe(loadedV6, firstKey(loadedV6), env, {
+      fetchImpl: asFetch(async () => new Response('{}', { status: 200 })),
+      lookupHost: async () => [
+        { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+      ],
+    });
+    expect(v6Res).toMatchObject({ ok: true, code: 'ok' });
+  });
+
+  it('pins the validated DNS records on the fetch dispatcher connect.lookup', async () => {
     const env = { API_KEY: 'sk-pin' };
     const { loaded, key } = singleOpenAI(env);
     const fetchMock = vi.fn(
@@ -390,13 +492,53 @@ describe('probeModelConfigurationConnection', () => {
     vi.stubGlobal('fetch', fetchMock);
     try {
       const res = await probe(loaded, key, env, {
-        lookupHost: PUBLIC_LOOKUP,
+        lookupHost: async () => [
+          { address: '93.184.216.34', family: 4 },
+          { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+        ],
       });
       expect(res).toMatchObject({ ok: true, code: 'ok' });
       const init = fetchMock.mock.calls[0]?.[1] as
         | (RequestInit & { dispatcher?: unknown })
         | undefined;
       expect(init?.dispatcher).toBeInstanceOf(Agent);
+      const pinnedLookup = capturedAgentLookups.get(init!.dispatcher as object);
+      expect(pinnedLookup).toBeTypeOf('function');
+
+      const allRecords = await new Promise<
+        Array<{ address: string; family: number }>
+      >((resolve, reject) =>
+        pinnedLookup!('api.example.com', { all: true }, (err, addresses) =>
+          err
+            ? reject(err)
+            : resolve(addresses as Array<{ address: string; family: number }>),
+        ),
+      );
+      expect(allRecords).toEqual([
+        { address: '93.184.216.34', family: 4 },
+        { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+      ]);
+
+      const single = await new Promise<{ address: string; family: number }>(
+        (resolve, reject) =>
+          pinnedLookup!('api.example.com', {}, (err, address, family) =>
+            err
+              ? reject(err)
+              : resolve({
+                  address: address as string,
+                  family: family as number,
+                }),
+          ),
+      );
+      expect(single).toEqual({ address: '93.184.216.34', family: 4 });
+
+      await expect(
+        new Promise((resolve, reject) =>
+          pinnedLookup!('other.example.com', { all: true }, (err, addresses) =>
+            err ? reject(err) : resolve(addresses),
+          ),
+        ),
+      ).rejects.toMatchObject({ code: 'ENOTFOUND' });
     } finally {
       vi.unstubAllGlobals();
     }

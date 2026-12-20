@@ -275,48 +275,6 @@ export function listModelConfigurations(loaded: LoadedSettings) {
     });
 }
 
-export function updateModelContextWindow(
-  loaded: LoadedSettings,
-  key: string,
-  contextWindowSize: number | null,
-  assertGenerationOpen?: () => void,
-): 'user' | 'workspace' | undefined {
-  const match = findModelConfiguration(loaded, key);
-  if (!match) return undefined;
-  if (
-    getModelConfigurationKey(
-      loaded,
-      match.authType,
-      match.model.id,
-      match.model.baseUrl,
-    ) !== key
-  )
-    return undefined;
-  const { scope, provider, index } = match;
-  const providers =
-    loaded.forScope(scope).originalSettings.modelProviders ?? {};
-  const model = providers[provider]![index]!;
-  const generationConfig = { ...model.generationConfig };
-  if (contextWindowSize === null) delete generationConfig.contextWindowSize;
-  else generationConfig.contextWindowSize = contextWindowSize;
-  const updated: ProviderModelConfig = { ...model, generationConfig };
-  if (Object.keys(generationConfig).length === 0)
-    delete updated.generationConfig;
-  loaded.setValue(
-    scope,
-    'modelProviders',
-    {
-      ...providers,
-      [provider]: providers[provider]!.map((entry, i) =>
-        i === index ? updated : entry,
-      ),
-    },
-    assertGenerationOpen,
-    { throwOnWriteFailure: true },
-  );
-  return scope === SettingScope.Workspace ? 'workspace' : 'user';
-}
-
 function getSubscriptionImageModels(loaded: LoadedSettings) {
   const scenes = readCachedSubscriptionCatalog()?.scenes;
   const registry = new ModelRegistry(

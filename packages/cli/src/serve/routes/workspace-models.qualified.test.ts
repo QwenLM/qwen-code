@@ -711,7 +711,7 @@ describe('PATCH /workspaces/:workspace/models', () => {
     expect(h.secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
   });
 
-  it('broadcasts every committed write to the target workspace bridge and returns 500 on partial persist', async () => {
+  it('broadcasts committed writes, reloads the target runtime when modelProviders committed, and returns partial_persist_error with committedKeys', async () => {
     const oldUrl = 'https://old.example/v1';
     const newUrl = 'https://new.example/v1';
     writeSettings(path.join(secondaryCwd, '.qwen'), {
@@ -747,7 +747,9 @@ describe('PATCH /workspaces/:workspace/models', () => {
       .send({ key, baseUrl: newUrl })
       .expect(500);
     expect(res.body).toEqual({
-      error: 'Unable to update model configuration',
+      error: 'Model configuration update only partially persisted',
+      code: 'partial_persist_error',
+      committedKeys: ['modelProviders', 'model.baseUrl'],
     });
     expect(h.secondaryBridge.publishWorkspaceEvent).toHaveBeenCalledTimes(2);
     expect(h.secondaryBridge.publishWorkspaceEvent).toHaveBeenNthCalledWith(1, {
@@ -762,7 +764,111 @@ describe('PATCH /workspaces/:workspace/models', () => {
     });
     expect(h.primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
     expect(h.siblingBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(h.secondaryReload).toHaveBeenCalledTimes(1);
+    expect(h.syncModelProvidersRuntime).not.toHaveBeenCalled();
+  });
+
+  it('fans out partial-persist runtime reload to User scope when any committed write is User-scoped', async () => {
+    const oldUrl = 'https://old.example/v1';
+    const newUrl = 'https://new.example/v1';
+    writeSettings(path.join(secondaryCwd, '.qwen'), {
+      modelProviders: {
+        openai: [{ id: 'secondary-model', baseUrl: oldUrl }],
+      },
+    });
+    const h = makeQualifiedHarness({
+      persistSettings: async () => {
+        throw new WorkspaceSettingsPartialPersistError(
+          'partial',
+          [
+            { scope: SettingScope.Workspace, key: 'modelProviders', value: {} },
+            { scope: SettingScope.User, key: 'model.baseUrl', value: newUrl },
+          ],
+          new Error('eacces'),
+        );
+      },
+    });
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const res = await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, baseUrl: newUrl })
+      .expect(500);
+    expect(res.body).toEqual({
+      error: 'Model configuration update only partially persisted',
+      code: 'partial_persist_error',
+      committedKeys: ['modelProviders', 'model.baseUrl'],
+    });
+    expect(h.syncModelProvidersRuntime).toHaveBeenCalledWith(
+      SettingScope.User,
+      'PATCH',
+      expect.anything(),
+    );
+  });
+
+  it('skips runtime reload on partial persist when modelProviders did not commit', async () => {
+    const h = makeQualifiedHarness({
+      persistSettings: async () => {
+        throw new WorkspaceSettingsPartialPersistError(
+          'partial',
+          [
+            {
+              scope: SettingScope.Workspace,
+              key: 'model.preferences',
+              value: {},
+            },
+          ],
+          new Error('disk full'),
+        );
+      },
+    });
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const res = await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, contextWindowSize: 65536 })
+      .expect(500);
+    expect(res.body).toEqual({
+      error: 'Model configuration update only partially persisted',
+      code: 'partial_persist_error',
+      committedKeys: ['model.preferences'],
+    });
     expect(h.secondaryReload).not.toHaveBeenCalled();
+    expect(h.syncModelProvidersRuntime).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 when the generation closes during partial-persist runtime reload', async () => {
+    const h = makeQualifiedHarness({
+      persistSettings: async () => {
+        throw new WorkspaceSettingsPartialPersistError(
+          'partial',
+          [{ scope: SettingScope.Workspace, key: 'modelProviders', value: {} }],
+          new Error('disk full'),
+        );
+      },
+    });
+    h.secondaryReload.mockRejectedValueOnce(
+      new WorkspaceGenerationClosedError('closed during partial reload'),
+    );
+    const listed = await request(h.app)
+      .get('/workspaces/secondary/models')
+      .expect(200);
+    const key = listed.body.models[0].key as string;
+
+    const res = await request(h.app)
+      .patch('/workspaces/secondary/models')
+      .set('X-Qwen-Client-Id', 'sec-client')
+      .send({ key, contextWindowSize: 65536 })
+      .expect(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
   });
 });
 

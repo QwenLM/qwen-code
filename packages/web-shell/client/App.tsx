@@ -68,7 +68,7 @@ import {
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
 import { useSettingsModelActions } from './hooks/use-settings-model-actions';
-import { useSettingsModelManagementProps } from './settings/use-settings-model-management';
+import { buildSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
@@ -25922,7 +25922,7 @@ export function App({
       });
   };
 
-  const settingsModelProps = useSettingsModelManagementProps({
+  const settingsModelProps = buildSettingsModelManagementProps({
     enabled: projectFeaturesAvailable,
     policy: modelManagementPolicy,
     providersState: secondarySettingsWorkspaceCwd

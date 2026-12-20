@@ -6727,6 +6727,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
+  'settings.models.externalChangeNotice':
+    '此設定已在其他位置更新。你的修改已保留，儲存前請核對。',
   'settings.models.saved': '已儲存',
   'settings.label.advisorModel': '顧問模型',
   'settings.label.serve.newSessionModel': '新主工作階段模型',
