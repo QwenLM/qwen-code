@@ -452,21 +452,21 @@ export class StalledToolGuard {
     const history = this.searches.filter((s) =>
       isDeepStrictEqual(s.query, entry.query),
     );
-    const prior =
-      history.find((s) => s.glob === entry.glob) ??
-      history.find((s) => s.matched === entry.matched);
-    if (!prior || prior.matched !== entry.matched) return false;
-    if (entry.matched) {
-      // Widening a previously used filter can reproduce the exact hits
-      // just seen under a different filter, even if its own older hits differ.
-      return (
-        prior.evidence === entry.evidence ||
-        history[0]?.evidence === entry.evidence
-      );
-    }
-    return (
-      prior.evidence === entry.evidence && this.matchedBatch >= prior.batch
-    );
+    const same = (s?: SearchEntry & { batch: number }) =>
+      s !== undefined &&
+      s.matched === entry.matched &&
+      s.evidence === entry.evidence;
+    const own = history.find((s) => s.glob === entry.glob);
+    if (own && own.matched !== entry.matched) return false;
+    // Widening a filter can reproduce hits just seen under another one, so the
+    // baseline is the whole latest batch of that kind: result order is not
+    // evidence, and one filter's hits are not another filter's baseline.
+    const latest = history.find((s) => s.matched === entry.matched)?.batch;
+    const prior = same(own)
+      ? own
+      : history.find((s) => s.batch === latest && same(s));
+    if (!prior) return false;
+    return entry.matched || this.matchedBatch >= prior.batch;
   }
 
   private read(path: string, offset: number, output: string): boolean {

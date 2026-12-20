@@ -382,6 +382,35 @@ it.each([
   expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
 });
 
+it('bounds changing filters whose own distinct matches never change', () => {
+  const filtered = (glob: string, file: string, line: string) => ({
+    name: 'grep_search',
+    args: { pattern: 'rule', path: '/src', glob },
+    output: `Found 1 match for pattern "rule" in path "/src" (filter: "${glob}"):\n---\n/src/${file}:1: ${line}`,
+  });
+  // Each filter keeps returning its own unchanged hits under a fresh glob, so
+  // neither result may become the other's comparison baseline.
+  const batch = (wide: string, line: string, reverse: boolean) => {
+    const calls = [
+      filtered('*.ts' + wide, 'a.ts', line),
+      filtered('*.md' + wide, 'b.md', line),
+    ];
+    return reverse ? calls.reverse() : calls;
+  };
+  for (const reverse of [false, true]) {
+    const stable = batchSequence();
+    const actions = Array.from({ length: 11 }, (_, i) =>
+      stable(batch('*'.repeat(i), 'rule', reverse)),
+    );
+    expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+  }
+  const changed = batchSequence();
+  const progressing = Array.from({ length: 12 }, (_, i) =>
+    changed(batch('*'.repeat(i), 'rule ' + i, false)),
+  );
+  expect(progressing.filter(Boolean)).toEqual([]);
+});
+
 it('does not reset a redundant lookup streak by switching between reads and searches', () => {
   const send = sequence();
   const actions = Array.from({ length: 12 }, (_, i) =>
