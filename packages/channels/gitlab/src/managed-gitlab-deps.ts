@@ -76,6 +76,58 @@ function resourceSegment(targetType: GitlabTargetType): string {
 }
 
 const TODOS_PER_PAGE = 100;
+const MAX_TODO_PAGE_RETRIES = 5;
+const DEFAULT_TODO_RETRY_WAIT_MS = 1000;
+const MAX_TODO_RETRY_WAIT_MS = 60_000;
+
+function todoRetryWaitMs(resp: Response): number {
+  const retryAfter = resp.headers.get('retry-after')?.trim();
+  if (retryAfter) {
+    if (/^\d+$/.test(retryAfter)) {
+      return Math.min(MAX_TODO_RETRY_WAIT_MS, Number(retryAfter) * 1000);
+    }
+    const retryAt = Date.parse(retryAfter);
+    if (!Number.isNaN(retryAt)) {
+      return Math.min(
+        MAX_TODO_RETRY_WAIT_MS,
+        Math.max(0, retryAt - Date.now()),
+      );
+    }
+  }
+  const rateLimitReset = resp.headers.get('ratelimit-reset')?.trim();
+  if (rateLimitReset && /^\d+$/.test(rateLimitReset)) {
+    const resetValue = Number(rateLimitReset);
+    const waitMs =
+      resetValue > 1_000_000_000
+        ? Math.max(0, resetValue * 1000 - Date.now())
+        : resetValue * 1000;
+    return Math.min(MAX_TODO_RETRY_WAIT_MS, waitMs);
+  }
+  return DEFAULT_TODO_RETRY_WAIT_MS;
+}
+
+function waitForGitlabRetry(
+  waitMs: number,
+  signal: AbortSignal,
+): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(
+      new Error('GitLab client disconnected during todo poll.'),
+    );
+  }
+  if (waitMs <= 0) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, waitMs);
+    function onAbort() {
+      clearTimeout(timer);
+      reject(new Error('GitLab client disconnected during todo poll.'));
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function nextTodoPage(
   resp: Response,
@@ -238,50 +290,71 @@ export async function createManagedGitlabClient(
       const seenPageSignatures = new Set<string>();
       let page = 1;
       let expectedTotal: number | undefined;
+      let firstPageSignature: string | undefined;
       let previousPage: { page: number; signature: string } | undefined;
 
       const fetchPage = async (pageNumber: number) => {
-        if (lifecycle.signal.aborted) {
-          throw new Error('GitLab client disconnected during todo poll.');
-        }
-        let resp: Response;
-        let rawText: string;
-        try {
-          resp = await request(
-            'GET',
-            `/todos?state=pending&per_page=${TODOS_PER_PAGE}&page=${pageNumber}`,
-          );
-          rawText = await resp.text();
-        } catch (error) {
-          throw new Error(
-            redactSecret(
-              `GitLab todo poll failed on page ${pageNumber}: ${String(error)}`,
+        let retries = 0;
+        while (true) {
+          if (lifecycle.signal.aborted) {
+            throw new Error('GitLab client disconnected during todo poll.');
+          }
+          let resp: Response;
+          let rawText: string;
+          try {
+            resp = await request(
+              'GET',
+              `/todos?state=pending&per_page=${TODOS_PER_PAGE}&page=${pageNumber}`,
+            );
+            rawText = await resp.text();
+          } catch (error) {
+            throw new Error(
+              redactSecret(
+                `GitLab todo poll failed on page ${pageNumber}: ${String(error)}`,
+                settings.token,
+              ),
+            );
+          }
+          if (resp.status === 429) {
+            if (retries >= MAX_TODO_PAGE_RETRIES) {
+              throw makeFailure(
+                `GitLab todo poll answered HTTP 429 on page ${pageNumber}.`,
+                false,
+                settings.token,
+                429,
+              );
+            }
+            retries += 1;
+            try {
+              await waitForGitlabRetry(todoRetryWaitMs(resp), lifecycle.signal);
+            } catch (error) {
+              throw new Error(redactSecret(String(error), settings.token));
+            }
+            continue;
+          }
+          if (!resp.ok) {
+            throw makeFailure(
+              `GitLab todo poll answered HTTP ${resp.status} on page ${pageNumber}.`,
+              false,
               settings.token,
-            ),
-          );
+              resp.status,
+            );
+          }
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(rawText);
+          } catch {
+            throw new Error(
+              `GitLab todo poll returned invalid JSON on page ${pageNumber}.`,
+            );
+          }
+          if (!Array.isArray(parsed)) {
+            throw new Error(
+              `GitLab todo poll did not return an array on page ${pageNumber}.`,
+            );
+          }
+          return { resp, items: parsed };
         }
-        if (!resp.ok) {
-          throw makeFailure(
-            `GitLab todo poll answered HTTP ${resp.status} on page ${pageNumber}.`,
-            false,
-            settings.token,
-            resp.status,
-          );
-        }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(rawText);
-        } catch {
-          throw new Error(
-            `GitLab todo poll returned invalid JSON on page ${pageNumber}.`,
-          );
-        }
-        if (!Array.isArray(parsed)) {
-          throw new Error(
-            `GitLab todo poll did not return an array on page ${pageNumber}.`,
-          );
-        }
-        return { resp, items: parsed };
       };
 
       while (true) {
@@ -306,6 +379,7 @@ export async function createManagedGitlabClient(
           );
         }
         seenPageSignatures.add(signature);
+        if (page === 1) firstPageSignature = signature;
         if (previousPage) {
           const { items: verifyItems } = await fetchPage(previousPage.page);
           if (todoPageSignature(verifyItems) !== previousPage.signature) {
@@ -344,6 +418,14 @@ export async function createManagedGitlabClient(
         page = nextPage;
       }
 
+      if (previousPage) {
+        const { items: verifyFirstItems } = await fetchPage(1);
+        if (todoPageSignature(verifyFirstItems) !== firstPageSignature) {
+          throw new Error(
+            'GitLab todo poll observed a changing pending list on page 1 during pagination; retrying next poll.',
+          );
+        }
+      }
       return todos;
     },
 

@@ -433,6 +433,179 @@ describe('ManagedGitlabAdapter real HTTP regressions', () => {
     await adapter.disconnect();
   });
 
+  it('rechecks the first page at the end when a remove and an add cancel at page boundaries', async () => {
+    let todos: GitlabTodo[] = [];
+    let mutationStage = 0;
+    const pageRequestCounts: Record<number, number> = { 1: 0, 2: 0, 3: 0 };
+    const markedDone: number[] = [];
+    const baseUrl = await startGitlab((req, res) => {
+      if (req.method === 'GET' && req.url === '/api/v4/user') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 1, username: 'qwen-bot' }));
+        return;
+      }
+      if (req.method === 'GET' && req.url.startsWith('/api/v4/todos?')) {
+        const url = new URL(req.url, 'https://gitlab.invalid');
+        const page = Number(url.searchParams.get('page'));
+        pageRequestCounts[page] = (pageRequestCounts[page] ?? 0) + 1;
+        const isRemovePoint =
+          page === 1 && pageRequestCounts[1] === 2 && mutationStage === 0;
+        const isAddPoint =
+          page === 2 && pageRequestCounts[2] === 2 && mutationStage === 0;
+        if (isAddPoint) {
+          todos = [...todos, makeTodo(203)];
+          mutationStage = 1;
+        }
+        const sorted = [...todos].sort((a, b) => b.id - a.id);
+        const slice = sorted.slice((page - 1) * 100, page * 100);
+        const hasNext = sorted.length > page * 100;
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'x-next-page': hasNext ? String(page + 1) : '',
+        });
+        res.end(JSON.stringify(slice));
+        if (isRemovePoint) {
+          todos = todos.filter((todo) => todo.id !== 202);
+        }
+        return;
+      }
+      const doneMatch = /^\/api\/v4\/todos\/(\d+)\/mark_as_done$/.exec(req.url);
+      if (req.method === 'POST' && doneMatch) {
+        const id = Number(doneMatch[1]);
+        markedDone.push(id);
+        todos = todos.filter((todo) => todo.id !== id);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id, state: 'done' }));
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({ message: `unexpected ${req.method} ${req.url}` }),
+      );
+    });
+
+    const plane = new ControlPlane();
+    const logs: string[] = [];
+    const adapter = createAdapter(baseUrl, plane, logs);
+    await adapter.connect();
+    await adapter.tick();
+    pageRequestCounts[1] = 0;
+    pageRequestCounts[2] = 0;
+    pageRequestCounts[3] = 0;
+
+    todos = Array.from({ length: 202 }, (_, i) => makeTodo(i + 1));
+    await adapter.tick();
+    expect(plane.admitted).toHaveLength(0);
+    expect(markedDone).toEqual([]);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor.lastTodoId,
+    ).toBe(0);
+    expect(
+      logs.some(
+        (line) =>
+          line.includes('changing pending list') && line.includes('page 1'),
+      ),
+    ).toBe(true);
+
+    for (let i = 0; i < 10 && plane.admitted.length < 202; i++) {
+      await adapter.tick();
+    }
+    const admittedIds = plane.admitted.map((event) => event.platformEventId);
+    expect(admittedIds).toEqual([
+      ...Array.from({ length: 201 }, (_, i) => `gitlab:todo:${i + 1}`),
+      'gitlab:todo:203',
+    ]);
+    expect(admittedIds.filter((id) => id === 'gitlab:todo:2')).toHaveLength(1);
+    expect(admittedIds.filter((id) => id === 'gitlab:todo:203')).toHaveLength(
+      1,
+    );
+    expect(markedDone).not.toContain(202);
+    await adapter.disconnect();
+  });
+
+  it('retries a rate-limited page within the scan and holds the cursor when 429 persists', async () => {
+    let todos: GitlabTodo[] = [];
+    let rateLimitPage2 = false;
+    let page2Attempts = 0;
+    const markedDone: number[] = [];
+    const baseUrl = await startGitlab((req, res) => {
+      if (req.method === 'GET' && req.url === '/api/v4/user') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 1, username: 'qwen-bot' }));
+        return;
+      }
+      if (req.method === 'GET' && req.url.startsWith('/api/v4/todos?')) {
+        const url = new URL(req.url, 'https://gitlab.invalid');
+        const page = Number(url.searchParams.get('page'));
+        if (page === 2) {
+          page2Attempts += 1;
+          if (rateLimitPage2) {
+            res.writeHead(429, {
+              'content-type': 'application/json',
+              'retry-after': '0',
+            });
+            res.end(JSON.stringify({ message: 'Too Many Requests' }));
+            return;
+          }
+        }
+        const sorted = [...todos].sort((a, b) => b.id - a.id);
+        const slice = sorted.slice((page - 1) * 100, page * 100);
+        const hasNext = sorted.length > page * 100;
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'x-next-page': hasNext ? String(page + 1) : '',
+        });
+        res.end(JSON.stringify(slice));
+        return;
+      }
+      const doneMatch = /^\/api\/v4\/todos\/(\d+)\/mark_as_done$/.exec(req.url);
+      if (req.method === 'POST' && doneMatch) {
+        const id = Number(doneMatch[1]);
+        markedDone.push(id);
+        todos = todos.filter((todo) => todo.id !== id);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id, state: 'done' }));
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({ message: `unexpected ${req.method} ${req.url}` }),
+      );
+    });
+
+    const plane = new ControlPlane();
+    const logs: string[] = [];
+    const adapter = createAdapter(baseUrl, plane, logs);
+    await adapter.connect();
+    await adapter.tick(); // initialize cursor on empty list
+
+    todos = Array.from({ length: 101 }, (_, i) => makeTodo(i + 1));
+    rateLimitPage2 = true;
+    await adapter.tick();
+    expect(plane.admitted).toHaveLength(0);
+    expect(markedDone).toEqual([]);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor.lastTodoId,
+    ).toBe(0);
+    expect(page2Attempts).toBe(6);
+    expect(
+      logs.some(
+        (line) => line.includes('todo poll failed') && line.includes('429'),
+      ),
+    ).toBe(true);
+
+    rateLimitPage2 = false;
+    await adapter.tick();
+    expect(plane.admitted.map((event) => event.platformEventId)).toEqual(
+      Array.from({ length: 32 }, (_, i) => `gitlab:todo:${i + 1}`),
+    );
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor.lastTodoId,
+    ).toBe(32);
+    expect(page2Attempts).toBe(7);
+    await adapter.disconnect();
+  });
+
   it('continues past 100 pages for a 10,000-todo backlog and admits one new mention', async () => {
     let todos: GitlabTodo[] = Array.from({ length: 10_000 }, (_, i) =>
       makeTodo(i + 1),

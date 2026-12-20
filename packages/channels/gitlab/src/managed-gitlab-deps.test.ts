@@ -359,6 +359,7 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
       '/api/v4/todos?state=pending&per_page=100&page=1',
       '/api/v4/todos?state=pending&per_page=100&page=2',
       '/api/v4/todos?state=pending&per_page=100&page=1',
+      '/api/v4/todos?state=pending&per_page=100&page=1',
     ]);
   });
 
@@ -455,7 +456,135 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
     expect(todos.at(-1)?.id).toBe(1);
     expect(requestedPages).toContain(101);
     expect(requestedPages.filter((page) => page === 101)).toHaveLength(1);
-    expect(requestedPages.filter((page) => page === 1)).toHaveLength(2);
+    expect(requestedPages.filter((page) => page === 1)).toHaveLength(3);
+  });
+
+  it('retries a 429 page after Retry-After and still returns the full scan', async () => {
+    const page1 = Array.from({ length: 100 }, (_, i) => ({ id: 101 - i }));
+    let page2Calls = 0;
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        return { status: 200, body: page1, headers: { 'x-next-page': '2' } };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        page2Calls += 1;
+        if (page2Calls === 1) {
+          return {
+            status: 429,
+            body: { message: 'Too Many Requests' },
+            headers: { 'retry-after': '1' },
+          };
+        }
+        return {
+          status: 200,
+          body: [{ id: 1 }],
+          headers: { 'x-next-page': '' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    const startedAt = Date.now();
+    const todos = await client.listPendingTodos();
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900);
+    expect(todos.map((todo) => todo.id)).toEqual([
+      ...page1.map((todo) => todo.id),
+      1,
+    ]);
+    expect(page2Calls).toBe(2);
+  });
+
+  it('honors RateLimit-Reset when Retry-After is absent', async () => {
+    let page2Calls = 0;
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        return {
+          status: 200,
+          body: [{ id: 2 }],
+          headers: { 'x-next-page': '2' },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        page2Calls += 1;
+        if (page2Calls === 1) {
+          return {
+            status: 429,
+            body: { message: 'Too Many Requests' },
+            headers: { 'ratelimit-reset': '0' },
+          };
+        }
+        return {
+          status: 200,
+          body: [{ id: 1 }],
+          headers: { 'x-next-page': '' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    const todos = await client.listPendingTodos();
+    expect(todos.map((todo) => todo.id)).toEqual([2, 1]);
+    expect(page2Calls).toBe(2);
+  });
+
+  it('gives up on persistent 429 without returning partial pages', async () => {
+    let page2Calls = 0;
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        return {
+          status: 200,
+          body: [{ id: 2 }],
+          headers: { 'x-next-page': '2' },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        page2Calls += 1;
+        return {
+          status: 429,
+          body: { message: 'Too Many Requests' },
+          headers: { 'retry-after': '0' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toMatchObject({
+      definitive: false,
+      status: 429,
+    });
+    expect(page2Calls).toBe(6);
+  });
+
+  it('cancels an in-progress 429 retry wait on disconnect', async () => {
+    let page2Calls = 0;
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        return {
+          status: 200,
+          body: [{ id: 2 }],
+          headers: { 'x-next-page': '2' },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        page2Calls += 1;
+        return {
+          status: 429,
+          body: { message: 'Too Many Requests' },
+          headers: { 'retry-after': '30' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    const pending = client.listPendingTodos();
+    const deadline = Date.now() + 2000;
+    while (page2Calls === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    expect(page2Calls).toBe(1);
+    client.disconnect();
+    await expect(pending).rejects.toThrow(/disconnected|todo poll failed/);
+    expect(page2Calls).toBe(1);
   });
 
   it('aborts a repeating page that makes no pagination progress', async () => {
