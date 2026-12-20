@@ -107,6 +107,7 @@ export interface UserAutoMemoryMetadata {
   updatedAt: string;
   lastDreamAt?: string;
   lastAttemptAt?: string;
+  batchRound?: number;
   dirtyMutations: number;
   status: UserAutoMemoryDreamStatus;
   pendingReason?: 'dirty_mutations' | 'document_limit';

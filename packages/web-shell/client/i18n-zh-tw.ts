@@ -3057,6 +3057,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPr': (v) => `拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `拉取請求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 個）`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `在 GitHub 上開啟拉取請求 #${v?.number ?? ''}`,
   'sidebar.sessionPrStateDraft': '草稿',
   'sidebar.sessionPrStateMerged': '已合入',
   'sidebar.sessionPrStateClosed': '已關閉',
@@ -4587,6 +4589,9 @@ export const ZH_TW: Record<string, MessageValue> = {
     `顯示其餘 ${v?.count ?? 0} 項 · ${v?.duration ?? ''}`,
   'tokenUsage.showFewer': '收起',
   'tokenUsage.approvalTimeNote': '工具耗時包含等待核准的時間。',
+  'tokenUsage.executionOnlyTimeNote':
+    '工具耗時僅統計執行階段，不含等待核准的時間。',
+  'tokenUsage.toolTimingPartialNote': '工具耗時僅涵蓋部分已記錄的工具執行。',
   'tokenUsage.excludedTime': '未計入的工具耗時',
   'tokenUsage.overlapTime': (v) => `重疊：${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `未歸類：${v?.duration ?? ''}`,
@@ -4630,6 +4635,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.toolTimeUnavailable': '此後端不提供工具耗時。',
   'tokenUsage.allModels': '全部模型',
   'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.otherTools': '其他工具',
+  'tokenUsage.timelineSetupQueue': '準備與排隊',
+  'tokenUsage.timelineApprovalWait': '等待核准',
+  'tokenUsage.timelineModelHook': 'Hook 呼叫',
+  'tokenUsage.timelineModelCompression': '上下文壓縮',
+  'tokenUsage.timelineChildAgent': '子智慧體',
+  'tokenUsage.timelineWorkflow': '工作流程',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `快取：${v?.count ?? 0}（已統計 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>

@@ -852,7 +852,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // ae885622fe4a row plus this PR measures 2,180,125 injected JS bytes on Node
 // 26.12.1 (component CSS 2,019,375), +8 over the 2,180,117 row above.
 // Re-track with the same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_125;
+// Merging main a7d7e77e7f3d (206 files: #21232 bounded user dream batches
+// and safe archive, #21430 autofix pre-compression guard and PR automation
+// settings card, #21416 transcript index cache, #21517 DingTalk OAuth,
+// #21243 Managed usage/tool timing, #21433 PR decision console and
+// sandboxed verification verdicts, sdk v0.1.58 release) onto the
+// bef8ee562efc row plus this PR measures 2,180,494 injected JS bytes on
+// Node 26.12.1 (component CSS 2,019,701), +369 over the 2,180,125 row above.
+// Re-track with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_494;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

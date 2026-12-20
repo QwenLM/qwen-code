@@ -105,4 +105,6 @@ export const AR: Messages = {
   'user.sentFromParentWorkspace': (v) =>
     `الجلسة الأصل · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentFromByPerson': 'أرسلها شخص',
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `فتح طلب السحب #${v?.number ?? ''} على GitHub`,
 };

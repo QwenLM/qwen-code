@@ -399,6 +399,10 @@ import {
   SessionPrHeaderStatus,
   useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
+import {
+  PrConsoleOpenerContext,
+  type PrConsoleOpenRequest,
+} from './components/SessionPrBadge';
 import { useHostSessionPrRefreshFactory } from './components/sidebar/session-pr-refresh';
 import {
   restoreSessionStatusSummary,
@@ -11311,6 +11315,8 @@ export function App({
         gitCwd?: string;
         gitSessionId?: string;
         view: GitDialogView;
+        initialPrNumber?: number;
+        initialPrUrl?: string;
       }
     | undefined
   >(undefined);
@@ -15391,6 +15397,22 @@ export function App({
       view: 'prs',
     });
   }, [gitDiffWorkspaceCwd, sessionWorktree?.path]);
+  const openPrDecisionConsole = useCallback(
+    (request: PrConsoleOpenRequest): boolean => {
+      const workspaceCwd = request.workspaceCwd ?? gitDiffWorkspaceCwd;
+      if (!workspaceCwd || !gitHubPrsSupported) return false;
+      setGitDialog({
+        workspaceCwd,
+        gitCwd: request.gitCwd,
+        gitSessionId: request.gitSessionId,
+        view: 'prs',
+        initialPrNumber: request.number,
+        initialPrUrl: request.url,
+      });
+      return true;
+    },
+    [gitDiffWorkspaceCwd, gitHubPrsSupported],
+  );
   const sidebarGitCwd = (cwd: string) =>
     cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined;
   const prsHandler =
@@ -28195,6 +28217,10 @@ export function App({
           >
           <ArrowKeyHistoryProvider disabledByHost={disableArrowKeyHistory}>
           <FontScaleProvider>
+          {/* prettier-ignore */}
+          <PrConsoleOpenerContext.Provider
+            value={projectFeaturesAvailable ? openPrDecisionConsole : undefined}
+          >
         <div
           ref={appRootRef}
           className={appClassName}
@@ -28349,6 +28375,8 @@ export function App({
               workspaceCwd={gitDialog.workspaceCwd}
               gitCwd={gitDialog.gitCwd}
               initialView={gitDialog.view}
+              initialPrNumber={gitDialog.initialPrNumber}
+              initialPrUrl={gitDialog.initialPrUrl}
               sessionId={gitDialog.gitSessionId ?? connection.sessionId}
               lockedWorkspaceCwd={lockedWorkspaceCwd}
               resolveSessionForWorkspace={resolveSessionForWorkspace}
@@ -31847,6 +31875,7 @@ export function App({
           </div>
           </GeneratedUiRuntimeProvider>
         </div>
+          </PrConsoleOpenerContext.Provider>
         <FontScaleRootSync rootRef={appRootRef} portalRoot={portalRoot} />
         </FontScaleProvider>
         </ArrowKeyHistoryProvider>
