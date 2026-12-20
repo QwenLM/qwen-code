@@ -33,7 +33,11 @@ import type {
   GenerateContentResponseUsageMetadata,
 } from '@google/genai';
 import { isDeepStrictEqual } from 'node:util';
-import { createUserContent, FinishReason } from './genai-compat.js';
+import {
+  createUserContent,
+  FinishReason,
+  GenerateContentResponse as ModelResponse,
+} from './genai-compat.js';
 import {
   finalizeToolResponses,
   enforceFunctionResponseBudget,
@@ -87,7 +91,7 @@ import {
   tryRecoverXmlToolCalls,
 } from './xml-tool-call-fallback.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
-import { StalledToolGuard } from './stalled-tool-guard.js';
+import { StalledToolError, StalledToolGuard } from './stalled-tool-guard.js';
 import { statusFilePathFor } from '../services/backgroundShellRegistry.js';
 import {
   ESTIMATE_CLAMP_OVERHEAD_PAD,
@@ -3700,7 +3704,8 @@ export class LlmChat {
     this.clearPendingPartialState();
 
     let compressionInfo: ChatCompressionInfo;
-    let stalledError: string | undefined;
+    let stalledError: StalledToolError | undefined;
+    let answerOnly = false;
     let requestContents: Content[];
     let userContentAdded = false;
     let manualPlanExitNoticeVersion: number | undefined;
@@ -4193,8 +4198,10 @@ export class LlmChat {
         const transcriptPath =
           !exactRoute &&
           !this.isForkedChat &&
-          userContent.parts?.length === 1 &&
-          getToolOutputProvenance(userContent.parts[0])?.approvalRequired &&
+          userContent.parts?.length &&
+          userContent.parts.every(
+            (part) => getToolOutputProvenance(part)?.approvalRequired,
+          ) &&
           getStartupContextLength(this.history, { includeCompressed: true }) >
             getStartupContextLength(this.history)
             ? await this.chatRecordingService?.getExistingTranscriptPath?.()
@@ -4207,13 +4214,27 @@ export class LlmChat {
               transcriptPath,
             );
         const recover = stall?.action === 'compact';
-        if (stall?.action === 'stop')
-          stalledError = `Stopped repeated tool calls after automatic compaction. ${stall.reason}`;
+        if (stall?.action === 'stop') {
+          stalledError = new StalledToolError(
+            `Stopped repeated tool calls after automatic compaction. ${stall.reason}`,
+          );
+          // The tool budget for this sequence is exhausted. Give the model one
+          // chance to answer without dispatching, retrying or replaying a tool.
+          answerOnly = true;
+          userContent.parts = [
+            ...(userContent.parts ?? []),
+            {
+              text: `<system-reminder>Tool use has ended for this turn. ${stall.reason} Answer the user's original request now from the available evidence. State any remaining blocker honestly. Do not call tools.</system-reminder>`,
+            },
+          ];
+        }
         const effectiveTokens = estimatePendingPrompt(userContent);
         const isHardTier = effectiveTokens >= hard;
+        if (isHardTier) answerOnly = false;
         const forceRescue =
           recover ||
           (!exactRoute &&
+            !stalledError &&
             isHardTier &&
             this.hardRescueFailureCount < MAX_CONSECUTIVE_FAILURES);
         const historyBeforeHardRescue = forceRescue
@@ -4312,7 +4333,9 @@ export class LlmChat {
               parts: [{ text: stall.continuation }],
             };
           } else {
-            stalledError = `Stopped repeated tool calls because automatic compaction could not recover. ${stall.reason}`;
+            stalledError = new StalledToolError(
+              `Stopped repeated tool calls because automatic compaction could not recover. ${stall.reason}`,
+            );
           }
         }
         if (
@@ -4604,7 +4627,13 @@ export class LlmChat {
         'Qwen Code is streaming a model response',
       );
       try {
-        if (stalledError) throw new Error(stalledError);
+        if (stalledError && !answerOnly) throw stalledError;
+        if (answerOnly) {
+          params = {
+            ...params,
+            config: { ...params.config, tools: [], toolConfig: undefined },
+          };
+        }
         // Surface a successful auto-compression to the caller as the first
         // event in the stream. Failed/skipped compaction attempts are silent.
         // Must be inside the try so that a consumer abandoning the stream
@@ -4854,9 +4883,10 @@ export class LlmChat {
                   promptTokensForClamp,
                   false,
                   onModelRequestDispatched,
-                  rateLimitRetryCount > 0,
+                  answerOnly || rateLimitRetryCount > 0,
                   onRetryProgress,
                   refreshRetryRoute,
+                  stalledError,
                 ),
               (retryInfo): StreamEvent => ({
                 type: StreamEventType.RETRY,
@@ -4929,6 +4959,7 @@ export class LlmChat {
 
             lastError = null;
             self.repetitiveToolCallsRecoveryBlocked = false;
+            if (answerOnly) return;
             // The merge itself now happens inside `processStreamResponse`,
             // which folds the prefix into the parts before it writes either
             // the JSONL record or the history turn (issue #8094). Merging
@@ -4941,6 +4972,7 @@ export class LlmChat {
             if (error instanceof LlmRequestPreparationError) throw error;
             lastError = error;
             if (params.config?.abortSignal?.aborted) throw error;
+            if (stalledError) throw error;
             if (
               options?.isSessionTurn &&
               !options.isExplicitRetry &&
@@ -6543,6 +6575,7 @@ export class LlmChat {
     singleAttempt = false,
     onHttpRetryProgress?: (retryInfo: RetryInfo) => void,
     refreshRetryRoute?: () => RefreshedRetryRoute | undefined,
+    stalledError?: StalledToolError,
   ): Promise<AsyncGenerator<GenerateContentResponse>> {
     requestContents = projectSessionReferenceHistory(
       requestContents,
@@ -6594,7 +6627,8 @@ export class LlmChat {
               onPreparedRequest.maxSnapshotBytes);
         await onPreparedRequest(
           overBudget ? prepared : structuredClone(prepared),
-          continuationInFlight ||
+          !!stalledError ||
+            continuationInFlight ||
             transportContinuationPrefix !== undefined ||
             hasImagePayloadReferences(this.history),
         );
@@ -6746,6 +6780,7 @@ export class LlmChat {
           authType: active.authType,
           extraRetryErrorCodes: active.retryErrorCodes,
         },
+        stalledError,
       );
     });
   }
@@ -7630,6 +7665,7 @@ export class LlmChat {
     acceptQuietToolResultCompletion = false,
     abortSignal?: AbortSignal,
     retryClassificationContext?: RetryErrorClassificationContext,
+    stalledError?: StalledToolError,
   ): AsyncGenerator<GenerateContentResponse> {
     // Collect ALL parts from the model response (including thoughts for recording)
     const allModelParts: Part[] = [];
@@ -7693,6 +7729,17 @@ export class LlmChat {
     try {
       for await (const chunk of streamResponse) {
         const preparations = getToolCallPreparations(chunk);
+        // A provider can still emit calls with an empty tool list. Stop before
+        // exposing a preparation, scheduling a call or recording an orphan.
+        if (
+          stalledError &&
+          (preparations.length ||
+            chunk.functionCalls?.length ||
+            chunk.candidates?.some((c) =>
+              c.content?.parts?.some((p) => p.functionCall),
+            ))
+        )
+          throw stalledError;
         if (preparations.length > 0) {
           setToolCallPreparations(
             chunk,
@@ -7922,7 +7969,10 @@ export class LlmChat {
           }
         }
 
+        // A final answer can still contain a split XML tool call. Publish the
+        // consolidated response only after checking the entire answer below.
         if (
+          !stalledError &&
           !taskNotificationSuppressedChunk &&
           (!chunk.candidates?.length ||
             preparations.length > 0 ||
@@ -7933,6 +7983,7 @@ export class LlmChat {
         }
       }
     } catch (e) {
+      if (e instanceof StalledToolError) throw e;
       streamError = e;
     } finally {
       // Cancellation can close the generator at a yield, skipping everything
@@ -8158,6 +8209,13 @@ export class LlmChat {
     // or stream-validation failure cannot dispatch a recovered call that
     // the retry path would then execute a second time.
     let recoveredChunk: GenerateContentResponse | null = null;
+    if (
+      stalledError &&
+      streamError === null &&
+      /^<(?:tool_call|function_calls)>/.test(contentText)
+    ) {
+      throw stalledError;
+    }
 
     // XML tool call fallback: some models (e.g. qwen3.8-max-preview in very
     // long contexts) occasionally emit tool calls as raw XML in the content
@@ -8172,6 +8230,7 @@ export class LlmChat {
     ) {
       const recovery = tryRecoverXmlToolCalls(contentText);
       if (recovery.recovered) {
+        if (stalledError) throw stalledError;
         hasToolCall = true;
         // recovery.remainingText is derived from the join of ALL
         // non-thought text parts (contentText excludes thought parts), so
@@ -8313,6 +8372,8 @@ export class LlmChat {
           'NO_FINISH_REASON',
         );
       }
+      if (stalledError && (!contentText || lacksVisibleToolResultProgress))
+        throw stalledError;
       if (lacksVisibleToolResultProgress) {
         const truncatedAtMaxTokens =
           deferredFinishReason === FinishReason.MAX_TOKENS;
@@ -8560,7 +8621,14 @@ export class LlmChat {
         : undefined;
     // Persist before these synthetic yields: the consumer may cancel and
     // close the generator immediately after receiving a tool call.
-    if (pendingProtocolChunk) yield pendingProtocolChunk;
+    if (stalledError) {
+      abortSignal?.throwIfAborted();
+      const answer = new ModelResponse();
+      answer.candidates = [
+        { content: { role: 'model', parts: acceptedTurnParts } },
+      ];
+      yield answer;
+    } else if (pendingProtocolChunk) yield pendingProtocolChunk;
     if (recoveredChunk) yield recoveredChunk;
     abortSignal?.throwIfAborted();
     if (deferredFinishReason) {

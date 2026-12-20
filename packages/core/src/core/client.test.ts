@@ -10119,6 +10119,24 @@ Other open files:
       expect(client['pendingMemoryPrefetch']).toBeUndefined();
     });
 
+    it('preserves a stalled-tool stop and cancels the pending prefetch', async () => {
+      const recallAborted = hangRecall();
+      installChat(noHistory());
+      const loop = {
+        type: LlmEventType.LoopDetected,
+        value: { loopType: LoopType.STALLED_TOOL_CALLS },
+      } as const;
+      mockTurnRunFn.mockImplementation(async function* () {
+        yield loop;
+        yield { type: LlmEventType.Content, value: 'unreachable' };
+      });
+      const events = await run([{ text: 'trigger a loop' }], 'stall', {
+        type: SendMessageType.UserQuery,
+      });
+      expect(events.at(-1)).toEqual(loop);
+      expect(recallAborted()).toBe(true);
+    });
+
     it('drops the pending calls when the tool-call cap halts the turn', async () => {
       const recallAborted = hangRecall();
       installChat(noHistory());

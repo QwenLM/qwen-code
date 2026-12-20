@@ -53,7 +53,8 @@ import {
   getThoughtText,
   type ThoughtSummary,
 } from '../utils/thoughtUtils.js';
-import type { LoopStopDetail, LoopType } from '../telemetry/types.js';
+import { type LoopStopDetail, LoopType } from '../telemetry/types.js';
+import { StalledToolError } from './stalled-tool-guard.js';
 import type {
   GoalSnapshotV2,
   GoalStateCause,
@@ -1079,6 +1080,13 @@ export class Turn {
         return;
       }
 
+      if (e instanceof StalledToolError) {
+        yield {
+          type: LlmEventType.LoopDetected,
+          value: { loopType: LoopType.STALLED_TOOL_CALLS },
+        };
+        return;
+      }
       const originalStatus = getErrorStatus(e);
       // Resolve against the raw caught error: toFriendlyError() below can
       // return a different Error that no longer carries the SDK's `.headers`,

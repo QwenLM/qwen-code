@@ -5,17 +5,22 @@
  */
 
 import type { Content } from '@google/genai';
-import { basename, dirname } from 'node:path';
+import { createHash } from 'node:crypto';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
 import { getToolOutputProvenance } from '../tools/tool-output-size.js';
+
+export class StalledToolError extends Error {}
 
 const reasons = {
   transcript:
     'This run cannot ask for permission to read the session transcript. Continue from the summary or explain which detail is unavailable. Do not retry the transcript lookup.',
   read: 'Repeated file reads returned only unchanged lines already seen at the same positions. Use the earlier evidence or identify the missing information.',
   search:
-    'Increasing the search limit returned the same complete matches. Use those matches or change the query.',
+    'Repeated searches returned no new matches. Use the earlier matches. Incomplete searches do not prove that there are no matches.',
+  lookup:
+    'Repeated reads and searches returned no new evidence. Use the earlier results or explain what is missing.',
   completed:
     'This background sleep has already completed. Use its final status and continue the task instead of polling it again.',
   wait: 'Starting a background sleep returns immediately. The same status keeps coming back. Wait for a meaningful event instead of launching more waits.',
@@ -34,6 +39,7 @@ type Decision =
 const WARNING_ROUNDS = 6;
 const RECOVERY_ROUNDS = 2;
 const POLL_INTERVAL_MS = 10_000;
+const SEARCH_HISTORY_LIMIT = 32;
 const READ_WINDOW =
   /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.\n\n---\n\n/;
 
@@ -69,6 +75,33 @@ function sleepStatus(
   }
 }
 
+// Compare local tool targets, never change what the permission system sees.
+// Do not resolve a parent traversal across a potentially symbolic link.
+function localPath(value: string): string;
+function localPath(value: unknown): string | undefined;
+function localPath(value: unknown): string | undefined {
+  if (typeof value !== 'string') return;
+  if (!isAbsolute(value) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value))
+    return value;
+  return resolve(value);
+}
+
+function targetsTranscript(
+  name: string,
+  args: Record<string, unknown>,
+  path: string,
+): boolean {
+  if (name === ToolNames.READ_FILE)
+    return localPath(args['file_path']) === path;
+  if (name !== ToolNames.GREP) return false;
+  const target = localPath(args['path']);
+  return (
+    (target === dirname(path) && args['glob'] === basename(path)) ||
+    (target === path &&
+      (args['glob'] === undefined || args['glob'] === basename(path)))
+  );
+}
+
 // Scope evidence to one live conversation turn. A batch earns at most one
 // strike, and only when every result supports the same conclusion.
 export class StalledToolGuard {
@@ -78,7 +111,12 @@ export class StalledToolGuard {
     { total: number; exact: boolean }
   >();
   private storedChars = 0;
-  private search?: { query: object; limit: number; output: string };
+  private readonly searches: Array<{
+    query: object;
+    evidence: string;
+    matched: boolean;
+  }> = [];
+  private transcript?: string;
   private waitStarted?: number;
   private sleep?: SleepLaunch;
   private lastStatusAt?: number;
@@ -97,7 +135,8 @@ export class StalledToolGuard {
     this.files.clear();
     this.extents.clear();
     this.storedChars = 0;
-    this.search = undefined;
+    this.searches.length = 0;
+    this.transcript = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
     this.lastStatusAt = undefined;
@@ -120,15 +159,36 @@ export class StalledToolGuard {
       this.reset();
       return;
     }
-    // Narration breaks the streak, but a narrated launch still identifies
-    // a running job whose polls must not count as ordinary file rereads.
-    const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
-    // Narrating a denied transcript lookup is neither progress nor a person's
-    // response, so that streak is the one thing the reset below must keep.
-    const narratedDenials =
-      hasText && this.pattern === 'transcript' ? this.rounds : undefined;
-    if (hasText) this.resetProgress();
     const byId = new Map(calls.map((call) => [call.id, call]));
+    if (byId.size !== calls.length) {
+      this.reset();
+      return;
+    }
+    // A refusal cannot become progress through narration or batching. Check
+    // the entire round before touching the streak, even for reordered results.
+    if (transcriptPath) {
+      const path = localPath(transcriptPath);
+      const denied = parts.every((part) => {
+        const result = part.functionResponse;
+        const call = byId.get(result?.id);
+        if (!result?.id || !call?.name || call.name !== result.name)
+          return false;
+        byId.delete(result.id);
+        return (
+          !result.parts?.length &&
+          result.response?.['error'] !== undefined &&
+          getToolOutputProvenance(part)?.approvalRequired &&
+          targetsTranscript(canonicalToolName(call.name), call.args ?? {}, path)
+        );
+      });
+      if (!denied || path !== this.transcript) this.reset();
+      if (!denied) return;
+      this.transcript = path;
+      return this.escalate('transcript', pending);
+    }
+    // Narrated launches still identify the job so ordinary polls stay exempt.
+    const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
+    if (hasText) this.resetProgress();
     const results: Array<Pattern | undefined> = [];
     for (const part of parts) {
       const result = part.functionResponse;
@@ -145,39 +205,22 @@ export class StalledToolGuard {
       byId.delete(result.id);
       const name = canonicalToolName(call.name);
       const args = call.args ?? {};
-      if (result.response?.['error'] !== undefined) {
-        if (
-          parts.length === 1 &&
-          transcriptPath &&
-          getToolOutputProvenance(part)?.approvalRequired &&
-          ((name === ToolNames.READ_FILE &&
-            args['file_path'] === transcriptPath) ||
-            (name === ToolNames.GREP &&
-              args['path'] === dirname(transcriptPath) &&
-              args['glob'] === basename(transcriptPath)))
-        ) {
-          if (narratedDenials !== undefined) {
-            this.pattern = 'transcript';
-            this.rounds = narratedDenials;
-          } else if (this.pattern !== 'transcript') this.reset();
-          results.push('transcript');
-          continue;
-        }
-        this.reset();
-        return;
-      }
       const output = result.response?.['output'];
-      if (typeof output !== 'string' || !output || output.length > 256_000) {
+      if (
+        result.response?.['error'] !== undefined ||
+        typeof output !== 'string' ||
+        !output ||
+        output.length > 256_000
+      ) {
         this.reset();
         return;
       }
       const now = Date.now();
       const started = this.waitStarted;
       this.waitStarted = undefined;
-      const sleep =
-        name === ToolNames.READ_FILE && args['file_path'] === this.sleep?.path
-          ? this.sleep
-          : undefined;
+      const file =
+        name === ToolNames.READ_FILE ? localPath(args['file_path']) : undefined;
+      const sleep = file && file === this.sleep?.path ? this.sleep : undefined;
       if (!sleep && this.status?.pattern === 'completed')
         this.status = undefined;
       if (
@@ -202,7 +245,7 @@ export class StalledToolGuard {
         }
         this.waitStarted = hasText ? undefined : now;
         const id = /^id: ([^\r\n]+)/m.exec(output)?.[1];
-        const path = /^status file: ([^\r\n]+)/m.exec(output)?.[1];
+        const path = localPath(/^status file: ([^\r\n]+)/m.exec(output)?.[1]);
         const description = args['description'];
         this.sleep =
           name === ToolNames.SHELL && id && path
@@ -270,32 +313,15 @@ export class StalledToolGuard {
         );
         this.lastStatusAt = next ? now : undefined;
         this.status = next;
-      } else if (
-        name === ToolNames.READ_FILE &&
-        typeof args['file_path'] === 'string' &&
-        !args['pages']
-      ) {
+      } else if (file && !args['pages']) {
         results.push(
-          this.read(args['file_path'], Number(args['offset'] ?? 0), output)
+          this.read(file, Number(args['offset'] ?? 0), output)
             ? 'read'
             : undefined,
         );
       } else if (name === ToolNames.GREP) {
-        const { limit, ...query } = args;
-        const prior = this.search;
-        this.search =
-          typeof limit === 'number' &&
-          !getToolOutputProvenance(part)?.truncated &&
-          /^Found \d+ match(?:es)? for pattern /.test(output) &&
-          !/lines? truncated\]|Search did not complete/.test(output)
-            ? { query, limit, output }
-            : undefined;
         results.push(
-          prior &&
-            this.search &&
-            this.search.limit > prior.limit &&
-            prior.output === output &&
-            isDeepStrictEqual(prior.query, query)
+          !getToolOutputProvenance(part)?.truncated && this.search(args, output)
             ? 'search'
             : undefined,
         );
@@ -304,18 +330,37 @@ export class StalledToolGuard {
         return;
       }
     }
-    const pattern = results[0];
-    if (!pattern || !results.every((p) => p === pattern)) {
-      this.rounds = 0;
-      this.pattern = undefined;
-      return;
+    const first = results[0];
+    if (first && results.every((p) => p === first))
+      return this.escalate(first, pending);
+    if (results.every((p) => p === 'read' || p === 'search'))
+      return this.escalate('lookup', pending);
+    this.rounds = 0;
+    this.pattern = undefined;
+    return;
+  }
+
+  private escalate(pattern: Pattern, pending: Content): Decision | undefined {
+    // Reordering the same evidence across read/search rounds is not progress.
+    const isLookup = (p?: Pattern) =>
+      p === 'read' || p === 'search' || p === 'lookup';
+    if (
+      pattern !== this.pattern &&
+      isLookup(pattern) &&
+      isLookup(this.pattern)
+    ) {
+      pattern = 'lookup';
     }
-    this.rounds = this.pattern === pattern ? this.rounds + 1 : 1;
+    this.rounds =
+      this.pattern === pattern ||
+      (pattern === 'lookup' && isLookup(this.pattern))
+        ? this.rounds + 1
+        : 1;
     this.pattern = pattern;
     const reason = reasons[pattern];
     if (this.rounds === (pattern === 'transcript' ? 1 : WARNING_ROUNDS)) {
       pending.parts = [
-        ...parts,
+        ...(pending.parts ?? []),
         {
           text: `<system-reminder>Tool calls are making no progress. ${reason}</system-reminder>`,
         },
@@ -339,6 +384,45 @@ export class StalledToolGuard {
     if (this.rounds >= WARNING_ROUNDS + 2 * RECOVERY_ROUNDS)
       return { action: 'stop', reason };
     return;
+  }
+
+  private search(args: Record<string, unknown>, output: string): boolean {
+    const { limit: _limit, glob: _glob, path, ...rest } = args;
+    const query = { ...rest, path: localPath(path) };
+    const header =
+      /^Found [1-9]\d* match(?:es)? for pattern [^\n]*\n---\n/.exec(output);
+    const matched = !!header;
+    let evidence: string;
+    if (header) {
+      if (
+        output.length === header[0].length ||
+        /lines? truncated\]|\[Search did not complete:/.test(output)
+      )
+        return false;
+      // Avoid retaining up to 32 full tool outputs beyond compaction.
+      evidence = createHash('sha256')
+        .update(output.slice(header[0].length))
+        .digest('hex');
+    } else if (output.startsWith('No matches found for pattern ')) {
+      evidence = 'empty';
+    } else if (output.startsWith('Search did not complete for pattern ')) {
+      evidence = 'incomplete';
+    } else {
+      return false;
+    }
+    // Empty or incomplete searches only contribute when the same target
+    // recurs around a positive search. Never infer absence from a failure.
+    const prior = this.searches.findIndex((s) =>
+      isDeepStrictEqual(s.query, query),
+    );
+    const repeated =
+      prior >= 0 &&
+      this.searches[prior].matched === matched &&
+      this.searches[prior].evidence === evidence &&
+      (matched || this.searches.slice(0, prior).some((s) => s.matched));
+    this.searches.unshift({ query, matched, evidence });
+    if (this.searches.length > SEARCH_HISTORY_LIMIT) this.searches.pop();
+    return repeated;
   }
 
   private read(path: string, offset: number, output: string): boolean {

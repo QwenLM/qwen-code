@@ -41,15 +41,9 @@ part of the current task history.
 
 ## When approval is unavailable
 
-Omit the hint when the tool registry excludes `grep_search`. A registered
-tool can still require approval. After a successful summary, if the scheduler
-cannot ask for that approval, the first denied lookup tells the model to
-continue from the summary. Three consecutive denied lookups stop the sequence
-without another compaction. Only a single read of the active transcript or
-a search with its exact directory and filename counts. Changing the line
-range or search pattern does not change that target. A different operation,
-a successful result or a response from a person breaks the streak. Interactive
-and host approval requests still follow the existing permission flow.
+Omit the hint when the registry excludes `grep_search`. After a successful summary, count one round only when every call targets the active transcript and every result is marked by the scheduler as unable to request confirmation. The first denial tells the model to use the summary. After three consecutive rounds, stop tool use without another compaction. If the context fits, give the model one chance to answer without tools.
+
+Read ranges, search patterns, call order and narration do not affect this decision. Ignore redundant separators and dot segments in local absolute paths. Do not expand parent traversal or symbolic links. A search must target the file itself or its directory and literal filename. A different target, a successful result or a person's response breaks the streak. Interactive and host confirmations retain their existing permission flow.
 
 ## Verification
 

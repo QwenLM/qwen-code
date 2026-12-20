@@ -15,6 +15,7 @@ import type { Config } from '../config/config.js';
 import { AuthType, type ContentGenerator } from './contentGenerator.js';
 import { LlmChat, StreamEventType, type StreamEvent } from './llm-chat.js';
 import { CompressionStatus } from './turn.js';
+import { attachToolOutputProvenance } from '../tools/tool-output-size.js';
 import { ChatCompressionService } from '../services/chatCompressionService.js';
 import {
   buildRepetitiveCompactionOptions,
@@ -259,6 +260,121 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     await expect(resolve()).resolves.toBe(path);
   });
 
+  it.each([
+    { answer: 'The summary lacks that detail.', outcome: 'text' },
+    { answer: '(request timeout)', outcome: 'upstream error' },
+    { answer: '', outcome: 'empty' },
+    { answer: '<tool_call>{"name":"read_file"}</tool_call>', outcome: 'tool' },
+  ])(
+    'counts denied batches once and handles a final answer with $outcome',
+    async ({ answer, outcome }) => {
+      const path = '/chat/current.jsonl';
+      const recorder = {
+        getExistingTranscriptPath: vi.fn(async () => path),
+        recordAssistantTurn: vi.fn(),
+      };
+      const tools = [{ functionDeclarations: [{ name: 'read_file' }] }];
+      const calls = (n: number) => [
+        {
+          id: 'read' + n,
+          name: 'read_file',
+          args: { file_path: '/chat/./current.jsonl', offset: n },
+        },
+        {
+          id: 'grep' + n,
+          name: 'grep_search',
+          args: { path: '/chat/', glob: 'current.jsonl', pattern: String(n) },
+        },
+      ];
+      const batch = (n: number) => [
+        { text: 'Checking the transcript.' },
+        ...calls(n).map((functionCall) => ({ functionCall })),
+      ];
+      chat = new LlmChat(
+        mockConfig,
+        { tools },
+        [
+          userText('Resume the prior task using the summary.'),
+          {
+            role: 'model',
+            parts: [{ text: 'Got it. Thanks for the additional context!' }],
+          },
+          userText('Recover the missing detail.'),
+          { role: 'model', parts: batch(0) },
+        ],
+        recorder as unknown as ConstructorParameters<typeof LlmChat>[3],
+      );
+      streamMock()
+        .mockResolvedValueOnce(streamOf(stopResponse(batch(1))))
+        .mockResolvedValueOnce(streamOf(stopResponse(batch(2))))
+        .mockResolvedValueOnce(streamOf(stopResponse([{ text: answer }])))
+        .mockResolvedValueOnce(streamOf(stopResponse([{ text: 'New turn.' }])));
+      for (let n = 0; n < 3; n++) {
+        const message = calls(n)
+          .reverse()
+          .flatMap(({ id, name }) =>
+            attachToolOutputProvenance(
+              [
+                {
+                  functionResponse: { id, name, response: { error: 'denied' } },
+                },
+              ],
+              {
+                callId: id,
+                toolName: name,
+                promptId: 'lookup',
+                toolType: 'native',
+                approvalRequired: true,
+              },
+            ),
+          );
+        const response = collect(
+          await chat.sendMessageStream('qwen3.7-plus', { message }, 'lookup'),
+        );
+        if (n === 2 && outcome !== 'text') {
+          if (outcome === 'upstream error') {
+            await expect(response).rejects.toMatchObject({
+              type: 'UPSTREAM_DEGRADED_RESPONSE',
+            });
+          } else {
+            await expect(response).rejects.toThrow(
+              'Stopped repeated tool calls',
+            );
+          }
+          expect(streamMock()).toHaveBeenCalledTimes(3);
+          return;
+        }
+        const events = await response;
+        if (n === 2) {
+          const text = events.flatMap((event) =>
+            event.type === StreamEventType.CHUNK && event.value.text
+              ? [event.value.text]
+              : [],
+          );
+          expect(text).toEqual(['The summary lacks that detail.']);
+        }
+      }
+      expect(recorder.getExistingTranscriptPath).toHaveBeenCalledTimes(3);
+      const requests = streamMock().mock.calls.map(([req]) => req);
+      expect(
+        JSON.stringify((requests[0].contents as Content[]).at(-1)),
+      ).toContain('Continue from the summary');
+      expect(requests[1].config?.tools).toEqual(tools);
+      expect(requests[2].config?.tools).toEqual([]);
+      expect(chat.getHistoryShallow().at(-1)?.parts?.[0]?.text).toBe(
+        'The summary lacks that detail.',
+      );
+      await collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'New question' },
+          'next',
+        ),
+      );
+      expect(streamMock().mock.calls[3][0].config?.tools).toEqual(tools);
+    },
+  );
+
   it('warns, folds one stalled sequence and stops continued sliding reads on successful replies', async () => {
     const checkpoint = vi.fn().mockResolvedValue(undefined);
     chat.setCompressionObserver(checkpoint);
@@ -320,7 +436,11 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
       }
     };
     await expect(run()).rejects.toThrow('Stopped repeated tool calls');
-    expect(requests).toHaveLength(12);
+    expect(requests).toHaveLength(13);
+    expect(streamMock().mock.calls.at(-1)?.[0].config?.tools).toEqual([]);
+    expect(JSON.stringify(requests.at(-1)?.at(-1))).toContain(
+      'Tool use has ended',
+    );
     expect(JSON.stringify(requests[8].at(-1))).toContain('unchanged lines');
     expect(summarize).toHaveBeenCalledTimes(1);
     expect(checkpoint).toHaveBeenCalledTimes(1);

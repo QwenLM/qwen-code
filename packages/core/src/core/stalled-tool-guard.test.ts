@@ -112,6 +112,46 @@ it('only stops consecutive unavailable approvals for this compacted transcript',
   expect(deny({ ...read, offset: 2, limit: 3 }, true, transcript)).toBe('stop');
 });
 
+it('requires every result to be a matching unavailable approval for the same live transcript', () => {
+  const guard = new StalledToolGuard();
+  const path = '/chat/a.jsonl';
+  const send = (other = path, active = path, approval = true) => {
+    const name = 'read_file';
+    const calls = [active, other].map((file_path, i) => ({
+      id: String(i),
+      name,
+      args: { file_path },
+    }));
+    const parts = calls.map(
+      ({ id }, i) =>
+        attachToolOutputProvenance(
+          [{ functionResponse: { id, name, response: { error: 'denied' } } }],
+          {
+            callId: id,
+            toolName: name,
+            promptId: 'test',
+            toolType: 'native',
+            approvalRequired: !i || approval ? true : undefined,
+          },
+        )[0],
+    );
+    return guard.observe(
+      { role: 'model', parts: calls.map((functionCall) => ({ functionCall })) },
+      { role: 'user', parts },
+      active,
+    )?.action;
+  };
+  expect(send()).toBe('warn');
+  expect(send('/chat/b.jsonl')).toBeUndefined();
+  expect(send()).toBe('warn');
+  expect(send(path, path, false)).toBeUndefined();
+  expect(send()).toBe('warn');
+  expect(send('/chat/child/../a.jsonl')).toBeUndefined();
+  expect(send()).toBe('warn');
+  expect(send()).toBeUndefined();
+  expect(send('/chat/b.jsonl', '/chat/b.jsonl')).toBe('warn');
+});
+
 it('escalates narrated denied transcript lookups until a result breaks it', () => {
   const guard = new StalledToolGuard();
   const transcript = '/chat/current.jsonl';
@@ -168,11 +208,62 @@ it('only counts growing limits for the same complete search', () => {
     );
   for (let i = 1; i < 12; i++)
     expect(grep(i, match + '\n---\n[1 line truncated] ...')).toBeUndefined();
+  for (let i = 1; i < 12; i++)
+    expect(
+      grep(i, match + '\n---\n[Search did not complete: partial results.]'),
+    ).toBeUndefined();
   for (let i = 1; i < 12; i++) expect(grep(i, match, true)).toBeUndefined();
   for (let i = 1; i < 12; i++) expect(grep(i, match + i)).toBeUndefined();
   const actions = Array.from({ length: 11 }, (_, i) => grep(20 + i));
   expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
   expect(grep(31, match + ' changed')).toBeUndefined();
+});
+
+it('bounds the alternating search cycle in #21548 without treating failures alone as repetition', () => {
+  const send = sequence();
+  const missing =
+    'Search did not complete for pattern "rule" in path "missing". No valid matches were returned.';
+  const empty =
+    'No matches found for pattern "rule" in the workspace directory.';
+  const grep = (path: string, glob: string, output: string) =>
+    send('grep_search', { pattern: 'rule', path, glob }, output);
+  for (let i = 0; i < 12; i++)
+    expect(grep('/missing', '*', missing)).toBeUndefined();
+  const cycle = (glob: string, line: string) => [
+    grep(
+      '/src',
+      glob,
+      `Found 1 match for pattern "rule" in path "/src" (filter: "${glob}"):\n---\n/src/a:1: ${line}`,
+    ),
+    grep('/skill', glob, empty),
+    grep('/memory', glob, missing),
+    grep('/memories', glob, missing),
+  ];
+  for (let i = 0; i < 5; i++)
+    expect(cycle('*', String(i)).filter(Boolean)).toEqual([]);
+  const actions = ['*.md', '*', '**/*'].flatMap((glob) => cycle(glob, 'rule'));
+  expect(actions.indexOf('warn')).toBe(6);
+  expect(actions.indexOf('compact')).toBe(8);
+  expect(actions.indexOf('stop')).toBe(10);
+  expect(cycle('**/*', 'new match')[0]).toBeUndefined();
+});
+
+it('does not reset a redundant lookup streak by switching between reads and searches', () => {
+  const send = sequence();
+  const actions = Array.from({ length: 12 }, (_, i) =>
+    i % 2
+      ? send(
+          'read_file',
+          { file_path: i % 4 === 1 ? '/src/./a' : '/src/a' },
+          'same',
+        )
+      : send(
+          'grep_search',
+          { pattern: 'same' },
+          'Found 1 match for pattern "same" in the workspace directory:\n---\n/src/a:1: same',
+        ),
+  );
+  expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
 });
 
 it('allows pagination and changes at already covered positions', () => {
