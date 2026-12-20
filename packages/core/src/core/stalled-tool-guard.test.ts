@@ -273,20 +273,28 @@ it('counts a complete search whose matches quote the renderer notices', () => {
   // renderer's own trailing notice may discard a search as incomplete.
   const truncated = '/src/a:1: [1 line truncated] ...';
   const incomplete = '/src/a:2: [Search did not complete: partial results.]';
-  const cycle = (body: string, tail = '') => {
+  const cycle = (body: string, tail = '', cut = false) => {
     const send = sequence();
     const output =
       'Found 2 matches for pattern "notice" in path "/src":\n---\n' +
       body +
       tail;
     return Array.from({ length: 11 }, () =>
-      send('grep_search', { pattern: 'notice', path: '/src' }, output),
+      send('grep_search', { pattern: 'notice', path: '/src' }, output, cut),
     ).filter(Boolean);
   };
   const escalated = ['warn', 'compact', 'stop'];
   expect(cycle(`${truncated}\n${incomplete}`)).toEqual(escalated);
   expect(cycle(`${incomplete}\n${truncated}`)).toEqual(escalated);
   expect(cycle(truncated, '\n---\n[1 line truncated] ...')).toEqual([]);
+  expect(
+    cycle(`${incomplete}\n/src/a:3: example ... [1 line truncated] ...`),
+  ).toEqual(escalated);
+  // grep's mid-line character cut quotes that same tail, so only the producer's
+  // own truncated flag can discard the search.
+  expect(
+    cycle('File: /src/a.ts\nL1: example...', ' [1 line truncated] ...', true),
+  ).toEqual([]);
 });
 
 it('bounds the alternating search cycle in #21548 without treating failures alone as repetition', () => {

@@ -43,11 +43,11 @@ const POLL_INTERVAL_MS = 10_000;
 const SEARCH_HISTORY_LIMIT = 32;
 const READ_WINDOW =
   /^Showing lines (\d+)-(\d+) of (at least )?(\d+) total lines\.\n\n---\n\n/;
-// Both search renderers append their notice to the trimmed output's end, so
-// only a trailing one marks a partial result. A matched line can end with that
-// text too, so the notice must open on a line break or grep's mid-line cut.
+// Both renderers append their notice after their own `---` rule, so only one
+// opening on that rule marks a partial result. A matched line can quote that
+// text, and grep's `...` mid-line cut already carries a truncated flag.
 const PARTIAL_SEARCH =
-  /(?:\n|\.\.\.) ?\[(?:\d+ lines? truncated\] \.\.\.|Search did not complete:[^\]]*\])$/;
+  /\n---\n ?\[(?:\d+ lines? truncated\] \.\.\.|Search did not complete:[^\]]*\])$/;
 
 type SleepLaunch = {
   id: string;
