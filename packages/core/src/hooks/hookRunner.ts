@@ -2195,9 +2195,7 @@ export class HookRunner {
     } else if (isBlockingError && eventName === HookEventName.PreToolUse) {
       // Keep the reason with the denial. Top-level reasons also include
       // messages from successful hooks after aggregation.
-      const hook = hookConfig.name
-        ? `Hook "${hookConfig.name}"`
-        : 'Command hook';
+      const hook = this.getMissingCommandLabel(hookConfig);
       output = {
         decision: 'deny',
         hookSpecificOutput: {

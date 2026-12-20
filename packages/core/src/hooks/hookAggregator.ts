@@ -242,6 +242,7 @@ export class HookAggregator {
     const merged: HookOutput = {};
     const reasons: string[] = [];
     const preCompactVetoReasons: string[] = [];
+    const preToolUseBlockReasons: string[] = [];
     const additionalContexts: string[] = [];
     const artifacts: unknown[] = [];
     let hasBlock = false;
@@ -269,6 +270,14 @@ export class HookAggregator {
             (value) => typeof value === 'string' && value.trim(),
           );
           if (reason) preCompactVetoReasons.push(reason);
+        } else if (
+          isPreToolUse &&
+          typeof output.reason === 'string' &&
+          output.reason.trim() &&
+          output.reason !==
+            output.hookSpecificOutput?.['permissionDecisionReason']
+        ) {
+          preToolUseBlockReasons.push(output.reason);
         }
       }
 
@@ -410,6 +419,11 @@ export class HookAggregator {
     ) {
       hookSpecificOutput['permissionDecision'] = winningPermissionDecision;
       if (winningPermissionReasons.length > 0) {
+        // Permission reasons take priority over merged.reason. Keep sibling
+        // blocks visible without including messages from successful hooks.
+        if (winningPermissionDecision === 'deny') {
+          winningPermissionReasons.push(...preToolUseBlockReasons);
+        }
         hookSpecificOutput['permissionDecisionReason'] =
           winningPermissionReasons.join('\n');
       }

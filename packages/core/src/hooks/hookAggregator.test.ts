@@ -1106,60 +1106,80 @@ describe('HookAggregator', () => {
       expect(finalOutput.isDenied()).toBe(true);
     });
 
+    const commandResult = (
+      exitCode: number,
+      stdout: string,
+      stderr = '',
+      name?: string,
+    ) =>
+      new HookRunner().commandResult(
+        { type: HookType.Command, command: 'check', name },
+        HookEventName.PreToolUse,
+        stdout,
+        stderr,
+        exitCode,
+        0,
+      );
+
+    const denialReason = (...results: HookExecutionResult[]) => {
+      const { finalOutput } = aggregator.aggregateResults(
+        results,
+        HookEventName.PreToolUse,
+      );
+      const output = finalOutput as PreToolUseHookOutput;
+      expect(output.isDenied()).toBe(true);
+      return output.getPermissionDecisionReason();
+    };
+
     it.each(['', 'guard blocked'])(
       'keeps a PreToolUse exit 2 over an allow in either order (stderr: "%s")',
       (stderr) => {
-        const runner = new HookRunner();
-        const event = HookEventName.PreToolUse;
-        const command = { type: HookType.Command, command: 'check' } as const;
         const allow = JSON.stringify(preToolUseOutput('allow', 'approved'));
-        const blocked = runner.commandResult(
-          command,
-          event,
-          allow,
-          stderr,
-          2,
-          0,
-        );
-        const allowed = runner.commandResult(command, event, allow, '', 0, 0);
+        const blocked = commandResult(2, allow, stderr);
+        const allowed = commandResult(0, allow);
 
-        for (const results of [
-          [blocked],
-          [blocked, allowed],
-          [allowed, blocked],
-        ]) {
-          const { finalOutput } = aggregator.aggregateResults(results, event);
-          expect(isBlockingHookOutput(event, finalOutput ?? {})).toBe(true);
-        }
+        const reason = stderr || 'Command hook blocked with exit code 2';
+        expect(denialReason(blocked)).toBe(reason);
+        expect(denialReason(blocked, allowed)).toBe(reason);
+        expect(denialReason(allowed, blocked)).toBe(reason);
       },
     );
 
     it.each([
-      [undefined, '', 'Command hook blocked with exit code 2'],
-      ['guard', '  ', 'Hook "guard" blocked with exit code 2'],
-    ])('keeps the silent exit-2 reason for hook %s', (name, stderr, reason) => {
-      const runner = new HookRunner();
-      const event = HookEventName.PreToolUse;
-      const command = { type: HookType.Command, command: 'check' } as const;
-      const blocked = runner.commandResult(
-        { ...command, name },
-        event,
+      [undefined, '', 'Command hook'],
+      ['guard', '  ', 'Hook "guard"'],
+      ['\x1b[31m\n\t', '', 'Command hook'],
+      [
+        '\x1b[31mred\n' + 'x'.repeat(120),
         '',
-        stderr,
-        2,
-        0,
-      );
-      const allowed = runner.commandResult(command, event, 'ok', '', 0, 0);
+        'Hook "red ' + 'x'.repeat(93) + '..."',
+      ],
+    ])('keeps the silent exit-2 reason for hook %s', (name, stderr, label) => {
+      const blocked = commandResult(2, '', stderr, name);
+      const allowed = commandResult(0, 'ok');
 
+      const reason = label + ' blocked with exit code 2';
+      expect(denialReason(blocked)).toBe(reason);
+      expect(denialReason(blocked, allowed)).toBe(reason);
+      expect(denialReason(allowed, blocked)).toBe(reason);
+    });
+
+    it('keeps the other denial reason alongside a silent exit 2 in either order', () => {
+      const silent = commandResult(2, '');
+      const explicit = commandResult(2, '', 'Blocked by policy');
+      const allowed = commandResult(0, 'ok');
       for (const results of [
-        [blocked, allowed],
-        [allowed, blocked],
-        [blocked],
+        [silent, explicit, allowed],
+        [explicit, allowed, silent],
       ]) {
-        const { finalOutput } = aggregator.aggregateResults(results, event);
-        const output = finalOutput as PreToolUseHookOutput;
-        expect(output.isDenied()).toBe(true);
-        expect(output.getPermissionDecisionReason()).toBe(reason);
+        expect(
+          denialReason(...results)
+            ?.split('\n')
+            .sort(),
+        ).toEqual([
+          'Blocked by policy',
+          'Command hook blocked with exit code 2',
+        ]);
       }
     });
 
