@@ -207,9 +207,103 @@ describe('Managed shared GitHub PR UI', () => {
       prButton!.click();
     });
 
-    expect(githubPrs.listWorkspacePrFiles).toHaveBeenCalledWith('ws-1', 88, {
-      clientId: 'client-1',
-    });
+    expect(githubPrs.listWorkspacePrFiles).toHaveBeenCalledWith(
+      'ws-1',
+      88,
+      { clientId: 'client-1' },
+      '.',
+    );
+    expect(githubPrs.listWorkspacePrs).toHaveBeenCalledWith(
+      'ws-1',
+      expect.anything(),
+      '.',
+    );
     expect(portal.textContent).toContain('src/shared.ts');
+  });
+
+  it('passes the workspace cwdRelative through the workspace PR list and files', async () => {
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        truncated: false,
+        fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+        limit: 30,
+        pullRequests: [
+          {
+            number: 88,
+            title: 'Subdirectory workspace PR',
+            url: 'https://github.com/org/repo/pull/88',
+            state: 'open',
+            headRefName: 'feat/subdir',
+            baseRefName: 'main',
+            author: 'alice',
+            updatedAt: Math.floor(Date.parse('2026-12-19T08:00:00Z') / 1000),
+            reviewDecision: null,
+            checks: 'passing',
+          },
+        ],
+      }),
+      resolveWorkspacePr: vi.fn(),
+      listWorkspacePrFiles: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        files: [{ path: 'sub/file.ts', additions: 1, deletions: 0 }],
+        additions: 1,
+        deletions: 0,
+        hiddenCount: 0,
+        headSha: 'abc123',
+      }),
+      getCredentialStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws-1',
+        configured: true,
+        source: 'local_gh',
+        host: null,
+        localGhFallbackEnabled: true,
+      }),
+      setCredential: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              cwdRelative="project"
+              clientId="client-1"
+              sessions={[makeSession()]}
+              onClose={vi.fn()}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    expect(githubPrs.listWorkspacePrs).toHaveBeenCalledWith(
+      'ws-1',
+      expect.anything(),
+      'project',
+    );
+    const prButton = portal.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-row-88"]',
+    );
+    expect(prButton).not.toBeNull();
+    await act(async () => {
+      prButton!.click();
+    });
+    expect(githubPrs.listWorkspacePrFiles).toHaveBeenCalledWith(
+      'ws-1',
+      88,
+      { clientId: 'client-1' },
+      'project',
+    );
   });
 });

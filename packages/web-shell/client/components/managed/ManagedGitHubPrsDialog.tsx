@@ -44,6 +44,7 @@ export function ManagedGitHubPrsDialog({
   githubPrs,
   workspaceId,
   workspaceLabel,
+  cwdRelative = '.',
   clientId,
   sessions,
   onOpenSession,
@@ -52,6 +53,7 @@ export function ManagedGitHubPrsDialog({
   githubPrs: NonNullable<ManagedAgentProvider['githubPrs']>;
   workspaceId: string;
   workspaceLabel: string;
+  cwdRelative?: string;
   clientId: string;
   sessions: readonly ManagedAgentSessionSummary[];
   onOpenSession?: (sessionId: string, workspaceId?: string) => void;
@@ -110,14 +112,19 @@ export function ManagedGitHubPrsDialog({
   const adapter = useMemo<GitHubPrsAdapter>(
     () => ({
       listPullRequests: (query) =>
-        githubPrs.listWorkspacePrs(workspaceId, query),
+        githubPrs.listWorkspacePrs(workspaceId, query, cwdRelative),
       listPullRequestFiles: (prNumber) =>
-        githubPrs.listWorkspacePrFiles(workspaceId, prNumber, { clientId }),
+        githubPrs.listWorkspacePrFiles(
+          workspaceId,
+          prNumber,
+          { clientId },
+          cwdRelative,
+        ),
       supportsRefresh: true,
       readOnly: true,
       linkedSessionsByPrUrl,
     }),
-    [clientId, githubPrs, linkedSessionsByPrUrl, workspaceId],
+    [clientId, cwdRelative, githubPrs, linkedSessionsByPrUrl, workspaceId],
   );
 
   const handleSaveToken = async () => {

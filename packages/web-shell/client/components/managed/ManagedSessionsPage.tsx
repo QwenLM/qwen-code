@@ -1072,6 +1072,7 @@ function ManagedSessionsContent({
   const [githubPrsWorkspace, setGithubPrsWorkspace] = useState<{
     workspaceId: string;
     label: string;
+    cwdRelative?: string;
   }>();
   const [bindPrTarget, setBindPrTarget] =
     useState<ManagedAgentSessionSummary>();
@@ -3088,8 +3089,8 @@ function ManagedSessionsContent({
           }
           onOpenGitHubPrs={
             interactive && provider.githubPrs
-              ? (workspaceId, label) =>
-                  setGithubPrsWorkspace({ workspaceId, label })
+              ? (workspaceId, label, cwdRelative) =>
+                  setGithubPrsWorkspace({ workspaceId, label, cwdRelative })
               : undefined
           }
         />
@@ -4624,6 +4625,7 @@ function ManagedSessionsContent({
               githubPrs={provider.githubPrs}
               workspaceId={githubPrsWorkspace.workspaceId}
               workspaceLabel={githubPrsWorkspace.label}
+              cwdRelative={githubPrsWorkspace.cwdRelative}
               clientId={clientId}
               sessions={lifecycleSummaries}
               onOpenSession={openSession}

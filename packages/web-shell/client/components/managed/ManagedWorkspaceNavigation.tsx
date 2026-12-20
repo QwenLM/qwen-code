@@ -53,7 +53,11 @@ export function ManagedWorkspaceNavigation({
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onWorkspacesChange?: (workspaces: ManagedAgentWorkspace[]) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
-  onOpenGitHubPrs?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenGitHubPrs?: (
+    workspaceId: string,
+    workspaceLabel: string,
+    cwdRelative?: string,
+  ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
@@ -210,6 +214,7 @@ export function ManagedWorkspaceNavigation({
               Boolean(provider.workspaceArtifacts) &&
               Boolean(provider.toolResults)
             }
+            cwdRelative={group.workspace?.defaultCwdRelative}
             onSelectWorkspace={onSelectWorkspace}
             onSelectSession={onSelectSession}
             onOpenArtifactLibrary={onOpenArtifactLibrary}
@@ -237,6 +242,7 @@ function ManagedWorkspaceGroup({
   storageKey,
   workspaceId,
   label,
+  cwdRelative,
   sessions,
   sessionId,
   active,
@@ -252,6 +258,7 @@ function ManagedWorkspaceGroup({
   storageKey: string;
   workspaceId?: string;
   label: string;
+  cwdRelative?: string;
   sessions: ManagedAgentSessionSummary[];
   sessionId?: string;
   active: boolean;
@@ -261,7 +268,11 @@ function ManagedWorkspaceGroup({
   onSelectWorkspace?: (workspaceId: string) => void;
   onSelectSession: (sessionId: string, workspaceId?: string) => void;
   onOpenArtifactLibrary?: (workspaceId: string, workspaceLabel: string) => void;
-  onOpenGitHubPrs?: (workspaceId: string, workspaceLabel: string) => void;
+  onOpenGitHubPrs?: (
+    workspaceId: string,
+    workspaceLabel: string,
+    cwdRelative?: string,
+  ) => void;
   renderSessionActions?: (session: ManagedAgentSessionSummary) => ReactNode;
 }) {
   const { t } = useI18n();
@@ -292,7 +303,7 @@ function ManagedWorkspaceGroup({
                 className={sidebarStyles.workspaceHeaderAction}
                 aria-label={`${t('githubPrs.title')}: ${label}`}
                 title={t('githubPrs.title')}
-                onClick={() => onOpenGitHubPrs(workspaceId, label)}
+                onClick={() => onOpenGitHubPrs(workspaceId, label, cwdRelative)}
               >
                 <GitPullRequestIcon
                   size={16}
