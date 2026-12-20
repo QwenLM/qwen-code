@@ -11,6 +11,7 @@ import {
   flush,
   mockConnection,
   mockSessionActions,
+  mockWorkspace,
   renderApp,
   testState,
 } from './test/app-fixture';
@@ -18,6 +19,10 @@ import {
 describe('App queued shell command panel wiring', () => {
   beforeEach(() => {
     testState.renderRealQueuedPromptDisplay = true;
+    mockWorkspace.capabilities = {
+      ...mockWorkspace.capabilities,
+      features: ['session_shell_command'],
+    } as typeof mockWorkspace.capabilities;
   });
 
   it('renders queued shell rows and wires per-command delete and edit actions', async () => {
