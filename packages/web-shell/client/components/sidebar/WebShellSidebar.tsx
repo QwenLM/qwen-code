@@ -16,6 +16,11 @@ import {
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
 import {
+  classifySessionBackgroundState,
+  getSidebarBackgroundTagVariant,
+} from '../../utils/session-background-status';
+import { SessionBackgroundTag } from './SessionBackgroundTag';
+import {
   Fragment,
   forwardRef,
   useCallback,
@@ -7541,6 +7546,22 @@ export function WebShellSidebar({
         secondaryStatusBadge,
         dotLabel,
       } = deriveSidebarRowStatus(session, completedUnread, liveStarting, t);
+      const bgStatus = classifySessionBackgroundState(session);
+      const bgTagVariant = getSidebarBackgroundTagVariant({
+        status: bgStatus,
+        useActionSheet,
+        detailed,
+        hasAttention: Boolean(
+          session.isWaitingForPermission || session.isWaitingForUserQuestion,
+        ),
+        liveStarting,
+      });
+      // The tag next to the title already names background work; keeping main's
+      // background-kind secondary pill too would label the same row twice.
+      const rowSecondaryStatusBadge =
+        bgTagVariant && secondaryStatusBadge?.kind === 'background'
+          ? undefined
+          : secondaryStatusBadge;
       const actions = buildSessionActions(session, standalone, options);
       const showRename = actions.some((item) => item.id === 'rename');
       const inlineActions = recent
@@ -7602,14 +7623,16 @@ export function WebShellSidebar({
       // Interactive controls and structural pills right before the meta slot
       // need the slot held at the hover actions' width at rest so hover reveal
       // never slides them under the pointer. In detailed rows PR, goal, and
-      // stack badges move to the second line, leaving only the tree toggle
-      // adjacent to the slot.
-      const reserveActionsWidth = details
-        ? Boolean(tree && tree.childCount > 0)
-        : hasPrBadge ||
-          hasGoalMarker ||
-          Boolean(stackInfo) ||
-          Boolean(tree && tree.childCount > 0);
+      // stack badges move to the second line, leaving only the tree toggle and
+      // background tag adjacent to the slot.
+      const reserveActionsWidth =
+        Boolean(bgTagVariant) ||
+        (details
+          ? Boolean(tree && tree.childCount > 0)
+          : hasPrBadge ||
+            hasGoalMarker ||
+            Boolean(stackInfo) ||
+            Boolean(tree && tree.childCount > 0));
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({
@@ -7706,6 +7729,7 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
+              {bgTagVariant && <SessionBackgroundTag variant={bgTagVariant} />}
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
@@ -7723,7 +7747,7 @@ export function WebShellSidebar({
                 attention={attention}
                 needsUserInput={Boolean(needsUserInput)}
                 retryingBadge={retryingBadge}
-                secondaryStatusBadge={secondaryStatusBadge}
+                secondaryStatusBadge={rowSecondaryStatusBadge}
                 needsContinuation={needsContinuation}
                 continuationLabel={t('sidebar.continuationNeeded')}
                 continuationShortLabel={t('sidebar.continuationNeededShort')}

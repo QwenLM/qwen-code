@@ -13,7 +13,7 @@ import { writeCronTasks } from '@qwen-code/qwen-code-core/services/cronTasksFile
 import {
   autofixPrPaths,
   type AutofixPrState,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { expectedAutofixTask } from '../routes/pr-link-lifecycle.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';

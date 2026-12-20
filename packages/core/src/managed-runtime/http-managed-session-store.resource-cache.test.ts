@@ -9,6 +9,7 @@ import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createHttpManagedSessionStores } from './http-managed-session-store.js';
+import { VerifiedResourceCache } from './http-managed-session-store-resource-cache.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
 
 const SESSION_KEY = {
@@ -43,6 +44,19 @@ function messageRef(
     },
   };
 }
+
+describe('VerifiedResourceCache', () => {
+  it('holds a small resource in its own exact-size memory, not a shared pool slab', () => {
+    const cache = new VerifiedResourceCache();
+    const { ref, bytes } = messageRef('res-small', 'a small cached body');
+    cache.set(ref, bytes);
+    const cached = cache.peek(ref.resourceId)!.bytes;
+    expect(cached.equals(bytes)).toBe(true);
+    expect(cached.buffer.byteLength).toBe(bytes.byteLength);
+    expect(cached.byteOffset).toBe(0);
+    expect(cached.buffer).not.toBe(bytes.buffer);
+  });
+});
 
 describe('HttpManagedSessionResourceStore.readMessageBodies cache', () => {
   let server: Server | undefined;

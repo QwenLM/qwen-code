@@ -42,6 +42,7 @@ export interface ManagedLocalWebOptions {
   productScope: string;
   agentId: string;
   managedOnly?: boolean;
+  approvalMode?: 'default' | 'auto-edit';
   dataDirectory?: string;
   resolveTrustedWorkspaceCwd?: (cwd: string) => string | null;
   modelPresets?: ReadonlyArray<{
@@ -310,6 +311,7 @@ export function mountManagedLocalWeb(
   options: ManagedLocalWebOptions,
 ): void {
   const java = parseManagedLocalJavaUrl(options.javaUrl);
+  const localOpsAvailable = Boolean(options.localOps && options.dataDirectory);
   app.get('/managed/boot', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({
       mode: 'managed',
@@ -318,6 +320,7 @@ export function mountManagedLocalWeb(
       enableWorkspaceBinding: true,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
+      ...(localOpsAvailable ? { localOpsAvailable: true } : {}),
     });
   });
   if (options.dataDirectory) {
