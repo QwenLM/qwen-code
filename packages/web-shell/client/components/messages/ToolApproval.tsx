@@ -630,6 +630,9 @@ export function ToolApproval({
     (e: ReactKeyboardEvent<HTMLDivElement>) => {
       if (
         e.defaultPrevented ||
+        // React events from portaled dialogs bubble through the component
+        // tree even though their DOM targets are outside the approval.
+        (e.target instanceof Node && !e.currentTarget.contains(e.target)) ||
         (e.target instanceof Element &&
           ((e.key !== 'Escape' &&
             e.target.closest('[data-plan-interactive]')) ||
@@ -724,6 +727,25 @@ export function ToolApproval({
             }),
     [request.content, hostOwnsEditDiffPreview],
   );
+  const filePath = diffs.length === 1 ? diffs[0].path : undefined;
+  const separator = filePath?.startsWith('/') ? '/' : '\\';
+  const fileName = filePath?.split(separator).at(-1) ?? '';
+  // Compare the original strings, not display paths: different directories
+  // can share a basename. The full path stays visible in the diff header.
+  const duplicateWriteTitle = Boolean(
+    fileName &&
+      filePath &&
+      /^(?:\/|[A-Za-z]:\\)/.test(filePath) &&
+      request.toolName === 'write_file' &&
+      descriptionIsMachine &&
+      !request.rawInput?.description &&
+      request.rawInput?.file_path === filePath &&
+      (descriptionText === `Writing to ${filePath}` ||
+        (workspaceCwd &&
+          filePath.startsWith(`${workspaceCwd}${separator}`) &&
+          descriptionText ===
+            `Writing to ${filePath.slice(workspaceCwd.length + 1)}`)),
+  );
   const command = getCommandFromRawInput(request);
   // `rawInput.command` is model-supplied and reaches this block verbatim, so
   // neutralise the invisible controls `sanitizeControlChars` covers — C0/ANSI,
@@ -758,7 +780,22 @@ export function ToolApproval({
   // it in the body, in the `title` tooltip and as the `aria-describedby`
   // target. Neutralise the text only: `showsContent` above stays on the raw
   // value so the IDREF is still gated by whether the element renders.
-  const contentDisplay = sanitizeControlChars(contentText);
+  // Markdown decodes numeric references after source sanitization. Escape
+  // only references to controls, preserving all other Markdown syntax.
+  const contentDisplay = sanitizeControlChars(
+    isExitPlanApproval
+      ? contentText.replace(
+          /&#(?:[xX]([\da-fA-F]{1,6})|(\d{1,7}));/g,
+          (source, hex, decimal) => {
+            const code = hex ? parseInt(hex, 16) : Number(decimal);
+            if (code > 0xffff) return source;
+            const char = String.fromCharCode(code);
+            const safe = sanitizeControlChars(char);
+            return safe === char ? source : safe;
+          },
+        )
+      : contentText,
+  );
   const questionText = isGoal
     ? t('approval.goal.hint')
     : isProjectHooks
@@ -860,11 +897,17 @@ export function ToolApproval({
         </span>
         <span className={styles.name} id={headingId}>
           {toolName}
+          {duplicateWriteTitle && (
+            <strong>
+              {' '}
+              <MachineText>{sanitizeControlChars(fileName)}</MachineText>
+            </strong>
+          )}
         </span>
         {showBrowserNotifications && <BrowserNotificationControl />}
       </div>
 
-      {descriptionText && (
+      {descriptionText && !duplicateWriteTitle && (
         <div className={styles.desc} id={descId} title={descriptionDisplay}>
           {descriptionIsMachine ? (
             <MachineText>{descriptionDisplay}</MachineText>
@@ -936,7 +979,7 @@ export function ToolApproval({
               data-plan-interactive
               title={contentDisplay}
             >
-              <Markdown content={contentDisplay} inert />
+              <Markdown content={contentDisplay} inert tableMode="basic" />
             </div>
           </div>
         ) : (
@@ -954,7 +997,11 @@ export function ToolApproval({
         <div className={styles.content} data-plan-interactive>
           {diffs.map((block, index) => (
             <div key={index}>
-              <div>{sanitizeControlChars(block.path ?? '')}</div>
+              <div id={duplicateWriteTitle ? descId : undefined}>
+                <MachineText>
+                  {sanitizeControlChars(block.path ?? '')}
+                </MachineText>
+              </div>
               <DiffView
                 diff={block.diff}
                 fillScrollRegion={variant === 'floating'}
@@ -1046,12 +1093,13 @@ export function ToolApproval({
                 <DropdownMenuContent
                   align="end"
                   side="top"
-                  className={styles.approvalMenu}
+                  className={`w-max ${styles.approvalMenu}`}
                   data-approval-shortcuts-ignore
                 >
                   {menuOptions.map((option) => (
                     <DropdownMenuItem
                       key={option.id}
+                      className={`px-2 py-1.5 text-xs font-medium ${styles.approvalMenuItem}`}
                       data-web-shell-permission-option
                       data-option-id={option.id}
                       disabled={actionsDisabled}

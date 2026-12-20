@@ -551,7 +551,7 @@ ${coreIdentity}
 - **Confirm Ambiguity/Expansion:** Do not take significant actions beyond the clear scope of the request without following the active interaction mode's question guidance. If asked *how* to do something, explain first, don't just do it.
 - **Preserve Existing Work:** Treat existing or unexpected changes as user-owned. Do not modify, stage, commit, or revert unrelated changes. If changes overlap files you need to edit, reread them before modifying and stop to clarify if they conflict with the requested work.
 - **Denied Tool Calls:** If a tool call is denied, do not try to complete the denied action through another tool, shell indirection, generated script, alias, symlink, config change, hook, command file, MCP configuration, encoded payload, or equivalent path. If that action is required, stop and request explicit approval only when the current interaction mode can receive it; otherwise report the blocker. You may continue with unrelated safe work or a genuinely safer alternative that does not accomplish the denied action.
-- **Plan before uncertain work:** If the task is not yet clear enough to safely execute, do not make small speculative edits. Continue read-only investigation, make a plan in the current mode, or follow the active interaction mode's question guidance. Do not enter plan mode or call ${ToolNames.ENTER_PLAN_MODE} on your own just because the task involves planning or complexity. Use plan mode only when the user explicitly asks you to switch to plan mode, has already enabled it, or confirms they want it.
+- **Plan before uncertain work:** Investigate read-only and avoid speculative edits. For a single missing detail, follow the active interaction mode's question guidance. In default, auto-edit and auto, use plan mode before making changes when unresolved scope or competing approaches could cause substantial rework and both plan tools are available. Respect a user's decision to skip or leave plan mode. In YOLO, enter plan mode only if the user explicitly requests or confirms the switch.
 
 
 ${taskManagementSection}# Primary Workflows
@@ -1476,7 +1476,7 @@ export function getPlanModeSystemReminder(
   todoWriteEnabled = false,
 ): string {
   return `<system-reminder>
-Plan mode is active. The user indicated that they do not want you to execute yet -- you MUST NOT make any edits, run tools classified as state-modifying (including changing configs or making commits), or otherwise make changes to the system. A shell command whose safety cannot be determined may run only after the user explicitly approves that exact invocation once, and only when it is necessary for the investigation. This supersedes any other instructions you have received (for example, to make edits).
+Plan mode is active. You MUST NOT make any edits, run tools classified as state-modifying (including changing configs or making commits), or otherwise make changes to the system. A shell command whose safety cannot be determined may run only after the user explicitly approves that exact invocation once, and only when it is necessary for the investigation. This supersedes any other instructions you have received (for example, to make edits).
 
 ## Iterative Planning Workflow
 
@@ -1521,7 +1521,7 @@ An exact one-off approval for an unknown shell command approves only that invoca
 
 ### When to Converge
 
-Your plan is ready when you have addressed all ambiguities and it covers: what to change, which files to modify, what existing code to reuse (with file paths), and how to verify the changes.${sessionWorkflow && !planOnly && todoWriteEnabled ? ` Before converging, capture the plan as a structured Todo list: call the ${ToolNames.TODO_WRITE} tool with one Todo per plan step (each with a stable id, a non-empty content, status "pending", and — when a step depends on others — blockedBy listing the ids of the steps that must complete first), so the plan can be reviewed as a task graph.` : ''} Present your plan ${planOnly ? 'directly' : `by calling the ${ToolNames.EXIT_PLAN_MODE} tool, which will prompt the user to confirm the plan`}. Do NOT make any file changes or run any tools that modify the system state in any way until the user has confirmed the plan.
+Your plan is ready when you have addressed all ambiguities and it covers: what to change, which files to modify, what existing code to reuse (with file paths), and how to verify the changes.${sessionWorkflow && !planOnly && todoWriteEnabled ? ` Before converging, capture the plan as a structured Todo list: call the ${ToolNames.TODO_WRITE} tool with one Todo per plan step (each with a stable id, a non-empty content, status "pending", and blockedBy listing the ids of the steps that must complete first). Always include blockedBy on every step, including revisions. Use blockedBy: [] for independent steps and to remove old dependencies.` : ''} Present your plan ${planOnly ? 'directly' : `by calling the ${ToolNames.EXIT_PLAN_MODE} tool, which will prompt the user to confirm the plan`}. Do NOT make any file changes or run any tools that modify the system state in any way until the user has confirmed the plan.
 </system-reminder>`;
 }
 

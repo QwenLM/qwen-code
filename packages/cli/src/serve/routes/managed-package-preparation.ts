@@ -18,7 +18,7 @@ import {
 import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
 import type { ExtensionsController } from './workspace-extensions-controller.js';
 import { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 export function registerManagedPackagePreparation(
   app: Application,

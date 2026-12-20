@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type ComponentProps,
 } from 'react';
-import { useTheme } from '../../themeContext';
+import { useTheme, usePresetId } from '../../themeContext';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import {
   warnClipboardWriteFailure,
@@ -44,6 +44,7 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
+import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { isSessionHref, useSessionLinkOpener } from './session-link';
 import {
   DEFAULT_WEB_SHELL_MARKDOWN_CHART,
@@ -621,6 +622,7 @@ function CodeBlock({
     extractRawFenceLanguage(className),
   );
   const code = String(children).replace(/\n$/, '');
+  const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
 
@@ -672,13 +674,19 @@ function CodeBlock({
 
     // Already-highlighted exact code/lang/theme (settled re-render, or a block
     // that re-mounted): return it synchronously without needing the highlighter.
-    const cached = getCachedHtml(code, resolvedLang, shikiTheme);
+    const cached = getCachedHtml(code, resolvedLang, shikiTheme, presetId);
     if (cached !== null) {
       setHtml(cached);
       return;
     }
 
-    const warmHtml = highlightToHtmlSync(code, resolvedLang, shikiTheme, true);
+    const warmHtml = highlightToHtmlSync(
+      code,
+      resolvedLang,
+      shikiTheme,
+      true,
+      presetId,
+    );
     if (warmHtml !== null) {
       setHtml(warmHtml);
       return;
@@ -695,7 +703,13 @@ function CodeBlock({
     getCodeHighlighter(resolvedLang)
       .then(() => {
         if (cancelled) return;
-        const cold = highlightToHtmlSync(code, resolvedLang, shikiTheme, true);
+        const cold = highlightToHtmlSync(
+          code,
+          resolvedLang,
+          shikiTheme,
+          true,
+          presetId,
+        );
         if (cold !== null) setHtml(cold);
       })
       .catch((err) => {
@@ -717,6 +731,7 @@ function CodeBlock({
     highlightTarget,
     readyTarget,
     resolvedLang,
+    presetId,
     shikiTheme,
   ]);
 
@@ -786,20 +801,30 @@ function InlineCode({ children }: { children: ReactNode }) {
   );
 }
 
-function PlainMarkdownTable({ children }: { children?: ReactNode }) {
-  return (
-    <div className={styles.tableWrapper}>
-      <table className={styles.table}>{children}</table>
-    </div>
-  );
-}
-
 // Carries the streaming flag to CodeBlock via context instead of a closure, so
 // the `code` renderer below can be a single stable reference. Toggling
 // isStreaming then no longer changes the `code` element type, so React reuses
 // the same CodeBlock instance across the streaming→settled transition
 // (preserving its highlighted `html` state) instead of remounting it.
 const IsStreamingContext = createContext(false);
+
+function PlainMarkdownTable({ children }: { children?: ReactNode }) {
+  const isStreaming = useContext(IsStreamingContext);
+  return (
+    <div className={styles.tableWrapper}>
+      <table
+        className={
+          isStreaming
+            ? `${styles.table} ${styles.tableStreaming}`
+            : styles.table
+        }
+        data-streaming-table={isStreaming ? 'true' : undefined}
+      >
+        {children}
+      </table>
+    </div>
+  );
+}
 const MarkdownSourceContext = createContext<MarkdownContentSource | undefined>(
   undefined,
 );
@@ -1066,11 +1091,24 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const inert = useContext(MarkdownInertContext);
   const documentMode = renderMode === 'document';
   const localPath = isLocalFilePath(src);
-  const safeSrc =
-    !localPath && isSafeImageSrc(src, documentMode) ? src : undefined;
   if (inert) {
     return alt ? <span>{alt}</span> : null;
   }
+  // Live interactive chat served by the daemon cannot load remote images
+  // directly because its CSP is `img-src 'self' data: blob:`. Relay them
+  // through the daemon's same-origin /image-proxy. Embedded readonly hosts do
+  // not serve /image-proxy and do not carry that CSP, so leave readonly URLs
+  // untouched.
+  const proxied =
+    renderMode === 'interactive' &&
+    !localPath &&
+    !!src &&
+    /^https?:\/\//i.test(src);
+  const safeSrc = proxied
+    ? `/image-proxy?url=${encodeURIComponent(src)}`
+    : !localPath && isSafeImageSrc(src, documentMode)
+      ? src
+      : undefined;
   if (localPath || !safeSrc || failedSrc === src) {
     // The export builder rewrites remote images upstream, but urlTransform
     // passes https through and hidden copy sources render raw markdown in
@@ -1113,6 +1151,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
       src={safeSrc}
       alt={alt || ''}
       className={styles.image}
+      data-markdown-image-src={documentMode ? undefined : src}
       onError={documentMode ? undefined : () => setFailedSrc(src)}
     />
   );
@@ -1383,11 +1422,12 @@ export const Markdown = memo(function Markdown({
     return sourceMarkdown?.remarkPlugins
       ? [
           remarkGfm,
+          remarkCjkAutolinkBoundary,
           remarkMath,
           remarkCjkFriendly,
           ...sourceMarkdown.remarkPlugins,
         ]
-      : [remarkGfm, remarkMath, remarkCjkFriendly];
+      : [remarkGfm, remarkCjkAutolinkBoundary, remarkMath, remarkCjkFriendly];
   }, [sourceMarkdown?.remarkPlugins]);
 
   const rehypePlugins = useMemo(() => {

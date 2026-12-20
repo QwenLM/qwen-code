@@ -17,12 +17,22 @@ import globals from 'globals';
 import checkFile from 'eslint-plugin-check-file';
 import noCoreRootBarrelImport, {
   CORE_BARREL_SPECIFIERS,
+  noCoreRootBarrelTypeSideEffect,
 } from './eslint-rules/no-core-root-barrel-import.js';
 import noUtilsUpwardImport from './eslint-rules/no-utils-upward-import.js';
 import noCoreUtilsUpwardImport from './eslint-rules/no-core-utils-upward-import.js';
 import { legacyFilenames } from './eslint.legacy-filenames.mjs';
 import { legacyCoreBarrelImports } from './eslint.legacy-core-barrel-imports.mjs';
 import noConfigObjectCreate from './eslint-rules/no-config-object-create.js';
+
+const architecturePlugin = {
+  rules: {
+    'no-utils-upward-import': noUtilsUpwardImport,
+    'no-core-root-barrel-import': noCoreRootBarrelImport,
+    'no-core-utils-upward-import': noCoreUtilsUpwardImport,
+    'no-core-root-barrel-type-side-effect': noCoreRootBarrelTypeSideEffect,
+  },
+};
 
 // General syntax restrictions applied to every TS/TSX source file. Hoisted so
 // surface-specific overrides (flat config keeps only the last
@@ -48,11 +58,20 @@ const extraneousDependencyTestFiles = [
   '**/test/**',
   '**/tests/**',
 ];
+
 const extraneousDependencyOptions = {
   devDependencies: true,
   optionalDependencies: true,
   peerDependencies: true,
 };
+
+// Shared by the two core-barrel guards below: the value-import rule exempts
+// tests and legacy entries, the inline-type rule does not.
+const cliServeSettingsSources = [
+  'packages/cli/src/**/*.{ts,tsx}',
+  'packages/serve/src/**/*.{ts,tsx}',
+  'packages/settings/src/**/*.{ts,tsx}',
+];
 
 const oxlintConfigs = oxlint.buildFromOxlintConfigFile(
   `${import.meta.dirname}/.oxlintrc.json`,
@@ -203,11 +222,7 @@ export default tseslint.config(
     // cycle. See #9146.
     files: ['packages/cli/src/utils/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-utils-upward-import': noUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-utils-upward-import': 'error',
@@ -349,12 +364,7 @@ export default tseslint.config(
     // share this block without redefining the architecture plugin.
     files: ['packages/core/src/**/*.{ts,tsx}'],
     plugins: {
-      architecture: {
-        rules: {
-          'no-core-root-barrel-import': noCoreRootBarrelImport,
-          'no-core-utils-upward-import': noCoreUtilsUpwardImport,
-        },
-      },
+      architecture: architecturePlugin,
     },
     rules: {
       'architecture/no-core-root-barrel-import': 'error',
@@ -362,16 +372,25 @@ export default tseslint.config(
     },
   },
   {
+    // Under verbatimModuleSyntax an inline `{ type X }` from the core package
+    // root is not erased: it emits a bare side-effect import that evaluates all
+    // of core in every test graph reaching the file (#10908). Tests are where
+    // that cost lands, so no file class is exempt here.
+    files: cliServeSettingsSources,
+    plugins: {
+      architecture: architecturePlugin,
+    },
+    rules: {
+      'architecture/no-core-root-barrel-type-side-effect': 'error',
+    },
+  },
+  {
     // Importing a value from core's package root evaluates all of core in
     // every test whose import graph reaches the importing file, which is
-    // where most cli test time goes (#10908). Type-only imports are erased
-    // and stay allowed. Files that predate this rule are listed in
+    // where most cli test time goes (#10908). Declaration-level `import type`
+    // is erased and stays allowed. Files that predate this rule are listed in
     // eslint.legacy-core-barrel-imports.mjs; drop an entry when migrating it.
-    files: [
-      'packages/cli/src/**/*.{ts,tsx}',
-      'packages/serve/src/**/*.{ts,tsx}',
-      'packages/settings/src/**/*.{ts,tsx}',
-    ],
+    files: cliServeSettingsSources,
     ignores: [
       '**/*.{test,spec}.{ts,tsx}',
       '**/__tests__/**',
@@ -612,6 +631,30 @@ export default tseslint.config(
     },
   },
   {
+    // The Managed trajectory real-environment rig server runs with `node`
+    // only: browser globals stay undefined so a `window`/`document` typo is
+    // caught here instead of passing as a script global.
+    files: ['packages/web-shell/client/e2e/utils/real-managed-server.mjs'],
+    languageOptions: {
+      globals: {
+        ...globals.node,
+        process: 'readonly',
+        console: 'readonly',
+      },
+    },
+    rules: {
+      'no-console': 'off', // Allow console in scripts
+      '@typescript-eslint/no-unused-vars': [
+        'error',
+        {
+          argsIgnorePattern: '^_',
+          varsIgnorePattern: '^_',
+          caughtErrorsIgnorePattern: '^_',
+        },
+      ],
+    },
+  },
+  {
     files: ['**/*.cjs'],
     languageOptions: {
       globals: {
@@ -681,7 +724,7 @@ export default tseslint.config(
   {
     files: [
       'packages/cli/src/acp-integration/acpAgent.ts',      // console infrastructure for ACP mode
-      'packages/cli/src/utils/stdioHelpers.ts',            // wraps console.clear()
+      'packages/serve/src/support/utils/stdioHelpers.ts',  // wraps console.clear()
     ],
     rules: { 'no-console': 'off' },
   },

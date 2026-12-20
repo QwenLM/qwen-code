@@ -5,7 +5,7 @@
  */
 
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 export function createSessionOrganizationService(
   workspaceCwd: string,

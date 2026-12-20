@@ -5,11 +5,9 @@
  */
 
 /**
- * An ACP session runs each scripted scenario twice, with
- * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP` off and on. The runs must send the
- * model the same requests, send the client the same `session/update`
- * notifications and end each prompt the same way, and the second must run
- * each of the session's rounds on the event-bus kernel.
+ * An ACP session runs each scripted scenario on the event-bus kernel: each of
+ * the session's rounds runs in its own `runAgentLoop` call, and the prompts
+ * end as the scenario expects.
  */
 
 import { spawn } from 'node:child_process';
@@ -50,10 +48,22 @@ type JsonObject = Record<string, unknown>;
 interface Scenario {
   name: string;
   prompts: string[];
+  /** The model requests the run sends, retries included. */
+  requests: number;
+  /**
+   * Each prompt's stop reason, or the error it failed with; `end_turn` by
+   * default.
+   */
+  stopReasons?: unknown[];
   prepare?: (rig: TestRig) => void;
   settings?: JsonObject;
   /** Answers each `session/request_permission`; allows once by default. */
   permission?: (request: JsonObject) => JsonObject;
+  /**
+   * How many `session/request_permission` calls the run receives; none by
+   * default.
+   */
+  permissionRequests?: number;
   /** The `_meta` each prompt is sent with, by index. */
   promptMeta?: Array<JsonObject | undefined>;
   /**
@@ -73,13 +83,8 @@ interface Scenario {
   /** Sends `session/cancel` once this file exists in the test directory. */
   cancelOnFile?: string;
   /**
-   * The calls run concurrently on the shared loop, so their updates are
-   * compared per call.
-   */
-  concurrent?: boolean;
-  /**
-   * The client's loop guard stops the last response as it streams, so on
-   * the shared loop that request ends interrupted and reports no usage.
+   * The client's loop guard stops the last response as it streams, so that
+   * request ends interrupted and reports no usage.
    */
   cutByLoopGuard?: boolean;
   /**
@@ -108,7 +113,7 @@ interface Run {
   /** The stop reason of each background-notification turn, in order. */
   backgroundTurnEnds: unknown[];
   /** The session's rounds that ran in a `runAgentLoop` call of their own. */
-  sharedRounds: number;
+  rounds: number;
   /** Those of them the event-bus kernel ran. */
   kernelRounds: number;
 }
@@ -116,8 +121,7 @@ interface Run {
 const PROMPT_TIMEOUT_MS = 60_000;
 
 /** What the session logs for each round it runs in a `runAgentLoop` call. */
-const SHARED_ROUND_LOG =
-  /round in its own runAgentLoop call \(prompt ([^)]+)\)/g;
+const ROUND_LOG = /round in its own runAgentLoop call \(prompt ([^)]+)\)/g;
 
 /**
  * The session's rounds the event-bus adapter ran, matched to the session's
@@ -126,7 +130,7 @@ const SHARED_ROUND_LOG =
  */
 function countKernelRounds(debugLog: string): number {
   const promptIds = new Set(
-    Array.from(debugLog.matchAll(SHARED_ROUND_LOG), ([, promptId]) => promptId),
+    Array.from(debugLog.matchAll(ROUND_LOG), ([, promptId]) => promptId),
   );
   return Array.from(
     debugLog.matchAll(
@@ -223,8 +227,8 @@ function normalize(value: unknown, dir: string, sessionId = ''): unknown {
       .replace(BACKGROUND_TASK_ID, 'bg_<ID>')
       .replace(PROCESS_ID, '$1<PID>')
       .replace(RUN_HOME, '<HOME>')
-      // Each concurrent arm runs in its own project temp dir, so the
-      // background-shell notification carries a per-arm /tmp/<hash>/ path.
+      // Each run has its own project temp dir, so the background-shell
+      // notification carries a per-run /tmp/<hash>/ path.
       .replace(/\/tmp\/[0-9a-f]{64}\//g, '/tmp/<HASH>/'),
   );
   const strip = (node: unknown): unknown => {
@@ -294,31 +298,27 @@ const isResponseEnd = (update: unknown) => {
   );
 };
 
-/** Each call's updates in order, and the updates of no call in order. */
-function byToolCall(updates: unknown[]) {
-  const calls: Record<string, unknown[]> = {};
-  const others: unknown[] = [];
-  for (const update of updates) {
-    const id = (update as JsonObject)?.['toolCallId'];
-    if (typeof id === 'string') (calls[id] ??= []).push(update);
-    else others.push(update);
-  }
-  return { calls, others };
-}
+/** How a prompt fails on the scenarios' `upstream exploded` model error. */
+const MODEL_ERROR = {
+  error: JSON.stringify({
+    code: -32603,
+    message: 'Internal error',
+    data: { details: 'upstream exploded' },
+  }),
+};
 
 const allowOnce = () => ({
   outcome: { outcome: 'selected', optionId: 'proceed_once' },
 });
 
 (IS_CONTAINER_SANDBOX ? describe.skip : describe)(
-  'ACP agent loop parity (experimental.eventBusAgentLoop)',
+  'ACP agent loop on the event-bus kernel',
   () => {
-    async function run(scenario: Scenario, kernel: boolean): Promise<Run> {
+    async function run(scenario: Scenario): Promise<Run> {
       const rig = new TestRig();
       let server: FakeOpenAIServer | undefined;
-      const armLabel = kernel ? 'kernel' : 'shared';
       try {
-        await rig.setup(`acp-agent-loop-parity ${scenario.name} ${armLabel}`, {
+        await rig.setup(`acp-agent-loop-parity ${scenario.name}`, {
           // The follow-up suggestion request runs after the prompt returns and
           // may or may not land before the agent stops, so leave it out.
           settings: {
@@ -372,14 +372,9 @@ const allowOnce = () => ({
           // each run's request snapshot encodes, so give each run its own
           // scratch runtime outside the workspace.
           QWEN_RUNTIME_DIR: qwenHome,
-          // The debug log records the rounds each loop ran.
+          // The debug log records the model rounds the session ran.
           QWEN_DEBUG_LOG_FILE: '1',
         };
-        delete env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'];
-        // Force both directions explicitly so the off arm stays off whatever
-        // the surface default, and each arm forces every surface together
-        // (whole-value env) so the process-wide round count is a valid identity.
-        env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'] = kernel ? '1' : '0';
         delete env[PRIVATE_ACP_CAPABILITY_ENV];
         if (scenario.trustedParent) {
           env[PRIVATE_ACP_CAPABILITY_ENV] = PARENT_CAPABILITY;
@@ -587,8 +582,7 @@ const allowOnce = () => ({
         }
         // The scratch runtime keeps the session runtime's `tmp/<hash>` and
         // `usage/` out of the workspace. Comparing against the pre-run listing
-        // avoids copying TestRig's seeded names, and a leak fails here directly
-        // rather than only when the request equality loses a race.
+        // avoids copying TestRig's seeded names, and a leak fails here.
         expect(readdirSync(join(dir, '.qwen-home')).sort()).toEqual(homeBefore);
         return {
           requests: modelRequests(server, dir),
@@ -611,7 +605,7 @@ const allowOnce = () => ({
           permissionsAt,
           goalTurnEnds,
           backgroundTurnEnds,
-          sharedRounds: (debugLog.match(SHARED_ROUND_LOG) ?? []).length,
+          rounds: (debugLog.match(ROUND_LOG) ?? []).length,
           kernelRounds: countKernelRounds(debugLog),
         };
       } finally {
@@ -620,40 +614,27 @@ const allowOnce = () => ({
       }
     }
 
-    /** The shared loop, and the shared loop on the kernel. */
-    async function arms(
-      scenario: Scenario,
-      options: { sequential?: boolean } = {},
-    ) {
-      const [shared, kernel] = options.sequential
-        ? [await run(scenario, false), await run(scenario, true)]
-        : // Settle both arms so one rejection doesn't skip the other's cleanup.
-          (
-            await Promise.allSettled([
-              run(scenario, false),
-              run(scenario, true),
-            ])
-          ).map((result) => {
-            if (result.status === 'rejected') throw result.reason;
-            return result.value;
-          });
+    /** Runs `scenario` and checks that the kernel ran each of its rounds. */
+    async function runRounds(scenario: Scenario): Promise<Run> {
+      const result = await run(scenario);
       const dump = process.env['ACP_PARITY_DUMP'];
       if (dump) {
         const slug = scenario.name.replace(/[^a-z0-9]+/gi, '-');
-        for (const [arm, result] of Object.entries({ shared, kernel })) {
-          writeFileSync(
-            join(dump, `${slug}.${arm}.json`),
-            JSON.stringify(result, null, 1),
-          );
-        }
+        writeFileSync(
+          join(dump, `${slug}.json`),
+          JSON.stringify(result, null, 1),
+        );
       }
-      expect(shared.kernelRounds).toBe(0);
-      // Each of the session's rounds runs in its own `runAgentLoop` call,
-      // which the kernel runs when it is on.
-      expect(shared.sharedRounds).toBeGreaterThan(0);
-      expect(kernel.sharedRounds).toBe(shared.sharedRounds);
-      expect(kernel.kernelRounds).toBe(kernel.sharedRounds);
-      return { shared, kernel };
+      expect(result.requests).toHaveLength(scenario.requests);
+      expect(result.stopReasons).toEqual(
+        scenario.stopReasons ?? scenario.prompts.map(() => 'end_turn'),
+      );
+      expect(result.permissions).toHaveLength(scenario.permissionRequests ?? 0);
+      // Each of the session's rounds runs in its own `runAgentLoop` call on
+      // the kernel.
+      expect(result.rounds).toBeGreaterThan(0);
+      expect(result.kernelRounds).toBe(result.rounds);
+      return result;
     }
 
     const read = (file: string, id: string) =>
@@ -673,11 +654,13 @@ const allowOnce = () => ({
       {
         name: 'plain text',
         prompts: ['Say hello.'],
+        requests: 1,
         reply: () => ({ content: 'Hello there.' }),
       },
       {
         name: 'streamed text and a thought',
         prompts: ['Think, then answer.'],
+        requests: 1,
         reply: () => ({
           reasoningChunks: ['Weighing ', 'the options.'],
           contentChunks: ['Hel', 'lo ', 'there.'],
@@ -687,6 +670,7 @@ const allowOnce = () => ({
       {
         name: 'one tool',
         prompts: ['Read the readme.'],
+        requests: 2,
         prepare: (r) => r.createFile('readme.txt', 'readme body\n'),
         reply: (messages, dir) =>
           toolResults(messages) === 0
@@ -696,7 +680,7 @@ const allowOnce = () => ({
       {
         name: 'two reads in one response',
         prompts: ['Read both files.'],
-        concurrent: true,
+        requests: 2,
         prepare: (r) => {
           r.createFile('a.txt', 'alpha\n');
           r.createFile('b.txt', 'beta\n');
@@ -714,6 +698,10 @@ const allowOnce = () => ({
       {
         name: 'reads past the per-turn tool-call cap',
         prompts: ['Read the files one by one.'],
+        requests: 3,
+        stopReasons: [
+          { error: expect.stringContaining('"loopType":"turn_tool_call_cap"') },
+        ],
         cutByLoopGuard: true,
         settings: { model: { maxToolCallsPerTurn: 2 } },
         prepare: (r) => {
@@ -735,6 +723,8 @@ const allowOnce = () => ({
       {
         name: 'an approved write between reads',
         prompts: ['Read, write, read.'],
+        requests: 2,
+        permissionRequests: 1,
         settings: { tools: { approvalMode: 'default' } },
         prepare: (r) => r.createFile('in.txt', 'input\n'),
         reply: (messages, dir) =>
@@ -751,6 +741,8 @@ const allowOnce = () => ({
       {
         name: 'a denied write',
         prompts: ['Write the file.'],
+        requests: 1,
+        permissionRequests: 1,
         settings: { tools: { approvalMode: 'default' } },
         permission: () => ({ outcome: { outcome: 'cancelled' } }),
         reply: (messages, dir) =>
@@ -761,6 +753,7 @@ const allowOnce = () => ({
       {
         name: 'an edit cut off by the output limit',
         prompts: ['Write the notes.'],
+        requests: 3,
         reply: (messages, dir) =>
           toolResults(messages) === 0
             ? {
@@ -781,6 +774,7 @@ const allowOnce = () => ({
       {
         name: 'a stream that drops and is retried',
         prompts: ['Tell me a story.'],
+        requests: 2,
         reply: (_messages, _dir, index) =>
           index === 0
             ? {
@@ -792,11 +786,14 @@ const allowOnce = () => ({
       {
         name: 'two prompts in one session',
         prompts: ['First question.', 'Second question.'],
+        requests: 2,
         reply: (messages) => ({ content: `Answer ${userTurns(messages)}.` }),
       },
       {
         name: 'a retry after a model error',
         prompts: ['Answer, please.', 'Answer, please.'],
+        requests: 2,
+        stopReasons: [MODEL_ERROR, 'end_turn'],
         // The client retries the prompt the error ended.
         promptMeta: [undefined, { 'qwen.daemon.retry': true }],
         reply: (_messages, _dir, index) =>
@@ -807,6 +804,8 @@ const allowOnce = () => ({
       {
         name: 'a retry that fails again',
         prompts: ['Answer, please.', 'Answer, please.', 'Answer, please.'],
+        requests: 3,
+        stopReasons: [MODEL_ERROR, MODEL_ERROR, 'end_turn'],
         // The second error comes after the retry's request reached history.
         promptMeta: [
           undefined,
@@ -821,6 +820,7 @@ const allowOnce = () => ({
       {
         name: 'a channel prompt that reads a file',
         prompts: ['Read the readme.'],
+        requests: 2,
         promptMeta: [{ 'qwen.channel.prompt': true }],
         trustedParent: true,
         prepare: (r) => r.createFile('readme.txt', 'readme body\n'),
@@ -832,6 +832,7 @@ const allowOnce = () => ({
       {
         name: 'a Goal its second continuation completes',
         prompts: ['/goal Report the weather.'],
+        requests: 2,
         goalTurns: 2,
         // The first continuation stops on its own; the second proposes that
         // the Goal is complete, which ends its turn for the verifier.
@@ -854,9 +855,11 @@ const allowOnce = () => ({
       {
         name: 'a background shell whose result starts a notification turn',
         prompts: ['Run the job in the background.'],
+        requests: 3,
+        permissionRequests: 1,
         backgroundTurns: 1,
         // The job outlasts the prompt, so its result starts a turn of its
-        // own on both loops.
+        // own.
         reply: (_messages, _dir, index) =>
           index === 0
             ? {
@@ -879,11 +882,14 @@ const allowOnce = () => ({
       {
         name: 'a model error',
         prompts: ['Fail please.'],
+        requests: 1,
+        stopReasons: [MODEL_ERROR],
         reply: () => ({ errorContent: 'upstream exploded' }),
       },
       {
         name: 'a UserPromptSubmit hook that blocks',
         prompts: ['Do the blocked thing.'],
+        requests: 0,
         settings: { hooks: hooks('UserPromptSubmit', 'block-prompt.mjs') },
         prepare: (r) =>
           r.createFile(
@@ -895,6 +901,7 @@ const allowOnce = () => ({
       {
         name: 'a Stop hook that blocks once',
         prompts: ['Answer, then keep going once.'],
+        requests: 2,
         settings: { hooks: hooks('Stop', 'stop-once.mjs') },
         prepare: (r) =>
           r.createFile(
@@ -915,6 +922,7 @@ const allowOnce = () => ({
       {
         name: 'the Todo Stop Guard continuing past unfinished todos',
         prompts: ['Plan it, then stop.'],
+        requests: 4,
         settings: {
           experimental: { todoStopGuard: true },
           tools: { todoWrite: { enabled: true } },
@@ -943,6 +951,7 @@ const allowOnce = () => ({
       {
         name: 'a Stop hook that blocks up to the cap',
         prompts: ['Answer, then keep going.'],
+        requests: 2,
         settings: {
           hooks: hooks('Stop', 'stop-always.mjs'),
           stopHookBlockingCap: 2,
@@ -957,63 +966,120 @@ const allowOnce = () => ({
     ];
 
     it.each(scenarios.map((scenario) => [scenario.name, scenario] as const))(
-      '%s: same requests, updates and stop reasons',
+      '%s',
       async (_name, scenario) => {
-        const { shared, kernel } = await arms(scenario);
+        const result = await runRounds(scenario);
 
-        expect(shared.backgroundTurnEnds).toHaveLength(
+        expect(result.backgroundTurnEnds).toHaveLength(
           scenario.backgroundTurns ?? 0,
         );
         if (scenario.goalTurns) {
-          expect(shared.goalTurnEnds).toHaveLength(scenario.goalTurns);
+          expect(result.goalTurnEnds).toHaveLength(scenario.goalTurns);
         }
-        // The kernel must send, update and stop as the shared loop does.
-        expect(kernel.stopReasons).toEqual(shared.stopReasons);
-        expect(kernel.requests).toEqual(shared.requests);
-        expect(kernel.goalTurnEnds).toEqual(shared.goalTurnEnds);
-        expect(kernel.backgroundTurnEnds).toEqual(shared.backgroundTurnEnds);
-        if (scenario.concurrent) {
-          expect(byToolCall(kernel.updates)).toEqual(
-            byToolCall(shared.updates),
-          );
-        } else {
-          expect(kernel.updates).toEqual(shared.updates);
-        }
-        expect(kernel.permissions).toEqual(shared.permissions);
-        for (const arm of [shared, kernel]) {
-          if (scenario.cutByLoopGuard) {
-            const lastEnd = arm.updates.findLast(isResponseEnd) as JsonObject;
-            expect(
-              (
-                (lastEnd['_meta'] as JsonObject)[
-                  'executionLifecycle'
-                ] as JsonObject
-              )['outcome'],
-            ).toBe('interrupted');
-          }
+        if (scenario.cutByLoopGuard) {
+          const lastEnd = result.updates.findLast(isResponseEnd) as JsonObject;
+          expect(
+            (
+              (lastEnd['_meta'] as JsonObject)[
+                'executionLifecycle'
+              ] as JsonObject
+            )['outcome'],
+          ).toBe('interrupted');
         }
       },
       120_000,
     );
 
+    it("runs a background result that arrives during a Goal turn as the Goal's next turn", async () => {
+      // The test directories whose result reached the model.
+      const answered = new Set<string>();
+      const scenario: Scenario = {
+        name: 'a background result during a Goal',
+        prompts: ['/goal Run the job, then report it.'],
+        requests: 4,
+        permissionRequests: 1,
+        // The first two continuations; the result's turn completes the Goal.
+        goalTurns: 2,
+        backgroundTurns: 1,
+        reply: (messages, dir, index) => {
+          const last = messages.at(-1);
+          if (index === 0) {
+            return {
+              toolCalls: [
+                fakeToolCall(
+                  'run_shell_command',
+                  {
+                    command:
+                      'while [ ! -f go ]; do sleep 0.1; done; echo job done; touch done',
+                    description: 'Run the job',
+                    is_background: true,
+                  },
+                  'call_job',
+                ),
+              ],
+            };
+          }
+          if (last?.['role'] === 'tool')
+            return { content: 'The job is running.' };
+          if (JSON.stringify(last).includes('<task-notification>')) {
+            answered.add(dir);
+            return {
+              toolCalls: [
+                fakeToolCall(
+                  'update_goal',
+                  { status: 'complete', reason: 'The job is done.' },
+                  'call_goal',
+                ),
+              ],
+            };
+          }
+          // The job ends while this continuation streams, so its result
+          // arrives while the Goal owns the model.
+          writeFileSync(join(dir, 'go'), '');
+          return {
+            content: 'Still waiting.',
+            holdAfterChunks: 1,
+            holdUntil: new Promise<void>((resolve) => {
+              const poll = setInterval(() => {
+                if (!existsSync(join(dir, 'done'))) return;
+                clearInterval(poll);
+                setTimeout(resolve, 2000);
+              }, 50);
+            }),
+          };
+        },
+        sideReply: () => ({
+          content: '{"decision":"accept","reason":"The job was reported."}',
+        }),
+      };
+
+      const result = await runRounds(scenario);
+
+      expect(JSON.stringify(result.updates)).not.toContain('exact turn permit');
+      expect(result.backgroundTurnEnds).toEqual(['end_turn']);
+      expect(result.goalTurnEnds).toHaveLength(2);
+      // The result's turn holds the Goal's permit, so update_goal accepts the
+      // completion there.
+      const goalCall = result.updates.filter(
+        (update) => (update as JsonObject)['toolCallId'] === 'call_goal',
+      );
+      expect(goalCall.at(-1)).toMatchObject({ status: 'completed' });
+      expect(answered.size).toBe(1);
+    }, 120_000);
+
     it('asks for every approval of a batch before running any of its calls, as other surfaces do', async () => {
-      const { shared, kernel } = await arms(
+      const result = await runRounds(
         scenarios.find(
           ({ name }) => name === 'an approved write between reads',
         )!,
       );
-      const started = (run: Run, id: string) =>
-        run.updates.findIndex(
-          (update) =>
-            (update as JsonObject)['toolCallId'] === id &&
-            (update as JsonObject)['status'] === 'in_progress',
-        );
+      const started = result.updates.findIndex(
+        (update) =>
+          (update as JsonObject)['toolCallId'] === 'call_in' &&
+          (update as JsonObject)['status'] === 'in_progress',
+      );
 
-      for (const arm of [shared, kernel]) {
-        expect(arm.permissionsAt[0]).toBeLessThanOrEqual(
-          started(arm, 'call_in'),
-        );
-      }
+      expect(result.permissionsAt[0]).toBeLessThanOrEqual(started);
     }, 120_000);
 
     it('runs UserPromptSubmit once per new message across tool-result requests', async () => {
@@ -1023,6 +1089,7 @@ const allowOnce = () => ({
       const scenario: Scenario = {
         name: 'UserPromptSubmit on new messages',
         prompts: ['Read the two files.', 'Summarize them.'],
+        requests: 4,
         settings: {
           hooks: {
             ...hooks('UserPromptSubmit', 'count-prompts.mjs'),
@@ -1061,11 +1128,10 @@ const allowOnce = () => ({
         },
       };
 
-      const { shared, kernel } = await arms(scenario, { sequential: true });
+      await runRounds(scenario);
 
-      expect(kernel.updates).toEqual(shared.updates);
-      expect(submitCalls).toEqual([1, 1, 1, 2, 1, 1, 1, 2]);
-      expect(postCalls).toEqual([0, 1, 2, 2, 0, 1, 2, 2]);
+      expect(submitCalls).toEqual([1, 1, 1, 2]);
+      expect(postCalls).toEqual([0, 1, 2, 2]);
       expect(results).toEqual(postCalls);
     }, 120_000);
 
@@ -1073,6 +1139,7 @@ const allowOnce = () => ({
       const scenario: Scenario = {
         name: 'cancel during user prompt admission',
         prompts: ['Read the readme.'],
+        requests: 0,
         settings: { hooks: hooks('UserPromptSubmit', 'slow-hook.mjs') },
         cancelOnFile: 'hook-waiting',
         prepare: (r) => {
@@ -1090,21 +1157,20 @@ const allowOnce = () => ({
         reply: () => ({ content: 'Model request was not expected.' }),
       };
 
-      for (const kernel of [false, true]) {
-        const started = Date.now();
-        const arm = await run(scenario, kernel);
-        expect(arm.stopReasons).toEqual(['cancelled']);
-        expect(arm.requests).toHaveLength(0);
-        expect(arm.sharedRounds).toBe(0);
-        expect(Date.now() - started).toBeLessThan(30_000);
-      }
+      const started = Date.now();
+      const result = await run(scenario);
+      expect(result.stopReasons).toEqual(['cancelled']);
+      expect(result.requests).toHaveLength(0);
+      expect(result.rounds).toBe(0);
+      expect(Date.now() - started).toBeLessThan(30_000);
     }, 120_000);
 
     it("blocks a write in plan mode with the scheduler's notice, as other surfaces do", async () => {
       const written: boolean[] = [];
-      const { shared, kernel } = await arms({
+      const result = await runRounds({
         name: 'a write in plan mode',
         prompts: ['Write the file.'],
+        requests: 2,
         settings: { tools: { approvalMode: 'plan' } },
         reply: (messages, dir) => {
           if (toolResults(messages) === 0)
@@ -1117,49 +1183,40 @@ const allowOnce = () => ({
         },
       });
       // The notice is the text of the blocked call's failed update.
-      const notice = (run: Run) => {
-        const failed = run.updates.filter(
-          (update) =>
-            (update as JsonObject)['toolCallId'] === 'call_no' &&
-            (update as JsonObject)['status'] === 'failed',
-        ) as JsonObject[];
-        expect(failed).toHaveLength(1);
-        const content = failed[0]['content'] as JsonObject[];
-        expect(content).toHaveLength(1);
-        return (content[0]['content'] as JsonObject)['text'] as string;
-      };
-      const sharedNotice = notice(shared);
+      const failed = result.updates.filter(
+        (update) =>
+          (update as JsonObject)['toolCallId'] === 'call_no' &&
+          (update as JsonObject)['status'] === 'failed',
+      ) as JsonObject[];
+      expect(failed).toHaveLength(1);
+      const content = failed[0]['content'] as JsonObject[];
+      expect(content).toHaveLength(1);
+      const notice = (content[0]['content'] as JsonObject)['text'] as string;
 
-      expect(sharedNotice).toMatch(
+      expect(notice).toMatch(
         /^Tool blocked by plan mode: "write_file" is not a read-only tool\. .*call exit_plan_mode/,
       );
       // The write is blocked before it runs, and nothing is asked.
-      expect(shared.permissions).toEqual([]);
-      expect(shared.requests).toHaveLength(2);
+      expect(result.permissions).toEqual([]);
       // The model gets the notice as the call's result.
-      expect(JSON.stringify(shared.requests[1])).toContain(
-        JSON.stringify(sharedNotice),
+      expect(JSON.stringify(result.requests[1])).toContain(
+        JSON.stringify(notice),
       );
-      // The kernel runs as the shared loop does.
-      expect(kernel.stopReasons).toEqual(shared.stopReasons);
-      expect(kernel.permissions).toEqual([]);
-      expect(kernel.requests).toEqual(shared.requests);
-      expect(kernel.updates).toEqual(shared.updates);
-      // One reading per run, and neither wrote the file.
-      expect(written).toEqual([false, false]);
+      // The batch settled before its results went back, without the write.
+      expect(written).toEqual([false]);
     }, 120_000);
 
     it('adds no date reminder to a first prompt, as other surfaces do', async () => {
       // The startup context already carries today's date; the client adds a
       // reminder only once the date changes.
-      const { shared, kernel } = await arms({
+      const result = await runRounds({
         name: 'date reminder',
         prompts: ['Say hello.'],
+        requests: 1,
         reply: () => ({ content: 'Hello there.' }),
       });
 
-      expect(shared.dateReminders).toBe(0);
-      expect(kernel.dateReminders).toBe(0);
+      expect(result.dateReminders).toBe(0);
     }, 120_000);
   },
 );

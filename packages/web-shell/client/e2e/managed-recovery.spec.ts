@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type {
   JavaAgentEvent,
   JavaAgentSession,
@@ -228,6 +228,10 @@ async function installRecovery(
         },
       });
     }
+    if (path.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
     errors.push(`Unexpected request: ${path}`);
     return route.fulfill({
       status: 500,
@@ -274,7 +278,7 @@ test('refresh tracks the original cancel operation until cancellation is confirm
   page,
 }) => {
   const scenario = await installRecovery(page, true);
-  await page.getByRole('button', { name: 'Cancel turn', exact: true }).click();
+  await page.locator('[data-web-shell-composer-submit]').click();
   await expect.poll(() => scenario.operationReads.length).toBeGreaterThan(0);
   await expect(
     page.getByText('Stop requested; waiting for confirmation.', {

@@ -357,18 +357,22 @@ describe('Core System Prompt (prompts.ts)', () => {
     ]);
   });
 
-  it('does not tell the model to enter plan mode without user opt-in', () => {
-    expectText(
-      unsandboxed(),
-      [
-        'Do not enter plan mode or call enter_plan_mode on your own',
-        'Use plan mode only when the user explicitly asks you to switch to plan mode',
-      ],
-      [
-        'When the work requires a shared plan before execution, enter plan mode',
-      ],
-    );
-  });
+  it.each(['interactive', 'acp'] as const)(
+    'guides %s planning by the cost of choosing the wrong approach',
+    (mode) => {
+      const style = getBuiltInOutputStyle('Proactive');
+      expectText(
+        unsandboxed({ mode, style }),
+        [
+          'In default, auto-edit and auto, use plan mode before making changes',
+          'could cause substantial rework and both plan tools are available',
+          'In YOLO, enter plan mode only if the user explicitly requests or confirms the switch',
+          'On low-risk work, make a reasonable assumption and proceed',
+        ],
+        ['Do not enter plan mode unless the user asks for it'],
+      );
+    },
+  );
 
   it('uses todos selectively and keeps plans outcome-oriented', () => {
     expectText(
@@ -1913,6 +1917,8 @@ describe('getPlanModeSystemReminder', () => {
       'call the todo_write tool with one Todo per plan step',
       'a non-empty content',
       'blockedBy listing the ids of the steps that must complete first',
+      'Always include blockedBy on every step, including revisions',
+      'Use blockedBy: [] for independent steps and to remove old dependencies',
       'by calling the exit_plan_mode tool',
     ]);
     // The Todo list is captured first, only then is the plan presented.
@@ -1943,7 +1949,7 @@ describe('getPlanModeSystemReminder', () => {
     // The Session Workflow variant is exactly the base reminder with one
     // Todo-capture sentence inserted before the presentation instruction.
     const inserted =
-      'Before converging, capture the plan as a structured Todo list: call the todo_write tool with one Todo per plan step (each with a stable id, a non-empty content, status "pending", and — when a step depends on others — blockedBy listing the ids of the steps that must complete first), so the plan can be reviewed as a task graph. Present your plan';
+      'Before converging, capture the plan as a structured Todo list: call the todo_write tool with one Todo per plan step (each with a stable id, a non-empty content, status "pending", and blockedBy listing the ids of the steps that must complete first). Always include blockedBy on every step, including revisions. Use blockedBy: [] for independent steps and to remove old dependencies. Present your plan';
     expect(getPlanModeSystemReminder(false, true, true)).toBe(
       base.replace('Present your plan', inserted),
     );

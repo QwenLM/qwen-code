@@ -10,15 +10,15 @@ import type {
   SessionMetrics,
   AgentResultDisplay,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { getPlanModeSystemReminder } from '@qwen-code/qwen-code-core/core/prompts.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
 import {
-  ApprovalMode,
-  ToolErrorType,
-  ToolNames,
   MCPServerStatus,
   getMCPServerStatus,
-  OutputFormat,
-  getPlanModeSystemReminder,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 import type { Part } from '@google/genai';
 import { createMinimalSettings } from '../config/settings.js';
 import { getAvailableCommands } from '../nonInteractiveCliCommands.js';
@@ -82,14 +82,19 @@ vi.mock('../ui/utils/computeStats.js', () => ({
   }),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    getMCPServerStatus: vi.fn(),
-  };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/mcp-status.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/tools/mcp-status.js')
+      >();
+    return {
+      ...actual,
+      getMCPServerStatus: vi.fn(),
+    };
+  },
+);
 
 describe('extractPartsFromUserMessage', () => {
   it('should return null for undefined message', () => {
