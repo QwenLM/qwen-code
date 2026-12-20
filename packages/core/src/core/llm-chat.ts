@@ -714,6 +714,8 @@ export function llmPreparedProviderPin(
 }
 
 export interface LlmChatSendOptions {
+  /** The caller supplied only tool results before runtime context was added. */
+  toolResultsOnly?: boolean;
   onPreparedRequest?: LlmPreparedRequestCallback;
   onModelRequestDispatched?: () => void;
   preparedRequest?: LlmPreparedRequest;
@@ -4193,8 +4195,9 @@ export class LlmChat {
         const transcriptPath =
           !exactRoute &&
           !this.isForkedChat &&
-          userContent.parts?.length === 1 &&
-          getToolOutputProvenance(userContent.parts[0])?.approvalRequired &&
+          userContent.parts?.some(
+            (part) => getToolOutputProvenance(part)?.approvalRequired,
+          ) &&
           getStartupContextLength(this.history, { includeCompressed: true }) >
             getStartupContextLength(this.history)
             ? await this.chatRecordingService?.getExistingTranscriptPath?.()
@@ -4205,6 +4208,7 @@ export class LlmChat {
               this.history.at(-1),
               userContent,
               transcriptPath,
+              options?.toolResultsOnly,
             );
         const recover = stall?.action === 'compact';
         if (stall?.action === 'stop')
