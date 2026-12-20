@@ -35,6 +35,7 @@ export {
   reduceDaemonSessionEvents,
   requireWorkspaceCwd,
   SseFramingError,
+  SseMultiplexUnavailableError,
   type SseStreamOptions,
   type CreateSessionRequest,
   type DaemonApprovalMode,

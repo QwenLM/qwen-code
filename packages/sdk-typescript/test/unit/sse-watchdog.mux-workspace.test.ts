@@ -9,6 +9,7 @@ import {
   DaemonClient,
   DaemonHttpError,
   DaemonSessionClient,
+  SseMultiplexUnavailableError,
   type DaemonEvent,
 } from '../../src/daemon/index.js';
 import { RestSseTransport } from '../../src/daemon/transports.js';
@@ -552,15 +553,11 @@ describe('P1: isolated per-timeout mux unavailability does not strip workspace s
     expect((err1 as DaemonHttpError).status).toBe(404);
     expect(legacyCalls).toEqual([]);
 
-    // Step 2: Subscribe to a missing session with sseReadIdleTimeoutMs=60_000;
-    // the second mux GET throws TypeError and the legacy fallback returns 404.
-    const missing60k = new DaemonSessionClient({
-      client,
-      session: { sessionId: 'missing', workspaceCwd: '/work/secondary' },
-    });
+    // Step 2: A non-workspace call on the 60_000ms bucket hits a mux GET TypeError
+    // and falls back to legacy GET /session/missing/events -> 404.
     let err2: unknown;
     try {
-      for await (const _ of missing60k.events({
+      for await (const _ of client.subscribeEvents('missing', {
         sseReadIdleTimeoutMs: 60_000,
       })) {
         /* empty */
@@ -686,14 +683,10 @@ describe('P1: isolated per-timeout mux unavailability does not strip workspace s
       token: 'secret',
       transport,
     });
-    const session = new DaemonSessionClient({
-      client,
-      session: { sessionId: 'primary', workspaceCwd: '/work/secondary' },
-    });
 
     await expect(
       (async () => {
-        for await (const _ of session.events({
+        for await (const _ of client.subscribeEvents('primary', {
           sseReadIdleTimeoutMs: 60_000,
         })) {
           /* empty */
@@ -705,7 +698,9 @@ describe('P1: isolated per-timeout mux unavailability does not strip workspace s
     // Next attempt on the same 60_000ms bucket must retry mux (not stay stuck on legacy).
     let secondErr: unknown;
     try {
-      for await (const _ of session.events({ sseReadIdleTimeoutMs: 60_000 })) {
+      for await (const _ of client.subscribeEvents('primary', {
+        sseReadIdleTimeoutMs: 60_000,
+      })) {
         /* empty */
       }
     } catch (e) {
@@ -715,6 +710,258 @@ describe('P1: isolated per-timeout mux unavailability does not strip workspace s
     expect((secondErr as DaemonHttpError).status).toBe(404);
     expect(muxAttempts).toBe(2);
     expect(legacyCalls).toBe(1);
+    client.dispose();
+  });
+
+  it('refuses legacy fallback for workspace-scoped subscriptions on failing mux connect AND during an in-flight fallback window, then recovers to 404', async () => {
+    const ownersBySession = new Map<string, string[]>([
+      ['primary', ['/work/primary']],
+      ['sec-live', ['/work/secondary']],
+    ]);
+
+    const muxStreams = new Map<string, ControlledBody>();
+    let muxGetAttempts = 0;
+    const dropOnAttempt = new Set<number>([2, 3]);
+    const legacyCalls: string[] = [];
+    const primarySubscriptions: string[] = [];
+    let releaseMissingFallback!: () => void;
+    const missingFallbackGate = new Promise<void>((r) => {
+      releaseMissingFallback = r;
+    });
+    let missingFallbackStarted!: () => void;
+    const missingFallbackStartedP = new Promise<void>((r) => {
+      missingFallbackStarted = r;
+    });
+    const muxPosts: Array<{
+      streamId: string;
+      sessionId: string;
+      workspace?: string;
+      subId: string;
+    }> = [];
+
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/events/multiplex')) {
+        muxGetAttempts += 1;
+        if (dropOnAttempt.has(muxGetAttempts)) {
+          throw new TypeError(`mux GET #${muxGetAttempts} disconnected`);
+        }
+        const id = `00000000-0000-4000-8000-00000000040${muxGetAttempts}`;
+        const body = createControlledBody();
+        muxStreams.set(id, body);
+        return sseResponse(body.body, {
+          'X-Qwen-Sse-Stream-Id': id,
+          'X-Qwen-Mux-Stream-Token': `tok-${muxGetAttempts}`,
+        });
+      }
+      const postMatch = url.match(
+        /\/events\/multiplex\/([^/]+)\/subscriptions$/,
+      );
+      if (postMatch && init?.method === 'POST') {
+        const streamId = decodeURIComponent(postMatch[1]!);
+        const payload = JSON.parse(String(init.body)) as {
+          sessionId: string;
+          subscriptionId: string;
+          workspace?: string;
+        };
+        muxPosts.push({
+          streamId,
+          sessionId: payload.sessionId,
+          workspace: payload.workspace,
+          subId: payload.subscriptionId,
+        });
+        const owners = ownersBySession.get(payload.sessionId) ?? [];
+        if (payload.workspace && !owners.includes(payload.workspace)) {
+          return Response.json({ code: 'session_not_found' }, { status: 404 });
+        }
+        if (owners.length === 0) {
+          return Response.json({ code: 'session_not_found' }, { status: 404 });
+        }
+        if (owners.includes('/work/primary') && !payload.workspace) {
+          primarySubscriptions.push('mux-no-ws');
+        }
+        return Response.json({ ok: true, eventEpoch: 'ep-1' });
+      }
+      if (url.includes('/subscriptions/') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      const legacyMatch = url.match(/\/session\/([^/]+)\/events/);
+      if (legacyMatch) {
+        const sid = decodeURIComponent(legacyMatch[1]!);
+        legacyCalls.push(sid);
+        if (sid === 'missing') {
+          missingFallbackStarted();
+          await missingFallbackGate;
+          return Response.json({ code: 'session_not_found' }, { status: 404 });
+        }
+        const owners = ownersBySession.get(sid) ?? [];
+        if (owners.includes('/work/primary')) {
+          primarySubscriptions.push(`legacy:${sid}`);
+        }
+        const body = createControlledBody();
+        queueMicrotask(() => {
+          body.push(
+            `id: 88\ndata: ${JSON.stringify({
+              v: 1,
+              id: 88,
+              type: 'session_ready',
+              ts: 1,
+              sessionId: sid,
+              data: { leakedFrom: owners[0] },
+            })}\n\n`,
+          );
+        });
+        return sseResponse(body.body);
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+    );
+    transport.setMultiplexEnabled(true);
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon.local',
+      token: 'secret',
+      transport,
+    });
+
+    // Keep default-timeout secondary subscription active.
+    const liveCtrl = new AbortController();
+    let liveReady!: () => void;
+    const liveReadyP = new Promise<void>((r) => (liveReady = r));
+    const liveEvents: number[] = [];
+    const liveSession = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'sec-live', workspaceCwd: '/work/secondary' },
+    });
+    const runLive = (async () => {
+      for await (const ev of liveSession.events({
+        signal: liveCtrl.signal,
+        onEventStreamReady: () => liveReady(),
+      })) {
+        if (ev.id !== undefined) liveEvents.push(ev.id);
+      }
+    })();
+    await liveReadyP;
+
+    // Scenario A: Direct connect failure on 60_000ms bucket for workspace-scoped
+    // `primary` must throw retryable SseMultiplexUnavailableError, never call legacy GET.
+    const primaryA = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'primary', workspaceCwd: '/work/secondary' },
+    });
+    const leakedA: DaemonEvent[] = [];
+    let errA: unknown;
+    const ctrlA = new AbortController();
+    try {
+      for await (const ev of primaryA.events({
+        signal: ctrlA.signal,
+        sseReadIdleTimeoutMs: 60_000,
+      })) {
+        leakedA.push(ev);
+        ctrlA.abort();
+      }
+    } catch (e) {
+      errA = e;
+    }
+    expect(leakedA).toEqual([]);
+    expect(errA).toBeInstanceOf(SseMultiplexUnavailableError);
+    expect((errA as SseMultiplexUnavailableError).retryable).toBe(true);
+    expect(legacyCalls).toEqual([]);
+    expect(primarySubscriptions).toEqual([]);
+
+    // Scenario B: A non-workspace call (`missing`) on the 60_000ms bucket fails mux
+    // GET #3 and parks inside its legacy fallback window; a concurrent workspace-scoped
+    // `primary` call on the same 60_000ms bucket must also refuse legacy fallback.
+    let missingErr: unknown;
+    const missingTask = (async () => {
+      for await (const _ of client.subscribeEvents('missing', {
+        sseReadIdleTimeoutMs: 60_000,
+      })) {
+        /* empty */
+      }
+    })().catch((e) => {
+      missingErr = e;
+    });
+    await missingFallbackStartedP;
+
+    const primaryB = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'primary', workspaceCwd: '/work/secondary' },
+    });
+    const leakedB: DaemonEvent[] = [];
+    let errB: unknown;
+    const ctrlB = new AbortController();
+    try {
+      for await (const ev of primaryB.events({
+        signal: ctrlB.signal,
+        sseReadIdleTimeoutMs: 60_000,
+      })) {
+        leakedB.push(ev);
+        ctrlB.abort();
+      }
+    } catch (e) {
+      errB = e;
+    }
+    expect(leakedB).toEqual([]);
+    expect(errB).toBeInstanceOf(SseMultiplexUnavailableError);
+    expect((errB as SseMultiplexUnavailableError).retryable).toBe(true);
+    expect(legacyCalls).toEqual(['missing']);
+    expect(primarySubscriptions).toEqual([]);
+
+    // Release `missing` 404 fallback.
+    releaseMissingFallback();
+    await missingTask;
+    expect(missingErr).toBeInstanceOf(DaemonHttpError);
+    expect((missingErr as DaemonHttpError).status).toBe(404);
+
+    // Scenario C: Once mux recovers (GET #4), retrying `primary` with 60_000ms uses
+    // mux with workspace=/work/secondary and returns 404, while default mux still streams.
+    const primaryC = new DaemonSessionClient({
+      client,
+      session: { sessionId: 'primary', workspaceCwd: '/work/secondary' },
+    });
+    let errC: unknown;
+    try {
+      for await (const _ of primaryC.events({ sseReadIdleTimeoutMs: 60_000 })) {
+        /* empty */
+      }
+    } catch (e) {
+      errC = e;
+    }
+    expect(errC).toBeInstanceOf(DaemonHttpError);
+    expect((errC as DaemonHttpError).status).toBe(404);
+    expect(primarySubscriptions).toEqual([]);
+    expect(legacyCalls).toEqual(['missing']);
+    expect(muxPosts.at(-1)).toMatchObject({
+      sessionId: 'primary',
+      workspace: '/work/secondary',
+    });
+
+    const livePost = muxPosts.find((p) => p.sessionId === 'sec-live')!;
+    muxStreams.get(livePost.streamId)!.push(
+      `event: mux_event\ndata: ${JSON.stringify({
+        v: 1,
+        type: 'mux_event',
+        subscriptionId: livePost.subId,
+        event: {
+          v: 1,
+          id: 19,
+          type: 'turn_complete',
+          ts: 2,
+          sessionId: 'sec-live',
+          data: {},
+        },
+      })}\n\n`,
+    );
+    await new Promise((r) => setTimeout(r, 15));
+    expect(liveEvents).toEqual([19]);
+
+    liveCtrl.abort();
+    await runLive;
     client.dispose();
   });
 });

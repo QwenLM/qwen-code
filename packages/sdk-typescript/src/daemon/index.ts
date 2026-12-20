@@ -183,6 +183,7 @@ export {
   parseNamedSseStream,
   parseSseStream,
   SseFramingError,
+  SseMultiplexUnavailableError,
   type NamedSseFrame,
   type SseStreamOptions,
 } from './sse.js';

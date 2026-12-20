@@ -16,8 +16,11 @@ import {
   DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
   normalizeSseReadIdleTimeoutMs,
   parseNamedSseStream,
+  SseMultiplexUnavailableError,
 } from './sse.js';
 import type { DaemonEvent } from './types.js';
+
+export { SseMultiplexUnavailableError };
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
 const UNSUBSCRIBE_TIMEOUT_MS = 5_000;
@@ -29,8 +32,6 @@ const DEFAULT_MAX_QUEUED = 256;
 const SSE_STREAM_ID_RE = /^[a-z0-9-]{1,64}$/i;
 const MUX_PATH = '/events/multiplex';
 const MUX_TOKEN_HEADER = 'X-Qwen-Mux-Stream-Token';
-
-export class SseMultiplexUnavailableError extends Error {}
 
 export interface RestSseMultiplexerOptions {
   idleCloseMs?: number;

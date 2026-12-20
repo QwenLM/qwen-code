@@ -64,6 +64,36 @@ export class DaemonSseIdleTimeoutError extends Error {
   }
 }
 
+const SSE_MULTIPLEX_UNAVAILABLE_ERROR_BRAND = Symbol.for(
+  '@qwen-code/sdk/SseMultiplexUnavailableError',
+);
+
+/**
+ * Transient error raised when the multiplexed SSE endpoint is temporarily
+ * unavailable and the subscription cannot safely fall back to the legacy
+ * per-session endpoint (for example, when an explicit `workspaceCwd` selector
+ * must be preserved).
+ */
+export class SseMultiplexUnavailableError extends Error {
+  readonly retryable = true as const;
+  readonly [SSE_MULTIPLEX_UNAVAILABLE_ERROR_BRAND] = true as const;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return (
+      typeof value === 'object' &&
+      value !== null &&
+      SSE_MULTIPLEX_UNAVAILABLE_ERROR_BRAND in value
+    );
+  }
+
+  constructor(
+    message = 'Multiplexed SSE stream is temporarily unavailable; retry to preserve workspace selection',
+  ) {
+    super(message);
+    this.name = 'SseMultiplexUnavailableError';
+  }
+}
+
 export interface SseStreamOptions {
   /**
    * Maximum duration (in ms) allowed between non-empty chunks from the

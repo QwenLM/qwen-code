@@ -132,13 +132,17 @@ export class RestSseTransport implements DaemonTransport {
       defaultIdleTimeoutMs,
     );
 
+    const hasWorkspaceSelector =
+      typeof opts.workspaceCwd === 'string' &&
+      opts.workspaceCwd.trim().length > 0;
     let degradedMux: RestSseMultiplexer | undefined;
     // Isolate distinct watchdog timeout policies onto separate multiplexed
     // connections rather than falling back to per-session GET /events, which
     // lacks the `workspace` selector supported by multiplex subscription POSTs.
     // Scope transient unavailability strictly to the failing bucket's mux so
     // one bucket's connect failure never strips workspace routing from healthy
-    // buckets.
+    // buckets, and refuse legacy fallback entirely whenever an explicit
+    // `workspaceCwd` selector must be preserved.
     if (this.multiplexEnabled) {
       const mux = this.getMultiplexer(readIdleTimeoutMs);
       if (!mux.isUnavailable) {
@@ -149,8 +153,14 @@ export class RestSseTransport implements DaemonTransport {
           if (!(err instanceof SseMultiplexUnavailableError)) {
             throw err;
           }
+          if (hasWorkspaceSelector) {
+            mux.resetAvailability();
+            throw err;
+          }
           degradedMux = mux;
         }
+      } else if (hasWorkspaceSelector) {
+        throw new SseMultiplexUnavailableError();
       }
     }
 
