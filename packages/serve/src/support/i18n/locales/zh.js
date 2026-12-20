@@ -2580,6 +2580,16 @@ export default {
   'Open the memory manager.': '打开记忆管理器。',
   'Print the combined memory content the session carries.':
     '打印当前会话携带的组合记忆内容。',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    '用法：/memory show、/memory migrate-team 或 /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    '已加载层级记忆（QWEN.md 或其他上下文文件），但内容为空。',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    '当前未加载层级记忆（QWEN.md 或其他上下文文件）。',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    '已从 {{count}} 个上下文文件加载记忆。\n\n当前组合记忆内容：\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    '当前组合记忆内容：\n```markdown\n{{content}}\n```',
   'Show current process memory diagnostics': '显示当前进程的内存诊断。',
   'Record a CPU profile for Chrome DevTools analysis':
     '录制 CPU 性能分析文件，用于 Chrome DevTools 分析',

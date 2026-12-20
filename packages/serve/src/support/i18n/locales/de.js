@@ -1969,6 +1969,16 @@ export default {
   'Open the memory manager.': 'Den Speicher-Manager öffnen.',
   'Print the combined memory content the session carries.':
     'Gibt den kombinierten Speicherinhalt aus, den die Sitzung trägt.',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    'Verwendung: /memory show, /memory migrate-team oder /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    'Der hierarchische Speicher (QWEN.md oder andere Kontextdateien) ist geladen, aber sein Inhalt ist leer.',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    'Derzeit ist kein hierarchischer Speicher (QWEN.md oder andere Kontextdateien) geladen.',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    'Speicher aus {{count}} Kontextdatei(en) geladen.\n\nAktueller kombinierter Speicherinhalt:\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    'Aktueller kombinierter Speicherinhalt:\n```markdown\n{{content}}\n```',
   'Save a durable memory to the memory system.':
     'Eine dauerhafte Erinnerung im Speichersystem speichern.',
   'Open MCP management dialog': 'MCP-Verwaltungsdialog öffnen',

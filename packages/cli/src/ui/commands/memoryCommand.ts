@@ -242,7 +242,7 @@ export const memoryCommand: SlashCommand = {
         type: 'message',
         messageType: 'error',
         content: t(
-          'Usage: /memory migrate-team or /memory migrate-worktree <path>',
+          'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>',
         ),
       };
     }

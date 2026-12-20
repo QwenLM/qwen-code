@@ -287,6 +287,10 @@ In Web Shell, use **Refresh** inside the Memory panel to reload the file list an
 
 Migrates the **team memory** tier (`.qwen/team-memory/`) to the structured metadata format: each file gains the frontmatter (name, description, category, keywords, usage scenarios) that memory recall needs. Personal and project memory are migrated automatically in the background once [structured recall](#structured-recall-opt-in) is enabled; team memory is shared through git, so the rewrite runs only on explicit request and shows up as a reviewable commit. Run it once per repository in a trusted workspace with team memory enabled.
 
+### `/memory show`
+
+Prints the combined memory content the session carries right now: the hierarchical context files (QWEN.md and the other context files that were loaded), then the auto-memory prompt and the auto-memory context, separated by `---`. Run it after editing QWEN.md or running `/remember`, `/forget` or `/dream` to confirm what Qwen receives, instead of opening each file. When context files are loaded, the output starts with their count; when everything is empty, it says whether context files are loaded but empty or none are loaded. Interactive sessions only.
+
 ### `/init`
 
 Generates a starter QWEN.md for your project. Qwen reads your codebase and fills in build commands, test instructions, and conventions it discovers.

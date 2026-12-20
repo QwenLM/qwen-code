@@ -2072,6 +2072,16 @@ export default {
   'Open the memory manager.': 'Ouvrir le gestionnaire de mémoire.',
   'Print the combined memory content the session carries.':
     'Affiche le contenu mémoire combiné que la session transporte.',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    'Utilisation : /memory show, /memory migrate-team ou /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    'La mémoire hiérarchique (QWEN.md ou autres fichiers de contexte) est chargée, mais son contenu est vide.',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    'Aucune mémoire hiérarchique (QWEN.md ou autres fichiers de contexte) n’est actuellement chargée.',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    'Mémoire chargée depuis {{count}} fichier(s) de contexte.\n\nContenu mémoire combiné actuel :\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    'Contenu mémoire combiné actuel :\n```markdown\n{{content}}\n```',
   'Save a durable memory to the memory system.':
     'Enregistrer une mémoire durable dans le système de mémoire.',
   'Show context window usage breakdown. Use "/context detail" for per-item breakdown.':

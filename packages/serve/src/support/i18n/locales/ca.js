@@ -2014,6 +2014,16 @@ export default {
   'Open the memory manager.': 'Obre el gestor de memòria.',
   'Print the combined memory content the session carries.':
     'Imprimeix el contingut de memòria combinat que porta la sessió.',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    'Ús: /memory show, /memory migrate-team o /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    'La memòria jeràrquica (QWEN.md o altres fitxers de context) està carregada, però el contingut és buit.',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    'Actualment no hi ha cap memòria jeràrquica (QWEN.md o altres fitxers de context) carregada.',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    'Memòria carregada de {{count}} fitxer(s) de context.\n\nContingut de memòria combinat actual:\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    'Contingut de memòria combinat actual:\n```markdown\n{{content}}\n```',
   'Save a durable memory to the memory system.':
     'Desa una memòria duradora al sistema de memòria.',
   'Ask a quick side question without affecting the main conversation':

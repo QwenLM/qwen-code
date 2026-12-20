@@ -1559,6 +1559,16 @@ export default {
   'Open the memory manager.': 'メモリマネージャーを開く。',
   'Print the combined memory content the session carries.':
     'セッションが保持している結合メモリの内容を出力します。',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    '使い方: /memory show、/memory migrate-team、または /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    '階層メモリ（QWEN.md またはその他のコンテキストファイル）は読み込まれていますが、内容が空です。',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    '階層メモリ（QWEN.md またはその他のコンテキストファイル）は現在読み込まれていません。',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    '{{count}} 個のコンテキストファイルからメモリを読み込みました。\n\n現在の結合メモリの内容:\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    '現在の結合メモリの内容:\n```markdown\n{{content}}\n```',
   'Save a durable memory to the memory system.':
     '永続メモリをメモリシステムに保存する。',
   prompts: 'プロンプト',

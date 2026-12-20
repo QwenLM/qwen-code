@@ -2643,6 +2643,16 @@ export default {
   'Open the memory manager.': 'فتح مدير الذاكرة.',
   'Print the combined memory content the session carries.':
     'طباعة محتوى الذاكرة المجمّع الذي تحمله الجلسة.',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    'الاستخدام: /memory show أو /memory migrate-team أو /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    'تم تحميل الذاكرة الهرمية (QWEN.md أو ملفات سياق أخرى) لكن المحتوى فارغ.',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    'لا توجد ذاكرة هرمية (QWEN.md أو ملفات سياق أخرى) محمّلة حاليًا.',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    'تم تحميل الذاكرة من {{count}} ملف(ات) سياق.\n\nمحتوى الذاكرة المجمّع الحالي:\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    'محتوى الذاكرة المجمّع الحالي:\n```markdown\n{{content}}\n```',
   'Show current process memory diagnostics':
     'عرض تشخيصات ذاكرة العملية الحالية',
   'Record a CPU profile for Chrome DevTools analysis':

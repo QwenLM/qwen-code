@@ -51,6 +51,15 @@ const PR_COMMAND_REQUIRED_KEYS = [
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.',
 ] as const;
 
+const MEMORY_SHOW_COMMAND_REQUIRED_KEYS = [
+  'Print the combined memory content the session carries.',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```',
+] as const;
+
 const NON_ENGLISH_LANGUAGES = SUPPORTED_LANGUAGES.filter(
   (language) => language.code !== 'en',
 );
@@ -163,6 +172,12 @@ describe('must-translate locale coverage', () => {
     );
   });
 
+  it('requires translation coverage for /memory show user-facing strings', () => {
+    expect(MUST_TRANSLATE_KEYS).toEqual(
+      expect.arrayContaining([...MEMORY_SHOW_COMMAND_REQUIRED_KEYS]),
+    );
+  });
+
   it.each(NON_ENGLISH_LANGUAGES)(
     'does not fall back to English for required keys in %s',
     async (language) => {
@@ -215,6 +230,12 @@ describe('must-translate locale coverage', () => {
         'Open extensions page in your browser',
       );
       expect(memoryCommand.description).not.toBe('Open the memory manager.');
+      const memoryShow = memoryCommand.subCommands?.find(
+        (command) => command.name === 'show',
+      );
+      expect(memoryShow?.description).not.toBe(
+        'Print the combined memory content the session carries.',
+      );
       expect(rememberCommand.description).not.toBe(
         'Save a durable memory to the memory system.',
       );

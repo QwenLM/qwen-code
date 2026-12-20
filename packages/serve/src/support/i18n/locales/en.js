@@ -2697,6 +2697,16 @@ export default {
   'Open the memory manager.': 'Open the memory manager.',
   'Print the combined memory content the session carries.':
     'Print the combined memory content the session carries.',
+  'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>':
+    'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>',
+  'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.':
+    'Hierarchical memory (QWEN.md or other context files) is loaded but content is empty.',
+  'No hierarchical memory (QWEN.md or other context files) is currently loaded.':
+    'No hierarchical memory (QWEN.md or other context files) is currently loaded.',
+  'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```':
+    'Loaded memory from {{count}} context file(s).\n\nCurrent combined memory content:\n```markdown\n{{content}}\n```',
+  'Current combined memory content:\n```markdown\n{{content}}\n```':
+    'Current combined memory content:\n```markdown\n{{content}}\n```',
   'Show current process memory diagnostics':
     'Show current process memory diagnostics',
   'Record a CPU profile for Chrome DevTools analysis':

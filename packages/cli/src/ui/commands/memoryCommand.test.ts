@@ -41,6 +41,19 @@ describe('memoryCommand', () => {
     );
   });
 
+  it('names show in the usage error for an unknown subcommand', async () => {
+    const context = createMockCommandContext({
+      executionMode: 'interactive',
+    });
+
+    expect(await memoryCommand.action?.(context, 'list')).toEqual({
+      type: 'message',
+      messageType: 'error',
+      content:
+        'Usage: /memory show, /memory migrate-team or /memory migrate-worktree <path>',
+    });
+  });
+
   describe('/memory show', () => {
     it('is registered as a subcommand', () => {
       expect(memoryCommand.subCommands).toBeDefined();
