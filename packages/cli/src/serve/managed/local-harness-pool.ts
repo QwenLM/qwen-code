@@ -37,6 +37,7 @@ export interface BuildHarnessWorkerSpecsParams {
   workerCount: number;
   baseEnv?: NodeJS.ProcessEnv;
   gitCeilingDirectories?: string;
+  extraEnv?: NodeJS.ProcessEnv;
 }
 
 export function buildManagedLocalHarnessWorkerSpecs(
@@ -68,6 +69,7 @@ export function buildManagedLocalHarnessWorkerSpecs(
     ];
     const env: NodeJS.ProcessEnv = {
       ...baseEnv,
+      ...(params.extraEnv ?? {}),
       ...(params.gitCeilingDirectories
         ? { GIT_CEILING_DIRECTORIES: params.gitCeilingDirectories }
         : {}),

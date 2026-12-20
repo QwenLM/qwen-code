@@ -833,6 +833,16 @@ describe('serve fast path argument parsing', () => {
       ['managed-harness-workers', ['--managed-harness-workers', '2']],
       ['managed-remote-nodes', ['--managed-remote-nodes']],
       [
+        'managed-db-url',
+        ['--managed-db-url', 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent'],
+      ],
+      ['managed-db-username', ['--managed-db-username', 'qwen']],
+      ['managed-db-password', ['--managed-db-password', 'secret']],
+      [
+        'managed-db-password-file',
+        ['--managed-db-password-file', '/tmp/mysql.pw'],
+      ],
+      [
         'managed-web-config',
         ['--managed-web-config', '/etc/qwen-web/gateway.json'],
       ],
@@ -982,6 +992,10 @@ describe('serve fast path argument parsing', () => {
       'managed-approval-mode',
       'managed-harness-workers',
       'managed-remote-nodes',
+      'managed-db-url',
+      'managed-db-username',
+      'managed-db-password',
+      'managed-db-password-file',
       'managed-web-config',
       'profile',
       'hosted-harness-capability-digest',

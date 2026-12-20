@@ -236,6 +236,7 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
       [],
       'default',
       undefined,
+      { engine: 'h2' },
       true,
     );
     expect(env['SERVER_ADDRESS']).toBe('127.0.0.1');
