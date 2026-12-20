@@ -183,13 +183,7 @@ import type {
   LspStatusSnapshot,
 } from '../lsp/types.js';
 import type { InstructionLoadReason } from '../hooks/types.js';
-import {
-  resolveUnifiedAgentLoop,
-  resolveEventBusAgentLoop,
-  resolveStreamingToolDispatch,
-  type AgentLoopSurface,
-  type AgentLoopPath,
-} from './agent-loop-rollout.js';
+import { resolveStreamingToolDispatch } from './agent-loop-rollout.js';
 import {
   ApprovalMode,
   getTrustedDerivedApprovalMode,
@@ -1351,10 +1345,6 @@ export interface ConfigParameters {
   /** Opt-in flag for the built-in `todo_write` tool. */
   todoWriteEnabled?: boolean;
   agentTeamEnabled?: boolean;
-  /** Experimental: run migrated surfaces on the shared agent loop. */
-  unifiedAgentLoopEnabled?: boolean;
-  /** Experimental: run the shared agent loop on the event bus. */
-  eventBusAgentLoopEnabled?: boolean;
   /** Experimental: dispatch eligible read-only tools before the model stream ends. */
   streamingToolDispatch?: boolean;
   /** Experimental: track model health across requests for the fallback chain. */
@@ -3065,8 +3055,6 @@ export class Config {
   private readonly lsToolEnabled: boolean = false;
   private readonly todoWriteEnabled: boolean = false;
   private readonly agentTeamEnabled: boolean = false;
-  private readonly unifiedAgentLoopEnabled: boolean | undefined;
-  private readonly eventBusAgentLoopEnabled: boolean | undefined;
   private readonly streamingToolDispatch: boolean | undefined;
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
@@ -3577,12 +3565,6 @@ export class Config {
     this.lsToolEnabled = params.lsToolEnabled ?? false;
     this.todoWriteEnabled = params.todoWriteEnabled ?? false;
     this.agentTeamEnabled = params.agentTeamEnabled ?? false;
-    // Deliberately not `?? false`: these are tri-state. Unset must stay
-    // undefined so the resolver falls through to the per-surface built-in
-    // default; collapsing to false here would make "not set" indistinguishable
-    // from "explicitly off" and block a later per-surface default flip.
-    this.unifiedAgentLoopEnabled = params.unifiedAgentLoopEnabled;
-    this.eventBusAgentLoopEnabled = params.eventBusAgentLoopEnabled;
     this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
@@ -11024,14 +11006,6 @@ export class Config {
     return this.agentTeamEnabled;
   }
 
-  isUnifiedAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    return resolveUnifiedAgentLoop(this.unifiedAgentLoopEnabled, surface);
-  }
-
-  isEventBusAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    return resolveEventBusAgentLoop(this.eventBusAgentLoopEnabled, surface);
-  }
-
   isStreamingToolDispatchEnabled(): boolean {
     return resolveStreamingToolDispatch(this.streamingToolDispatch);
   }
@@ -11039,20 +11013,6 @@ export class Config {
   /** Whether the caller needs tool settlement before it reuses the agent or workspace. */
   requiresAgentToolSettlement(): boolean {
     return false;
-  }
-
-  /**
-   * The loop path a surface runs: unified off -> legacy; otherwise the kernel
-   * only when the event-bus switch is on AND the surface's execution branch
-   * actually enters it, else shared. Speculation and the Hosted Harness never
-   * read the event-bus switch (their rounds always run on the shared loop), so
-   * both are capped at shared even with both switches on.
-   */
-  getAgentLoopPath(surface: AgentLoopSurface): AgentLoopPath {
-    if (!this.isUnifiedAgentLoopEnabled(surface)) return 'legacy';
-    if (!this.isEventBusAgentLoopEnabled(surface)) return 'shared';
-    if (surface === 'speculation' || surface === 'hosted') return 'shared';
-    return 'kernel';
   }
 
   /**

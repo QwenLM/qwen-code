@@ -57,10 +57,13 @@ vi.mock('../routes/pr-link-lifecycle.js', async (importOriginal) => ({
 // ledger cases still read genuine state files. Vouching needs a real git
 // worktree anchor and otherwise keeps just the first root, which would hide the
 // ordering this suite pins. It has its own coverage in the state suite.
-vi.mock('../../commands/autofix-pr/state.js', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  vouchedScanRoots: vouchedScanRootsMock,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    vouchedScanRoots: vouchedScanRootsMock,
+  }),
+);
 
 import {
   createPrWatchDeps,
@@ -75,7 +78,7 @@ import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
   autofixPrPaths,
   type AutofixPrState,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import {
   SessionArchivedError,
   SessionArchivingError,

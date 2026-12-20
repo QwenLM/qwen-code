@@ -5286,6 +5286,16 @@ export class ChatRecordingService {
     }
   }
 
+  getActiveTranscriptPath(): string | undefined {
+    return (
+      this.binding?.lease.transcriptPath ??
+      this.cachedConversationFile ??
+      (this.config?.storage
+        ? path.join(this.ensureChatsDir(), `${this.getSessionId()}.jsonl`)
+        : undefined)
+    );
+  }
+
   getIdleHibernationInfo(): ChatRecordingIdleHibernationInfo {
     return buildIdleHibernationInfo({
       state: this.state,

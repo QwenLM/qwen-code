@@ -19,6 +19,8 @@ export type LoadedToolDetails = Pick<ACPToolCall, 'args' | 'rawOutput'> & {
   notes?: readonly ToolDetailsNote[];
 };
 
+const NO_NOTES: readonly ToolDetailsNote[] = [];
+
 export type ToolDetailsLoader = (
   callId: string,
   signal: AbortSignal,
@@ -116,7 +118,7 @@ export function useToolDetails(tool: ACPToolCall, expanded: boolean) {
             : (rawOutput ?? details.rawOutput),
         }
       : tool,
-    notes: details?.notes ?? [],
+    notes: details?.notes ?? NO_NOTES,
     loading: needed && !isSettled,
   };
 }

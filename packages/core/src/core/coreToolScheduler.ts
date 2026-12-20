@@ -8908,6 +8908,9 @@ export class CoreToolScheduler {
             attachToolOutputProvenance(
               call.response.responseParts,
               provenance ?? {
+                ...(call.response.approvalRequired && {
+                  approvalRequired: true as const,
+                }),
                 callId: call.request.callId,
                 toolName: getModelFacingToolName(call.request),
                 promptId: call.request.prompt_id,

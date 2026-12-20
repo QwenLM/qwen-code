@@ -14,7 +14,7 @@ import {
   type DaemonVoiceContext,
 } from './resolve-voice-config.js';
 import {
-  assertVoiceBaseUrlNetworkAllowed,
+  resolveVoiceBaseUrlNetworkAllowed,
   resolveVoiceStreamConfig,
   transcribeVoiceAudio,
 } from '@qwen-code/serve/support/services/voice-transcriber.js';
@@ -129,12 +129,17 @@ async function defaultOpenStream(
       voiceModel: ctx.voiceModel,
       env: ctx.env,
     });
-    await assertVoiceBaseUrlNetworkAllowed(cfg, undefined, abortSignal);
+    const lookup = await resolveVoiceBaseUrlNetworkAllowed(
+      cfg,
+      undefined,
+      abortSignal,
+    );
+    const streamDeps = { abortSignal, ...(lookup ? { lookup } : {}) };
     return await openVoiceStreamWithRetry(
       () =>
         cfg.transport === 'qwen-asr-realtime'
-          ? openQwenAsrRealtimeStream(cfg, callbacks, { abortSignal })
-          : openVoiceStream(cfg, callbacks, { abortSignal }),
+          ? openQwenAsrRealtimeStream(cfg, callbacks, streamDeps)
+          : openVoiceStream(cfg, callbacks, streamDeps),
       { abortSignal },
     );
   } catch (error) {
