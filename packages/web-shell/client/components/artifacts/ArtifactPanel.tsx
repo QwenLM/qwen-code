@@ -4498,7 +4498,7 @@ function SourceBlobPreview({
 function WorkspaceFilePreview({
   workspacePath,
   artifactVersion,
-  workspaceActions,
+  workspaceActions: actions,
   previewContent,
   previewSizeBytes,
   previewData,
@@ -4527,6 +4527,29 @@ function WorkspaceFilePreview({
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const workspaceActions = useMemo<ArtifactWorkspaceActions>(
+    () => ({
+      ...actions,
+      async stat(path) {
+        try {
+          return await actions.stat(path);
+        } catch (error) {
+          if (error instanceof Error && /\bENOENT\b/.test(error.message)) {
+            throw new Error(
+              tRef.current('rightPanel.savedContentUnavailable'),
+              {
+                cause: error,
+              },
+            );
+          }
+          throw error;
+        }
+      },
+    }),
+    [actions],
+  );
   if (isDocxFile(workspacePath, previewMimeType || previewData?.type)) {
     return (
       <DocxPreview

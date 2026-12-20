@@ -1,8 +1,11 @@
 import { useState, useEffect, useId, useRef, type ReactNode } from 'react';
 import { useStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
+import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
 import { formatTokenCount } from '../utils/formatTokenCount';
+import type { ComposerCompressionStripProps } from './composer/ComposerCompressionStrip';
+import { COMPOSER_COMPRESSION_NARROW_QUERY } from './composer/composer-compression-strip-policy';
 import { compactRetryReasonText } from './sidebar/retry-status-label';
 import styles from './StreamingStatus.module.css';
 
@@ -45,6 +48,8 @@ interface StreamingStatusProps {
   cancelHint?: boolean;
   /** Optional control rendered after the status metadata, e.g. the minigame. */
   trailing?: ReactNode;
+  /** Optional compression state folded into this single status line. */
+  compression?: ComposerCompressionStripProps;
 }
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -95,9 +100,13 @@ export function StreamingStatus({
   cancelArmed = false,
   cancelHint = true,
   trailing,
+  compression,
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
-  const isActive = streamingState !== 'idle' || hasActivePrompt === true;
+  const isNarrow = useIsLargeScreen(COMPOSER_COMPRESSION_NARROW_QUERY);
+  const isCompressing = Boolean(compression?.controls?.compressing);
+  const isActive =
+    streamingState !== 'idle' || hasActivePrompt === true || isCompressing;
   const {
     estimatedOutputTokens,
     actualOutputTokens,
@@ -275,97 +284,153 @@ export function StreamingStatus({
     }, 800);
   };
 
+  const handleCancelClick = () => {
+    if (isCompressing && compression?.onCancelCompress) {
+      compression.onCancelCompress();
+      compression.onReturnFocus?.();
+      return;
+    }
+    onCancel?.();
+  };
+  const showCompressionCancel =
+    isCompressing &&
+    compression?.controls?.canCancel !== false &&
+    Boolean(compression?.onCancelCompress ?? onCancel);
+
   return (
     <>
       <div
         className={styles.status}
         data-web-shell-streaming-status=""
-        data-has-background-label={backgroundStatus ? '' : undefined}
+        data-compression-status={isCompressing ? 'compressing' : undefined}
+        data-has-background-label={
+          !isCompressing && backgroundStatus ? '' : undefined
+        }
       >
         <span className={styles.spinner}>{spinnerChar}</span>
-        {backgroundStatus && (
-          <span
-            className={styles.label}
-            title={backgroundStatus.title}
-            aria-describedby={backgroundDescriptionId}
-          >
-            {backgroundStatus.text}
-          </span>
-        )}
-        <span className={`${styles.meta} ${styles.streamingMeta}`}>
-          {retryStatus ? (
-            <span
-              className={styles.retryStatus}
-              title={retryTitle}
-              aria-label={retryTitle}
-              data-web-shell-retry-status=""
-            >
-              {retryLine}
+        {isCompressing ? (
+          <>
+            <span className={styles.compressionLabel}>
+              {t(
+                isNarrow
+                  ? 'composerCompression.ringCompressingShort'
+                  : 'composerCompression.stripCompressing',
+              )}
             </span>
-          ) : (
-            <>
+            <span className={`${styles.meta} ${styles.streamingMeta}`}>
+              {' · '}
               {timeStr}
-              {tokenStr}
-              {tokenRateStr}
-            </>
-          )}
-          {retryStatus && onRetryNow && (
-            <>
-              {' · '}
-              <button
-                type="button"
-                className={styles.cancelHint}
-                data-web-shell-streaming-retry-now
-                onTouchStart={() => {
-                  pressWasTouchRef.current = true;
-                }}
-                onPointerDown={(event) => {
-                  pressWasTouchRef.current = event.pointerType !== 'mouse';
-                }}
-                onMouseDown={(event) => {
-                  if (pressWasTouchRef.current) event.preventDefault();
-                }}
-                onClick={handleRetryNowClick}
-                disabled={retryNowBusy || !onRetryNow}
+              {showCompressionCancel && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className={styles.cancelHint}
+                    data-web-shell-streaming-cancel
+                    onTouchStart={() => {
+                      pressWasTouchRef.current = true;
+                    }}
+                    onPointerDown={(event) => {
+                      pressWasTouchRef.current = event.pointerType !== 'mouse';
+                    }}
+                    onMouseDown={(event) => {
+                      if (pressWasTouchRef.current) event.preventDefault();
+                    }}
+                    onClick={handleCancelClick}
+                  >
+                    {t('composerCompression.cancel')}
+                  </button>
+                </>
+              )}
+            </span>
+          </>
+        ) : (
+          <>
+            {backgroundStatus && (
+              <span
+                className={styles.label}
+                title={backgroundStatus.title}
+                aria-describedby={backgroundDescriptionId}
               >
-                {t('stream.retryNow')}
-              </button>
-            </>
-          )}
-          {cancelHint && (
-            <>
-              {' · '}
-              <button
-                type="button"
-                className={styles.cancelHint}
-                data-web-shell-streaming-cancel
-                onTouchStart={() => {
-                  pressWasTouchRef.current = true;
-                }}
-                onPointerDown={(event) => {
-                  pressWasTouchRef.current = event.pointerType !== 'mouse';
-                }}
-                onMouseDown={(event) => {
-                  if (pressWasTouchRef.current) event.preventDefault();
-                }}
-                onClick={onCancel}
-                disabled={!onCancel}
-              >
-                {cancelLabel}
-              </button>
-            </>
-          )}
-        </span>
-        {trailing}
+                {backgroundStatus.text}
+              </span>
+            )}
+            <span className={`${styles.meta} ${styles.streamingMeta}`}>
+              {retryStatus ? (
+                <span
+                  className={styles.retryStatus}
+                  title={retryTitle}
+                  aria-label={retryTitle}
+                  data-web-shell-retry-status=""
+                >
+                  {retryLine}
+                </span>
+              ) : (
+                <>
+                  {timeStr}
+                  {tokenStr}
+                  {tokenRateStr}
+                </>
+              )}
+              {retryStatus && onRetryNow && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className={styles.cancelHint}
+                    data-web-shell-streaming-retry-now
+                    onTouchStart={() => {
+                      pressWasTouchRef.current = true;
+                    }}
+                    onPointerDown={(event) => {
+                      pressWasTouchRef.current = event.pointerType !== 'mouse';
+                    }}
+                    onMouseDown={(event) => {
+                      if (pressWasTouchRef.current) event.preventDefault();
+                    }}
+                    onClick={handleRetryNowClick}
+                    disabled={retryNowBusy || !onRetryNow}
+                  >
+                    {t('stream.retryNow')}
+                  </button>
+                </>
+              )}
+              {cancelHint && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className={styles.cancelHint}
+                    data-web-shell-streaming-cancel
+                    onTouchStart={() => {
+                      pressWasTouchRef.current = true;
+                    }}
+                    onPointerDown={(event) => {
+                      pressWasTouchRef.current = event.pointerType !== 'mouse';
+                    }}
+                    onMouseDown={(event) => {
+                      if (pressWasTouchRef.current) event.preventDefault();
+                    }}
+                    onClick={handleCancelClick}
+                    disabled={!onCancel}
+                  >
+                    {cancelLabel}
+                  </button>
+                </>
+              )}
+            </span>
+            {trailing}
+          </>
+        )}
       </div>
       {/* Outside the status div so the visible line's text stays exact for
           assistive tech and text assertions alike. */}
-      {backgroundStatus && (
+      {!isCompressing && backgroundStatus && (
         <span id={backgroundDescriptionId} className={styles.srOnly}>
           {backgroundStatus.title}
         </span>
       )}
-      {estimatedOutputTokens > 0 && (
+      {!isCompressing && estimatedOutputTokens > 0 && (
         <span id={estimateDescriptionId} className={styles.srOnly}>
           {t('stream.tokensEstimate')}
         </span>

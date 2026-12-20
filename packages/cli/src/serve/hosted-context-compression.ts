@@ -43,7 +43,7 @@ import {
 import { loadCliConfig, type CliArgs } from '../config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
-import { getSeparatedHookSettings } from '../config/hook-approvals.js';
+import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-approvals.js';
 import { applyHostedModelPin } from './hosted-harness-model.js';
 import type { HostedAgentDefinition } from './hosted-agent-definition.js';
 import {
@@ -585,7 +585,14 @@ export class HostedContextCompression {
           result.info.compressionStatus !== CompressionStatus.COMPRESSED ||
           !result.newHistory
         ) {
-          const noop = result.info.compressionStatus === CompressionStatus.NOOP;
+          // Keep Core's growth guard intact, but settle a valid summary that
+          // would grow the history as a manual no-op instead of a retryable
+          // generic failure.
+          const noop =
+            result.info.compressionStatus === CompressionStatus.NOOP ||
+            (result.info.compressionStatus ===
+              CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT &&
+              result.info.newTokenCount > result.info.originalTokenCount);
           await this.commit({
             ...current,
             phase: 'settled',

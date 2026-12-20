@@ -51,7 +51,6 @@ describe.skipIf(
             auth: { selectedType: 'openai' },
           },
           tools: { codeModeOnly: true },
-          experimental: { eventBusAgentLoop: false },
           hooks: {
             Notification: [
               {

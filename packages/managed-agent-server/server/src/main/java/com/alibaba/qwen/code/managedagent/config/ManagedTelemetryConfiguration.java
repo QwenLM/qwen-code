@@ -448,6 +448,7 @@ public class ManagedTelemetryConfiguration {
                 || path.startsWith("/actuator/health/")
                 || path.equals("/actuator/info")
                 || path.equals("/internal/managed-harness-work/v1/poll")
+                || path.equals("/internal/managed-ops/v1/status")
                 || path.endsWith("/heartbeat")
                 || path.equals(RuntimeBrokerHttpController.ROUTE_PREFIX)
                 || path.startsWith(RuntimeBrokerHttpController.ROUTE_PREFIX + "/")

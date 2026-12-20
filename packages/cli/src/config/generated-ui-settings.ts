@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { existsSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { BundledGeneratedUiConfig } from '@qwen-code/qwen-code-core/config/generated-ui.js';
@@ -72,7 +73,7 @@ export function prepareBundledGeneratedUi(
     ...requested,
     skillsDir: join(assetsDir, 'skills'),
     server: {
-      command: process.execPath,
+      command: getJsInterpreterCommand(import.meta.url).command,
       args: [join(assetsDir, entry)],
       // Pin cwd to the bundled asset directory so populateMcpServerCommand does
       // not stamp each session's worktree cwd and defeat MCP transport pooling.

@@ -333,7 +333,6 @@ export function useManagedRuntimeWorker() {
       turns,
       modelRequests,
       registry,
-      sourceEnv,
       settingsFile,
       started,
       get bridge() {

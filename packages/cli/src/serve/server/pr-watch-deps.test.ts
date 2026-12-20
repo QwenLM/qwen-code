@@ -14,6 +14,7 @@ import { expectedAutofixTask } from '../routes/pr-link-lifecycle.js';
 import { strictWatchCheckout } from './strict-watch-owner.js';
 
 const readGhConfiguredHostsMock = vi.hoisted(() => vi.fn());
+const readGhConfiguredUsersMock = vi.hoisted(() => vi.fn());
 const scanWorkspaceBindingsMock = vi.hoisted(() => vi.fn());
 const admitSessionPromptMock = vi.hoisted(() => vi.fn());
 const cloneWorktreesOfMock = vi.hoisted(() => vi.fn());
@@ -35,6 +36,8 @@ const changeLinkMock = vi.hoisted(() =>
 
 vi.mock('./pr-watch-gh-hosts.js', () => ({
   readGhConfiguredHosts: readGhConfiguredHostsMock,
+  readGhConfiguredUsers: (...args: unknown[]) =>
+    readGhConfiguredUsersMock(...args),
 }));
 vi.mock('../routes/session-pr-bindings.js', () => ({
   scanWorkspaceBindings: scanWorkspaceBindingsMock,
@@ -155,6 +158,7 @@ describe('createPrWatchDeps', () => {
     coordinator = new SessionArchiveCoordinator();
     dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pr-watch-deps-'));
     readGhConfiguredHostsMock.mockReturnValue(new Set<string>());
+    readGhConfiguredUsersMock.mockReturnValue(new Map<string, string>());
     scanWorkspaceBindingsMock.mockResolvedValue(false);
     cloneWorktreesOfMock.mockResolvedValue([]);
     // Identity: for the single-root fixtures this matches the real fallback,
@@ -283,6 +287,62 @@ describe('createPrWatchDeps', () => {
     expect(depsA.watch.watchDir).not.toBe(depsB.watch.watchDir);
     expect(depsA.watch.watchDir).not.toBe(subscribed.watch.watchDir);
     expect(depsB.watch.watchDir).not.toBe(subscribed.watch.watchDir);
+  });
+
+  it('wires resolveSelfComments to gh hosts user and local autofix state', async () => {
+    const workspaceCwd = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'pr-watch-deps-self-'),
+    );
+    try {
+      readGhConfiguredUsersMock.mockReturnValue(
+        new Map([['github.com', 'gh-viewer']]),
+      );
+      const sessionRuntimeBaseDir = path.join(workspaceCwd, '.qwen-runtime');
+      const autofixState = state({
+        viewer: 'state-viewer',
+        postedCommentIds: ['IC_local_posted'],
+        preparedAt: '2026-12-17T10:00:00.000Z',
+        watch: {
+          every: 10,
+          reply: true,
+          instructions: '',
+          task: 'a1b2c3d4e5f6',
+        },
+      });
+      const paths = autofixPrPaths(workspaceCwd, 42);
+      await fs.mkdir(path.dirname(paths.statePath), { recursive: true });
+      await fs.writeFile(paths.statePath, JSON.stringify(autofixState));
+      const expected = expectedAutofixTask(autofixState, autofixState.watch!)!;
+      await Storage.runWithResolvedRuntimeBaseDir(sessionRuntimeBaseDir, () =>
+        writeCronTasks(workspaceCwd, [
+          {
+            id: 'cron-autofix-42',
+            cron: '*/10 * * * *',
+            prompt: expected.prompt,
+            gate: expected.gate,
+            recurring: true,
+            enabled: true,
+            sessionId: autofixState.sessionId,
+            createdAt: Date.parse('2026-12-17T10:00:00.000Z'),
+            lastFiredAt: null,
+          },
+        ]),
+      );
+      const deps = build({
+        runtimes: [runtime({ workspaceCwd, sessionRuntimeBaseDir })],
+      });
+      const ctx = await deps.watch.resolveSelfComments?.({
+        host: 'github.com',
+        repo: 'o/r',
+        number: 42,
+      });
+      expect(ctx?.logins).toEqual(
+        expect.arrayContaining(['gh-viewer', 'state-viewer']),
+      );
+      expect(ctx?.commentIds.has('IC_local_posted')).toBe(true);
+    } finally {
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+    }
   });
 
   it('maps a channel base URL to the bare web host', () => {
@@ -501,6 +561,76 @@ describe('createPrWatchDeps', () => {
       'client-1',
     );
     expect(target.bridge.killSession).not.toHaveBeenCalled();
+  });
+
+  it('defers a central repair while the human session is busy', async () => {
+    const target = runtime({
+      generationGuard: createWorkspaceGenerationGuard(),
+    });
+    let busy = true;
+    Object.assign(target.bridge, {
+      listWorkspaceSessions: () => [{ sessionId: SESSION }],
+      getSessionSummary: () => ({ hasActivePrompt: busy }),
+    });
+    const driver = createPrWatchDeps({
+      workspaceRegistry: {
+        listAll: () => [target],
+        getEntryByWorkspaceCwd: () => ({
+          state: 'active',
+          current: { runtime: target, guard: target.generationGuard },
+        }),
+      } as never,
+      subscription: resolvePrWatchSubscription(
+        {
+          events: new Set(),
+          explicit: true,
+          wakeDormant: true,
+          actions: undefined,
+        },
+        [],
+      ),
+      autofixPr: {
+        centralDriver: true,
+        maxConcurrentRounds: 2,
+        onMerged: 'notify_only',
+        deleteMergedBranch: false,
+      },
+      wakeDormant: true,
+      archiveCoordinator: () => coordinator,
+      restore: restore as never,
+      hostedGithubChannels: () => [],
+    })!.autofixCentralDriver!;
+    admitSessionPromptMock.mockReturnValue({ deduplicated: false });
+    const submit = async () => {
+      const result = driver.submitEvent({
+        prKey: 'github.com/o/r#42',
+        prNumber: 42,
+        prUrl: URL,
+        host: 'github.com',
+        repo: 'o/r',
+        sessionId: SESSION,
+        workspaceCwd: CWD,
+        reason: 'ci_failure',
+        fingerprint: 'ci',
+        summary: 'failure',
+        detectedAt: new Date().toISOString(),
+      });
+      if (result.status !== 'started') throw new Error(result.status);
+      await result.gateResult.done;
+    };
+    await submit();
+    expect(admitSessionPromptMock).not.toHaveBeenCalled();
+    busy = false;
+    admitSessionPromptMock.mockImplementationOnce(
+      (_, input: { onTurnFailed: () => void }) => ({
+        deduplicated: false,
+        settled: Promise.resolve().then(input.onTurnFailed),
+      }),
+    );
+    await submit();
+    await submit();
+    expect(admitSessionPromptMock).toHaveBeenCalledTimes(2);
+    driver.dispose();
   });
 
   it('admits relayed text as a channel turn so no binding backfill runs', async () => {

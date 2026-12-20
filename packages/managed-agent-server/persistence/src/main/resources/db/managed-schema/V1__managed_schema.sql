@@ -86,6 +86,8 @@ CREATE TABLE ma_session (
 
 CREATE INDEX idx_ma_harness_owner ON ma_session (harness_instance_id, harness_owner_boot_id, harness_placement_state, tenant_id, session_id);
 
+CREATE INDEX idx_ma_session_session_id ON ma_session (session_id);
+
 CREATE INDEX idx_ma_harness_claim_demand ON ma_session (harness_claim_requested_at, harness_claim_reserved_until);
 
 CREATE INDEX idx_ma_session_retirement ON ma_session (retired_at, is_recovery_protected);
@@ -1208,9 +1210,11 @@ CREATE INDEX idx_ma_storage_owner_binding ON ma_storage_owner (binding_id, runti
 
 CREATE TABLE ma_tenant_guard (
     tenant_id VARCHAR(96) NOT NULL COMMENT 'Readable lock scope: tenant identity or an explicit cross-tenant/host sentinel.',
-    guard_domain VARCHAR(32) NOT NULL COMMENT 'Lock domain: runtime_placement or output_publication.',
+    -- Ascending order ('placement' < 'publication') matches the global
+    -- placement-before-publication lock order without requiring DESC indexes (#21129).
+    guard_domain VARCHAR(32) NOT NULL COMMENT 'Lock domain: placement or publication.',
     CONSTRAINT uk_ma_tenant_guard_business_key UNIQUE (tenant_id, guard_domain),
-    CONSTRAINT ck_ma_guard_domain CHECK ((CASE guard_domain WHEN 'runtime_placement' THEN 17 WHEN 'output_publication' THEN 18 ELSE -1 END = CHAR_LENGTH(guard_domain))),
+    CONSTRAINT ck_ma_guard_domain CHECK ((CASE guard_domain WHEN 'placement' THEN 9 WHEN 'publication' THEN 11 ELSE -1 END = CHAR_LENGTH(guard_domain))),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
     CONSTRAINT pk_ma_tenant_guard_id PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Tenant-scoped lock rows coordinating Runtime placement and output publication.';

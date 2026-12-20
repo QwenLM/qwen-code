@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { arPlural, ruPlural } from '../../utils/plural.js';
+
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -14,6 +16,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
     'Read-only: refresh PR watches and check the owner session and workspace access.',
   'eventInbox.dismissUnavailable': 'Persistent dismissal is unavailable.',
   'eventInbox.navTitle': 'Event Inbox',
+  'eventInbox.navAttention': (v) =>
+    `Event Inbox · ${v?.['count'] ?? 0} needing attention`,
   'eventInbox.fix': 'Fix PR…',
   'eventInbox.fixPrompt': (v) =>
     `Check the current head of ${v?.['pr']}. Address this signal: ${v?.['name']}. Verify the changes and report results. Do not merge or dismiss reviews.`,
@@ -22,6 +26,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.agent.model': 'Select assistant model',
   'eventInbox.agent.notice':
     'Read-only. Only when you analyze or ask a question will event summaries from all authorized workspaces be sent to the selected model, regardless of filters.',
+  'eventInbox.agent.noticeCopilot':
+    'Analysis is read-only; proposed actions run only after you approve them. Event summaries from all authorized workspaces are sent to the selected model when you analyze or ask, regardless of filters.',
   'eventInbox.agent.analyze': 'Analyze',
   'eventInbox.agent.ask': 'Ask',
   'eventInbox.agent.question': 'Ask about these events…',
@@ -31,6 +37,42 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.agent.info': 'For information',
   'eventInbox.agent.failed': 'Analysis failed. Try again.',
   'eventInbox.agent.unavailable': 'No session preview available.',
+  'eventInbox.agent.statsTotal': (v) => `${v?.['count'] ?? 0} events`,
+  'eventInbox.agent.statsClustered': (v) => `${v?.['count'] ?? 0} clustered`,
+  'eventInbox.agent.statsAutoClean': (v) => `${v?.['count'] ?? 0} auto-clean`,
+  'eventInbox.agent.statsSuppressed': (v) =>
+    `${v?.['count'] ?? 0} active suppressed`,
+  'eventInbox.agent.actionPlanTitle': 'Proposed actions',
+  'eventInbox.agent.selectAll': 'Select all executable',
+  'eventInbox.agent.clearSelection': 'Clear',
+  'eventInbox.agent.approveAndRun': (v) =>
+    `Approve & run (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.executing': 'Running…',
+  'eventInbox.agent.executeFailed': 'Execution failed. Try again.',
+  'eventInbox.agent.executionUnavailable':
+    'Action execution is unavailable on this daemon.',
+  'eventInbox.agent.promptPreviewLabel': 'Prompt to send',
+  'eventInbox.agent.inspectSource': 'Preview session',
+  'eventInbox.agent.escalationsTitle': 'Needs human decision',
+  'eventInbox.agent.deferredTitle': 'Deferred / manual only',
+  'eventInbox.agent.readOnlyBadge': 'Read-only',
+  'eventInbox.agent.kind.archive_session': 'Archive session',
+  'eventInbox.agent.kind.dispatch_playbook': 'Dispatch playbook',
+  'eventInbox.agent.kind.escalate_human': 'Human escalation',
+  'eventInbox.agent.kind.defer': 'Defer',
+  'eventInbox.agent.risk.low': 'Low risk',
+  'eventInbox.agent.risk.medium': 'Medium risk',
+  'eventInbox.agent.risk.high': 'High risk',
+  'eventInbox.agent.status.succeeded': 'Succeeded',
+  'eventInbox.agent.status.skipped_stale': 'Skipped (stale)',
+  'eventInbox.agent.status.skipped_busy': 'Skipped (busy)',
+  'eventInbox.agent.status.skipped_watching': 'Skipped (watching)',
+  'eventInbox.agent.status.failed': 'Failed',
+  'eventInbox.agent.status.undone': 'Undone',
+  'eventInbox.agent.auditTitle': (v) =>
+    `Executed actions (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.undo': 'Undo',
+  'eventInbox.agent.undoFailed': 'Undo failed. Try again.',
   'eventInbox.subtitle':
     'State-transition triage queue with in-place session handling',
   'eventInbox.tab.inbox': 'Inbox',
@@ -139,6 +181,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
     '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
   'eventInbox.dismissUnavailable': '暂不支持持久忽略。',
   'eventInbox.navTitle': '事件收件箱',
+  'eventInbox.navAttention': (v) =>
+    `事件收件箱 · ${v?.['count'] ?? 0} 项待处理`,
   'eventInbox.fix': '修复 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核对 ${v?.['pr']} 的最新提交，处理以下问题：${v?.['name']}。验证改动并报告结果。不要合并或撤销评审。`,
@@ -147,6 +191,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.agent.model': '选择助手模型',
   'eventInbox.agent.notice':
     '只读。仅当你主动分析或提问时，才会将所有授权工作区的事件摘要发送至所选模型，不受筛选条件限制。',
+  'eventInbox.agent.noticeCopilot':
+    '分析本身为只读，建议操作仅在你明确批准后才会执行。仅当你主动分析或提问时，才会将所有授权工作区的事件摘要发送至所选模型，不受筛选条件限制。',
   'eventInbox.agent.analyze': '分析',
   'eventInbox.agent.ask': '提问',
   'eventInbox.agent.question': '就这些事件追问…',
@@ -156,6 +202,39 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.agent.info': '知悉',
   'eventInbox.agent.failed': '分析失败，请重试。',
   'eventInbox.agent.unavailable': '暂无可查看的会话记录。',
+  'eventInbox.agent.statsTotal': (v) => `共 ${v?.['count'] ?? 0} 条事件`,
+  'eventInbox.agent.statsClustered': (v) => `${v?.['count'] ?? 0} 条已归类`,
+  'eventInbox.agent.statsAutoClean': (v) => `${v?.['count'] ?? 0} 项可清理`,
+  'eventInbox.agent.statsSuppressed': (v) =>
+    `${v?.['count'] ?? 0} 个活跃会话已抑制`,
+  'eventInbox.agent.actionPlanTitle': '建议执行的操作',
+  'eventInbox.agent.selectAll': '全选可执行项',
+  'eventInbox.agent.clearSelection': '清空选择',
+  'eventInbox.agent.approveAndRun': (v) => `批准并执行 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.executing': '执行中…',
+  'eventInbox.agent.executeFailed': '执行失败，请重试。',
+  'eventInbox.agent.executionUnavailable': '当前 daemon 不支持执行操作。',
+  'eventInbox.agent.promptPreviewLabel': '将发送的提示词',
+  'eventInbox.agent.inspectSource': '查看会话',
+  'eventInbox.agent.escalationsTitle': '需人工决策（只读）',
+  'eventInbox.agent.deferredTitle': '延后或仅手工处理',
+  'eventInbox.agent.readOnlyBadge': '只读',
+  'eventInbox.agent.kind.archive_session': '归档会话',
+  'eventInbox.agent.kind.dispatch_playbook': '派发剧本',
+  'eventInbox.agent.kind.escalate_human': '升级人工处理',
+  'eventInbox.agent.kind.defer': '延后处理',
+  'eventInbox.agent.risk.low': '低风险',
+  'eventInbox.agent.risk.medium': '中风险',
+  'eventInbox.agent.risk.high': '高风险',
+  'eventInbox.agent.status.succeeded': '已执行',
+  'eventInbox.agent.status.skipped_stale': '已跳过（状态已变）',
+  'eventInbox.agent.status.skipped_busy': '已跳过（会话忙碌）',
+  'eventInbox.agent.status.skipped_watching': '已跳过（看守运行中）',
+  'eventInbox.agent.status.failed': '失败',
+  'eventInbox.agent.status.undone': '已撤销',
+  'eventInbox.agent.auditTitle': (v) => `已执行记录 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.undo': '撤销',
+  'eventInbox.agent.undoFailed': '撤销失败，请重试。',
   'eventInbox.subtitle': '按状态跃迁聚合的待办队列，右侧直接处理会话',
   'eventInbox.tab.inbox': '待处理',
   'eventInbox.tab.all': '全部动态',
@@ -263,6 +342,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
   'eventInbox.dismissUnavailable': '暫不支援永久忽略。',
   'eventInbox.navTitle': '事件收件匣',
+  'eventInbox.navAttention': (v) =>
+    `事件收件匣 · ${v?.['count'] ?? 0} 項待處理`,
   'eventInbox.fix': '修復 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核對 ${v?.['pr']} 的最新提交，處理以下問題：${v?.['name']}。驗證變更並報告結果。不要合併或撤銷審查。`,
@@ -271,6 +352,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.agent.model': '選擇助手模型',
   'eventInbox.agent.notice':
     '唯讀。僅當你主動分析或提問時，才會將所有授權工作區的事件摘要傳送至所選模型，不受篩選條件限制。',
+  'eventInbox.agent.noticeCopilot':
+    '分析本身為唯讀，建議操作僅在你明確核准後才會執行。僅當你主動分析或提問時，才會將所有授權工作區的事件摘要傳送至所選模型，不受篩選條件限制。',
   'eventInbox.agent.analyze': '分析',
   'eventInbox.agent.ask': '提問',
   'eventInbox.agent.question': '就這些事件追問…',
@@ -280,6 +363,39 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.agent.info': '知悉',
   'eventInbox.agent.failed': '分析失敗，請重試。',
   'eventInbox.agent.unavailable': '暫無可查看的工作階段記錄。',
+  'eventInbox.agent.statsTotal': (v) => `共 ${v?.['count'] ?? 0} 筆事件`,
+  'eventInbox.agent.statsClustered': (v) => `${v?.['count'] ?? 0} 筆已歸類`,
+  'eventInbox.agent.statsAutoClean': (v) => `${v?.['count'] ?? 0} 項可清理`,
+  'eventInbox.agent.statsSuppressed': (v) =>
+    `${v?.['count'] ?? 0} 個活躍工作階段已略過`,
+  'eventInbox.agent.actionPlanTitle': '建議執行的操作',
+  'eventInbox.agent.selectAll': '全選可執行項',
+  'eventInbox.agent.clearSelection': '清除選取',
+  'eventInbox.agent.approveAndRun': (v) => `核准並執行 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.executing': '執行中…',
+  'eventInbox.agent.executeFailed': '執行失敗，請重試。',
+  'eventInbox.agent.executionUnavailable': '目前 daemon 不支援執行操作。',
+  'eventInbox.agent.promptPreviewLabel': '將傳送的提示詞',
+  'eventInbox.agent.inspectSource': '預覽工作階段',
+  'eventInbox.agent.escalationsTitle': '需人工決策（唯讀）',
+  'eventInbox.agent.deferredTitle': '延後或僅手動處理',
+  'eventInbox.agent.readOnlyBadge': '唯讀',
+  'eventInbox.agent.kind.archive_session': '封存工作階段',
+  'eventInbox.agent.kind.dispatch_playbook': '派發劇本',
+  'eventInbox.agent.kind.escalate_human': '升級人工處理',
+  'eventInbox.agent.kind.defer': '延後處理',
+  'eventInbox.agent.risk.low': '低風險',
+  'eventInbox.agent.risk.medium': '中風險',
+  'eventInbox.agent.risk.high': '高風險',
+  'eventInbox.agent.status.succeeded': '已執行',
+  'eventInbox.agent.status.skipped_stale': '已略過（狀態已變更）',
+  'eventInbox.agent.status.skipped_busy': '已略過（工作階段忙碌）',
+  'eventInbox.agent.status.skipped_watching': '已略過（監看執行中）',
+  'eventInbox.agent.status.failed': '失敗',
+  'eventInbox.agent.status.undone': '已復原',
+  'eventInbox.agent.auditTitle': (v) => `已執行紀錄 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.undo': '復原',
+  'eventInbox.agent.undoFailed': '復原失敗，請重試。',
   'eventInbox.subtitle': '依狀態變化彙整的待辦佇列，右側直接處理工作階段',
   'eventInbox.tab.inbox': '待處理',
   'eventInbox.tab.all': '全部動態',
@@ -387,6 +503,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
     'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
   'eventInbox.dismissUnavailable': 'Сохранить отклонение невозможно.',
   'eventInbox.navTitle': 'Входящие события',
+  'eventInbox.navAttention': (v) =>
+    `Входящие события · ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'требует', 'требуют', 'требуют')} внимания`,
   'eventInbox.fix': 'Исправить PR…',
   'eventInbox.fixPrompt': (v) =>
     `Проверь последний коммит ${v?.['pr']}. Устрани проблему: ${v?.['name']}. Проверь изменения и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
@@ -395,6 +513,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.agent.model': 'Выберите модель помощника',
   'eventInbox.agent.notice':
     'Только чтение. Сводки событий всех разрешённых рабочих пространств отправляются выбранной модели только при запуске анализа или отправке вопроса, независимо от фильтров.',
+  'eventInbox.agent.noticeCopilot':
+    'Анализ выполняется только на чтение; предложенные действия запускаются только после вашего подтверждения. Сводки событий всех разрешённых рабочих пространств отправляются выбранной модели при анализе или вопросе, независимо от фильтров.',
   'eventInbox.agent.analyze': 'Анализ',
   'eventInbox.agent.ask': 'Спросить',
   'eventInbox.agent.question': 'Вопрос о событиях…',
@@ -404,6 +524,44 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.agent.info': 'К сведению',
   'eventInbox.agent.failed': 'Ошибка анализа. Повторите попытку.',
   'eventInbox.agent.unavailable': 'Просмотр сеанса недоступен.',
+  'eventInbox.agent.statsTotal': (v) => `Событий: ${v?.['count'] ?? 0}`,
+  'eventInbox.agent.statsClustered': (v) =>
+    `Сгруппировано: ${v?.['count'] ?? 0}`,
+  'eventInbox.agent.statsAutoClean': (v) => `К очистке: ${v?.['count'] ?? 0}`,
+  'eventInbox.agent.statsSuppressed': (v) =>
+    `Скрыто активных: ${v?.['count'] ?? 0}`,
+  'eventInbox.agent.actionPlanTitle': 'Предложенные действия',
+  'eventInbox.agent.selectAll': 'Выбрать все выполнимые',
+  'eventInbox.agent.clearSelection': 'Снять выбор',
+  'eventInbox.agent.approveAndRun': (v) =>
+    `Подтвердить и выполнить (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.executing': 'Выполнение…',
+  'eventInbox.agent.executeFailed':
+    'Не удалось выполнить действия. Повторите попытку.',
+  'eventInbox.agent.executionUnavailable':
+    'Выполнение действий недоступно для этого демона.',
+  'eventInbox.agent.promptPreviewLabel': 'Отправляемый запрос',
+  'eventInbox.agent.inspectSource': 'Просмотр сеанса',
+  'eventInbox.agent.escalationsTitle': 'Требуется решение человека',
+  'eventInbox.agent.deferredTitle': 'Отложено / только вручную',
+  'eventInbox.agent.readOnlyBadge': 'Только чтение',
+  'eventInbox.agent.kind.archive_session': 'Архивировать сеанс',
+  'eventInbox.agent.kind.dispatch_playbook': 'Запустить сценарий',
+  'eventInbox.agent.kind.escalate_human': 'Передать человеку',
+  'eventInbox.agent.kind.defer': 'Отложить',
+  'eventInbox.agent.risk.low': 'Низкий риск',
+  'eventInbox.agent.risk.medium': 'Средний риск',
+  'eventInbox.agent.risk.high': 'Высокий риск',
+  'eventInbox.agent.status.succeeded': 'Выполнено',
+  'eventInbox.agent.status.skipped_stale': 'Пропущено (устарело)',
+  'eventInbox.agent.status.skipped_busy': 'Пропущено (занято)',
+  'eventInbox.agent.status.skipped_watching': 'Пропущено (наблюдение)',
+  'eventInbox.agent.status.failed': 'Ошибка',
+  'eventInbox.agent.status.undone': 'Отменено',
+  'eventInbox.agent.auditTitle': (v) =>
+    `Выполненные действия (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.undo': 'Отменить',
+  'eventInbox.agent.undoFailed': 'Не удалось отменить. Повторите попытку.',
   'eventInbox.subtitle':
     'Очередь переходов состояний с обработкой сессии справа',
   'eventInbox.tab.inbox': 'Входящие',
@@ -518,6 +676,18 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
   'eventInbox.dismissUnavailable': 'التجاهل الدائم غير متاح.',
   'eventInbox.navTitle': 'صندوق الأحداث',
+  'eventInbox.navAttention': (v) => {
+    const count = v?.['count'] ?? 0;
+    return `صندوق الأحداث · ${count} ${arPlural(
+      count,
+      'تتطلب الانتباه',
+      'يتطلب الانتباه',
+      'يتطلبان الانتباه',
+      'تتطلب الانتباه',
+      'يتطلب الانتباه',
+      'يتطلب الانتباه',
+    )}`;
+  },
   'eventInbox.fix': 'إصلاح طلب السحب…',
   'eventInbox.fixPrompt': (v) =>
     `تحقق من أحدث تغيير في ${v?.['pr']} وعالج المشكلة: ${v?.['name']}. اختبر التغييرات وأبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
@@ -526,6 +696,8 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.agent.model': 'اختر نموذج المساعد',
   'eventInbox.agent.notice':
     'للقراءة فقط. تُرسل ملخصات الأحداث من جميع مساحات العمل المصرح بها إلى النموذج المحدد فقط عند طلب التحليل أو طرح سؤال، بغض النظر عن عوامل التصفية.',
+  'eventInbox.agent.noticeCopilot':
+    'التحليل للقراءة فقط؛ ولا تُنفَّذ الإجراءات المقترحة إلا بعد موافقتك الصريحة. تُرسل ملخصات الأحداث من جميع مساحات العمل المصرح بها إلى النموذج المحدد عند التحليل أو السؤال، بغض النظر عن عوامل التصفية.',
   'eventInbox.agent.analyze': 'تحليل',
   'eventInbox.agent.ask': 'اسأل',
   'eventInbox.agent.question': 'اسأل عن الأحداث…',
@@ -535,6 +707,42 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.agent.info': 'للعلم',
   'eventInbox.agent.failed': 'فشل التحليل. حاول مجدداً.',
   'eventInbox.agent.unavailable': 'معاينة الجلسة غير متاحة.',
+  'eventInbox.agent.statsTotal': (v) => `${v?.['count'] ?? 0} أحداث`,
+  'eventInbox.agent.statsClustered': (v) => `${v?.['count'] ?? 0} مُجمَّعة`,
+  'eventInbox.agent.statsAutoClean': (v) =>
+    `${v?.['count'] ?? 0} قابلة للتنظيف`,
+  'eventInbox.agent.statsSuppressed': (v) => `${v?.['count'] ?? 0} نشطة مخفية`,
+  'eventInbox.agent.actionPlanTitle': 'الإجراءات المقترحة',
+  'eventInbox.agent.selectAll': 'تحديد كل القابل للتنفيذ',
+  'eventInbox.agent.clearSelection': 'مسح التحديد',
+  'eventInbox.agent.approveAndRun': (v) =>
+    `موافقة وتنفيذ (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.executing': 'جارٍ التنفيذ…',
+  'eventInbox.agent.executeFailed': 'فشل التنفيذ. حاول مجدداً.',
+  'eventInbox.agent.executionUnavailable':
+    'تنفيذ الإجراءات غير متاح في هذه الخدمة الخلفية.',
+  'eventInbox.agent.promptPreviewLabel': 'المطالبة التي ستُرسل',
+  'eventInbox.agent.inspectSource': 'معاينة الجلسة',
+  'eventInbox.agent.escalationsTitle': 'يتطلب قراراً بشرياً',
+  'eventInbox.agent.deferredTitle': 'مؤجّل / يدوي فقط',
+  'eventInbox.agent.readOnlyBadge': 'للقراءة فقط',
+  'eventInbox.agent.kind.archive_session': 'أرشفة الجلسة',
+  'eventInbox.agent.kind.dispatch_playbook': 'تشغيل خطة عمل',
+  'eventInbox.agent.kind.escalate_human': 'تصعيد بشري',
+  'eventInbox.agent.kind.defer': 'تأجيل',
+  'eventInbox.agent.risk.low': 'مخاطرة منخفضة',
+  'eventInbox.agent.risk.medium': 'مخاطرة متوسطة',
+  'eventInbox.agent.risk.high': 'مخاطرة عالية',
+  'eventInbox.agent.status.succeeded': 'تم التنفيذ',
+  'eventInbox.agent.status.skipped_stale': 'تم التخطي (قديم)',
+  'eventInbox.agent.status.skipped_busy': 'تم التخطي (مشغول)',
+  'eventInbox.agent.status.skipped_watching': 'تم التخطي (قيد المراقبة)',
+  'eventInbox.agent.status.failed': 'فشل',
+  'eventInbox.agent.status.undone': 'تم التراجع',
+  'eventInbox.agent.auditTitle': (v) =>
+    `الإجراءات المُنفَّذة (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.undo': 'تراجع',
+  'eventInbox.agent.undoFailed': 'فشل التراجع. حاول مجدداً.',
   'eventInbox.subtitle':
     'قائمة فرز لتغيّرات الحالة مع معالجة الجلسة مباشرة في اللوحة الجانبية',
   'eventInbox.tab.inbox': 'الوارد',
