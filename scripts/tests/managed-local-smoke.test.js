@@ -195,12 +195,16 @@ describe('run-managed-local-smoke helpers', () => {
     expect(resolveCliEntry({ root, env: {} })).toBe(workspaceEntry);
   });
 
-  it('resolves the packaged server JAR from pom.xml version', () => {
+  it('resolves the packaged slim local server JAR from pom.xml version with fallback to full server JAR', () => {
     const root = makeTempDir();
     const pom = path.join(root, 'packages/managed-agent-server/pom.xml');
-    const jar = path.join(
+    const fullJar = path.join(
       root,
       'packages/managed-agent-server/server/target/qwen-managed-agent-server-0.1.0-alpha-exec.jar',
+    );
+    const localJar = path.join(
+      root,
+      'packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-0.1.0-alpha-exec.jar',
     );
     fs.mkdirSync(path.dirname(pom), { recursive: true });
     fs.writeFileSync(
@@ -210,9 +214,12 @@ describe('run-managed-local-smoke helpers', () => {
     expect(() => resolveServerJar({ root, env: {} })).toThrow(
       /Managed server JAR not found/u,
     );
-    fs.mkdirSync(path.dirname(jar), { recursive: true });
-    fs.writeFileSync(jar, 'jar');
-    expect(resolveServerJar({ root, env: {} })).toBe(jar);
+    fs.mkdirSync(path.dirname(fullJar), { recursive: true });
+    fs.writeFileSync(fullJar, 'full-jar');
+    expect(resolveServerJar({ root, env: {} })).toBe(fullJar);
+    fs.mkdirSync(path.dirname(localJar), { recursive: true });
+    fs.writeFileSync(localJar, 'local-jar');
+    expect(resolveServerJar({ root, env: {} })).toBe(localJar);
   });
 
   it('parses the WebShell ready line with URL-encoded token and rejects unknown CLI flags', () => {

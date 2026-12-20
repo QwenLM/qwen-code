@@ -103,26 +103,27 @@ remain closed to execution; startup does not re-register or repair them.
 
 ## Maven modules and Java packages
 
-| Module                                   | Responsibility                                                                          | Internal dependencies                          |
-| ---------------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| `contracts`                              | Service and repository interfaces, shared values, settings views and protocol rules     | None                                           |
-| `control-plane`                          | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration | `contracts`                                    |
-| `runtime-broker`                         | Runtime execution, routing, binding, leases, cancellation and recovery coordination     | `contracts`                                    |
-| `persistence`                            | JDBC/memory repositories, schema and atomic database operations                         | `contracts`                                    |
-| `runtime-http`                           | Shared Runtime HTTP transport                                                           | `contracts`                                    |
-| `runtime-host`                           | Native identity, bounded host processes and private state files                         | `contracts`                                    |
-| `runtime-local`                          | Local process provider and factory                                                      | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-external`                       | External scratch/workspace providers and factory                                        | `contracts`, `runtime-http`                    |
-| `runtime-ssh`                            | SSH provider, connection manager and factory                                            | `contracts`, `runtime-http`, `runtime-host`    |
-| `runtime-static`                         | Pre-attested static Runtime provider and factory                                        | `contracts`                                    |
-| `adapters`                               | Harness SDK, OSS, MQ, Git and filesystem operations                                     | `contracts`, `runtime-http`, `runtime-host`    |
-| `server`                                 | HTTP endpoints, Spring assembly, startup and maintenance entry points                   | Shared modules; optional runtime provider JARs |
-| `qwen-managed-agent-spring-boot-starter` | Conditional auto-configuration for an embedded host                                     | `server`                                       |
-| `verification`                           | Unit, integration, architecture and packaging tests; not published                      | All production modules                         |
+| Module                                   | Responsibility                                                                                              | Internal dependencies                          |
+| ---------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `contracts`                              | Service and repository interfaces, shared values, settings views and protocol rules                         | None                                           |
+| `control-plane`                          | Session, Workspace, catalog, lifecycle, Channel, automation and extension orchestration                     | `contracts`                                    |
+| `runtime-broker`                         | Runtime execution, routing, binding, leases, cancellation and recovery coordination                         | `contracts`                                    |
+| `persistence`                            | JDBC/memory repositories, schema and atomic database operations                                             | `contracts`                                    |
+| `runtime-http`                           | Shared Runtime HTTP transport                                                                               | `contracts`                                    |
+| `runtime-host`                           | Native identity, bounded host processes and private state files                                             | `contracts`                                    |
+| `runtime-local`                          | Local process provider and factory                                                                          | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-external`                       | External scratch/workspace providers and factory                                                            | `contracts`, `runtime-http`                    |
+| `runtime-ssh`                            | SSH provider, connection manager and factory                                                                | `contracts`, `runtime-http`, `runtime-host`    |
+| `runtime-static`                         | Pre-attested static Runtime provider and factory                                                            | `contracts`                                    |
+| `adapters`                               | Harness SDK, OSS, MQ, Git and filesystem operations                                                         | `contracts`, `runtime-http`, `runtime-host`    |
+| `server`                                 | HTTP endpoints, Spring assembly, startup and maintenance entry points                                       | Shared modules; optional runtime provider JARs |
+| `server-local`                           | Slim executable packaging for `qwen serve --managed` (omits RocketMQ, OSS, remote providers); not published | `server`, `runtime-local`                      |
+| `qwen-managed-agent-spring-boot-starter` | Conditional auto-configuration for an embedded host                                                         | `server`                                       |
+| `verification`                           | Unit, integration, architecture and packaging tests; not published                                          | All production modules                         |
 
 The parent coordinate is `com.alibaba:qwen-managed-agent-parent`. All modules share its version; the server keeps `com.alibaba:qwen-managed-agent-server`. Each production Java package belongs to one module. Orchestration and persistence collaborate through contracts; provider implementations share the narrow HTTP and host-I/O modules. The server compiles without any backend implementation classes. Backend modules do not depend on each other; routing stays in `runtime-broker`. SQL helpers sharing a connection remain in `managedagent.persistence` or `runtimebroker.persistence`. The Broker service lives in `runtimebroker.service`; physical clients and providers live in their owning adapter or provider modules. Maintenance applications retain their separate component scan.
 
-Only `server` creates executable JARs. Its ordinary library JAR and the existing `exec` and maintenance classifiers are under `server/target/`. Dependencies are ordinary JARs nested under `BOOT-INF/lib` in executable artifacts. Install the reactor before using the server POM directly or embedding the library in another Maven project:
+`server` creates the default full-featured cloud executable JAR under `server/target/` (alongside its ordinary library JAR), and `server-local` packages the slim local-mode executable JAR (`qwen-managed-agent-server-local-<version>-exec.jar`) under `server-local/target/` for `qwen serve --managed`. Dependencies are ordinary JARs nested under `BOOT-INF/lib` in executable artifacts. Install the reactor before using the server POM directly or embedding the library in another Maven project:
 
 ```bash
 mvn -pl server -am -DskipTests install

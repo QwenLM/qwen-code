@@ -66,6 +66,17 @@
         </dependency>
         <dependency>
             <groupId>com.alibaba</groupId>
+            <artifactId>qwen-managed-agent-server-local</artifactId>
+            <scope>test</scope>
+            <exclusions>
+                <exclusion>
+                    <groupId>*</groupId>
+                    <artifactId>*</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>com.alibaba</groupId>
             <artifactId>qwen-managed-agent-spring-boot-starter</artifactId>
         </dependency>
         <dependency>
@@ -249,6 +260,7 @@
                             <systemPropertyVariables>
                                 <managed.artifact.version>${project.version}</managed.artifact.version>
                                 <managed.artifact.directory>${managed.module.root}/server/target</managed.artifact.directory>
+                                <managed.local.artifact.directory>${managed.module.root}/server-local/target</managed.local.artifact.directory>
                             </systemPropertyVariables>
                         </configuration>
                     </execution>

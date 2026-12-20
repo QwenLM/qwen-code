@@ -336,7 +336,7 @@ describe.skipIf(process.platform === 'win32')(
           repoRoot,
           'packages',
           'managed-agent-server',
-          'server',
+          'server-local',
           'target',
         ),
         { recursive: true },
@@ -382,9 +382,9 @@ describe.skipIf(process.platform === 'win32')(
               repoRoot,
               'packages',
               'managed-agent-server',
-              'server',
+              'server-local',
               'target',
-              'qwen-managed-agent-server-0.1.0-alpha-exec.jar',
+              'qwen-managed-agent-server-local-0.1.0-alpha-exec.jar',
             ),
             jarBytes,
           );
@@ -458,7 +458,7 @@ describe.skipIf(process.platform === 'win32')(
           repoRoot,
           'packages',
           'managed-agent-server',
-          'server',
+          'server-local',
           'target',
         ),
         { recursive: true },
@@ -481,9 +481,9 @@ describe.skipIf(process.platform === 'win32')(
           repoRoot,
           'packages',
           'managed-agent-server',
-          'server',
+          'server-local',
           'target',
-          'qwen-managed-agent-server-0.1.0-alpha-exec.jar',
+          'qwen-managed-agent-server-local-0.1.0-alpha-exec.jar',
         ),
         Buffer.concat([Buffer.from('504b0304', 'hex'), Buffer.from('jar')]),
       );
@@ -605,9 +605,9 @@ describe.skipIf(process.platform === 'win32')(
       const serverDir = path.join(repoRoot, 'packages', 'managed-agent-server');
       const serverJar = path.join(
         serverDir,
-        'server',
+        'server-local',
         'target',
-        'qwen-managed-agent-server-0.1.0-alpha-exec.jar',
+        'qwen-managed-agent-server-local-0.1.0-alpha-exec.jar',
       );
       fs.mkdirSync(path.dirname(serverJar), { recursive: true });
       fs.writeFileSync(serverJar, 'jar');
