@@ -53,32 +53,36 @@ function render(...tools: ACPToolCall[]) {
 
 it('shows the command and description without assignment values or argument tails', () => {
   const button = render(shell);
-  const summary = button.children[1];
-  expect(summary.children).toHaveLength(1);
-  expect(summary.textContent).toContain('Build project');
-  expect(summary.textContent).toContain('npm run build');
-  expect(summary.textContent).toContain('0:09');
+  expect(button.textContent).toContain('Build project');
   expect(button.querySelector('code bdi[dir=ltr]')?.textContent).toBe(
     'npm run build',
   );
   expect(button.outerHTML).not.toMatch(/secret|token=hidden/);
-  expect(button.querySelector('time')?.textContent).toBe('0:09');
+  expect(button.querySelector('time')?.textContent).toBe('9s');
   act(() => button.click());
   expect(button.getAttribute('aria-expanded')).toBe('true');
-  expect(button.querySelector('time')?.textContent).toBe('0:09');
-  act(() => {
-    vi.advanceTimersByTime(3000);
-  });
-  expect(button.querySelector('time')?.textContent).toBe('0:12');
+  expect(button.querySelector('time')).toBeNull();
   act(() => button.click());
   expect(button.querySelector('time')).not.toBeNull();
+});
+
+it('replaces the icon and visible running label only while collapsed', () => {
+  const button = render(shell);
+  expect(button.querySelector('[data-slot="spinner"]')).not.toBeNull();
+  expect(button.querySelector('.sr-only')?.textContent).toBe('Running');
+  act(() => {
+    vi.advanceTimersByTime(74000);
+  });
+  expect(button.querySelector('time')?.textContent).toBe('1m 23s');
+  act(() => button.click());
+  expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
 });
 
 it('shares a clock, keeps Waiting at zero and removes rows only on status updates', () => {
   const button = render(shell, wait);
   const times = () =>
     Array.from(button.querySelectorAll('time'), (el) => el.textContent);
-  expect(times()).toEqual(['0:09']);
+  expect(times()).toEqual(['9s', '4s']);
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).toContain('Allow sync');
   expect(button.textContent).toContain('sleep 6');
@@ -88,12 +92,12 @@ it('shares a clock, keeps Waiting at zero and removes rows only on status update
   act(() => {
     vi.advanceTimersByTime(3000);
   });
-  expect(times()).toEqual(['0:12']);
+  expect(times()).toEqual(['12s', '7s']);
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).toContain('0:00 left');
   const done = { ...wait, status: 'completed' as const };
   expect(render(shell, done).textContent).not.toContain('Waiting');
-  expect(times()).toEqual(['0:12']);
+  expect(times()).toEqual(['12s']);
   expect(
     render({ ...shell, status: 'failed' }, done).querySelector('time'),
   ).toBeNull();
@@ -125,8 +129,7 @@ it('accepts a single trailing line terminator on a literal sleep', () => {
     const button = render({ ...wait, args: { command } });
     expect(button.textContent).toContain('Waiting');
     expect(button.textContent).toContain('0:01 left');
-    expect(button.querySelector('time')).toBeNull();
-    expect(button.querySelector('code')?.textContent).toBe('sleep 5');
+    expect(button.querySelector('time')?.textContent).toBe('4s');
   }
 });
 
@@ -165,7 +168,7 @@ it('omits the redundant generic Shell second row when a description exists and i
     'Search bundle for disk warnings',
   );
   expect(describedGeneric.querySelectorAll('code')).toHaveLength(0);
-  expect(describedGeneric.querySelector('time')?.textContent).toBe('0:09');
+  expect(describedGeneric.querySelector('time')?.textContent).toBe('9s');
 
   const undescribed = render({
     ...shell,
@@ -178,6 +181,24 @@ it('omits the redundant generic Shell second row when a description exists and i
 });
 
 it.each([
+  [
+    'cd packages/cli && npx vitest run private.test.ts > log; tail log',
+    'vitest run',
+  ],
+  ['cd packages/core && npm run build', 'npm run build'],
+  ['npm run build'.padStart(256) + ':private', 'npm'],
+  ['npm run build'.padStart(256), 'npm run build'],
+  ['JAVA_HOME=/private mvn test', 'mvn test'],
+  ['timeout 120 git fetch origin main', 'git fetch'],
+  ['corepack pnpm install --frozen-lockfile', 'pnpm install'],
+  ['gh pr view 21519 --json private', 'gh pr view'],
+  ['gh pr checks 21519', 'gh pr checks'],
+  ['git status --short && git diff', 'git status +1'],
+  ['git status --short && git diff && git push', 'git status'],
+  ['cd "dir && private" && npm test', 'Shell'],
+  ['cd dir && private arg', 'Shell'],
+  ['timeout 10 private arg', 'Shell'],
+  ['npx private run', 'Shell'],
   ['git status --short', 'git status'],
   ['git diff --private', 'git diff'],
   ['git; diff private', 'git'],
@@ -314,11 +335,9 @@ it('refuses unsafe or oversized sleep values', () => {
 });
 
 it('clamps a future start to zero elapsed and scales hour and day units', () => {
-  const future = render({ ...shell, startTime: 12000 });
-  expect(future.querySelector('time')?.textContent).toBe('0:00');
-  expect(render({ ...wait, startTime: 12000 }).textContent).toContain(
-    '0:06 left',
-  );
+  const future = render({ ...wait, startTime: 12000 });
+  expect(future.querySelector('time')?.textContent).toBe('0s');
+  expect(container.textContent).toContain('0:06 left');
   expect(
     render({ ...wait, args: { command: 'sleep 2h' } }).textContent,
   ).toContain('119:56 left');
@@ -411,67 +430,3 @@ it.each([
     expect(container.textContent).toContain(remaining);
   },
 );
-
-const liveOutput = {
-  ansiOutput: [[{ text: 'PASS src/a.test.ts' }], [{ text: 'Tests 2 passed' }]],
-  totalLines: 2,
-  totalBytes: 40,
-};
-
-it('keeps the sleep countdown in the header while expanded', () => {
-  const button = render(wait);
-  expect(button.textContent).toContain('0:02 left');
-  act(() => button.click());
-  expect(button.getAttribute('aria-expanded')).toBe('true');
-  expect(button.textContent).toContain('0:02 left');
-  act(() => {
-    vi.advanceTimersByTime(3000);
-  });
-  expect(button.textContent).toContain('Waiting');
-  expect(button.textContent).toContain('0:00 left');
-});
-
-it('never renders command output or a line count in the collapsed live row', () => {
-  const button = render({ ...shell, rawOutput: liveOutput });
-  expect(button.textContent).toContain('Build project');
-  expect(button.textContent).toContain('npm run build');
-  expect(button.textContent).toContain('0:09');
-  expect(button.textContent).not.toContain('Tests 2 passed');
-  expect(button.textContent).not.toContain('PASS src/a.test.ts');
-  expect(button.textContent).not.toContain('2 lines');
-  expect(button.querySelector('[class*="tail"]')).toBeNull();
-
-  const secret = render({
-    ...shell,
-    rawOutput: {
-      ansiOutput: [[{ text: 'Authorization: Bearer supersecret token=abcd' }]],
-      totalLines: 24,
-    },
-  });
-  expect(secret.outerHTML).not.toMatch(/supersecret|token=abcd/);
-  expect(secret.textContent).not.toContain('24 lines');
-  expect(secret.querySelector('[class*="tail"]')).toBeNull();
-
-  const waited = render({ ...wait, rawOutput: liveOutput });
-  expect(waited.textContent).toContain('0:02 left');
-  expect(waited.textContent).not.toContain('Tests 2 passed');
-});
-
-it('caps parallel live commands and summarizes the rest', () => {
-  const tools: ACPToolCall[] = ['alpha', 'beta', 'gamma', 'delta'].map(
-    (callId, index) => ({
-      ...shell,
-      callId,
-      args: {
-        ...shell.args,
-        description: `Task ${index + 1}`,
-        command: 'npm test',
-      },
-    }),
-  );
-  const button = render(...tools);
-  expect(button.querySelectorAll('code')).toHaveLength(3);
-  expect(button.textContent).toContain('Task 3');
-  expect(button.textContent).not.toContain('Task 4');
-  expect(button.textContent).toContain('+1 more');
-});

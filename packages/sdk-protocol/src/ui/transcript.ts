@@ -1763,6 +1763,7 @@ function settleUserShellBlock(
   if (event.signal !== undefined) writable.signal = event.signal;
   if (event.aborted !== undefined) writable.aborted = event.aborted;
   if (event.timedOut !== undefined) writable.timedOut = event.timedOut;
+  if (event.truncated === true) writable.truncated = true;
   if (event.error !== undefined) writable.error = event.error;
   writable.completedAt = completedAt;
   if (writable.startedAt !== undefined && completedAt >= writable.startedAt) {

@@ -1,0 +1,534 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { ReactNode } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import {
+  WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+  type DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import { GitHubPrDetailView } from '../dialogs/GitHubPrDetailView';
+import { SessionDetailsContent } from '../sidebar/SessionDetailsTooltip';
+import { PrPanelTabHost, PrPanelTabIcon } from './PrPanelTabHost';
+import {
+  PrChatInsertContext,
+  PrLinkOpenerContext,
+  openPrPanel,
+  type PrChatInserter,
+  type PrLinkOpener,
+} from './pr-link';
+import type { PrPanelTabData } from './pr-tab-persistence';
+import {
+  PrPanelTabMetaContext,
+  canRestorePrPanelTab,
+  restorePrPanelTab,
+  usePrPanelIntegration,
+  type PrPanelTabMetaUpdater,
+  type UsePrPanelIntegrationOptions,
+} from './use-pr-panel-integration';
+import {
+  SAMPLE_PR_URL,
+  makeSampleDecisionResponse,
+  makeSampleDiscussionResponse,
+  makeSampleFilesPayload,
+} from '../../test/pr-panel-fixtures';
+
+afterEach(cleanup);
+
+const enTree = (node: ReactNode) => (
+  <I18nProvider initialLanguage="en">{node}</I18nProvider>
+);
+
+const mockWorkspaceJsonRequest = vi.fn();
+const mockWorkspaceGitHubPullRequestFiles = vi.fn();
+const mockClient = {
+  workspaceJsonRequest: mockWorkspaceJsonRequest,
+  workspaceByCwd: () => ({
+    workspaceGitHubPullRequestFiles: mockWorkspaceGitHubPullRequestFiles,
+  }),
+};
+const mockCapabilitiesRef = {
+  current: {
+    features: [
+      WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+      WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
+      WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+    ],
+    workspaces: [{ id: 'ws-1', cwd: '/repo/main' }],
+  } as
+    | { features?: string[]; workspaces?: Array<{ id: string; cwd: string }> }
+    | undefined,
+};
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({
+    client: mockClient,
+    capabilities: mockCapabilitiesRef.current,
+  }),
+}));
+
+type TestTab = PrPanelTabData | { id: string; kind: 'files'; title: string };
+
+function makeOpts(
+  overrides: Partial<UsePrPanelIntegrationOptions<TestTab>> = {},
+) {
+  let tabs: TestTab[] = [{ id: 'files', kind: 'files', title: 'Files' }];
+  const setArtifactPanelTabs = vi.fn(
+    (u: TestTab[] | ((prev: TestTab[]) => TestTab[])) => {
+      tabs = typeof u === 'function' ? u(tabs) : u;
+    },
+  );
+  const opts: UsePrPanelIntegrationOptions<TestTab> = {
+    managedMode: false,
+    activeWorkspaceCwd: '/repo/main',
+    activeSessionId: 'sess-1',
+    artifactPanelOpenRef: { current: false },
+    useFloatingArtifactPanel: false,
+    getDefaultPanelWidth: () => 560,
+    setArtifactPanelTabs,
+    setActiveArtifactPanelTabId: vi.fn(),
+    setArtifactPanelWidth: vi.fn(),
+    setArtifactPanelOpen: vi.fn(),
+    setArtifactPanelFullscreen: vi.fn(),
+    closeArtifactPanel: vi.fn(),
+    onReturnToEditor: vi.fn(),
+    ...overrides,
+  };
+  return { opts, getTabs: () => tabs };
+}
+
+describe('PR right-panel quote insertion', () => {
+  it('starts the quote on a fresh line only when the draft ends mid-line', () => {
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+    try {
+      const quote = 'PR #42 quote\n\n';
+      const midLine = makeOpts({
+        getComposerText: () => 'Please help me post comments.',
+      });
+      const { result: r1 } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(midLine.opts),
+      );
+      act(() => r1.current.insertChatText?.(quote));
+      expect(midLine.opts.onReturnToEditor).toHaveBeenNthCalledWith(
+        1,
+        `\n${quote}`,
+      );
+
+      const empty = makeOpts({ getComposerText: () => '' });
+      const { result: r2 } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(empty.opts),
+      );
+      act(() => r2.current.insertChatText?.(quote));
+      expect(empty.opts.onReturnToEditor).toHaveBeenNthCalledWith(1, quote);
+
+      const alreadyBroken = makeOpts({ getComposerText: () => 'draft\n' });
+      const { result: r3 } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(alreadyBroken.opts),
+      );
+      act(() => r3.current.insertChatText?.(quote));
+      expect(alreadyBroken.opts.onReturnToEditor).toHaveBeenNthCalledWith(
+        1,
+        quote,
+      );
+
+      // Hosts that do not supply the accessor keep the previous behavior.
+      const noAccessor = makeOpts();
+      const { result: r4 } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(noAccessor.opts),
+      );
+      act(() => r4.current.insertChatText?.(quote));
+      expect(noAccessor.opts.onReturnToEditor).toHaveBeenNthCalledWith(
+        1,
+        quote,
+      );
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
+});
+
+describe('PR right-panel integration, host wiring, and entry points', () => {
+  beforeEach(() => {
+    mockWorkspaceJsonRequest.mockReset();
+    mockWorkspaceGitHubPullRequestFiles.mockReset();
+    mockCapabilitiesRef.current = {
+      features: [
+        WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+        WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
+        WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+      ],
+      workspaces: [{ id: 'ws-1', cwd: '/repo/main' }],
+    };
+  });
+
+  it('opens/deduplicates PR tabs, syncs metadata, handles events, explicit cwd, capability gates, and drawer/docked insert', () => {
+    const { opts, getTabs } = makeOpts();
+    const { result } = renderHook(() => usePrPanelIntegration<TestTab>(opts));
+    let handled = false;
+    act(() => {
+      handled =
+        result.current.openPrLink?.({
+          prNumber: 21419,
+          prUrl: 'https://github.com/QwenLM/qwen-code/pull/21419',
+          repo: 'github.com/QwenLM/qwen-code',
+          section: 'summary',
+        }) ?? false;
+    });
+    expect(handled).toBe(true);
+    expect(opts.setArtifactPanelOpen).toHaveBeenCalledWith(true);
+    expect(getTabs().find((t) => t.kind === 'pr')).toMatchObject({
+      id: 'pr:github.com/qwenlm/qwen-code#21419',
+      workspaceId: 'ws-1',
+      gitSessionId: 'sess-1',
+    });
+
+    act(() =>
+      result.current.updateTabMeta('pr:github.com/qwenlm/qwen-code#21419', {
+        title: 'test(core): tolerate fallback binary',
+        state: 'open',
+        isDraft: true,
+        checks: 'passing',
+      }),
+    );
+    act(() =>
+      openPrPanel({
+        prNumber: 21419,
+        prUrl: 'https://github.com/QwenLM/qwen-code/pull/21419',
+        repo: 'github.com/QwenLM/qwen-code',
+        section: 'changes',
+        fragment: 'issuecomment-9',
+      }),
+    );
+    const prTabs = getTabs().filter((t) => t.kind === 'pr');
+    expect(prTabs).toHaveLength(1);
+    expect(prTabs[0]).toMatchObject({
+      title: '#21419 test(core): tolerate fallback binary',
+      prState: 'draft',
+      initialSection: 'changes',
+      initialFragment: 'issuecomment-9',
+      navigationSeq: 2,
+    });
+
+    const noWs = makeOpts({
+      activeWorkspaceCwd: undefined,
+      activeSessionId: undefined,
+    });
+    const { result: r2 } = renderHook(() =>
+      usePrPanelIntegration<TestTab>(noWs.opts),
+    );
+    expect(
+      r2.current.openPrLink?.({ prNumber: 77, prUrl: SAMPLE_PR_URL }),
+    ).toBe(false);
+    let opened = false;
+    act(() => {
+      opened =
+        r2.current.openPrLink?.({
+          prNumber: 77,
+          prUrl: SAMPLE_PR_URL,
+          workspaceCwd: '/repo/main',
+        }) ?? false;
+    });
+    expect(opened).toBe(true);
+
+    const { result: managed } = renderHook(() =>
+      usePrPanelIntegration<TestTab>(makeOpts({ managedMode: true }).opts),
+    );
+    expect(managed.current.openPrLink).toBeNull();
+    expect(managed.current.insertChatText).toBeNull();
+
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0);
+        return 1;
+      });
+    try {
+      const docked = makeOpts({
+        artifactPanelOpenRef: { current: true },
+        useFloatingArtifactPanel: false,
+      });
+      const { result: rD } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(docked.opts),
+      );
+      act(() => rD.current.insertChatText?.('PR #42 quote\n\n'));
+      expect(docked.opts.closeArtifactPanel).not.toHaveBeenCalled();
+      expect(docked.opts.setArtifactPanelFullscreen).toHaveBeenCalledWith(
+        false,
+      );
+      expect(docked.opts.onReturnToEditor).toHaveBeenNthCalledWith(
+        1,
+        'PR #42 quote\n\n',
+      );
+      expect(docked.opts.onReturnToEditor).toHaveBeenNthCalledWith(2);
+
+      const floating = makeOpts({
+        artifactPanelOpenRef: { current: true },
+        useFloatingArtifactPanel: true,
+      });
+      const { result: rF } = renderHook(() =>
+        usePrPanelIntegration<TestTab>(floating.opts),
+      );
+      act(() => rF.current.insertChatText?.('PR #42 mobile\n\n'));
+      expect(floating.opts.closeArtifactPanel).toHaveBeenCalledTimes(1);
+    } finally {
+      rafSpy.mockRestore();
+    }
+
+    const tab: PrPanelTabData = {
+      id: 'pr:#42',
+      kind: 'pr',
+      title: '#42',
+      workspaceCwd: '/repo/main',
+      prNumber: 42,
+      prUrl: SAMPLE_PR_URL,
+    };
+    expect(canRestorePrPanelTab(undefined, false)).toBe(true);
+    expect(
+      restorePrPanelTab(tab, [WORKSPACE_GITHUB_PR_DECISION_CAPABILITY], false),
+    ).toEqual(tab);
+    expect(restorePrPanelTab(tab, [], false)).toBeUndefined();
+    expect(
+      canRestorePrPanelTab([WORKSPACE_GITHUB_PR_DECISION_CAPABILITY], true),
+    ).toBe(false);
+  });
+
+  it('wires PrPanelTabHost SDK discussion, comments, metadata sync, Add to chat, legacy fallback, and icons', async () => {
+    const insertChatText = vi.fn<PrChatInserter>();
+    const updateTabMeta = vi.fn<PrPanelTabMetaUpdater>();
+    const tab: PrPanelTabData = {
+      id: 'pr:org/repo#108',
+      kind: 'pr',
+      title: '#108',
+      workspaceCwd: '/repo',
+      prNumber: 108,
+      prUrl: SAMPLE_PR_URL,
+      repo: 'org/repo',
+      gitCwd: '/repo/worktree',
+      gitSessionId: 'sess-1',
+    };
+    mockWorkspaceJsonRequest.mockImplementation(
+      async (_ws: string, _p: string, route: string) => {
+        if (route.includes('/decision')) return makeSampleDecisionResponse();
+        if (route.includes('/discussion'))
+          return makeSampleDiscussionResponse();
+        if (route.includes('/comments')) {
+          return {
+            v: 1,
+            workspaceCwd: '/repo',
+            prNumber: 108,
+            comment: {
+              id: 'ic-200',
+              author: 'wenshao',
+              createdAt: '2026-12-19T02:00:00Z',
+              body: 'Thanks!',
+              url: `${SAMPLE_PR_URL}#issuecomment-200`,
+            },
+          };
+        }
+        throw new Error(route);
+      },
+    );
+    mockWorkspaceGitHubPullRequestFiles.mockResolvedValue(
+      makeSampleFilesPayload(),
+    );
+
+    const { unmount } = render(
+      enTree(
+        <PrChatInsertContext.Provider value={insertChatText}>
+          <PrPanelTabMetaContext.Provider value={updateTabMeta}>
+            <PrPanelTabHost tab={tab} />
+          </PrPanelTabMetaContext.Provider>
+        </PrChatInsertContext.Provider>,
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByText('Newest S2 comment.')).toBeTruthy(),
+    );
+    expect(updateTabMeta).toHaveBeenCalledWith('pr:org/repo#108', {
+      title: 'feat(web-shell): right-panel PR view',
+      state: 'open',
+      isDraft: false,
+      checks: 'failing',
+    });
+    const discCall = mockWorkspaceJsonRequest.mock.calls.find(
+      (c) =>
+        c[2] === 'GET /workspaces/:workspace/github/prs/:number/discussion',
+    );
+    expect(discCall?.[1]).toContain('repo=org%2Frepo');
+    expect(discCall?.[1]).toContain('cwd=%2Frepo%2Fworktree');
+
+    fireEvent.click(
+      screen.getByTestId('pr-panel-report-add-to-chat-rule:verifier'),
+    );
+    expect(insertChatText).toHaveBeenCalledWith(
+      expect.stringContaining('PR #108 — Sandbox Verifier'),
+    );
+    fireEvent.change(screen.getByTestId('pr-discussion-composer-input'), {
+      target: { value: 'Thanks!' },
+    });
+    await act(async () =>
+      fireEvent.click(screen.getByTestId('pr-discussion-composer-submit')),
+    );
+    await waitFor(() => expect(screen.getByText('Thanks!')).toBeTruthy());
+
+    fireEvent.click(screen.getByTestId('pr-panel-tab-changes'));
+    await waitFor(() =>
+      expect(mockWorkspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
+        108,
+        '/repo/worktree',
+        'sess-1',
+        'org/repo',
+      ),
+    );
+    fireEvent.click(screen.getAllByTestId('pr-panel-file-add-to-chat')[0]!);
+    expect(insertChatText).toHaveBeenLastCalledWith(
+      `PR #108 — \`packages/web-shell/new-file.ts\` (+120 -0) — ${SAMPLE_PR_URL}\n\n`,
+    );
+    unmount();
+
+    // Legacy fallback without discussion capability + tab icon states.
+    mockWorkspaceJsonRequest.mockReset();
+    mockCapabilitiesRef.current = {
+      features: [WORKSPACE_GITHUB_PR_DECISION_CAPABILITY],
+    };
+    mockWorkspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    render(enTree(<PrPanelTabHost tab={tab} />));
+    await waitFor(() =>
+      expect(screen.getByText('Fallback recent comment.')).toBeTruthy(),
+    );
+    expect(
+      mockWorkspaceJsonRequest.mock.calls.filter(
+        (c) =>
+          c[2] === 'GET /workspaces/:workspace/github/prs/:number/discussion',
+      ),
+    ).toHaveLength(0);
+    for (const s of ['open', 'draft', 'merged', 'closed', undefined] as const) {
+      const r = render(<PrPanelTabIcon state={s} className="tab-icon" />);
+      expect(r.container.querySelector('svg.tab-icon')).toBeTruthy();
+      r.unmount();
+    }
+  });
+
+  it('wires Open in panel buttons in SessionDetailsContent and GitHubPrDetailView', async () => {
+    mockWorkspaceGitHubPullRequestFiles.mockResolvedValue({ available: false });
+    mockCapabilitiesRef.current = { features: [] };
+    const openPrLink = vi.fn<PrLinkOpener>(() => true);
+    const onAction = vi.fn();
+    const prUrl = 'https://github.com/QwenLM/qwen-code/pull/21419';
+    const session: DaemonSessionSummary = {
+      sessionId: 'sess-1',
+      workspaceCwd: '/repo/main',
+      updatedAt: '2026-12-19T00:00:00Z',
+      promptCount: 2,
+      prs: [
+        {
+          number: 21419,
+          url: prUrl,
+          state: 'open',
+          isDraft: false,
+          checks: 'passing',
+          reviewDecision: 'approved',
+          observedAt: '2026-12-19T00:00:00Z',
+        },
+      ],
+    };
+    const renderSession = (
+      opener?: PrLinkOpener,
+      readOnly?: boolean,
+      onActionTriggered?: () => void,
+    ) =>
+      enTree(
+        <PrLinkOpenerContext.Provider value={opener ?? null}>
+          <SessionDetailsContent
+            session={session}
+            label="S1"
+            time="now"
+            readOnly={readOnly}
+            onActionTriggered={onActionTriggered}
+          />
+        </PrLinkOpenerContext.Provider>,
+      );
+    const { rerender, unmount } = render(
+      renderSession(openPrLink, false, onAction),
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Open PR #21419 in right panel' }),
+    );
+    expect(openPrLink).toHaveBeenCalledWith({
+      prNumber: 21419,
+      prUrl,
+      repo: 'github.com/QwenLM/qwen-code',
+      prState: 'open',
+      workspaceCwd: '/repo/main',
+      gitSessionId: 'sess-1',
+    });
+    expect(onAction).toHaveBeenCalledTimes(1);
+
+    rerender(renderSession(openPrLink, true));
+    expect(
+      screen.queryByRole('button', { name: 'Open PR #21419 in right panel' }),
+    ).toBeNull();
+    unmount();
+
+    render(
+      enTree(
+        <PrLinkOpenerContext.Provider value={openPrLink}>
+          <GitHubPrDetailView
+            pr={{
+              number: 21419,
+              title: 'test(core): tolerate fallback binary',
+              url: prUrl,
+              state: 'open',
+              isDraft: false,
+              author: 'wenshao',
+              headRefName: 'fix/fallback',
+              baseRefName: 'main',
+              updatedAt: 1_760_000_000,
+              checks: 'passing',
+              reviewDecision: 'approved',
+              labels: [],
+            }}
+            workspaceCwd="/repo/main"
+            gitCwd="/repo/wt"
+            gitSessionId="sess-1"
+            now={1_760_000_100}
+            onBack={vi.fn()}
+            onActionTriggered={onAction}
+          />
+        </PrLinkOpenerContext.Provider>,
+      ),
+    );
+    fireEvent.click(await screen.findByTestId('pr-detail-open-in-panel'));
+    expect(openPrLink).toHaveBeenLastCalledWith({
+      prNumber: 21419,
+      prUrl,
+      repo: 'github.com/QwenLM/qwen-code',
+      title: 'test(core): tolerate fallback binary',
+      prState: 'open',
+      workspaceCwd: '/repo/main',
+      gitCwd: '/repo/wt',
+      gitSessionId: 'sess-1',
+    });
+  });
+});
