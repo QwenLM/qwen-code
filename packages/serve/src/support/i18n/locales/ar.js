@@ -2062,6 +2062,7 @@ export default {
   'User settings': 'إعدادات المستخدم',
   'Saved in at ~/.qwen/settings.json': 'محفوظة في ~/.qwen/settings.json',
   'Add a new rule…': 'إضافة قاعدة جديدة…',
+  '(invalid: not applied)': '(غير صالح: لم يُطبّق)',
   'Add {{type}} permission rule': 'إضافة قاعدة إذن {{type}}',
   'Permission rules are a tool name, optionally followed by a specifier in parentheses.':
     'قواعد الأذونات عبارة عن اسم أداة، يتبعه اختيارياً محدد بين قوسين.',
