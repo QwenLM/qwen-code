@@ -59,8 +59,7 @@ describe('resolveGhBinary fallback candidates', () => {
     const home = '/Users/alice';
     const perUser = path.join(home, '.local', 'bin', 'gh');
     mockExistsSync.mockImplementation(
-      (candidate) =>
-        candidate === perUser || candidate === '/usr/local/bin/gh',
+      (candidate) => candidate === perUser || candidate === '/usr/local/bin/gh',
     );
     expect(resolveGhBinary({ PATH: '/nonexistent', HOME: home }, CWD)).toBe(
       perUser,
