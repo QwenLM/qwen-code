@@ -134,17 +134,19 @@ import type {
   SessionArtifactSnapshotRecordPayload,
 } from './session-artifact-persistence.js';
 import {
+  assertLegacyHistoryCurrent,
+  replaceTranscriptAfterDeletion,
+  type LegacyArchiveGeneration,
+} from './chat-recording-deletion-fence.js';
+import {
   acquireSessionArchiveWriteLock,
-  advanceSessionArchiveGeneration,
   assertSessionArchiveGeneration,
   readSessionArchiveGeneration,
   withSessionArchiveWriteLockSync,
   type SessionArchiveReadIdentity,
 } from './session-archive-write-fence.js';
 import {
-  hasSessionWriterFence,
   SessionTranscriptChangedError,
-  SessionWriterConflictError,
   SessionWriterLostError,
   SessionWriterUnavailableError,
   type SessionWriterCommitProof,
@@ -1358,11 +1360,7 @@ export class ChatRecordingService {
   private prefixExpectedMtimeMs: number | undefined;
   private prefixBloomNeedsResize = false;
   private rejectedSidecarSignature: string | undefined;
-  private legacyArchiveGeneration?: {
-    filePath: string;
-    value?: string;
-    readIdentity?: SessionArchiveReadIdentity;
-  };
+  private legacyArchiveGeneration?: LegacyArchiveGeneration;
   private pendingPromptTitleProjections = 0;
   /** Session identity pinned by `pinSessionIdentity` at rotation time. */
   private pinnedSessionId: string | undefined;
@@ -2926,7 +2924,8 @@ export class ChatRecordingService {
             lock.assertHeld();
             // A different recorder may have promoted since we opened. The
             // promotion validates its transcript under this same archive lock.
-            await this.assertLegacyHistoryCurrent(
+            await assertLegacyHistoryCurrent(
+              this.config.storage.getRuntimeBaseDir(),
               record.sessionId,
               legacyConversationFile,
               generation,
@@ -3484,19 +3483,7 @@ export class ChatRecordingService {
             deletionAnchor.deletedTelemetryAgentLaunchIds = legacyIds;
         }
         const updated = `${records.map((record) => JSON.stringify(record)).join('\n')}\n`;
-        // A recorder that already appended may still reference a deleted
-        // parent after we release the lease. Revoke its generation first.
-        const lock = await acquireSessionArchiveWriteLock(lease.transcriptPath);
-        try {
-          lock.assertHeld();
-          advanceSessionArchiveGeneration(lease.transcriptPath);
-          await lease.replaceTranscript(
-            updated,
-            createHash('sha256').update(text).digest('hex'),
-          );
-        } finally {
-          await lock.release();
-        }
+        await replaceTranscriptAfterDeletion(lease, text, updated);
         for (const id of [
           ...result.removedApiPromptIds,
           ...result.deletedPromptIds,
@@ -3596,32 +3583,13 @@ export class ChatRecordingService {
     return pending;
   }
 
-  private async assertLegacyHistoryCurrent(
-    sessionId: string,
-    filePath: string,
-    generation: ChatRecordingService['legacyArchiveGeneration'],
-  ): Promise<void> {
-    if (
-      await hasSessionWriterFence(
-        this.config.storage.getRuntimeBaseDir(),
-        sessionId,
-      )
-    ) {
-      throw new SessionWriterConflictError();
-    }
-    assertSessionArchiveGeneration(
-      filePath,
-      generation?.value,
-      generation?.readIdentity,
-    );
-  }
-
   // Reject a known stale turn before model or tool execution. A concurrent
   // mutation after admission is still checked under the append lock.
   async assertLegacyTurnCurrent(): Promise<void> {
     const generation = this.legacyArchiveGeneration;
     if (this.writerLeaseRequired || this.binding || !generation) return;
-    await this.assertLegacyHistoryCurrent(
+    await assertLegacyHistoryCurrent(
+      this.config.storage.getRuntimeBaseDir(),
       this.getSessionId(),
       generation.filePath,
       generation,
