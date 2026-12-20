@@ -6074,10 +6074,13 @@ export function createSessionControlPlane(
       sessionRegistered = true;
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
+      // An idle snapshot can arrive at the first await and reclaim an unowned entry.
+      const clientId = registerClient(entry, requestedClientId);
       await confirmStartupAutomaticMemory(
         automaticMemory,
         entry,
         async () => {
+          unregisterClient(entry, clientId);
           await closeSessionImpl(entry.sessionId, undefined, {
             reason: 'automatic_memory_not_honored',
           });
@@ -6085,7 +6088,6 @@ export function createSessionControlPlane(
         },
         () => onFailedSpawnTeardown?.(Promise.resolve(false)),
       );
-      const clientId = registerClient(entry, requestedClientId);
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
