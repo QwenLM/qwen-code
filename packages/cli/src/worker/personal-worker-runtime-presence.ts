@@ -136,12 +136,29 @@ async function acquirePresenceLock(
     return async () => {};
   }
   const lockDirectory = `${endpoint}.lock`;
+  const ownerFile = path.join(lockDirectory, 'owner');
   const deadline = Date.now() + PRESENCE_LOCK_WAIT_MS;
   for (;;) {
     try {
+      const owner = randomUUID();
       await fs.mkdir(lockDirectory, { mode: 0o700 });
-      return async () => {
+      try {
+        await fs.writeFile(ownerFile, owner, { mode: 0o600 });
+      } catch (error) {
         await fs.rm(lockDirectory, { recursive: true, force: true });
+        throw error;
+      }
+      return async () => {
+        try {
+          if ((await fs.readFile(ownerFile, 'utf8')) !== owner) {
+            return;
+          }
+          await fs.rm(lockDirectory, { recursive: true, force: true });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            throw error;
+          }
+        }
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
