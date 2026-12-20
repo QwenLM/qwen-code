@@ -203,8 +203,10 @@ import {
   clearSidechannelFollowupSuggestion,
   followupGroup,
   followupOwner,
+  getRestoredFollowupSuggestion,
   invalidateFollowupOnPrompt,
   parseSidechannelFollowupSuggestion,
+  publishRestoredFollowupSuggestion,
   publishSidechannelFollowupSuggestion,
 } from '../followupSidechannel.js';
 import {
@@ -1579,6 +1581,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
   const settledRestoredActivePromptSessionsRef = useRef<
     WeakSet<DaemonSessionClient>
   >(new WeakSet());
+  const publishedRestoredFollowupSessionsRef = useRef<
+    WeakSet<DaemonSessionClient>
+  >(new WeakSet());
   const eventOptionsRef = useRef({ suppressOwnUserEcho, includeRawEvent });
   const reconnectConfigRef = useRef({ reconnectDelayMs, maxReconnectDelayMs });
   // Aborts the reconnect backoff wait so a caller can force an immediate SSE
@@ -1590,7 +1595,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     reconnectAbortRef,
     pendingSessionLoadRef,
     adapterOwnedSessions: adapterOwnedSessionsRef.current,
-    endpoint: { baseUrl: resolvedBaseUrl, token: resolvedToken },
+    endpoint: {
+      baseUrl: resolvedBaseUrl,
+      token: resolvedToken,
+      fetch: workspace?.restFetch,
+    },
   });
   const loadWarningsRef = useRef(loadWarnings);
   const historyPageSizeRef = useRef(historyPageSize);
@@ -2101,7 +2110,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     const inFlight = createInFlightSessionGuard(
       teardown,
       adapterOwnedSessions,
-      { baseUrl: resolvedBaseUrl, token: resolvedToken },
+      {
+        baseUrl: resolvedBaseUrl,
+        token: resolvedToken,
+        fetch: teardown.fetch,
+      },
     );
     let runnerSession = sessionRef.current;
     let generatedUiSubscriptionOwner: DaemonSessionClient | undefined;
@@ -3229,12 +3242,27 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           let restoredActivePrompt =
             activeSession.hasActivePrompt === true &&
             !restoredActivePromptSettled;
-          if (
-            restoredActivePrompt &&
-            !activeSession.backgroundTurn &&
-            followupGroup(followupScope)
+          if (restoredActivePrompt && !activeSession.backgroundTurn) {
+            if (
+              followupGroup(followupScope) ||
+              getRestoredFollowupSuggestion(followupScope)
+            ) {
+              clearSidechannelFollowupSuggestion(followupScope);
+            }
+          } else if (
+            !restoredActivePrompt &&
+            !publishedRestoredFollowupSessionsRef.current.has(activeSession)
           ) {
-            clearSidechannelFollowupSuggestion(followupScope);
+            publishedRestoredFollowupSessionsRef.current.add(activeSession);
+            if (
+              activeSession.restoredFollowupSuggestion?.sessionId ===
+              activeSession.sessionId
+            ) {
+              publishRestoredFollowupSuggestion(
+                activeSession.restoredFollowupSuggestion,
+                followupScope,
+              );
+            }
           }
           const settleRestoredActivePrompt = () => {
             // `hasActivePrompt` is a load/resume snapshot on this session client.
@@ -5722,6 +5750,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           adapterOwnedSessions,
           baseUrl: resolvedBaseUrl,
           token: resolvedToken,
+          fetch: teardown.fetch,
           warnOnFailure: true,
         });
         sessionRef.current = undefined;

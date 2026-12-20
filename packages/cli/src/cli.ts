@@ -15,6 +15,7 @@ import {
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import semver from 'semver';
 import type { ArgumentsCamelCase, Argv, Options } from 'yargs';
+import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { FatalError } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   DEFAULT_COMMAND,
@@ -24,8 +25,12 @@ import {
   TOP_LEVEL_HELP_OPTIONS,
   TOP_LEVEL_USAGE,
 } from './config/top-level-options.js';
+import { configureAotServePool } from './startup/aot-serve-pool.js';
 import { clearInheritedPeerMessagingEnv } from './peerMessaging/env.js';
-import { normalizeServeFastPathArgv } from './utils/serve-fast-path-argv.js';
+import {
+  isServeFastPathArgv,
+  normalizeServeFastPathArgv,
+} from './utils/serve-fast-path-argv.js';
 import { initStartupProfiler } from './utils/startupProfiler.js';
 import { installBundledChunkResolver } from './utils/bundled-chunk-resolver.js';
 import { initCpuProfiler } from './utils/cpuProfiler.js';
@@ -593,6 +598,17 @@ export async function runCliEntry(
   rawArgv: readonly string[] = process.argv.slice(2),
 ): Promise<void> {
   if (
+    rawArgv.length === 1 &&
+    rawArgv[0] === '--internal-icu-probe' &&
+    isCompiledBun()
+  ) {
+    const segmenter = new Intl.Segmenter('en', { granularity: 'grapheme' });
+    if ([...segmenter.segment('q')].length !== 1) {
+      throw new Error('Intl.Segmenter failed to segment text.');
+    }
+    return;
+  }
+  if (
     rawArgv[0] === 'managed-runtime-bootstrap' &&
     (rawArgv.length === 1 ||
       (rawArgv.length === 2 &&
@@ -724,10 +740,16 @@ export async function runCliEntry(
     const { runManagedRuntimeAttestationWorker } = await import(
       './serve/managed-runtime-attestation-worker.js'
     );
-    await runManagedRuntimeAttestationWorker(
-      options.bootPath,
-      options.containerPort,
-    );
+    if (options.standby) {
+      await runManagedRuntimeAttestationWorker(undefined, undefined, {
+        standby: true,
+      });
+    } else {
+      await runManagedRuntimeAttestationWorker(
+        options.bootPath,
+        options.containerPort,
+      );
+    }
     return;
   } else if (route === 'session-send-mcp') {
     // Nothing on this path may write to stdout (the MCP stream) or read
@@ -946,5 +968,13 @@ if (process.argv[1] !== undefined) {
 }
 
 if (isMain) {
+  const args = process.argv.slice(2);
+  if (
+    isServeFastPathArgv(args) &&
+    !hasVersionToken(args) &&
+    !hasFlag(args, '--help', '-h')
+  ) {
+    configureAotServePool();
+  }
   void runCliEntryPoint();
 }

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
@@ -101,6 +102,30 @@ class PhaseTimingsMySqlIT {
     }
 
     @Test
+    void turnPhaseTimingsMergeKeepsAnotherWriterThatLandsBeforeItsUpdate() {
+        TurnPhaseTimings peer = new TurnPhaseTimings(120L, null, null, null, 3);
+        JdbcTemplate racing = new ManagedSchemaJdbcTemplate(source) {
+            private boolean raced;
+
+            @Override
+            public int update(String sql, Object... args) {
+                if (!raced && sql.startsWith("UPDATE ma_turn SET phase_timings_json")) {
+                    raced = true;
+                    new AgentTurnPhaseTimings(jdbc).mergeTurnPhaseTimings(TENANT, SESSION, "turn", peer);
+                }
+                return super.update(sql, args);
+            }
+        };
+
+        new AgentTurnPhaseTimings(racing).mergeTurnPhaseTimings(TENANT, SESSION, "turn",
+                new TurnPhaseTimings(null, 50L, 500L, null, 1));
+
+        assertThat(new AgentTurnPhaseTimings(jdbc).findTurnPhaseDiagnostics(TENANT, SESSION, "turn")
+                .orElseThrow().phaseTimings())
+                .isEqualTo(new TurnPhaseTimings(120L, 50L, 500L, null, 3));
+    }
+
+    @Test
     void mergesToolExecutionPhaseTimingsAndActionApprovalWaitOnMysql() {
         JdbcToolExecutionRepository executions = prepareToolExecution("exec-approval", "call");
         executions.mergePhaseTimings("exec-approval", new ToolPhaseTimings(null, 20L, 30L, 40L));
@@ -175,6 +200,69 @@ class PhaseTimingsMySqlIT {
         }
         assertThat(executions.findPhaseDiagnostics("exec-lock").orElseThrow().phaseTimings())
                 .isNull();
+    }
+
+    @Test
+    void listsTenantScopedToolPhaseDiagnosticsAcrossSharedSessionIdsOnMysql() {
+        JdbcToolExecutionRepository executions = prepareToolExecution("exec-tenant-a", "call-shared");
+        JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(
+                source, new AesGcmSecretProtector("test", new byte[32]));
+        RuntimeBindingRecord bindingB = bindings.findOrCreate(new RuntimeProvisionRequest(
+                new RuntimeScope("tenant-b", "workspace", "1", "/workspace",
+                        WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace"),
+                null, "local-process", "storage-tenant-b"));
+        executions.findOrCreate(new ToolExecutionRecord(
+                "exec-tenant-b", "idem-exec-tenant-b", bindingB.getBindingId(),
+                bindingB.getGeneration(), SESSION, "rt-session-b", "turn", "call-shared",
+                "sha256:" + "b".repeat(64),
+                Map.of("sessionId", "rt-session-b", "promptId", "turn", "callId", "call-shared",
+                        "argsDigest", "sha256:" + "b".repeat(64)),
+                ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                null, null, 0L, 0L, null));
+        executions.findOrCreate(new ToolExecutionRecord(
+                "exec-tenant-b-only", "idem-exec-tenant-b-only", bindingB.getBindingId(),
+                bindingB.getGeneration(), SESSION, "rt-session-b", "turn", "call-b-only",
+                "sha256:" + "c".repeat(64),
+                Map.of("sessionId", "rt-session-b", "promptId", "turn", "callId", "call-b-only",
+                        "argsDigest", "sha256:" + "c".repeat(64)),
+                ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
+                null, null, 0L, 0L, null));
+
+        executions.mergePhaseTimings("exec-tenant-a", new ToolPhaseTimings(11L, 22L, 33L, 44L));
+        executions.mergePhaseTimings("exec-tenant-b", new ToolPhaseTimings(901L, 902L, 903L, 904L));
+        executions.mergePhaseTimings("exec-tenant-b-only", new ToolPhaseTimings(555L, null, null, null));
+        jdbc.update("UPDATE ma_tool_execution SET traceparent = ? WHERE execution_call_id = ?",
+                TRACE_PARENT, "exec-tenant-a");
+        jdbc.update("UPDATE ma_tool_execution SET traceparent = ? WHERE execution_call_id = ?",
+                "00-FEDCBA9876543210FEDCBA9876543210-0123456789abcdef-01", "exec-tenant-b");
+
+        List<ToolExecutionPhaseDiagnostics> tenantAByCalls =
+                executions.listPhaseDiagnosticsByToolCalls(TENANT, SESSION, List.of("call-shared", "call-b-only"));
+        assertThat(tenantAByCalls).hasSize(1);
+        assertThat(tenantAByCalls.getFirst().executionCallId()).isEqualTo("exec-tenant-a");
+        assertThat(tenantAByCalls.getFirst().phaseTimings())
+                .isEqualTo(new ToolPhaseTimings(11L, 22L, 33L, 44L));
+        assertThat(tenantAByCalls.getFirst().traceId()).isEqualTo("0123456789abcdef0123456789abcdef");
+
+        List<ToolExecutionPhaseDiagnostics> tenantASession =
+                executions.listPhaseDiagnosticsBySession(TENANT, SESSION);
+        assertThat(tenantASession).extracting(ToolExecutionPhaseDiagnostics::executionCallId)
+                .containsExactly("exec-tenant-a");
+
+        List<ToolExecutionPhaseDiagnostics> tenantBByCalls =
+                executions.listPhaseDiagnosticsByToolCalls("tenant-b", SESSION, List.of("call-shared", "call-b-only"));
+        assertThat(tenantBByCalls).extracting(ToolExecutionPhaseDiagnostics::executionCallId)
+                .containsExactly("exec-tenant-b", "exec-tenant-b-only");
+        assertThat(tenantBByCalls.getFirst().traceId()).isEqualTo("fedcba9876543210fedcba9876543210");
+
+        List<ToolExecutionPhaseDiagnostics> tenantBSession =
+                executions.listPhaseDiagnosticsBySession("tenant-b", SESSION);
+        assertThat(tenantBSession).extracting(ToolExecutionPhaseDiagnostics::executionCallId)
+                .containsExactly("exec-tenant-b", "exec-tenant-b-only");
+
+        assertThat(executions.listPhaseDiagnosticsBySession(" ", SESSION)).isEmpty();
+        assertThat(executions.listPhaseDiagnosticsByToolCalls("unknown-tenant", SESSION, List.of("call-shared")))
+                .isEmpty();
     }
 
     private JdbcToolExecutionRepository prepareToolExecution(String executionCallId, String callId) {
