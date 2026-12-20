@@ -34,6 +34,8 @@ export interface ToolOutputProvenance {
   budget?: number;
   budgetSource?: ToolOutputBudgetSource;
   truncated?: boolean;
+  /** The scheduler needed confirmation but had no way to ask. */
+  approvalRequired?: true;
 }
 
 const provenanceKey = Symbol('tool-output-provenance');

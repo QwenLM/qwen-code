@@ -1032,7 +1032,10 @@ describe('createServeApp host allowlist and auth middleware', () => {
         .set('Host', `127.0.0.1:${baseOpts.port}`)
         .set('Origin', 'https://evil.example.com');
       expect(res.status).toBe(403);
-      expect(res.body).toEqual({ error: 'Request denied by CORS policy' });
+      expect(res.body).toEqual({
+        error: 'Request denied by CORS policy',
+        code: 'cors_origin_denied',
+      });
       expect(res.headers['vary']).toBe('Origin');
     });
 
@@ -1640,10 +1643,12 @@ describe('--allow-origin CORS allowlist (T2.4 #4514)', () => {
       .set('Origin', 'https://evil.example.com');
     expect(res.status).toBe(403);
     expect(res.body.error).toBe('Request denied by CORS policy');
-    // Reject path must not leak CORS headers — browsers would ignore
-    // them anyway, but emitting them advertises the allowlist size
-    // indirectly via header presence.
-    expect(res.headers['access-control-allow-origin']).toBeUndefined();
+    expect(res.body.code).toBe('cors_origin_denied');
+    // Echo the rejected origin so a simple cross-origin request can read
+    // the constant pre-auth 403; no allowlist detail is exposed.
+    expect(res.headers['access-control-allow-origin']).toBe(
+      'https://evil.example.com',
+    );
     expect(res.headers['vary']).toBe('Origin');
   });
 

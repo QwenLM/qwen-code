@@ -21,7 +21,7 @@ import {
   autofixPrPaths,
   readGateCursor,
   readState,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { withChannelPidfileLockAsync } from '@qwen-code/serve/support/commands/channel/pidfile-lock.js';
 import { cloneWorktreesOf } from '../routes/autofix-pr-watches.js';
 import {

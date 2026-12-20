@@ -489,6 +489,9 @@ importers:
       '@agentclientprotocol/sdk':
         specifier: ^0.22.1
         version: 0.22.1(zod@4.6.6)
+      proper-lockfile:
+        specifier: ^4.1.2
+        version: 4.1.2
       remark-gfm:
         specifier: ^4.0.0
         version: 4.0.1(supports-color@7.2.0)
@@ -502,6 +505,9 @@ importers:
       '@types/mdast':
         specifier: ^4.0.4
         version: 4.0.4
+      '@types/proper-lockfile':
+        specifier: ^4.1.4
+        version: 4.1.4
       typescript:
         specifier: 5.8.3
         version: 5.8.3
@@ -938,9 +944,6 @@ importers:
       remark-gfm:
         specifier: ^4.0.0
         version: 4.0.1(supports-color@7.2.0)
-      remark-math:
-        specifier: ^6.0.0
-        version: 6.0.0(supports-color@7.2.0)
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0(supports-color@7.2.0)
@@ -2111,6 +2114,9 @@ importers:
       ansi-regex:
         specifier: 6.2.2
         version: 6.2.2
+      command-exists:
+        specifier: ^1.2.9
+        version: 1.2.9
       proper-lockfile:
         specifier: ^4.1.2
         version: 4.1.2
@@ -2145,6 +2151,12 @@ importers:
         specifier: ^4.6.6
         version: 4.6.6
     devDependencies:
+      '@types/command-exists':
+        specifier: ^1.2.3
+        version: 1.2.3
+      '@types/yargs':
+        specifier: ^17.0.32
+        version: 17.0.33
       typescript:
         specifier: 5.8.3
         version: 5.8.3

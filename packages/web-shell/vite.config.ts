@@ -332,6 +332,7 @@ export default defineConfig(({ command }) => ({
       [MANAGED_AGENT_PUBLIC_ROUTE_PROXY]: managedAgentJavaProxy,
       '/health': daemonProxy,
       '/capabilities': daemonProxy,
+      '/api/preview-bridge/sessions': daemonProxy,
       // Web Shell brand (`GET /brand`). Without it the SPA fallback answers with
       // index.html in dev; the client swallows the parse failure and silently
       // keeps the built-in name and logo, so a locally configured `ui.brand`

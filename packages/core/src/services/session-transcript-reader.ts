@@ -38,7 +38,7 @@ import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { getHeapStatistics } from 'node:v8';
+import { getHeapSizeLimit } from '../utils/heap-size-limit.js';
 import type { Content } from '@google/genai';
 import { Storage } from '../config/storage.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
@@ -679,6 +679,7 @@ interface AggregatedRecordReadContext {
   scheduler: CooperativeReadScheduler;
   lineCache: { value?: CachedPhysicalLine };
   preloadedRecords?: Map<string, ChatRecord>;
+  signal?: AbortSignal;
 }
 
 interface CacheEntry {
@@ -2467,15 +2468,19 @@ async function forEachAggregatedRecord(
   index: TranscriptIndex,
   uuids: string[],
   onRecord: (record: ChatRecord) => boolean | void | Promise<boolean | void>,
-  context?: AggregatedRecordReadContext,
+  readOpt?: AggregatedRecordReadContext | AbortSignal,
 ): Promise<void> {
-  if (!context) {
-    await withAggregatedRecordReadContext(index, (readContext) =>
-      forEachAggregatedRecord(index, uuids, onRecord, readContext),
+  if (!readOpt || !('handle' in readOpt)) {
+    readOpt?.throwIfAborted();
+    return withAggregatedRecordReadContext(
+      index,
+      (rc) => forEachAggregatedRecord(index, uuids, onRecord, rc),
+      readOpt,
     );
-    return;
   }
+  const context = readOpt;
   for (const uuid of uuids) {
+    context.signal?.throwIfAborted();
     const entry = index.byUuid.get(uuid);
     if (!entry) continue;
     const preloadedRecord = context.preloadedRecords?.get(uuid);
@@ -2486,6 +2491,7 @@ async function forEachAggregatedRecord(
     }
     const physicalRecords: ChatRecord[] = [];
     for (const segment of entry.segments) {
+      context.signal?.throwIfAborted();
       physicalRecords.push(
         ...(await readSegmentRecords(
           context.handle,
@@ -2507,6 +2513,7 @@ async function forEachAggregatedRecord(
     }
     await context.scheduler.afterUnit(
       entry.segments.reduce((total, segment) => total + segment.length, 0),
+      context.signal,
     );
   }
 }
@@ -2514,8 +2521,9 @@ async function forEachAggregatedRecord(
 async function withAggregatedRecordReadContext<T>(
   index: TranscriptIndex,
   callback: (context: AggregatedRecordReadContext) => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const handle = await openRegularTranscriptFile(index.filePath);
+  const handle = await openRegularTranscriptFile(index.filePath, signal);
   if (!handle) {
     throw new SessionTranscriptSnapshotUnavailableError(
       path.basename(index.filePath, '.jsonl'),
@@ -2525,6 +2533,7 @@ async function withAggregatedRecordReadContext<T>(
     handle,
     scheduler: new CooperativeReadScheduler(),
     lineCache: {},
+    signal,
     ...(index.projectedRecords
       ? { preloadedRecords: new Map(index.projectedRecords) }
       : {}),
@@ -2539,17 +2548,18 @@ async function withAggregatedRecordReadContext<T>(
 async function readAggregatedRecords(
   index: TranscriptIndex,
   uuids: string[],
+  signal?: AbortSignal,
 ): Promise<ChatRecord[]> {
   const records: ChatRecord[] = [];
-  await forEachAggregatedRecord(index, uuids, (record) => {
-    records.push(record);
-  });
+  const push = (r: ChatRecord) => void records.push(r);
+  await forEachAggregatedRecord(index, uuids, push, signal);
   return records;
 }
 
 async function readGoalStatePayloadBeforePosition(
   index: TranscriptIndex,
   position: number,
+  signal?: AbortSignal,
 ): Promise<GoalStateRecordPayloadV2 | undefined> {
   let low = 0;
   let high = index.goalStatePositions.length;
@@ -2564,7 +2574,7 @@ async function readGoalStatePayloadBeforePosition(
   const goalStatePosition = index.goalStatePositions[low - 1];
   if (goalStatePosition === undefined) return undefined;
   const uuid = index.replayUuids[goalStatePosition]!;
-  const [record] = await readAggregatedRecords(index, [uuid]);
+  const [record] = await readAggregatedRecords(index, [uuid], signal);
   return parseGoalStateRecordPayloadV2(record?.systemPayload);
 }
 
@@ -2639,7 +2649,7 @@ function computeIndexHeapBudgets(): {
 } {
   const maxIndexEstimateBytes = getMaxIndexEstimateBytes();
   const buildHeapUsedStart = process.memoryUsage().heapUsed;
-  const heapSizeLimit = getHeapStatistics().heap_size_limit;
+  const heapSizeLimit = getHeapSizeLimit();
   const availableHeapBytes = Math.max(0, heapSizeLimit - buildHeapUsedStart);
   const remainingHeapBudget =
     availableHeapBudgetForTest ??
@@ -3554,6 +3564,7 @@ async function getCachedIndexOnce(params: {
       } finally {
         releaseOnce();
       }
+      taskSignal.throwIfAborted();
       // A build can complete after the file was rewritten or replaced under it
       // (equal-size mtime move, identity change, truncation). Re-verify the
       // frozen snapshot before ANY early return or admission: cache-entry
@@ -3597,6 +3608,7 @@ async function getCachedIndexOnce(params: {
           path.basename(params.filePath, '.jsonl'),
         );
       }
+      taskSignal.throwIfAborted();
       if (hydratedFromDisk) {
         params.onCacheState?.('disk_hit');
       }
@@ -5554,6 +5566,7 @@ export class SessionTranscriptReader {
     } catch (error) {
       if (!(error instanceof EmptySessionTranscriptError)) throw error;
     }
+    signal?.throwIfAborted();
     if (snapshot && snapshot.leafUuid !== (index?.leafUuid ?? '')) {
       throw new SessionTranscriptSnapshotUnavailableError(sessionId);
     }
@@ -5653,6 +5666,7 @@ export class SessionTranscriptReader {
         index,
         [...preview.recordIds],
         preview.collect,
+        options.signal,
       );
     }
     options.signal?.throwIfAborted();
@@ -6128,7 +6142,9 @@ export class SessionTranscriptReader {
     const deferredPreReadRecords = new Map<string, ChatRecord>();
     const dispatchRecord = (record: ChatRecord): void => {
       reconciliationRecords?.set(record.uuid, record);
-      if (modelSet.has(record.uuid)) apiHistory.add(record);
+      if (modelSet.has(record.uuid) || record.uuid === sessionSourceUuid) {
+        apiHistory.add(record);
+      }
       if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
       if (uiTelemetrySet.has(record.uuid)) {
         const uiEvent = (
@@ -7103,9 +7119,11 @@ export class SessionTranscriptReader {
     });
     options.signal?.throwIfAborted();
     if (options.validateFirstRecord) {
-      const [first] = await readAggregatedRecords(physicalIndex, [
-        physicalIndex.firstRecordUuid,
-      ]);
+      const [first] = await readAggregatedRecords(
+        physicalIndex,
+        [physicalIndex.firstRecordUuid],
+        options.signal,
+      );
       if (!first || !(await options.validateFirstRecord(first))) {
         throw makeSessionTranscriptNotFoundError(sessionId);
       }
@@ -7203,8 +7221,9 @@ export class SessionTranscriptReader {
       nextPosition,
       backwardStartPosition: backwardPage?.nextPosition,
       forEachRecord: (uuids, onRecord) =>
-        forEachAggregatedRecord(index, [...uuids], onRecord),
+        forEachAggregatedRecord(index, [...uuids], onRecord, options.signal),
     });
+    options.signal?.throwIfAborted();
     ({ pageStartPosition, nextPosition } = restoredPage);
     const records = await mergePageTelemetry(
       this.storage,
@@ -7212,12 +7231,14 @@ export class SessionTranscriptReader {
       index,
       restoredPage.records,
     );
+    options.signal?.throwIfAborted();
     const pageBranchPoints = branchPointsForRecords(index, records);
     const backwardGoalState =
       direction === 'backward' || options.atRecordId !== undefined
         ? await readGoalStatePayloadBeforePosition(
             index,
             options.atRecordId !== undefined ? pageStartPosition : nextPosition,
+            options.signal,
           )
         : undefined;
     const hasMore =

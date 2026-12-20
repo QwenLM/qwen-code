@@ -990,7 +990,9 @@ describe('platform lanes — triggers', () => {
       // The nightly's alert fires only when the run completes; a lane hung
       // on a host-specific prompt otherwise sits out GitHub's default
       // timeout before it fails and anyone is told.
-      expect(ci.jobs[lane]['timeout-minutes'], lane).toBe(60);
+      expect(ci.jobs[lane]['timeout-minutes'], lane).toBe(
+        lane === 'test_windows' ? 120 : 60,
+      );
     });
   }
 
@@ -2197,11 +2199,8 @@ ${run}`;
                 ? `${sourceRepo || github.repository}-`
                 : '';
               const refPart = headRef || (isCi ? ref : github.ref_name);
-              // Only ci.yml gives each main push tip its own group; e2e.yml
-              // coalesces queued main pushes per ref to spare the macOS pool.
-              const bySha = isCi && perSha;
               expect(group).toBe(
-                `${workflow.name}-${event}-${repoPart}${bySha ? sha : refPart}`,
+                `${workflow.name}-${event}-${repoPart}${perSha ? sha : refPart}`,
               );
             }
           }
@@ -2517,6 +2516,9 @@ describe('platform lanes — a failing nightly is visible', () => {
     // live step discriminates a real timeout from a concurrency supersede.
     expect(cond).toContain(
       'contains(fromJSON(\'["failure","cancelled"]\'), github.event.workflow_run.conclusion)',
+    );
+    expect(cond).toContain(
+      "github.event.workflow.name == 'Managed Agent gate' && github.event.workflow_run.conclusion == 'failure'",
     );
   });
 });
