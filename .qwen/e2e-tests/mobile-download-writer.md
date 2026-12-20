@@ -2,7 +2,14 @@
 
 Use Android API 26 and 36 emulators. From `packages/mobile-shell`, run
 `./gradlew testDebugUnitTest connectedDebugAndroidTest`. The bridge and
-document provider run in Android, outside the CLI.
+document provider run in Android, outside the CLI. The device suite checks
+release before opening the URI, cancellation, a short injected write timeout
+and the final byte count and CRC.
+
+For the additional lifetime checks below, use a real Activity and a test
+provider that can pause for over 30 seconds. The stock test pipe closes
+after ten seconds. Keep weak references to the original transfer array, the
+controller and the page callback owner. Use the production timeout.
 
 1. Begin exports of zero bytes and exactly 16 MiB. Both should be accepted.
    Negative, fractional, nonnumeric and larger sizes must fail before the picker.

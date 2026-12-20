@@ -1,6 +1,8 @@
 package com.qwen.mobileshell
 
 import android.app.Activity
+import android.content.ContentResolver
+import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -26,6 +28,7 @@ import java.io.FileNotFoundException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.CRC32
 
 @RunWith(AndroidJUnit4::class)
@@ -284,6 +287,24 @@ class DownloadsDeviceTest {
             assertEquals("ready", replies.last().getString("state"))
             downloads.cancel()
         }
+    }
+
+    @Test fun releasesTheTransferBeforeCallingTheProvider() {
+        val buffer = DownloadBuffer(id, 1)
+        val frame = ByteBuffer.allocate(DownloadBuffer.HEADER_SIZE + 1)
+            .put(id.toByteArray(Charsets.US_ASCII)).putInt(0).put(42.toByte())
+        buffer.append(frame.array())
+        assertEquals(1, buffer.bytes.size)
+        val unavailable = FileNotFoundException("Provider unavailable")
+        val application = object : ContextWrapper(context.applicationContext) {
+            override fun getContentResolver(): ContentResolver {
+                // Check here: clearing in finally alone is too late if opening the URI blocks.
+                assertEquals(0, buffer.bytes.size)
+                throw unavailable
+            }
+        }
+        val write = DownloadWrite(application, DownloadsFixtureProvider.URI, buffer, AtomicBoolean(false))
+        assertSame(unavailable, assertThrows(FileNotFoundException::class.java) { write.save() })
     }
 
     @Test fun cancellationDuringProviderWriteFinishesTheFileWithoutSuccessOnCurrentPage() =
