@@ -129,7 +129,11 @@ async function openBridge(button: 'Inspect' | 'Console') {
   await act(async () => {
     findButton(button)!.click();
   });
-  return { onInsertContext, contentWindow: fakeBridgeWindow() };
+  const contentWindow = fakeBridgeWindow();
+  await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+    href: 'http://localhost:55101/',
+  });
+  return { onInsertContext, contentWindow };
 }
 
 async function dispatchBridgeMessage(
@@ -339,6 +343,9 @@ describe('WebPreviewPanel', () => {
 
     expect(mountedIframe().getAttribute('src')).toBe('http://localhost:55101/');
     const contentWindow = fakeBridgeWindow();
+    await dispatchBridgeMessage(contentWindow, 'bridge-ready', {
+      href: 'http://localhost:55101/',
+    });
     await dispatchBridgeMessage(contentWindow, 'element-picked', {
       ...PICKED_ELEMENT,
       keepInspecting: false,
@@ -382,6 +389,56 @@ describe('WebPreviewPanel', () => {
     await mountPanel('https://example.com/docs', vi.fn());
     const inspectButton = findButton('Inspect')!;
     expect(inspectButton.disabled).toBe(true);
+  });
+
+  it('keeps direct preview but disables capture with a remote daemon', async () => {
+    const initial = window.location.href;
+    try {
+      history.replaceState(null, '', '?daemon=https://remote.example');
+      await mountPanel('http://localhost:4000', vi.fn());
+      expect(findButton('Inspect')!.disabled).toBe(true);
+      expect(findButton('Console')).toBeUndefined();
+      expect(mountedIframe().getAttribute('srcdoc')).toContain(
+        'localhost:4000',
+      );
+    } finally {
+      history.replaceState(null, '', initial);
+    }
+  });
+
+  it('revokes a session that never becomes ready and allows a retry', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = mockBridgeFetch();
+      await mountPanel('http://localhost:4000', vi.fn());
+      await act(async () => findButton('Inspect')!.click());
+      expect(container!.textContent).not.toContain('Inspect mode active');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(container!.textContent).toContain('Could not start');
+      expect(mountedIframe().getAttribute('srcdoc')).toContain(
+        'localhost:4000',
+      );
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/sessions/bridge-1'),
+        expect.objectContaining({ method: 'DELETE' }),
+      );
+      await act(async () => findButton('Inspect')!.click());
+      expect(mountedIframe().getAttribute('src')).toBe(
+        'http://localhost:55102/',
+      );
+      const contentWindow = fakeBridgeWindow();
+      await act(async () => {
+        mountedIframe().dispatchEvent(new Event('load'));
+      });
+      expect(contentWindow.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'check-ready', nonce: 'nonce-2' }),
+        'http://localhost:55102',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('revokes the bridge session and restores the direct preview when Stop capture is clicked', async () => {

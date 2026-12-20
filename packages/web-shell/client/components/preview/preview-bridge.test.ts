@@ -128,6 +128,9 @@ describe('preview-bridge helpers', () => {
     expect(list).toHaveLength(MAX_PREVIEW_DIAGNOSTICS);
     expect(list[0]?.id).toBe('d-10');
     expect(list.at(-1)?.id).toBe(`d-${MAX_PREVIEW_DIAGNOSTICS + 9}`);
+    const text = formatDiagnosticsForComposer(list, 'http://localhost/');
+    expect(text).toContain('latest 15 of 50');
+    expect(text.match(/\[console-error\]/g)).toHaveLength(15);
   });
 
   it('formats picked elements and diagnostics cleanly for the composer', () => {

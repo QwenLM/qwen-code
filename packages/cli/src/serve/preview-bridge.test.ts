@@ -250,6 +250,19 @@ describe('injectPreviewBridgeScript and rewriteCspForPreviewBridge', () => {
     expect(both).toContain("script-src-attr 'self'");
     expect(both).not.toContain("script-src-attr 'self' 'sha256-abc'");
   });
+
+  it('accounts for nonce and hash sources that disable unsafe-inline', () => {
+    for (const policy of [
+      "script-src 'unsafe-inline' 'nonce-YWJj'",
+      "default-src 'unsafe-inline' 'sha256-YWJj'",
+    ]) {
+      expect(rewriteCspForPreviewBridge(policy, 'sha256-abc')).toContain(
+        "'sha256-abc'",
+      );
+    }
+    const plain = "script-src 'unsafe-inline'";
+    expect(rewriteCspForPreviewBridge(plain, 'sha256-abc')).toBe(plain);
+  });
 });
 
 describe('mountPreviewBridge', () => {

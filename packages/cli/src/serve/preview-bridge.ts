@@ -112,6 +112,11 @@ export function rewriteCspForPreviewBridge(
   );
   if (!scriptHash) return filtered.join('; ');
   const hashToken = `'${scriptHash}'`;
+  // A nonce or hash makes browsers ignore unsafe-inline. In its absence,
+  // adding a hash would disable the page's other inline scripts.
+  const permitsInline = (sources: string) =>
+    /'unsafe-inline'/i.test(sources) &&
+    !/'(?:nonce|sha256|sha384|sha512)-[^']+'/i.test(sources);
   let hasScriptPolicy = false;
   let defaultSrcValues: string | undefined;
 
@@ -120,7 +125,7 @@ export function rewriteCspForPreviewBridge(
     // so whichever the page declares has to carry the bridge hash.
     if (/^script-src(?:-elem)?(?:\s|$)/i.test(directive)) {
       hasScriptPolicy = true;
-      if (/'unsafe-inline'/i.test(directive) || directive.includes(hashToken)) {
+      if (permitsInline(directive) || directive.includes(hashToken)) {
         return directive;
       }
       return `${directive} ${hashToken}`;
@@ -134,7 +139,7 @@ export function rewriteCspForPreviewBridge(
   if (
     !hasScriptPolicy &&
     defaultSrcValues !== undefined &&
-    !/'unsafe-inline'/i.test(defaultSrcValues)
+    !permitsInline(defaultSrcValues)
   ) {
     updated.push(
       `script-src ${defaultSrcValues ? `${defaultSrcValues} ` : ''}${hashToken}`,
@@ -232,14 +237,18 @@ export function buildPreviewBridgeScript(
     try { return document.querySelectorAll(selector).length === 1; } catch { return false; }
   };
 
+  const SENSITIVE = '[data-sensitive],input[type="password" i],input[type="hidden" i]';
   const selectorFor = (el) => {
     if (!el || el.nodeType !== 1) return '';
-    const testId = el.getAttribute && el.getAttribute('data-testid');
+    // Use only the DOM structure inside a sensitive subtree. Attribute
+    // values from the original DOM must not reappear through the selector.
+    const structural = el.closest(SENSITIVE);
+    const testId = !structural && el.getAttribute('data-testid');
     if (testId) {
       const sel = '[data-testid="' + testId.replace(/"/g, '\\\\"') + '"]';
       if (isUnique(sel)) return sel;
     }
-    if (el.id) {
+    if (!structural && el.id) {
       const sel = '#' + escapeIdent(el.id);
       if (isUnique(sel)) return sel;
     }
@@ -247,11 +256,11 @@ export function buildPreviewBridgeScript(
     let cur = el;
     for (let depth = 0; cur && cur.nodeType === 1 && depth < 5; depth += 1) {
       let part = cur.tagName.toLowerCase();
-      if (cur.id) {
+      if (!structural && cur.id) {
         parts.unshift('#' + escapeIdent(cur.id));
         break;
       }
-      const classes = typeof cur.className === 'string'
+      const classes = !structural && typeof cur.className === 'string'
         ? cur.className.trim().split(/\\s+/).filter(Boolean).slice(0, 2)
         : [];
       if (classes.length > 0) {
@@ -274,13 +283,7 @@ export function buildPreviewBridgeScript(
   const REDACTED = '[REDACTED]';
 
   const redactNode = (node) => {
-    const type = (node.getAttribute('type') || '').toLowerCase();
-    if (type !== 'password' && type !== 'hidden' && !node.hasAttribute('data-sensitive')) return;
-    for (const attr of node.getAttributeNames()) {
-      if (attr.startsWith('data-') || ['value', 'aria-label', 'title'].includes(attr)) {
-        node.setAttribute(attr, REDACTED);
-      }
-    }
+    for (const attr of node.attributes) attr.value = REDACTED;
     // Unconditional: a marked container of ordinary inputs has empty
     // textContent, and those inputs keep their values unless the subtree goes.
     node.textContent = REDACTED;
@@ -293,10 +296,10 @@ export function buildPreviewBridgeScript(
       const clone = el.cloneNode(true);
       // A picked descendant of a marked container carries no marker itself, so
       // inherit the nearest one before redacting.
-      if (el.closest('[data-sensitive]')) clone.setAttribute('data-sensitive', '');
-      redactNode(clone);
-      for (const node of clone.querySelectorAll('input,textarea,[data-sensitive]')) {
-        redactNode(node);
+      if (el.closest(SENSITIVE)) {
+        redactNode(clone);
+      } else {
+        for (const node of clone.querySelectorAll(SENSITIVE)) redactNode(node);
       }
       return clone;
     } catch {
@@ -369,7 +372,7 @@ export function buildPreviewBridgeScript(
       url: window.location.href,
       selector: selectorFor(el),
       tagName: el.tagName.toLowerCase(),
-      role: el.getAttribute('role') || undefined,
+      role: safeClone?.getAttribute('role') || undefined,
       accessibleName: safeClone ? clip(safeClone.getAttribute('aria-label') || safeClone.getAttribute('title') || '', 120) || undefined : undefined,
       textPreview: safeClone ? clip(safeClone.textContent || '', 200) : '',
       outerHtmlSnippet: safeClone ? clip(safeClone.outerHTML || '', 1500) : '',
@@ -403,6 +406,8 @@ export function buildPreviewBridgeScript(
     if (!data || data.channel !== CHANNEL || data.nonce !== NONCE) return;
     if (data.type === 'set-inspect-mode') {
       setInspectMode(Boolean(data.payload && data.payload.enabled));
+    } else if (data.type === 'check-ready') {
+      post('bridge-ready', { href: window.location.href });
     }
   });
 

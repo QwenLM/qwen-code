@@ -12,6 +12,7 @@ import {
   Trash2Icon,
 } from 'lucide-react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
+import { isLocalDaemon } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { isDesktopShell } from '../../utils/externalOpen';
@@ -91,8 +92,8 @@ export function WebPreviewPanel({
   const registerRequestRef = useRef(0);
 
   const [captureTarget, setCaptureTarget] = useState<string>();
-  const bridgeEnabled = captureTarget === state.url;
   const [bridgeSession, setBridgeSession] = useState<PreviewBridgeSession>();
+  const [readySession, setReadySession] = useState<PreviewBridgeSession>();
   const [bridgeError, setBridgeError] = useState<string>();
   const [inspecting, setInspecting] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -102,7 +103,16 @@ export function WebPreviewPanel({
   const url = parseWebPreviewUrl(state.url, window.location.href, baseUrl);
   const urlHref = url?.href;
   const targetOrigin = url?.origin;
-  const loopbackSupported = Boolean(url && isLoopbackPreviewUrl(url));
+  // The proxy listens on the daemon's loopback, but the frame resolves
+  // localhost on the browser's machine. Check the active workspace too.
+  const loopbackSupported = Boolean(
+    url &&
+      isLoopbackPreviewUrl(url) &&
+      (desktop || isLocalDaemon()) &&
+      isLoopbackPreviewUrl(new URL(baseUrl, window.location.href)),
+  );
+  const bridgeEnabled = loopbackSupported && captureTarget === state.url;
+  const bridgeReady = !!bridgeSession && readySession === bridgeSession;
   const effectiveHref =
     bridgeEnabled && bridgeSession ? bridgeSession.proxyUrl : urlHref;
   const iframeReady =
@@ -118,10 +128,22 @@ export function WebPreviewPanel({
     setCurrentRouteHref(undefined);
     setInspecting(false);
     setCaptureTarget(undefined);
-  }, [state.url]);
+  }, [state.url, baseUrl]);
 
   useEffect(() => {
-    if (!bridgeEnabled || !urlHref || !loopbackSupported) return;
+    if (!bridgeSession || !iframeReady || bridgeReady) return;
+    const timer = window.setTimeout(() => {
+      setBridgeError(t('webPreview.bridgeFailed'));
+      setCaptureTarget(undefined);
+      setInspecting(false);
+      setDiagnosticsOpen(false);
+      setCurrentRouteHref(undefined);
+    }, 10_000);
+    return () => window.clearTimeout(timer);
+  }, [bridgeSession, iframeReady, bridgeReady, t]);
+
+  useEffect(() => {
+    if (!bridgeEnabled || !urlHref) return;
     const controller = new AbortController();
     let bridgeId: string | undefined;
     const release = (id: string) => {
@@ -154,11 +176,11 @@ export function WebPreviewPanel({
       controller.abort();
       if (bridgeId) release(bridgeId);
       setBridgeSession(undefined);
+      setReadySession(undefined);
     };
   }, [
     baseUrl,
     bridgeEnabled,
-    loopbackSupported,
     // Refresh must mint a new session: the daemon evicts idle bridges, and a
     // session whose proxy is already gone would otherwise be reloaded as-is.
     revision,
@@ -253,8 +275,10 @@ export function WebPreviewPanel({
         parsed.type === 'navigation-changed'
       ) {
         setCurrentRouteHref(displayUrl(parsed.payload.href));
-        if (parsed.type === 'bridge-ready')
+        if (parsed.type === 'bridge-ready') {
+          setReadySession(bridgeSession);
           postInspectState(bridgeSession, inspecting);
+        }
         return;
       }
       if (parsed.type === 'inspect-mode-changed') {
@@ -266,7 +290,7 @@ export function WebPreviewPanel({
         return;
       }
       if (parsed.type === 'element-picked') {
-        if (!inspecting) return;
+        if (!inspecting || !bridgeReady) return;
         if (!parsed.payload.keepInspecting) {
           setInspecting(false);
         }
@@ -282,6 +306,7 @@ export function WebPreviewPanel({
     return () => window.removeEventListener('message', onMessage);
   }, [
     bridgeSession,
+    bridgeReady,
     postInspectState,
     targetOrigin,
     inspecting,
@@ -369,10 +394,10 @@ export function WebPreviewPanel({
           <>
             <Button
               type="button"
-              variant={inspecting ? 'secondary' : 'ghost'}
+              variant={inspecting && bridgeReady ? 'secondary' : 'ghost'}
               size="sm"
               disabled={!loopbackSupported || !onInsertContext}
-              aria-pressed={inspecting}
+              aria-pressed={inspecting && bridgeReady}
               title={
                 loopbackSupported
                   ? t('webPreview.inspectHint')
@@ -444,7 +469,7 @@ export function WebPreviewPanel({
           </>
         )}
       </div>
-      {diagnosticsOpen && url ? (
+      {diagnosticsOpen && bridgeReady && url ? (
         <div
           className="flex max-h-40 shrink-0 flex-col gap-1.5 overflow-hidden rounded-lg border border-border bg-muted/40 p-2 text-xs"
           data-web-shell-preview-diagnostics
@@ -524,6 +549,19 @@ export function WebPreviewPanel({
               {...(bridgeEnabled && bridgeSession
                 ? {
                     ref: iframeRef,
+                    inert: !bridgeReady,
+                    onLoad: () => {
+                      // A new document can reuse the frame without the injected script.
+                      setReadySession(undefined);
+                      iframeRef.current?.contentWindow?.postMessage(
+                        {
+                          channel: PREVIEW_BRIDGE_CHANNEL,
+                          nonce: bridgeSession.nonce,
+                          type: 'check-ready',
+                        },
+                        bridgeSession.proxyOrigin,
+                      );
+                    },
                     sandbox: 'allow-scripts allow-same-origin allow-forms',
                     src: bridgeSession.proxyUrl,
                   }
@@ -539,7 +577,9 @@ export function WebPreviewPanel({
       )}
       {url && (
         <p className="shrink-0 text-xs text-muted-foreground">
-          {inspecting ? t('webPreview.inspectActive') : t('webPreview.live')}
+          {inspecting && bridgeReady
+            ? t('webPreview.inspectActive')
+            : t('webPreview.live')}
         </p>
       )}
       <p className="shrink-0 text-xs text-muted-foreground">

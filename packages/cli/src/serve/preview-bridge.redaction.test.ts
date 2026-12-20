@@ -121,6 +121,16 @@ function startInspectingPage(markup: string): {
 }
 
 describe('preview bridge page script redaction', () => {
+  it('keeps sensitive attributes out of the entire pick, including the selector', () => {
+    const page = startInspectingPage(
+      '<section data-sensitive id="private-parent"><img data-testid="private-test" alt="private-alt" class="private-class" role="private-role"></section>',
+    );
+    const image = document.querySelector('img')!;
+    const payload = page.pick(image)!.payload;
+    expect(JSON.stringify(payload)).not.toContain('private-');
+    expect(document.querySelector(String(payload['selector']))).toBe(image);
+  });
+
   it('redacts hidden, password and data-sensitive descendants of the picked element', () => {
     const page = startInspectingPage(SENSITIVE_MARKUP);
     const payload = page.pick(document.getElementById('login')!)!.payload;

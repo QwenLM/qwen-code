@@ -277,11 +277,16 @@ export function formatDiagnosticsForComposer(
   events: readonly PreviewDiagnosticEvent[],
   displayUrl: string,
 ): string {
+  const recent = events.slice(-15);
+  const count =
+    recent.length === events.length
+      ? recent.length
+      : `latest ${recent.length} of ${events.length}`;
   const lines: string[] = [
-    `[Web Preview Console Diagnostics (${events.length})]`,
+    `[Web Preview Console Diagnostics (${count})]`,
     `- URL: ${displayUrl}`,
   ];
-  for (const event of events.slice(-15)) {
+  for (const event of recent) {
     lines.push(`- [${event.kind}] ${event.message}`);
     if (event.stack) {
       const firstLines = event.stack.split('\n').slice(0, 4).join('\n');
