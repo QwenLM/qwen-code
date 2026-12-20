@@ -97,6 +97,16 @@ describe('strict-pr-verifier', () => {
     expect(
       classify('packages/serve/src/support/serve/ssh-workspace-store.ts'),
     ).toMatchObject({ touchesServeRuntime: false });
+    expect(
+      classify(
+        'packages/serve/src/support/commands/autofix-pr/state.lock-race.test.ts',
+      ),
+    ).toMatchObject({ touchesAutofixCli: true });
+    expect(
+      classify(
+        'packages/serve/src/support/commands/autofix-pr/bot-report-comments.ts',
+      ),
+    ).toMatchObject({ touchesAutofixCli: false });
     expect(classify('packages/serve/src/support/utils/host.ts')).toMatchObject({
       touchesAutofixCli: false,
       touchesServeRuntime: false,
@@ -117,6 +127,22 @@ describe('strict-pr-verifier', () => {
       });
     },
   );
+
+  it('compares changed serve tests against the base of a module tested in the CLI', () => {
+    const source = 'packages/serve/src/support/commands/autofix-pr/fix.ts';
+    const test =
+      'packages/serve/src/support/commands/autofix-pr/status.test.ts';
+    const { byPackage } = classifyChangedFiles(REPO_ROOT, [source, test]);
+    expect(byPackage.get('packages/cli')).toMatchObject({
+      prodFiles: new Set([source]),
+      abOnlyFiles: new Set(),
+    });
+    expect(byPackage.get('packages/serve')).toMatchObject({
+      prodFiles: new Set(),
+      abOnlyFiles: new Set([source]),
+      changedTests: new Set([test]),
+    });
+  });
 
   it('strips ANSI escapes before parsing vitest summary lines', () => {
     const out =
