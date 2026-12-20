@@ -779,6 +779,27 @@ describe('McpApp host lifetime', () => {
     }
   });
 
+  it('keeps desktop Apps on the daemon origin with no redirect fallback', async () => {
+    vi.stubGlobal('__TAURI__', { core: { invoke: vi.fn() } });
+    try {
+      const { resolveMcpAppSandboxUrl } = await import('./McpApp');
+      const origin = 'http://127.0.0.1:4170';
+      expect(resolveMcpAppSandboxUrl(origin, origin)).toBe(
+        origin +
+          '/mcp-app-sandbox?hostOrigin=http%3A%2F%2F127.0.0.1%3A4170&mode=desktop',
+      );
+      for (const other of [
+        'http://localhost:4170',
+        'http://127.0.0.1:4171',
+        'http://other.localhost:4170',
+      ]) {
+        expect(resolveMcpAppSandboxUrl(other, origin)).toBeUndefined();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('starts remote Apps in data mode and closes after one failed handshake', async () => {
     vi.useFakeTimers();
     try {

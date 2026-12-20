@@ -48,13 +48,13 @@ class ManagedMemoryStoreTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:memory-" + UUID.randomUUID() + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
         source.setUser("sa");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = datasource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         manager = new DataSourceTransactionManager(source);
         tx = new TransactionTemplate(manager);

@@ -85,9 +85,10 @@ const MCP_APP_SANDBOX_HTML = String.raw`<!doctype html>
         if (window.self === window.top) return;
         const hostOrigin = __HOST_ORIGIN__;
         const dataMode = __DATA_MODE__;
+        const desktop = __DESKTOP__;
         let pendingHtml;
         const inner = document.createElement('iframe');
-        inner.setAttribute('sandbox', 'allow-scripts allow-forms allow-same-origin');
+        inner.setAttribute('sandbox', desktop ? 'allow-scripts allow-forms' : 'allow-scripts allow-forms allow-same-origin');
         // Block display avoids the inline baseline gap that made the proxy page
         // a few pixels taller than its frame and gave it its own scrollbars.
         inner.style.cssText = 'display:block;width:100%;height:100%;border:0;background:transparent';
@@ -122,7 +123,7 @@ const MCP_APP_SANDBOX_HTML = String.raw`<!doctype html>
             inner.contentWindow?.postMessage(event.data, '*');
             return;
           }
-          if (event.source === inner.contentWindow && event.origin === (dataMode ? 'null' : window.location.origin)) {
+          if (event.source === inner.contentWindow && event.origin === (dataMode || desktop ? 'null' : window.location.origin)) {
             if (dataMode && event.data?.method === 'qwen/data-ready' && pendingHtml !== undefined) {
               inner.contentWindow.postMessage({ html: pendingHtml }, '*');
               pendingHtml = undefined;
@@ -206,7 +207,9 @@ export function mountMcpAppSandbox(
       MCP_APP_SANDBOX_HTML.replace(
         '__HOST_ORIGIN__',
         JSON.stringify(resource.hostOrigin),
-      ).replace('__DATA_MODE__', 'false'),
+      )
+        .replace('__DATA_MODE__', 'false')
+        .replace('__DESKTOP__', 'false'),
     );
   });
   const start = () => {
@@ -239,12 +242,18 @@ export function mountMcpAppSandbox(
     return port;
   };
   app.get('/mcp-app-sandbox', async (req, res, next) => {
+    const desktop = req.query['mode'] === 'desktop';
     const dataMode = req.query['mode'] === 'data';
     const hostOrigin = parseHostOrigin(
       req.query['hostOrigin'],
       (origin) => dataMode && allowsOrigin(origin, req),
     );
-    if (!hostOrigin) {
+    if (
+      !hostOrigin ||
+      (desktop &&
+        (hostOrigin !== 'http://' + req.headers.host ||
+          new URL(hostOrigin).hostname !== '127.0.0.1'))
+    ) {
       res.status(400).end();
       return;
     }
@@ -252,10 +261,12 @@ export function mountMcpAppSandbox(
       res.status(503).end();
       return;
     }
-    if (dataMode) {
+    // The trusted desktop proxy stays on the daemon origin. Its srcdoc
+    // guest must have an opaque origin, even when the App supplies scripts.
+    if (desktop || dataMode) {
       res
         .set({
-          'Content-Security-Policy': `sandbox allow-scripts allow-forms allow-same-origin; ${buildMcpAppCsp(parseMcpAppCsp(req.query['csp']), true)}`,
+          'Content-Security-Policy': `sandbox allow-scripts allow-forms allow-same-origin; ${buildMcpAppCsp(parseMcpAppCsp(req.query['csp']), dataMode)}`,
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
           'Referrer-Policy': 'origin',
@@ -265,7 +276,9 @@ export function mountMcpAppSandbox(
           MCP_APP_SANDBOX_HTML.replace(
             '__HOST_ORIGIN__',
             JSON.stringify(hostOrigin),
-          ).replace('__DATA_MODE__', 'true'),
+          )
+            .replace('__DATA_MODE__', String(dataMode))
+            .replace('__DESKTOP__', String(desktop)),
         );
       return;
     }

@@ -6,13 +6,10 @@
 
 /**
  * The TUI that `QWEN_E2E_RENDERER` selects, Ink or OpenTUI, runs each
- * scripted scenario on the shared loop and again with
- * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP` set, and the kernel run must send
- * the model the same requests and record the same session. Every arm pins
- * the switches explicitly because the nightly legs export them and
- * InteractiveSession forwards them into the isolated child env. Scenarios
- * with an expected screen message check for it in each run. Full screens
- * repaint on timers and are not compared.
+ * scripted scenario on the event-bus kernel: each model round runs in its own
+ * `runAgentLoop` call, and the run sends, runs and records what the scenario
+ * expects. Scenarios with an expected screen message check for it. Full
+ * screens repaint on timers and are not checked.
  */
 
 import {
@@ -81,17 +78,17 @@ interface Scenario {
    * `undefined` leaves it to the suite's.
    */
   sideReply?: (body: JsonObject) => FakeOpenAIResponse | undefined;
-  /** The requests that do not stream each run must send, when checked. */
+  /** The requests that do not stream the run must send, when checked. */
   sideRequests?: number;
   /** What else differs per run in this scenario. */
   volatile?: Volatile;
   /**
    * For requests from more than one agent, whose order across agents varies
    * from run to run: which agent sent a request. Each agent's requests are
-   * compared in the order it sent them.
+   * kept in the order it sent them.
    */
   agent?: (messages: JsonObject[]) => string;
-  /** The model requests each run must send, retries included. */
+  /** The model requests the run must send, retries included. */
   requests: number;
   /**
    * The model rounds the TUI sends; a retry or a Stop-hook continuation runs
@@ -103,13 +100,13 @@ interface Scenario {
   /** The tool batches its subagents run. */
   subagentBatches?: number;
   /**
-   * Text both runs must show at the end, for a scenario that sends and
+   * Text the run must show at the end, for a scenario that sends and
    * records nothing.
    */
   shows?: string;
-  /** Text both runs' session records must contain. */
+  /** Text the run's session records must contain. */
   recorded?: string;
-  /** Text both runs' model requests must contain. */
+  /** Text the run's model requests must contain. */
   sent?: string;
   /**
    * The model's reply to a streaming request, from its message history;
@@ -137,21 +134,21 @@ interface Run {
   /** The screen after the last prompt. */
   screen: string;
   /** How many model rounds the debug log says ran on the shared loop. */
-  sharedRounds: number;
+  rounds: number;
   /** How many tool batches the debug log says ran on the shared loop. */
-  sharedBatches: number;
+  batches: number;
   /** How many subagent tool batches the debug log says ran on it. */
-  sharedSubagentBatches: number;
+  subagentBatches: number;
   /** How many model rounds the debug log says ran on the event-bus kernel. */
   kernelRounds: number;
 }
 
 /**
- * The root config's `retry: 2` would rerun both TUI sessions after a stall,
+ * The root config's `retry: 2` would rerun the TUI session after a stall,
  * tripling its cost in the required gate. A starved shared host stretches
  * every mocked turn several-fold — the teammate case measured ~395s under
- * contention (#18119) — so the ceiling leaves room for both arms of the
- * later-turns chain below.
+ * contention (#18119) — so the ceiling leaves room for the later-turns chain
+ * below.
  */
 const PARITY_CASE_OPTIONS = { retry: 0, timeout: 600_000 };
 
@@ -174,12 +171,12 @@ const TURN_BUDGET = HELPER_GATE_BUDGET + 15_000;
  * A session's own later turns — a teammate report reaching the leader, a
  * notification, a cron fire — start after the prompt's turn settled, so this
  * wait carries their whole chain on a starved host (#18119). It runs once per
- * arm; the case ceiling above covers three of them.
+ * case; the case ceiling above covers three of them.
  */
 const LATER_TURN_BUDGET = 150_000;
 
 /** What the TUI logs for each model round it sends on the shared loop. */
-const SHARED_ROUND_LOG = 'model round on the shared agent loop';
+const ROUND_LOG = 'model round on the shared agent loop';
 /**
  * Match the adapter's execution marker against the prompt IDs of the TUI's
  * own rounds; a subagent logs its rounds without "model round".
@@ -203,9 +200,9 @@ function countKernelRounds(debugLog: string): number {
 const APPROVAL_PROMPT = 'Yes, allow once';
 
 /** What the TUI logs for each tool batch it runs on the shared loop. */
-const SHARED_BATCH_LOG = 'tool batch on the shared agent loop';
+const BATCH_LOG = 'tool batch on the shared agent loop';
 /** What a subagent logs for each tool batch it runs on the shared loop. */
-const SHARED_SUBAGENT_BATCH_LOG =
+const SUBAGENT_BATCH_LOG =
   /subagent \S+ round \d+ tool batch on the shared loop/g;
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms));
@@ -607,7 +604,11 @@ function sessionRecords(
   volatile?: Volatile,
 ): unknown[] {
   return files(runtimeDir)
-    .filter((file) => file.endsWith('.jsonl') && file.includes('chats'))
+    .filter(
+      (file) =>
+        file.includes('chats') &&
+        (file.endsWith('.jsonl') || file.endsWith('.telemetry.json')),
+    )
     .flatMap((file) =>
       readFileSync(file, 'utf8')
         .split('\n')
@@ -644,10 +645,10 @@ const hooks = (event: string, script: string) => ({
 
 const renderer = pickE2eRenderer();
 const describeTui = IS_CONTAINER_SANDBOX ? describe.skip : describe;
-const SUITE = `${renderer === 'ink' ? 'Ink' : 'OpenTUI'} TUI agent loop parity (experimental.eventBusAgentLoop)`;
+const SUITE = `${renderer === 'ink' ? 'Ink' : 'OpenTUI'} TUI agent loop`;
 
 describeTui(SUITE, () => {
-  async function run(scenario: Scenario, kernel = false): Promise<Run> {
+  async function run(scenario: Scenario): Promise<Run> {
     const scratch = mkdtempSync(join(tmpdir(), 'qwen-tui-agent-loop-parity-'));
     let server: FakeOpenAIServer | undefined;
     let session: InteractiveSession | undefined;
@@ -730,11 +731,6 @@ describeTui(SUITE, () => {
           NO_PROXY: 'localhost,127.0.0.1',
           no_proxy: 'localhost,127.0.0.1',
           ...scenario.env,
-          // Force every arm explicitly: the nightly legs export these switches
-          // and InteractiveSession forwards them into the isolated env, so the
-          // shared arm must pin the kernel off rather than rely on an empty env.
-          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '1',
-          QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: kernel ? '1' : '0',
         },
         args: [
           '--auth-type',
@@ -938,10 +934,9 @@ describeTui(SUITE, () => {
           scenario.volatile,
         ),
         screen,
-        sharedRounds: debugLog.split(SHARED_ROUND_LOG).length - 1,
-        sharedBatches: debugLog.split(SHARED_BATCH_LOG).length - 1,
-        sharedSubagentBatches:
-          debugLog.match(SHARED_SUBAGENT_BATCH_LOG)?.length ?? 0,
+        rounds: debugLog.split(ROUND_LOG).length - 1,
+        batches: debugLog.split(BATCH_LOG).length - 1,
+        subagentBatches: debugLog.match(SUBAGENT_BATCH_LOG)?.length ?? 0,
         kernelRounds: countKernelRounds(debugLog),
       };
     } finally {
@@ -1579,13 +1574,11 @@ describeTui(SUITE, () => {
   it('gives the helper gate the cross-turn budget', async () => {
     expect(HELPER_GATE_BUDGET).toBe(90_000);
     expect(TURN_BUDGET).toBeGreaterThan(HELPER_GATE_BUDGET);
-    // The later-turns wait runs once per arm, and the case ceiling has to
-    // cover both arms plus the rest of the case.
+    // The later-turns wait runs once per case, and the case ceiling has to
+    // cover it plus the rest of the case.
     expect(LATER_TURN_BUDGET).toBe(150_000);
     expect(PARITY_CASE_OPTIONS.timeout).toBe(600_000);
-    expect(PARITY_CASE_OPTIONS.timeout).toBeGreaterThanOrEqual(
-      2 * LATER_TURN_BUDGET,
-    );
+    expect(PARITY_CASE_OPTIONS.timeout).toBeGreaterThan(LATER_TURN_BUDGET);
     const scenario = allScenarios.find(
       (candidate) =>
         candidate.name === 'a teammate report that starts a teammate turn',
@@ -1638,37 +1631,20 @@ describeTui(SUITE, () => {
   });
 
   it.each(scenarios)('$name', PARITY_CASE_OPTIONS, async (scenario) => {
-    const checkRun = (result: Run) => {
-      expect(result.requests).toHaveLength(scenario.requests);
-      if (scenario.sideRequests !== undefined)
-        expect(result.sideRequests).toHaveLength(scenario.sideRequests);
-      if (scenario.shows) expect(result.screen).toContain(scenario.shows);
-      else expect(result.records.length).toBeGreaterThan(0);
-      if (scenario.recorded)
-        expect(JSON.stringify(result.records)).toContain(scenario.recorded);
-      if (scenario.sent)
-        expect(JSON.stringify(result.requests)).toContain(scenario.sent);
-    };
-    // Settle both arms so one rejection doesn't skip the other's cleanup.
-    const [shared, kernel] = (
-      await Promise.allSettled([run(scenario), run(scenario, true)])
-    ).map((result) => {
-      if (result.status === 'rejected') throw result.reason;
-      return result.value;
-    });
-    expect(shared.sharedRounds).toBe(scenario.rounds);
-    expect(shared.sharedBatches).toBe(scenario.batches);
-    expect(shared.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
-    expect(shared.kernelRounds).toBe(0);
-    // Each round also runs on the event-bus kernel, which must send and
-    // record what the shared loop does.
-    expect(kernel.kernelRounds).toBe(scenario.rounds);
-    expect(kernel.sharedRounds).toBe(shared.sharedRounds);
-    expect(kernel.sharedBatches).toBe(shared.sharedBatches);
-    expect(kernel.requests).toEqual(shared.requests);
-    expect(kernel.sideRequests).toEqual(shared.sideRequests);
-    expect(kernel.records).toEqual(shared.records);
-    checkRun(shared);
-    checkRun(kernel);
+    const result = await run(scenario);
+    expect(result.rounds).toBe(scenario.rounds);
+    expect(result.batches).toBe(scenario.batches);
+    expect(result.subagentBatches).toBe(scenario.subagentBatches ?? 0);
+    // Each round runs on the event-bus kernel.
+    expect(result.kernelRounds).toBe(scenario.rounds);
+    expect(result.requests).toHaveLength(scenario.requests);
+    if (scenario.sideRequests !== undefined)
+      expect(result.sideRequests).toHaveLength(scenario.sideRequests);
+    if (scenario.shows) expect(result.screen).toContain(scenario.shows);
+    else expect(result.records.length).toBeGreaterThan(0);
+    if (scenario.recorded)
+      expect(JSON.stringify(result.records)).toContain(scenario.recorded);
+    if (scenario.sent)
+      expect(JSON.stringify(result.requests)).toContain(scenario.sent);
   });
 });

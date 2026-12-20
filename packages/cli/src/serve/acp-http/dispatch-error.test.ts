@@ -6,7 +6,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { RequestError } from '@agentclientprotocol/sdk';
-import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { DaemonDrainingError } from '../server/session-archive.js';
 import { StandaloneSessionServiceError } from '../conversations/standalone-session-service.js';
 import { WorkspaceRuntimeInitializationError } from '../workspace-runtime-coordinator.js';

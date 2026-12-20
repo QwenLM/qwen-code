@@ -74,9 +74,24 @@ public interface EventProjectionStore {
      */
     public void deferMaterializationTarget(String tenantId, String sessionId);
 
+    public record PublicEventWrite(String turnId, String type, Map<String, Object> data,
+            boolean terminal, String sourceKey) {
+    }
+
     public void appendPublicEventIfAbsent(String tenantId, String sessionId,
             String turnId, String type, Map<String, Object> data,
             boolean terminal, String sourceKey);
+
+    public default void appendPublicEventsIfAbsent(String tenantId, String sessionId,
+            List<PublicEventWrite> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        for (PublicEventWrite entry : entries) {
+            appendPublicEventIfAbsent(tenantId, sessionId, entry.turnId(), entry.type(),
+                    entry.data(), entry.terminal(), entry.sourceKey());
+        }
+    }
 
     /**
      * Appends a Session event unless one with the source key exists, when

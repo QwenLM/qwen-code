@@ -18,8 +18,9 @@ import {
   McpAppGeneratedUiOwnerContext,
   McpAppVisibilityContext,
 } from '../../mcpAppHostContext';
+import { isDesktopShell } from '../../utils/externalOpen';
 import { useI18n } from '../../i18n';
-import { useTheme } from '../../themeContext';
+import { useTheme, usePresetId, useThemePresets } from '../../themeContext';
 import styles from './McpApp.module.css';
 import {
   GeneratedUiSlot,
@@ -119,11 +120,21 @@ export function resolveMcpAppSandboxUrl(
       sandbox.password
     )
       return undefined;
+    // Desktop already permits the daemon origin and about:srcdoc. Never
+    // follow a sandbox redirect to an unregistered loopback listener.
+    const desktop = isDesktopShell();
+    if (
+      desktop &&
+      (sandbox.origin !== host.origin ||
+        host.hostname !== '127.0.0.1' ||
+        host.protocol !== 'http:')
+    )
+      return undefined;
     dataMode ||=
       host.protocol === 'https:' ||
       !isLoopbackHostname(host.hostname) ||
       !isLoopbackHostname(sandbox.hostname);
-    if (!dataMode) {
+    if (!desktop && !dataMode) {
       // The dedicated HTTP listener uses localhost, including for IPv6 binds.
       if (sandbox.hostname === '[::1]') sandbox.hostname = 'localhost';
       if (sandbox.origin === host.origin) {
@@ -135,7 +146,8 @@ export function resolveMcpAppSandboxUrl(
     sandbox.search = '';
     sandbox.hash = '';
     sandbox.searchParams.set('hostOrigin', host.origin);
-    if (dataMode) sandbox.searchParams.set('mode', 'data');
+    if (desktop) sandbox.searchParams.set('mode', 'desktop');
+    else if (dataMode) sandbox.searchParams.set('mode', 'data');
     return sandbox.toString();
   } catch {
     return undefined;
@@ -417,6 +429,8 @@ export function McpAppRuntime({
   const reportEffectRef = useRef(reportEffect);
   reportEffectRef.current = reportEffect;
   const theme = useTheme();
+  const presetId = usePresetId();
+  const { edits, careMode } = useThemePresets();
   const languageRef = useRef(language);
   languageRef.current = language;
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -714,7 +728,7 @@ export function McpAppRuntime({
     };
     let readyTimeout = setTimeout(() => {
       if (!active) return;
-      if (new URL(sandboxUrl).searchParams.get('mode') !== 'data') {
+      if (!new URL(sandboxUrl).searchParams.has('mode')) {
         setDataSandbox(true);
       } else failInitialization();
     }, 10_000);
@@ -831,7 +845,7 @@ export function McpAppRuntime({
         hostStyleVariables(cardRef.current, theme),
       ),
     );
-  }, [theme, language, maxHeight]);
+  }, [theme, language, maxHeight, presetId, edits, careMode]);
 
   if (!display.html || !sandboxUrl) {
     return <div className={styles.fallback}>{display.fallbackText}</div>;

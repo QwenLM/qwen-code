@@ -12,6 +12,7 @@ import {
   type SessionPr,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { WorktreeCleanupPlan } from './worktree-orphan-cleanup.js';
+import { hasOpenOwnedSessionPr } from './worktree-retention-pr-guard.js';
 
 export interface RetentionEvictionCandidate {
   readonly plan: WorktreeCleanupPlan;
@@ -80,19 +81,32 @@ function compareRecencyThenPath(
       : 0;
 }
 
+export interface WorktreeEvictionSelectionOptions {
+  readonly cleanArchived?: boolean;
+}
+
 /**
  * Selects eligible worktree candidates to evict and orders them for removal:
  * 1. Archived sessions are decoupled from the active `maxRetained` quota and
- *    evicted first (oldest first, canonical path tie-break).
- * 2. Active sessions compete for `maxRetained` slots. Only when active
+ *    evicted first (oldest first, canonical path tie-break). With
+ *    `limit === 0`, archived candidates are selected only when
+ *    `options.cleanArchived` is true, and active candidates are never evicted.
+ * 2. Sessions owning an open non-review PR are protected from eviction and do
+ *    not consume the active `maxRetained` quota.
+ * 3. Active sessions compete for `maxRetained` slots. Only when active
  *    candidates exceed `limit` are PR sidecars and clean-worktree status
  *    consulted: clean sessions whose bound PRs are all terminal
  *    (`merged`/`closed`) evict ahead of in-progress sessions.
  */
 export async function selectWorktreeEvictionOrder<
   T extends RetentionEvictionCandidate,
->(candidates: readonly T[], limit: number): Promise<T[]> {
-  if (limit <= 0) {
+>(
+  candidates: readonly T[],
+  limit: number,
+  options?: WorktreeEvictionSelectionOptions,
+): Promise<T[]> {
+  const archivedOnly = limit <= 0;
+  if (archivedOnly && options?.cleanArchived !== true) {
     return [];
   }
   const archived: T[] = [];
@@ -105,14 +119,42 @@ export async function selectWorktreeEvictionOrder<
     }
   }
 
-  const evictedArchived = archived.sort(compareRecencyThenPath).reverse();
+  const evictableArchived: T[] = [];
+  for (const candidate of archived) {
+    if (
+      await hasOpenOwnedSessionPr(
+        candidate.plan.sidecarPath,
+        candidate.plan.sessionId,
+      )
+    ) {
+      continue;
+    }
+    evictableArchived.push(candidate);
+  }
+  evictableArchived.sort(compareRecencyThenPath).reverse();
 
-  if (active.length <= limit) {
-    return evictedArchived;
+  if (archivedOnly || active.length <= limit) {
+    return evictableArchived;
+  }
+
+  const unprotectedActive: T[] = [];
+  for (const candidate of active) {
+    if (
+      await hasOpenOwnedSessionPr(
+        candidate.plan.sidecarPath,
+        candidate.plan.sessionId,
+      )
+    ) {
+      continue;
+    }
+    unprotectedActive.push(candidate);
+  }
+  if (unprotectedActive.length <= limit) {
+    return evictableArchived;
   }
 
   const rankedActive: Array<{ candidate: T; retentionTier: number }> = [];
-  for (const candidate of active) {
+  for (const candidate of unprotectedActive) {
     const retentionTier = (await isCleanTerminalPrCandidate(candidate))
       ? RETENTION_TIER_CLEAN_TERMINAL_PR
       : RETENTION_TIER_STANDARD_ACTIVE;
@@ -131,5 +173,5 @@ export async function selectWorktreeEvictionOrder<
     .reverse()
     .map((entry) => entry.candidate);
 
-  return [...evictedArchived, ...evictedActive];
+  return [...evictableArchived, ...evictedActive];
 }
