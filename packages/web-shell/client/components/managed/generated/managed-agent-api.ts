@@ -1796,6 +1796,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/sessions/recovery/confirm-personal-worker-reattach": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Confirms a Personal NAT Worker device restart from Web Shell. */
+        post: operations["webShellConfirmPersonalWorkerReattach"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4370,6 +4387,8 @@ export interface components {
             revokedAt: number;
             /** Format: int64 */
             createdAt: number;
+            agentBootId?: string;
+            hostBootId?: string;
         };
         PersonalWorkerNodeList: {
             nodes: components["schemas"]["PersonalWorkerNode"][];
@@ -4433,6 +4452,17 @@ export interface components {
             nodeId: string;
             path: string;
             displayName?: string;
+        };
+        WebShellPersonalWorkerReattachRequest: {
+            sessionId: string;
+        };
+        PersonalWorkerReattachResult: {
+            sessionId: string;
+            workspaceId: string;
+            nodeId: string;
+            recovered: boolean;
+            state: string;
+            releasedBindings: number;
         };
     };
     responses: {
@@ -8015,6 +8045,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PersonalWorkerRegisteredWorkspace"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellConfirmPersonalWorkerReattach: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellPersonalWorkerReattachRequest"];
+            };
+        };
+        responses: {
+            /** @description Personal worker recovery confirmation result. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerReattachResult"];
                 };
             };
             400: components["responses"]["BadRequest"];

@@ -12,6 +12,8 @@ export interface PersonalWorkerNodeView {
   protocolVersion: number;
   clientVersion: string;
   platform: string;
+  agentBootId?: string;
+  hostBootId?: string;
   capabilities: string[];
   allowedRoots: string[];
   connectedAt: number;
@@ -51,6 +53,15 @@ export interface PersonalWorkerRegisteredWorkspaceView {
   canonicalRoot: string;
   displayName: string;
   created: boolean;
+}
+
+export interface PersonalWorkerReattachView {
+  sessionId: string;
+  workspaceId: string;
+  nodeId: string;
+  recovered: boolean;
+  state: string;
+  releasedBindings: number;
 }
 
 export interface PersonalWorkerClient {
@@ -94,6 +105,10 @@ export interface PersonalWorkerClient {
     },
     signal?: AbortSignal,
   ): Promise<PersonalWorkerRegisteredWorkspaceView>;
+  confirmSessionReattach?(
+    sessionId: string,
+    signal?: AbortSignal,
+  ): Promise<PersonalWorkerReattachView>;
 }
 
 export interface PersonalWorkerHttpClientOptions {
@@ -109,14 +124,14 @@ export function createPersonalWorkerClient(
   const base = options.apiBaseUrl.replace(/\/+$/, '');
   const fetchFn = options.fetchImpl ?? fetch;
 
-  async function post<T>(
-    suffix: string,
+  async function postPath<T>(
+    fullSuffix: string,
     body: Record<string, unknown>,
     signal?: AbortSignal,
     extraHeaders?: Record<string, string>,
   ): Promise<T> {
     const resolvedHeaders = options.headers ? await options.headers() : {};
-    const response = await fetchFn(`${base}/personal-workers${suffix}`, {
+    const response = await fetchFn(`${base}${fullSuffix}`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: {
@@ -142,6 +157,15 @@ export function createPersonalWorkerClient(
       throw new Error(message);
     }
     return parsed as T;
+  }
+
+  function post<T>(
+    suffix: string,
+    body: Record<string, unknown>,
+    signal?: AbortSignal,
+    extraHeaders?: Record<string, string>,
+  ): Promise<T> {
+    return postPath(`/personal-workers${suffix}`, body, signal, extraHeaders);
   }
 
   return {
@@ -186,6 +210,13 @@ export function createPersonalWorkerClient(
         request.idempotencyKey
           ? { 'Idempotency-Key': request.idempotencyKey }
           : undefined,
+      );
+    },
+    confirmSessionReattach(sessionId, signal) {
+      return postPath(
+        '/sessions/recovery/confirm-personal-worker-reattach',
+        { sessionId },
+        signal,
       );
     },
   };

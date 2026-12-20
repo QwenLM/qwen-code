@@ -6,10 +6,17 @@
  * @vitest-environment jsdom
  */
 
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { PersonalWorkersDialog } from './PersonalWorkersDialog';
+import { PersonalWorkersTrigger } from './PersonalWorkersTrigger';
 import type { PersonalWorkerClient } from './personal-worker-client';
 
 function createMockClient(): PersonalWorkerClient {
@@ -82,6 +89,10 @@ function createMockClient(): PersonalWorkerClient {
 }
 
 describe('PersonalWorkersDialog', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it('renders devices, approves pairing codes, mints enrollment tokens, and registers local directories', async () => {
     const client = createMockClient();
     const onWorkspaceRegistered = vi.fn();
@@ -154,5 +165,22 @@ describe('PersonalWorkersDialog', () => {
     await waitFor(() => {
       expect(client.revokeNode).toHaveBeenCalledWith('pwn_alpha123');
     });
+  });
+
+  it('opens the dialog from PersonalWorkersTrigger without eager network fetches', async () => {
+    const client = createMockClient();
+
+    render(
+      <I18nProvider>
+        <PersonalWorkersTrigger client={client} />
+      </I18nProvider>,
+    );
+
+    expect(client.listNodes).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Personal Workers'));
+    await waitFor(() => {
+      expect(client.listNodes).toHaveBeenCalledTimes(1);
+    });
+    expect(await screen.findByText('Personal NAT Workers')).toBeTruthy();
   });
 });

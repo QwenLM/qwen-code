@@ -2029,8 +2029,11 @@ public class SurfaceAdmissionAcceptanceTest {
                     PERSONAL_WORKER_REVOKE, PERSONAL_WORKER_PAIRING_APPROVE,
                     PERSONAL_WORKER_PAIRING_DENY, PERSONAL_WORKER_ENROLLMENT_TOKEN,
                     PERSONAL_WORKER_CHECK_DIR, PERSONAL_WORKER_REGISTER_WORKSPACE,
+                    PERSONAL_WORKER_CONFIRM_REATTACH,
                     WORKER_PAIRING_START, WORKER_PAIRING_POLL, WORKER_ENROLL,
-                    WORKER_POLL, WORKER_REPLY, WORKER_TOKEN_ROTATE -> "{}";
+                    WORKER_POLL, WORKER_REPLY, WORKER_TOKEN_ROTATE,
+                    WORKER_PUB_SEGMENT, WORKER_PUB_RESOURCE, WORKER_PUB_SEAL,
+                    WORKER_PUB_FINISH -> "{}";
             case SIDE_QUERY_GET, SIDE_QUERY_STREAM, SIDE_QUERY_CANCEL -> "{\"sessionId\":\"" + session
                     + "\",\"queryId\":\"11111111-1111-4111-8111-111111111111\"}";
             case STORE_SIDE_QUERY -> {

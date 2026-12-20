@@ -11,6 +11,9 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.PersonalWorkerRelayRepository;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.spi.PersonalWorkerRelayPort;
+import com.alibaba.qwen.code.runtimebroker.spi.PersonalWorkerWakeupPort;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
@@ -33,13 +36,15 @@ import java.util.concurrent.TimeoutException;
  * work with zero mandatory Redis or message-queue dependencies.
  */
 @Service
-public class PersonalWorkerRelayService implements PersonalWorkerRelayPort {
+public class PersonalWorkerRelayService implements PersonalWorkerRelayPort, AutoCloseable {
     private static final long SQL_POLL_STEP_MILLIS = 100L;
 
     private final PersonalWorkerNodeService nodeService;
     private final PersonalWorkerRelayRepository relayRepository;
     private final ManagedAgentSettings settings;
     private final Clock clock;
+    private final PersonalWorkerWakeupPort wakeupPort;
+    private final AutoCloseable wakeupSubscription;
     private final ConcurrentHashMap<String, CompletableFuture<Void>> pollWaiters =
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<RelayResponse>> responseWaiters =
@@ -56,10 +61,38 @@ public class PersonalWorkerRelayService implements PersonalWorkerRelayPort {
             PersonalWorkerRelayRepository relayRepository,
             ManagedAgentSettings settings,
             @Qualifier("managedAgentClock") Clock clock) {
+        this(nodeService, relayRepository, settings, clock, PersonalWorkerWakeupPort.NOOP);
+    }
+
+    @Autowired
+    public PersonalWorkerRelayService(
+            PersonalWorkerNodeService nodeService,
+            PersonalWorkerRelayRepository relayRepository,
+            ManagedAgentSettings settings,
+            @Qualifier("managedAgentClock") Clock clock,
+            ObjectProvider<PersonalWorkerWakeupPort> wakeupPortProvider) {
+        this(
+                nodeService,
+                relayRepository,
+                settings,
+                clock,
+                wakeupPortProvider == null
+                        ? PersonalWorkerWakeupPort.NOOP
+                        : wakeupPortProvider.getIfAvailable(() -> PersonalWorkerWakeupPort.NOOP));
+    }
+
+    public PersonalWorkerRelayService(
+            PersonalWorkerNodeService nodeService,
+            PersonalWorkerRelayRepository relayRepository,
+            ManagedAgentSettings settings,
+            Clock clock,
+            PersonalWorkerWakeupPort wakeupPort) {
         this.nodeService = Objects.requireNonNull(nodeService, "nodeService");
         this.relayRepository = Objects.requireNonNull(relayRepository, "relayRepository");
         this.settings = Objects.requireNonNull(settings, "settings");
         this.clock = Objects.requireNonNull(clock, "clock");
+        this.wakeupPort = wakeupPort == null ? PersonalWorkerWakeupPort.NOOP : wakeupPort;
+        this.wakeupSubscription = this.wakeupPort.subscribe(this::signalPollWaiter);
     }
 
     public void configureStorageLookup(StorageLookup storageLookup) {
@@ -141,6 +174,7 @@ public class PersonalWorkerRelayService implements PersonalWorkerRelayPort {
                                 "maxQueueDepth", config.getMaxQueueDepthPerNode()));
             }
             signalPollWaiter(tenantId, node.nodeId());
+            wakeupPort.notifyWorkAvailable(tenantId, node.nodeId());
             return awaitResponse(tenantId, node.nodeId(), requestId, waiter, expiresAt);
         } finally {
             responseWaiters.remove(responseKey, waiter);
@@ -374,6 +408,15 @@ public class PersonalWorkerRelayService implements PersonalWorkerRelayPort {
                     "personal_worker_payload_too_large",
                     "Personal worker payload exceeds the configured byte limit.",
                     Map.of("maxPayloadBytes", maxBytes, "actualBytes", length));
+        }
+    }
+
+    @Override
+    public void close() {
+        try {
+            wakeupSubscription.close();
+        } catch (Exception ignored) {
+            // Best-effort unsubscribe during shutdown.
         }
     }
 

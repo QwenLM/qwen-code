@@ -2077,6 +2077,12 @@ class ManagedAgentApiContractTest {
         exchange(drift, "webShellRegisterPersonalWorkerWorkspace", 503,
                 post(WEB_SHELL + "/personal-workers/workspaces/register").header(TENANT, tenant).principal(actor(tenant)),
                 "{\"nodeId\":\"pwn-missing\",\"path\":\"/tmp\"}");
+        exchange(drift, "confirmPersonalWorkerReattach", 503,
+                post("/v1/agents/sessions/sess-missing/recovery:confirm-personal-worker-reattach").header(TENANT, tenant).principal(actor(tenant)),
+                null);
+        exchange(drift, "webShellConfirmPersonalWorkerReattach", 503,
+                post(WEB_SHELL + "/sessions/recovery/confirm-personal-worker-reattach").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"sessionId\":\"sess-missing\"}");
         assertThat(exercised).containsExactlyInAnyOrderElementsOf(
                 CONTRACT.operations().stream()
                         .filter(operation -> !"planned".equals(

@@ -118,6 +118,7 @@ import {
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
+import { PersonalWorkersTrigger } from './PersonalWorkersTrigger';
 import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { useManagedTasks } from './use-managed-tasks';
@@ -2839,6 +2840,7 @@ function ManagedSessionsContent({
       {(home || gateway) && (
         <div className="flex flex-wrap justify-end">
           {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
+          <PersonalWorkersTrigger onWorkspaceRegistered={refresh} />
           <ManagedSurfaceDecisionsDialog />
         </div>
       )}
@@ -2849,6 +2851,7 @@ function ManagedSessionsContent({
           </Button>
           <div className="flex flex-wrap items-center gap-2">
             {showUpgrade && <ManagedUpgrade actionsEnabled={interactive} />}
+            <PersonalWorkersTrigger onWorkspaceRegistered={refresh} />
             <ManagedSurfaceDecisionsDialog />
             <Button variant="ghost" onClick={refresh}>
               {t('managed.refresh')}

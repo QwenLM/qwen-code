@@ -62,6 +62,7 @@ public class PersonalWorkerNodeService {
                     "Anonymous device pairing is disabled on this server; use an enrollment token.");
         }
         requireProtocolSupported(protocolVersion);
+        requireClientVersionSupported(clientVersion);
         String cleanName = sanitizeDisplayName(displayName, platform);
         String cleanPlatform = sanitizeShort(platform, 32);
         String cleanVersion = sanitizeShort(clientVersion, 64);
@@ -274,6 +275,7 @@ public class PersonalWorkerNodeService {
                     400, "invalid_request", "enrollmentToken is required.");
         }
         requireProtocolSupported(protocolVersion);
+        requireClientVersionSupported(clientVersion);
         String tokenHash = PersonalWorkerTokens.sha256Hex(enrollmentToken.trim());
         PairingSession candidate = pairings.findByDeviceCodeHash(tokenHash);
         long now = clock.millis();
@@ -418,6 +420,7 @@ public class PersonalWorkerNodeService {
     public WorkerNode recordHeartbeat(AuthenticatedWorkerNode worker, WorkerPollCommand command) {
         requireEnabled();
         requireProtocolSupported(command.protocolVersion());
+        requireClientVersionSupported(command.clientVersion());
         long now = clock.millis();
         boolean updated =
                 nodes.recordHeartbeat(
@@ -471,6 +474,75 @@ public class PersonalWorkerNodeService {
                     "Personal worker protocol version is below the server minimum.",
                     Map.of("minProtocolVersion", minProtocol));
         }
+    }
+
+    private void requireClientVersionSupported(String clientVersion) {
+        String floor = settings.getPersonalWorker().getMinClientVersion();
+        if (floor == null || floor.isBlank()) {
+            return;
+        }
+        String reported = clientVersion == null ? "" : clientVersion.trim();
+        if (compareSemver(reported, floor.trim()) < 0) {
+            throw new ManagedAgentException(
+                    426,
+                    "upgrade_required",
+                    "Personal worker CLI version is below the server minimum.",
+                    Map.of("minClientVersion", floor.trim(), "clientVersion", reported));
+        }
+    }
+
+    static int compareSemver(String left, String right) {
+        int[] a = parseSemverCore(left);
+        int[] b = parseSemverCore(right);
+        if (a == null && b == null) {
+            return 0;
+        }
+        if (a == null) {
+            return -1;
+        }
+        if (b == null) {
+            return 1;
+        }
+        for (int i = 0; i < 3; i++) {
+            if (a[i] != b[i]) {
+                return Integer.compare(a[i], b[i]);
+            }
+        }
+        return 0;
+    }
+
+    private static int[] parseSemverCore(String version) {
+        if (version == null || version.isBlank()) {
+            return null;
+        }
+        String clean = version.trim();
+        if (clean.startsWith("v") || clean.startsWith("V")) {
+            clean = clean.substring(1);
+        }
+        int dash = clean.indexOf('-');
+        if (dash >= 0) {
+            clean = clean.substring(0, dash);
+        }
+        int plus = clean.indexOf('+');
+        if (plus >= 0) {
+            clean = clean.substring(0, plus);
+        }
+        String[] parts = clean.split("\\.");
+        if (parts.length < 2 || parts.length > 3) {
+            return null;
+        }
+        int[] out = new int[3];
+        try {
+            for (int i = 0; i < parts.length; i++) {
+                out[i] = Integer.parseInt(parts[i]);
+                if (out[i] < 0) {
+                    return null;
+                }
+            }
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+        return out;
     }
 
     private void enforceQuotas(String tenantId, String actorId) {

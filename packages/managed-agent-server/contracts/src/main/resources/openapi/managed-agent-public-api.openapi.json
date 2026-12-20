@@ -11838,6 +11838,102 @@
           }
         }
       }
+    },
+    "/v1/agents/sessions/{sessionId}/recovery:confirm-personal-worker-reattach": {
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "confirmPersonalWorkerReattach",
+        "description": "Confirms a Personal NAT Worker device restart so the Session can provision a fresh Runtime generation without silently replaying unknown executions.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Personal worker recovery confirmation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerReattachResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/sessions/recovery/confirm-personal-worker-reattach": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellConfirmPersonalWorkerReattach",
+        "description": "Confirms a Personal NAT Worker device restart from Web Shell.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellPersonalWorkerReattachRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Personal worker recovery confirmation result.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerReattachResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -26201,6 +26297,12 @@
           "createdAt": {
             "type": "integer",
             "format": "int64"
+          },
+          "agentBootId": {
+            "type": "string"
+          },
+          "hostBootId": {
+            "type": "string"
           }
         }
       },
@@ -26435,6 +26537,46 @@
           },
           "displayName": {
             "type": "string"
+          }
+        }
+      },
+      "WebShellPersonalWorkerReattachRequest": {
+        "type": "object",
+        "required": ["sessionId"],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalWorkerReattachResult": {
+        "type": "object",
+        "required": [
+          "sessionId",
+          "workspaceId",
+          "nodeId",
+          "recovered",
+          "state",
+          "releasedBindings"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": "string"
+          },
+          "recovered": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "releasedBindings": {
+            "type": "integer"
           }
         }
       }

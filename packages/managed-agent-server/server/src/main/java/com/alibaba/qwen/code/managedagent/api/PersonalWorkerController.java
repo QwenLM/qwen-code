@@ -140,6 +140,12 @@ public class PersonalWorkerController {
         out.put("protocolVersion", node.protocolVersion());
         out.put("clientVersion", node.clientVersion());
         out.put("platform", node.platform());
+        if (node.agentBootId() != null) {
+            out.put("agentBootId", node.agentBootId());
+        }
+        if (node.hostBootId() != null) {
+            out.put("hostBootId", node.hostBootId());
+        }
         out.put("capabilities", node.capabilities());
         out.put("allowedRoots", node.allowedRoots());
         out.put("connectedAt", node.connectedAt());
