@@ -15,7 +15,8 @@ import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
 } from '../../runtime/agent-session-source.js';
-import { clipToWidth, escapeAnsiCtrlCodes } from '../../ui/utils/textUtils.js';
+import { truncateText as truncate } from '../../ui/utils/sessionPickerUtils.js';
+import { escapeAnsiCtrlCodes } from '../../ui/utils/textUtils.js';
 import { initSessionService } from './common.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 
@@ -63,18 +64,6 @@ function padDisplay(str: string, width: number): string {
   const currentWidth = stringWidth(str);
   if (currentWidth >= width) return str;
   return str + ' '.repeat(width - currentWidth);
-}
-
-/**
- * Truncate to at most `maxLen` display columns without splitting graphemes.
- * Appends "..." when truncation occurs and maxLen > 3.
- */
-function truncate(str: string, maxLen: number): string {
-  const width = stringWidth(str);
-  if (width <= maxLen) return str;
-
-  const suffix = maxLen > 3 ? '...' : '';
-  return clipToWidth(str, maxLen - stringWidth(suffix)) + suffix;
 }
 
 function outputHuman(items: SessionListItem[]): void {
