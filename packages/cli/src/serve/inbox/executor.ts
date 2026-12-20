@@ -232,6 +232,7 @@ const auditSnapshotSchema = z.strictObject({
   entries: z.array(auditEntrySchema),
   suppressions: z.array(auditEntrySchema).optional(),
   lifts: z.array(z.string().max(MAX_ID_LENGTH * 2 + 1)).optional(),
+  pending: z.array(auditEntrySchema).optional(),
 });
 
 function isValidId(value: unknown, disallowNul = false): value is string {
@@ -412,11 +413,13 @@ function restoreAudit(
   entries: InboxAuditEntry[];
   suppressions: InboxAuditEntry[];
   lifts: string[];
+  pending: InboxAuditEntry[];
 } {
   const empty = {
     entries: [] as InboxAuditEntry[],
     suppressions: [] as InboxAuditEntry[],
     lifts: [] as string[],
+    pending: [] as InboxAuditEntry[],
   };
   let fd: number | undefined;
   try {
@@ -482,7 +485,15 @@ function restoreAudit(
     const lifts = (parsed.data.lifts ?? []).filter((key) =>
       suppressionTargets.has(key),
     );
-    return { entries: restored, suppressions, lifts };
+    const seenPending = new Set<string>();
+    const pending: InboxAuditEntry[] = [];
+    for (const entry of parsed.data.pending ?? []) {
+      if (seenPending.has(entry.executionId)) continue;
+      seenPending.add(entry.executionId);
+      pending.push({ ...entry });
+      if (pending.length >= maxSuppressionEntries) break;
+    }
+    return { entries: restored, suppressions, lifts, pending };
   } catch {
     return empty;
   } finally {
@@ -552,10 +563,12 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         entries: [] as InboxAuditEntry[],
         suppressions: [] as InboxAuditEntry[],
         lifts: [] as string[],
+        pending: [] as InboxAuditEntry[],
       };
   const auditEntries: InboxAuditEntry[] = restoredAudit.entries;
   const suppressionEntries: InboxAuditEntry[] = restoredAudit.suppressions;
   const liftedSessions = new Set<string>(restoredAudit.lifts);
+  const pendingUndos: InboxAuditEntry[] = restoredAudit.pending;
 
   function pruneLifts(): void {
     const suppressionTargets = new Set(
@@ -578,6 +591,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         entries: auditEntries,
         suppressions: suppressionEntries,
         lifts: [...liftedSessions],
+        pending: pendingUndos,
       }),
       { mode: 0o600, forceMode: true, noFollow: true },
     );
@@ -591,11 +605,18 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     }
   }
 
-  function recordSuppression(entry: InboxAuditEntry): void {
-    suppressionEntries.unshift({ ...entry, canUndo: false });
-    if (suppressionEntries.length > maxSuppressionEntries) {
-      suppressionEntries.length = maxSuppressionEntries;
+  function addPending(entry: InboxAuditEntry): void {
+    pendingUndos.unshift({ ...entry });
+    if (pendingUndos.length > maxSuppressionEntries) {
+      pendingUndos.length = maxSuppressionEntries;
     }
+  }
+
+  function removePending(executionId: string): void {
+    const index = pendingUndos.findIndex(
+      (entry) => entry.executionId === executionId,
+    );
+    if (index >= 0) pendingUndos.splice(index, 1);
   }
 
   function removeSuppression(executionId: string): void {
@@ -674,6 +695,15 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     eventId: string;
     eventVersion: string;
   }): boolean {
+    for (const pending of pendingUndos) {
+      if (
+        pending.kind === 'archive_session' &&
+        pending.workspaceId === target.workspaceId &&
+        pending.sessionId === target.sessionId
+      ) {
+        return true;
+      }
+    }
     const combined = [...auditEntries, ...suppressionEntries].sort(
       (a, b) => b.executedAt - a.executedAt,
     );
@@ -1023,7 +1053,10 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       if (entry.status === 'undone') {
         throw new InboxExecutionError('Execution has already been undone', 409);
       }
-      if (entry.status !== 'succeeded' || !entry.canUndo) {
+      const alreadyPending = pendingUndos.some(
+        (pending) => pending.executionId === executionId,
+      );
+      if (!alreadyPending && (entry.status !== 'succeeded' || !entry.canUndo)) {
         throw new InboxExecutionError('Execution cannot be undone', 409);
       }
       const targetKey = makeTargetKey(entry.workspaceId, entry.sessionId);
@@ -1050,30 +1083,19 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           );
         }
 
-        // Persist the undo intent BEFORE touching the session so a confirmed
-        // undo survives restart even if the audit dir is momentarily unwritable.
-        const prevStatus = entry.status;
-        const prevCanUndo = entry.canUndo;
+        // Record a pending undo (kept separate from confirmed tombstones) and
+        // persist it BEFORE touching the session. Pending blocks autopilot and
+        // survives restart, but the entry stays `succeeded` so Undo is retryable
+        // and no confirmed protection record is evicted until recovery succeeds.
         const hadLift = liftedSessions.has(targetKey);
-        entry.status = 'undone';
-        entry.canUndo = false;
-        entry.undoneAt = now();
-        recordSuppression(entry);
-        liftedSessions.delete(targetKey);
-        pruneLifts();
-        const revert = () => {
-          entry.status = prevStatus;
-          entry.canUndo = prevCanUndo;
-          delete entry.undoneAt;
-          removeSuppression(executionId);
-          if (hadLift) liftedSessions.add(targetKey);
-          pruneLifts();
-        };
-        try {
-          writeAuditSnapshot();
-        } catch {
-          revert();
-          throw new InboxExecutionError('Failed to persist undo', 502);
+        if (!alreadyPending) {
+          addPending(entry);
+          try {
+            writeAuditSnapshot();
+          } catch {
+            removePending(executionId);
+            throw new InboxExecutionError('Failed to persist undo', 502);
+          }
         }
 
         let outcome: { ok: true } | { ok: false; reason: string };
@@ -1085,17 +1107,46 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           outcome = { ok: false, reason: 'Failed to unarchive session' };
         }
         if (!outcome.ok) {
-          revert();
+          // Recovery failed: drop only the pending intent. Confirmed tombstones
+          // and lift state of other sessions are untouched; Undo stays retryable.
+          removePending(executionId);
           try {
             writeAuditSnapshot();
           } catch {
-            // Best effort: leave the durable intent reverted when possible.
+            // Best effort: the durable pending intent is removed when possible.
           }
           throw new InboxExecutionError(
             sanitizeDetail(outcome.reason, 'Failed to unarchive session'),
             unarchiveThrew ? 502 : 409,
           );
         }
+
+        // Recovery succeeded: commit the confirmed undo, then occupy capacity.
+        entry.status = 'undone';
+        entry.canUndo = false;
+        entry.undoneAt = now();
+        removePending(executionId);
+        suppressionEntries.unshift({ ...entry, canUndo: false });
+        liftedSessions.delete(targetKey);
+        pruneLifts();
+        try {
+          writeAuditSnapshot();
+        } catch {
+          // Durable commit failed: revert to a retryable pending state so the
+          // session stays protected and Undo can be retried after restart.
+          entry.status = 'succeeded';
+          entry.canUndo = true;
+          delete entry.undoneAt;
+          removeSuppression(executionId);
+          addPending(entry);
+          if (hadLift) liftedSessions.add(targetKey);
+          pruneLifts();
+          throw new InboxExecutionError('Failed to persist undo', 502);
+        }
+        if (suppressionEntries.length > maxSuppressionEntries) {
+          suppressionEntries.length = maxSuppressionEntries;
+        }
+        persistAudit();
         return { ...entry };
       } finally {
         inFlightTargets.delete(targetKey);

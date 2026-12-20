@@ -298,4 +298,151 @@ describe('createInboxActionExecutor autopilot guards', () => {
       }),
     ).toBe(true);
   });
+
+  it('keeps other sessions protected when a full-capacity undo fails to recover', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-cap-recover-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 200,
+        maxSuppressionEntries: 200,
+        unarchiveSession: vi.fn(async (_rt: unknown, sid: string) =>
+          sid === 'sess-200'
+            ? { ok: false as const, reason: 'locked' }
+            : { ok: true as const },
+        ),
+      }),
+    );
+    for (let i = 0; i < 200; i++) {
+      ex.registerCandidates([
+        c(`u-${i}`, `sess-${i}`, { source: 'autopilot', eventId: `evt-${i}` }),
+      ]);
+      const [e] = await ex.execute({ actionIds: [`u-${i}`], confirmed: true });
+      await ex.undo(e.executionId);
+    }
+    ex.registerCandidates([
+      c('a200', 'sess-200', { source: 'autopilot', eventId: 'evt-200' }),
+    ]);
+    const [e200] = await ex.execute({ actionIds: ['a200'], confirmed: true });
+    const target0 = {
+      workspaceId: 'ws-1',
+      sessionId: 'sess-0',
+      eventId: 'evt-0',
+      eventVersion: 'ver-1',
+    };
+    expect(ex.isAutopilotSuppressed(target0)).toBe(true);
+    await expect(ex.undo(e200.executionId)).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(ex.isAutopilotSuppressed(target0)).toBe(true);
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).suppressions).toHaveLength(
+      200,
+    );
+    const restored = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 200,
+        maxSuppressionEntries: 200,
+      }),
+    );
+    expect(restored.isAutopilotSuppressed(target0)).toBe(true);
+  });
+
+  it('keeps protection intact when the pending undo write fails at full capacity', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-cap-write-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 200,
+        maxSuppressionEntries: 200,
+      }),
+    );
+    for (let i = 0; i < 200; i++) {
+      ex.registerCandidates([
+        c(`u-${i}`, `sess-${i}`, { source: 'autopilot', eventId: `evt-${i}` }),
+      ]);
+      const [e] = await ex.execute({ actionIds: [`u-${i}`], confirmed: true });
+      await ex.undo(e.executionId);
+    }
+    ex.registerCandidates([
+      c('a200', 'sess-200', { source: 'autopilot', eventId: 'evt-200' }),
+    ]);
+    const [e200] = await ex.execute({ actionIds: ['a200'], confirmed: true });
+    const target0 = {
+      workspaceId: 'ws-1',
+      sessionId: 'sess-0',
+      eventId: 'evt-0',
+      eventVersion: 'ver-1',
+    };
+    fs.chmodSync(dir, 0o555);
+    try {
+      await expect(ex.undo(e200.executionId)).rejects.toMatchObject({
+        status: 502,
+      });
+      expect(ex.isAutopilotSuppressed(target0)).toBe(true);
+      expect(JSON.parse(fs.readFileSync(fp, 'utf8')).suppressions).toHaveLength(
+        200,
+      );
+    } finally {
+      fs.chmodSync(dir, 0o755);
+    }
+    const undone = await ex.undo(e200.executionId);
+    expect(undone.status).toBe('undone');
+  });
+
+  it('allows retry after restart while recovery is still in progress', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-pending-restart-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    let resolveGate!: () => void;
+    const gate = new Promise<void>((r) => {
+      resolveGate = r;
+    });
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        unarchiveSession: vi.fn(async () => {
+          await gate;
+          return { ok: true as const };
+        }),
+      }),
+    );
+    ex.registerCandidates([c('a1', 's1', { source: 'autopilot' })]);
+    const [e1] = await ex.execute({ actionIds: ['a1'], confirmed: true });
+    const target = {
+      workspaceId: 'ws-1',
+      sessionId: 's1',
+      eventId: 'evt-1',
+      eventVersion: 'ver-1',
+    };
+    const undoPromise = ex.undo(e1.executionId);
+    const disk = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    expect(disk.pending).toHaveLength(1);
+    expect(
+      disk.entries.find(
+        (e: { executionId: string }) => e.executionId === e1.executionId,
+      ).status,
+    ).toBe('succeeded');
+
+    const restored = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        unarchiveSession: vi.fn(async () => ({ ok: true as const })),
+      }),
+    );
+    const restoredEntry = restored
+      .listAudit()
+      .find((e) => e.executionId === e1.executionId);
+    expect(restoredEntry?.status).toBe('succeeded');
+    expect(restoredEntry?.canUndo).toBe(true);
+    expect(restored.isAutopilotSuppressed(target)).toBe(true);
+    const retried = await restored.undo(e1.executionId);
+    expect(retried.status).toBe('undone');
+    resolveGate();
+    await undoPromise;
+  });
 });

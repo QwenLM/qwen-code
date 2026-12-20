@@ -47,12 +47,13 @@ Slice 0+1（#21175）与 P1（#21343）已经补齐了 Layer 0 确定性去噪�
 - 在 `InboxActionExecutor` 上暴露 `isAutopilotSuppressed(target: { workspaceId: string; sessionId: string; eventId: string; eventVersion: string }): boolean`：
   - 从已持久化的 `0600` 账本派生：可操作审计历史 `auditEntries` 加上独立的 `suppressions` 撤销墓碑列表，因此**重启 daemon 后防回弹依然生效**，无需额外落盘文件。
   - 满足以下任一条件即返回 `true`：
-    1. 审计账本中存在 `(eventId, eventVersion)` 对应且 `status === 'undone'` 的 `archive_session` 记录（事件版本级保护始终生效）；或
-    2. 该会话不在持久化 `lifts` 解除集合中，且同一 `(workspaceId, sessionId)` 最新一条处于 `'succeeded' | 'undone'` 的 `archive_session` 记录为 `status === 'undone'`。
+    1. 该 `(workspaceId, sessionId)` 存在待恢复（pending）撤销（恢复进行中）；或
+    2. 审计账本中存在 `(eventId, eventVersion)` 对应且 `status === 'undone'` 的 `archive_session` 记录（事件版本级保护始终生效）；或
+    3. 该会话不在持久化 `lifts` 解除集合中，且同一 `(workspaceId, sessionId)` 最新一条处于 `'succeeded' | 'undone'` 的 `archive_session` 记录为 `status === 'undone'`。
   - 该抑制仅作用于 Autopilot，永不阻塞用户手动点击 `POST /daemon/inbox/agent/execute`；若用户之后手动归档并成功，最新一条记录变为 `'succeeded'`。
   - 对 `source === 'autopilot'` 的候选动作，`executeOne()` 在持有按目标 `inFlightTargets` 锁期间复核 `isAutopilotSuppressed`，并调用 `revalidateAutopilotCandidate(target, signal)`：在全新运行时 inspector 调用前后各重读一次最新事件，并复用 Layer 0 `clusterInboxEvents` 资格复核，避免批量检查后续会话期间已失效的候选凭旧缓存被归档（证据变化或读取失败一律 fail-closed 跳过）。本轮取消 `signal` 经 `execute()` 传入复核，并在 `archiveSession` 调用前再次检查，因此复核期间关闭 Autopilot 不会归档（`skipped_stale`）。
   - 审计历史（`maxAuditEntries`）采用最旧优先淘汰且绝不丢弃最新条目。撤销防回弹墓碑存放于**独立**的 `suppressions` 列表，由 `maxSuppressionEntries`（默认 200）单独限量，与 `entries` 同存于同一 `0600` 文件并在启动时恢复（旧文件从 `undone` 条目派生墓碑）。即使审计历史已全部为 `undone`，最新归档仍可撤销，持续失败也不会挤掉抑制保护。
-  - **撤销先落盘意图再恢复会话**：`undo()` 先把条目标记 `undone`、记录墓碑并**严格写入快照**，然后才调用 `unarchiveSession`。写入失败会回滚内存意图并抛 `502`（撤销保持可重试、会话未被恢复、磁盘不变）；恢复会话失败同样回滚（尽力重新落盘）并报错（探针抛错 `502`、返回失败 `409`），撤销仍可重试。因此已确认的撤销必然在重启后存活。
+  - **撤销采用带持久化待恢复意图的两阶段流程**：`undo()` 先记录一条**待恢复（pending）**撤销（独立 `pending` 列表并落盘），此时审计条目仍为 `succeeded`/`canUndo`，然后才调用 `unarchiveSession`。待恢复期间阻止该会话的自动归档并跨重启存活，但不裁剪任何已确认墓碑、条目保持可重试。仅当恢复会话成功后，条目才变为 `undone`、墓碑才占用受限的 `suppressions` 容量（此时才裁剪最旧已确认记录）。待恢复写入失败抛 `502`（可重试、会话未动、磁盘不变）；恢复会话失败仅丢弃待恢复意图并报错（探针抛错 `502`、返回失败 `409`），其他会话的保护记录与解除状态保持不变；已确认提交写入失败则回滚到可重试的待恢复状态。因此恢复途中重启允许核对/重试（运行时适配器把 `alreadyActive` 视为恢复成功），而不是把仍在归档的会话当作已 `undone` 拒绝。
   - **会话级解除状态持久化**：对仍有墓碑的会话成功重新归档时，把该会话记入持久化 `lifts` 集合（按仍有墓碑的会话裁剪限量）。原撤销的 `(eventId, eventVersion)` 仍受保护，但即使历史淘汰了手动成功记录，会话级限制仍保持解除，跨重启一致；后续再次撤销会重新清除该解除状态。
 
 ### 3. 后台 Autopilot 调度器（`packages/cli/src/serve/inbox/autopilot.ts`）
@@ -105,7 +106,7 @@ Slice 0+1（#21175）与 P1（#21343）已经补齐了 Layer 0 确定性去噪�
    - `packages/settings`：配置边界与 `WORKSPACE_RESTRICTED_SETTINGS` 覆盖。
    - `packages/cli/src/serve/inbox/executor.test.ts`：`source` 落盘恢复与 `isAutopilotSuppressed`（撤销、重启保持、手动重归档）。
    - `packages/cli/src/serve/inbox/autopilot.test.ts`：默认关闭、冷却期、全部 Layer 0 安全闸门（活跃 worktree / Open PR / 忙 / 监听 / 非受信任跳过）、单轮上限、单飞互斥、外部配置热启用/热停用、撤销防回弹、写盘失败 fail-closed、系统级覆盖 409、失败退避轮转（含两个持续失败目标不饿死健康会话）、执行期资格复核（含第二次检查期间关闭开关不归档）、`stop()` 零定时器泄漏。
-   - `packages/cli/src/serve/inbox/executor.test.ts` 与 `executor.autopilot.test.ts`：`source` 落盘恢复、`isAutopilotSuppressed`、锁内 `revalidateAutopilotCandidate`、独立抑制墓碑存储、审计历史全为 `undone` 时最新归档仍可撤销（自动 + 手动、跨重启）、审计目录不可写时撤销 fail-closed 且保持可重试（成功重试后跨重启受保护）、手动重归档后会话级解除状态在历史淘汰后仍持久化（自动 + 手动、跨重启）。
+   - `packages/cli/src/serve/inbox/executor.test.ts` 与 `executor.autopilot.test.ts`：`source` 落盘恢复、`isAutopilotSuppressed`、锁内 `revalidateAutopilotCandidate`、独立抑制墓碑存储、审计历史全为 `undone` 时最新归档仍可撤销（自动 + 手动、跨重启）、审计目录不可写时撤销 fail-closed 且保持可重试（成功重试后跨重启受保护）、手动重归档后会话级解除状态在历史淘汰后仍持久化（自动 + 手动、跨重启）、满容量时失败撤销（恢复失败或待恢复写入失败）不丢失其他会话的保护记录、恢复途中重启允许重试而非把仍在归档的会话当作已 `undone` 拒绝。
    - `packages/cli/src/serve/routes/inbox-agent.autopilot.test.ts`：`GET` 返回 `autopilot` 状态、`PATCH /autopilot` 鉴权/入参/strictGate/落盘/503/500/409。
    - `packages/sdk-typescript/test/unit/DaemonClient.inbox-agent.test.ts`：`autopilot` 与 `audit[].source` 解析及 `setInboxAutopilot` 请求。
    - `packages/web-shell/client/components/event-inbox/InboxAutopilotControl.test.tsx`：顶栏 Autopilot 开关、防连点、报错提示（含 `409` 受限提示）、`Auto` 审计徽章 + Undo（含父级计数同步与重新打开刷新）、`models: []` 保留自动归档入口、可区分目标元数据、刷新保留本地会话同时更新 autopilot/audit、工作区范围切换后丢弃过期刷新（含 A→A+B→A 循环回到先前值）、旧版省略 `autopilot` 兼容。
