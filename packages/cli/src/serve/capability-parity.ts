@@ -810,9 +810,6 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Internal relay MCP leg the Hosted Harness connects back to, behind the
   // relay credential, never a client capability.
   'INTERNAL_CLIENT_FILES_MCP',
-  // Internal ops status endpoint between the daemon and managed control plane,
-  // behind internal ops credentials, never a client capability.
-  'MANAGED_OPS_STATUS',
   // Internal work poll, request replies and claim refusals the Hosted Harness
   // calls with its bearer token to claim released Sessions, answer requests
   // for the ones it holds and give back a claim it refused, never a client
@@ -820,6 +817,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'HARNESS_WORK_POLL',
   'HARNESS_WORK_REPLY',
   'HARNESS_WORK_ABANDON',
+  // Internal control-plane status probe the local daemon diagnostics read with
+  // the harness token, never a client capability.
+  'MANAGED_OPS_STATUS',
   // Internal writer and publication routes: between the control plane and its
   // own stores, behind writer credentials, never a client capability.
   'PUB_ADMISSION_PREPARE',
