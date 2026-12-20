@@ -162,7 +162,8 @@ class ManagedChannelServiceTest {
     @Test
     void registerStoresGitHubChannelCredentialForFallback() {
         WorkspaceGitHubCredentialStore credentials =
-                mock(WorkspaceGitHubCredentialStore.class);
+                mock(WorkspaceGitHubCredentialStore.class,
+                        org.mockito.Mockito.CALLS_REAL_METHODS);
         service.configureGitHubCredentials(credentials);
         String ghChannel = "gh-" + UUID.randomUUID();
         service.register(TENANT, ghChannel, new RegisterChannelRequest(
@@ -170,6 +171,7 @@ class ManagedChannelServiceTest {
                 new ChannelPolicy("github", "allowlist",
                         List.of("octocat"), "followup"),
                 new ChannelCredential("ghp_channel_token", "github.com")));
+        verify(credentials).validateChannelCredential("ghp_channel_token", "github.com");
         verify(credentials).setChannelCredential(TENANT, WORKSPACE, ghChannel,
                 1L, "ghp_channel_token", "github.com");
 

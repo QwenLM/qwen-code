@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
+import java.util.function.Supplier;
+
 /** Encrypted workspace GitHub credential resolution and storage. */
 public interface WorkspaceGitHubCredentialStore {
     enum Source {
@@ -47,6 +49,18 @@ public interface WorkspaceGitHubCredentialStore {
 
     CredentialStatus clearWorkspaceCredential(String tenantId, String workspaceId,
             boolean localGithubAuthEnabled);
+
+    default void validateChannelCredential(String token, String host) {
+    }
+
+    default <T> T runInTransaction(Supplier<T> action) {
+        return action.get();
+    }
+
+    default void syncChannelCredential(String tenantId, String workspaceId, String channelId,
+            long accountGeneration, String token, String host) {
+        setChannelCredential(tenantId, workspaceId, channelId, accountGeneration, token, host);
+    }
 
     void setChannelCredential(String tenantId, String workspaceId, String channelId,
             long accountGeneration, String token, String host);

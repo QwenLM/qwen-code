@@ -1,14 +1,24 @@
 package com.alibaba.qwen.code.managedagent.github;
 
+import com.alibaba.qwen.code.managedagent.channel.ManagedChannelService;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelCredential;
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ChannelPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.RegisterChannelRequest;
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceGitHubExecutor;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.BindSessionPrCommand;
 import com.alibaba.qwen.code.managedagent.github.ManagedGitHubPrService.InternalCreatedPr;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelDeliveryRepository;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelInstanceStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelRouteRepository;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelSegmentRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionPrStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceGitHubCredentialStore;
+import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore.ChannelInstance;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceGitHubCredentialStore.Source;
@@ -27,7 +37,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -333,6 +345,137 @@ class ManagedGitHubPrServiceTest {
         var afterValidUnbind = service.unbindSessionPr(
                 TENANT, ACTOR, SESSION, 1, "https://github.com/org/repo/pull/1");
         assertThat(afterValidUnbind.prs()).extracting(WebShellSessionPr::number).containsExactly(2);
+    }
+
+    @Test
+    void unbindWithoutUrlRejectsAmbiguousCrossRepoNumberAndKeepsBothBindings() {
+        service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/alpha/pull/42",
+                null, null, "open", null, null, null, "author"));
+        service.bindSessionPr(TENANT, ACTOR, new BindSessionPrCommand(
+                SESSION, "https://github.com/org/bravo/pull/42",
+                null, null, "open", null, null, null, "author"));
+
+        assertThatThrownBy(() -> service.unbindSessionPr(TENANT, ACTOR, SESSION, 42, null))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(409);
+                    assertThat(ex.getCode()).isEqualTo("ambiguous_pr_number");
+                });
+        assertThat(prStore.findSessionPrs(TENANT, SESSION))
+                .extracting(WebShellSessionPr::url)
+                .containsExactly(
+                        "https://github.com/org/alpha/pull/42",
+                        "https://github.com/org/bravo/pull/42");
+
+        var afterExplicit = service.unbindSessionPr(
+                TENANT, ACTOR, SESSION, 42, "https://github.com/org/alpha/pull/42");
+        assertThat(afterExplicit.prs())
+                .extracting(WebShellSessionPr::url)
+                .containsExactly("https://github.com/org/bravo/pull/42");
+    }
+
+    @Test
+    void channelRegisterRejectsInvalidCredentialBeforeMutatingConnectionState() {
+        JdbcChannelInstanceStore channelStore = new JdbcChannelInstanceStore(jdbc);
+        ManagedChannelService channelService = newChannelService(channelStore);
+        String channelId = "ch-invalid-host";
+        ChannelPolicy policy = new ChannelPolicy("github", "allowlist", List.of("octocat"), "followup");
+
+        channelService.register(TENANT, channelId, new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy, null));
+        channelService.disconnect(TENANT, channelId);
+
+        assertThatThrownBy(() -> channelService.register(TENANT, channelId, new RegisterChannelRequest(
+                "github", "octocat", 2L, ACTOR, WORKSPACE, ".", policy,
+                new ChannelCredential("ghp_tok", "https://bad host"))))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(err -> {
+                    var ex = (ManagedAgentException) err;
+                    assertThat(ex.getStatus()).isEqualTo(400);
+                    assertThat(ex.getCode()).isEqualTo("invalid_request");
+                });
+
+        ChannelInstance untouched = channelStore.findInstance(TENANT, channelId).orElseThrow();
+        assertThat(untouched.state()).isEqualTo("disconnected");
+        assertThat(untouched.accountGeneration()).isEqualTo(1L);
+
+        // Generation 1 retry still succeeds without hitting channel_generation_stale
+        var retried = channelService.register(TENANT, channelId, new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy, null));
+        assertThat(retried.accountGeneration()).isEqualTo(1L);
+        assertThat(retried.state()).isEqualTo("connected");
+    }
+
+    @Test
+    void concurrentChannelRegistrationCannotWriteGen1CredentialIntoGen2() {
+        ChannelPolicy policy = new ChannelPolicy("github", "allowlist", List.of("octocat"), "followup");
+        String channelId = "ch-race";
+        AtomicBoolean injectedGen2 = new AtomicBoolean(false);
+        AtomicReference<ManagedChannelService> serviceRef = new AtomicReference<>();
+
+        JdbcChannelInstanceStore interleavingStore = new JdbcChannelInstanceStore(jdbc) {
+            @Override
+            public Optional<ChannelInstance> findInstance(String tenantId, String id) {
+                Optional<ChannelInstance> found = super.findInstance(tenantId, id);
+                if (found.isPresent()
+                        && found.get().accountGeneration() == 1L
+                        && injectedGen2.compareAndSet(false, true)) {
+                    // Simulate generation 2 registering without a credential between gen 1 write and read-back
+                    serviceRef.get().register(TENANT, channelId, new RegisterChannelRequest(
+                            "github", "octocat", 2L, ACTOR, WORKSPACE, ".", policy, null));
+                    return super.findInstance(tenantId, id);
+                }
+                return found;
+            }
+        };
+        ManagedChannelService channelService = newChannelService(interleavingStore);
+        serviceRef.set(channelService);
+
+        channelService.register(TENANT, channelId, new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy,
+                new ChannelCredential("ghp_gen1_secret", "github.com")));
+
+        assertThat(injectedGen2.get()).isTrue();
+        ChannelInstance current = interleavingStore.findInstance(TENANT, channelId).orElseThrow();
+        assertThat(current.accountGeneration()).isEqualTo(2L);
+        assertThat(credentialStore.resolve(TENANT, WORKSPACE, false).source()).isEqualTo(Source.NONE);
+
+        // When secret protection is disabled, GitHub channel registration still commits cleanly
+        var noSecretStore = new JdbcWorkspaceGitHubCredentialStore(
+                jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), new ObjectMapper(), null);
+        ManagedChannelService noSecretService = new ManagedChannelService(
+                new JdbcChannelInstanceStore(jdbc),
+                new JdbcChannelRouteRepository(jdbc),
+                new JdbcChannelDeliveryRepository(jdbc),
+                new JdbcChannelSegmentRepository(jdbc),
+                sessions,
+                workspaces,
+                mock(HarnessConnector.class),
+                new ObjectMapper(),
+                properties);
+        noSecretService.configureGitHubCredentials(noSecretStore);
+        var noSecretView = noSecretService.register(TENANT, "ch-no-secret", new RegisterChannelRequest(
+                "github", "octocat", 1L, ACTOR, WORKSPACE, ".", policy,
+                new ChannelCredential("ghp_tok", "github.com")));
+        assertThat(noSecretView.state()).isEqualTo("connected");
+    }
+
+    private ManagedChannelService newChannelService(JdbcChannelInstanceStore channelStore) {
+        properties.getChannels().setEnabled(true);
+        ManagedChannelService channelService = new ManagedChannelService(
+                channelStore,
+                new JdbcChannelRouteRepository(jdbc),
+                new JdbcChannelDeliveryRepository(jdbc),
+                new JdbcChannelSegmentRepository(jdbc),
+                sessions,
+                workspaces,
+                mock(HarnessConnector.class),
+                new ObjectMapper(),
+                properties);
+        channelService.configureGitHubCredentials(credentialStore);
+        return channelService;
     }
 
     @Test

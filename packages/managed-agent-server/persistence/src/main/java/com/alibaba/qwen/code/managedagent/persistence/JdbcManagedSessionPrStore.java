@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionPr;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionPrStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -164,6 +165,14 @@ public class JdbcManagedSessionPrStore implements ManagedSessionPrStore {
         return transaction.execute(status -> {
             lockSession(tenantId, sessionId);
             List<WebShellSessionPr> current = new ArrayList<>(findSessionPrs(tenantId, sessionId));
+            if (url == null || url.isBlank()) {
+                long matchCount = current.stream().filter(pr -> pr.number() == number).count();
+                if (matchCount > 1) {
+                    throw new ManagedAgentException(409, "ambiguous_pr_number",
+                            "Multiple pull requests share number #" + number
+                                    + "; specify url to unbind a specific binding.");
+                }
+            }
             boolean removed = current.removeIf(pr -> matches(pr, number, url));
             if (removed) {
                 writeRecord(tenantId, sessionId, resolveWorkspaceId(tenantId, sessionId, workspaceId), current);

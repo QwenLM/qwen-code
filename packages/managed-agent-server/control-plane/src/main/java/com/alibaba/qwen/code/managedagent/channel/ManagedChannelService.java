@@ -188,49 +188,43 @@ public class ManagedChannelService {
             throw new ManagedAgentException(400, "invalid_request",
                     "The Workspace selection is invalid.");
         }
+        WorkspaceGitHubCredentialStore credentialStore =
+                "github".equalsIgnoreCase(request.platform()) ? githubCredentials : null;
+        if (credentialStore != null && request.credential() != null) {
+            credentialStore.validateChannelCredential(
+                    request.credential().token(), request.credential().host());
+        }
+        ChannelInstance candidate = new ChannelInstance(tenantId,
+                channelId, request.platform(), request.accountId(),
+                request.accountGeneration(), "connected",
+                request.actorId(), request.workspaceId(), cwd,
+                policyJson, 0, 0);
         ChannelInstance stored;
         try {
-            stored = instances.register(new ChannelInstance(tenantId,
-                    channelId, request.platform(), request.accountId(),
-                    request.accountGeneration(), "connected",
-                    request.actorId(), request.workspaceId(), cwd,
-                    policyJson, 0, 0));
+            if (credentialStore != null) {
+                stored = credentialStore.runInTransaction(() -> {
+                    ChannelInstance registered = instances.register(candidate);
+                    syncGitHubCredential(tenantId, channelId, request, credentialStore);
+                    return registered;
+                });
+            } else {
+                stored = instances.register(candidate);
+            }
         } catch (IllegalStateException error) {
             throw new ManagedAgentException(409, error.getMessage(),
                     "The channel registration conflicts with the stored"
                             + " connection.");
         }
-        syncGitHubCredential(tenantId, channelId, stored, request);
         return view(stored);
     }
 
     private void syncGitHubCredential(String tenantId, String channelId,
-            ChannelInstance stored, RegisterChannelRequest request) {
-        WorkspaceGitHubCredentialStore store = githubCredentials;
-        if (store == null || !"github".equalsIgnoreCase(request.platform())) {
-            return;
-        }
+            RegisterChannelRequest request, WorkspaceGitHubCredentialStore store) {
         ChannelCredential credential = request.credential();
-        try {
-            store.setChannelCredential(tenantId, stored.workspaceId(),
-                    channelId, stored.accountGeneration(),
-                    credential == null ? null : credential.token(),
-                    credential == null ? null : credential.host());
-        } catch (ManagedAgentException error) {
-            if ("github_credentials_unavailable".equals(error.getCode())) {
-                LOG.warn("GitHub channel credential storage is unavailable for channel {}: {}",
-                        channelId, error.getMessage());
-                return;
-            }
-            if (credential != null && error.getStatus() == 400) {
-                throw error;
-            }
-            LOG.warn("GitHub channel credential was not stored for channel {}: {}",
-                    channelId, error.getMessage());
-        } catch (RuntimeException error) {
-            LOG.warn("GitHub channel credential was not stored for channel {}: {}",
-                    channelId, error.getMessage());
-        }
+        store.syncChannelCredential(tenantId, request.workspaceId(),
+                channelId, request.accountGeneration(),
+                credential == null ? null : credential.token(),
+                credential == null ? null : credential.host());
     }
 
     public ChannelInstanceView disconnect(String tenantId,

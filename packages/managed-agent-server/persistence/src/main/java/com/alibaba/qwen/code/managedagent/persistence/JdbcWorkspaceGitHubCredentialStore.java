@@ -19,6 +19,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -125,6 +126,33 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
     }
 
     @Override
+    public void validateChannelCredential(String token, String host) {
+        String normalizedToken = trimToNull(token);
+        if (normalizedToken == null) {
+            throw new ManagedAgentException(400, "invalid_request", "GitHub token is required.");
+        }
+        validateToken(normalizedToken);
+        validateHost(host);
+    }
+
+    @Override
+    public <T> T runInTransaction(Supplier<T> action) {
+        return transaction.execute(status -> action.get());
+    }
+
+    @Override
+    public void syncChannelCredential(String tenantId, String workspaceId, String channelId,
+            long accountGeneration, String token, String host) {
+        if (secrets == null || channelId == null || channelId.isBlank() || accountGeneration < 1) {
+            return;
+        }
+        String trimmedChannelId = channelId.trim();
+        Map<String, String> values = buildChannelPayload(trimmedChannelId, accountGeneration, token, host);
+        writeChannelValues(tenantId, workspaceId, trimmedChannelId,
+                channelExtensionId(trimmedChannelId), accountGeneration, values, false);
+    }
+
+    @Override
     public void setChannelCredential(String tenantId, String workspaceId, String channelId,
             long accountGeneration, String token, String host) {
         if (channelId == null || channelId.isBlank() || accountGeneration < 1) {
@@ -132,6 +160,13 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
                     "channelId and positive accountGeneration are required.");
         }
         String trimmedChannelId = channelId.trim();
+        Map<String, String> values = buildChannelPayload(trimmedChannelId, accountGeneration, token, host);
+        writeChannelValues(tenantId, workspaceId, trimmedChannelId,
+                channelExtensionId(trimmedChannelId), accountGeneration, values, true);
+    }
+
+    private static Map<String, String> buildChannelPayload(String trimmedChannelId,
+            long accountGeneration, String token, String host) {
         String normalizedToken = trimToNull(token);
         Map<String, String> values = new LinkedHashMap<>();
         values.put(KEY_ACCOUNT_GENERATION, Long.toString(accountGeneration));
@@ -143,26 +178,52 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
                 values.put("host", normalizedHost);
             }
         }
-        writeChannelValues(tenantId, workspaceId, channelExtensionId(trimmedChannelId), accountGeneration, values);
+        return values;
     }
 
     static String channelExtensionId(String channelId) {
         return CHANNEL_EXTENSION_PREFIX + DigestUtils.sha256Hex(channelId.trim());
     }
 
-    private void writeChannelValues(String tenantId, String workspaceId, String extensionId,
-            long accountGeneration, Map<String, String> values) {
+    private void writeChannelValues(String tenantId, String workspaceId, String channelId,
+            String extensionId, long accountGeneration, Map<String, String> values,
+            boolean failOnStale) {
         if (secrets == null) {
+            if (!failOnStale) {
+                return;
+            }
             throw new ManagedAgentException(409, "github_credentials_unavailable",
                     "Encrypted credential storage requires an enabled Runtime credential key.");
         }
         transaction.executeWithoutResult(status -> {
-            jdbc.queryForList(
-                    "SELECT workspace_id FROM ma_workspace WHERE tenant_id = ? AND workspace_id = ? FOR UPDATE",
-                    String.class, tenantId, workspaceId);
+            List<ChannelLockRow> lockedChannels = jdbc.query(
+                    "SELECT workspace_id, account_generation, state FROM ma_channel_instance"
+                            + " WHERE tenant_id = ? AND channel_id = ? FOR UPDATE",
+                    (rs, index) -> new ChannelLockRow(rs.getString(1), rs.getLong(2), rs.getString(3)),
+                    tenantId, channelId);
+            if (lockedChannels.isEmpty()) {
+                if (!failOnStale) {
+                    return;
+                }
+                throw new ManagedAgentException(409, "stale_channel_generation",
+                        "GitHub channel instance no longer exists for credential update.");
+            }
+            ChannelLockRow locked = lockedChannels.getFirst();
+            if ("disconnected".equalsIgnoreCase(locked.state())
+                    || !workspaceId.equals(locked.workspaceId())
+                    || locked.accountGeneration() != accountGeneration) {
+                if (!failOnStale) {
+                    return;
+                }
+                throw new ManagedAgentException(409, "stale_channel_generation",
+                        "GitHub channel registration was superseded before credential storage.");
+            }
             Map<String, String> existing = readLatestValues(tenantId, workspaceId, extensionId);
             Long storedGeneration = parseGeneration(existing.get(KEY_ACCOUNT_GENERATION));
             if (storedGeneration != null && accountGeneration < storedGeneration.longValue()) {
+                if (!failOnStale) {
+                    return;
+                }
                 throw new ManagedAgentException(409, "stale_channel_generation",
                         "Cannot overwrite a newer GitHub channel credential generation.");
             }
@@ -304,6 +365,8 @@ public class JdbcWorkspaceGitHubCredentialStore implements WorkspaceGitHubCreden
     }
 
     private record ActiveChannelRow(String channelId, long accountGeneration) { }
+
+    private record ChannelLockRow(String workspaceId, long accountGeneration, String state) { }
 
     private record EncryptedRow(long revision, ProtectedSecret secret) { }
 }
