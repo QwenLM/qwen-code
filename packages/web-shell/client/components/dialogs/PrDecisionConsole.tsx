@@ -137,7 +137,9 @@ type VerificationTone = 'success' | 'warning' | 'danger' | 'info' | 'neutral';
 function isCurrentHeadVerification(
   verification: DaemonGitHubPrVerification,
   currentHeadSha: string | undefined,
+  windowTruncated = false,
 ): boolean {
+  if (windowTruncated) return false;
   // Same head identity as session-side `verificationMatchesHead` in
   // prAttention.ts: the wire contract permits 7-64 hex chars on either side,
   // so a short sha is the same commit when it prefixes the other. A payload
@@ -156,10 +158,13 @@ function isCurrentHeadVerification(
 function verificationTone(
   verification: DaemonGitHubPrVerification,
   currentHeadSha: string | undefined,
+  windowTruncated = false,
 ): VerificationTone {
-  if (verification.isStale) return 'neutral';
+  if (verification.isStale || windowTruncated) return 'neutral';
   if (verification.status === 'running') return 'info';
-  if (!isCurrentHeadVerification(verification, currentHeadSha)) {
+  if (
+    !isCurrentHeadVerification(verification, currentHeadSha, windowTruncated)
+  ) {
     return 'neutral';
   }
   switch (verification.status) {
@@ -601,11 +606,22 @@ export function PrDecisionConsole({
       : (decision.mergeStateStatus ?? (decision.isDraft ? 'draft' : 'unknown'));
 
   const verification = decision.verification;
+  const verificationWindowTruncated = Boolean(
+    decision.verificationWindowTruncated,
+  );
   const verificationCurrentHead = verification
-    ? isCurrentHeadVerification(verification, decision.headSha)
+    ? isCurrentHeadVerification(
+        verification,
+        decision.headSha,
+        verificationWindowTruncated,
+      )
     : false;
   const verificationToneValue = verification
-    ? verificationTone(verification, decision.headSha)
+    ? verificationTone(
+        verification,
+        decision.headSha,
+        verificationWindowTruncated,
+      )
     : undefined;
   const automationReports = (response?.automationReports ?? []).filter(
     (report) => !isDuplicateVerificationReport(report, verification),
@@ -771,6 +787,15 @@ export function PrDecisionConsole({
                     </span>
                   </span>
                 )}
+                {verificationWindowTruncated && (
+                  <span
+                    className={`${styles.pill} ${styles.pillWarning}`}
+                    title={t('prDecision.verification.windowTruncatedHint')}
+                    data-testid="pr-decision-verification-window-truncated"
+                  >
+                    <span>{t('prDecision.verification.windowTruncated')}</span>
+                  </span>
+                )}
                 {verification.headSha &&
                   !verification.isStale &&
                   !decision.headSha && (
@@ -865,6 +890,17 @@ export function PrDecisionConsole({
                 )}
               </>
             )}
+          </div>
+        )}
+
+        {!verification && verificationWindowTruncated && (
+          <div
+            className={styles.verificationCard}
+            data-testid="pr-decision-verification-window-truncated"
+          >
+            <span className={styles.sectionMeta}>
+              {t('prDecision.verification.windowTruncatedHint')}
+            </span>
           </div>
         )}
 

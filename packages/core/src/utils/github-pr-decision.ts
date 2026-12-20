@@ -39,9 +39,7 @@ import {
 import type { SessionPrMergeStateStatus } from '../services/session-pr-service.js';
 import {
   DECISION_COMMENTS_WINDOW,
-  DECISION_EARLY_COMMENTS_QUERY,
-  commentsExceedWindow,
-  mergeEarlyComments,
+  expandDecisionCommentWindow,
 } from './github-pr-decision-comment-window.js';
 import {
   parseDecisionVerification,
@@ -175,6 +173,7 @@ export interface GitHubPullRequestDecision {
   bodyExcerpt?: string;
   bodyTruncated?: boolean;
   verification?: GitHubPullRequestVerification;
+  verificationWindowTruncated?: boolean;
   recentComments: GitHubPullRequestRecentComment[];
 }
 
@@ -276,6 +275,7 @@ const DECISION_GRAPHQL_QUERY = `query($owner: String!, $repo: String!, $number: 
       }
       comments(last: ${DECISION_COMMENTS_WINDOW}) {
         totalCount
+        pageInfo { hasPreviousPage startCursor }
         nodes { id author { login } createdAt updatedAt body url }
       }
       reviews(last: 10) {
@@ -1431,7 +1431,7 @@ function collectDecisionComments(
   pullRequest: Record<string, unknown>,
 ): CollectedDecisionComment[] {
   const byId = new Map<string, CollectedDecisionComment>();
-  for (const field of ['comments', 'earlyComments']) {
+  for (const field of ['comments', 'middleComments', 'earlyComments']) {
     const connection = isRecord(pullRequest[field])
       ? pullRequest[field]
       : undefined;
@@ -1885,44 +1885,46 @@ export async function fetchGitHubPullRequestDecision(
       cwd,
     );
   }
-  let decisionStdout = raw.stdout;
-  if (commentsExceedWindow(decisionStdout)) {
-    const early = await runGhRaw(
-      [
-        'api',
-        ...hostArgs,
-        'graphql',
-        '-f',
-        `query=${DECISION_EARLY_COMMENTS_QUERY}`,
-        '-f',
-        `owner=${target.owner}`,
-        '-f',
-        `repo=${target.repo}`,
-        '-F',
-        `number=${target.number}`,
-      ],
-      cwd,
-      childEnv,
-      GH_BLOCKING_REVIEWS_TIMEOUT_MS,
-      options?.signal,
-    );
-    if (!early.error && early.stdout.trim().length > 0) {
-      const merged = mergeEarlyComments(
-        decisionStdout,
-        early.stdout,
-        target.number,
-      );
-      if (merged) decisionStdout = merged;
-    }
-  }
+  const expandedComments = await expandDecisionCommentWindow(
+    raw.stdout,
+    target.number,
+    (query, extraVars) =>
+      runGhRaw(
+        [
+          'api',
+          ...hostArgs,
+          'graphql',
+          '-f',
+          `query=${query}`,
+          '-f',
+          `owner=${target.owner}`,
+          '-f',
+          `repo=${target.repo}`,
+          '-F',
+          `number=${target.number}`,
+          ...(extraVars ?? []).flatMap(([key, value]) => [
+            '-f',
+            `${key}=${value}`,
+          ]),
+        ],
+        cwd,
+        childEnv,
+        GH_BLOCKING_REVIEWS_TIMEOUT_MS,
+        options?.signal,
+      ),
+    options?.signal,
+  );
   const parsed = parseGitHubPullRequestDecisionGraphQl(
-    decisionStdout,
+    expandedComments.stdout,
     canonicalUrl,
   );
   if (parsed.kind === 'error' && parsed.reason !== 'invalid_url') {
     return { ...parsed, ...binaryField };
   }
   if (parsed.kind === 'ok') {
+    if (expandedComments.truncated) {
+      parsed.decision.verificationWindowTruncated = true;
+    }
     const firstPage = extractContextsPage(raw.stdout);
     const location = buildPrLocation(canonicalUrl);
     if (firstPage?.hasNextPage && firstPage.endCursor && location) {

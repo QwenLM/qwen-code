@@ -49,7 +49,7 @@
 
 ### 3. 受信任验证结论解析与决策台渲染（V2）
 
-- `fetchWorkspaceGitHubPullRequestDecision` 将 GraphQL 评论窗口扩展为 `comments(last: 100)` 并索取 `totalCount`。只有评论量大的 PR 才付第二次往返：当 `totalCount > 100` 时另发一次 `earlyComments: comments(first: 100)` 查询；若早期页应答的 `pullRequest.number` 与请求的 PR 不符，则拒绝合并而非照单全收。评论按 ID 去重；`recentComments` 维持按 `createdAt` 排序（上限 10 条），同时按最近更新时间（`updatedAt ?? createdAt`）排序后喂给 `parseDecisionVerification`（`packages/core/src/utils/github-pr-decision-verification.ts`）。
+- `fetchWorkspaceGitHubPullRequestDecision` 将 GraphQL 评论窗口扩展为 `comments(last: 100)` 并索取 `totalCount` 与 `pageInfo { hasPreviousPage startCursor }`。评论数 ≤ 100 的 PR 只发单次请求；超出窗口时按需补取 `earlyComments: comments(first: 100)`；若头尾之间仍有未合拢的中间缺口（> 200 条且未重叠），再按 `comments(last: 100, before: $before)` 倒序分页最多 `DECISION_MIDDLE_COMMENTS_PAGE_MAX`（8）页直至与早期页合拢（最多覆盖 1,000 条评论零缺口）。任何 `pullRequest.number` 与目标 PR 不符的补充页一律拒绝合并；若早期/中间页失败、中止或超过页数上限仍未合拢，则置 `decision.verificationWindowTruncated: true`，`PrDecisionConsole` 将采样到的结论降为中性并提示「可能已被覆盖」，杜绝过时假绿。评论按 ID 去重；`recentComments` 维持按 `createdAt` 排序（上限 10 条），同时按最近更新时间（`updatedAt ?? createdAt`）排序后喂给 `parseDecisionVerification`（`packages/core/src/utils/github-pr-decision-verification.ts`）。
 - `parseDecisionVerification` 直接复用 `pr-comment-insights.ts` 的 `parseSandboxedVerificationFromComments` 与 `extractSandboxedVerificationReportBody`，完整继承受信任发布者白名单与伪造评论 fail-closed 拒绝语义，不重复维护解析正则。
 - 报告正文剥离头部 HTML 注释标记后经清洗（保留 `\n` 与 `\t`，剔除控制字符和双向覆盖字符），长度上限为 `16,000` 个 UTF-16 码元，超长截断并标记 `bodyTruncated: true`。
 - 在 `DaemonGitHubPrDecision` 上新增向后兼容的可选字段 `verification?: DaemonGitHubPrVerification`，并在 `packages/sdk-typescript/src/daemon/workspace-pr-decision-types.ts` 中做严格运行时校验（闭合状态/原因枚举、SHA 格式、`assertionsPassed + assertionsFailed === assertionsTotal`、必填布尔 `isStale`）。CLI 路由层原样透传并缓存，无需分支改造。
