@@ -222,6 +222,13 @@ export interface ManagedChannelDriverOptions {
   readonly persist: () => void;
   readonly recentLimit?: number;
   /**
+   * Maximum deliveries claimed per `pullOutbox` call. Defaults to
+   * `MANAGED_CLAIM_BATCH`. Weixin passes `1` so a failure while sending the
+   * first delivery (such as a -14 expired session) never abandons other
+   * deliveries already moved to `sending` server-side.
+   */
+  readonly claimBatchSize?: number;
+  /**
    * Noun used in refusal diagnostics (`every <noun> is refused`, `the <noun> is
    * skipped`). Defaults to `'message'`; GitHub passes `'comment'`.
    */
@@ -373,6 +380,7 @@ export class ManagedChannelDriver<
   private readonly isRunning: () => boolean;
   private readonly persist: () => void;
   private readonly recentLimit: number;
+  private readonly claimBatchSize: number;
   private readonly itemNoun: string;
   private readonly isPendingAllowed: (event: ManagedInboundEvent) => boolean;
   private readonly policyDropReason: string;
@@ -399,6 +407,12 @@ export class ManagedChannelDriver<
     this.isRunning = options.isRunning;
     this.persist = options.persist;
     this.recentLimit = options.recentLimit ?? MANAGED_RECENT_LIMIT;
+    this.claimBatchSize =
+      typeof options.claimBatchSize === 'number' &&
+      Number.isSafeInteger(options.claimBatchSize) &&
+      options.claimBatchSize >= 1
+        ? options.claimBatchSize
+        : MANAGED_CLAIM_BATCH;
     this.itemNoun = options.itemNoun ?? 'message';
     this.isPendingAllowed =
       options.isPendingAllowed ??
@@ -709,16 +723,16 @@ export class ManagedChannelDriver<
   >(
     state: ManagedLedgerState<TPending, TOutbound> | undefined,
     callbacks: ManagedOutboxCallbacks<TTarget, TPrepared>,
-  ): Promise<void> {
+  ): Promise<number> {
     // Guard before the claim, not in the per-delivery loop: the claim itself
-    // moves up to MANAGED_CLAIM_BATCH deliveries to sending server-side, so a
+    // moves up to claimBatchSize deliveries to sending server-side, so a
     // stop that lands mid-tick must not claim a batch it would then abandon to
     // settle unknown.
-    if (!this.isRunning() || !state) return;
-    if (callbacks.canClaim && !callbacks.canClaim()) return;
+    if (!this.isRunning() || !state) return 0;
+    if (callbacks.canClaim && !callbacks.canClaim()) return 0;
     let claimed: ManagedClaimedDelivery[];
     try {
-      claimed = await this.controlPlane.claimDeliveries(MANAGED_CLAIM_BATCH);
+      claimed = await this.controlPlane.claimDeliveries(this.claimBatchSize);
     } catch (error) {
       if (isManagedRegistrationRefusal(error)) {
         this.registeredGeneration = 0;
@@ -726,14 +740,15 @@ export class ManagedChannelDriver<
           (error as { status?: unknown }).status,
           (error as { code?: unknown }).code,
         );
-        return;
+        return 0;
       }
       throw error;
     }
     for (const delivery of claimed) {
-      if (!this.isRunning()) return;
+      if (!this.isRunning()) return claimed.length;
       await this.sendDelivery(state, delivery, callbacks);
     }
+    return claimed.length;
   }
 
   private async sendDelivery<

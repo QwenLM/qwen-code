@@ -188,6 +188,7 @@ describe('ManagedWeixinAdapter review edge cases', () => {
   it('pauses outbound claims during session expiry (errcode -14 or ret -14), keeps reporting orphan receipts, and resumes only on server-confirmed recovery', async () => {
     const plane = new StrictIdentityControlPlane();
     const sent: string[] = [];
+    const attempts: string[] = [];
     let pollResp: GetUpdatesResp = { ret: 0, msgs: [], get_updates_buf: 'b1' };
     let sendFail: WeixinSendFailure | undefined;
 
@@ -204,6 +205,7 @@ describe('ManagedWeixinAdapter review edge cases', () => {
       deps: {
         getUpdates: async () => pollResp,
         sendMessage: async (_to, text) => {
+          attempts.push(text);
           if (sendFail) throw sendFail;
           sent.push(text);
         },
@@ -277,7 +279,8 @@ describe('ManagedWeixinAdapter review edge cases', () => {
     // Real server-confirmed healthy 200 resumes claiming and delivers both queued replies.
     pollResp = { ret: 0, msgs: [], get_updates_buf: 'b1' };
     await adapter.tick();
-    expect(plane.claimCalls).toBe(2);
+    // Each queued delivery is claimed one at a time, then one terminating empty claim.
+    expect(plane.claimCalls).toBe(4);
     expect(sent).toEqual(['already-sent', 'reply-1', 'reply-2']);
     expect(plane.receipts.map((r) => r.deliveryId)).toEqual([
       'd-orphan',
@@ -297,13 +300,13 @@ describe('ManagedWeixinAdapter review edge cases', () => {
     });
     pollResp = { ret: -14, errmsg: 'session expired on ret' };
     await adapter.tick();
-    expect(plane.claimCalls).toBe(2);
+    expect(plane.claimCalls).toBe(4);
     expect(sent).toEqual(['already-sent', 'reply-1', 'reply-2']);
 
     // Recover from ret === -14 and verify the held delivery now lands.
     pollResp = { ret: 0, msgs: [], get_updates_buf: 'b1' };
     await adapter.tick();
-    expect(plane.claimCalls).toBe(3);
+    expect(plane.claimCalls).toBe(6);
     expect(sent).toEqual([
       'already-sent',
       'reply-1',
@@ -311,8 +314,9 @@ describe('ManagedWeixinAdapter review edge cases', () => {
       'held-by-ret-14',
     ]);
 
-    // If sendMessage itself encounters -14 mid-batch, subsequent deliveries in the
-    // same batch are not sent and the next tick pauses claiming until recovery.
+    // If sendMessage itself encounters -14, only the first delivery was claimed;
+    // the second stays queued server-side (not claimed and abandoned) and lands
+    // exactly once after recovery without re-sending the first.
     sendFail = Object.assign(new Error('expired on send'), {
       definitive: false,
       sessionExpired: true,
@@ -340,6 +344,9 @@ describe('ManagedWeixinAdapter review edge cases', () => {
       deliveryId: 'd-send-exp-1',
       receipt: { outcome: 'unknown' },
     });
+    expect(plane.claimCalls).toBe(7);
+    expect(plane.outbox.map((d) => d.deliveryId)).toEqual(['d-send-exp-2']);
+
     // Next tick with a local timeout still pauses claiming because send tripped sessionExpired.
     sendFail = undefined;
     pollResp = timedOutResp;
@@ -354,6 +361,41 @@ describe('ManagedWeixinAdapter review edge cases', () => {
     const claimsBeforePause = plane.claimCalls;
     await adapter.tick();
     expect(plane.claimCalls).toBe(claimsBeforePause);
+    expect(plane.outbox.map((d) => d.deliveryId)).toEqual([
+      'd-send-exp-2',
+      'd-after-send-exp',
+    ]);
+
+    // Recovery claims and sends the remaining deliveries exactly once, while the
+    // delivery that failed with -14 is never re-sent.
+    pollResp = { ret: 0, msgs: [], get_updates_buf: 'b1' };
+    await adapter.tick();
+    expect(plane.claimCalls).toBe(claimsBeforePause + 3);
+    expect(plane.outbox).toHaveLength(0);
+    expect(sent).toEqual([
+      'already-sent',
+      'reply-1',
+      'reply-2',
+      'held-by-ret-14',
+      'must-not-attempt',
+      'wait-for-recovery',
+    ]);
+    expect(attempts.filter((text) => text === 'will-fail-14')).toHaveLength(1);
+    expect(attempts.filter((text) => text === 'must-not-attempt')).toHaveLength(
+      1,
+    );
+    expect(
+      plane.receipts.find((r) => r.deliveryId === 'd-send-exp-1')?.receipt
+        .outcome,
+    ).toBe('unknown');
+    expect(
+      plane.receipts.find((r) => r.deliveryId === 'd-send-exp-2')?.receipt
+        .outcome,
+    ).toBe('accepted');
+    expect(
+      plane.receipts.find((r) => r.deliveryId === 'd-after-send-exp')?.receipt
+        .outcome,
+    ).toBe('accepted');
 
     await adapter.disconnect();
   });
@@ -515,6 +557,77 @@ describe('ManagedWeixinAdapter review edge cases', () => {
     expect(finalState.pending).toEqual([]);
     // Cursor stayed '' for all 10 chunks (plus the failed-persist and mid-timeout ticks).
     expect(pollCursors.every((c) => c === '')).toBe(true);
+
+    await adapter.disconnect();
+  });
+
+  it('does not skip the message after the anchor when bot echoes shift position on replay', async () => {
+    const plane = new StrictIdentityControlPlane();
+    const userMessages = (count: number) =>
+      Array.from({ length: count }, (_, i) =>
+        makeUserMessage(i + 1, { text: `u-${i + 1}` }),
+      );
+    const botEcho: WeixinMessage = {
+      message_id: 99999,
+      from_user_id: 'bot@im.bot',
+      message_type: MessageType.BOT,
+      item_list: [],
+    };
+    let replayWithoutEcho = false;
+
+    const adapter = new ManagedWeixinAdapter({
+      name: 'wx-echo-shift',
+      cwd,
+      config: {
+        type: 'weixin',
+        token: 'tok-echo',
+        userId: 'bot-echo@im.bot',
+        allowedUsers: ['wx_alice@im.wechat'],
+      },
+      controlPlane: plane,
+      deps: {
+        getUpdates: async () => ({
+          ret: 0,
+          get_updates_buf: 'buf-echo-final',
+          msgs: replayWithoutEcho
+            ? userMessages(33)
+            : [
+                ...userMessages(32),
+                botEcho,
+                makeUserMessage(33, { text: 'u-33' }),
+              ],
+        }),
+        sendMessage: async () => {},
+        lock: async () => async () => {},
+        log: () => {},
+      },
+      pollLoop: false,
+    });
+
+    await adapter.connect();
+    await adapter.tick();
+    expect(plane.admitted.map((e) => e.platformEventId)).toEqual(
+      Array.from({ length: 32 }, (_, i) => `weixin:${i + 1}`),
+    );
+    const afterFirst = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
+    expect(afterFirst.batchProgress).toEqual({
+      cursor: '',
+      offset: 33,
+      anchorIndex: 31,
+      anchorEventId: 'weixin:32',
+    });
+    expect(afterFirst.cursor).toBeUndefined();
+
+    // Replay the same cursor with the bot echo removed: message 33 shifts from
+    // index 33 to index 32, right after the anchor at index 31.
+    replayWithoutEcho = true;
+    await adapter.tick();
+    expect(plane.admitted).toHaveLength(33);
+    expect(plane.admitted.at(-1)?.platformEventId).toBe('weixin:33');
+    expect(plane.admitted.at(-1)?.text).toBe('u-33');
+    const finalState = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
+    expect(finalState.cursor).toBe('buf-echo-final');
+    expect(finalState.batchProgress).toBeUndefined();
 
     await adapter.disconnect();
   });

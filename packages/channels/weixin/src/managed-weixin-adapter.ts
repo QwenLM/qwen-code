@@ -57,6 +57,11 @@ export type { ManagedReceipt } from './managed-state.js';
 // claimed outbound segment persists before sending and reports an explicit
 // accepted/rejected/unknown receipt.
 
+// Keep the previous 16-delivery per-tick throughput ceiling while claiming and
+// sending one delivery at a time so a mid-send -14 expiry leaves the rest
+// planned server-side instead of claimed and abandoned.
+const WEIXIN_CLAIM_PASSES_PER_TICK = 16;
+
 /** What a reply needs, committed with the input and echoed by the outbox. */
 export interface WeixinReplyContext {
   toUserId: string;
@@ -278,7 +283,11 @@ function resolveBatchStartIndex(
     eventIdOfMessage(msgs[batchProgress.anchorIndex]) ===
       batchProgress.anchorEventId
   ) {
-    return Math.min(batchProgress.offset, msgs.length);
+    // Re-examine everything after the anchor instead of jumping straight to
+    // `offset`: if non-user items after the anchor (such as bot echoes) changed
+    // position on replay, the old offset could skip an unprocessed message.
+    // Already staged/settled messages re-dedupe via pending/recent.
+    return batchProgress.anchorIndex + 1;
   }
   for (let i = 0; i < msgs.length; i++) {
     if (eventIdOfMessage(msgs[i]) === batchProgress.anchorEventId) {
@@ -345,6 +354,7 @@ export class ManagedWeixinAdapter {
       isRunning: () => this.running,
       persist: () => this.persist(),
       recentLimit: RECENT_LIMIT,
+      claimBatchSize: 1,
       latchRegistrationErrors: true,
       containTransientOrphanRefusal: true,
     });
@@ -750,61 +760,84 @@ export class ManagedWeixinAdapter {
   private async pullOutbox(): Promise<void> {
     const state = this.state;
     if (!state) return;
-    await this.driver.pullOutbox<
-      { readonly toUserId: string; readonly contextToken: string },
-      { readonly messageId: string }
-    >(state, {
-      canClaim: () =>
-        this.running &&
-        !this.ownershipLost &&
-        !this.sessionExpired &&
-        this.driver.registeredGeneration === state.generation,
-      canSendSegment: () => !this.sessionExpired,
-      resolveTarget: (delivery) => {
-        const context =
-          delivery.replyContext as Partial<WeixinReplyContext> | null;
-        const toUserId =
-          typeof context?.toUserId === 'string' ? context.toUserId.trim() : '';
-        if (!toUserId || !isManagedSenderAllowed(this.policy, toUserId)) {
-          return { ok: false };
-        }
-        const latestToken = readContextToken(state.contextTokens, toUserId);
-        const snapshotToken =
-          typeof context?.contextToken === 'string'
-            ? context.contextToken.trim()
-            : '';
-        const contextToken = latestToken || snapshotToken;
-        if (!contextToken) {
-          return { ok: false };
-        }
-        return { ok: true, target: { toUserId, contextToken } };
-      },
-      prepareSegment: () => ({ messageId: randomUUID() }),
-      sendSegment: async (_delivery, segment, target, prepared) => {
-        try {
-          await this.deps.sendMessage(
-            target.toUserId,
-            segment.text,
-            prepared.messageId,
-            target.contextToken,
-          );
-          return {
-            outcome: 'accepted',
-            ordinal: segment.ordinal,
-            providerMessageId: prepared.messageId,
-            acceptedAt: (this.deps.now ?? Date.now)(),
-          };
-        } catch (error) {
-          const failure = error as WeixinSendFailure;
-          if (failure.sessionExpired) {
-            this.markSessionExpired();
+    const canClaim = () =>
+      this.running &&
+      !this.ownershipLost &&
+      !this.sessionExpired &&
+      this.driver.registeredGeneration === state.generation;
+    for (
+      let pass = 0;
+      pass < WEIXIN_CLAIM_PASSES_PER_TICK && canClaim();
+      pass++
+    ) {
+      let lastOutcome: 'accepted' | 'rejected' | 'unknown' | undefined;
+      let receiptReported = false;
+      const claimed = await this.driver.pullOutbox<
+        { readonly toUserId: string; readonly contextToken: string },
+        { readonly messageId: string }
+      >(state, {
+        canClaim,
+        canSendSegment: () => !this.sessionExpired,
+        onDeliveryRejected: () => {
+          lastOutcome = 'rejected';
+        },
+        resolveTarget: (delivery) => {
+          const context =
+            delivery.replyContext as Partial<WeixinReplyContext> | null;
+          const toUserId =
+            typeof context?.toUserId === 'string'
+              ? context.toUserId.trim()
+              : '';
+          if (!toUserId || !isManagedSenderAllowed(this.policy, toUserId)) {
+            return { ok: false };
           }
-          return failure.definitive
-            ? { outcome: 'rejected' }
-            : { outcome: 'unknown' };
-        }
-      },
-    });
+          const latestToken = readContextToken(state.contextTokens, toUserId);
+          const snapshotToken =
+            typeof context?.contextToken === 'string'
+              ? context.contextToken.trim()
+              : '';
+          const contextToken = latestToken || snapshotToken;
+          if (!contextToken) {
+            return { ok: false };
+          }
+          return { ok: true, target: { toUserId, contextToken } };
+        },
+        prepareSegment: () => ({ messageId: randomUUID() }),
+        sendSegment: async (_delivery, segment, target, prepared) => {
+          try {
+            await this.deps.sendMessage(
+              target.toUserId,
+              segment.text,
+              prepared.messageId,
+              target.contextToken,
+            );
+            return {
+              outcome: 'accepted',
+              ordinal: segment.ordinal,
+              providerMessageId: prepared.messageId,
+              acceptedAt: (this.deps.now ?? Date.now)(),
+            };
+          } catch (error) {
+            const failure = error as WeixinSendFailure;
+            if (failure.sessionExpired) {
+              this.markSessionExpired();
+            }
+            return failure.definitive
+              ? { outcome: 'rejected' }
+              : { outcome: 'unknown' };
+          }
+        },
+        onSegmentOutcome: (_delivery, _segment, outcome) => {
+          lastOutcome = outcome.outcome;
+        },
+        onSegmentReported: () => {
+          receiptReported = true;
+        },
+      });
+      if (claimed === 0 || this.sessionExpired) return;
+      if (lastOutcome !== undefined && lastOutcome !== 'accepted') return;
+      if (!receiptReported) return;
+    }
   }
 
   private markSessionExpired(): void {

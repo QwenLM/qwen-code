@@ -344,4 +344,75 @@ describe('ManagedChannelDriver', () => {
     expect(observedOutboundKeys).toEqual(['deliveryId', 'ordinal']);
     expect(state.outbound).toEqual([]);
   });
+
+  it('honors claimBatchSize and returns the number of deliveries claimed', async () => {
+    const delivery: ManagedClaimedDelivery = {
+      deliveryId: 'd-one',
+      replyContext: { chatId: 'c1' },
+      segments: [{ ordinal: 0, segmentId: 's0', text: 'hi' }],
+    };
+    const claimDeliveries = vi
+      .fn<ManagedChannelControlPlane['claimDeliveries']>()
+      .mockResolvedValueOnce([delivery])
+      .mockResolvedValueOnce([]);
+    const controlPlane = makeControlPlane({ claimDeliveries });
+    const state: ManagedLedgerState = {
+      version: 1,
+      generation: 1,
+      pending: [],
+      outbound: [],
+      recent: [],
+    };
+    const driver = new ManagedChannelDriver({
+      label: 'Demo',
+      controlPlane,
+      policy: {
+        adapter: 'weixin',
+        senderPolicy: 'open',
+        allowedSenders: [],
+        dispatchMode: 'followup',
+      },
+      log: () => {},
+      isRunning: () => true,
+      persist: () => {},
+      claimBatchSize: 1,
+    });
+    const callbacks = {
+      resolveTarget: () => ({ ok: true as const, target: 'c1' }),
+      prepareSegment: () => ({ messageId: 'm1' }),
+      sendSegment: async (
+        _d: ManagedClaimedDelivery,
+        seg: ManagedClaimedDelivery['segments'][number],
+      ): Promise<ManagedReceipt> => ({
+        outcome: 'accepted',
+        ordinal: seg.ordinal,
+        providerMessageId: 'm1',
+        acceptedAt: 100,
+      }),
+    };
+
+    await expect(driver.pullOutbox(state, callbacks)).resolves.toBe(1);
+    await expect(driver.pullOutbox(state, callbacks)).resolves.toBe(0);
+    expect(claimDeliveries).toHaveBeenNthCalledWith(1, 1);
+    expect(claimDeliveries).toHaveBeenNthCalledWith(2, 1);
+
+    const defaultClaimDeliveries = vi.fn(async () => []);
+    const defaultDriver = new ManagedChannelDriver({
+      label: 'Demo',
+      controlPlane: makeControlPlane({
+        claimDeliveries: defaultClaimDeliveries,
+      }),
+      policy: {
+        adapter: 'wecom',
+        senderPolicy: 'open',
+        allowedSenders: [],
+        dispatchMode: 'followup',
+      },
+      log: () => {},
+      isRunning: () => true,
+      persist: () => {},
+    });
+    await expect(defaultDriver.pullOutbox(state, callbacks)).resolves.toBe(0);
+    expect(defaultClaimDeliveries).toHaveBeenCalledWith(16);
+  });
 });
