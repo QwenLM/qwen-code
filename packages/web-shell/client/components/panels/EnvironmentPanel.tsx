@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type {
   DaemonSessionAgentTaskStatus,
   DaemonSessionAttachmentReference,
@@ -45,11 +45,19 @@ import {
 import type { AttachmentPreviewRequest } from '../../adapters/messageTypes';
 import type { ImageTabSource } from '../artifacts/ArtifactPanel';
 import { isComposerTask } from '../../utils/composerTasks';
+import {
+  formatTaskDisplayLabel,
+  formatTaskSecondaryMeta,
+  formatTaskTooltip,
+  isRunningTaskStatus,
+  partitionAndSortPanelTasks,
+} from '../../utils/taskDisplay';
 import { BranchPickerPopover } from '../BranchPickerPopover';
 import { artifactDisplayName } from '../artifacts/artifactUtils';
 import { FileTypeIcon } from '../FileTypeIcon';
 import { Skeleton } from '../ui/skeleton';
 import styles from './EnvironmentPanel.module.css';
+import taskStyles from './EnvironmentPanel.tasks.module.css';
 import { SourcesSection, type SourcesState } from './SourcesSection';
 import { SubSessionFleetPanel } from './SubSessionFleetPanel';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
@@ -89,6 +97,8 @@ interface EnvironmentPanelProps {
   onOpenGitWorktrees?: () => void;
   onOpenGitLog?: () => void;
   onOpenGitPrs?: () => void;
+  onCreateWorktreeBranch?: (name: string) => Promise<void>;
+  onHandoff?: (to: 'local' | 'worktree') => Promise<void>;
   onOpenAgent?: (task: DaemonSessionAgentTaskStatus) => void;
   onOpenAgentWorkflow?: () => void;
   onOpenSubSession?: (task: DaemonSessionSubSessionTaskStatus) => void;
@@ -143,19 +153,6 @@ const AGENT_COLORS: Readonly<Record<string, string>> = {
   cyan: '#0e9888',
 };
 
-function taskLabel(task: DaemonSessionTaskWithWorkflowStatus): string {
-  switch (task.kind) {
-    case 'agent':
-      return task.label;
-    case 'shell':
-      return task.command;
-    case 'monitor':
-      return task.description;
-    case 'workflow':
-      return task.label;
-  }
-}
-
 function taskIcon(task: DaemonSessionTaskWithWorkflowStatus) {
   switch (task.kind) {
     case 'agent':
@@ -182,7 +179,7 @@ export function isTaskInProgress(
     | DaemonSessionTaskWithWorkflowStatus['status']
     | DaemonSessionSubSessionTaskStatus['status'],
 ): boolean {
-  return status === 'running' || status === 'pausing';
+  return isRunningTaskStatus(status);
 }
 
 function taskStatusIcon(status: DaemonSessionTaskWithWorkflowStatus['status']) {
@@ -201,8 +198,9 @@ function isForkAgent(task: EnvironmentAgentTask): boolean {
 }
 
 function agentDisplayName(task: EnvironmentAgentTask): string {
-  if (!isForkAgent(task)) return task.label;
-  return task.label.replace(/^fork:\s*/i, '').trim();
+  const raw = task.label?.trim() || task.description?.trim() || '';
+  if (!isForkAgent(task)) return raw;
+  return raw.replace(/^fork:\s*/i, '').trim();
 }
 
 function agentColorValue(color: string | undefined): string {
@@ -244,6 +242,8 @@ export function EnvironmentPanel({
   onOpenGitWorktrees,
   onOpenGitLog,
   onOpenGitPrs,
+  onCreateWorktreeBranch,
+  onHandoff,
   onOpenAgent,
   onOpenAgentWorkflow,
   onOpenSubSession,
@@ -272,10 +272,23 @@ export function EnvironmentPanel({
   // Live background state only — retained workflow runs belong to history,
   // not to this session's Tasks section.
   const backgroundTasks = tasks.filter(isComposerTask);
+  const partitionedAgents = partitionAndSortPanelTasks(agents);
+  const partitionedTasks = partitionAndSortPanelTasks(backgroundTasks);
+  const agentOrderIndexById = new Map(
+    agents.map((task, index) => [task.id, index]),
+  );
+  const agentsSettledListId = useId();
+  const tasksSettledListId = useId();
   const [environmentExpanded, setEnvironmentExpanded] = useState(true);
   const [agentsExpanded, setAgentsExpanded] = useState(true);
+  const [agentsSettledExpanded, setAgentsSettledExpanded] = useState<
+    boolean | null
+  >(null);
   const [subSessionsExpanded, setSubSessionsExpanded] = useState(true);
   const [tasksExpanded, setTasksExpanded] = useState(true);
+  const [tasksSettledExpanded, setTasksSettledExpanded] = useState<
+    boolean | null
+  >(null);
   const [scheduledTasksExpanded, setScheduledTasksExpanded] = useState(true);
   const [artifactsExpanded, setArtifactsExpanded] = useState(true);
   const scheduledSectionRef = useRef<HTMLElement | null>(null);
@@ -296,6 +309,8 @@ export function EnvironmentPanel({
   useEffect(() => {
     pendingScheduledTaskFocusRef.current = null;
     scheduledTaskOpenerRefs.current.clear();
+    setAgentsSettledExpanded(null);
+    setTasksSettledExpanded(null);
   }, [scheduledTasksOwnerSessionId, workspaceCwd]);
   const hasVisibleScheduledCountdown =
     !hidden &&
@@ -547,6 +562,8 @@ export function EnvironmentPanel({
                   onOpenWorktrees={onOpenGitWorktrees}
                   onOpenLog={onOpenGitLog}
                   onOpenPrs={onOpenGitPrs}
+                  onCreateWorktreeBranch={onCreateWorktreeBranch}
+                  onHandoff={onHandoff}
                 >
                   <button
                     type="button"
@@ -592,42 +609,37 @@ export function EnvironmentPanel({
           }
         />
       )}
-      {items.includes('subagents') && agents.length > 0 && (
-        <section className={styles.section}>
-          <div className={styles.sectionHeaderRow}>
-            <button
-              type="button"
-              className={styles.sectionHeader}
-              aria-expanded={agentsExpanded}
-              onClick={() => setAgentsExpanded((expanded) => !expanded)}
-            >
-              <span>{t('environment.agents')}</span>
-              {!agentsExpanded && (
-                <ChevronRightIcon className="rtl:-scale-x-100" />
-              )}
-            </button>
-            {onOpenAgentWorkflow && (
-              <button
-                type="button"
-                className={styles.sectionAction}
-                aria-label={t('workflow.open')}
-                title={t('workflow.open')}
-                onClick={onOpenAgentWorkflow}
-              >
-                <NetworkIcon />
-              </button>
-            )}
-          </div>
-          {agentsExpanded && (
-            <ul className={styles.tasks}>
-              {agents.map((task, index) => (
-                <li key={task.id}>
-                  <button
-                    type="button"
-                    className={styles.task}
-                    disabled={!onOpenAgent}
-                    onClick={() => onOpenAgent?.(task)}
-                  >
+      {items.includes('subagents') &&
+        agents.length > 0 &&
+        (() => {
+          const showSettledDisclosure =
+            partitionedAgents.settled.length > 0 &&
+            partitionedAgents.defaultSettledCollapsed;
+          const settledOpen =
+            agentsSettledExpanded ?? !partitionedAgents.defaultSettledCollapsed;
+          const visibleDirectAgents = showSettledDisclosure
+            ? partitionedAgents.primary
+            : [...partitionedAgents.primary, ...partitionedAgents.settled];
+          const renderAgentRow = (task: EnvironmentAgentTask) => {
+            const name = agentDisplayName(task);
+            const agentIndex = agentOrderIndexById.get(task.id) ?? 0;
+            const displayLabel =
+              name && name.toLowerCase() !== 'agent'
+                ? name
+                : t('environment.unnamedAgent', { index: agentIndex + 1 });
+            const meta = formatTaskSecondaryMeta(task, t);
+            return (
+              <li key={task.id}>
+                <button
+                  type="button"
+                  className={taskStyles.task}
+                  data-running={
+                    isTaskInProgress(task.status) ? 'true' : undefined
+                  }
+                  disabled={!onOpenAgent}
+                  onClick={() => onOpenAgent?.(task)}
+                >
+                  <span className={taskStyles.taskBody}>
                     <span className={styles.taskLabel}>
                       {!isForkAgent(task) && (
                         <span
@@ -642,31 +654,131 @@ export function EnvironmentPanel({
                       {isForkAgent(task) && (
                         <span className={styles.agentTag}>fork</span>
                       )}
-                      <span className={styles.agentName}>
-                        {(() => {
-                          const name = agentDisplayName(task).trim();
-                          return name && name.toLowerCase() !== 'agent'
-                            ? name
-                            : t('environment.unnamedAgent', {
-                                index: index + 1,
-                              });
-                        })()}
+                      <span className={styles.agentName} title={displayLabel}>
+                        {displayLabel}
                       </span>
                     </span>
-                    <span
-                      className={styles.taskStatus}
-                      data-status={task.status}
-                    >
-                      {taskStatusIcon(task.status)}
-                      {t(taskStatusKey(task.status))}
+                    {meta && (
+                      <span
+                        className={
+                          isForkAgent(task)
+                            ? taskStyles.taskMeta
+                            : `${taskStyles.taskMeta} ${taskStyles.taskMetaIndented}`
+                        }
+                        title={meta}
+                      >
+                        {meta}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={taskStyles.taskStatus}
+                    data-status={task.status}
+                  >
+                    {taskStatusIcon(task.status)}
+                    {t(taskStatusKey(task.status))}
+                  </span>
+                </button>
+              </li>
+            );
+          };
+          return (
+            <section className={styles.section}>
+              <div className={styles.sectionHeaderRow}>
+                <button
+                  type="button"
+                  className={styles.sectionHeader}
+                  aria-expanded={agentsExpanded}
+                  onClick={() => setAgentsExpanded((expanded) => !expanded)}
+                >
+                  <span>{t('environment.agents')}</span>
+                  <span
+                    className={
+                      partitionedAgents.runningCount > 0
+                        ? taskStyles.sectionCountActive
+                        : taskStyles.sectionCount
+                    }
+                    data-testid="environment-agents-count"
+                  >
+                    <span aria-hidden="true">
+                      {partitionedAgents.runningCount > 0
+                        ? `${partitionedAgents.runningCount}/${partitionedAgents.totalCount}`
+                        : partitionedAgents.totalCount}
                     </span>
+                    <span className="sr-only">
+                      {partitionedAgents.runningCount > 0
+                        ? t('environment.tasksCountRunningAria', {
+                            running: partitionedAgents.runningCount,
+                            total: partitionedAgents.totalCount,
+                          })
+                        : t('environment.tasksCountTotalAria', {
+                            total: partitionedAgents.totalCount,
+                          })}
+                    </span>
+                  </span>
+                  {!agentsExpanded && (
+                    <ChevronRightIcon className="rtl:-scale-x-100" />
+                  )}
+                </button>
+                {onOpenAgentWorkflow && (
+                  <button
+                    type="button"
+                    className={styles.sectionAction}
+                    aria-label={t('workflow.open')}
+                    title={t('workflow.open')}
+                    onClick={onOpenAgentWorkflow}
+                  >
+                    <NetworkIcon />
                   </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
+                )}
+              </div>
+              {agentsExpanded && (
+                <>
+                  {visibleDirectAgents.length > 0 && (
+                    <ul className={styles.tasks}>
+                      {visibleDirectAgents.map((task) => renderAgentRow(task))}
+                    </ul>
+                  )}
+                  {showSettledDisclosure && (
+                    <div className={taskStyles.settledGroup}>
+                      <button
+                        type="button"
+                        className={taskStyles.settledToggle}
+                        data-testid="environment-agents-settled-toggle"
+                        data-expanded={settledOpen ? 'true' : 'false'}
+                        aria-expanded={settledOpen}
+                        aria-controls={
+                          settledOpen ? agentsSettledListId : undefined
+                        }
+                        onClick={() => setAgentsSettledExpanded(!settledOpen)}
+                      >
+                        <ChevronRightIcon
+                          className={`${taskStyles.settledChevron} rtl:-scale-x-100`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {t('environment.tasksSettledGroup', {
+                            count: partitionedAgents.settled.length,
+                          })}
+                        </span>
+                      </button>
+                      {settledOpen && (
+                        <ul
+                          id={agentsSettledListId}
+                          className={`${styles.tasks} ${taskStyles.settledList}`}
+                        >
+                          {partitionedAgents.settled.map((task) =>
+                            renderAgentRow(task),
+                          )}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          );
+        })()}
 
       {items.includes('subSessions') && subSessions.length > 0 && (
         <section className={styles.section}>
@@ -694,48 +806,137 @@ export function EnvironmentPanel({
         </section>
       )}
 
-      {items.includes('backgroundTasks') && backgroundTasks.length > 0 && (
-        <section className={styles.section}>
-          <button
-            type="button"
-            className={styles.sectionHeader}
-            aria-expanded={tasksExpanded}
-            onClick={() => setTasksExpanded((expanded) => !expanded)}
-          >
-            <span>{t('tasks.title')}</span>
-            {!tasksExpanded && (
-              <ChevronRightIcon className="rtl:-scale-x-100" />
-            )}
-          </button>
-          {tasksExpanded && (
-            <ul className={styles.tasks}>
-              {backgroundTasks.map((task) => (
-                <li key={`${task.kind}:${task.id}`}>
-                  <button
-                    type="button"
-                    className={styles.task}
-                    onClick={() => onOpenTask(task)}
-                  >
-                    <span className={styles.taskIcon}>{taskIcon(task)}</span>
+      {items.includes('backgroundTasks') &&
+        backgroundTasks.length > 0 &&
+        (() => {
+          const showSettledDisclosure =
+            partitionedTasks.settled.length > 0 &&
+            partitionedTasks.defaultSettledCollapsed;
+          const settledOpen =
+            tasksSettledExpanded ?? !partitionedTasks.defaultSettledCollapsed;
+          const visibleDirectTasks = showSettledDisclosure
+            ? partitionedTasks.primary
+            : [...partitionedTasks.primary, ...partitionedTasks.settled];
+          const renderTaskRow = (task: DaemonSessionTaskWithWorkflowStatus) => {
+            const displayLabel = formatTaskDisplayLabel(task);
+            const tooltip = formatTaskTooltip(task, displayLabel);
+            const meta = formatTaskSecondaryMeta(task, t);
+            return (
+              <li key={`${task.kind}:${task.id}`}>
+                <button
+                  type="button"
+                  className={taskStyles.task}
+                  data-running={
+                    isTaskInProgress(task.status) ? 'true' : undefined
+                  }
+                  onClick={() => onOpenTask(task)}
+                >
+                  <span className={taskStyles.taskIcon}>{taskIcon(task)}</span>
+                  <span className={taskStyles.taskBody}>
                     <span className={styles.taskLabel}>
-                      <span className={styles.taskName} title={taskLabel(task)}>
-                        {taskLabel(task)}
+                      <span className={styles.taskName} title={tooltip}>
+                        {displayLabel}
                       </span>
                     </span>
-                    <span
-                      className={styles.taskStatus}
-                      data-status={task.status}
-                    >
-                      {taskStatusIcon(task.status)}
-                      {t(taskStatusKey(task.status))}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
+                    {meta && (
+                      <span className={taskStyles.taskMeta} title={meta}>
+                        {meta}
+                      </span>
+                    )}
+                  </span>
+                  <span
+                    className={taskStyles.taskStatus}
+                    data-status={task.status}
+                  >
+                    {taskStatusIcon(task.status)}
+                    {t(taskStatusKey(task.status))}
+                  </span>
+                </button>
+              </li>
+            );
+          };
+          return (
+            <section className={styles.section}>
+              <button
+                type="button"
+                className={styles.sectionHeader}
+                aria-expanded={tasksExpanded}
+                onClick={() => setTasksExpanded((expanded) => !expanded)}
+              >
+                <span>{t('tasks.title')}</span>
+                <span
+                  className={
+                    partitionedTasks.runningCount > 0
+                      ? taskStyles.sectionCountActive
+                      : taskStyles.sectionCount
+                  }
+                  data-testid="environment-tasks-count"
+                >
+                  <span aria-hidden="true">
+                    {partitionedTasks.runningCount > 0
+                      ? `${partitionedTasks.runningCount}/${partitionedTasks.totalCount}`
+                      : partitionedTasks.totalCount}
+                  </span>
+                  <span className="sr-only">
+                    {partitionedTasks.runningCount > 0
+                      ? t('environment.tasksCountRunningAria', {
+                          running: partitionedTasks.runningCount,
+                          total: partitionedTasks.totalCount,
+                        })
+                      : t('environment.tasksCountTotalAria', {
+                          total: partitionedTasks.totalCount,
+                        })}
+                  </span>
+                </span>
+                {!tasksExpanded && (
+                  <ChevronRightIcon className="rtl:-scale-x-100" />
+                )}
+              </button>
+              {tasksExpanded && (
+                <>
+                  {visibleDirectTasks.length > 0 && (
+                    <ul className={styles.tasks}>
+                      {visibleDirectTasks.map(renderTaskRow)}
+                    </ul>
+                  )}
+                  {showSettledDisclosure && (
+                    <div className={taskStyles.settledGroup}>
+                      <button
+                        type="button"
+                        className={taskStyles.settledToggle}
+                        data-testid="environment-tasks-settled-toggle"
+                        data-expanded={settledOpen ? 'true' : 'false'}
+                        aria-expanded={settledOpen}
+                        aria-controls={
+                          settledOpen ? tasksSettledListId : undefined
+                        }
+                        onClick={() => setTasksSettledExpanded(!settledOpen)}
+                      >
+                        <ChevronRightIcon
+                          className={`${taskStyles.settledChevron} rtl:-scale-x-100`}
+                          aria-hidden="true"
+                        />
+                        <span>
+                          {t('environment.tasksSettledGroup', {
+                            count: partitionedTasks.settled.length,
+                          })}
+                        </span>
+                      </button>
+                      {settledOpen && (
+                        <ul
+                          id={tasksSettledListId}
+                          className={`${styles.tasks} ${taskStyles.settledList}`}
+                        >
+                          {partitionedTasks.settled.map(renderTaskRow)}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
+            </section>
+          );
+        })()}
 
       {items.includes('scheduledTasks') &&
         scheduledTasks &&
@@ -825,7 +1026,10 @@ export function EnvironmentPanel({
                         onClick={() => onOpenScheduledTask?.(entry)}
                         disabled={!onOpenScheduledTask}
                       >
-                        <span className={styles.taskIcon} aria-hidden="true">
+                        <span
+                          className={taskStyles.taskIcon}
+                          aria-hidden="true"
+                        >
                           {entry.scope === 'session' &&
                           entry.source === 'wakeup' ? (
                             <RefreshCwIcon />

@@ -9,9 +9,11 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   resolve: {
-    // Core, the bridge and settings are read from source, as in
-    // packages/cli/vitest.config.ts, so these tests need no build. A named
-    // core subpath comes before the wildcard, which would otherwise claim it.
+    // Core, the bridge, the SDK and settings are read from source, as in
+    // packages/cli/vitest.config.ts; the SDK's protocol package and the HTML
+    // templates come from their builds, as they do for the CLI's tests. A
+    // named core subpath comes before the wildcard, which would otherwise
+    // claim it.
     alias: [
       {
         find: '@qwen-code/qwen-code-core/subSessionConstants',
@@ -83,6 +85,43 @@ export default defineConfig({
       {
         find: /^@qwen-code\/qwen-code-core\/(.*)$/,
         replacement: `${path.resolve(__dirname, '../core/src')}/$1`,
+      },
+      // SDK subpaths from source, as tsconfig.json maps them. An entry also
+      // matches the paths under it, so a longer path comes before its prefix.
+      {
+        find: '@qwen-code/sdk/daemon/ui/transcript',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/ui/transcript.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/sdk/daemon/ui',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/ui/index.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/sdk/daemon/transcript',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/transcript.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/sdk/daemon/types',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/types.ts',
+        ),
+      },
+      {
+        find: '@qwen-code/sdk/daemon',
+        replacement: path.resolve(
+          __dirname,
+          '../sdk-typescript/src/daemon/index.ts',
+        ),
       },
       {
         find: /^@qwen-code\/settings\/(.*)$/,
@@ -174,12 +213,22 @@ export default defineConfig({
         'src/support/acp-integration/session/history-replay-page.ts',
         'src/support/acp-integration/session/history-replayer.ts',
         'src/support/acp-integration/session/types.ts',
+        'src/support/commands/review/lib/gh-auth-error.ts',
+        'src/support/commands/review/lib/gh-hostname.ts',
+        'src/support/commands/review/lib/gh-owner-repo.ts',
+        'src/support/commands/review/lib/git.ts',
+        'src/support/commands/review/lib/inert-text.ts',
+        'src/support/commands/review/lib/paths.ts',
+        'src/support/commands/review/lib/review-mount.ts',
+        'src/support/commands/review/lib/shell-quote.ts',
         'src/support/config/advisor-model.ts',
+        'src/support/config/agent-execution.ts',
         'src/support/config/approval-project-root.ts',
         'src/support/config/hook-approvals.ts',
         'src/support/config/mcpApprovals.ts',
         'src/support/config/mcpServers.ts',
         'src/support/config/normalizeDisabledTools.ts',
+        'src/support/config/sandboxConfig.ts',
         'src/support/external-agents/acp-subagent-executor.ts',
         'src/support/external-agents/codex-subagent-executor.ts',
         'src/support/i18n/index.ts',
@@ -192,12 +241,28 @@ export default defineConfig({
         'src/support/services/voice-model.ts',
         'src/support/services/voice-service.ts',
         'src/support/services/voice-transcriber.ts',
+        'src/support/ui/utils/export/collect.ts',
+        'src/support/ui/utils/export/export-transcript-document.ts',
+        'src/support/ui/utils/export/formatters/html.ts',
+        'src/support/ui/utils/export/formatters/json.ts',
+        'src/support/ui/utils/export/formatters/jsonl.ts',
+        'src/support/ui/utils/export/formatters/markdown.ts',
+        'src/support/ui/utils/export/html-script-data.ts',
+        'src/support/ui/utils/export/index.ts',
+        'src/support/ui/utils/export/markdown-document-policy.ts',
+        'src/support/ui/utils/export/normalize.ts',
+        'src/support/ui/utils/export/types.ts',
+        'src/support/ui/utils/export/utils.ts',
         'src/support/ui/utils/history-gap-notice.ts',
+        'src/support/utils/chat-record-tool-call-id.ts',
         'src/support/utils/container-installation.ts',
+        'src/support/utils/container-policy.ts',
         'src/support/utils/json-string-byte-projection.ts',
+        'src/support/utils/paths.ts',
         'src/support/utils/resolvePath.ts',
         'src/support/utils/runBudget.ts',
         'src/support/utils/terminal-text.ts',
+        'src/support/utils/truncatedDiffPreview.ts',
       ],
       reporter: [
         ['text', { file: 'full-text-summary.txt' }],

@@ -2197,13 +2197,14 @@ export class HookRunner {
       output = this.buildMissingCommandOutput(eventName, hookConfig, '');
     }
 
-    // Stop and PreCompact consumers receive the output decision without the
-    // process result.
+    // Stop, PreCompact and UserPromptSubmit consumers receive the output
+    // decision without the process result.
     if (
       isBlockingError &&
       (eventName === HookEventName.Stop ||
         eventName === HookEventName.SubagentStop ||
-        eventName === HookEventName.PreCompact) &&
+        eventName === HookEventName.PreCompact ||
+        eventName === HookEventName.UserPromptSubmit) &&
       output?.decision !== 'block' &&
       output?.decision !== 'deny'
     ) {

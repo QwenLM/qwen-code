@@ -1,0 +1,159 @@
+.wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--muted);
+  font-size: var(--web-shell-text-2xs, 11px);
+  color: var(--muted-foreground);
+}
+
+.metricsRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.metricsList {
+  display: flex;
+  align-items: center;
+  gap: 6px 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.blockingBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-weight: 600;
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 15%, transparent);
+  white-space: nowrap;
+}
+
+.locateButton {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(--web-shell-text-2xs, 11px);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.locateButton:hover {
+  background: var(--accent);
+}
+
+.locateButton:focus-visible,
+.abandonButton:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--ring, var(--border)) 70%, transparent);
+}
+
+.activityRow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--muted-foreground);
+}
+
+.activityIcon {
+  flex: 0 0 auto;
+  color: var(--warning-color);
+}
+
+.activityText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pausedCallout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warning-color) 38%, var(--border));
+  background: color-mix(in srgb, var(--warning-color) 10%, var(--background));
+  color: var(--foreground);
+}
+
+.pausedMessage {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+
+.pausedIcon {
+  flex: 0 0 auto;
+  margin-top: 1px;
+  color: var(--warning-color);
+}
+
+.pausedText {
+  min-width: 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.pausedLabel {
+  font-weight: 600;
+}
+
+.abandonButton {
+  flex: 0 0 auto;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--error-color) 42%, var(--border));
+  background: var(--background);
+  color: var(--error-color);
+  font: inherit;
+  font-size: var(--web-shell-text-2xs, 11px);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.abandonButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--error-color) 10%, var(--background));
+}
+
+.abandonButton:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.abandonError {
+  flex: 1 0 100%;
+  color: var(--error-color);
+  font-size: var(--web-shell-text-2xs, 11px);
+}

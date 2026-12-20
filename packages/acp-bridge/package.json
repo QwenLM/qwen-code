@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/acp-bridge",
   "private": true,
-  "version": "0.30.6",
+  "version": "0.30.8",
   "description": "Shared ACP bridge core (createHttpAcpBridge factory, BridgeClient, defaultSpawnChannelFactory, BridgeFileSystem injection seam) + primitives (EventBus, AcpChannel, in-memory channel, PermissionMediator interface) used by qwen serve, channels, IDE, TUI, and remote-control adapters.",
   "repository": {
     "type": "git",
@@ -167,6 +167,10 @@
     "./sharedSessionReaper": {
       "types": "./dist/shared-session-reaper.d.ts",
       "import": "./dist/shared-session-reaper.js"
+    },
+    "./sessionAttachTuning": {
+      "types": "./dist/session-attach-tuning.d.ts",
+      "import": "./dist/session-attach-tuning.js"
     },
     "./package.json": "./package.json"
   },

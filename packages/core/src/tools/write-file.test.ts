@@ -779,7 +779,33 @@ describe('WriteFileTool', () => {
         path.join(tempDir, 'outside.html'),
         html('Outside'),
       );
-      expectNotRecorded(result, false);
+      expectNotRecorded(result, true);
+      expect(result.llmContent).toContain(
+        'not registered as a session artifact',
+      );
+      expect(result.llmContent).toContain('outside the current workspace');
+    });
+
+    it('keeps intentional external writes quiet', async () => {
+      const disabled = await run(
+        path.join(tempDir, 'disabled.html'),
+        html('Disabled'),
+      );
+      const intermediate = await writeArtifact(
+        path.join(tempDir, 'scratch.html'),
+        html('Scratch'),
+        { record_as_artifact: false },
+      );
+      const source = await writeArtifact(
+        path.join(tempDir, 'source.ts'),
+        'export const n = 1;',
+      );
+      for (const result of [disabled, intermediate, source]) {
+        expectNotRecorded(result, true);
+        expect(result.llmContent).not.toContain(
+          'not registered as a session artifact',
+        );
+      }
     });
 
     it('records workspace-root-relative path inside a worktree', async () => {

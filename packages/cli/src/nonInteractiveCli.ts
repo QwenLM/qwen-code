@@ -107,7 +107,6 @@ import type { ControlService } from './nonInteractive/control/ControlService.js'
 import { ModSession, type ModTurn } from './services/mod-session.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
-import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import {
   finishTurnTiming,
   getActiveTurnTiming,
@@ -2251,7 +2250,6 @@ export async function runNonInteractive(
       // the validation retry counts a retry loop builds across rounds.
       const validationRetryCounts = new Map<string, number>();
 
-      logAgentLoopEntry(config, 'headless');
       type SharedLoopScope = {
         maxRounds?: number;
         runtimeView?: RuntimeContentGeneratorView;
@@ -2361,7 +2359,6 @@ export async function runNonInteractive(
         return runAgentLoop({
           client: llmClient,
           config,
-          useEventBus: config.isEventBusAgentLoopEnabled?.('headless') === true,
           // Finite headless tool budgets (including 0) cap actual executions,
           // so a speculative start cannot be undone by dropping it later.
           streamingToolDispatch:
@@ -2426,7 +2423,8 @@ export async function runNonInteractive(
               }
               if (
                 event.type === LlmEventType.ChatCompressed &&
-                event.value?.triggerReason === 'repetitive_tool_calls' &&
+                (event.value?.triggerReason === 'repetitive_tool_calls' ||
+                  event.value?.triggerReason === 'stalled_tool_calls') &&
                 outputFormat === OutputFormat.TEXT
               ) {
                 const orig = event.value.originalTokenCountIsEstimated
@@ -2436,7 +2434,9 @@ export async function runNonInteractive(
                   ? `~${event.value.newTokenCount}`
                   : String(event.value.newTokenCount);
                 process.stderr.write(
-                  `Session was rejected for repetitive tool calls and was automatically compacted to recover (${orig} to ${next} tokens).\n`,
+                  event.value.triggerReason === 'stalled_tool_calls'
+                    ? `Repeated tool calls made no progress. Session automatically compacted (${orig} to ${next} tokens).\n`
+                    : `Session was rejected for repetitive tool calls and was automatically compacted to recover (${orig} to ${next} tokens).\n`,
                 );
               }
               if (

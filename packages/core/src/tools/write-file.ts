@@ -727,6 +727,11 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       }
       const artifact = buildWorkspaceArtifactCandidate(this.config, file_path, {
         recordAsArtifact: this.params.record_as_artifact,
+        onOutsideWorkspace: () => {
+          llmSuccessMessageParts.push(
+            'This file was not registered as a session artifact because it is outside the current workspace. If a session artifact is needed, write the intended output inside the current workspace.',
+          );
+        },
         sizeBytes: postWriteSizeBytes,
       });
       if (artifact && !artifact.updateOnly) {
@@ -819,7 +824,7 @@ class WriteFileToolInvocation extends BaseToolInvocation<
 }
 
 export const WRITE_FILE_ARTIFACT_DESCRIPTION =
-  'By default, HTML, PDF, images, notebooks, office documents, CSV, Markdown, JSON, SQL, and Python files are automatically registered as session artifacts. Files under .qwen/tmp/ are not registered. Delete intermediates when done.';
+  'By default, HTML, PDF, images, notebooks, office documents, CSV, Markdown, JSON, SQL, and Python files are automatically registered as session artifacts only inside the current workspace. Files under .qwen/tmp/ are not registered. Delete intermediates when done.';
 
 /**
  * Implementation of the WriteFile tool logic
