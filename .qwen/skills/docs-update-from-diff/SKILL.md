@@ -1,10 +1,6 @@
 ---
 name: docs-update-from-diff
-description: Review local code changes with git diff and update the official
-  docs under docs/ to match. Use when the user asks to document current
-  uncommitted work, sync docs with local changes, update docs after a feature or
-  refactor, or when phrases like "git diff", "local changes", "update docs", or
-  "official docs" appear.
+description: Update official docs to match local changes in git diff.
 ---
 
 # Docs Update From Diff

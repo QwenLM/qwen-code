@@ -1,6 +1,6 @@
 ---
 name: prepare-pr
-description: Prepare GitHub pull request title and body files from the current branch diff, especially for non-interactive CI/autofix flows that must follow the repository PR template without pushing or creating the PR.
+description: Draft PR title and body files from the branch diff without pushing or opening a PR.
 argument-hint: '<output-dir> [issue-number]'
 allowedTools:
   - read_file

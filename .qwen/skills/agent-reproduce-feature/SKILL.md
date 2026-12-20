@@ -1,6 +1,6 @@
 ---
 name: agent-reproduce-feature
-description: Use when reproducing an existing Codex or Claude Code feature in Qwen Code or another agent CLI by choosing a reference agent, capturing HTTP request bodies, prompts, tool/function schemas, terminal output, and then implementing the matching behavior in the target repo.
+description: Trace and reproduce a Codex or Claude Code feature in another agent CLI.
 ---
 
 # Agent Reproduce Feature
