@@ -768,4 +768,52 @@ describe('ManagedLocalOpsCard', () => {
       vi.useRealTimers();
     }
   });
+
+  it('clears the derived lease-takeover issue when the countdown expires while refresh is paused', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-15T00:00:20.000Z'));
+    let fetchCalls = 0;
+    const request = vi.fn(async () => {
+      fetchCalls += 1;
+      return new Response(JSON.stringify(makeStatus()), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <ManagedLocalOpsCard request={request} standalone />
+        </I18nProvider>,
+      );
+    });
+    expect(fetchCalls).toBe(1);
+    expect(
+      container.querySelector(
+        '[data-managed-local-issue="managed_local_takeover_settling"]',
+      ),
+    ).not.toBeNull();
+
+    const pauseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-managed-local-pause-toggle="true"]',
+    )!;
+    await act(async () => {
+      pauseBtn.click();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(41_000);
+    });
+
+    expect(fetchCalls).toBe(1);
+    expect(
+      container.querySelector('[data-managed-local-ops-takeover="settling"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector(
+        '[data-managed-local-issue="managed_local_takeover_settling"]',
+      ),
+    ).toBeNull();
+    expect(container.textContent).toContain('Steady');
+  });
 });

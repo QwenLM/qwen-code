@@ -34,6 +34,23 @@ export const MANAGED_START_READY_TIMEOUT_MS = 120_000;
 export const MANAGED_STOP_TIMEOUT_MS = 75_000;
 export const DAEMON_DETAIL_AUTH_REQUIRED =
   'auth required; set QWEN_SERVER_TOKEN';
+export const DAEMON_DETAIL_INVALID_TOKEN =
+  'invalid bearer token; cannot be sent as an HTTP header';
+
+export function buildDaemonDetailHeaders(
+  token: string | undefined,
+): Record<string, string> | string | undefined {
+  if (!token) return undefined;
+  const headers = { Authorization: `Bearer ${token}` };
+  try {
+    // Validate with the implementation fetch uses; its error message echoes
+    // the header value, which would leak a malformed token into CLI output.
+    new Headers(headers);
+  } catch {
+    return DAEMON_DETAIL_INVALID_TOKEN;
+  }
+  return headers;
+}
 
 export type DaemonLogSource = 'daemon' | 'server' | 'harness';
 export type ManagedDaemonLogSource = Exclude<DaemonLogSource, 'daemon'>;
@@ -655,31 +672,140 @@ async function readBoundedText(
   return { ok: true, text: Buffer.concat(chunks).toString('utf8') };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isOptionalFiniteNumber(value: unknown): boolean {
+  return value === undefined || isFiniteNumber(value);
+}
+
+function hasFiniteNumbers(value: unknown, fields: readonly string[]): boolean {
+  return (
+    isRecord(value) && fields.every((field) => isFiniteNumber(value[field]))
+  );
+}
+
+function isOptionalRecord(
+  value: unknown,
+): value is Record<string, unknown> | undefined {
+  return value === undefined || isRecord(value);
+}
+
 function isManagedLocalOpsStatus(
   value: unknown,
 ): value is ManagedLocalOpsStatusResponse {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const obj = value as Record<string, unknown>;
-  if (obj['schemaVersion'] !== 1) return false;
+  if (!isRecord(value)) return false;
+  if (value['schemaVersion'] !== 1) return false;
   if (
-    obj['overallStatus'] !== 'ok' &&
-    obj['overallStatus'] !== 'degraded' &&
-    obj['overallStatus'] !== 'error'
+    value['overallStatus'] !== 'ok' &&
+    value['overallStatus'] !== 'degraded' &&
+    value['overallStatus'] !== 'error'
   ) {
     return false;
   }
-  const java = obj['java'];
-  const harness = obj['harness'];
-  return Boolean(
-    java &&
-      typeof java === 'object' &&
-      !Array.isArray(java) &&
-      typeof (java as Record<string, unknown>)['status'] === 'string' &&
-      harness &&
-      typeof harness === 'object' &&
-      !Array.isArray(harness) &&
-      typeof (harness as Record<string, unknown>)['status'] === 'string',
-  );
+  const java = value['java'];
+  const harness = value['harness'];
+  if (
+    !isRecord(java) ||
+    typeof java['status'] !== 'string' ||
+    !isRecord(harness) ||
+    typeof harness['status'] !== 'string'
+  ) {
+    return false;
+  }
+
+  const runtime = value['runtime'];
+  if (!isOptionalRecord(runtime)) return false;
+  if (runtime && !isOptionalFiniteNumber(runtime['totalManagedRssBytes'])) {
+    return false;
+  }
+
+  const controlPlane = value['controlPlane'];
+  if (!isOptionalRecord(controlPlane)) return false;
+  if (controlPlane) {
+    if (
+      controlPlane['workloadUnavailable'] !== undefined &&
+      typeof controlPlane['workloadUnavailable'] !== 'boolean'
+    ) {
+      return false;
+    }
+    if (
+      controlPlane['sessions'] !== undefined &&
+      !hasFiniteNumbers(controlPlane['sessions'], ['active', 'harnessPlaced'])
+    ) {
+      return false;
+    }
+    if (
+      controlPlane['turns'] !== undefined &&
+      !hasFiniteNumbers(controlPlane['turns'], [
+        'active',
+        'actionParked',
+        'recoveryBlocked',
+      ])
+    ) {
+      return false;
+    }
+    if (
+      !isOptionalFiniteNumber(controlPlane['pendingActions']) ||
+      !isOptionalFiniteNumber(controlPlane['recoveryBlockedHeads'])
+    ) {
+      return false;
+    }
+    if (
+      controlPlane['claimBacklog'] !== undefined &&
+      !hasFiniteNumbers(controlPlane['claimBacklog'], ['count', 'oldestAgeMs'])
+    ) {
+      return false;
+    }
+    if (controlPlane['jvm'] !== undefined) {
+      const jvm = controlPlane['jvm'];
+      if (
+        !isRecord(jvm) ||
+        !isFiniteNumber(jvm['heapUsedBytes']) ||
+        !(jvm['heapMaxBytes'] === null || isFiniteNumber(jvm['heapMaxBytes']))
+      ) {
+        return false;
+      }
+    }
+    if (
+      controlPlane['dataSource'] !== undefined &&
+      !hasFiniteNumbers(controlPlane['dataSource'], [
+        'active',
+        'maxActive',
+        'waitThreads',
+        'connectErrors',
+      ])
+    ) {
+      return false;
+    }
+  }
+
+  const workers = value['workers'];
+  if (
+    workers !== undefined &&
+    !hasFiniteNumbers(workers, ['total', 'alive', 'stale'])
+  ) {
+    return false;
+  }
+
+  const takeover = value['takeover'];
+  if (takeover !== undefined) {
+    if (
+      !isRecord(takeover) ||
+      (takeover['phase'] !== 'settling' && takeover['phase'] !== 'steady') ||
+      typeof takeover['leaseTakeoverActive'] !== 'boolean' ||
+      !isFiniteNumber(takeover['leaseTakeoverRemainingMs'])
+    ) {
+      return false;
+    }
+  }
+
+  return true;
 }
 
 /**
@@ -701,13 +827,15 @@ export async function fetchManagedLocalOpsDetail(
   if (token && !allowToken) {
     return 'listener identity unverified; not sending QWEN_SERVER_TOKEN';
   }
+  const headers = buildDaemonDetailHeaders(token);
+  if (typeof headers === 'string') return headers;
   try {
     const response = await fetchImpl(
       new URL('/managed/local/ops/status', record.url),
       {
         signal: AbortSignal.timeout(timeoutMs),
         redirect: 'manual',
-        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        ...(headers ? { headers } : {}),
       },
     );
     if (response.status === 404) {

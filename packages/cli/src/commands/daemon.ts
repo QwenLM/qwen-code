@@ -57,6 +57,7 @@ import {
   MANAGED_START_READY_TIMEOUT_MS,
   MANAGED_START_TIMEOUT_MS,
   MANAGED_STOP_TIMEOUT_MS,
+  buildDaemonDetailHeaders,
   buildManagedLocalRestartPlan,
   fetchManagedLocalOpsDetail,
   findConflictingManagedDaemon,
@@ -409,13 +410,15 @@ export async function fetchDaemonDetail(
   if (token && !allowToken) {
     return 'listener identity unverified; not sending QWEN_SERVER_TOKEN';
   }
+  const headers = buildDaemonDetailHeaders(token);
+  if (typeof headers === 'string') return headers;
   try {
     const response = await fetch(
       new URL('/daemon/status?detail=summary', record.url),
       {
         signal: AbortSignal.timeout(DETAIL_TIMEOUT_MS),
         redirect: 'manual',
-        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        ...(headers ? { headers } : {}),
       },
     );
     if (response.status === 401 || response.status === 403) {

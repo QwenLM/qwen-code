@@ -217,16 +217,6 @@ function ManagedLocalOpsCardBody({
     );
   }, [status, error, flashDiagnosticsCopied]);
 
-  const standaloneIssues = useMemo(
-    () =>
-      standalone
-        ? deriveManagedLocalOpsIssues(status, error).filter(
-            (issue) => issue.code !== 'managed_local_ops_fetch_failed',
-          )
-        : [],
-    [standalone, status, error],
-  );
-
   const logsAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -287,6 +277,16 @@ function ManagedLocalOpsCardBody({
   }, [status, statusLoadedAt, nowTick]);
 
   const liveTakeoverActive = liveTakeoverRemainingMs > 0;
+
+  const standaloneIssues = useMemo(
+    () =>
+      standalone
+        ? deriveManagedLocalOpsIssues(status, error, false, {
+            takeoverRemainingMs: liveTakeoverRemainingMs,
+          }).filter((issue) => issue.code !== 'managed_local_ops_fetch_failed')
+        : [],
+    [standalone, status, error, liveTakeoverRemainingMs],
+  );
 
   useEffect(() => {
     if (!liveTakeoverActive) return undefined;

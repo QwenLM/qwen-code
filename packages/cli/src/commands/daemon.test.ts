@@ -69,6 +69,7 @@ import {
   type DaemonRestartDeps,
   type DaemonRestartPlan,
 } from './daemon.js';
+import { DAEMON_DETAIL_INVALID_TOKEN } from './daemon-managed.js';
 import {
   readDaemonToken,
   writeDaemonDiscovery,
@@ -1282,6 +1283,22 @@ describe('qwen daemon command', () => {
       await expect(fetchDaemonDetail(entry(4170).record, true)).resolves.toBe(
         'status endpoint returned HTTP 500',
       );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('does not echo an invalid bearer token from header construction', async () => {
+    const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const bearer = { ...entry(4170).record, auth: 'bearer' as const };
+    const token = 'leaky-token-HEAD-6d81\nleaky-SECRET-TAIL-a204';
+    try {
+      const result = await fetchDaemonDetail(bearer, true, token);
+      expect(result).toBe(DAEMON_DETAIL_INVALID_TOKEN);
+      expect(result).not.toContain('leaky-token-HEAD-6d81');
+      expect(result).not.toContain('leaky-SECRET-TAIL-a204');
+      expect(fetchMock).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }

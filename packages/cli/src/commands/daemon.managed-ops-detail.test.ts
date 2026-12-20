@@ -6,6 +6,7 @@
 
 import {
   createServer as createHttpServer,
+  type RequestListener,
   type Server as HttpServer,
 } from 'node:http';
 import * as fsp from 'node:fs/promises';
@@ -35,6 +36,30 @@ function listenOnEphemeralPort(server: HttpServer): Promise<number> {
 
 function closeServer(server: HttpServer): Promise<void> {
   return new Promise((resolve) => server.close(() => resolve()));
+}
+
+function makeRecord(port: number): DaemonDiscoveryRecord {
+  return {
+    v: 1,
+    pid: process.pid,
+    port,
+    hostname: '127.0.0.1',
+    url: `http://127.0.0.1:${port}`,
+    workspaces: ['/tmp/ws'],
+    startupWorkspaces: ['/tmp/ws'],
+    primaryWorkspace: '/tmp/ws',
+    startedAt: new Date(
+      processStartTime(process.pid) ?? Date.now(),
+    ).toISOString(),
+    auth: 'bearer',
+    web: true,
+    requireAuth: true,
+    logPath: '/tmp/daemon.log',
+    managedLocal: {
+      enabled: true,
+      dataDirectory: '/tmp/managed-local-data',
+    },
+  };
 }
 
 async function runDaemonCli(args: string[]): Promise<string> {
@@ -335,5 +360,155 @@ describe('daemon status --detail managed-local ops integration', () => {
     ).toBe('degraded');
     expect(legacyRow?.['managedOps']).toBeUndefined();
     expect(plainRow?.['managedOps']).toBeUndefined();
+  });
+
+  it('does not leak a malformed bearer token into text or --json detail output', async () => {
+    const runtimeDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-daemon-managed-ops-'),
+    );
+    tempDirs.push(runtimeDir);
+    process.env['QWEN_RUNTIME_DIR'] = runtimeDir;
+    const tokenHead = 'leaky-token-HEAD-f9e2';
+    const tokenTail = 'leaky-SECRET-TAIL-4c71';
+    process.env['QWEN_SERVER_TOKEN'] = `${tokenHead}\n${tokenTail}`;
+
+    const requestedPaths: string[] = [];
+    const server = createHttpServer((req, res) => {
+      requestedPaths.push(req.url ?? '');
+      if (req.url === '/health') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    servers.push(server);
+    const port = await listenOnEphemeralPort(server);
+    writeDaemonDiscovery(makeRecord(port));
+
+    const expected = 'invalid bearer token; cannot be sent as an HTTP header';
+    const textOut = await runDaemonCli(['daemon', 'status', '--detail']);
+    expect(textOut).toContain(
+      `qwen daemon: port ${port}: detail unavailable: ${expected}`,
+    );
+    expect(textOut).toContain(
+      `qwen daemon: port ${port}: managed detail unavailable: ${expected}`,
+    );
+    expect(textOut).not.toContain(tokenHead);
+    expect(textOut).not.toContain(tokenTail);
+
+    const jsonOut = await runDaemonCli([
+      'daemon',
+      'status',
+      '--detail',
+      '--json',
+    ]);
+    expect(jsonOut).not.toContain(tokenHead);
+    expect(jsonOut).not.toContain(tokenTail);
+    const row = JSON.parse(jsonOut.trim()) as Record<string, unknown>;
+    expect(row['detail']).toBe(expected);
+    expect(row['managedOps']).toBe(expected);
+    expect(
+      requestedPaths.every((requestPath) => requestPath === '/health'),
+    ).toBe(true);
+  });
+
+  it('marks only a malformed managed snapshot unavailable and still prints later instances', async () => {
+    const runtimeDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-daemon-managed-ops-'),
+    );
+    tempDirs.push(runtimeDir);
+    process.env['QWEN_RUNTIME_DIR'] = runtimeDir;
+    process.env['QWEN_SERVER_TOKEN'] = 'ops-detail-token';
+
+    let malformedPort = -1;
+    const handler: RequestListener = (req, res) => {
+      if (req.url === '/health') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ status: 'ok' }));
+        return;
+      }
+      if (req.url?.startsWith('/daemon/status')) {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            v: 1,
+            status: 'ok',
+            daemon: { qwenCodeVersion: '0.30.8', uptimeMs: 5_000 },
+            issues: [],
+          }),
+        );
+        return;
+      }
+      if (req.url === '/managed/local/ops/status') {
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify(
+            req.socket.localPort === malformedPort
+              ? {
+                  schemaVersion: 1,
+                  overallStatus: 'degraded',
+                  java: { status: 'up' },
+                  harness: { status: 'ok' },
+                  controlPlane: {
+                    sessions: {
+                      active: '3\nqwen daemon: forged',
+                      harnessPlaced: 1,
+                    },
+                  },
+                }
+              : {
+                  schemaVersion: 1,
+                  overallStatus: 'ok',
+                  java: { status: 'up', actuatorStatus: 'UP' },
+                  harness: { status: 'ok', state: 'ACCEPTING' },
+                },
+          ),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    };
+    const serverA = createHttpServer(handler);
+    const serverB = createHttpServer(handler);
+    servers.push(serverA, serverB);
+    const [portA, portB] = await Promise.all([
+      listenOnEphemeralPort(serverA),
+      listenOnEphemeralPort(serverB),
+    ]);
+    malformedPort = Math.min(portA, portB);
+    const healthyPort = Math.max(portA, portB);
+    writeDaemonDiscovery(makeRecord(portA));
+    writeDaemonDiscovery(makeRecord(portB));
+
+    const textOut = await runDaemonCli(['daemon', 'status', '--detail']);
+    expect(textOut).toContain(
+      `qwen daemon: port ${malformedPort}: managed detail unavailable: invalid managed ops status response`,
+    );
+    expect(textOut).not.toContain('qwen daemon: forged');
+    expect(textOut).toContain(
+      `qwen daemon: port ${healthyPort}: managed=ok java=up(UP) harness=ok(ACCEPTING)`,
+    );
+
+    const jsonOut = await runDaemonCli([
+      'daemon',
+      'status',
+      '--detail',
+      '--json',
+    ]);
+    const rows = jsonOut
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const malformedRow = rows.find((row) => row['port'] === malformedPort);
+    const healthyRow = rows.find((row) => row['port'] === healthyPort);
+    expect(malformedRow?.['managedOps']).toBe(
+      'invalid managed ops status response',
+    );
+    expect(healthyRow?.['managedOps']).toMatchObject({
+      overallStatus: 'ok',
+    });
   });
 });

@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   DAEMON_DETAIL_AUTH_REQUIRED,
+  DAEMON_DETAIL_INVALID_TOKEN,
   MANAGED_STOP_TIMEOUT_MS,
   buildManagedLocalRestartPlan,
   canonicalizeManagedDataDirForMatch,
@@ -710,6 +711,107 @@ describe('daemon-managed helpers', () => {
       expect(result).toBe(
         'listener identity unverified; not sending QWEN_SERVER_TOKEN',
       );
+    });
+
+    it('rejects a malformed bearer token before fetching without echoing it', async () => {
+      const token = 'leaky-token-HEAD-f9e2\nleaky-SECRET-TAIL-4c71';
+      let called = false;
+      const result = await fetchManagedLocalOpsDetail(
+        makeManagedRecord(),
+        true,
+        token,
+        1_500,
+        async () => {
+          called = true;
+          return new Response('{}', { status: 200 });
+        },
+      );
+      expect(called).toBe(false);
+      expect(result).toBe(DAEMON_DETAIL_INVALID_TOKEN);
+      expect(String(result)).not.toContain('leaky-token-HEAD-f9e2');
+      expect(String(result)).not.toContain('leaky-SECRET-TAIL-4c71');
+    });
+
+    it('rejects malformed numeric fields used by the summary', async () => {
+      const base = makeOpsPayload();
+      const malformed: Array<Record<string, unknown>> = [
+        {
+          ...base,
+          controlPlane: {
+            sessions: { active: '3\nforged', harnessPlaced: 1 },
+          },
+        },
+        {
+          ...base,
+          controlPlane: {
+            turns: { active: 1, actionParked: {}, recoveryBlocked: 0 },
+          },
+        },
+        {
+          ...base,
+          controlPlane: { workloadUnavailable: 'yes' },
+        },
+        {
+          ...base,
+          controlPlane: { pendingActions: '1' },
+        },
+        {
+          ...base,
+          controlPlane: { recoveryBlockedHeads: {} },
+        },
+        {
+          ...base,
+          controlPlane: {
+            claimBacklog: { count: 1, oldestAgeMs: '25' },
+          },
+        },
+        {
+          ...base,
+          controlPlane: {
+            jvm: { heapUsedBytes: '1', heapMaxBytes: 2 },
+          },
+        },
+        {
+          ...base,
+          controlPlane: {
+            jvm: { heapUsedBytes: 1, heapMaxBytes: '2' },
+          },
+        },
+        {
+          ...base,
+          controlPlane: {
+            dataSource: {
+              active: 1,
+              maxActive: 2,
+              waitThreads: 0,
+              connectErrors: '1',
+            },
+          },
+        },
+        {
+          ...base,
+          runtime: { totalManagedRssBytes: '768' },
+        },
+        {
+          ...base,
+          workers: { ...base.workers, total: '2' },
+        },
+        {
+          ...base,
+          takeover: { ...base.takeover, leaseTakeoverRemainingMs: '40' },
+        },
+      ];
+      for (const payload of malformed) {
+        await expect(
+          fetchManagedLocalOpsDetail(
+            makeManagedRecord(),
+            true,
+            'tok',
+            1_500,
+            async () => new Response(JSON.stringify(payload), { status: 200 }),
+          ),
+        ).resolves.toBe('invalid managed ops status response');
+      }
     });
 
     it('returns undefined on 404, auth-required on 401/403, and rejects oversized or malformed bodies', async () => {
