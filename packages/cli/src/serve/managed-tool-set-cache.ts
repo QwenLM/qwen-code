@@ -276,6 +276,11 @@ export class ManagedToolSetCache {
         todoWriteEnabled: true,
         artifactRecordingSupported: false,
       });
+      // Managed workers run no agent loop to consume active todo reminders;
+      // keep reminder mutators as no-ops on cached worker Configs so repeated
+      // todo_write calls across turns do not retain per-prompt map entries.
+      built.setActiveTodoReminder = () => {};
+      built.recordActiveTodoPlanWriter = () => {};
       registerSessionProjectDir(sessionId, built.storage.getProjectDir());
       return built;
     });

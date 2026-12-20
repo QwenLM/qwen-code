@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
@@ -20,6 +21,7 @@ import { ShellTool } from '@qwen-code/qwen-code-core/tools/shell.js';
 import { TodoWriteTool } from '@qwen-code/qwen-code-core/tools/todoWrite.js';
 import { WebFetchTool } from '@qwen-code/qwen-code-core/tools/web-fetch.js';
 import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
+import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import {
   getSessionModel,
   getSessionProjectDir,
@@ -609,30 +611,64 @@ describe('ManagedToolSetCache', () => {
     expect(String(shell2.llmContent)).toContain(`run2:${sessionId}`);
     expect(String(shell2.llmContent)).not.toContain('run1:');
 
-    // 6. TodoWriteTool: consecutive updates overwrite cleanly on disk.
+    // 6. TodoWriteTool: consecutive updates overwrite cleanly on disk without
+    // accumulating per-prompt reminder maps on the cached worker Config.
     const todoTool = toolSet.tools.get(TodoWriteTool.Name) as TodoWriteTool;
+    const sessionIdSpy = vi.spyOn(Config.prototype, 'getSessionId');
     const todoFile = path.join(
       Storage.getRuntimeBaseDir(),
       'todos',
       `${sessionId}.json`,
     );
     try {
-      const todo1 = await todoTool.buildAndExecute(
-        {
-          todos: [{ id: 't1', content: 'first task', status: 'in_progress' }],
-        },
-        controller.signal,
+      for (let turn = 0; turn < 20; turn += 1) {
+        const res = await sessionIdContext.run(sessionId, () =>
+          promptIdContext.run(`prompt-turn-${turn}`, () =>
+            todoTool.buildAndExecute(
+              {
+                todos: [
+                  {
+                    id: `t-${turn}`,
+                    content: `task ${turn}`,
+                    status: 'in_progress',
+                  },
+                ],
+              },
+              controller.signal,
+            ),
+          ),
+        );
+        expect(String(res.llmContent)).toContain(`task ${turn}`);
+      }
+      const observedConfig = sessionIdSpy.mock.contexts[0] as
+        | Config
+        | undefined;
+      expect(observedConfig).toBeDefined();
+      const internal = observedConfig as unknown as {
+        activeTodoReminders?: Map<string, string>;
+        activeTodoReminderTurns?: Map<string, number>;
+        activeTodoPlanWriterOwner?: string;
+      };
+      expect(internal.activeTodoReminders?.size ?? 0).toBe(0);
+      expect(internal.activeTodoReminderTurns?.size ?? 0).toBe(0);
+      expect(internal.activeTodoPlanWriterOwner).toBeUndefined();
+
+      const todo2 = await sessionIdContext.run(sessionId, () =>
+        promptIdContext.run('prompt-final', () =>
+          todoTool.buildAndExecute(
+            {
+              todos: [
+                { id: 't-done', content: 'final task', status: 'completed' },
+              ],
+            },
+            controller.signal,
+          ),
+        ),
       );
-      expect(String(todo1.llmContent)).toContain('first task');
-      const todo2 = await todoTool.buildAndExecute(
-        {
-          todos: [{ id: 't2', content: 'second task', status: 'completed' }],
-        },
-        controller.signal,
-      );
-      expect(String(todo2.llmContent)).toContain('second task');
-      expect(String(todo2.llmContent)).not.toContain('first task');
+      expect(String(todo2.llmContent)).toContain('final task');
+      expect(String(todo2.llmContent)).not.toContain('task 19');
     } finally {
+      sessionIdSpy.mockRestore();
       fs.rmSync(todoFile, { force: true });
     }
 

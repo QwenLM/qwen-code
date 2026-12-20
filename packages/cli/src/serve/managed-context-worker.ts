@@ -436,9 +436,21 @@ export function registerManagedContextRoutes(
   const foregroundOnly = transport !== undefined && !extensionConfiguration;
   const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
   const toolSetCache = new ManagedToolSetCache();
+  const extensionAssetKeysBySession = new Map<string, Set<string>>();
   const activations = new WorkspaceActivations({
     onRelease: (sessionId) => {
       toolSetCache.evict(runtimeSessionKey(boot.runtimeInstanceId, sessionId));
+      const assetKeys = extensionAssetKeysBySession.get(sessionId);
+      if (!assetKeys) return;
+      extensionAssetKeysBySession.delete(sessionId);
+      for (const assetKey of assetKeys) {
+        const stillReferenced = [...extensionAssetKeysBySession.values()].some(
+          (keys) => keys.has(assetKey),
+        );
+        if (!stillReferenced) {
+          toolSetCache.evict(assetKey);
+        }
+      }
     },
   });
   const publisherMode = resolveManagedShellPublisherMode({
@@ -637,7 +649,7 @@ export function registerManagedContextRoutes(
     }
     const binding = installations.installed(sessionId);
     const directory = binding && (await mount.resolve(binding.cwdRelative));
-    if (directory === undefined) {
+    if (directory === undefined || !isActive()) {
       return undefined;
     }
     return { directory, isActive };
@@ -742,7 +754,10 @@ export function registerManagedContextRoutes(
       ledger,
       sshForegroundOnly: shellForegroundOnly,
       directoryForSession: resolveSessionDirectory,
-      onClose: () => toolSetCache.clear(),
+      onClose: () => {
+        extensionAssetKeysBySession.clear();
+        toolSetCache.clear();
+      },
     },
   );
   if (!shellForegroundOnly) {
@@ -1191,21 +1206,31 @@ export function registerManagedContextRoutes(
       );
       const active = () =>
         original.isActive?.() !== false && !runtime.isChanging(logicalId);
+      if (!active()) {
+        return { ...original, isActive: active };
+      }
       if (
         invocation.toolName === 'read_file' ||
         invocation.toolName === 'glob'
       ) {
+        const assetKey = runtimeSessionKey(
+          boot.runtimeInstanceId,
+          logicalId +
+            '/' +
+            parseManagedExtensionPin(context['pin']).extensionId,
+        );
         const assetTools = toolSetCache.getOrCreate({
-          sessionId: runtimeSessionKey(
-            boot.runtimeInstanceId,
-            logicalId +
-              '/' +
-              parseManagedExtensionPin(context['pin']).extensionId,
-          ),
+          sessionId: assetKey,
           directory: selected.assetRoot,
           workspaceRoot: selected.assetRoot,
           resident: false,
         });
+        let trackedKeys = extensionAssetKeysBySession.get(reference.sessionId);
+        if (!trackedKeys) {
+          trackedKeys = new Set();
+          extensionAssetKeysBySession.set(reference.sessionId, trackedKeys);
+        }
+        trackedKeys.add(assetKey);
         return {
           ...assetTools,
           extensionAssets: true,
