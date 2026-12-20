@@ -955,18 +955,16 @@ export class FileHistoryService {
   private async saveOutput(
     filePath: string,
     key: string,
-    bytes: Buffer | null,
+    bytes: Buffer,
   ): Promise<FileHistoryBackup> {
     const version = this.getMaxVersion(key) + 1;
-    const backupFileName = bytes && getBackupFileName(filePath, version);
-    if (backupFileName && bytes) {
-      const path = resolveBackupPath(backupFileName, this.sessionId);
-      await mkdir(dirname(path), { recursive: true });
-      await atomicWriteFile(path, bytes, {
-        mode: (await stat(filePath)).mode & 0o777,
-        noFollow: true,
-      });
-    }
+    const backupFileName = getBackupFileName(filePath, version);
+    const path = resolveBackupPath(backupFileName, this.sessionId);
+    await mkdir(dirname(path), { recursive: true });
+    await atomicWriteFile(path, bytes, {
+      mode: (await stat(filePath)).mode & 0o777,
+      noFollow: true,
+    });
     return { backupFileName, version, backupTime: new Date() };
   }
 
@@ -1017,9 +1015,10 @@ export class FileHistoryService {
             if (edits[trackingPath] !== previous)
               throw new Error('Overlapping file edits');
             const replaced = mostRecent.diffAfterBackups?.[trackingPath];
-            mostRecent.diffAfterBackups ??= {
-              ...mostRecent.trackedFileBackups,
-            };
+            mostRecent.diffAfterBackups ??= Object.create(null) as Record<
+              string,
+              FileHistoryBackup
+            >;
             mostRecent.diffAfterBackups[trackingPath] = endpoint;
             edits[trackingPath] = edit;
             if (replaced && replaced !== backup)
@@ -1076,8 +1075,6 @@ export class FileHistoryService {
     }
 
     if (mostRecent.trackedFileBackups[trackingPath] === existing) {
-      if (record && mostRecent.diffAfterBackups)
-        mostRecent.diffAfterBackups[trackingPath] = backup;
       mostRecent.trackedFileBackups[trackingPath] = backup;
       this.state.trackedFiles.add(trackingPath);
       this.verifiedStatCache.invalidatePath(trackingPath);

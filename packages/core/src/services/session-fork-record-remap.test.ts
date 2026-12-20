@@ -5,12 +5,35 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { remapSystemPayloadForFork } from './session-fork-record-remap.js';
+import {
+  remapSnapshotPromptId,
+  remapSystemPayloadForFork,
+} from './session-fork-record-remap.js';
 import type { ChatRecord } from './chatRecordingService.js';
 
 const src = 'src-session';
 const dst = 'dst-session';
 const noArtifacts = new Map<string, string>();
+
+it('remaps code-only rewind targets without changing the source session', () => {
+  const rewind = { targetPromptId: `${src}########0`, resultHash: null };
+  const fork = remapSnapshotPromptId(
+    {
+      promptId: `${src}########1`,
+      trackedFileBackups: {},
+      timestamp: new Date(),
+      rewinds: { file: rewind },
+    },
+    src,
+    dst,
+  );
+  expect(fork.promptId).toBe(`${dst}########1`);
+  expect(fork.rewinds?.['file']).toEqual({
+    targetPromptId: `${dst}########0`,
+    resultHash: null,
+  });
+  expect(rewind.targetPromptId).toBe(`${src}########0`);
+});
 
 function uiTelemetryRecord(uiEvent: Record<string, unknown>): ChatRecord {
   return {

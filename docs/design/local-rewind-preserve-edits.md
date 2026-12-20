@@ -8,7 +8,7 @@ When A changes the theme and B later changes the title in the same file, restori
 
 ## Recording a write
 
-In local mode, `FileHistoryService.trackEdit` returns a completion callback bound to the turn. Edit, WriteFile, NotebookEdit and the supported sed edit call it after a successful write with the input, output and encoding metadata. The original backup supplies the exact input bytes. The tool's encoded output supplies the turn’s `diffAfterBackups` endpoint, so an external save racing the callback cannot become part of the edit. The next checkpoint reuses that backup if unchanged. The transcript stores backup references and SHA-256 digests in place of file text or patch ranges. Successive writes in one turn can share a backup only if the digests form a continuous chain.
+In local mode, `FileHistoryService.trackEdit` returns a completion callback bound to the turn. Edit, WriteFile, NotebookEdit and the supported sed edit call it after a successful write with the input, output and encoding metadata. The original backup supplies the exact input bytes. `diffAfterBackups` stores references only for successful writes in this turn. Using the tool’s encoded output keeps a concurrent external save out of the edit. The next checkpoint reuses that backup if unchanged. The transcript stores backup references and SHA-256 digests in place of file text or patch ranges. Successive writes in one turn can share a backup only if the digests form a continuous chain.
 
 ## Preview and restore
 
@@ -16,7 +16,7 @@ Preview and execution each preflight the selected turns in reverse order. Only r
 
 A conflict or missing write evidence in a legacy checkpoint blocks file restoration for the selection. Cancel is the default and conversation-only rewind remains available. Each file is checked again before replacement or deletion. Multiple files do not form an atomic transaction. A failure stops further writes and prevents conversation truncation. Files already at the selected state are skipped. For mixed line endings, the original backup supplies the exact bytes.
 
-Before a turn’s first write, refresh a stale backup. Local `/diff` only shows tool edits. Code-only rewind keeps those entries intact and records each file’s target turn and actual result digest in `rewinds`. To switch turns, follow the current and requested positions back to their common checkpoint. Undo writes on one side and replay the other side using the same backup pairs in reverse. A conversation cut carries forward only the active restores that cross the cut. If a required target has expired, block that file restore. A restore that truncates history clears the target’s records for tool replay.
+Before a turn’s first write, refresh a stale backup. Local `/diff` only shows tool edits. Code-only rewind keeps those entries intact and records each file’s target turn and actual result digest in `rewinds`. A session fork remaps these targets along with the snapshot IDs. To switch turns, follow the current and requested positions back to their common checkpoint. Undo writes on one side and replay the other side using the same backup pairs in reverse. A conversation cut carries forward only the active restores that cross the cut. If a required target has expired, block that file restore. A restore that truncates history clears the target’s records for tool replay.
 
 ## Verification
 

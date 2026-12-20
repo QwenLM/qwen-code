@@ -342,6 +342,16 @@ describe('local file rewind', () => {
     expect(await readFile(file, 'utf8')).toBe(mixed);
   });
 
+  it('only stores output references for successful writes in this turn', async () => {
+    await edit(original, after);
+    await service.makeSnapshot('second');
+    await edit(null, 'created', join(dir, 'created'));
+    await service.trackEdit(join(dir, 'rejected'));
+    expect(
+      Object.keys(service.getSnapshots()[1].diffAfterBackups ?? {}),
+    ).toEqual(['created']);
+  });
+
   it('reuses the verified output as the next checkpoint', async () => {
     await edit(original, after);
     await service.makeSnapshot('second');
