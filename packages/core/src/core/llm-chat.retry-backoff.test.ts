@@ -19,6 +19,7 @@ import {
 import { AuthType } from './contentGenerator.js';
 import type { Config } from '../config/config.js';
 import { retryContext } from '../utils/retryContext.js';
+import { ResponsesHttpError } from '../utils/responses-http-error.js';
 import { collect, modelChunk, streamOf } from '../test-utils/model-fixtures.js';
 
 const { mockRetryWithBackoff } = vi.hoisted(() => ({
@@ -129,7 +130,10 @@ const hasChunkText = (events: StreamEvent[], text: string) =>
 async function collectWithTimerAdvance(
   stream: AsyncGenerator<StreamEvent>,
   steps: number[],
-): Promise<{ events: StreamEvent[]; caughtError: unknown }> {
+): Promise<{ events: StreamEvent[]; caughtError: unknown; elapsedMs: number }> {
+  const startedAt = Date.now();
+  let settledAt = startedAt;
+  let settled = false;
   const events: StreamEvent[] = [];
   let caughtError: unknown;
   const collecting = (async () => {
@@ -137,12 +141,18 @@ async function collectWithTimerAdvance(
       for await (const event of stream) events.push(event);
     } catch (error) {
       caughtError = error;
+    } finally {
+      settled = true;
+      settledAt = Date.now();
     }
   })();
   await vi.advanceTimersByTimeAsync(0);
-  for (const step of steps) await vi.advanceTimersByTimeAsync(step);
+  for (const step of steps) {
+    if (settled) break;
+    await vi.advanceTimersByTimeAsync(step);
+  }
   await collecting;
-  return { events, caughtError };
+  return { events, caughtError, elapsedMs: settledAt - startedAt };
 }
 
 describe('LlmChat retry backoff governance', () => {
@@ -823,5 +833,377 @@ describe('LlmChat retry backoff governance', () => {
     await expect(nextPromise).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(generateContentStream).toHaveBeenCalledTimes(1);
+  });
+
+  it('defers long server Retry-After on outer 429 rounds instead of multiplying 300s across the 4-attempt burst', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const { retryWithBackoff } =
+      await vi.importActual<typeof import('../utils/retry.js')>(
+        '../utils/retry.js',
+      );
+    mockRetryWithBackoff.mockImplementation(retryWithBackoff);
+
+    // Case A: Continuous 429 with Retry-After: 300 matches baseline (17 calls, 16 * 300s = 80m).
+    const retryAfter300 = Object.assign(new Error('429 Too Many Requests'), {
+      status: 429,
+      headers: { 'retry-after': '300' },
+    });
+    const harnessA = createHarness();
+    harnessA.generateContentStream.mockRejectedValue(retryAfter300);
+    const streamA = await send(harnessA.chat, 'prompt-continuous-ra-300');
+    const resultA = await collectWithTimerAdvance(
+      streamA,
+      Array.from({ length: 20 }, () => 300_000),
+    );
+    expect(resultA.caughtError).toBe(retryAfter300);
+    expect(harnessA.generateContentStream).toHaveBeenCalledTimes(17);
+    expect(resultA.elapsedMs).toBe(16 * 300_000);
+
+    // Case B: Requests 1..7 have no Retry-After (76.5s); request #8 is the first
+    // to return Retry-After: 300. Outer rounds must exit inner burst immediately
+    // with zero inner 300s waits -> 17 calls total, 76.5s + 15s + 9 * 300s wait.
+    const plain429 = Object.assign(new Error('429 Too Many Requests'), {
+      status: 429,
+    });
+    const harnessB = createHarness();
+    let callsB = 0;
+    harnessB.generateContentStream.mockImplementation(async () => {
+      callsB++;
+      throw callsB <= 7 ? plain429 : retryAfter300;
+    });
+    const streamB = await send(harnessB.chat, 'prompt-8th-call-ra-300');
+    const resultB = await collectWithTimerAdvance(streamB, [
+      120_000,
+      30_000,
+      ...Array.from({ length: 12 }, () => 300_000),
+    ]);
+    expect(resultB.caughtError).toBe(retryAfter300);
+    expect(harnessB.generateContentStream).toHaveBeenCalledTimes(17);
+    // 76.5s (round 0) + 15s (outer #1 before 8th request) + 9 * 300s (outer #2..#10)
+    expect(resultB.elapsedMs).toBe(76_500 + 15_000 + 9 * 300_000);
+
+    // Case C: Short Retry-After (2s) on outer round 1 stays inside the 4-attempt burst.
+    const retryAfter2 = Object.assign(new Error('429 Too Many Requests'), {
+      status: 429,
+      headers: { 'retry-after': '2' },
+    });
+    const harnessC = createHarness();
+    let callsC = 0;
+    harnessC.generateContentStream.mockImplementation(async () => {
+      callsC++;
+      if (callsC <= 7) throw plain429;
+      if (callsC === 8) throw retryAfter2;
+      return textStream('Recovered after short Retry-After inside burst');
+    });
+    const streamC = await send(harnessC.chat, 'prompt-short-ra-2');
+    const resultC = await collectWithTimerAdvance(streamC, [120_000, 30_000]);
+    expect(resultC.caughtError).toBeUndefined();
+    expect(harnessC.generateContentStream).toHaveBeenCalledTimes(9);
+    expect(
+      retryInfosOf(resultC.events).filter((i) => i.phase === 'rate_limit'),
+    ).toHaveLength(1);
+    expect(
+      hasChunkText(
+        resultC.events,
+        'Recovered after short Retry-After inside burst',
+      ),
+    ).toBe(true);
+  });
+
+  it('restarts a fresh round 0 when hot-switching models during an outer 4-attempt inner wait', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const { retryWithBackoff } =
+      await vi.importActual<typeof import('../utils/retry.js')>(
+        '../utils/retry.js',
+      );
+    mockRetryWithBackoff.mockImplementation(retryWithBackoff);
+
+    const err429 = Object.assign(new Error('429 Too Many Requests'), {
+      status: 429,
+    });
+    const err500 = Object.assign(new Error('500 Internal Server Error'), {
+      status: 500,
+    });
+    const genA = vi.fn().mockRejectedValue(err429);
+    const modelBAttempts: Array<number | undefined> = [];
+    let callsB = 0;
+    const genB = vi.fn().mockImplementation(async () => {
+      modelBAttempts.push(retryContext.getStore()?.attempt);
+      callsB++;
+      if (callsB === 1) throw err500;
+      return textStream('Model B recovered on fresh attempt 2');
+    });
+
+    let activeModel = 'model-a';
+    let activeGen = genA;
+    let activeConfig: Record<string, unknown> = {
+      authType: AuthType.USE_OPENAI,
+      model: 'model-a',
+      baseUrl: 'https://route-a.example/v1',
+    };
+    const config = {
+      getSessionId: () => 'retry-hot-switch-mid-burst',
+      getTelemetryLogPromptsEnabled: () => false,
+      getUsageStatisticsEnabled: () => false,
+      getDebugMode: () => false,
+      getContentGeneratorConfig: () => activeConfig,
+      getModel: () => activeModel,
+      getModelRouteIdentity: (m: string) => `${m}@route`,
+      setModel: () => {},
+      getProjectRoot: () => '/tmp/retry-backoff',
+      getTargetDir: () => '/tmp/retry-backoff',
+      getCliVersion: () => '1.0.0',
+      storage: { getProjectTempDir: () => '/tmp/retry-backoff' },
+      getToolRegistry: () => ({ getTool: () => undefined }),
+      getContentGenerator: () => ({ generateContentStream: activeGen }),
+      getEffectiveInputModalities: () => ({ image: true }),
+      getBaseLlmClient: () => undefined,
+      getModelFallbacks: () => [],
+      isModelAvailabilityTrackingEnabled: () => false,
+      getModelAvailabilityService: () => undefined,
+      getChatCompression: () => undefined,
+      getClearContextOnIdle: () => ({
+        toolResultsThresholdMinutes: 30,
+        toolResultsNumToKeep: 1,
+      }),
+      getAutoCompactThreshold: () => undefined,
+      getHookSystem: () => undefined,
+      getDebugLogger: () => ({
+        debug: () => {},
+        warn: () => {},
+        info: () => {},
+      }),
+      getApprovalMode: () => 'default',
+      takePendingManualPlanExitNotice: () => undefined,
+      restorePendingManualPlanExitNotice: () => {},
+      getFileReadCache: () => ({
+        clear: () => {},
+        markAllReadsEvictedFromHistory: () => {},
+      }),
+      getRestoreAskUserQuestion: () => false,
+      getChatRecordingService: () => undefined,
+    } as unknown as Config;
+
+    const chat = new LlmChat(config, {}, []);
+    const stream = await chat.sendMessageStream(
+      'model-a',
+      { message: 'test' },
+      'prompt-hot-switch-http-3-of-4',
+    );
+
+    const events: StreamEvent[] = [];
+    let switched = false;
+    const collecting = (async () => {
+      for await (const event of stream) {
+        events.push(event);
+        if (
+          !switched &&
+          event.type === StreamEventType.RETRY &&
+          event.retryInfo?.phase === 'http' &&
+          event.retryInfo.attempt === 3 &&
+          event.retryInfo.maxRetries ===
+            OUTER_RATE_LIMIT_CONTENTION_MAX_ATTEMPTS
+        ) {
+          switched = true;
+          activeModel = 'model-b';
+          activeGen = genB;
+          activeConfig = {
+            authType: AuthType.USE_OPENAI,
+            model: 'model-b',
+            baseUrl: 'https://route-b.example/v1',
+          };
+          event.retryInfo.skipDelay();
+        }
+      }
+    })();
+
+    // Advance through round 0 (76.5s) + outer #1 (15s) + burst attempts 1..3 (4.5s)
+    // and then Model B's fresh retry of its first 500 (1.5s).
+    await vi.advanceTimersByTimeAsync(76_500);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await collecting;
+
+    expect(switched).toBe(true);
+    // Model A ran 7 (round 0) + 3 (before switch during http 3/4 wait) = 10 calls.
+    expect(genA).toHaveBeenCalledTimes(10);
+    // Model B started a brand-new round 0 at attempt 1, retried its 500 at attempt 2.
+    expect(modelBAttempts).toEqual([1, 2]);
+    expect(genB).toHaveBeenCalledTimes(2);
+    expect(hasChunkText(events, 'Model B recovered on fresh attempt 2')).toBe(
+      true,
+    );
+  });
+
+  it('admits default establishment HTTP 529 into outer capacity retries while preserving mid-stream 529 fast replay and fallback', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const { retryWithBackoff } =
+      await vi.importActual<typeof import('../utils/retry.js')>(
+        '../utils/retry.js',
+      );
+    mockRetryWithBackoff.mockImplementation(retryWithBackoff);
+
+    const err529 = Object.assign(new Error('529 Overloaded'), { status: 529 });
+
+    // A: Default route (no retryErrorCodes: [529]) enters outer 15s..60s ladder + 4-attempt burst.
+    const harnessEst = createHarness();
+    let estCalls = 0;
+    harnessEst.generateContentStream.mockImplementation(async () => {
+      estCalls++;
+      if (estCalls <= 9) throw err529;
+      return textStream('Recovered from establishment 529');
+    });
+    const streamEst = await send(harnessEst.chat, 'prompt-default-529-est');
+    const resEst = await collectWithTimerAdvance(
+      streamEst,
+      [120_000, 30_000, 30_000],
+    );
+    expect(resEst.caughtError).toBeUndefined();
+    expect(harnessEst.generateContentStream).toHaveBeenCalledTimes(10);
+    const estRl = retryInfosOf(resEst.events).filter(
+      (info) => info.phase === 'rate_limit',
+    );
+    expect(estRl).toHaveLength(1);
+    expect(estRl[0]).toMatchObject({
+      statusCode: 529,
+      delayMs: HTTP_429_ESTABLISHMENT_INITIAL_DELAY_MS,
+      maxRetries: 10,
+    });
+    expect(
+      hasChunkText(resEst.events, 'Recovered from establishment 529'),
+    ).toBe(true);
+
+    // B: Mid-stream 529 (streamEstablished === true) stays on fast server-stream replay (0 rate_limit events).
+    const harnessMid = createHarness();
+    harnessMid.generateContentStream
+      .mockResolvedValueOnce(streamThenThrow(err529))
+      .mockResolvedValueOnce(
+        textStream('Recovered via fast mid-stream replay'),
+      );
+    const streamMid = await send(harnessMid.chat, 'prompt-mid-stream-529');
+    const resMid = await collectWithTimerAdvance(streamMid, [5_000]);
+    expect(resMid.caughtError).toBeUndefined();
+    expect(harnessMid.generateContentStream).toHaveBeenCalledTimes(2);
+    expect(
+      retryInfosOf(resMid.events).filter((info) => info.phase === 'rate_limit'),
+    ).toHaveLength(0);
+    expect(
+      hasChunkText(resMid.events, 'Recovered via fast mid-stream replay'),
+    ).toBe(true);
+
+    // C: With maxRetries: 0 and configured fallback, establishment 529 falls back immediately after round 0.
+    const fallbackGen = vi
+      .fn()
+      .mockResolvedValue(textStream('Recovered on fallback after 529'));
+    const primaryGen = vi.fn().mockRejectedValue(err529);
+    const fbConfig = {
+      getSessionId: () => 'retry-529-fallback',
+      getTelemetryLogPromptsEnabled: () => false,
+      getUsageStatisticsEnabled: () => false,
+      getDebugMode: () => false,
+      getContentGeneratorConfig: () => ({
+        authType: AuthType.USE_OPENAI,
+        model: 'primary-model',
+        maxRetries: 0,
+      }),
+      getModel: () => 'primary-model',
+      getModelRouteIdentity: (m: string) => `${m}@route`,
+      setModel: () => {},
+      getProjectRoot: () => '/tmp/retry-backoff',
+      getTargetDir: () => '/tmp/retry-backoff',
+      getCliVersion: () => '1.0.0',
+      storage: { getProjectTempDir: () => '/tmp/retry-backoff' },
+      getToolRegistry: () => ({ getTool: () => undefined }),
+      getContentGenerator: () => ({ generateContentStream: primaryGen }),
+      getEffectiveInputModalities: () => ({ image: true }),
+      getBaseLlmClient: () => ({
+        resolveForModel: vi.fn().mockResolvedValue({
+          model: 'backup-model',
+          contentGenerator: { generateContentStream: fallbackGen },
+          contentGeneratorConfig: {
+            authType: AuthType.USE_OPENAI,
+            model: 'backup-model',
+          },
+          retryAuthType: AuthType.USE_OPENAI,
+          retryErrorCodes: undefined,
+        }),
+      }),
+      getModelFallbacks: () => ['backup-model'],
+      isModelAvailabilityTrackingEnabled: () => false,
+      getModelAvailabilityService: () => undefined,
+      getChatCompression: () => undefined,
+      getClearContextOnIdle: () => ({
+        toolResultsThresholdMinutes: 30,
+        toolResultsNumToKeep: 1,
+      }),
+      getAutoCompactThreshold: () => undefined,
+      getHookSystem: () => undefined,
+      getDebugLogger: () => ({
+        debug: () => {},
+        warn: () => {},
+        info: () => {},
+      }),
+      getApprovalMode: () => 'default',
+      takePendingManualPlanExitNotice: () => undefined,
+      restorePendingManualPlanExitNotice: () => {},
+      getFileReadCache: () => ({
+        clear: () => {},
+        markAllReadsEvictedFromHistory: () => {},
+      }),
+      getRestoreAskUserQuestion: () => false,
+      getChatRecordingService: () => undefined,
+    } as unknown as Config;
+    const fbChat = new LlmChat(fbConfig, {}, []);
+    const fbStream = await fbChat.sendMessageStream(
+      'primary-model',
+      { message: 'test' },
+      'prompt-529-fallback',
+    );
+    const fbRes = await collectWithTimerAdvance(fbStream, [120_000]);
+    expect(fbRes.caughtError).toBeUndefined();
+    expect(primaryGen).toHaveBeenCalledTimes(7);
+    expect(fallbackGen).toHaveBeenCalledTimes(1);
+    expect(hasChunkText(fbRes.events, 'Recovered on fallback after 529')).toBe(
+      true,
+    );
+  });
+
+  it('prefers HTTP 503 status over a conflicting body code 429 so 503 stays single-probe (17 requests)', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    const { retryWithBackoff } =
+      await vi.importActual<typeof import('../utils/retry.js')>(
+        '../utils/retry.js',
+      );
+    mockRetryWithBackoff.mockImplementation(retryWithBackoff);
+
+    const mixed503 = new ResponsesHttpError(
+      503,
+      '{"error":{"code":429,"message":"overloaded"}}',
+    );
+    expect(getOuterRateLimitInnerMaxAttempts(1, mixed503)).toBe(1);
+    expect(getOuterRateLimitInnerMaxAttempts(1, mixed503, 503)).toBe(1);
+
+    const { chat, generateContentStream } = createHarness();
+    generateContentStream.mockRejectedValue(mixed503);
+    const stream = await send(chat, 'prompt-mixed-503-body-429');
+    const { events, caughtError } = await collectWithTimerAdvance(stream, [
+      120_000,
+      ...Array.from({ length: 12 }, () => 300_000),
+    ]);
+
+    expect(caughtError).toBe(mixed503);
+    // 7 inner attempts in round 0 + 10 single-probe outer rounds = 17 requests (not 47).
+    expect(generateContentStream).toHaveBeenCalledTimes(17);
+    const rlInfos = retryInfosOf(events).filter(
+      (info) => info.phase === 'rate_limit',
+    );
+    expect(rlInfos).toHaveLength(10);
+    expect(rlInfos[0]).toMatchObject({ statusCode: 503, delayMs: 60_000 });
+    expect(rlInfos[1]).toMatchObject({ statusCode: 503, delayMs: 120_000 });
   });
 });

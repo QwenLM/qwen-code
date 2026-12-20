@@ -25,12 +25,16 @@ import {
   isAuthUnavailable503Error,
   isHttpCapacityContentionError,
   isRateLimitContentionError,
+  isRateLimitError,
   type RetryInfo,
 } from '../utils/rateLimit.js';
 import {
   DEFAULT_RETRY_OPTIONS,
+  type HeartbeatInfo,
   type RetryAttemptInfo,
+  type RetryOptions,
 } from '../utils/retry.js';
+import { getRetryAfterDelayMs } from '../utils/retryPolicy.js';
 import { getErrorStatus } from '../utils/errors.js';
 import { ResponsesHttpError } from '../utils/responses-http-error.js';
 import {
@@ -202,7 +206,15 @@ export async function* establishStreamWithRetryEvents<TEvent>(
 export const OUTER_RATE_LIMIT_CONTENTION_MAX_ATTEMPTS = 4;
 
 /**
- * Default outer backoff overrides for stream-establishment HTTP 429 errors (which already
+ * Server-directed `Retry-After` threshold (ms) at or above which an outer-round
+ * inner retry burst exits immediately and defers the wait to `LlmChat`'s outer
+ * rate-limit loop, preventing long `Retry-After` waits (e.g. 300s) from being
+ * multiplied across the 4-attempt inner burst.
+ */
+export const OUTER_BURST_DEFER_RETRY_AFTER_MS = 10_000;
+
+/**
+ * Default outer backoff overrides for stream-establishment HTTP 429/529 errors (which already
  * spent ~76.5s across 7 inner attempts in round 0) when the route did not explicitly
  * configure `retryInitialDelayMs` or `retryMaxDelayMs`.
  */
@@ -210,14 +222,92 @@ export const HTTP_429_ESTABLISHMENT_INITIAL_DELAY_MS = 15_000;
 export const HTTP_429_ESTABLISHMENT_MAX_DELAY_MS = 60_000;
 export const HTTP_429_ESTABLISHMENT_JITTER_RATIO = 0.25;
 
+/**
+ * Internal control-flow sentinel thrown when a hot route switch (`setModel`) is
+ * detected before dispatching an inner retry attempt, so `LlmChat` exits the
+ * old route's `retryWithBackoff` loop and starts a fresh round 0 (full inner
+ * attempt budget, delay ladder, and provider config) for the new route.
+ */
+export class RetryRouteSwitchedError extends Error {
+  constructor() {
+    super('Retry route switched');
+    this.name = 'RetryRouteSwitchedError';
+  }
+}
+
 export function getOuterRateLimitInnerMaxAttempts(
   rateLimitRetryCount: number,
   lastRateLimitError: unknown,
+  lastRateLimitStatusCode?: number,
 ): number | undefined {
   if (rateLimitRetryCount <= 0) return undefined;
-  return isRateLimitContentionError(lastRateLimitError)
+  return isRateLimitContentionError(lastRateLimitError, lastRateLimitStatusCode)
     ? OUTER_RATE_LIMIT_CONTENTION_MAX_ATTEMPTS
     : 1;
+}
+
+export function resolveInnerRetryPolicy(options: {
+  singleAttempt: boolean;
+  maxInnerAttempts: number | undefined;
+  allowPersistentRetry: boolean;
+  unattendedMode: boolean;
+}): {
+  retryOptions: Partial<RetryOptions>;
+  progressMaxAttempts: number | undefined;
+  deferLongRetryAfter: boolean;
+} {
+  const {
+    singleAttempt,
+    maxInnerAttempts,
+    allowPersistentRetry,
+    unattendedMode,
+  } = options;
+  const persistentMode =
+    !singleAttempt &&
+    maxInnerAttempts === undefined &&
+    allowPersistentRetry &&
+    unattendedMode;
+  return {
+    retryOptions: {
+      persistentMode,
+      boundedRetries: true,
+      ...(singleAttempt
+        ? { singleAttempt: true }
+        : maxInnerAttempts !== undefined
+          ? { maxAttempts: maxInnerAttempts }
+          : {}),
+      ...(persistentMode
+        ? {
+            heartbeatFn: (info: HeartbeatInfo) => {
+              process.stderr.write(
+                `[qwen-code] Waiting for API capacity... attempt ${info.attempt}, retry in ${Math.ceil(info.remainingMs / 1000)}s\n`,
+              );
+            },
+          }
+        : {}),
+    },
+    progressMaxAttempts: singleAttempt ? 1 : maxInnerAttempts,
+    deferLongRetryAfter: !singleAttempt && (maxInnerAttempts ?? 0) > 1,
+  };
+}
+
+export function shouldEnterStreamRateLimitRetry(
+  error: unknown,
+  options: {
+    extraRetryErrorCodes: readonly number[] | undefined;
+    streamEstablished: boolean;
+    statusCode: number | undefined;
+  },
+): boolean {
+  if (isRateLimitError(error, options.extraRetryErrorCodes)) {
+    return true;
+  }
+  // Admit stream-establishment HTTP 529 (capacity overload) into the outer
+  // capacity-retry ladder by default without changing mid-stream 529 replay.
+  return (
+    !options.streamEstablished &&
+    isHttpCapacityContentionError(error, options.statusCode)
+  );
 }
 
 export function emitHttpRetryProgress(
@@ -243,14 +333,31 @@ export function shouldRetryStreamEstablishmentError(
   context: {
     authType: string | undefined;
     extraRetryErrorCodes: readonly number[] | undefined;
+    deferLongRetryAfter?: boolean;
   },
   guards: {
     isSchemaDepthError: (msg: string) => boolean;
     isInvalidArgumentError: (msg: string) => boolean;
   },
 ): boolean {
+  if (error instanceof RetryRouteSwitchedError) {
+    return false;
+  }
   if (isAuthUnavailable503Error(error)) {
     return false;
+  }
+  if (
+    context.deferLongRetryAfter &&
+    (isRateLimitError(error, context.extraRetryErrorCodes) ||
+      isHttpCapacityContentionError(error))
+  ) {
+    const retryAfterMs = getRetryAfterDelayMs(error);
+    if (
+      retryAfterMs !== null &&
+      retryAfterMs >= OUTER_BURST_DEFER_RETRY_AFTER_MS
+    ) {
+      return false;
+    }
   }
   if (error instanceof ResponsesHttpError) {
     return error.shouldRetry(context.extraRetryErrorCodes);
@@ -359,7 +466,6 @@ export interface ActiveAttemptRoute {
   refreshIfNeeded(
     attemptNumber: number,
     refreshRetryRoute: (() => RefreshedRetryRoute | undefined) | undefined,
-    onRequestUpdated: (request: PromptCacheSharingParameters) => void,
   ): void;
 }
 
@@ -385,24 +491,11 @@ export function createActiveAttemptRoute(options: {
     retryErrorCodes:
       options.overrides?.retryErrorCodes ?? initialConfig?.retryErrorCodes,
     request: buildRequest(options.model),
-    refreshIfNeeded(attemptNumber, refreshRetryRoute, onRequestUpdated) {
+    refreshIfNeeded(attemptNumber, refreshRetryRoute) {
       if (attemptNumber <= 1 || !refreshRetryRoute) return;
       const nextRoute = refreshRetryRoute();
       if (!nextRoute) return;
-      active.model = nextRoute.model;
-      active.overrides = nextRoute.overrides;
-      active.routeKey = nextRoute.routeKey;
-      active.generator =
-        active.overrides?.contentGenerator ?? config.getContentGenerator();
-      active.config =
-        active.overrides?.contentGeneratorConfig ??
-        config.getContentGeneratorConfig();
-      active.authType =
-        active.overrides?.retryAuthType ?? active.config?.authType;
-      active.retryErrorCodes =
-        active.overrides?.retryErrorCodes ?? active.config?.retryErrorCodes;
-      active.request = buildRequest(active.model);
-      onRequestUpdated(active.request);
+      throw new RetryRouteSwitchedError();
     },
   };
   return active;
