@@ -106,15 +106,15 @@ export function ManagedStandaloneSidebar({
   onRetrySearch?: () => void;
   onSelectSession?: (sessionId: string, workspaceId?: string) => void;
 }) {
+  const { t } = useI18n();
+  const theme = useTheme();
+  const renderLocalOps = useContext(ManagedLocalOpsContext);
   const statusSlot = useManagedStatusLauncher({
-    enabled: Boolean(statusContext?.provider.status),
+    enabled: Boolean(statusContext?.provider.status) && !renderLocalOps,
     provider: statusContext?.provider,
     clientId: statusContext?.clientId ?? '',
     onSelectSession: statusContext?.onSelectSession,
   });
-  const { t } = useI18n();
-  const theme = useTheme();
-  const renderLocalOps = useContext(ManagedLocalOpsContext);
   const id = useId();
   const searchListId = useId();
   const sidebarRef = useRef<HTMLElement>(null);

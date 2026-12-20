@@ -813,3 +813,45 @@ it('hides the local service status entry on external gateways and opens ManagedL
     'Ready (UP)',
   );
 });
+
+it('suppresses multi-tenant Service Status launcher when ManagedLocalOpsContext is active', async () => {
+  const statusRequests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/managed/boot')) {
+      return Response.json({
+        ...options,
+        mode: 'managed',
+        managedOnly: true,
+        localOpsAvailable: true,
+      });
+    }
+    if (url.includes('/status/summary')) {
+      statusRequests.push(url);
+      return Response.json({});
+    }
+    if (url.endsWith('/workspaces/query')) {
+      return Response.json({
+        capabilities: { workspaceBinding: true },
+        data: [{ workspaceId: 'project', displayName: 'My project' }],
+      });
+    }
+    if (url.endsWith('/sessions/query')) {
+      return Response.json({ data: [], hasMore: false });
+    }
+    throw new Error(url);
+  });
+
+  await act(async () =>
+    root.render(
+      <ManagedStandaloneApp daemonToken="local-ops-tok">
+        {(provider) => <ManagedAgentWebShell managedAgentProvider={provider} />}
+      </ManagedStandaloneApp>,
+    ),
+  );
+
+  expect(statusRequests).toEqual([]);
+  expect(
+    host.querySelector('aside [aria-label="Local service status"]'),
+  ).not.toBeNull();
+  expect(host.querySelector('[data-managed-status-entry]')).toBeNull();
+});
