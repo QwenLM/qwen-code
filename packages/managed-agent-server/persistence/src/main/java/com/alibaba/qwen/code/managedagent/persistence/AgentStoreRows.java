@@ -183,6 +183,20 @@ final class AgentStoreRows {
                     + " ON o.operation_kind = 'SESSION_WORKTREE' AND o.tenant_id = w.tenant_id"
                     + " AND o.operation_id = w.operation_id";
 
+    /**
+     * Visibility predicate shared by session listing and full-text session search
+     * (tenant, non-deleted public session, workspace grant, and owner-only check).
+     * Expects parameters in order: {@code (tenantId, actorId, actorId)}.
+     */
+    static final String AUTHORIZED_SESSION_WHERE =
+            " WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
+                    + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
+                    + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
+                    + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
+                    + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
+                    + " 'OWNER'))) AND (ma_session.owner_only = 0 OR"
+                    + " COALESCE(ma_session.owner_actor_key, ma_session.creator_actor_key) = ?)";
+
     final RowMapper<SessionRecord> sessionMapper;
 
     final RowMapper<SessionRecord> sessionListMapper;

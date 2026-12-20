@@ -54,14 +54,7 @@ final class AgentSessionContentSearch {
 
     private static final String SESSION_SELECT_FROM = AgentStoreRows.SESSION_LIST_SELECT_FROM;
 
-    private static final String AUTHORIZED_SESSION_WHERE =
-            " WHERE ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
-                    + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
-                    + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
-                    + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
-                    + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
-                    + " 'OWNER'))) AND (ma_session.owner_only = 0 OR"
-                    + " COALESCE(ma_session.owner_actor_key, ma_session.creator_actor_key) = ?)";
+    private static final String AUTHORIZED_SESSION_WHERE = AgentStoreRows.AUTHORIZED_SESSION_WHERE;
 
     private final AgentStoreRows storeRows;
     private final WorktreeFiles worktreeFiles;

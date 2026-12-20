@@ -258,14 +258,8 @@ final class AgentSessionQueries {
         Map<String, JdbcSessionWorktreeStore.Row> worktrees = new LinkedHashMap<>();
         List<SessionRecord> rows =
                 jdbc.query(
-                        AgentStoreRows.SESSION_LIST_SELECT_FROM + " WHERE"
-                            + " ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
-                            + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
-                            + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
-                            + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
-                            + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
-                            + " 'OWNER'))) AND (ma_session.owner_only = 0 OR"
-                            + " COALESCE(ma_session.owner_actor_key, ma_session.creator_actor_key) = ?)"
+                        AgentStoreRows.SESSION_LIST_SELECT_FROM
+                                + AgentStoreRows.AUTHORIZED_SESSION_WHERE
                                 + archiveClause + titleClause + cursorClause
                                 + " ORDER BY ma_session.gmt_create DESC, ma_session.session_id DESC"
                                 + " LIMIT ?",
