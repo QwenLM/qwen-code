@@ -1912,8 +1912,13 @@ export interface components {
              * @enum {string|null}
              */
             archiveState?: "unarchived" | "archived" | "all" | null;
-            /** @description Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results. */
+            /** @description Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results. Mutually exclusive with unassignedOnly. */
             workspaceId?: string | null;
+            /**
+             * @description When true, restrict results to readable sessions without a bound workspace (workspace_id IS NULL). Mutually exclusive with workspaceId.
+             * @default false
+             */
+            unassignedOnly?: boolean | null;
             /** @default 20 */
             limit?: number | null;
         };

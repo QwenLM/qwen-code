@@ -28,6 +28,12 @@ export const EMPTY_MANAGED_SEARCH_MATCHES: ReadonlyMap<
 
 export type ManagedNavigationSearchScope = 'all' | 'current';
 
+export type ManagedSearchTarget =
+  | { readonly mode: 'all' }
+  | { readonly mode: 'workspace'; readonly workspaceId: string }
+  | { readonly mode: 'unassigned' }
+  | { readonly mode: 'suppressed' };
+
 export interface ManagedSearchResultState {
   readonly matches: ReadonlyMap<string, ManagedSessionSearchMatch>;
   readonly truncated: boolean;
@@ -38,24 +44,32 @@ export const EMPTY_MANAGED_SEARCH_STATE: ManagedSearchResultState = {
   truncated: false,
 };
 
-export function resolveManagedSearchWorkspaceId(options: {
+export function resolveManagedSearchTarget(options: {
   home: boolean;
   navigationActive: boolean;
   query: string;
   supportsContentSearch: boolean;
   scope: ManagedNavigationSearchScope;
   activeWorkspaceId?: string;
-}): string | undefined {
-  if (
-    !options.home ||
-    !options.navigationActive ||
-    !options.query ||
-    !options.supportsContentSearch ||
-    options.scope !== 'current'
-  ) {
-    return undefined;
+}): ManagedSearchTarget {
+  if (!options.home || options.scope !== 'current' || !options.query) {
+    return { mode: 'all' };
   }
-  return options.activeWorkspaceId || undefined;
+  if (!options.navigationActive) {
+    return { mode: 'suppressed' };
+  }
+  if (!options.supportsContentSearch) {
+    return { mode: 'all' };
+  }
+  return options.activeWorkspaceId
+    ? { mode: 'workspace', workspaceId: options.activeWorkspaceId }
+    : { mode: 'unassigned' };
+}
+
+export function managedSearchTargetKey(target: ManagedSearchTarget): string {
+  return target.mode === 'workspace'
+    ? `workspace:${target.workspaceId}`
+    : target.mode;
 }
 
 export interface ManagedSidebarWorkspaceOption {
@@ -96,6 +110,7 @@ export async function fetchManagedSessionCatalogOrSearch(
     query: string;
     useContentSearch: boolean;
     workspaceId?: string;
+    unassignedOnly?: boolean;
     limit: number;
     signal: AbortSignal;
   },
@@ -114,7 +129,11 @@ export async function fetchManagedSessionCatalogOrSearch(
       clientId: options.clientId,
       query: options.query,
       ...(provider.lifecycle ? { archiveState: options.archiveState } : {}),
-      ...(options.workspaceId ? { workspaceId: options.workspaceId } : {}),
+      ...(options.unassignedOnly
+        ? { unassignedOnly: true }
+        : options.workspaceId
+          ? { workspaceId: options.workspaceId }
+          : {}),
       limit: options.limit,
       signal: options.signal,
     });

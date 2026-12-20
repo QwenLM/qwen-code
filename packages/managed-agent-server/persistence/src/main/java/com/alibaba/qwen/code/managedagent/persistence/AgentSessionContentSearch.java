@@ -91,20 +91,29 @@ final class AgentSessionContentSearch {
 
     SessionSearchResult searchSessions(String tenantId, String actorId,
             String query, String archiveState, String workspaceId, int limit) {
+        return searchSessions(tenantId, actorId, query, archiveState, workspaceId, false, limit);
+    }
+
+    SessionSearchResult searchSessions(String tenantId, String actorId,
+            String query, String archiveState, String workspaceId,
+            boolean unassignedOnly, int limit) {
         if (actorId != null) {
             ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
         }
         long deadlineMillis = clock.millis() + SEARCH_DEADLINE_MILLIS;
         String archiveClause = archiveClause(archiveState);
-        boolean filterWorkspace = !StringUtils.isEmpty(workspaceId);
-        String workspaceClause = filterWorkspace ? " AND ma_session.workspace_id = ?" : "";
+        boolean filterWorkspace = !unassignedOnly && !StringUtils.isEmpty(workspaceId);
+        String workspaceClause = unassignedOnly
+                ? " AND ma_session.workspace_id IS NULL"
+                : filterWorkspace ? " AND ma_session.workspace_id = ?" : "";
+        String boundWorkspaceId = filterWorkspace ? workspaceId : null;
 
         Map<String, JdbcSessionWorktreeStore.Row> worktrees = new LinkedHashMap<>();
         List<SessionRecord> titleRows;
         try {
             titleRows = findTitleMatches(
                     tenantId, actorId, query, archiveClause, workspaceClause,
-                    filterWorkspace ? workspaceId : null, limit, worktrees, deadlineMillis);
+                    boundWorkspaceId, limit, worktrees, deadlineMillis);
         } catch (QueryTimeoutException timeout) {
             LOG.debug("Session title search ran out of budget for tenant {}", tenantId, timeout);
             return new SessionSearchResult(List.of(), true, Map.of());
@@ -128,15 +137,14 @@ final class AgentSessionContentSearch {
         int remaining = limit - hits.size();
         ContentScan scan = scanContentMatches(
                 tenantId, actorId, query, archiveClause, workspaceClause,
-                filterWorkspace ? workspaceId : null,
-                matchedIds, remaining, deadlineMillis);
+                boundWorkspaceId, matchedIds, remaining, deadlineMillis);
         boolean truncated = scan.truncated();
         if (!scan.matches().isEmpty()) {
             Map<String, SessionRecord> loaded = Map.of();
             try {
                 loaded = loadSessionsByIds(
                         tenantId, actorId, archiveClause, workspaceClause,
-                        filterWorkspace ? workspaceId : null,
+                        boundWorkspaceId,
                         new ArrayList<>(scan.matches().keySet()), worktrees, deadlineMillis);
             } catch (QueryTimeoutException timeout) {
                 LOG.debug("Session search hydration ran out of budget for tenant {}", tenantId, timeout);

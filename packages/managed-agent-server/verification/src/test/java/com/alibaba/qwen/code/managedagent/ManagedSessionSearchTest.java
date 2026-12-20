@@ -358,6 +358,35 @@ class ManagedSessionSearchTest {
     }
 
     @Test
+    void filtersUnassignedOnlyBeforeTitleAndContentLimits() throws Exception {
+        String tenant = newTenant();
+        String actor = "frank";
+        String beta = "ws-beta-full";
+        seedWorkspace(tenant, beta);
+        grantWorkspace(tenant, beta, actor, "OWNER");
+
+        // 50 Beta title matches fill the global 50-hit page ahead of the unassigned body match.
+        for (int i = 0; i < 50; i++) {
+            createSession(tenant, actor, beta, "Beta unassigned-probe #" + i, 20_000L - i);
+        }
+        String unassignedBody = createSession(tenant, actor, null, "Unassigned notes", 5_000L);
+        insertMessage(tenant, unassignedBody, "m-unassigned", "assistant", 1L,
+                List.of(textPart("p-u", "output_text", "Only unassigned carries unassigned-probe.")));
+
+        JsonNode global = search(tenant, actor, Map.of("query", "unassigned-probe", "limit", 50));
+        assertThat(global.path("data")).hasSize(50);
+        assertThat(hitIds(global)).doesNotContain(unassignedBody);
+        assertThat(global.path("truncated").asBoolean()).isTrue();
+
+        JsonNode unassigned = search(tenant, actor,
+                Map.of("query", "unassigned-probe", "unassignedOnly", true, "limit", 50));
+        assertThat(hitIds(unassigned)).containsExactly(unassignedBody);
+        assertThat(unassigned.path("truncated").asBoolean()).isFalse();
+        assertMatchSnippet(unassigned.path("data").get(0).path("match"),
+                "assistant", "unassigned-probe");
+    }
+
+    @Test
     void rejectsInvalidRequestsWithBadRequestErrorCodes() throws Exception {
         String tenant = newTenant();
         String actor = "grace";
@@ -371,6 +400,9 @@ class ManagedSessionSearchTest {
         assertBadRequest(tenant, actor, Map.of("query", "ok", "limit", 51), "invalid_limit");
         assertBadRequest(tenant, actor, Map.of("query", "ok", "workspaceId", "w".repeat(513)),
                 "invalid_workspace_id");
+        assertBadRequest(tenant, actor,
+                Map.of("query", "ok", "workspaceId", "ws-1", "unassignedOnly", true),
+                "invalid_workspace_filter");
     }
 
     private JsonNode search(String tenant, String actorId, Map<String, Object> payload) throws Exception {

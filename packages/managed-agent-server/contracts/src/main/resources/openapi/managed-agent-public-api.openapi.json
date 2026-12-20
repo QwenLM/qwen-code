@@ -13474,7 +13474,12 @@
           "workspaceId": {
             "type": ["string", "null"],
             "maxLength": 512,
-            "description": "Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results."
+            "description": "Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results. Mutually exclusive with unassignedOnly."
+          },
+          "unassignedOnly": {
+            "type": ["boolean", "null"],
+            "default": false,
+            "description": "When true, restrict results to readable sessions without a bound workspace (workspace_id IS NULL). Mutually exclusive with workspaceId."
           },
           "limit": {
             "type": ["integer", "null"],

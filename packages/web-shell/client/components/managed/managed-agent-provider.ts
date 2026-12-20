@@ -924,6 +924,7 @@ export interface ManagedAgentProvider {
       query: string;
       archiveState?: 'unarchived' | 'archived' | 'all';
       workspaceId?: string;
+      unassignedOnly?: boolean;
       limit?: number;
     },
   ): Promise<ManagedSessionSearchResult>;

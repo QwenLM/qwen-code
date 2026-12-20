@@ -339,7 +339,7 @@ public final class ApiModels {
     }
 
     public record WebShellSessionSearchRequest(String query, String archiveState,
-            String workspaceId, Integer limit) {
+            String workspaceId, Boolean unassignedOnly, Integer limit) {
     }
 
     public record WebShellSessionSearchMatch(String field, String snippet,

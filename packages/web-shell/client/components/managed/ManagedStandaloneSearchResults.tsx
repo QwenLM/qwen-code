@@ -20,7 +20,7 @@ export interface ManagedSessionListScope {
   readonly clientId: string;
   readonly archiveState: 'unarchived' | 'archived';
   readonly listRevision: number;
-  readonly searchWorkspaceId?: string;
+  readonly searchTargetKey?: string;
   readonly titleQuery?: string;
 }
 
@@ -40,9 +40,9 @@ export function planManagedSessionListFetch(
       prev.archiveState !== next.archiveState);
   const revisionChanged =
     prev !== undefined && prev.listRevision !== next.listRevision;
-  const searchWorkspaceChangedOnly =
+  const searchTargetChangedOnly =
     prev !== undefined &&
-    prev.searchWorkspaceId !== next.searchWorkspaceId &&
+    prev.searchTargetKey !== next.searchTargetKey &&
     (prev.titleQuery ?? '') === options.titleQuery;
   const debouncedSurface = options.gateway || Boolean(options.home);
   return {
@@ -53,7 +53,7 @@ export function planManagedSessionListFetch(
       debouncedSurface &&
       !catalogChanged &&
       !revisionChanged &&
-      !searchWorkspaceChangedOnly &&
+      !searchTargetChangedOnly &&
       Boolean(options.titleQuery)
         ? MANAGED_STANDALONE_SEARCH_DEBOUNCE_MS
         : 0,

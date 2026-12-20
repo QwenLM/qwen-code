@@ -143,7 +143,8 @@ public class WebShellAgentController {
             @RequestBody WebShellSessionSearchRequest request) {
         return service.searchWebShellSessions(tenant.tenantId(),
                 tenant.actorId(), request.query(), request.archiveState(),
-                request.workspaceId(), request.limit() == null ? 20 : request.limit());
+                request.workspaceId(), request.unassignedOnly(),
+                request.limit() == null ? 20 : request.limit());
     }
 
     @PostMapping("/sessions/export/query")

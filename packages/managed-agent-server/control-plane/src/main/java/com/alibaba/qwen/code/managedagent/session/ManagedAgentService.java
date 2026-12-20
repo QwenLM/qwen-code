@@ -1472,13 +1472,20 @@ public class ManagedAgentService implements UserMessagePolicy {
     public WebShellSessionSearchResponse searchWebShellSessions(
             String tenantId, String actorId, String requestedQuery,
             String requestedArchiveState, String requestedWorkspaceId,
-            int requestedLimit) {
+            Boolean requestedUnassignedOnly, int requestedLimit) {
         String query = searchQuery(requestedQuery);
         String archiveState = archiveState(requestedArchiveState);
         String workspaceId = searchWorkspaceId(requestedWorkspaceId);
+        boolean unassignedOnly = Boolean.TRUE.equals(requestedUnassignedOnly);
+        if (unassignedOnly && workspaceId != null) {
+            throw new ManagedAgentException(400,
+                    "invalid_workspace_filter",
+                    "unassignedOnly cannot be combined with workspaceId.");
+        }
         int limit = searchLimit(requestedLimit);
         SessionSearchResult result = store.searchSessions(
-                tenantId, actorId, query, archiveState, workspaceId, limit);
+                tenantId, actorId, query, archiveState, workspaceId,
+                unassignedOnly, limit);
         if (result.hits().isEmpty()) {
             return new WebShellSessionSearchResponse(List.of(), result.truncated());
         }

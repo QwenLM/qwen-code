@@ -147,8 +147,10 @@ class ManagedAgentReadEntries {
     }
 
     public SessionSearchResult searchSessions(String tenantId, String actorId,
-            String query, String archiveState, String workspaceId, int limit) {
-        return sessionContentSearch.searchSessions(tenantId, actorId, query, archiveState, workspaceId, limit);
+            String query, String archiveState, String workspaceId,
+            boolean unassignedOnly, int limit) {
+        return sessionContentSearch.searchSessions(
+                tenantId, actorId, query, archiveState, workspaceId, unassignedOnly, limit);
     }
 
     public Map<String, WebShellLifecycleOperation>

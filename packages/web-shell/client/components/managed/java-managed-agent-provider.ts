@@ -1127,11 +1127,13 @@ export function createJavaManagedAgentProvider(
           },
           request.signal,
         );
-        const filtered = request.workspaceId
-          ? page.data.filter(
-              (row) => row.workspace?.workspaceId === request.workspaceId,
-            )
-          : page.data;
+        const filtered = request.unassignedOnly
+          ? page.data.filter((row) => !row.workspace?.workspaceId)
+          : request.workspaceId
+            ? page.data.filter(
+                (row) => row.workspace?.workspaceId === request.workspaceId,
+              )
+            : page.data;
         return {
           hits: filtered.map((row) => ({
             session: toSessionSummary(row),
@@ -1148,9 +1150,11 @@ export function createJavaManagedAgentProvider(
             ...(request.archiveState !== undefined
               ? { archiveState: request.archiveState }
               : {}),
-            ...(request.workspaceId
-              ? { workspaceId: request.workspaceId }
-              : {}),
+            ...(request.unassignedOnly
+              ? { unassignedOnly: true }
+              : request.workspaceId
+                ? { workspaceId: request.workspaceId }
+                : {}),
             ...(request.limit !== undefined ? { limit: request.limit } : {}),
           },
           request.signal,

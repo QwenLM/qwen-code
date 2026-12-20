@@ -61,7 +61,8 @@ public interface SessionQueryStore {
             String beforeSessionId, int limit, String archiveState, String titleQuery);
 
     public default SessionSearchResult searchSessions(String tenantId, String actorId,
-            String query, String archiveState, String workspaceId, int limit) {
+            String query, String archiveState, String workspaceId,
+            boolean unassignedOnly, int limit) {
         throw new UnsupportedOperationException("Session search is unavailable");
     }
 
