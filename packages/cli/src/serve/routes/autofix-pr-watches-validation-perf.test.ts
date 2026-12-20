@@ -19,12 +19,12 @@ import { basename, dirname, join } from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as autofixPrState from '../../commands/autofix-pr/state.js';
+import * as autofixPrState from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import {
   autofixPrPaths,
   writeState,
   type AutofixPrState,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,

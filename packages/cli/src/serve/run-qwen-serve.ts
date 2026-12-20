@@ -2234,6 +2234,7 @@ function createBootstrapCapabilities(input: {
   env: Readonly<Record<string, string | undefined>>;
   hostCapabilities: HostCapabilities;
   gitWorkspaceCloneAvailable: boolean;
+  shell: CapabilitiesEnvelope['shell'];
   executionSandboxEnabled?: boolean;
 }): CapabilitiesEnvelope {
   return {
@@ -2242,6 +2243,7 @@ function createBootstrapCapabilities(input: {
     ...(input.qwenCodeVersion
       ? { qwenCodeVersion: input.qwenCodeVersion }
       : {}),
+    shell: input.shell,
     mode: input.opts.mode,
     features: currentServeFeaturesForRunQwenServe(
       input.opts,
@@ -2525,11 +2527,15 @@ export function createBootstrapServeApp(input: {
       res.status(503).json(runtimeStartupEnvelope(runtimeError));
       return;
     }
-    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
-      await Promise.all([
-        getWorkspaceGenerationOptionsAvailable(),
-        getGitAvailability(),
-      ]);
+    const [
+      workspaceGenerationOptionsAvailable,
+      gitWorkspaceCloneAvailable,
+      { getShellConfiguration },
+    ] = await Promise.all([
+      getWorkspaceGenerationOptionsAvailable(),
+      getGitAvailability(),
+      import('@qwen-code/qwen-code-core/utils/shell-utils.js'),
+    ]);
     res.status(200).json(
       createBootstrapCapabilities({
         opts,
@@ -2544,6 +2550,7 @@ export function createBootstrapServeApp(input: {
         env: process.env,
         hostCapabilities,
         gitWorkspaceCloneAvailable,
+        shell: getShellConfiguration().shell,
         executionSandboxEnabled,
       }),
     );
@@ -4886,6 +4893,7 @@ async function runQwenServeImpl(
     if (!app) return;
     const locals = app.locals as {
       stopMcpAppSandbox?: () => void;
+      stopPreviewBridge?: () => void;
       stopScheduledTaskKeepalive?: () => void;
       stopWorkspaceGitState?: () => void;
       stopLiveCoordinator?: () => void;
@@ -4911,6 +4919,7 @@ async function runQwenServeImpl(
       }
     };
     stopSafely('MCP App sandbox', locals.stopMcpAppSandbox);
+    stopSafely('preview bridge', locals.stopPreviewBridge);
     stopSafely('scheduled-task keepalive', locals.stopScheduledTaskKeepalive);
     stopSafely('workspace git state', locals.stopWorkspaceGitState);
     stopSafely('Live Host coordinator', locals.stopLiveCoordinator);
@@ -11497,6 +11506,12 @@ async function runQwenServeImpl(
                 enabled: true as const,
                 ...(deps.managedLocalWeb.dataDirectory
                   ? { dataDirectory: deps.managedLocalWeb.dataDirectory }
+                  : {}),
+                ...(deps.managedLocalWeb.approvalMode !== undefined
+                  ? { approvalMode: deps.managedLocalWeb.approvalMode }
+                  : {}),
+                ...(deps.managedLocalWeb.managedOnly === true
+                  ? { managedOnly: true }
                   : {}),
               }
             : undefined;
