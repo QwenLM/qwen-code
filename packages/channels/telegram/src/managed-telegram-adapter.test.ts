@@ -909,6 +909,77 @@ describe('ManagedTelegramAdapter', () => {
     await regAResumed.adapter.disconnect();
   });
 
+  it('keeps the later cursor expiry when a newer update carries an earlier send time across chats (A → B → A)', async () => {
+    const startMs = DEFAULT_NOW_MS;
+    const queue: TelegramUpdate[] = [];
+
+    // A processes update 77 sent at time t.
+    const regA = setup(
+      {},
+      { destinationKey: 'cp|t1|tg-a|a1|w1|.', initialNow: startMs },
+    );
+    await regA.adapter.connect();
+    regA.setGetUpdatesImpl(async (offset) =>
+      queue.filter((u) => offset === undefined || u.update_id >= offset),
+    );
+    queue.push(
+      makeUpdate(77, {
+        chatId: 1001,
+        messageId: 77,
+        date: Math.floor(startMs / 1000),
+        text: 'chat-a',
+      }),
+    );
+    await regA.adapter.tick();
+    expect(regA.plane.admitted.map((e) => e.platformEventId)).toEqual([
+      'telegram:1001:77',
+    ]);
+    await regA.adapter.disconnect();
+
+    // B adopts 77 and processes update 78 from another chat whose send time is
+    // three seconds earlier than 77's.
+    const regB = setup(
+      {},
+      { destinationKey: 'cp|t1|tg-b|a1|w1|.', initialNow: startMs + 1000 },
+    );
+    await regB.adapter.connect();
+    regB.setGetUpdatesImpl(async (offset) =>
+      queue.filter((u) => offset === undefined || u.update_id >= offset),
+    );
+    queue.push(
+      makeUpdate(78, {
+        chatId: 2002,
+        messageId: 78,
+        date: Math.floor(startMs / 1000) - 3,
+        text: 'chat-b',
+      }),
+    );
+    await regB.adapter.tick();
+    expect(regB.plane.admitted.map((e) => e.platformEventId)).toEqual([
+      'telegram:2002:78',
+    ]);
+    // B's expiry must not shrink below the expiry of the cursor it advanced.
+    const bState = JSON.parse(readFileSync(regB.adapter.stateFile, 'utf8'));
+    expect(bState.lastUpdateId).toBe(78);
+    expect(bState.lastUpdateExpiresAt).toBe(
+      startMs + TELEGRAM_UPDATE_CURSOR_TTL_MS,
+    );
+    await regB.adapter.disconnect();
+
+    // A restarts: B's larger 78 wins the tie on equal expiry, so A continues
+    // from 79 and never re-consumes 78.
+    const regAResumed = setup(
+      {},
+      { destinationKey: 'cp|t1|tg-a|a1|w1|.', initialNow: startMs + 5000 },
+    );
+    await regAResumed.adapter.connect();
+    regAResumed.setGetUpdatesImpl(async () => [...queue]);
+    await regAResumed.adapter.tick();
+    expect(regAResumed.seenOffsets).toEqual([79]);
+    expect(regAResumed.plane.admitted).toEqual([]);
+    await regAResumed.adapter.disconnect();
+  });
+
   it('skips malformed updates with from: null via the missing-sender branch without blocking sibling updates or pullOutbox', async () => {
     const { adapter, plane, sent, logs, setUpdates } = setup();
     await adapter.connect();

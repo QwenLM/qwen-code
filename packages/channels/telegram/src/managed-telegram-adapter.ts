@@ -605,10 +605,23 @@ export class ManagedTelegramAdapter {
     if (!changed) return false;
 
     state.lastUpdateId = nextLastUpdateId;
-    state.lastUpdateExpiresAt =
+    const computedExpiresAt =
       nextLastUpdateId !== undefined
         ? cursorAnchorMs + TELEGRAM_UPDATE_CURSOR_TTL_MS
         : undefined;
+    // Advancing a still-valid cursor never shortens its expiry: a later
+    // update can carry an earlier send time when chats drain independently,
+    // and a shrunk expiry would let this ledger's larger cursor lose to a
+    // sibling registration's smaller one and re-consume the newer update.
+    state.lastUpdateExpiresAt =
+      computedExpiresAt !== undefined &&
+      effectiveLastUpdateId !== undefined &&
+      nextLastUpdateId !== undefined &&
+      nextLastUpdateId > effectiveLastUpdateId &&
+      previousLastUpdateExpiresAt !== undefined &&
+      previousLastUpdateExpiresAt > computedExpiresAt
+        ? previousLastUpdateExpiresAt
+        : computedExpiresAt;
     state.pending = nextPending;
     try {
       this.persist();
