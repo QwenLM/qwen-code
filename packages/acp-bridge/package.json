@@ -185,7 +185,8 @@
   "files": [
     "dist",
     "!dist/internal/testUtils.*",
-    "!dist/**/*.test.*"
+    "!dist/**/*.test.*",
+    "!dist/**/__tests__/**"
   ],
   "dependencies": {
     "@agentclientprotocol/sdk": "^0.22.1",
