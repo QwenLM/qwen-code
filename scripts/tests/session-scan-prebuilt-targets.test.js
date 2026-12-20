@@ -7,8 +7,12 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import { expect, it } from 'vitest';
-import { NATIVE_PLATFORM_SPECS } from '../release-packages.mjs';
+import {
+  CORE_NATIVE_PLATFORM_SPECS,
+  NATIVE_PLATFORM_SPECS,
+} from '../release-packages.mjs';
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const scannerSource = readFileSync(
@@ -46,4 +50,37 @@ it('mirrors the release matrix targets that ship a prebuilt session-scan', () =>
 
   const declared = readPrebuiltTargets();
   expect([...declared].sort()).toEqual([...shippedByRelease].sort());
+});
+
+// prepare-runtime.js keeps a self-contained copy of the release matrix so it
+// stays runnable inside isolated desktop fixtures. Only desktop-release.yml
+// runs test-release.js, so this is the sole PR-time gate on that copy: a target
+// left behind there fails open at packaging time instead of failing closed.
+it('desktop packaging mirrors the release matrix for every desktop target', () => {
+  const source = readFileSync(
+    join(repoRoot, 'packages/desktop/scripts/prepare-runtime.js'),
+    'utf8',
+  );
+  const anchor = /const VENDOR_TARGET_SPECS = new Map\((\[[\s\S]*?\n\])\);/g;
+  const matches = [...source.matchAll(anchor)];
+  expect(matches).toHaveLength(1);
+  const entries = vm.runInNewContext(`(${matches[0][1]})`);
+  expect(entries.length).toBeGreaterThan(0);
+
+  expect(entries.map(([id]) => id).sort()).toEqual(
+    CORE_NATIVE_PLATFORM_SPECS.map((spec) => spec.id).sort(),
+  );
+
+  const drifted = entries
+    .map(([id, spec]) => {
+      const release = NATIVE_PLATFORM_SPECS.find((spec) => spec.id === id);
+      const want = [...release.requiredTools].sort();
+      const got = [...spec.requiredTools].sort();
+      return spec.vendorDir === release.vendorDir &&
+        got.join(',') === want.join(',')
+        ? null
+        : `${id}: desktop=${spec.vendorDir}/[${got}] release=${release.vendorDir}/[${want}]`;
+    })
+    .filter(Boolean);
+  expect(drifted).toEqual([]);
 });

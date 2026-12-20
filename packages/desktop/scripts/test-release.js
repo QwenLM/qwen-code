@@ -2249,10 +2249,21 @@ globalThis.fetch = async (url) => {
     'x64-linux',
     'rg',
   );
+  const nativeDarwinScan = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-x64',
+    'vendor',
+    'session-scan',
+    'x64-darwin',
+    'qwen-session-scan',
+  );
   fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
   fs.mkdirSync(path.dirname(nativeLinuxRg), { recursive: true });
+  fs.mkdirSync(path.dirname(nativeDarwinScan), { recursive: true });
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
   fs.writeFileSync(nativeLinuxRg, 'foreign-linux-rg');
+  fs.writeFileSync(nativeDarwinScan, 'npm-staged-darwin-x64-session-scan');
 
   const reusedNpmDist = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
@@ -2290,6 +2301,13 @@ globalThis.fetch = async (url) => {
       .update('npm-staged-darwin-x64-rg')
       .digest('hex'),
   );
+  assert.equal(
+    reusedChecksums['lib/vendor/session-scan/x64-darwin/qwen-session-scan'],
+    crypto
+      .createHash('sha256')
+      .update('npm-staged-darwin-x64-session-scan')
+      .digest('hex'),
+  );
 
   fs.rmSync(nativeDarwinRg);
   const missingNative = spawnSync(process.execPath, [testScript], {
@@ -2302,6 +2320,20 @@ globalThis.fetch = async (url) => {
     /Required vendored binary missing for desktop target darwin-x64: vendor\/ripgrep\/x64-darwin\/rg/,
   );
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+
+  // S3 ships session-scan on darwin-x64 as well, so a split layout missing it
+  // must fail closed instead of silently dropping the helper.
+  fs.rmSync(nativeDarwinScan);
+  const missingNativeScan = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(missingNativeScan.status, 0);
+  assert.match(
+    missingNativeScan.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+  fs.writeFileSync(nativeDarwinScan, 'npm-staged-darwin-x64-session-scan');
 
   // Legacy QWEN_CODE_ROOT (e.g. v0.29.3 darwin-arm64 before session-scan
   // existed) must succeed when rg is present and session-scan does not exist in
@@ -2421,7 +2453,9 @@ globalThis.fetch = async (url) => {
     force: true,
   });
   fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
+  fs.mkdirSync(path.dirname(nativeDarwinScan), { recursive: true });
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
+  fs.writeFileSync(nativeDarwinScan, 'npm-staged-darwin-x64-session-scan');
 
   const marker = path.join(runtimeDir, 'qwen-code', 'complete-marker');
   fs.writeFileSync(marker, 'preserve me');

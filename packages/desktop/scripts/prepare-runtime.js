@@ -71,7 +71,11 @@ const VENDOR_TARGET_SPECS = new Map([
   ],
   [
     'darwin-x64',
-    { os: 'darwin', vendorDir: 'x64-darwin', requiredTools: ['ripgrep'] },
+    {
+      os: 'darwin',
+      vendorDir: 'x64-darwin',
+      requiredTools: ['ripgrep', 'session-scan'],
+    },
   ],
   [
     'linux-arm64',
@@ -91,7 +95,11 @@ const VENDOR_TARGET_SPECS = new Map([
   ],
   [
     'win32-x64',
-    { os: 'win32', vendorDir: 'x64-win32', requiredTools: ['ripgrep'] },
+    {
+      os: 'win32',
+      vendorDir: 'x64-win32',
+      requiredTools: ['ripgrep', 'session-scan'],
+    },
   ],
 ]);
 
