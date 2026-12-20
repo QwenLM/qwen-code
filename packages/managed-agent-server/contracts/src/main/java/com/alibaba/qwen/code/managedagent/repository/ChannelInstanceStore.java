@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 
 import java.util.List;
@@ -30,7 +31,8 @@ public interface ChannelInstanceStore {
     }
 
     public record ChannelClaim(String tenantId, String channelId,
-            String deliveryId, String sessionId, long claimedAt, long claimGeneration) {
+            String deliveryId, String sessionId, long claimedAt, long claimGeneration,
+            TraceContext traceContext) {
     }
 
     public record PendingDelivery(String sessionId, String deliveryId,

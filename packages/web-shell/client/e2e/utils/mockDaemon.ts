@@ -15,6 +15,7 @@ import {
   type DaemonSessionGroup,
   type DaemonSessionGroupCatalog,
   type DaemonSessionCatalogVersion,
+  type DaemonSessionPrInfo,
   type DaemonSessionState,
   type DaemonSessionSummary,
   type DaemonRestoredStandaloneSession,
@@ -52,6 +53,14 @@ export interface MockTranscriptPage {
   hasMore?: boolean;
   nextCursor?: string;
 }
+
+/** PR binding roles supported by the session metadata route. */
+export type SessionPrRole = 'review' | 'verify' | 'fix';
+
+/** Session PR entry widened with the route's closed-vocabulary `role` field. */
+export type SessionPrWithRole = DaemonSessionPrInfo & {
+  role?: SessionPrRole;
+};
 
 /** Cursors whose one-off failure has already been served, per scenario. */
 const failedTranscriptReads = new WeakMap<object, Set<string>>();
@@ -110,6 +119,7 @@ export interface WebShellDaemonScenario {
   sessionCatalogVersion: DaemonSessionCatalogVersion;
   events: DaemonEvent[];
   state: DaemonSessionState;
+  savedReasoningDefault?: string;
   contextDelayMs?: number;
   providersDelayMs?: number;
   /** Artifact list returned by `GET /session/:id/artifacts`. */
@@ -166,6 +176,8 @@ export interface WebShellDaemonScenario {
   gitLog?: unknown;
   /** Response for `POST /session/:id/btw`. */
   btwAnswer?: string;
+  /** Text streamed back by `POST /session/:id/generate`. */
+  generationAnswer?: string;
   goalSnapshot: GoalSnapshotV2;
   /**
    * Per-workspace goal listings for `GET /workspaces/:id/goals`, keyed by
@@ -305,6 +317,17 @@ export function applyScenarioCurrentModel(
   };
 }
 
+export const DEFAULT_DAEMON_CAPABILITIES_FEATURES = [
+  'session_events',
+  'permission_vote',
+  'session_permission_vote',
+  'session_scope_override',
+  'session_source_metadata',
+  'session_btw_stream',
+  'workspace_settings',
+  'workspace_voice',
+] as const;
+
 export function createWebShellDaemonScenario(
   overrides: ScenarioOverrides = {},
 ): WebShellDaemonScenario {
@@ -342,20 +365,12 @@ export function createWebShellDaemonScenario(
   const capabilities: DaemonCapabilities = {
     v: 1,
     mode: 'http-bridge',
-    features: [
-      'session_events',
-      'permission_vote',
-      'session_permission_vote',
-      'session_scope_override',
-      'session_source_metadata',
-      'session_btw_stream',
-      'workspace_settings',
-      'workspace_voice',
-    ],
+    features: [...DEFAULT_DAEMON_CAPABILITIES_FEATURES],
     modelServices: ['qwen-test'],
     transports: ['rest-sse'],
     workspaceCwd,
     qwenCodeVersion: '0.0.0-e2e',
+    shell: 'bash',
     ...(overrides.capabilities ?? {}),
   };
 
@@ -544,6 +559,7 @@ export function createWebShellDaemonScenario(
     gitDiff: overrides.gitDiff,
     gitLog: overrides.gitLog,
     btwAnswer: overrides.btwAnswer,
+    generationAnswer: overrides.generationAnswer,
     goalSnapshot: overrides.goalSnapshot ?? {
       v: 2,
       goal: null,
@@ -565,6 +581,8 @@ export function createWebShellDaemonScenario(
 interface DaemonPeer {
   scenario: WebShellDaemonScenario;
   requests: DaemonRequestRecord[];
+  routePattern?: RegExp;
+  routeHandler?: (route: Route) => Promise<void>;
 }
 
 /**
@@ -587,7 +605,7 @@ export async function installMockDaemon(
   const requests: DaemonRequestRecord[] = [];
   const peers = installedDaemons.get(page) ?? new Map<string, DaemonPeer>();
   installedDaemons.set(page, peers);
-  peers.set(baseOrigin, { scenario, requests });
+  const previousPeer = peers.get(baseOrigin);
   const resolvePeer = (origin: string): DaemonPeer | undefined =>
     origin ? peers.get(origin) : undefined;
   // Most app specs install their daemon before navigating, so hooking the
@@ -595,7 +613,11 @@ export async function installMockDaemon(
   await installBootRetry(page);
   const sse = await installSseTransport<DaemonEvent>(page, { baseURL });
 
-  await page.route(`${baseOrigin}/**`, async (route) => {
+  // Match only daemon endpoints via a server-side RegExp so Playwright
+  // continues Vite dev-server module requests in-process without a per-module
+  // RPC round-trip to the test worker.
+  const routePattern = daemonUrlPattern(baseOrigin);
+  const routeHandler = async (route: Route) => {
     const request = route.request();
     const url = new URL(request.url());
     const method = request.method();
@@ -633,7 +655,13 @@ export async function installMockDaemon(
       url.searchParams,
       resolvePeer,
     );
-  });
+  };
+
+  peers.set(baseOrigin, { scenario, requests, routePattern, routeHandler });
+  await page.route(routePattern, routeHandler);
+  if (previousPeer?.routePattern && previousPeer.routeHandler) {
+    await page.unroute(previousPeer.routePattern, previousPeer.routeHandler);
+  }
 
   return {
     scenario,
@@ -664,13 +692,16 @@ export async function installMockDaemon(
 
 export function userTextEvent(
   text: string,
-  options: { id?: number; sessionId?: string } = {},
+  options: { id?: number; sessionId?: string; promptId?: string } = {},
 ): DaemonEvent {
   return sessionUpdateEvent(
     {
       sessionUpdate: 'user_message_chunk',
       content: { type: 'text', text },
       ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+      // Mirrors the production replay stamp: the user record's
+      // daemonPromptId lands in the chunk's `_meta.promptId`.
+      ...(options.promptId ? { _meta: { promptId: options.promptId } } : {}),
     },
     options.id,
   );
@@ -790,7 +821,7 @@ export function permissionRequestEvent(
   };
 }
 
-function sessionUpdateEvent(
+export function sessionUpdateEvent(
   update: Record<string, unknown>,
   id?: number,
 ): DaemonEvent {
@@ -887,83 +918,48 @@ function matchWorkspaceSessionsRoute(
   };
 }
 
-function isDaemonPath(path: string): boolean {
-  return (
-    path === '/health' ||
-    path === '/capabilities' ||
-    path === '/workspace-order' ||
-    path === '/brand' ||
-    path === '/auth/subscription' ||
-    path === '/workspace/settings' ||
-    path === '/workspace/hooks' ||
-    path === '/workspace/providers' ||
-    path === '/workspace/skills' ||
-    path === '/workspace/tools' ||
-    path === '/workspace/extensions' ||
-    path === '/workspace/extensions/operations' ||
-    path === '/workspace/extensions/check-updates' ||
-    path === '/workspace/mcp' ||
-    path === '/workspace/voice' ||
-    path === '/workspace-path-suggestions' ||
-    path === '/remote-workspace-path-suggestions' ||
-    path === '/remote-workspaces' ||
-    path === '/workspaces' ||
-    /^\/workspaces\/[^/]+\/(voice|providers|settings)\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/skills\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/(mcp|extensions|memory|hooks)\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/open\/?$/.test(path) ||
-    /^\/workspace\/mcp\/[^/]+\/tools\/?$/.test(path) ||
-    /^\/workspace\/mcp\/[^/]+\/resources\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/channel-types\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/channels\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/channels\/[^/]+\/pairing-requests(?:\/approve)?\/?$/.test(
-      path,
-    ) ||
-    /^\/workspaces\/[^/]+\/channels\/[^/]+\/pairing-approvals\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/channels\/[^/]+\/?$/.test(path) ||
-    Boolean(matchWorkspaceSessionsRoute(path)) ||
-    /^\/workspace\/.+\/sessions\/search\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/sessions\/search\/?$/.test(path) ||
-    /^\/workspace\/.+\/session-groups\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/session-groups\/?$/.test(path) ||
-    /^\/workspaces\/.+\/git\/?$/.test(path) ||
-    /^\/workspaces\/.+\/git\/(branches|checkout|branch|push|pull|commit|diff|log|remotes|remote(?:\/remove)?)\/?$/.test(
-      path,
-    ) ||
-    // Remotes are scoped-only in the real daemon; the legacy git table
-    // intentionally omits them.
-    /^\/workspace\/git\/(branches|checkout|branch|push|pull|commit|diff|log)\/?$/.test(
-      path,
-    ) ||
-    /^\/workspaces\/.+\/github\/prs\/?$/.test(path) ||
-    /^\/workspaces\/.+\/github\/(prs\/create|default-branch)\/?$/.test(path) ||
-    /^\/workspace\/github\/(prs\/create|default-branch)\/?$/.test(path) ||
-    path === '/session' ||
-    path === '/standalone/sessions' ||
-    /^\/standalone\/sessions\/[^/]+(?:\/(?:load|resume|repair-directory|metadata|export))?\/?$/.test(
-      path,
-    ) ||
-    path === '/goals' ||
-    /^\/workspaces\/[^/]+\/goals\/?$/.test(path) ||
-    /^\/file\/?$/.test(path) ||
-    /^\/session\/[^/]+\/metadata\/?$/.test(path) ||
-    /^\/workspaces\/[^/]+\/session\/[^/]+\/metadata\/?$/.test(path) ||
-    /^\/session\/[^/]+\/artifacts\/?$/.test(path) ||
-    /^\/session\/[^/]+\/transcript\/?$/.test(path) ||
-    /^\/permission\/[^/]+\/?$/.test(path) ||
-    /^\/session\/[^/]+\/pending-prompts(?:\/[^/]+)?\/?$/.test(path) ||
-    /^\/session\/[^/]+\/goal\/?$/.test(path) ||
-    /^\/session\/[^/]+\/status\/?$/.test(path) ||
-    /^\/session\/[^/]+\/stats\/?$/.test(path) ||
-    /^\/session\/[^/]+\/tasks\/?$/.test(path) ||
-    /^\/session\/[^/]+\/saved-workflows\/[^/]+\/?$/.test(path) ||
-    /^\/session\/[^/]+\/mid-turn-message\/?$/.test(path) ||
-    /^\/session\/[^/]+\/mid-turn-messages(?:\/[^/]+)?\/?$/.test(path) ||
-    /^\/session\/[^/]+\/btw\/stream(?:\/[^/]+)?\/?$/.test(path) ||
-    /^\/session\/[^/]+\/(load|resume|branch|prompt|permission\/[^/]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw)\/?$/.test(
-      path,
-    )
+const DAEMON_PATH_SEGMENTS: readonly string[] = [
+  '/(?:health|daemon/status|capabilities|workspace-order|brand|auth/subscription|workspace-path-suggestions|remote-workspace-path-suggestions|remote-workspaces|workspaces|session|goals)',
+  '/file/?',
+  '/permission/[^/?#]+/?',
+  '/standalone/sessions(?:/[^/?#]+(?:/(?:load|resume|repair-directory|metadata|export))?/?)?',
+  '/workspace/(?:models|settings|hooks|providers|skills|tools|extensions(?:/(?:operations|check-updates))?|mcp(?:/[^/?#]+/(?:tools|resources)/?)?|voice)',
+  // Remotes are scoped-only in the real daemon; the legacy git table
+  // intentionally omits them.
+  '/workspace/git/(?:branches|checkout|branch|push|pull|commit|diff|log)/?',
+  '/workspace/github/(?:prs/create|default-branch)/?',
+  '/autofix-pr/watch-diagnostics/?',
+  '/workspace/[^/?#]+/sessions/?',
+  '/workspace/[^?#]+/(?:sessions/search|session-groups)/?',
+  '/workspaces/[^/?#]+/(?:voice|providers|settings|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata)/?',
+  '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|diff|log|remotes|remote(?:/remove)?))?/?',
+  '/workspaces/[^?#]+/github/(?:prs(?:/(?:resolve|create))?|default-branch)/?',
+  '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
+];
+
+const DAEMON_PATH_BODY = DAEMON_PATH_SEGMENTS.join('|');
+const DAEMON_PATH_REGEX = new RegExp(`^(?:${DAEMON_PATH_BODY})$`);
+const WORKSPACE_SESSIONS_ROUTE_PATTERN =
+  /^\/workspaces?\/[^/]+\/sessions(?:\/live-state)?\/?$/;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function daemonUrlPattern(baseOrigin: string): RegExp {
+  return new RegExp(
+    `^${escapeRegExp(baseOrigin)}(?:${DAEMON_PATH_BODY})(?:[?#].*)?$`,
   );
+}
+
+export function isDaemonPath(path: string): boolean {
+  if (!DAEMON_PATH_REGEX.test(path)) {
+    return false;
+  }
+  if (WORKSPACE_SESSIONS_ROUTE_PATTERN.test(path)) {
+    return Boolean(matchWorkspaceSessionsRoute(path));
+  }
+  return true;
 }
 
 function isDaemonRoute(method: string, path: string): boolean {
@@ -971,11 +967,19 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   if (
     method === 'GET' &&
-    (path === '/health' || path === '/capabilities' || path === '/brand')
+    (path === '/health' ||
+      path === '/daemon/status' ||
+      path === '/capabilities' ||
+      path === '/brand')
   ) {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
+    return true;
+  }
+  if (method === 'GET' && path === '/workspace/models') return true;
+  if (method === 'DELETE' && path === '/workspace/models') return true;
   if (method === 'GET' && path === '/workspace-path-suggestions') return true;
   if (method === 'GET' && path === '/remote-workspace-path-suggestions') {
     return true;
@@ -983,7 +987,7 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'POST' && path === '/workspaces') return true;
   if (method === 'POST' && path === '/remote-workspaces') return true;
   if (
-    (method === 'GET' || method === 'POST') &&
+    (method === 'GET' || method === 'POST' || method === 'DELETE') &&
     path === '/workspace/settings'
   ) {
     return true;
@@ -1008,7 +1012,7 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'GET' && path === '/workspace/mcp') return true;
   if (method === 'GET' && path === '/workspace/voice') return true;
   if (
-    (method === 'GET' || method === 'POST') &&
+    (method === 'GET' || method === 'POST' || method === 'DELETE') &&
     /^\/workspaces\/[^/]+\/settings\/?$/.test(path)
   ) {
     return true;
@@ -1117,6 +1121,8 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   if (method === 'POST' && /^\/session\/[^/]+\/btw(?:\/stream)?\/?$/.test(path))
     return true;
+  if (method === 'POST' && /^\/session\/[^/]+\/generate\/?$/.test(path))
+    return true;
   if (
     method === 'DELETE' &&
     /^\/session\/[^/]+\/btw\/stream\/[^/]+$/.test(path)
@@ -1211,6 +1217,12 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   }
   if (method === 'GET' && /^\/workspaces\/.+\/github\/prs\/?$/.test(path)) {
+    return true;
+  }
+  if (
+    method === 'GET' &&
+    /^\/workspaces\/.+\/github\/prs\/resolve\/?$/.test(path)
+  ) {
     return true;
   }
   if (
@@ -1360,6 +1372,74 @@ async function handleDaemonRoute(
   }
   if (method === 'GET' && path === '/health') {
     await json(route, { status: 'ok' });
+    return;
+  }
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
+    // PR Watches polls this while the page is open. Serve a clean snapshot so
+    // mock-daemon specs never fall through to Vite's proxy and log 502s.
+    await json(route, {
+      v: 1,
+      now: new Date().toISOString(),
+      watches: [],
+      unreadableCount: 0,
+      invalidCount: 0,
+      truncated: false,
+    });
+    return;
+  }
+  if (method === 'GET' && path === '/daemon/status') {
+    // The overload pause hook polls GET /daemon/status?detail=summary at boot
+    // and every 5 s. Serve a minimal healthy summary (omitting loadAdmission,
+    // matching older daemons so no overload strip triggers unless a spec
+    // overrides **/daemon/status* via Playwright's LIFO page.route). Without
+    // this default, every spec falls through to Vite's proxy and logs 502s.
+    await json(route, {
+      v: 1,
+      detail: searchParams.get('detail') === 'full' ? 'full' : 'summary',
+      generatedAt: new Date().toISOString(),
+      status: 'ok',
+      issues: [],
+      daemon: {
+        pid: 1,
+        uptimeMs: 1000,
+        mode: 'http-bridge',
+        workspaceCwd: scenario.workspaceCwd,
+        qwenCodeVersion: '0.0.0-e2e',
+      },
+      security: {
+        tokenConfigured: false,
+        requireAuth: false,
+        loopbackBind: true,
+        allowOriginConfigured: false,
+        allowOriginMode: 'loopback',
+        sessionShellCommandEnabled: true,
+      },
+      limits: {
+        maxSessions: null,
+        maxPendingPromptsPerSession: 5,
+        eventRingSize: 8000,
+        eventRingMaxBytes: 8 * 1024 * 1024,
+        compactedReplayMaxBytes: 4 * 1024 * 1024,
+        maxJournalEvents: 10000,
+        maxJournalBytes: 8 * 1024 * 1024,
+        channelIdleTimeoutMs: 0,
+        sessionIdleTimeoutMs: 1800000,
+        sessionPromptSettledCloseGraceMs: 0,
+        maxTotalSessions: null,
+      },
+      runtime: {
+        sessions: { active: 0 },
+        permissions: { pending: 0, policy: 'first-responder' },
+        channel: { live: true },
+        process: {
+          rss: 0,
+          heapTotal: 0,
+          heapUsed: 0,
+          external: 0,
+          arrayBuffers: 0,
+        },
+      },
+    });
     return;
   }
   if (method === 'GET' && path === '/capabilities') {
@@ -1539,6 +1619,35 @@ async function handleDaemonRoute(
     });
     return;
   }
+  if (method === 'DELETE' && path === '/workspace/settings') {
+    const scope = deleteSettingField(body, searchParams, 'scope');
+    const key = deleteSettingField(body, searchParams, 'key');
+    if (scope !== 'workspace' && scope !== 'user') {
+      await json(
+        route,
+        {
+          error: 'scope must be one of: workspace, user',
+          code: 'invalid_scope',
+        },
+        400,
+      );
+      return;
+    }
+    if (!key) {
+      await json(
+        route,
+        { error: 'key is required and must be a string', code: 'invalid_key' },
+        400,
+      );
+      return;
+    }
+    await json(route, { key, scope, unset: true, requiresRestart: false });
+    return;
+  }
+  if (method === 'GET' && path === '/workspace/models') {
+    await json(route, { models: [] });
+    return;
+  }
   if (method === 'DELETE' && path === '/workspace/models') {
     await json(route, { removed: true, clearedActiveModel: false });
     return;
@@ -1607,6 +1716,28 @@ async function handleDaemonRoute(
       value: getRecordValue(body, 'value'),
       requiresRestart: false,
     });
+    return;
+  }
+  if (method === 'DELETE' && /^\/workspaces\/[^/]+\/settings\/?$/.test(path)) {
+    const scope = deleteSettingField(body, searchParams, 'scope');
+    const key = deleteSettingField(body, searchParams, 'key');
+    if (scope !== 'workspace') {
+      await json(
+        route,
+        { error: 'scope must be one of: workspace', code: 'invalid_scope' },
+        400,
+      );
+      return;
+    }
+    if (!key) {
+      await json(
+        route,
+        { error: 'key is required and must be a string', code: 'invalid_key' },
+        400,
+      );
+      return;
+    }
+    await json(route, { key, scope, unset: true, requiresRestart: false });
     return;
   }
   if (method === 'GET' && /^\/workspace\/mcp\/[^/]+\/tools\/?$/.test(path)) {
@@ -1885,6 +2016,37 @@ async function handleDaemonRoute(
   }
   if (
     method === 'GET' &&
+    /^\/workspaces\/.+\/github\/prs\/resolve\/?$/.test(path)
+  ) {
+    const ref = searchParams.get('ref') ?? '';
+    const match = (scenario.gitHubPrs?.pullRequests ?? []).find(
+      (pr) => String(pr.number) === ref || pr.url === ref,
+    );
+    if (match) {
+      const state =
+        match.state === 'merged' || match.state === 'closed'
+          ? match.state
+          : 'open';
+      await json(route, {
+        v: 1,
+        workspaceCwd: scenario.workspaceCwd,
+        status: 'pr',
+        number: match.number,
+        url: match.url,
+        state,
+      });
+    } else {
+      await json(route, {
+        v: 1,
+        workspaceCwd: scenario.workspaceCwd,
+        status: 'error',
+        reason: 'failed',
+      });
+    }
+    return;
+  }
+  if (
+    method === 'GET' &&
     /^\/(workspaces\/.+\/|workspace\/)?git\/branches\/?$/.test(path)
   ) {
     await json(
@@ -2129,6 +2291,20 @@ async function handleDaemonRoute(
     );
     return;
   }
+  if (method === 'POST' && /^\/session\/[^/]+\/generate\/?$/.test(path)) {
+    const requestId = 'generation-e2e';
+    const text = scenario.generationAnswer ?? '{"suggestion":"none"}';
+    const events = [
+      `event: delta\ndata: ${JSON.stringify({ v: 1, type: 'delta', requestId, seq: 0, text })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ v: 1, type: 'done', requestId, model: 'qwen-test', modelSource: 'fast' })}\n\n`,
+    ];
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: events.join(''),
+    });
+    return;
+  }
   if (method === 'POST' && /^\/session\/[^/]+\/btw\/stream\/?$/.test(path)) {
     const requestId = (body as Record<string, unknown>)['requestId'];
     const answer = scenario.btwAnswer ?? 'A side answer.';
@@ -2365,7 +2541,10 @@ async function handleDaemonRoute(
       return;
     }
     const summary = scenario.sessions[index];
-    const displayName = readStringField(body, 'displayName');
+    const initialDisplayName = readStringField(body, 'initialDisplayName');
+    const displayName =
+      readStringField(body, 'displayName') ??
+      (summary.displayName?.trim() ? undefined : initialDisplayName);
     const prInput = getRecordValue(body, 'pr');
     let prs = summary.prs ?? [];
     if (prInput !== undefined) {
@@ -2419,18 +2598,20 @@ async function handleDaemonRoute(
       // The route matches on the canonical URL; the fixture uses exact equality
       // because the bind URLs here are already canonical. A different URL is a
       // different PR and carries nothing across (no known entry matches).
-      const known = prs.find((p) => p.number === number && p.url === url);
+      const known = prs.find((p) => p.number === number && p.url === url) as
+        | SessionPrWithRole
+        | undefined;
       const mergedState =
         state === 'open' || state === 'merged' || state === 'closed'
           ? state
           : known?.state;
-      const mergedRole =
+      const mergedRole: SessionPrRole | undefined =
         role === undefined
           ? known?.role
           : role === 'review' || role === 'verify' || role === 'fix'
             ? role
             : undefined;
-      const entry = {
+      const entry: SessionPrWithRole = {
         number,
         url,
         ...(mergedState ? { state: mergedState } : {}),
@@ -2446,7 +2627,11 @@ async function handleDaemonRoute(
     };
     await json(route, {
       sessionId,
-      ...(displayName !== undefined ? { displayName } : {}),
+      ...(displayName !== undefined
+        ? { displayName }
+        : initialDisplayName !== undefined
+          ? { displayName: summary.displayName }
+          : {}),
       prs,
     });
     return;
@@ -2651,12 +2836,34 @@ async function handleDaemonRoute(
     const statusAlloc = scenario.allocatedSessions.find(
       (session) => session.sessionId === statusSessionId,
     );
+    // The daemon hydrates persisted bindings into this response as well. The
+    // identity fields must come from the same addressed entry: answering a
+    // secondary session's bindings under the primary's sessionId defeats the
+    // client's cross-session guard and folds foreign bindings into the current
+    // summary.
+    const statusEntry = scenario.sessions?.find(
+      (session) => session.sessionId === statusSessionId,
+    );
     await json(route, {
-      sessionId: statusAlloc ? statusAlloc.sessionId : scenario.sessionId,
+      // Branch on the addressed entry rather than a ?? chain: an allocated
+      // session's displayName is legitimately null, and falling through would
+      // answer the primary's name under the new session's id.
+      sessionId: statusAlloc
+        ? statusAlloc.sessionId
+        : statusEntry
+          ? statusEntry.sessionId
+          : scenario.sessionId,
       workspaceCwd: statusAlloc
         ? statusAlloc.workspaceCwd
-        : scenario.workspaceCwd,
-      displayName: statusAlloc ? statusAlloc.displayName : scenario.displayName,
+        : statusEntry
+          ? statusEntry.workspaceCwd
+          : scenario.workspaceCwd,
+      displayName: statusAlloc
+        ? statusAlloc.displayName
+        : statusEntry
+          ? statusEntry.displayName
+          : scenario.displayName,
+      ...(statusEntry?.prs ? { prs: statusEntry.prs } : {}),
     });
     return;
   }
@@ -2899,6 +3106,7 @@ async function handleDaemonRoute(
       const configId = readStringField(body, 'configId');
       const value = readStringField(body, 'value');
       const persist = getRecordValue(body, 'persist');
+      const persistIfUnset = getRecordValue(body, 'persistIfUnset');
       if (configId === 'workflow_mode') {
         const currentConfigOptions = Array.isArray(scenario.state.configOptions)
           ? scenario.state.configOptions
@@ -2912,7 +3120,8 @@ async function handleDaemonRoute(
         );
         if (
           (value !== 'on' && value !== 'off') ||
-          (isRecord(body) && 'persist' in body) ||
+          persist !== undefined ||
+          persistIfUnset !== undefined ||
           !isRecord(metadata) ||
           typeof metadata['available'] !== 'boolean' ||
           (value === 'on' && !metadata['available'])
@@ -2942,7 +3151,9 @@ async function handleDaemonRoute(
       if (
         configId !== 'reasoning_effort' ||
         !value ||
-        (persist !== undefined && typeof persist !== 'boolean')
+        (persist !== undefined && typeof persist !== 'boolean') ||
+        (persistIfUnset !== undefined && typeof persistIfUnset !== 'boolean') ||
+        (persistIfUnset === true && persist !== undefined)
       ) {
         await badRequest(route, 'Invalid config-option request.');
         return;
@@ -2986,7 +3197,17 @@ async function handleDaemonRoute(
           : option,
       );
       scenario.state.configOptions = configOptions;
-      await json(route, { configOptions, persisted: persist === true });
+      const persisted =
+        persist === true ||
+        (persistIfUnset === true &&
+          scenario.savedReasoningDefault === undefined &&
+          value !== 'none' &&
+          value !== 'default');
+      if (persisted) {
+        scenario.savedReasoningDefault =
+          value === 'default' ? undefined : value;
+      }
+      await json(route, { configOptions, persisted });
       return;
     }
     if (action === 'approval-mode') {
@@ -3143,7 +3364,7 @@ function maxEventId(events: readonly DaemonEvent[]): number {
   return events.reduce((max, event) => Math.max(max, event.id ?? max), 0);
 }
 
-function promptIdFor(body: PromptRequest): string {
+export function promptIdFor(body: PromptRequest): string {
   const meta = body?._meta;
   if (meta && typeof meta['promptId'] === 'string') return meta['promptId'];
   return 'prompt-e2e';
@@ -3266,6 +3487,21 @@ function isApprovalMode(mode: string): mode is DaemonApprovalMode {
 function getRecordValue(body: unknown, key: string): unknown {
   if (!isRecord(body)) return undefined;
   return body[key];
+}
+
+// Mirrors the route's per-field resolution: a body own-property wins for that
+// field, the query fills the other. A present-but-non-string value (e.g. null)
+// must stay non-string so the caller refuses it instead of defaulting.
+function deleteSettingField(
+  body: unknown,
+  searchParams: URLSearchParams,
+  field: 'scope' | 'key',
+): string | undefined {
+  const raw =
+    isRecord(body) && Object.prototype.hasOwnProperty.call(body, field)
+      ? body[field]
+      : searchParams.get(field);
+  return typeof raw === 'string' ? raw : undefined;
 }
 
 function isRecord(body: unknown): body is Record<string, unknown> {

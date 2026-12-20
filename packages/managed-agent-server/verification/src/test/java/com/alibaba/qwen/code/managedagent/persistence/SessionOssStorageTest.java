@@ -1,8 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.managedprobes.PublicationProbeWiring;
 import org.flywaydb.core.Flyway;
 import org.h2.jdbcx.JdbcDataSource;
@@ -12,9 +12,13 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import javax.sql.DataSource;
+
 import java.lang.reflect.Proxy;
+import java.sql.Connection;
 import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -87,7 +91,8 @@ class SessionOssStorageTest {
         var stored = resources.readExternal(TENANT, WORKSPACE, SESSION, "res-1");
         assertThat(stored.bytes()).isEqualTo(value);
         assertThat(stored.digest()).isEqualTo(JournalStoreRows.sha256(value));
-        assertThat(allocation.objectKey()).startsWith("test-resources/");
+        assertThat(allocation.objectKey())
+                .startsWith("test-resources/" + TENANT + "/" + SESSION + "/res-1/");
     }
 
     @Test
@@ -150,29 +155,25 @@ class SessionOssStorageTest {
     }
 
     private void insertHead(long journalRevision) {
-        String scope = ManagedSessionStore.sessionScopeKey(TENANT, SESSION);
-        jdbc.update("INSERT INTO ma_session_head (tenant_key, harness_key, tenant_id,"
+        jdbc.update("INSERT INTO ma_session_head (tenant_id,"
                 + " workspace_id, session_id, harness_session_id, head_kind, state,"
-                + " storage_version, writer_generation, journal_revision, committed_sequence,"
+                + " writer_generation, journal_revision, committed_sequence,"
                 + " last_commit_digest, activation_epoch, packed_through_revision, gmt_create,"
-                + " gmt_modified) VALUES (?, ?, ?, ?, ?, ?, 'MANAGED_SESSION', 'ACTIVE', 1, 1,"
+                + " gmt_modified) VALUES (?, ?, ?, ?, 'MANAGED_SESSION', 'ACTIVE', 1,"
                 + " ?, ?, 'digest', 0, 0, 0, 0)",
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(TENANT),
-                com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys.key(SESSION),
                 TENANT, WORKSPACE, SESSION, SESSION, journalRevision, journalRevision);
-        assertThat(scope).isNotBlank();
     }
 
     private void insertTransaction(long revision, byte[] value) {
         jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id,"
-                + " journal_revision, transaction_id, operation, command_id, command_key_hash,"
+                + " journal_revision, transaction_id, operation, command_id, command_ref,"
                 + " content_digest, first_sequence, last_sequence, event_count, events_digest,"
                 + " commit_digest, writer_generation, writer_id, writer_token_hash,"
                 + " activation_epoch, record_encoding, record_bytes, byte_length, record_digest,"
                 + " gmt_create) VALUES (?, ?, ?, ?, ?, 'turn.start', ?, ?, 'content', ?, ?, 1,"
                 + " 'events', ?, 1, 'writer', 'hash', 0, 'identity', ?, ?, ?, 0)",
                 TENANT, WORKSPACE, SESSION, revision, "tx-" + revision, "cmd-" + revision,
-                "cmdkey-" + revision, revision, revision, "commit-" + revision, value,
+                ManagedIdentityRefs.commandRef("turn.start", "cmd-" + revision), revision, revision, "commit-" + revision, value,
                 value.length, JournalStoreRows.sha256(value));
     }
 
@@ -184,6 +185,10 @@ class SessionOssStorageTest {
         insertTransaction(1, first);
         insertTransaction(2, second);
         assertThat(packs.compactOnce(TENANT, WORKSPACE, SESSION)).isTrue();
+        assertThat(new String(jdbc.queryForObject("SELECT object_key FROM ma_journal_pack"
+                + " WHERE tenant_id = ? AND session_id = ?", byte[].class, TENANT, SESSION),
+                java.nio.charset.StandardCharsets.UTF_8))
+                .startsWith("test-resources/packs/" + TENANT + "/" + SESSION + "/pack-");
         assertThat(jdbc.queryForObject("SELECT packed_through_revision FROM ma_session_head"
                 + " WHERE tenant_id = ? AND session_id = ?", Long.class, TENANT, SESSION))
                 .isEqualTo(2L);
@@ -206,5 +211,63 @@ class SessionOssStorageTest {
         assertThat(packs.compactOnce(TENANT, WORKSPACE, SESSION)).isTrue();
         assertThatThrownBy(() -> packs.resolveBytes(TENANT, SESSION, 1, "0".repeat(64),
                 value.length)).isInstanceOf(ManagedAgentException.class);
+    }
+
+    @Test
+    void ossIoRunsOutsideTransactionsAndOpenDatabaseConnections() {
+        AtomicInteger openConnections = new AtomicInteger();
+        DataSource realSource = jdbc.getDataSource();
+        DataSource countingSource = (DataSource) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {DataSource.class}, (proxy, method, args) -> {
+                    if ("getConnection".equals(method.getName())) {
+                        Connection real = (Connection) method.invoke(realSource, args);
+                        openConnections.incrementAndGet();
+                        return Proxy.newProxyInstance(getClass().getClassLoader(),
+                                new Class<?>[] {Connection.class}, (connProxy, connMethod, connArgs) -> {
+                                    if ("close".equals(connMethod.getName())) {
+                                        openConnections.decrementAndGet();
+                                    }
+                                    return connMethod.invoke(real, connArgs);
+                                });
+                    }
+                    return method.invoke(realSource, args);
+                });
+        AtomicInteger observedPutConns = new AtomicInteger(-1);
+        AtomicInteger observedOpenConns = new AtomicInteger(-1);
+        com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore spyObjects =
+                (com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore)
+                        Proxy.newProxyInstance(
+                                getClass().getClassLoader(),
+                                new Class<?>[] {com.alibaba.qwen.code.managedagent.contracts.artifact
+                                        .ToolPublicationObjectStore.class},
+                                (proxy, method, args) -> {
+                                    if ("putIfAbsent".equals(method.getName())) {
+                                        assertThat(org.springframework.transaction.support
+                                                .TransactionSynchronizationManager.isActualTransactionActive())
+                                                .isFalse();
+                                        observedPutConns.set(openConnections.get());
+                                    } else if ("open".equals(method.getName())
+                                            || "openRange".equals(method.getName())) {
+                                        assertThat(org.springframework.transaction.support
+                                                .TransactionSynchronizationManager.isActualTransactionActive())
+                                                .isFalse();
+                                        observedOpenConns.set(openConnections.get());
+                                    }
+                                    return method.invoke(objects, args);
+                                });
+        ManagedAgentSettings settings = (ManagedAgentSettings) Proxy.newProxyInstance(
+                getClass().getClassLoader(), new Class<?>[] {ManagedAgentSettings.class},
+                (proxy, method, args) -> "getSessionResources".equals(method.getName()) ? sessionResources() : null);
+        JdbcSessionResourceObjects tracked = new JdbcSessionResourceObjects(
+                new JdbcTemplate(countingSource), spyObjects, settings);
+        byte[] value = bytes(96 * 1024);
+        tracked.allocate(TENANT, SESSION, request("res-no-tx", value));
+        tracked.upload(TENANT, SESSION, "res-no-tx", value);
+        assertThat(observedPutConns.get()).isZero();
+        tracked.finalize(TENANT, SESSION, "res-no-tx");
+        assertThat(observedOpenConns.get()).isZero();
+        observedOpenConns.set(-1);
+        assertThat(tracked.readExternal(TENANT, WORKSPACE, SESSION, "res-no-tx").bytes()).isEqualTo(value);
+        assertThat(observedOpenConns.get()).isZero();
     }
 }

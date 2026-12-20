@@ -7,7 +7,7 @@
 import {
   CompressionStatus,
   isCompressionFailureStatus,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/turn.js';
 import { t } from '../../i18n/index.js';
 
 // Estimated counts (#9309) carry '~' in interactive and headless text.
@@ -26,6 +26,7 @@ export interface CompressionStatusTextOptions {
   compressionStatus?: CompressionStatus | null;
   originalTokenCountIsEstimated?: boolean;
   newTokenCountIsEstimated?: boolean;
+  apiErrorDetail?: string;
 }
 
 export function getCompressionStatusText({
@@ -35,6 +36,7 @@ export function getCompressionStatusText({
   compressionStatus,
   originalTokenCountIsEstimated,
   newTokenCountIsEstimated,
+  apiErrorDetail,
 }: CompressionStatusTextOptions) {
   if (isPending) {
     return t('Compressing chat history');
@@ -79,7 +81,18 @@ export function getCompressionStatusText({
         'Could not compress chat history because the compression summary was truncated.',
       );
     case CompressionStatus.COMPRESSION_FAILED_API_ERROR:
-      return t('Could not compress chat history due to an API error.');
+      return apiErrorDetail
+        ? t(
+            'Could not compress chat history due to an API error: {{detail}}.',
+            {
+              detail: apiErrorDetail,
+            },
+          )
+        : t('Could not compress chat history due to an API error.');
+    case CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE:
+      return t(
+        'Could not compress chat history because it is too large for the context window.',
+      );
     case CompressionStatus.NOOP:
       return 'Nothing to compress.';
     default:

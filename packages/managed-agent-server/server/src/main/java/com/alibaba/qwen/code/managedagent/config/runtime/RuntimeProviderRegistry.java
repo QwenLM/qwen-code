@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderFactory;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeSupport;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.ServiceLoader;
 
@@ -18,7 +19,25 @@ public final class RuntimeProviderRegistry {
     private final Map<String, RuntimeProviderFactory> factories = new LinkedHashMap<>();
 
     public RuntimeProviderRegistry() {
-        this(ServiceLoader.load(RuntimeProviderFactory.class));
+        this(discover());
+    }
+
+    // Broker callbacks can run on threads whose context loader cannot see the host's provider
+    // JARs, while hosts may supply extra providers only through a child context loader.
+    private static Iterable<RuntimeProviderFactory> discover() {
+        ClassLoader application = RuntimeProviderRegistry.class.getClassLoader();
+        ClassLoader context = Thread.currentThread().getContextClassLoader();
+        if (context == null || context == application) {
+            return ServiceLoader.load(RuntimeProviderFactory.class, application);
+        }
+        // The child loader also sees the parent's built-ins; keep one factory per class so the
+        // duplicate-kind guard only rejects genuinely distinct providers.
+        Map<Class<?>, RuntimeProviderFactory> byClass = new LinkedHashMap<>();
+        for (ClassLoader loader : List.of(application, context)) {
+            ServiceLoader.load(RuntimeProviderFactory.class, loader)
+                    .forEach(factory -> byClass.putIfAbsent(factory.getClass(), factory));
+        }
+        return byClass.values();
     }
 
     RuntimeProviderRegistry(Iterable<RuntimeProviderFactory> providers) {
@@ -49,7 +68,7 @@ public final class RuntimeProviderRegistry {
     public RuntimeProvisioner create(String kind, ManagedAgentSettings settings, RuntimeTransport transport,
             RuntimeProviderDependencies dependencies) {
         RuntimeProviderFactory factory = require(kind);
-        factory.validate(settings);
+        factory.validate(settings, dependencies);
         RuntimeProvisioner provider = factory.create(settings, transport, dependencies);
         if (!kind.equals(provider.kind())) {
             provider.close();
@@ -59,8 +78,12 @@ public final class RuntimeProviderRegistry {
     }
 
     public void validateSelected(ManagedAgentSettings settings) {
+        validateSelected(settings, RuntimeProviderDependencies.NONE);
+    }
+
+    public void validateSelected(ManagedAgentSettings settings, RuntimeProviderDependencies dependencies) {
         for (String kind : RuntimeBackendSelection.from(settings).kinds().stream().sorted().toList()) {
-            require(kind).validate(settings);
+            require(kind).validate(settings, dependencies);
         }
     }
 

@@ -5,10 +5,9 @@
  */
 
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -16,11 +15,18 @@ import {
 import { notificationExcerpt } from './notification-text';
 import { getTranslator, loadLanguage, type WebShellLanguage } from './i18n';
 import {
+  BrowserNotificationSettingsContext,
+  useBrowserNotificationSettings,
+  type BrowserNotificationPermissionState as Permission,
+} from './browser-notification-settings-context';
+import {
   createTurnNotificationObserver,
   TurnNotificationContext,
   TurnNotificationNavigationContext,
   type TurnNotification,
 } from './daemon/session/turn-notification-context';
+
+export { useBrowserNotificationSettings };
 
 export const BROWSER_NOTIFICATIONS_STORAGE_KEY =
   'qwen-code-web-shell-browser-notifications';
@@ -33,6 +39,48 @@ const NOTIFICATION_ICON_URL = new URL(
   import.meta.url,
 ).href;
 
+type SettingResult =
+  | 'saved'
+  | 'not_granted'
+  | 'request_error'
+  | 'storage_error'
+  | 'superseded';
+
+type DeliveryResult =
+  | 'cancelled'
+  | 'superseded'
+  | 'disabled'
+  | 'not_granted'
+  | 'foreground'
+  | 'duplicate'
+  | 'prepare_error'
+  | 'constructor_error'
+  | 'created'
+  | 'browser_show'
+  | 'browser_error'
+  | 'click';
+
+export type WebShellBrowserNotificationDiagnostic = {
+  permission: Permission;
+  enabled: boolean;
+} & (
+  | {
+      kind: 'setting';
+      action: 'enable' | 'disable' | 'auto_enable';
+      result: SettingResult;
+    }
+  | {
+      kind: 'delivery';
+      outcome: TurnNotification['outcome'];
+      sessionId?: string;
+      promptId?: string;
+      tagHash?: string;
+      visible: boolean;
+      focused: boolean;
+      result: DeliveryResult;
+    }
+);
+
 export interface WebShellBrowserNotificationsOptions {
   /** Initial preference when none is saved. Defaults to false; mounting alone never requests permission. */
   defaultEnabled?: boolean;
@@ -40,6 +88,18 @@ export interface WebShellBrowserNotificationsOptions {
   appName?: string;
   /** Image URL, including HTTPS CDN URLs. Defaults to the bundled Qwen Code icon. */
   iconUrl?: string;
+  /** Keep the handler stable to receive late browser events. A show event cannot confirm OS display. */
+  onDiagnostic?: (event: WebShellBrowserNotificationDiagnostic) => void;
+}
+
+type DiagnosticReporter = (
+  event: () => WebShellBrowserNotificationDiagnostic,
+) => void;
+
+function diagnosticId(value?: string) {
+  return typeof value === 'string' && /^[\w:-]{1,160}$/.test(value)
+    ? value
+    : undefined;
 }
 
 interface BrowserTurnNotificationsProps {
@@ -47,28 +107,6 @@ interface BrowserTurnNotificationsProps {
   language: WebShellLanguage;
   options?: WebShellBrowserNotificationsOptions;
   active?: boolean;
-}
-
-type Permission = NotificationPermission | 'unavailable';
-
-interface BrowserNotificationSettings {
-  enabled: boolean;
-  permission: Permission;
-  pending: boolean;
-  persistent: boolean;
-  error: boolean;
-  setEnabled(enabled: boolean): Promise<void>;
-  requestPermissionOnce(): void;
-  refreshPermission(): void;
-  syncLanguage(language: WebShellLanguage): void;
-}
-
-const BrowserNotificationSettingsContext = createContext<
-  BrowserNotificationSettings | undefined
->(undefined);
-
-export function useBrowserNotificationSettings() {
-  return useContext(BrowserNotificationSettingsContext);
 }
 
 function permission(): Permission {
@@ -120,6 +158,8 @@ function StandaloneNotifications({
 }: BrowserTurnNotificationsProps) {
   const activeRef = useRef(active);
   activeRef.current = active;
+  const onDiagnostic = options?.onDiagnostic;
+  const diagnosticRef = useRef<DiagnosticReporter | undefined>(undefined);
   const [navigationTarget] = useState(() => new EventTarget());
   const [appLanguage, syncLanguage] = useState<WebShellLanguage>();
   const [defaultEnabled] = useState(options?.defaultEnabled ?? false);
@@ -137,6 +177,22 @@ function StandaloneNotifications({
   const [observer] = useState(() =>
     createTurnNotificationObserver((turn) => notifyRef.current(turn)),
   );
+  useLayoutEffect(() => {
+    if (!active || !onDiagnostic) return;
+    // A host can detach and reattach the same function while a notification is open.
+    const report: DiagnosticReporter = (event) => {
+      if (diagnosticRef.current !== report) return;
+      try {
+        void Promise.resolve(onDiagnostic(event())).catch(() => {});
+      } catch {
+        // Host diagnostics must never interrupt the notification or its click handler.
+      }
+    };
+    diagnosticRef.current = report;
+    return () => {
+      diagnosticRef.current = undefined;
+    };
+  }, [active, onDiagnostic]);
   const refreshPermission = useCallback(() => setPermission(permission()), []);
   const savePreference = useCallback((enabled: boolean) => {
     enabledRef.current = enabled;
@@ -150,6 +206,7 @@ function StandaloneNotifications({
       persistent = false;
     }
     setPreference({ enabled, persistent });
+    return persistent;
   }, []);
 
   useEffect(() => {
@@ -176,16 +233,26 @@ function StandaloneNotifications({
   }, [refreshPermission, defaultEnabled]);
 
   const setEnabled = useCallback(
-    async (enabled: boolean) => {
+    async (enabled: boolean, automatic = false) => {
       const request = ++version.current;
+      const diagnose = diagnosticRef.current;
+      const finish = (result: SettingResult) => {
+        diagnose?.(() => ({
+          kind: 'setting',
+          action: automatic ? 'auto_enable' : enabled ? 'enable' : 'disable',
+          result,
+          permission: permission(),
+          enabled: enabledRef.current,
+        }));
+      };
       setError(false);
       if (!enabled) {
         setPending(false);
-        savePreference(false);
-        return;
+        return finish(savePreference(false) ? 'saved' : 'storage_error');
       }
       const storedBeforeRequest = readStoredPreference();
       let nextPermission = permission();
+      let requestFailed = false;
       if (nextPermission === 'default') {
         authorizationAttempted.current = true;
         try {
@@ -197,19 +264,23 @@ function StandaloneNotifications({
         try {
           nextPermission = await window.Notification.requestPermission();
         } catch {
+          requestFailed = true;
           if (mounted.current && request === version.current) setError(true);
         }
       }
-      if (!mounted.current || request !== version.current) return;
+      if (!mounted.current || request !== version.current)
+        return finish('superseded');
       setPending(false);
       setPermission(permission());
       if (readStoredPreference() !== storedBeforeRequest) {
         const next = readPreference(defaultEnabled);
         enabledRef.current = next.enabled;
         setPreference(next);
-        return;
+        return finish('superseded');
       }
-      if (nextPermission === 'granted') savePreference(true);
+      if (nextPermission !== 'granted')
+        return finish(requestFailed ? 'request_error' : 'not_granted');
+      finish(savePreference(true) ? 'saved' : 'storage_error');
     },
     [savePreference, defaultEnabled],
   );
@@ -238,20 +309,44 @@ function StandaloneNotifications({
         permission() === 'default' &&
         readStoredPreference() !== 'false'
       )
-        void setEnabled(true);
+        void setEnabled(true, true);
     });
   }, [setEnabled]);
 
   notifyRef.current = (turn) => {
     const request = version.current;
-    const canShow = () =>
-      mounted.current &&
-      activeRef.current &&
-      request === version.current &&
-      enabledRef.current &&
-      permission() === 'granted' &&
-      (document.visibilityState !== 'visible' || !document.hasFocus());
-    if (turn.outcome === 'cancelled' || !canShow()) return;
+    const diagnose = diagnosticRef.current;
+    let tagHash: string | undefined;
+    const report = (result: DeliveryResult) => {
+      diagnose?.(() => ({
+        kind: 'delivery',
+        outcome: turn.outcome,
+        // A panel on a different daemon deliberately omits the navigation target.
+        ...(turn.target && {
+          sessionId: diagnosticId(turn.target.sessionId),
+          promptId: diagnosticId(turn.promptId),
+        }),
+        tagHash,
+        result,
+        enabled: enabledRef.current,
+        permission: permission(),
+        visible: document.visibilityState === 'visible',
+        focused: document.hasFocus(),
+      }));
+    };
+    const canShow = (): boolean => {
+      if (!mounted.current || !activeRef.current) return false;
+      if (request !== version.current) report('superseded');
+      else if (!enabledRef.current) report('disabled');
+      else if (permission() !== 'granted') report('not_granted');
+      else if (document.visibilityState === 'visible' && document.hasFocus())
+        report('foreground');
+      else return true;
+      return false;
+    };
+    if (turn.outcome === 'cancelled') return report('cancelled');
+    if (!canShow()) return;
+    let failure: DeliveryResult = 'prepare_error';
     const show = async () => {
       const notificationLanguage = appLanguage ?? language;
       const localeReady = loadLanguage(notificationLanguage);
@@ -262,7 +357,11 @@ function StandaloneNotifications({
       );
       if (localeReady) await localeReady;
       if (!canShow()) return;
-      const tag = `qwen-code-turn:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+      const hash = Array.from(new Uint8Array(digest), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join('');
+      const tag = `qwen-code-turn:${hash}`;
+      tagHash = hash.slice(0, 16);
       let attempted = false;
       const deliver = (shared: boolean) => {
         attempted = true;
@@ -277,7 +376,7 @@ function StandaloneNotifications({
                   .filter((key): key is string => typeof key === 'string')
                   .slice(-MAX_CLAIMS)
               : [];
-            if (claims.includes(tag)) return;
+            if (claims.includes(tag)) return report('duplicate');
             window.localStorage.setItem(
               CLAIMS_STORAGE_KEY,
               JSON.stringify([...claims.slice(-(MAX_CLAIMS - 1)), tag]),
@@ -295,6 +394,7 @@ function StandaloneNotifications({
             ? ''
             : notificationExcerpt(turn.responseText ?? '', 120);
         const status = t(`browserNotifications.${turn.outcome}`);
+        failure = 'constructor_error';
         const notification = new window.Notification(
           title ? `${appName} · ${title}` : appName,
           {
@@ -311,6 +411,7 @@ function StandaloneNotifications({
           },
         );
         notification.onclick = () => {
+          report('click');
           try {
             window.focus();
           } catch {
@@ -326,9 +427,18 @@ function StandaloneNotifications({
             notification.close();
           }
         };
+        let acknowledged = false;
+        const acknowledge = (result: 'browser_show' | 'browser_error') => {
+          if (acknowledged) return;
+          acknowledged = true;
+          report(result);
+        };
+        if (diagnose) notification.onshow = () => acknowledge('browser_show');
         notification.onerror = () => {
           if (mounted.current) setError(true);
+          acknowledge('browser_error');
         };
+        report('created');
       };
       if (navigator.locks) {
         try {
@@ -343,6 +453,7 @@ function StandaloneNotifications({
     };
     void show().catch(() => {
       if (mounted.current) setError(true);
+      report(failure);
     });
   };
 

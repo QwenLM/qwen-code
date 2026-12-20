@@ -4,8 +4,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import { getJsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import type { DaemonStatusResponse } from '../serve/daemon-status.js';
 import { commandMetadata } from './command-metadata.js';
-import { spawn, spawnSync } from 'node:child_process';
+import { createDaemonCleanupCommand } from './daemon-cleanup.js';
+import { daemonLinkCommand } from './daemon-link.js';
+import { daemonWorkspaceCommand } from './daemon-workspace.js';
+// Identity helpers live in serve/ so daemon-workspace can share them without a
+// command-module import cycle; re-exported here for existing consumers.
+import {
+  listenerIdentityVerified,
+  pidResolvableHere,
+  processStartMatchesRecord,
+  processStartTime,
+} from '../serve/daemon-identity.js';
+export {
+  listenerIdentityVerified,
+  pidResolvableHere,
+  processStartMatchesRecord,
+  processStartTime,
+};
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
@@ -21,6 +41,7 @@ import {
   resolveDaemonDiscoveryDir,
   writeDaemonToken,
   type DaemonDiscoveryEntry,
+  type DaemonDiscoveryManagedLocalApprovalMode,
   type DaemonDiscoveryRecord,
 } from '../serve/daemon-discovery.js';
 import { isFullyQualifiedPath } from '../config/storage-paths-lite.js';
@@ -31,18 +52,39 @@ import {
   writeStdoutLine,
 } from '../utils/stdioHelpers.js';
 import { sanitizeTerminalText } from '../ui/utils/textUtils.js';
+import {
+  DAEMON_DETAIL_AUTH_REQUIRED,
+  MANAGED_START_READY_TIMEOUT_MS,
+  MANAGED_START_TIMEOUT_MS,
+  MANAGED_STOP_TIMEOUT_MS,
+  buildManagedLocalRestartPlan,
+  findConflictingManagedDaemon,
+  formatManagedStartSummary,
+  openNoFollowRegularFile,
+  probeManagedLocalFrontDoorReady,
+  resolveManagedLocalLogFile,
+  validateManagedStartOptions,
+  type DaemonLogSource,
+} from './daemon-managed.js';
 
 const HEALTH_TIMEOUT_MS = 1_000;
 const DETAIL_TIMEOUT_MS = 1_500;
 const STOP_TIMEOUT_MS = 10_000;
 const STOP_POLL_MS = 100;
 const FOLLOW_POLL_MS = 250;
-const PROCESS_START_TOLERANCE_MS = 5_000;
-const PROCESS_START_LEAD_MS = 10 * 60_000;
 const START_TIMEOUT_MS = 30_000;
 const START_POLL_MS = 100;
 const START_READY_TIMEOUT_MS = 30_000;
 const START_READY_POLL_MS = 250;
+// How long a published record must stay live and keep answering
+// /daemon/status before `daemon start` reports success. The record is written
+// from the listener callback, before the deferred runtime graph is built, so a
+// startup failure can arrive shortly after it. The window covers that gap, not
+// the whole runtime boot that `--wait` owns: a healthy start waits it out
+// while the runtime is still booting, and a failure that surfaces after it is
+// not observed without `--wait`.
+const START_SETTLE_TIMEOUT_MS = 3_000;
+const START_SETTLE_POLL_MS = 100;
 
 type DaemonHealth = 'running' | 'unreachable' | 'stale';
 
@@ -57,7 +99,15 @@ interface StatusArgs {
   detail?: boolean;
 }
 
-interface DaemonDetailSummary {
+type PartialMemory<T> = T extends object
+  ? { [K in keyof T]?: PartialMemory<T[K]> }
+  : T;
+type DaemonMemoryDetail = PartialMemory<{
+  runtime: Pick<DaemonStatusResponse['runtime'], 'process' | 'memory'>;
+  limits: Pick<DaemonStatusResponse['limits'], 'memory'>;
+}>;
+
+interface DaemonDetailSummary extends DaemonMemoryDetail {
   status: string;
   version?: string;
   uptimeMs?: number;
@@ -70,6 +120,7 @@ interface LogsArgs {
   port?: number;
   follow?: boolean;
   lines?: number;
+  source?: DaemonLogSource;
 }
 
 interface StopArgs {
@@ -97,6 +148,10 @@ interface StartArgs {
   'save-token'?: boolean;
   wait?: boolean;
   json?: boolean;
+  managed?: boolean;
+  'managed-data-dir'?: string | string[];
+  'managed-approval-mode'?: string | string[];
+  'managed-only'?: boolean;
 }
 
 interface TokenArgs {
@@ -108,62 +163,6 @@ interface TokenArgs {
 function age(iso: string, now = Date.now()): number {
   const started = Date.parse(iso);
   return Number.isFinite(started) ? Math.max(0, now - started) : 0;
-}
-
-/**
- * The recorded daemon's process start time: ps's lstart on POSIX, and
- * Get-Process StartTime through PowerShell on Windows. undefined means the
- * start time cannot be established, and callers refuse rather than signal.
- */
-export function processStartTime(pid: number): number | undefined {
-  if (process.platform === 'win32') {
-    const result = spawnSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`,
-      ],
-      { encoding: 'utf8' },
-    );
-    if (result.status !== 0 || typeof result.stdout !== 'string') {
-      return undefined;
-    }
-    const parsed = Date.parse(result.stdout.trim());
-    return Number.isFinite(parsed) ? parsed : undefined;
-  }
-  const result = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
-    encoding: 'utf8',
-    env: { ...process.env, LC_ALL: 'C', LANG: 'C' },
-  });
-  if (result.status !== 0 || typeof result.stdout !== 'string') {
-    return undefined;
-  }
-  const parsed = Date.parse(result.stdout.trim());
-  return Number.isFinite(parsed) ? parsed : undefined;
-}
-
-/**
- * A reused PID belongs to a process that started after the daemon wrote its
- * record. The daemon's own process starts before that write, so the check is
- * one-sided on purpose: a slow startup may start well before the record, while
- * a later start cannot be the recorded daemon.
- */
-export function processStartMatchesRecord(
-  recordStartedAt: string,
-  processStartedAt: number | undefined,
-): boolean {
-  if (processStartedAt === undefined) return true;
-  const recorded = Date.parse(recordStartedAt);
-  if (!Number.isFinite(recorded)) return true;
-  // The daemon starts shortly before it writes the record. A process that
-  // started much earlier cannot be it (a pid from another namespace or an
-  // older unrelated process), and a later start is a reused pid.
-  return (
-    processStartedAt >= recorded - PROCESS_START_LEAD_MS &&
-    processStartedAt <= recorded + PROCESS_START_TOLERANCE_MS
-  );
 }
 
 /** The target's command line, used to reject a pid that only shares the
@@ -274,42 +273,6 @@ function sanitize(value: string): string {
   return sanitizeTerminalText(value).replace(/[\t\n]/g, '');
 }
 
-/**
- * Whether `record.pid` names the daemon in this process's PID namespace. A
- * record written in another container (or on another kernel) shares only the
- * number: the pid is neither evidence of life nor of death here, and it must
- * never be signalled. A v1 record without the field keeps the pid check.
- */
-export function pidResolvableHere(
-  record: DaemonDiscoveryRecord,
-  currentNamespace: string | undefined,
-): boolean {
-  if (record.pidNamespace === undefined) return true;
-  if (currentNamespace === undefined) return false;
-  return record.pidNamespace === currentNamespace;
-}
-
-/**
- * A discovery record and an answering /health prove that a listener exists,
- * not that it is the daemon that wrote the record: a foreign namespace cannot
- * address the pid, and a recycled pid can answer for an unrelated listener.
- * Only call this when the recorded process is addressable here, alive, and
- * started when the record says it did.
- */
-export function listenerIdentityVerified(
-  record: DaemonDiscoveryRecord,
-  currentNamespace: string | undefined = currentPidNamespace(),
-  alive: (pid: number) => boolean = isProcessAlive,
-  startedAt: (pid: number) => number | undefined = processStartTime,
-): boolean {
-  if (!pidResolvableHere(record, currentNamespace)) return false;
-  if (!alive(record.pid)) return false;
-  if (!Number.isFinite(Date.parse(record.startedAt))) return false;
-  const started = startedAt(record.pid);
-  if (started === undefined) return false;
-  return processStartMatchesRecord(record.startedAt, started);
-}
-
 export async function probeHealth(
   record: DaemonDiscoveryRecord,
 ): Promise<DaemonHealth> {
@@ -331,6 +294,17 @@ export async function probeHealth(
       ? 'stale'
       : 'unreachable';
   }
+}
+
+function nonemptyStatusObject(
+  value: unknown,
+): Record<string, unknown> | undefined {
+  return value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Object.keys(value).length > 0
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 export function summarizeDaemonStatus(
@@ -366,11 +340,32 @@ export function summarizeDaemonStatus(
   const starting = issueRecords.some(
     (issue) => issue['code'] === 'daemon_runtime_starting',
   );
+  // Preserve only the endpoint's established memory subtrees, not the rest
+  // of the runtime/limits diagnostics. Older daemons may omit any of them.
+  const process = nonemptyStatusObject(runtime?.['process']);
+  const memory = nonemptyStatusObject(runtime?.['memory']);
+  const limits = nonemptyStatusObject(response['limits']);
+  const memoryLimits =
+    limits?.['memory'] === null
+      ? null
+      : nonemptyStatusObject(limits?.['memory']);
+  const memoryDetail = {
+    ...(process || memory
+      ? {
+          runtime: {
+            ...(process ? { process } : {}),
+            ...(memory ? { memory } : {}),
+          },
+        }
+      : {}),
+    ...(memoryLimits !== undefined ? { limits: { memory: memoryLimits } } : {}),
+  } as DaemonMemoryDetail;
   const version = daemon?.['qwenCodeVersion'];
   const uptimeMs = daemon?.['uptimeMs'];
   const active = sessions?.['active'];
   const admissionInFlight = sessions?.['admissionInFlight'];
   return {
+    ...memoryDetail,
     status: response['status'],
     ...(typeof version === 'string' ? { version } : {}),
     ...(typeof uptimeMs === 'number' ? { uptimeMs } : {}),
@@ -421,7 +416,7 @@ export async function fetchDaemonDetail(
       },
     );
     if (response.status === 401 || response.status === 403) {
-      return 'auth required; set QWEN_SERVER_TOKEN';
+      return DAEMON_DETAIL_AUTH_REQUIRED;
     }
     if (!response.ok) {
       return `status endpoint returned HTTP ${response.status}`;
@@ -444,8 +439,13 @@ export async function waitForDaemonReady(
   ) => Promise<DaemonDetailSummary | string> = (candidate, allowToken) =>
     fetchDaemonDetail(candidate, allowToken, token),
   identityVerified: () => boolean = () => listenerIdentityVerified(record),
+  probeManagedReady: (record: DaemonDiscoveryRecord) => Promise<boolean> = (
+    candidate,
+  ) => probeManagedLocalFrontDoorReady(candidate, DETAIL_TIMEOUT_MS),
 ): Promise<DaemonDetailSummary | string> {
   const deadline = Date.now() + timeoutMs;
+  const effectiveToken =
+    token?.trim() || process.env['QWEN_SERVER_TOKEN']?.trim() || undefined;
   let result: DaemonDetailSummary | string = 'daemon status unavailable';
   while (true) {
     if (!identityVerified()) {
@@ -457,7 +457,80 @@ export async function waitForDaemonReady(
         ? result
         : 'daemon process exited before readiness';
     }
+    if (
+      record.managedLocal?.enabled &&
+      !effectiveToken &&
+      result === DAEMON_DETAIL_AUTH_REQUIRED
+    ) {
+      if (await probeManagedReady(record)) {
+        return identityVerified()
+          ? { status: 'ok', issues: [] }
+          : 'daemon process exited before readiness';
+      }
+    }
     if (Date.now() >= deadline) return result;
+    await new Promise((resolve) => setTimeout(resolve, pollMs));
+  }
+}
+
+/**
+ * Whether a published record belongs to a daemon that is still coming up:
+ * - `exited`: the child is gone, or its runtime reported an error;
+ * - `starting`: the daemon answers that its runtime is still coming up, so
+ *   `start` keeps its published-record contract and reports success;
+ * - `serving`: the runtime is mounted.
+ */
+export type DaemonStartupSettlement = 'serving' | 'starting' | 'exited';
+
+export function classifyDaemonStartupSettlement(
+  detail: DaemonDetailSummary | string,
+  exited: boolean,
+): DaemonStartupSettlement {
+  if (exited) return 'exited';
+  // A status summary means the listener answered. An `error` summary is the
+  // runtime reporting that it failed, which is the failure `start` must not
+  // hide; any other summary keeps the published-record contract unless the
+  // runtime had already mounted.
+  if (typeof detail !== 'string' && detail.status === 'error') return 'exited';
+  return isDaemonReady(detail) ? 'serving' : 'starting';
+}
+
+/**
+ * Watch a published record for the short grace window: the process must stay
+ * up and keep answering /daemon/status. A dead pid or a runtime error summary
+ * fails immediately; a runtime that is still booting when the window closes is
+ * reported as `starting` rather than as a failure. A probe that cannot read the
+ * summary (including a bearer record without a verified token) also counts as
+ * still starting, so only process liveness applies there.
+ */
+export async function awaitDaemonStartupSettled(
+  record: DaemonDiscoveryRecord,
+  child: Pick<ChildProcess, 'exitCode' | 'signalCode'>,
+  timeoutMs: number = START_SETTLE_TIMEOUT_MS,
+  pollMs: number = START_SETTLE_POLL_MS,
+  probe: (
+    record: DaemonDiscoveryRecord,
+  ) => Promise<DaemonDetailSummary | string> = (candidate) =>
+    fetchDaemonDetail(candidate, false),
+  alive: (pid: number) => boolean = isProcessAlive,
+): Promise<DaemonStartupSettlement> {
+  const died = (): boolean =>
+    child.exitCode !== null || child.signalCode !== null || !alive(record.pid);
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    if (died()) return 'exited';
+    const settlement = classifyDaemonStartupSettlement(
+      await probe(record),
+      died(),
+    );
+    if (settlement !== 'starting') {
+      return died() ? 'exited' : settlement;
+    }
+    if (Date.now() >= deadline) {
+      // Out of window: an answering daemon keeps the published-record contract
+      // `start` has without `--wait`.
+      return 'starting';
+    }
     await new Promise((resolve) => setTimeout(resolve, pollMs));
   }
 }
@@ -528,6 +601,41 @@ export function tailLines(text: string, count: number): string[] {
   return lines.slice(-count);
 }
 
+const TAIL_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Reads only the tail of a log through an already-open no-follow handle, so a
+ * managed `server.log`/`harness.log` that grew for the daemon's whole lifetime
+ * costs O(last `count` lines) memory instead of O(file).
+ */
+export async function readTailText(
+  handle: fsp.FileHandle,
+  size: number,
+  count: number,
+): Promise<string> {
+  const chunks: Buffer[] = [];
+  let end = size;
+  let newlines = 0;
+  while (end > 0) {
+    const start = Math.max(0, end - TAIL_CHUNK_BYTES);
+    const chunk = Buffer.alloc(end - start);
+    const { bytesRead } = await handle.read(chunk, 0, chunk.length, start);
+    // A concurrent truncation shortens the read; keep only what was read so the
+    // zero-filled remainder never reaches the terminal.
+    const filled = chunk.subarray(0, bytesRead);
+    chunks.unshift(filled);
+    for (const byte of filled) {
+      if (byte === 0x0a) newlines++;
+    }
+    end = start;
+    // One extra newline covers the trailing empty element tailLines drops.
+    // `count <= 0` keeps tailLines' existing whole-input contract, so read all.
+    if (count > 0 && newlines > count) break;
+  }
+  // Concatenate before decoding: a multi-byte character can straddle chunks.
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 function fallbackLogPath(): string {
   return path.join(
     path.dirname(resolveDaemonDiscoveryDir()),
@@ -555,6 +663,7 @@ async function waitForExit(pid: number, timeoutMs: number): Promise<boolean> {
 function resolveCliEntry(): string | undefined {
   const configured = process.env['QWEN_CLI_ENTRY'];
   if (configured) return path.resolve(configured);
+  if (aotBundleDir()) return process.execPath;
   const entry = process.argv[1];
   return entry ? path.resolve(entry) : undefined;
 }
@@ -571,26 +680,50 @@ export function buildDaemonStartArgs(options: {
   conversationsDir?: string;
   web: boolean;
   requireAuth: boolean;
+  managed?: boolean;
+  managedDataDir?: string;
+  managedApprovalMode?: DaemonDiscoveryManagedLocalApprovalMode;
+  managedOnly?: boolean;
 }): { command: string; args: string[] } {
   const childArgs = [
     'serve',
+    ...(options.managed ? ['--managed'] : []),
     '--port',
     String(options.port),
     '--hostname',
     options.hostname,
     '--no-token-qr',
   ];
-  if (!options.web) childArgs.push('--no-web');
-  if (options.requireAuth) childArgs.push('--require-auth');
-  if (options.conversationsDir !== undefined) {
-    childArgs.push('--conversations-dir', options.conversationsDir);
-  }
-  for (const workspace of options.workspaces) {
-    childArgs.push('--workspace', workspace);
+  if (options.managed) {
+    if (options.managedDataDir !== undefined) {
+      childArgs.push('--managed-data-dir', options.managedDataDir);
+    }
+    if (options.managedApprovalMode !== undefined) {
+      childArgs.push('--managed-approval-mode', options.managedApprovalMode);
+    }
+    if (options.managedOnly) {
+      childArgs.push('--managed-only');
+    } else {
+      if (options.conversationsDir !== undefined) {
+        childArgs.push('--conversations-dir', options.conversationsDir);
+      }
+      for (const workspace of options.workspaces) {
+        childArgs.push('--workspace', workspace);
+      }
+    }
+  } else {
+    if (!options.web) childArgs.push('--no-web');
+    if (options.requireAuth) childArgs.push('--require-auth');
+    if (options.conversationsDir !== undefined) {
+      childArgs.push('--conversations-dir', options.conversationsDir);
+    }
+    for (const workspace of options.workspaces) {
+      childArgs.push('--workspace', workspace);
+    }
   }
   return isJavaScriptEntry(options.entry)
     ? {
-        command: process.execPath,
+        command: getJsInterpreterCommand(import.meta.url).command,
         args: [...process.execArgv, options.entry, ...childArgs],
       }
     : { command: options.entry, args: childArgs };
@@ -599,6 +732,9 @@ export function buildDaemonStartArgs(options: {
 export function formatDaemonStartSummary(
   record: DaemonDiscoveryRecord,
 ): string {
+  if (record.managedLocal?.enabled) {
+    return formatManagedStartSummary(record, logPathFor(record));
+  }
   return [
     `qwen daemon: started pid ${record.pid} on ${record.url}`,
     `qwen daemon: workspace ${record.primaryWorkspace}`,
@@ -612,8 +748,12 @@ const START_ENV_DROP = [
   'QWEN_CODE_NO_RELAUNCH',
   'QWEN_CODE_SESSION_ID',
   'QWEN_CODE_PROMPT_ID',
+  'QWEN_CODE_TOOL_CALL_ID',
   'QWEN_CODE_PROJECT_DIR',
   'QWEN_CODE_SERVE',
+  // A daemon started from inside a Managed session is a new independent
+  // daemon, not a Hosted Harness worker; it must not inherit the attribution.
+  'QWEN_CODE_MANAGED_RUNTIME',
   'QWEN_CODE_AGENT_ID',
   'QWEN_DAEMON_TOKEN',
   'QWEN_CODE_MESSAGING_TOKEN',
@@ -729,6 +869,12 @@ async function handleStart(argv: StartArgs): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  const managedConfig = validateManagedStartOptions(argv);
+  if ('error' in managedConfig) {
+    writeStderrLine(`qwen daemon: ${managedConfig.error}`);
+    process.exitCode = 1;
+    return;
+  }
   const entry = resolveCliEntry();
   if (!entry) {
     writeStderrLine(
@@ -738,27 +884,32 @@ async function handleStart(argv: StartArgs): Promise<void> {
     return;
   }
 
-  const rawWorkspaces = Array.isArray(argv.workspace)
-    ? argv.workspace
-    : argv.workspace
-      ? [argv.workspace]
-      : [process.cwd()];
-  let workspaces: string[];
-  try {
-    workspaces = await canonicalizeStartWorkspaces(rawWorkspaces);
-  } catch (error) {
-    writeStderrLine(
-      `qwen daemon: ${error instanceof Error ? error.message : String(error)}`,
-    );
-    process.exitCode = 1;
-    return;
+  let workspaces: string[] = [];
+  let spawnCwd = process.cwd();
+  if (!(managedConfig.managed && managedConfig.managedOnly)) {
+    const rawWorkspaces = Array.isArray(argv.workspace)
+      ? argv.workspace
+      : argv.workspace
+        ? [argv.workspace]
+        : [process.cwd()];
+    try {
+      workspaces = await canonicalizeStartWorkspaces(rawWorkspaces);
+    } catch (error) {
+      writeStderrLine(
+        `qwen daemon: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    spawnCwd = workspaces[0]!;
   }
 
   const hostname = argv.hostname;
   const port = argv.port ?? 4170;
   const token =
     argv.token?.trim() || process.env['QWEN_SERVER_TOKEN']?.trim() || undefined;
-  if (argv['require-auth'] && !token) {
+  const loopback = isLoopbackBind(hostname);
+  if (argv['require-auth'] && !token && !(managedConfig.managed && loopback)) {
     writeStderrLine(
       'qwen daemon: --require-auth requires --token or QWEN_SERVER_TOKEN.',
     );
@@ -772,7 +923,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  if (!isLoopbackBind(hostname) && !token) {
+  if (!loopback && !token) {
     writeStderrLine(
       'qwen daemon: a non-loopback bind requires QWEN_SERVER_TOKEN; ' +
         'run `qwen serve` directly if you want an ephemeral token.',
@@ -786,22 +937,38 @@ async function handleStart(argv: StartArgs): Promise<void> {
     );
   }
 
-  const primary = workspaces[0]!;
-  const existing = readDaemonDiscoveries().entries.find(
-    (candidate) =>
-      candidate.record.primaryWorkspace === primary &&
-      isProcessAlive(candidate.record.pid) &&
-      processStartMatchesRecord(
-        candidate.record.startedAt,
-        processStartTime(candidate.record.pid),
-      ),
-  );
-  if (existing && argv.port === undefined) {
-    writeStderrLine(
-      `qwen daemon: a daemon is already running for ${primary} on port ${existing.record.port}; pass --port to start another.`,
+  const discoveredEntries = readDaemonDiscoveries().entries;
+  if (managedConfig.managed) {
+    const managedConflict = findConflictingManagedDaemon(
+      discoveredEntries,
+      managedConfig.effectiveDataDir,
     );
-    process.exitCode = 1;
-    return;
+    if (managedConflict) {
+      writeStderrLine(
+        `qwen daemon: a managed-local daemon is already running for data directory ${managedConfig.effectiveDataDir} on port ${managedConflict.record.port}; stop it or pass a different --managed-data-dir.`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (workspaces.length > 0) {
+    const primary = workspaces[0]!;
+    const existing = discoveredEntries.find(
+      (candidate) =>
+        candidate.record.primaryWorkspace === primary &&
+        isProcessAlive(candidate.record.pid) &&
+        processStartMatchesRecord(
+          candidate.record.startedAt,
+          processStartTime(candidate.record.pid),
+        ),
+    );
+    if (existing && argv.port === undefined) {
+      writeStderrLine(
+        `qwen daemon: a daemon is already running for ${primary} on port ${existing.record.port}; pass --port to start another.`,
+      );
+      process.exitCode = 1;
+      return;
+    }
   }
 
   const logDir = resolveDaemonDiscoveryDir();
@@ -817,12 +984,26 @@ async function handleStart(argv: StartArgs): Promise<void> {
     conversationsDir,
     web: argv.web,
     requireAuth: argv['require-auth'],
+    ...(managedConfig.managed
+      ? {
+          managed: true,
+          managedDataDir: managedConfig.managedDataDir,
+          managedApprovalMode: managedConfig.managedApprovalMode,
+          managedOnly: managedConfig.managedOnly,
+        }
+      : {}),
   });
   const env = buildDaemonStartEnv(process.env, token);
+  if (managedConfig.managed && token === undefined) {
+    // An inherited empty/whitespace QWEN_SERVER_TOKEN would make
+    // `serve --managed` fail explicit-token validation instead of reusing
+    // `state.json`'s persisted loopback publicToken.
+    delete env['QWEN_SERVER_TOKEN'];
+  }
   let child: ReturnType<typeof spawn>;
   try {
     child = spawn(command, args, {
-      cwd: primary,
+      cwd: spawnCwd,
       env,
       detached: true,
       stdio: ['ignore', logFd, logFd],
@@ -852,9 +1033,16 @@ async function handleStart(argv: StartArgs): Promise<void> {
     spawnError = error;
   });
 
+  const startTimeoutMs = managedConfig.managed
+    ? MANAGED_START_TIMEOUT_MS
+    : START_TIMEOUT_MS;
+  const readyTimeoutMs = managedConfig.managed
+    ? MANAGED_START_READY_TIMEOUT_MS
+    : START_READY_TIMEOUT_MS;
+
   // The record pid is the spawned child: serve blocks in blockForever() after
   // its listener is ready, so the CLI relaunch path cannot replace it.
-  const deadline = Date.now() + START_TIMEOUT_MS;
+  const deadline = Date.now() + startTimeoutMs;
   let record: DaemonDiscoveryRecord | undefined;
   while (Date.now() < deadline) {
     if (spawnError) break;
@@ -882,8 +1070,39 @@ async function handleStart(argv: StartArgs): Promise<void> {
       }
     }
     const ready =
-      argv.wait === true ? await waitForDaemonReady(record, token) : undefined;
+      argv.wait === true
+        ? await waitForDaemonReady(record, token, readyTimeoutMs)
+        : undefined;
     const readyFailed = ready !== undefined && !isDaemonReady(ready);
+    // The record is published from the listener callback, before the daemon
+    // starts its runtime graph, so a record alone does not mean the daemon
+    // will serve. Without --wait, give it a short grace window to either
+    // survive it or fail it, instead of reporting a start that cannot be
+    // stopped because the process is already gone.
+    const settleProbe = record.managedLocal?.enabled
+      ? async (candidate: DaemonDiscoveryRecord) => {
+          if (token) {
+            return fetchDaemonDetail(candidate, true, token);
+          }
+          return (await probeManagedLocalFrontDoorReady(
+            candidate,
+            DETAIL_TIMEOUT_MS,
+          ))
+            ? ({ status: 'ok', issues: [] } as DaemonDetailSummary)
+            : DAEMON_DETAIL_AUTH_REQUIRED;
+        }
+      : undefined;
+    const settled: DaemonStartupSettlement | undefined =
+      ready !== undefined
+        ? undefined
+        : await awaitDaemonStartupSettled(
+            record,
+            child,
+            START_SETTLE_TIMEOUT_MS,
+            START_SETTLE_POLL_MS,
+            settleProbe,
+          );
+    const startupFailed = readyFailed || settled === 'exited';
 
     if (argv.json === true) {
       writeStdoutLine(
@@ -893,23 +1112,42 @@ async function handleStart(argv: StartArgs): Promise<void> {
           url: record.url,
           workspaces: record.workspaces,
           primaryWorkspace: record.primaryWorkspace,
+          ...(record.managedLocal ? { managedLocal: record.managedLocal } : {}),
           logPath: logPathFor(record),
         }),
       );
-    } else {
+    } else if (!startupFailed) {
       writeStdoutLine(formatDaemonStartSummary(record));
     }
 
-    if (readyFailed) {
-      writeStderrLine(
-        `qwen daemon: daemon pid ${record.pid} is running but did not report ready within ${
-          START_READY_TIMEOUT_MS / 1000
-        }s.`,
-      );
-      if (typeof ready === 'string') {
-        writeStderrLine(`qwen daemon: ${ready}`);
+    if (startupFailed) {
+      const gone =
+        child.exitCode !== null ||
+        child.signalCode !== null ||
+        !isProcessAlive(record.pid);
+      if (gone) {
+        writeStderrLine(
+          `qwen daemon: daemon pid ${record.pid} exited during runtime startup; the daemon did not start.`,
+        );
+      } else if (readyFailed) {
+        writeStderrLine(
+          `qwen daemon: daemon pid ${record.pid} is running but did not report ready within ${
+            readyTimeoutMs / 1000
+          }s.`,
+        );
+        if (typeof ready === 'string') {
+          writeStderrLine(`qwen daemon: ${ready}`);
+        }
+      } else {
+        writeStderrLine(
+          `qwen daemon: daemon pid ${record.pid} reported a runtime startup error; the daemon did not serve.`,
+        );
       }
+    }
+
+    if (startupFailed) {
       writeStderrLine(`qwen daemon: startup log: ${startLog}`);
+      await printStartLogTail(startLog);
       process.exitCode = 1;
       return;
     }
@@ -922,11 +1160,21 @@ async function handleStart(argv: StartArgs): Promise<void> {
     return;
   }
 
-  writeStderrLine(
-    `qwen daemon: daemon pid ${child.pid} did not publish a discovery record within ${
-      START_TIMEOUT_MS / 1000
-    }s. The detached child may still start; run \`qwen daemon status\` to check.`,
-  );
+  if (child.exitCode !== null || child.signalCode !== null) {
+    const exitDetail =
+      child.signalCode !== null
+        ? `signal ${child.signalCode}`
+        : `exit code ${child.exitCode}`;
+    writeStderrLine(
+      `qwen daemon: daemon pid ${child.pid} exited (${exitDetail}) before publishing a discovery record.`,
+    );
+  } else {
+    writeStderrLine(
+      `qwen daemon: daemon pid ${child.pid} did not publish a discovery record within ${
+        startTimeoutMs / 1000
+      }s. The detached child may still start; run \`qwen daemon status\` to check.`,
+    );
+  }
   if (spawnError) {
     writeStderrLine(`qwen daemon: spawn failed: ${spawnError.message}`);
   }
@@ -1001,6 +1249,9 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
           ...(argv.detail === true
             ? { detail: details.get(row.entry.record.port) ?? null }
             : {}),
+          ...(row.entry.record.managedLocal
+            ? { managedLocal: row.entry.record.managedLocal }
+            : {}),
           logPath: logPathFor(row.entry.record),
         }),
       );
@@ -1021,11 +1272,16 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
     const workspaces = record.workspaces
       .map((workspace) => sanitize(workspace))
       .join(', ');
+    const managedSuffix = record.managedLocal?.enabled
+      ? record.managedLocal.managedOnly === true
+        ? '  [managed-local:only]'
+        : '  [managed-local]'
+      : '';
     writeStdoutLine(
       `${row.health.padEnd(12)}${String(record.pid).padEnd(10)}` +
         `${String(record.port).padEnd(7)}` +
         `${formatDaemonAge(age(record.startedAt)).padEnd(6)}` +
-        `${workspaces}  ${sanitize(record.url)}`,
+        `${workspaces}  ${sanitize(record.url)}${managedSuffix}`,
     );
   }
   if (argv.detail === true) {
@@ -1044,14 +1300,38 @@ async function handleStatus(argv: StatusArgs): Promise<void> {
   writeStdoutLine('Use `qwen daemon logs --port <port> --follow` to tail one.');
 }
 
-async function printTail(file: string, count: number): Promise<number> {
+async function printTail(
+  file: string,
+  count: number,
+  options: { rejectSymlink?: boolean } = {},
+): Promise<{ ok: boolean; offset: number }> {
+  if (options.rejectSymlink) {
+    const opened = await openNoFollowRegularFile(file);
+    if (!opened.ok) {
+      if (opened.kind === 'missing') {
+        writeStderrLine(`qwen daemon: log file not found: ${file}`);
+        return { ok: true, offset: 0 };
+      }
+      writeStderrLine(`qwen daemon: ${opened.error}`);
+      return { ok: false, offset: 0 };
+    }
+    try {
+      const text = await readTailText(opened.handle, opened.stat.size, count);
+      for (const line of tailLines(text, count)) {
+        writeStdoutLine(line);
+      }
+      return { ok: true, offset: opened.stat.size };
+    } finally {
+      await opened.handle.close().catch(() => {});
+    }
+  }
   let text: string;
   try {
     text = await fsp.readFile(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       writeStderrLine(`qwen daemon: log file not found: ${file}`);
-      return 0;
+      return { ok: true, offset: 0 };
     }
     throw error;
   }
@@ -1059,20 +1339,54 @@ async function printTail(file: string, count: number): Promise<number> {
     writeStdoutLine(line);
   }
   try {
-    return fs.statSync(file).size;
+    return { ok: true, offset: fs.statSync(file).size };
   } catch {
-    return Buffer.byteLength(text, 'utf8');
+    return { ok: true, offset: Buffer.byteLength(text, 'utf8') };
   }
 }
 
 export async function followFile(
   file: string,
   startOffset: number,
+  options: {
+    rejectSymlink?: boolean;
+    validateTarget?: () => string | undefined;
+  } = {},
 ): Promise<void> {
   let offset = startOffset;
   let handle: Awaited<ReturnType<typeof fsp.open>> | undefined;
   let inode: number | undefined;
+  let stopped = false;
+  const failFollow = (message: string): void => {
+    writeStderrLine(`qwen daemon: ${message}`);
+    process.exitCode = 1;
+    stopped = true;
+  };
   const openCurrent = async (): Promise<void> => {
+    if (options.rejectSymlink) {
+      const targetError = options.validateTarget?.();
+      if (targetError) {
+        failFollow(targetError);
+        return;
+      }
+      try {
+        const opened = await openNoFollowRegularFile(file);
+        if (!opened.ok) {
+          if (opened.kind === 'refused') failFollow(opened.error);
+          else {
+            handle = undefined;
+            inode = undefined;
+          }
+          return;
+        }
+        handle = opened.handle;
+        inode = opened.stat.ino;
+      } catch {
+        handle = undefined;
+        inode = undefined;
+      }
+      return;
+    }
     try {
       const next = await fsp.open(file, 'r');
       const stat = await next.stat();
@@ -1095,8 +1409,8 @@ export async function followFile(
     return stat.size;
   };
   await openCurrent();
+  if (stopped) return;
   writeStderrLine(`qwen daemon: following ${file} (Ctrl+C to stop)`);
-  let stopped = false;
   const stop = () => {
     stopped = true;
     process.off('SIGINT', stop);
@@ -1106,8 +1420,26 @@ export async function followFile(
   process.on('SIGTERM', stop);
   try {
     while (!stopped) {
+      if (options.rejectSymlink) {
+        const targetError = options.validateTarget?.();
+        if (targetError) {
+          failFollow(targetError);
+          break;
+        }
+      }
       try {
-        const stat = await fsp.stat(file);
+        const stat = options.rejectSymlink
+          ? await fsp.lstat(file)
+          : await fsp.stat(file);
+        if (
+          options.rejectSymlink &&
+          (stat.isSymbolicLink() || !stat.isFile())
+        ) {
+          failFollow(
+            `refusing to follow symlinked or non-regular log file: ${file}`,
+          );
+          break;
+        }
         if (!handle) {
           await openCurrent();
           offset = 0;
@@ -1127,10 +1459,14 @@ export async function followFile(
         // stdout ends the follow instead of spinning.
         if ((error as NodeJS.ErrnoException).code === 'EPIPE') break;
       }
-      if (process.stdout.destroyed || !process.stdout.writable) break;
+      if (stopped || process.stdout.destroyed || !process.stdout.writable) {
+        break;
+      }
       await new Promise((resolve) => setTimeout(resolve, FOLLOW_POLL_MS));
     }
   } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
     if (handle) await handle.close();
   }
 }
@@ -1153,17 +1489,46 @@ async function handleLogs(argv: LogsArgs): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const file = logPathFor(entry.record);
   const count = argv.lines ?? 50;
   if (!Number.isInteger(count) || count <= 0) {
     writeStderrLine('qwen daemon: --lines must be a positive integer.');
     process.exitCode = 1;
     return;
   }
-  const offset = await printTail(file, count);
-  if (argv.follow === true) {
-    await followFile(file, offset);
+  const source: DaemonLogSource = argv.source ?? 'daemon';
+  let file: string;
+  let rejectSymlink = false;
+  let validateTarget: (() => string | undefined) | undefined;
+  if (source === 'daemon') {
+    file = logPathFor(entry.record);
+  } else {
+    const resolved = resolveManagedLocalLogFile(entry.record, source);
+    if (!resolved.ok) {
+      writeStderrLine(`qwen daemon: ${resolved.error}`);
+      process.exitCode = 1;
+      return;
+    }
+    file = resolved.file;
+    rejectSymlink = true;
+    validateTarget = () => {
+      const check = resolveManagedLocalLogFile(entry.record, source);
+      return check.ok ? undefined : check.error;
+    };
   }
+  const tail = await printTail(file, count, { rejectSymlink });
+  if (!tail.ok) {
+    process.exitCode = 1;
+    return;
+  }
+  if (argv.follow === true) {
+    await followFile(file, tail.offset, { rejectSymlink, validateTarget });
+  }
+}
+
+export function stopTimeoutForRecord(record: DaemonDiscoveryRecord): number {
+  return record.managedLocal?.enabled
+    ? MANAGED_STOP_TIMEOUT_MS
+    : STOP_TIMEOUT_MS;
 }
 
 async function handleStop(argv: StopArgs): Promise<void> {
@@ -1254,7 +1619,8 @@ async function handleStop(argv: StopArgs): Promise<void> {
       failed = true;
       continue;
     }
-    const exited = await waitForExit(record.pid, STOP_TIMEOUT_MS);
+    const stopTimeoutMs = stopTimeoutForRecord(record);
+    const exited = await waitForExit(record.pid, stopTimeoutMs);
     if (exited) {
       if (removeDaemonDiscovery(record.port, { expectedPid: record.pid })) {
         removeDaemonToken(record.port, record.pid);
@@ -1284,7 +1650,7 @@ async function handleStop(argv: StopArgs): Promise<void> {
       }
     }
     writeStderrLine(
-      `qwen daemon: port ${record.port} (pid ${record.pid}) did not exit within ${STOP_TIMEOUT_MS / 1000}s; ` +
+      `qwen daemon: port ${record.port} (pid ${record.pid}) did not exit within ${stopTimeoutMs / 1000}s; ` +
         'retry with --force if it is safe to SIGKILL it.',
     );
     failed = true;
@@ -1379,6 +1745,22 @@ export function buildDaemonRestartPlan(
     };
   }
 
+  const javaScriptEntry = isJavaScriptEntry(entry);
+  const command = javaScriptEntry
+    ? getJsInterpreterCommand(import.meta.url).command
+    : entry;
+  const prefix = javaScriptEntry ? [...execArgv, entry] : [];
+
+  if (record.managedLocal?.enabled) {
+    return buildManagedLocalRestartPlan(
+      record,
+      options,
+      command,
+      prefix,
+      baseEnv,
+    );
+  }
+
   // `workspaces` also holds the registrations restored at boot. Replaying
   // those as `--workspace` would turn a forgettable registration into a
   // startup workspace, so an older record is replayable only when it cannot
@@ -1440,9 +1822,6 @@ export function buildDaemonRestartPlan(
     );
   }
 
-  const javaScriptEntry = isJavaScriptEntry(entry);
-  const command = javaScriptEntry ? process.execPath : entry;
-  const prefix = javaScriptEntry ? [...execArgv, entry] : [];
   const env = { ...baseEnv };
   if (bearer) {
     env['QWEN_SERVER_TOKEN'] = token!;
@@ -1580,15 +1959,17 @@ export async function runDaemonRestart(
     );
     return 1;
   }
-  try {
-    await deps.validateWorkspaces(plan.workspaces!);
-  } catch (error) {
-    writeStderrLine(
-      `qwen daemon: cannot restart: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-    return 1;
+  if (plan.workspaces && plan.workspaces.length > 0) {
+    try {
+      await deps.validateWorkspaces(plan.workspaces);
+    } catch (error) {
+      writeStderrLine(
+        `qwen daemon: cannot restart: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return 1;
+    }
   }
   const token = plan.env?.['QWEN_SERVER_TOKEN'];
   if (
@@ -1655,16 +2036,23 @@ export async function runDaemonRestart(
     return 1;
   }
   if (persistedToken !== undefined) {
-    const tokenToPersist = plan.env?.['QWEN_SERVER_TOKEN'] ?? persistedToken;
-    try {
-      writeDaemonToken(record.port, restarted.record.pid, tokenToPersist);
-    } catch (error) {
+    const explicitRestartToken = plan.env?.['QWEN_SERVER_TOKEN'];
+    if (record.managedLocal?.enabled && !explicitRestartToken) {
       writeStderrLine(
-        `qwen daemon: could not persist the token for the restarted daemon: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        `qwen daemon: previous persisted token for port ${record.port} was not copied to pid ${restarted.record.pid} because restart omitted an explicit token and fell back to state.json.`,
       );
-      return 1;
+    } else {
+      const tokenToPersist = explicitRestartToken ?? persistedToken;
+      try {
+        writeDaemonToken(record.port, restarted.record.pid, tokenToPersist);
+      } catch (error) {
+        writeStderrLine(
+          `qwen daemon: could not persist the token for the restarted daemon: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+        return 1;
+      }
     }
   }
   return 0;
@@ -1760,6 +2148,30 @@ const startCommand: CommandModule<unknown, StartArgs> = {
         type: 'boolean',
         default: false,
         describe: 'Output a JSON summary',
+      })
+      .option('managed', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Start local Managed Agent (`qwen serve --managed`) in the background',
+      })
+      .option('managed-data-dir', {
+        type: 'string',
+        requiresArg: true,
+        describe:
+          'Private persistent data directory for --managed (defaults to <Qwen home>/managed-local)',
+      })
+      .option('managed-approval-mode', {
+        type: 'string',
+        requiresArg: true,
+        describe:
+          'Deployment default approval mode for --managed Hosted Sessions: "default" or "auto-edit"',
+      })
+      .option('managed-only', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Start --managed without Local Daemon workspaces (requires --managed)',
       }),
   handler: async (argv) => {
     await handleStart(argv);
@@ -1812,6 +2224,13 @@ const logsCommand: CommandModule<unknown, LogsArgs> = {
         type: 'number',
         default: 50,
         describe: 'Number of trailing lines to print first',
+      })
+      .option('source', {
+        type: 'string',
+        choices: ['daemon', 'server', 'harness'] as const,
+        default: 'daemon' as const,
+        describe:
+          'Log source: daemon (front-door log), or server/harness for managed-local daemons',
       }),
   handler: async (argv) => {
     await handleLogs(argv);
@@ -1912,6 +2331,11 @@ export const daemonCommand: CommandModule = {
       .command(stopCommand)
       .command(restartCommand)
       .command(tokenCommand)
+      .command(
+        createDaemonCleanupCommand(listenerIdentityVerified, probeHealth),
+      )
+      .command(daemonLinkCommand)
+      .command(daemonWorkspaceCommand)
       .demandCommand(1, 'You need at least one command before continuing.')
       .version(false),
   handler: () => {},

@@ -6,6 +6,16 @@
 
 import { DaemonHttpError } from './DaemonHttpError.js';
 
+export function addAttachmentProxyLimitHint(error: DaemonHttpError): void {
+  if (
+    error.status === 413 &&
+    (typeof error.body !== 'object' || error.body === null)
+  ) {
+    error.message +=
+      '; a reverse proxy request-body limit may be rejecting this attachment';
+  }
+}
+
 /** A negotiated chunk upload failed; callers must not replay it as inline content. */
 export class DaemonAttachmentUploadError extends Error {
   readonly status: number | undefined;

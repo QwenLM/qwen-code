@@ -33,12 +33,15 @@
  */
 
 import * as fs from 'node:fs/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { MemoryUsageRecorder, flushMemoryUsage } from './usage-ledger.js';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import type { AutoMemoryMetadata } from './types.js';
 import type { Content, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
-import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
 import {
@@ -57,13 +60,20 @@ import {
   isAnyAutoMemPath,
   isTeamAutoMemPath,
   isUserAutoMemPath,
+  type ProjectMemoryOwner,
 } from './paths.js';
-import {
-  getAutoMemoryConsolidationLockPath,
-  getAutoMemoryMetadataPath,
-} from './paths.js';
+import { getAutoMemoryConsolidationLockPath } from './paths.js';
 import { ensureAutoMemoryScaffold } from './store.js';
 import { runAutoMemoryExtract } from './extract.js';
+import {
+  measureDreamCompaction,
+  type DreamCompactionPlan,
+} from './dream-compaction.js';
+import {
+  getProjectMemoryQueueKey,
+  readProjectMemoryMetadata,
+  updateProjectMemoryMetadata,
+} from './project-commit.js';
 import {
   EXTRACT_CADENCE_MAX_PENDING_ENTRIES,
   EXTRACT_TAIL_ENTRIES,
@@ -100,8 +110,7 @@ import {
   rejectPendingSkill,
   type PendingSkill,
 } from './pending-skills.js';
-import type { AutoMemoryMetadata } from './types.js';
-import type { AutoMemoryDocumentCache } from './scan.js';
+import { getSharedAutoMemoryDocumentCache } from './recall-scan-cache.js';
 import type { MemoryBodyCoverage } from './search-memory.js';
 import {
   runMemoryMetadataMigration,
@@ -162,6 +171,7 @@ export interface MemoryTaskRecord {
 
 export interface ScheduleExtractParams {
   projectRoot: string;
+  projectMemoryOwner?: ProjectMemoryOwner;
   sessionId: string;
   history: Content[];
   now?: Date;
@@ -309,6 +319,7 @@ export type SessionScannerFn = (
   projectRoot: string,
   sinceMs: number,
   excludeSessionId: string,
+  previouslyExcluded?: string,
 ) => Promise<string[]>;
 
 // ─── Drain options ────────────────────────────────────────────────────────────
@@ -444,6 +455,7 @@ function memoryWritePath(part: Part): string | undefined {
 function historyWritesToMemory(
   history: Content[],
   projectRoot: string,
+  owner?: ProjectMemoryOwner,
 ): boolean {
   const successfulCallIds = successfulFunctionCallIds(history);
   return history.some((msg) =>
@@ -478,7 +490,7 @@ function historyWritesToMemory(
       }
       return (
         filePath !== undefined &&
-        (isAnyAutoMemPath(filePath, projectRoot) ||
+        (isAnyAutoMemPath(filePath, projectRoot, owner) ||
           isTeamAutoMemPath(filePath, projectRoot))
       );
     }),
@@ -544,32 +556,31 @@ function isProcessRunning(pid: number): boolean {
   }
 }
 
-async function readDreamMetadata(
-  projectRoot: string,
-): Promise<AutoMemoryMetadata> {
-  const content = await fs.readFile(
-    getAutoMemoryMetadataPath(projectRoot),
-    'utf-8',
-  );
-  return JSON.parse(content) as AutoMemoryMetadata;
-}
-
-async function writeDreamMetadata(
-  projectRoot: string,
-  metadata: AutoMemoryMetadata,
-): Promise<void> {
-  await atomicWriteFile(
-    getAutoMemoryMetadataPath(projectRoot),
-    `${JSON.stringify(metadata, null, 2)}\n`,
-    { encoding: 'utf-8' },
-  );
-}
-
 function hoursSince(lastDreamAt: string | undefined, now: Date): number | null {
   if (!lastDreamAt) return null;
   const timestamp = Date.parse(lastDreamAt);
   if (Number.isNaN(timestamp)) return null;
   return (now.getTime() - timestamp) / (1000 * 60 * 60);
+}
+
+function projectDreamCooldown(
+  metadata: AutoMemoryMetadata,
+  params: ScheduleDreamParams,
+  now: Date,
+): 'same_session' | 'min_hours' | undefined {
+  const capacity = metadata.lastCapacityDream;
+  if (
+    metadata.lastDreamSessionId === params.sessionId ||
+    capacity?.sessionId === params.sessionId
+  ) {
+    return 'same_session';
+  }
+  const minHours = params.minHoursBetweenDreams ?? DEFAULT_AUTO_DREAM_MIN_HOURS;
+  for (const completedAt of [capacity?.completedAt, metadata.lastDreamAt]) {
+    const elapsed = hoursSince(completedAt, now);
+    if (elapsed !== null && elapsed < minHours) return 'min_hours';
+  }
+  return undefined;
 }
 
 const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
@@ -578,6 +589,7 @@ async function defaultSessionScanner(
   projectRoot: string,
   sinceMs: number,
   excludeSessionId: string,
+  previouslyExcluded?: string,
 ): Promise<string[]> {
   const chatsDir = path.join(new Storage(projectRoot).getProjectDir(), 'chats');
   let names: string[];
@@ -594,7 +606,12 @@ async function defaultSessionScanner(
       if (sessionId === excludeSessionId) return;
       try {
         const stats = await fs.stat(path.join(chatsDir, name));
-        if (stats.mtimeMs > sinceMs) results.push(sessionId);
+        // The previous run excluded its active transcript even if it predated the watermark.
+        if (
+          stats.isFile() &&
+          (stats.mtimeMs > sinceMs || sessionId === previouslyExcluded)
+        )
+          results.push(sessionId);
       } catch {
         // skip unreadable files
       }
@@ -627,22 +644,12 @@ async function dreamLockExistsAt(lockPath: string): Promise<boolean> {
   return false;
 }
 
-async function dreamLockExists(projectRoot: string): Promise<boolean> {
-  return dreamLockExistsAt(getAutoMemoryConsolidationLockPath(projectRoot));
+async function acquireDreamLock(lockPath: string): Promise<void> {
+  await fs.writeFile(lockPath, String(process.pid), { flag: 'wx' });
 }
 
-async function acquireDreamLock(projectRoot: string): Promise<void> {
-  await fs.writeFile(
-    getAutoMemoryConsolidationLockPath(projectRoot),
-    String(process.pid),
-    { flag: 'wx' },
-  );
-}
-
-async function releaseDreamLock(projectRoot: string): Promise<void> {
-  await fs.rm(getAutoMemoryConsolidationLockPath(projectRoot), {
-    force: true,
-  });
+async function releaseDreamLock(lockPath: string): Promise<void> {
+  await fs.rm(lockPath, { force: true });
 }
 
 async function acquireUserDreamLock(): Promise<void> {
@@ -665,6 +672,7 @@ async function releaseUserDreamLock(): Promise<void> {
  * `config.getMemoryManager()`. Tests pass a fresh `new MemoryManager()`.
  */
 export class MemoryManager {
+  readonly usage = new MemoryUsageRecorder();
   // ── Task records ────────────────────────────────────────────────────────────
   private readonly tasks = new Map<string, MemoryTaskRecord>();
   // ── Subscribers (useSyncExternalStore / custom listeners) ────────────────
@@ -683,11 +691,16 @@ export class MemoryManager {
   private readonly inFlight = new Map<string, Promise<unknown>>();
 
   // ── Extract scheduling state ─────────────────────────────────────────────────
-  private readonly extractRunning = new Set<string>();
-  private readonly extractCurrentTaskId = new Map<string, string>();
-  private readonly extractQueued = new Map<
+  private static readonly activeExtracts = new Map<
     string,
-    { taskId: string; params: ScheduleExtractParams; epoch: number }
+    { taskId: string; owner: MemoryManager }
+  >();
+  private static readonly extractQueued = new Map<
+    string,
+    Map<
+      string,
+      { taskId: string; owner: MemoryManager; run: () => Promise<unknown> }
+    >
   >();
   // #13004 cadence, per session and in memory only. A session switch drops
   // both ids' entries (discardExtractCadence), so /clear, /resume and /branch
@@ -791,7 +804,6 @@ export class MemoryManager {
   >();
   private readonly exhaustedBodyRefsInCurrentTurn = new Set<string>();
   private readonly searchMemoryRequestsInCurrentTurn = new Set<string>();
-  private readonly recallDocumentCache: AutoMemoryDocumentCache = new Map();
 
   constructor(sessionScanner: SessionScannerFn = defaultSessionScanner) {
     this.sessionScanner = sessionScanner;
@@ -901,16 +913,21 @@ export class MemoryManager {
 
   /** Wait for all in-flight tasks to settle, with optional timeout. */
   async drain(options: DrainOptions = {}): Promise<boolean> {
-    const promises = [...this.inFlight.values()];
-    if (promises.length === 0) return true;
+    const promises = [...this.inFlight.values(), flushMemoryUsage()];
     const waitAll = Promise.allSettled(promises).then(() => true);
     if (!options.timeoutMs || options.timeoutMs <= 0) return waitAll;
-    return Promise.race<boolean>([
-      waitAll,
-      new Promise<boolean>((resolve) =>
-        setTimeout(() => resolve(false), options.timeoutMs),
-      ),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race<boolean>([
+        waitAll,
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => resolve(false), options.timeoutMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private track<T>(taskId: string, promise: Promise<T>): Promise<T> {
@@ -929,15 +946,19 @@ export class MemoryManager {
     // opted-out corpus must not pay for forked agents that enrich metadata
     // nothing will ever read. Checked before the pressure probe so a disabled
     // feature reports why it is off rather than an incidental skip reason.
-    if (!params.config.getStructuredMemoryRecallEnabled()) {
+    if (
+      params.config.getManagedAutoMemoryEnabled?.() === false ||
+      !params.config.getStructuredMemoryRecallEnabled()
+    ) {
       return { status: 'skipped', skippedReason: 'disabled' };
     }
     if (this.isUnderMemoryPressure(params.config)) {
       return { status: 'skipped', skippedReason: 'memory_pressure' };
     }
+    const owner = params.config.getProjectMemoryOwner?.();
     const root =
       params.scope === 'project'
-        ? getAutoMemoryRoot(params.projectRoot)
+        ? getAutoMemoryRoot(params.projectRoot, owner)
         : params.scope === 'user'
           ? getUserAutoMemoryRoot()
           : getTeamAutoMemoryRoot(params.projectRoot);
@@ -946,6 +967,7 @@ export class MemoryManager {
         ? getProjectMetadataMigrationRoots(
             params.projectRoot,
             params.config.isTrustedFolder(),
+            owner,
           )
         : [root];
     const domain = `${params.scope}:${root}`;
@@ -989,6 +1011,7 @@ export class MemoryManager {
               candidateRoot,
               params.scope,
               abortController.signal,
+              owner,
             ),
           ),
         ).then((scans) => scans.some((candidates) => candidates.length > 0)),
@@ -1026,6 +1049,7 @@ export class MemoryManager {
         roots,
         params,
         abortController.signal,
+        owner,
       ),
     );
     return { status: 'scheduled', taskId: record.id, promise };
@@ -1037,12 +1061,14 @@ export class MemoryManager {
     roots: readonly string[],
     params: ScheduleMetadataMigrationParams,
     abortSignal: AbortSignal,
+    owner?: ProjectMemoryOwner,
   ): Promise<MemoryTaskRecord> {
     const startedAt = Date.now();
     try {
       const result = await runMemoryMetadataMigration({
         config: params.config,
         projectRoot: params.projectRoot,
+        projectMemoryOwner: owner,
         roots,
         scope: params.scope,
         abortSignal,
@@ -1194,11 +1220,25 @@ export class MemoryManager {
   ): Promise<
     ReturnType<typeof runAutoMemoryExtract> extends Promise<infer T> ? T : never
   > {
+    if (params.config?.getManagedAutoMemoryEnabled?.() === false) {
+      return {
+        touchedTopics: [],
+        skippedReason: 'disabled' as const,
+        cursor: {
+          sessionId: params.sessionId,
+          updatedAt: (params.now ?? new Date()).toISOString(),
+        },
+      } as never;
+    }
+    const owner =
+      params.projectMemoryOwner ?? params.config?.getProjectMemoryOwner?.();
+    if (owner) params = { ...params, projectMemoryOwner: owner };
     const wroteUserMemory = latestHistoryWritesToUserMemory(params.history);
     if (
       historyWritesToMemory(
         latestTurnHistory(params.history) ?? params.history,
         params.projectRoot,
+        owner,
       )
     ) {
       const record = makeTaskRecord(
@@ -1316,29 +1356,25 @@ export class MemoryManager {
     // never by history length (#13004).
     params = this.stampExtractSeq(params);
 
-    if (this.extractRunning.has(params.projectRoot)) {
-      const currentTaskId = this.extractCurrentTaskId.get(params.projectRoot);
-      if (!currentTaskId) {
-        return {
-          touchedTopics: [],
-          skippedReason: 'already_running' as const,
-          cursor: {
-            sessionId: params.sessionId,
-            updatedAt: (params.now ?? new Date()).toISOString(),
-          },
-        } as never;
-      }
-
-      const queued = this.extractQueued.get(params.projectRoot);
+    const memoryRoot = getProjectMemoryQueueKey(
+      getAutoMemoryRoot(params.projectRoot, params.projectMemoryOwner),
+    );
+    const currentTaskId = MemoryManager.activeExtracts.get(memoryRoot)?.taskId;
+    if (currentTaskId) {
+      const queue = MemoryManager.extractQueued.get(memoryRoot) ?? new Map();
+      const queued = queue.get(params.sessionId);
+      const owner = queued?.owner ?? this;
+      const requestEpoch = owner.cadenceDiscardEpoch;
       if (queued) {
-        // Supersede the existing queued request with newer params, and refresh
-        // the epoch: a turn arriving after a switch must not be judged by one
-        // captured before it.
-        queued.params = params;
-        queued.epoch = this.cadenceDiscardEpoch;
-        const queuedRecord = this.tasks.get(queued.taskId);
+        queued.run = AsyncLocalStorage.bind(() =>
+          owner.track(
+            queued.taskId,
+            owner.runExtract(queued.taskId, params, requestEpoch),
+          ),
+        );
+        const queuedRecord = owner.tasks.get(queued.taskId);
         if (queuedRecord) {
-          this.update(queuedRecord, {
+          owner.update(queuedRecord, {
             status: 'pending',
             progressText:
               'Updated trailing managed auto-memory extraction request while another extraction is running.',
@@ -1365,11 +1401,17 @@ export class MemoryManager {
             historyLength: params.history.length,
           },
         });
-        this.extractQueued.set(params.projectRoot, {
+        queue.set(params.sessionId, {
           taskId: record.id,
-          params,
-          epoch: this.cadenceDiscardEpoch,
+          owner: this,
+          run: AsyncLocalStorage.bind(() =>
+            this.track(
+              record.id,
+              this.runExtract(record.id, params, requestEpoch),
+            ),
+          ),
         });
+        MemoryManager.extractQueued.set(memoryRoot, queue);
       }
 
       return {
@@ -1684,11 +1726,14 @@ export class MemoryManager {
       // slot, and so can a run recorded for a session this Config has since
       // left: `startNewSession()` mutates one canonical Config in place, so
       // this manager outlives the session id, and both maps are keyed by
-      // projectRoot/taskId rather than by session. Wait for it and for any
+      // memory root/taskId rather than by session. Wait for it and for any
       // trailing request it starts.
+      const memoryRoot = getProjectMemoryQueueKey(
+        getAutoMemoryRoot(pending.projectRoot, pending.projectMemoryOwner),
+      );
       for (;;) {
-        const taskId = this.extractCurrentTaskId.get(pending.projectRoot);
-        const active = taskId ? this.inFlight.get(taskId) : undefined;
+        const running = MemoryManager.activeExtracts.get(memoryRoot);
+        const active = running?.owner.inFlight.get(running.taskId);
         if (!active) break;
         await active.catch(() => undefined);
       }
@@ -1834,10 +1879,13 @@ export class MemoryManager {
    * gate that ignores the stall would suppress consolidation forever. Shared
    * so the scheduled and manual paths cannot disagree on the key or the limit.
    */
-  private isProjectMigrationStalled(projectRoot: string): boolean {
+  private isProjectMigrationStalled(
+    projectRoot: string,
+    owner?: ProjectMemoryOwner,
+  ): boolean {
     return (
       (this.migrationStallCountByDomain.get(
-        `project:${getAutoMemoryRoot(projectRoot)}`,
+        `project:${getAutoMemoryRoot(projectRoot, owner)}`,
       ) ?? 0) >= MIGRATION_STALL_LIMIT
     );
   }
@@ -1868,8 +1916,10 @@ export class MemoryManager {
       });
     }
 
-    this.extractCurrentTaskId.set(params.projectRoot, taskId);
-    this.extractRunning.add(params.projectRoot);
+    const memoryRoot = getProjectMemoryQueueKey(
+      getAutoMemoryRoot(params.projectRoot, params.projectMemoryOwner),
+    );
+    MemoryManager.activeExtracts.set(memoryRoot, { taskId, owner: this });
     this.update(record, {
       status: 'running',
       progressText: 'Running managed auto-memory extraction.',
@@ -1880,7 +1930,7 @@ export class MemoryManager {
     const cadenceEpoch = queuedEpoch ?? this.cadenceDiscardEpoch;
     try {
       // Memory-pressure gate. Checked inside try so the finally block
-      // always runs — extractRunning/extractCurrentTaskId are cleaned up
+      // always runs — activeExtracts is cleaned up
       // and startQueuedExtract is called regardless of the gate outcome.
       if (this.isUnderMemoryPressure(params.config)) {
         debugLogger.warn('Skipping extract: memory pressure too high.');
@@ -1974,32 +2024,31 @@ export class MemoryManager {
       }
       throw error;
     } finally {
-      this.extractCurrentTaskId.delete(params.projectRoot);
-      this.extractRunning.delete(params.projectRoot);
+      if (MemoryManager.activeExtracts.get(memoryRoot)?.taskId === taskId) {
+        MemoryManager.activeExtracts.delete(memoryRoot);
+      }
       // A queued extraction has no caller left to inform: scheduleExtract
       // already returned a 'queued' result, and the task record plus the
       // telemetry event carry the failure. Without this handler the rejection
       // reaches the process-wide unhandledRejection handler.
-      void this.startQueuedExtract(params.projectRoot).catch(
-        (error: unknown) => {
-          debugLogger.warn(
-            'Failed to run queued managed auto-memory extraction.',
-            error,
-          );
-        },
-      );
+      void this.startQueuedExtract(memoryRoot).catch((error: unknown) => {
+        debugLogger.warn(
+          'Failed to run queued managed auto-memory extraction.',
+          error,
+        );
+      });
     }
   }
 
-  private async startQueuedExtract(projectRoot: string): Promise<void> {
-    if (this.extractRunning.has(projectRoot)) return;
-    const queued = this.extractQueued.get(projectRoot);
-    if (!queued) return;
-    this.extractQueued.delete(projectRoot);
-    await this.track(
-      queued.taskId,
-      this.runExtract(queued.taskId, queued.params, queued.epoch),
-    );
+  private async startQueuedExtract(memoryRoot: string): Promise<void> {
+    if (MemoryManager.activeExtracts.has(memoryRoot)) return;
+    const queue = MemoryManager.extractQueued.get(memoryRoot);
+    const next = queue?.entries().next().value;
+    if (!queue || !next) return;
+    const [sessionId, request] = next;
+    queue.delete(sessionId);
+    if (queue.size === 0) MemoryManager.extractQueued.delete(memoryRoot);
+    await request.run();
   }
 
   // ─── Skill review ─────────────────────────────────────────────────────────────
@@ -2146,6 +2195,18 @@ export class MemoryManager {
     if (!params.config || !params.config.getManagedAutoDreamEnabled()) {
       return { status: 'skipped', skippedReason: 'disabled' };
     }
+    // The scoped agent registers both tools even when the parent denies
+    // their use. A read-only run must not consume a batch or transcripts.
+    const permissions = params.config.getPermissionManager?.();
+    if (
+      permissions &&
+      (await permissions.evaluate({ toolName: ToolNames.EDIT })) === 'deny' &&
+      (await permissions.evaluate({ toolName: ToolNames.WRITE_FILE })) ===
+        'deny'
+    ) {
+      return { status: 'skipped', skippedReason: 'disabled' };
+    }
+    const owner = params.config.getProjectMemoryOwner?.();
 
     // Also skip dream under memory pressure — dream does its own
     // structuredClone of full history, and shouldn't add extra pressure
@@ -2162,6 +2223,7 @@ export class MemoryManager {
     // even pay for the candidate scan.
     const projectMigrationStalled = this.isProjectMigrationStalled(
       params.projectRoot,
+      owner,
     );
     if (
       params.config.getStructuredMemoryRecallEnabled() &&
@@ -2172,8 +2234,14 @@ export class MemoryManager {
           getProjectMetadataMigrationRoots(
             params.projectRoot,
             params.config.isTrustedFolder(),
+            owner,
           ).map((root) =>
-            scanMemoryMetadataMigrationCandidates(root, 'project'),
+            scanMemoryMetadataMigrationCandidates(
+              root,
+              'project',
+              undefined,
+              owner,
+            ),
           ),
         ).catch((error: unknown) => {
           // A root that cannot be scanned (a symlinked or unreadable
@@ -2194,27 +2262,20 @@ export class MemoryManager {
     }
 
     const now = params.now ?? new Date();
-    const minHours =
-      params.minHoursBetweenDreams ?? DEFAULT_AUTO_DREAM_MIN_HOURS;
     const minSessions =
       params.minSessionsBetweenDreams ?? DEFAULT_AUTO_DREAM_MIN_SESSIONS;
 
-    await ensureAutoMemoryScaffold(params.projectRoot, now);
-    const metadata = await readDreamMetadata(params.projectRoot);
+    await ensureAutoMemoryScaffold(params.projectRoot, now, owner);
+    const metadata = await readProjectMemoryMetadata(params.projectRoot, owner);
 
-    if (metadata.lastDreamSessionId === params.sessionId) {
-      return { status: 'skipped', skippedReason: 'same_session' };
-    }
-
-    const elapsedHours = hoursSince(metadata.lastDreamAt, now);
-    if (elapsedHours !== null && elapsedHours < minHours) {
-      return { status: 'skipped', skippedReason: 'min_hours' };
-    }
+    const skippedReason = projectDreamCooldown(metadata, params, now);
+    if (skippedReason) return { status: 'skipped', skippedReason };
 
     // Throttle the expensive session-count filesystem scan.
     // Return a distinct reason so callers can tell the difference between
     // "we know there aren't enough sessions" and "we haven't checked yet".
-    const lastScan = this.dreamLastSessionScanAt.get(params.projectRoot) ?? 0;
+    const memoryRoot = getAutoMemoryRoot(params.projectRoot, owner);
+    const lastScan = this.dreamLastSessionScanAt.get(memoryRoot) ?? 0;
     if (now.getTime() - lastScan < SESSION_SCAN_INTERVAL_MS) {
       return { status: 'skipped', skippedReason: 'scan_throttled' };
     }
@@ -2222,24 +2283,56 @@ export class MemoryManager {
     const lastDreamMs = metadata.lastDreamAt
       ? Date.parse(metadata.lastDreamAt)
       : 0;
-    const sessionIds = await this.sessionScanner(
-      params.projectRoot,
-      lastDreamMs,
-      params.sessionId,
-    );
+    const sessionIds = metadata.lastDreamSessionId
+      ? await this.sessionScanner(
+          params.projectRoot,
+          lastDreamMs,
+          params.sessionId,
+          metadata.lastDreamSessionId,
+        )
+      : await this.sessionScanner(
+          params.projectRoot,
+          lastDreamMs,
+          params.sessionId,
+        );
     // Record scan time only after we actually performed the filesystem scan.
-    this.dreamLastSessionScanAt.set(params.projectRoot, now.getTime());
+    this.dreamLastSessionScanAt.set(memoryRoot, now.getTime());
+    let capacityPlan: DreamCompactionPlan | undefined;
     if (sessionIds.length < minSessions) {
-      return { status: 'skipped', skippedReason: 'min_sessions' };
+      capacityPlan = await measureDreamCompaction(memoryRoot, 'project', {
+        owner,
+      });
+      const batch = capacityPlan?.capacity;
+      const previous = metadata.lastCapacityDream;
+      if (!batch || batch.fingerprint === previous?.fingerprint) {
+        return { status: 'skipped', skippedReason: 'min_sessions' };
+      }
+      // A partial write can rotate just one entry out of an unfinished
+      // batch. Keep the rest pending without replaying it on every restart.
+      const pending = previous?.pending;
+      const elapsed = hoursSince(pending?.startedAt, now);
+      if (
+        pending &&
+        elapsed !== null &&
+        elapsed <
+          (params.minHoursBetweenDreams ?? DEFAULT_AUTO_DREAM_MIN_HOURS) &&
+        batch.inputHashes.some((hash) => pending.inputHashes.includes(hash))
+      ) {
+        return { status: 'skipped', skippedReason: 'min_hours' };
+      }
     }
 
     // If the previous dream's release failed (lockReleaseError surfaced
     // on the dialog), the lock file is still on disk and dreamLockExists()
     // would silently suppress every subsequent dream until next process
     // start. Force-clean it here so the same session recovers.
+    const lockPath = getAutoMemoryConsolidationLockPath(
+      params.projectRoot,
+      owner,
+    );
     if (this.dreamLockReleaseFailed) {
       await fs
-        .rm(getAutoMemoryConsolidationLockPath(params.projectRoot), {
+        .rm(lockPath, {
           force: true,
         })
         .catch(() => {
@@ -2249,12 +2342,12 @@ export class MemoryManager {
         });
       this.dreamLockReleaseFailed = false;
     }
-    if (await dreamLockExists(params.projectRoot)) {
+    if (await dreamLockExistsAt(lockPath)) {
       return { status: 'skipped', skippedReason: 'locked' };
     }
 
     // Deduplication — only one dream per projectRoot at a time
-    const dedupeKey = `${DREAM_TASK_TYPE}:${params.projectRoot}`;
+    const dedupeKey = `${DREAM_TASK_TYPE}:${lockPath}`;
     const existingId = this.dreamInFlightByKey.get(dedupeKey);
     if (existingId) {
       return {
@@ -2291,7 +2384,17 @@ export class MemoryManager {
 
     const promise = this.track(
       record.id,
-      this.runDream(record, dedupeKey, params, now, abortController.signal),
+      this.runDream(
+        record,
+        dedupeKey,
+        params,
+        now,
+        abortController.signal,
+        lockPath,
+        sessionIds,
+        owner,
+        capacityPlan && { plan: capacityPlan, observed: metadata },
+      ),
     );
 
     return { status: 'scheduled', taskId: record.id, promise };
@@ -2524,11 +2627,15 @@ export class MemoryManager {
     params: ScheduleDreamParams,
     now: Date,
     abortSignal: AbortSignal,
+    lockPath: string,
+    sessionIds: string[],
+    owner?: ProjectMemoryOwner,
+    capacity?: { plan: DreamCompactionPlan; observed: AutoMemoryMetadata },
   ): Promise<MemoryTaskRecord> {
     const dreamStartMs = Date.now();
     try {
       try {
-        await acquireDreamLock(params.projectRoot);
+        await acquireDreamLock(lockPath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
           this.update(record, {
@@ -2542,12 +2649,74 @@ export class MemoryManager {
         throw error;
       }
 
+      const batch = capacity?.plan.capacity;
+      let claimed = false;
       try {
+        if (capacity && batch) {
+          // Claim only if no other Dream advanced the gates during the scan.
+          // Persist the input before model work so even a failed attempt is bounded.
+          const { observed } = capacity;
+          await updateProjectMemoryMetadata(
+            params.projectRoot,
+            now,
+            (metadata) => {
+              abortSignal.throwIfAborted();
+              if (
+                metadata.lastDreamAt !== observed.lastDreamAt ||
+                metadata.lastDreamSessionId !== observed.lastDreamSessionId ||
+                !isDeepStrictEqual(
+                  metadata.lastCapacityDream,
+                  observed.lastCapacityDream,
+                )
+              )
+                return;
+              metadata.lastCapacityDream = {
+                fingerprint: batch.fingerprint,
+                pending: {
+                  startedAt: now.toISOString(),
+                  inputHashes: batch.inputHashes,
+                },
+              };
+              claimed = true;
+            },
+            owner,
+          );
+          abortSignal.throwIfAborted();
+          if (!claimed) {
+            this.update(record, {
+              status: 'skipped',
+              progressText: 'Skipped stale Dream batch.',
+            });
+            return record;
+          }
+        } else {
+          // A capacity pass can finish during the session scan without
+          // advancing the ordinary transcript watermark.
+          const current = await readProjectMemoryMetadata(
+            params.projectRoot,
+            owner,
+          );
+          abortSignal.throwIfAborted();
+          const skippedReason = projectDreamCooldown(current, params, now);
+          if (skippedReason) {
+            this.update(record, {
+              status: 'skipped',
+              progressText: 'Skipped Dream after another run completed.',
+              metadata: { skippedReason },
+            });
+            return record;
+          }
+        }
         const result = await runManagedAutoMemoryDream(
           params.projectRoot,
           now,
           params.config,
           abortSignal,
+          {
+            projectMemoryOwner: owner,
+            sessionIds,
+            capacityPlan: capacity?.plan,
+          },
         );
         // Defense-in-depth: runForkedAgent maps cancelled fork-agents
         // to a resolved `{status: 'cancelled'}` rather than a rejection.
@@ -2578,6 +2747,15 @@ export class MemoryManager {
             deletedEntries: result.deletedEntries,
             dedupedEntries: result.dedupedEntries,
             splitEntries: result.splitEntries,
+            ...(result.shortenedEntries !== undefined
+              ? { shortenedEntries: result.shortenedEntries }
+              : {}),
+            ...(result.deferredEntries !== undefined
+              ? { deferredEntries: result.deferredEntries }
+              : {}),
+            ...(result.compactionReport !== undefined
+              ? { compactionReport: result.compactionReport }
+              : {}),
             keywordBackfilled: result.keywordBackfilled,
             lastDreamAt: now.toISOString(),
           },
@@ -2623,20 +2801,35 @@ export class MemoryManager {
         // bumped lastDreamAt and may re-fire — same trade as the
         // original best-effort behavior.
         try {
-          const nextMetadata = await readDreamMetadata(params.projectRoot);
-          nextMetadata.lastDreamAt = now.toISOString();
-          nextMetadata.lastDreamSessionId = params.sessionId;
-          nextMetadata.updatedAt = now.toISOString();
-          nextMetadata.lastDreamTouchedTopics = result.touchedTopics;
-          nextMetadata.lastDreamStatus =
-            result.touchedTopics.length > 0 ? 'updated' : 'noop';
-          // Mirror the manual /dream path's reset so the two write
-          // sites don't drift. The field is currently dead code on
-          // main (only ever written, never read) but keeping the two
-          // paths in sync avoids surprises if a future change starts
-          // reading it.
-          nextMetadata.recentSessionIdsSinceDream = [];
-          await writeDreamMetadata(params.projectRoot, nextMetadata);
+          await result.commitBaseline?.();
+          await updateProjectMemoryMetadata(
+            params.projectRoot,
+            now,
+            (metadata) => {
+              const iso = now.toISOString();
+              if (metadata.lastDreamAt && metadata.lastDreamAt > iso) return;
+              if (batch) {
+                metadata.lastCapacityDream = {
+                  fingerprint: batch.fingerprint,
+                  completedAt: iso,
+                  sessionId: params.sessionId,
+                };
+                return;
+              }
+              if (result.capacityFingerprint) {
+                metadata.lastCapacityDream = {
+                  fingerprint: result.capacityFingerprint,
+                };
+              }
+              metadata.lastDreamAt = iso;
+              metadata.lastDreamSessionId = params.sessionId;
+              metadata.lastDreamTouchedTopics = result.touchedTopics;
+              metadata.lastDreamStatus =
+                result.touchedTopics.length > 0 ? 'updated' : 'noop';
+              metadata.recentSessionIdsSinceDream = [];
+            },
+            owner,
+          );
         } catch (metaError) {
           const message =
             metaError instanceof Error ? metaError.message : String(metaError);
@@ -2648,6 +2841,20 @@ export class MemoryManager {
           });
         }
       } finally {
+        if (claimed && abortSignal.aborted && capacity && batch) {
+          await updateProjectMemoryMetadata(
+            params.projectRoot,
+            now,
+            (metadata) => {
+              if (metadata.lastCapacityDream?.fingerprint === batch.fingerprint)
+                metadata.lastCapacityDream =
+                  capacity.observed.lastCapacityDream;
+            },
+            owner,
+          ).catch((error: unknown) =>
+            debugLogger.warn('Failed to release cancelled Dream batch.', error),
+          );
+        }
         // Lock release errors are logged AND surfaced on the record's
         // metadata so the user can see why subsequent dreams may be
         // skipped as 'locked'. If releasing throws (e.g., EPERM on
@@ -2657,7 +2864,7 @@ export class MemoryManager {
         // session start via the staleness sweep, so swallowing the
         // error here doesn't risk a permanently-stuck lock.
         try {
-          await releaseDreamLock(params.projectRoot);
+          await releaseDreamLock(lockPath);
         } catch (lockError) {
           const message =
             lockError instanceof Error ? lockError.message : String(lockError);
@@ -2781,6 +2988,15 @@ export class MemoryManager {
           deletedEntries: result.deletedEntries,
           dedupedEntries: result.dedupedEntries,
           splitEntries: result.splitEntries,
+          ...(result.shortenedEntries !== undefined
+            ? { shortenedEntries: result.shortenedEntries }
+            : {}),
+          ...(result.deferredEntries !== undefined
+            ? { deferredEntries: result.deferredEntries }
+            : {}),
+          ...(result.compactionReport !== undefined
+            ? { compactionReport: result.compactionReport }
+            : {}),
           keywordBackfilled: result.keywordBackfilled,
         },
       });
@@ -2891,7 +3107,8 @@ export class MemoryManager {
   ): Promise<RelevantAutoMemoryPromptResult> {
     return resolveRelevantAutoMemoryPromptForQuery(projectRoot, query, {
       ...options,
-      documentCache: this.recallDocumentCache,
+      documentCache:
+        options.documentCache ?? getSharedAutoMemoryDocumentCache(),
     });
   }
 
@@ -2970,7 +3187,6 @@ export class MemoryManager {
   resetMemoryBodyStateForSession(): void {
     this.bodyPresentVersionsInHistory.clear();
     this.bodyCoverageInHistory.clear();
-    this.recallDocumentCache.clear();
     this.resetExhaustedBodyRefsForCurrentTurn();
   }
 
@@ -3001,7 +3217,11 @@ export class MemoryManager {
       projectRoot,
       matches,
       now,
-      options,
+      {
+        abortSignal: options.abortSignal,
+        projectMemoryOwner: options.config?.getProjectMemoryOwner?.(),
+        trustedProject: options.config?.isTrustedFolder?.(),
+      },
     );
     if (result.touchedScopes.includes('user') && options.config) {
       await this.recordUserMutation(
@@ -3043,8 +3263,8 @@ export class MemoryManager {
   // ─── Status ───────────────────────────────────────────────────────────────────
 
   /** Return a full status snapshot for the given project's memory. */
-  getStatus(projectRoot: string) {
-    return getManagedAutoMemoryStatus(projectRoot, this);
+  getStatus(projectRoot: string, owner?: ProjectMemoryOwner) {
+    return getManagedAutoMemoryStatus(projectRoot, this, owner);
   }
 
   // ─── Dream utilities ──────────────────────────────────────────────────────────
@@ -3057,8 +3277,9 @@ export class MemoryManager {
     projectRoot: string,
     sessionId: string,
     now?: Date,
+    owner?: ProjectMemoryOwner,
   ): Promise<void> {
-    return writeDreamManualRunToMetadata(projectRoot, sessionId, now);
+    return writeDreamManualRunToMetadata(projectRoot, sessionId, now, owner);
   }
 
   /**
@@ -3075,8 +3296,12 @@ export class MemoryManager {
     config: Config,
     sessionId: string,
     now = new Date(),
+    abortSignal?: AbortSignal,
   ): Promise<AutoMemoryDreamResult> {
-    await ensureAutoMemoryScaffold(projectRoot, now);
+    abortSignal?.throwIfAborted();
+    const owner = config.getProjectMemoryOwner?.();
+    const lockPath = getAutoMemoryConsolidationLockPath(projectRoot, owner);
+    await ensureAutoMemoryScaffold(projectRoot, now, owner);
     const alreadyRunning: AutoMemoryDreamResult = {
       touchedTopics: [],
       createdEntries: 0,
@@ -3096,22 +3321,20 @@ export class MemoryManager {
     // scheduleDream: best-effort, and only when the leak is ours, so a lock
     // held by a genuinely running dream still reports 'already running'.
     if (this.dreamLockReleaseFailed) {
-      await fs
-        .rm(getAutoMemoryConsolidationLockPath(projectRoot), { force: true })
-        .catch(() => {
-          // Best-effort recovery — fall through to the existence check.
-        });
+      await fs.rm(lockPath, { force: true }).catch(() => {
+        // Best-effort recovery — fall through to the existence check.
+      });
       this.dreamLockReleaseFailed = false;
     }
     // Mirror scheduleDream's sweep: acquireDreamLock creates with 'wx', so
     // it fails on ANY existing lock — including one orphaned by a crashed
     // CLI. Sweep by holder liveness first or that lock blocks /dream for
     // the whole session; the EEXIST branch below stays as the race backstop.
-    if (await dreamLockExists(projectRoot)) {
+    if (await dreamLockExistsAt(lockPath)) {
       return alreadyRunning;
     }
     try {
-      await acquireDreamLock(projectRoot);
+      await acquireDreamLock(lockPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
         return alreadyRunning;
@@ -3123,16 +3346,17 @@ export class MemoryManager {
         projectRoot,
         now,
         config,
-        undefined,
+        abortSignal,
         {
           trigger: 'manual',
           recordMetadata: true,
           sessionId,
+          projectMemoryOwner: owner,
           // The manual gate in dream.ts cannot read the stall counter itself;
           // without this it would keep refusing /dream for the life of the
           // process once the migration gave up, while telling the user a
           // migration is pending.
-          migrationStalled: this.isProjectMigrationStalled(projectRoot),
+          migrationStalled: this.isProjectMigrationStalled(projectRoot, owner),
         },
       );
     } finally {
@@ -3141,7 +3365,7 @@ export class MemoryManager {
       // next scheduleDream force-clean the leaked lock instead of reporting
       // 'locked' until the staleness window expires.
       try {
-        await releaseDreamLock(projectRoot);
+        await releaseDreamLock(lockPath);
       } catch (error) {
         this.dreamLockReleaseFailed = true;
         const message = error instanceof Error ? error.message : String(error);
@@ -3165,9 +3389,8 @@ export class MemoryManager {
 
   /** Reset all extract scheduling state. Call from afterEach in tests. */
   resetExtractStateForTests(): void {
-    this.extractRunning.clear();
-    this.extractCurrentTaskId.clear();
-    this.extractQueued.clear();
+    MemoryManager.activeExtracts.clear();
+    MemoryManager.extractQueued.clear();
     this.extractCadence.clear();
     this.extractFlushRuns.clear();
     // Bump (never re-zero) the discard epoch: a run that started before the

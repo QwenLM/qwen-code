@@ -10,7 +10,7 @@ import stringWidth from 'string-width';
 import { theme } from '../../semantic-colors.js';
 import { toCodePoints } from '../../utils/textUtils.js';
 import { useOverflowActions } from '../../contexts/OverflowContext.js';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
 let enableDebugLog = false;
 const debugLogger = createDebugLogger('MAX_SIZED_BOX');
@@ -683,6 +683,11 @@ function layoutInkElementAsStyledText(
               wrappingPartWidth += stringWidth(part);
               remainingWordAsCodePoints =
                 remainingWordAsCodePoints.slice(splitIndex);
+            } else if (wrappingPartWidth === 0) {
+              // This grapheme cannot fit even on an empty row.
+              addToWrappingPart('…', segment.props);
+              wrappingPartWidth = 1;
+              remainingWordAsCodePoints = remainingWordAsCodePoints.slice(1);
             }
 
             if (remainingWordAsCodePoints.length > 0) {

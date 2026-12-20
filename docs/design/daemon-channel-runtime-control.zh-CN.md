@@ -85,8 +85,10 @@ daemon 级闸门）。队列自己保证这些工作的先后，晚恢复在队�
 
 启动字段无效，或 worker 启动前发生验证或租约错误时，daemon 会跳过自动恢复，
 并记录标明 `serve.channels` 来源的日志；无关设置继续生效。worker 启动失败后，
-只有清理成功才允许 daemon 继续运行。全局 runtime 启动超时，以及无法确认 worker
-停止的情况，保留既有的启动失败行为。worker 终止尚未确认时，服务租约继续保留。
+只有清理成功才允许 daemon 继续运行。来自配置的恢复在后台落定，不再受全局
+runtime 启动超时约束，而显式 `--channel` 启动仍保留该超时；无法确认 worker
+停止的情况继续保留既有的启动失败行为，worker 终止尚未确认时服务租约继续保留。
+详见 [daemon-startup-channel-decouple.zh-CN.md](daemon-startup-channel-decouple.zh-CN.md)。
 
 频道管理报告持久化的启动设置和实际运行时状态。`serve.channels` 名字未被托管的三种
 情况会被报告，而不只是记日志：已配置的启动选择在「让 daemon 继续服务」的启动分支上

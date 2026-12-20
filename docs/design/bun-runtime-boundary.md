@@ -61,7 +61,7 @@ or compatibility.
 | `packages/core/src/sandbox/bwrap-execution.ts` (`executeBwrap`)       | JS relay and protected root use the resolved interpreter                                                                                                                   | yes (R3); native Linux validation pending              |
 | `packages/core/src/sandbox/landlock-execution.ts` (`executeLandlock`) | JS relay and protected root use the resolved interpreter                                                                                                                   | yes (R3); native Linux validation pending              |
 | `packages/core/src/utils/getPty.ts` (`loadPty`)                       | Bun detection for the PTY backend selection (under Bun on POSIX, PTY loads the `qwen-bun-pty` backend — see [bun-pty-backend.md](bun-pty-backend.md); Windows stays gated) | detection via `isBunRuntime()`                         |
-| `packages/cli/src/config/mem0-settings.ts` (`bundledMem0Server`)      | bundled Mem0 MCP child and bundled-hook identity use the same interpreter                                                                                                  | yes, together (R3); artifact validation pending        |
+| `packages/settings/src/config/mem0-settings.ts` (`bundledMem0Server`) | bundled Mem0 MCP child and bundled-hook identity use the same interpreter                                                                                                  | yes, together (R3); artifact validation pending        |
 | `packages/core/src/agents/arena/ArenaManager.ts`                      | (also) worker-side in-process runtime                                                                                                                                      | launcher-shaped, see above                             |
 | `packages/cli/src/serve/pem-certificate-blocks.ts`                    | certificate-loader oracle for channel workers                                                                                                                              | intentionally not; same process.execPath as the worker |
 | `packages/cli/src/commands/sandbox.ts`                                | sandbox diagnostic JS uses the resolved interpreter                                                                                                                        | yes (R3); native Linux validation pending              |
@@ -119,7 +119,6 @@ external command, or native spawn. Repeat this scoped sweep after changes.
 | `packages/cli/src/commands/review/run.ts:602`                          | Launcher: CLI review agent with --expose-gc; not migrated (S4).                                                                                                             |
 | `packages/cli/src/commands/review/test-efficacy.ts:1849`               | Host tooling: local Vitest entry; intentionally retains its test host, outside app-interpreter migration.                                                                   |
 | `packages/cli/src/commands/sandbox.ts:228`                             | Interpreter: sandbox -e diagnostic, realpath allowlist; not migrated (S3, Linux).                                                                                           |
-| `packages/cli/src/config/mem0-settings.ts:153,208`                     | Interpreter: MCP child (153) and matching identity check (208); migrate together (S3), neither changed here.                                                                |
 | `packages/cli/src/serve/channel-worker-supervisor.ts:1119`             | Launcher: channel daemon-worker entry with IPC; not migrated (S4).                                                                                                          |
 | `packages/cli/src/serve/daemon-update-restart.ts:99,100`               | Launcher: execve executable and argv[0]; Bun-disabled path, not compiled-app support (S4).                                                                                  |
 | `packages/cli/src/serve/local-process-runtime-activator.ts:315`        | Launcher: configured managed-runtime entry arguments; not migrated (S4).                                                                                                    |
@@ -143,6 +142,7 @@ external command, or native spawn. Repeat this scoped sweep after changes.
 | `packages/node-repl/src/desktop-relay/runtime.ts:53`                   | Interpreter: node-repl package entry, not Qwen CLI launcher; not migrated (S3), package/runtime boundary must be preserved.                                                 |
 | `packages/node-repl/src/kernel-manager.ts:567`                         | Interpreter: VM kernel with experimental flags and fd3/fd4 protocol; host Node contract, no automatic Bun substitution (S3 compatibility pending).                          |
 | `packages/sdk-typescript/src/utils/cliPath.ts:313,340`                 | Launcher: bundled CLI default (313); interpreter: explicit JS executable (340). SDK-host identity, intentionally no private-Bun override; compiled handling pending S4.     |
+| `packages/settings/src/config/mem0-settings.ts:154,209`                | Interpreter: MCP child (154) and matching identity check (209); migrate together (S3), neither changed here.                                                                |
 | `packages/vscode-ide-companion/src/extension.ts:409`                   | Launcher: extension-host CLI terminal command; preserve Electron/VSCode environment contract, not private Bun (S4 pending).                                                 |
 | `packages/vscode-ide-companion/src/services/acpConnection.ts:109`      | Launcher: extension-host ACP entry; preserve Electron run-as-Node contract (S4 pending).                                                                                    |
 | `packages/vscode-ide-companion/src/services/qwenDaemonProcess.ts:76`   | Launcher: extension-host serve entry; preserve Electron run-as-Node contract (S4 pending).                                                                                  |
@@ -237,6 +237,26 @@ POSIX Node and Bun first authenticate the canonical key. To read files written b
 This shared authority serves `HybridTokenStorage` OAuth/file fallback, selected encrypted extension settings and extension Git credentials; both `mcp-oauth-tokens-v2.json` and `extension-secrets-v1.json` retain their schemas and permissions. Keychain behavior is unchanged. An arbitrary historical `USER` no longer present cannot be guessed; those files remain intact and fail. The existing hostname binding also remains. No new key registry, format version, provider, FFI or automatic read migration is introduced.
 
 The original real Node-write/Bun-read counterexample and crypto/identity diagnostics are retained. Regression controls use independent authenticated ciphertext for OAuth and multi-service secrets, canonical and legacy reads in both runtimes, empty `USER`, no-write failures and canonical atomic updates. These source tests do not replace fresh actual runtime, cold scoped-reader, final artifact or platform acceptance; the OS utility and its failure contract require verification on each supported POSIX platform.
+
+## Linux x64 AOT server pool
+
+Cold session lists can stage and sync up to 16 recency files concurrently.
+[The pagination measurements](https://github.com/QwenLM/qwen-code/issues/21268#issuecomment-7879097640)
+show that waiting for four filesystem workers can dominate later pages.
+Use 16 workers for the installed Linux x64 AOT server. An explicit
+`UV_THREADPOOL_SIZE` wins, including an empty value. Use `8` to trade some
+throughput for lower peak memory, or `4` to reproduce the previous default.
+
+Bun 1.5.0 reads this setting before JavaScript runs. Both `qwen serve` and
+`qwen daemon start` reach the compiled entry, even when the latter bypasses
+the shell launcher. One process replacement preserves the PID and arguments
+and costs an extra startup. The replacement removes its PID marker and default
+from the JavaScript environment before launching workers. Other commands,
+runtimes and targets keep their current behavior.
+
+Verify the serving PID, worker count, explicit overrides and child environment.
+Compare startup, later pages, tail latency and peak RSS on the same transcripts.
+Keep file identity, locking, cancellation and per-file sync intact.
 
 ## Cross-runtime test coverage
 

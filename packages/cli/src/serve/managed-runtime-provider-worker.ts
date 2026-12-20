@@ -316,8 +316,11 @@ export class ManagedRuntimeProviderWorker {
     identity: ManagedRuntimeProviderSession,
     operation: ManagedRuntimeProviderOperation,
   ): Promise<unknown> {
-    if (operation.kind === 'workspace-context')
-      return this.executor.readWorkspaceContext(identity.runtimeSessionId);
+    if (operation.kind === 'deliverable-file-chunk')
+      return this.executor.readDeliverableFileChunk(
+        identity.runtimeSessionId,
+        operation,
+      );
     if (operation.kind === 'raw-file-history')
       return this.executor.controlFileHistory(
         identity.harnessSessionId,
@@ -716,9 +719,9 @@ export function registerManagedRuntimeProviderRoute(
         if (
           sshForegroundOnly &&
           ![
-            'workspace-context',
             'raw-file-history',
             'history',
+            'deliverable-file-chunk',
             'release',
           ].includes(request.operation.kind)
         ) {
@@ -728,11 +731,14 @@ export function registerManagedRuntimeProviderRoute(
             'managed_runtime_provider_unsupported',
           );
         }
-        const raw: unknown = JSON.parse(
-          JSON.stringify(
-            await provider.control(request.session, request.operation),
-          ),
+        const controlResult = await provider.control(
+          request.session,
+          request.operation,
         );
+        const raw: unknown =
+          request.operation.kind === 'deliverable-file-chunk'
+            ? controlResult
+            : JSON.parse(JSON.stringify(controlResult));
         const limit = Math.min(
           MANAGED_RUNTIME_PROVIDER_ROUTE.responseBodyLimitBytes,
           managedRuntimeProviderLimit(request.operation.kind),

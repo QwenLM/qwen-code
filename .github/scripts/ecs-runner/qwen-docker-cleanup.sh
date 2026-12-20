@@ -22,26 +22,54 @@ daemon_lock="${runner_home:-/home/github-runner}/.cache/qwen-code-ci/docker-sand
 # the age gate, not the daemon lock, is what protects still-running jobs, so
 # the lock is only taken around the labelled prune below.
 now=$(date +%s)
+reap_if_stale() {
+  local id="$1" now="$2" created created_at
+  created=$(docker inspect --format '{{.Created}}' "$id" 2>/dev/null) || return 0
+  [[ -n "$created" ]] || return 0
+  created_at=$(date -d "$created" +%s 2>/dev/null) || return 0
+  if ((now - created_at > 86400)); then
+    docker rm --force "$id" || echo "warning: failed to remove stale container $id" >&2
+  fi
+}
 reap_stale() {
-  local filter="$1" now="$2"
-  while read -r id; do
+  local filter="$1" now="$2" id
+  while IFS= read -r id; do
     [[ -n "$id" ]] || continue
-    created=$(docker inspect --format '{{.Created}}' "$id" 2>/dev/null) || continue
-    created_at=$(date -d "$created" +%s 2>/dev/null) || continue
-    if ((now - created_at > 86400)); then
-      docker rm --force "$id" || echo "warning: failed to remove stale container $id" >&2
-    fi
+    reap_if_stale "$id" "$now"
   done < <(docker ps --all --quiet --filter "$filter")
 }
-# e2e/release containers carry the sandbox label (set at image build time);
-# autofix/review containers come from the published image, which does not, and
-# the CLI names them qwen-review-* (packages/cli/src/commands/review/lib/
-# sandboxed-exec.ts, containerName). The qwen-code-* filter predates that and
-# matches the label's other producers; both prefixes are swept so a container
-# leaked by a killed job cannot outlive the 24h gate.
+# GitHub Actions `container:` job containers carry neither Qwen's labels nor
+# its name prefixes. `actions/runner` names them
+# `<32-hex-guid>_<sanitized-image>_<6-hex>` and attaches an empty-value 6-hex
+# `DockerInstanceLabel`; requiring both avoids touching unrelated containers.
+# The image segment never carries a registry host, tag or digest: the runner's
+# NameValidation.Sanitize drops every character outside [A-Za-z0-9_], so
+# `node:22-bookworm@sha256:7c4...` becomes `node22bookwormsha2567c4...`.
+reap_stale_actions_containers() {
+  local now="$1" id name label
+  while IFS=' ' read -r id name; do
+    [[ -n "$id" ]] || continue
+    name="${name#/}"
+    [[ "$name" =~ ^[0-9a-f]{32}_[A-Za-z0-9_]+_[0-9a-f]{6}$ ]] || continue
+    while IFS= read -r label; do
+      if [[ "$label" =~ ^[0-9a-f]{6}$ ]]; then
+        reap_if_stale "$id" "$now"
+        break
+      fi
+    done < <(docker inspect --format '{{range $k, $v := .Config.Labels}}{{if eq $v ""}}{{println $k}}{{end}}{{end}}' "$id" 2>/dev/null)
+  done < <(docker ps --all --format '{{.ID}} {{.Names}}')
+}
+# e2e/release containers carry the sandbox label (set at image build time) or
+# the per-job owner label; autofix/review containers come from the published
+# image, which does not, and the CLI names them qwen-review-*
+# (packages/cli/src/commands/review/lib/sandboxed-exec.ts, containerName). The
+# qwen-code-* filter predates that and matches the label's other producers;
+# Actions job containers are swept separately above so none outlive the 24h gate.
 reap_stale 'label=org.qwen-code.ci.sandbox=true' "$now"
+reap_stale 'label=org.qwen-code.ci.owner' "$now"
 reap_stale 'name=qwen-code-' "$now"
 reap_stale 'name=qwen-review-' "$now"
+reap_stale_actions_containers "$now"
 
 # Dangling images are untagged and unreferenced, so this prune needs no daemon
 # lock and runs even on hosts that never create it.

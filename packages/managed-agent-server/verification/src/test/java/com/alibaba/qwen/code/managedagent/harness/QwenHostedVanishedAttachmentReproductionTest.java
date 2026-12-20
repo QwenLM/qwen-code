@@ -14,7 +14,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -212,8 +211,7 @@ class QwenHostedVanishedAttachmentReproductionTest {
             assertThat(ReflectionTestUtils.getField(load, "passiveManagedRuntimeRecovery")).isEqualTo(true);
             return fresh;
         });
-        var endpoint = new HarnessDiscovery.Endpoint("instance-a", URI.create("http://127.0.0.1:4101"), true);
-        connector.configurePool(endpoint, client, null, null);
+        connector.configureHolder("instance-a", client, null);
         var retry = new QwenHostedHarnessConnector.PoolCall("tenant-a", SESSION,
                 new HostedHarnessPlacement("instance-a", bootId, 2), "w".repeat(32), true);
         var body = Map.<String, Object>of("kind", "submit_input");

@@ -75,6 +75,7 @@ describe('isCompressionFailureStatus', () => {
       CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
       CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
       CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+      CompressionStatus.COMPRESSION_FAILED_INPUT_TOO_LARGE,
     ]) {
       expect(isCompressionFailureStatus(status)).toBe(true);
     }
@@ -308,6 +309,34 @@ describe('Turn', () => {
         ledgerTurnKey: 'goal-prompt/goal/goal-runtime:t1',
       });
     });
+    it('forwards deliveredNotificationTurn to the chat send options (#12042)', async () => {
+      const isolated = new Turn(
+        { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
+        'notif-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        true,
+      );
+      for await (const event of isolated.run(
+        'test-model',
+        [{ text: '<task-notification>done</task-notification>' }],
+        new AbortController().signal,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
+        deliveredNotificationTurn: true,
+      });
+    });
     it('should yield content events for text parts', async () => {
       const reqParts: Part[] = [{ text: 'Hi' }];
       const events = await run(
@@ -358,6 +387,43 @@ describe('Turn', () => {
         {
           promptId: 'stable-prompt-id',
           retractDeliveredOutputOnRetry: true,
+        },
+      );
+    });
+
+    it('forwards retractToolCallsOnRetry to the chat send options', async () => {
+      turn = new Turn(
+        {
+          sendMessageStream: mockSendMessageStream,
+          getHistory: mockGetHistory,
+          getHistoryLength: mockGetHistoryLength,
+          getHistoryTailShallow: mockGetHistoryTailShallow,
+          maybeIncludeSchemaDepthContext: mockMaybeIncludeSchemaDepthContext,
+        } as unknown as LlmChat,
+        'prompt-id-1',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        true,
+      );
+      await run([textChunk('Hello')]);
+
+      expect(mockSendMessageStream).toHaveBeenCalledWith(
+        'test-model',
+        expect.objectContaining({
+          config: { abortSignal: expect.any(AbortSignal) },
+        }),
+        'prompt-id-1',
+        undefined,
+        {
+          retractToolCallsOnRetry: true,
         },
       );
     });

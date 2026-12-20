@@ -33,6 +33,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/sessions/shell": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Run one foreground command from the WebShell composer on an eligible idle Session. Uses the same deployment opt-in, Workspace role and bound Runtime eligibility as the user terminal. Does not start a model Turn. Persists a bounded output preview in the WebShell transcript. Do not automatically retry a timed-out or ambiguous request. */
+        post: operations["webShellExecute"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/acp/ticket": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Mint a short-lived, single-use ticket that a browser offers on the GET /acp WebSocket upgrade via Sec-WebSocket-Protocol (qwen-ws, qwen-bearer.<ticket>). The request travels the normal authenticated WebShell surface and binds the ticket to the authenticated tenant and actor; the upgrade itself consumes the ticket once and never echoes the bearer subprotocol. */
+        post: operations["webShellAcpTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/terminal-ticket": {
         parameters: {
             query?: never;
@@ -110,7 +144,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Maps workspaceId/cwdRelative to public Workspace selection without using environmentId or absolute cwd. Shares G0's opt-in initial file-tool Turn admission with public Session creation: the server-selected profile for the built-in qwen-code agent, and the profile selected by a stored definition's single allowlisted hosted_profile tools entry for a definition-pinned Session. Newly bound qwen-code Sessions, including empty creation, persist hosted-workspace-shell/1 with mandatory default/auto-edit approval when the Shell deployment opt-in is enabled; otherwise they persist hosted-workspace-files/1 with the configured file approval mode. The switch does not override a stored AgentDefinition's compiled profile or approval mode. Public callers cannot select the built-in profile. Any caller holding the OPERATOR role may submit later Turns and rename the Session under the same opt-in, while the Workspace registry row stays ACTIVE and still backs the binding, the actor recorded by the Workspace create command keeps OPERATOR or above, and the Session is active and undeleted and is either a qwen-code Session on the frozen execution profile or pinned to a stored definition; Workspace close follows its separate close capability and lifecycle admission; the same caller may cancel a running Turn (its delivery re-checks no grant it needs survives the cancellation), and the Session's own liveness keeps OPERATOR access even when its Workspace's background-exit observation closes some other bound Session; cancel is always allowed for its own running Turn even outside the Workspace files opt-in. A definition-pinned Session keeps its pinned revision's tool profile, model and instructions for its whole life, and a replay of the create command reuses the original pin; a WebShell Session inherits its Workspace's default Workspace selection when the request omits one. Shell Sessions additionally require the Shell opt-in and valid persisted approval for fresh Turns; disabling only Shell admission preserves original-key replay and accepted approvals and cancellation while Workspace files remain enabled and persisted approval remains valid. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Invalid approval or files-off can refuse attachment. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof. Fresh Shell sending also requires foregroundShell=true; workspaceTurns alone is not sufficient Shell Turn admission. Manual rename uses the independent rename capability. */
+        /** @description Creation without a Workspace requires a trusted actor. The new Session is private to that actor, including creation replays. Existing shared Sessions keep tenant-wide access. Maps workspaceId/cwdRelative to public Workspace selection without using environmentId or absolute cwd. Shares G0's opt-in initial file-tool Turn admission with public Session creation: the server-selected profile for the built-in qwen-code agent, and the profile selected by a stored definition's single allowlisted hosted_profile tools entry for a definition-pinned Session. Newly bound qwen-code Sessions, including empty creation, persist hosted-workspace-shell/1 with mandatory default/auto-edit approval when the Shell deployment opt-in is enabled; otherwise they persist hosted-workspace-files/1 with the configured file approval mode. The switch does not override a stored AgentDefinition's compiled profile or approval mode. Public callers cannot select the built-in profile. Any caller holding the OPERATOR role may submit later Turns and rename the Session under the same opt-in, while the Workspace registry row stays ACTIVE and still backs the binding, the actor recorded by the Workspace create command keeps OPERATOR or above, and the Session is active and undeleted and is either a qwen-code Session on the frozen execution profile or pinned to a stored definition; Workspace close follows its separate close capability and lifecycle admission; the same caller may cancel a running Turn (its delivery re-checks no grant it needs survives the cancellation), and the Session's own liveness keeps OPERATOR access even when its Workspace's background-exit observation closes some other bound Session; cancel is always allowed for its own running Turn even outside the Workspace files opt-in. A definition-pinned Session keeps its pinned revision's tool profile, model and instructions for its whole life, and a replay of the create command reuses the original pin; a WebShell Session inherits its Workspace's default Workspace selection when the request omits one. Shell Sessions additionally require the Shell opt-in and valid persisted approval for fresh Turns; disabling only Shell admission preserves original-key replay and accepted approvals and cancellation while Workspace files remain enabled and persisted approval remains valid. Qualified new public Shell Sessions expose agent by default under the public-child deployment switch and runtime/Harness admission; existing Sessions retain their original tool scope. Invalid approval or files-off can refuse attachment. Public Shell close and active delete require lifecycle v2 and reliable original-Worker stop support; archive and unarchive require completed close proof. Fresh Shell sending also requires foregroundShell=true; workspaceTurns alone is not sufficient Shell Turn admission. Manual rename uses the independent rename capability. */
         post: operations["webShellCreateSession"];
         delete?: never;
         options?: never;
@@ -368,6 +402,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/agents/sessions/{sessionId}/hook-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getSessionHookCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/tool-results/get": {
         parameters: {
             query?: never;
@@ -410,6 +462,74 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["queryWebShellArtifacts"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/deliverables/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Queries Session-scoped deliverable artifacts for WebShell, optionally filtered by turnId or turnIds. */
+        post: operations["queryWebShellDeliverables"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/deliverables/get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Gets one Session-scoped deliverable artifact for WebShell. */
+        post: operations["getWebShellDeliverable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/deliverables/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Creates or updates a Session-scoped deliverable artifact from WebShell. */
+        post: operations["createWebShellDeliverable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/deliverables/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Removes a Session-scoped deliverable artifact from WebShell. */
+        post: operations["deleteWebShellDeliverable"];
         delete?: never;
         options?: never;
         head?: never;
@@ -824,7 +944,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Recheck only the latest original Turn under the existing cancellation/cleanup authorization. Repeated requests coalesce and may only advance existing cancellation/reconciliation or retry settled cleanup; they never resubmit input, replay effects, reset retry budgets or change claim generations. A stale Turn returns recovery_target_changed and ineligible work returns recovery_recheck_unavailable. 202 means requested, not cancelled or ready. For a terminal Java Turn whose Harness attachment is cold or whose status cannot be read, this POST may attempt a narrow cleanup-only load. It must verify the original prompt has a durable native terminal, covered continuation checkpoint or lawful initial state, and no pending input before retrying only its existing cleanup. It never resumes models, tools, MCP or Hooks, clears a permanent journal block, or treats a historical SQL failure as native settlement. */
+        /** @description Recheck only the latest original Turn under the existing cancellation/cleanup authorization. Repeated requests coalesce and may only advance existing cancellation/reconciliation or retry settled cleanup; they never resubmit input, replay effects, reset retry budgets or change claim generations. A stale Turn returns recovery_target_changed and ineligible work returns recovery_recheck_unavailable. A cleanup recheck that no Hosted Harness can serve returns 503 recovery_runtime_unavailable; a typed terminal decline returns 409 hosted_turn_recovery_declined, and retrying cannot change a decline. 202 means requested, not cancelled or ready. For a terminal Java Turn whose Harness attachment is cold or whose status cannot be read, this POST may attempt a narrow cleanup-only load. It must verify the original prompt has a durable native terminal, covered continuation checkpoint or lawful initial state, and no pending input before retrying only its existing cleanup. A Turn cancelled before Harness admission keeps its public Turn id, while its cleanup recheck targets the settled prompt the Harness names for the Session. It never resumes models, tools, MCP or Hooks, clears a permanent journal block, or treats a historical SQL failure as native settlement. */
         post: operations["recheckWebShellSessionRecovery"];
         delete?: never;
         options?: never;
@@ -1201,6 +1321,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/session-component-timings/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Process-local bounded in-memory inter-component span timing breakdown and recent turn trace references for a readable Session. Returns availability=disabled with empty arrays when session component timings collection is turned off. */
+        post: operations["queryWebShellSessionComponentTimings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-turn-timeline/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Read-only persisted execution timeline intervals (model, tool, agent, wait) and coarse per-turn platform wait summaries for a readable Session. Never starts a Runtime, Harness or MCP discovery. */
+        post: operations["queryWebShellSessionTurnTimeline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/session-stats/query": {
         parameters: {
             query?: never;
@@ -1210,7 +1364,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
+        /** @description Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
         post: operations["querySessionDiagnosticModelStatistics"];
         delete?: never;
         options?: never;
@@ -1261,7 +1415,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Persisted execution diagnostics since the recorded collection start. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access. */
+        /** @description Persisted execution diagnostics since the recorded collection start. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. No Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access. */
         post: operations["querySessionActivityStatistics"];
         delete?: never;
         options?: never;
@@ -1280,6 +1434,23 @@ export interface paths {
         put?: never;
         /** @description Persisted execution diagnostics since the recorded collection start. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access. */
         post: operations["querySessionActivity"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/session-turn-timings/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Persisted sanitized Turn phase timings and optional W3C traceId. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access. */
+        post: operations["querySessionDiagnosticTurnTimings"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1625,6 +1796,8 @@ export interface components {
             server_revision: number;
             /** @description The pinned catalog revision; null while no catalog has been published. */
             catalog_revision: number | null;
+            /** @description Optional explanatory metadata declared for this MCP server. */
+            description?: string;
             tools: components["schemas"]["PublicMcpTool"][];
             resources: components["schemas"]["PublicMcpResource"][];
             prompts: components["schemas"]["PublicMcpPrompt"][];
@@ -1718,11 +1891,31 @@ export interface components {
             /** Format: uuid */
             sessionId: string;
         };
+        WebShellUserShellRequest: {
+            sessionId: string;
+            command: string;
+        };
+        UserShellCommandResult: {
+            sessionId: string;
+            executionId: string;
+            command: string;
+            output: string;
+            /** Format: int32 */
+            exitCode: number;
+            truncated: boolean;
+            timedOut: boolean;
+            aborted: boolean;
+        };
         WebShellTerminalTicketRequest: {
             sessionId: string;
             terminalId: string;
         };
         WebShellTerminalTicket: {
+            ticket: string;
+            /** Format: int64 */
+            expiresInSeconds: number;
+        };
+        WebShellAcpTicket: {
             ticket: string;
             /** Format: int64 */
             expiresInSeconds: number;
@@ -1774,6 +1967,11 @@ export interface components {
             };
             /** @description Optional immutable binding to the authenticated user's personal MemoryStore. Omission disables long-term memory. Bound Sessions require owner access as well as existing Workspace grants; creation idempotency includes this field. */
             memoryStoreId?: string;
+            /**
+             * @description Optional explicit Hosted Workspace profile for the built-in qwen-code Agent on external registered storage. hosted-workspace-shell/1 requires the complete external extension execution configuration. Omission keeps the profile the deployment already selects. Only a profile this control plane has negotiated is admitted, and the chosen profile is pinned with the Session so later Turns cannot re-derive it; creation idempotency includes this field.
+             * @enum {string}
+             */
+            toolProfile?: "hosted-workspace-external-files/1" | "hosted-workspace-external-shell/1" | "hosted-workspace-shell/1";
         };
         WebShellSubmitRequest: {
             /** @description Trace correlation only. */
@@ -1948,11 +2146,127 @@ export interface components {
             recap?: boolean;
             /** @description UI hint that this Session may open a Managed Web Terminal: the terminal deployment opt-in is enabled, the caller may submit (OPERATOR on the bound Workspace), and the Session is a Shell Session. The relay re-runs the full admission on the WebSocket attach; this field does not gate it. */
             terminal?: boolean | null;
+            /** @description This Session supports the one-shot WebShell composer command. The server separately checks binding readiness and idle admission on every request. */
+            userShell?: boolean | null;
             /**
              * @description Browser local-files registration is available for this Session: the Session is bound to a Workspace, the caller holds current execution authority, the deployment enables the client-files relay and the Harness supports it. A Workspace-less Session never advertises this capability. Registration admission still checks the actor grant and idle state separately.
              * @default false
              */
             clientFiles?: boolean;
+            /** @description Present and true only when process-local session component timing diagnostics are enabled on this deployment and the Session is visible with task diagnostics. Omitted when disabled. */
+            componentTimings?: boolean;
+        };
+        WebShellComponentTimingPhase: {
+            key: string;
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            totalMs: number;
+            /** Format: int64 */
+            maxMs: number;
+        };
+        WebShellComponentTimingGroup: {
+            /** @enum {string} */
+            id: "harness" | "runtime_worker" | "session_store" | "client_files" | "event_dispatch";
+            /** Format: int64 */
+            count: number;
+            /** Format: int64 */
+            errorCount: number;
+            /** Format: int64 */
+            totalMs: number;
+            /** Format: int64 */
+            maxMs: number;
+            phases: components["schemas"]["WebShellComponentTimingPhase"][];
+        };
+        WebShellComponentTimingSlowCall: {
+            spanName: string;
+            /** @enum {string} */
+            groupId: "harness" | "runtime_worker" | "session_store" | "client_files" | "event_dispatch";
+            route: string | null;
+            /** Format: int64 */
+            startedAt: number;
+            /** Format: int64 */
+            durationMs: number;
+            outcome: string;
+            traceId: string | null;
+            turnId: string | null;
+            phasesMs: {
+                [key: string]: number;
+            };
+        };
+        WebShellComponentTimingTurn: {
+            turnId: string;
+            status: string;
+            /** Format: int64 */
+            createdAt: number;
+            /** Format: int64 */
+            completedAt: number | null;
+            traceId: string | null;
+            traceUrl: string | null;
+        };
+        WebShellSessionComponentTimings: {
+            /** @constant */
+            schemaVersion: 1;
+            sessionId: string;
+            /** @enum {string} */
+            availability: "available" | "not_recorded" | "disabled";
+            /** @constant */
+            scope: "process_memory";
+            /** Format: int64 */
+            capturedSince: number | null;
+            /** Format: int64 */
+            updatedAt: number | null;
+            truncated: boolean;
+            groups: components["schemas"]["WebShellComponentTimingGroup"][];
+            slowCalls: components["schemas"]["WebShellComponentTimingSlowCall"][];
+            recentTurns: components["schemas"]["WebShellComponentTimingTurn"][];
+        };
+        ManagedTurnTimelineSpan: {
+            id: string;
+            /** @enum {string} */
+            kind: "model" | "tool" | "agent" | "wait";
+            category?: string;
+            label?: string;
+            agentId?: string;
+            turnId?: string;
+            /** Format: int64 */
+            startMs: number;
+            /** Format: int64 */
+            endMs: number;
+            inferred: boolean;
+        };
+        ManagedTurnTimelineTurnSummary: {
+            turnId: string;
+            status: string;
+            /** Format: int64 */
+            createdAt: number;
+            /** Format: int64 */
+            completedAt: number | null;
+            /** Format: int64 */
+            wallMs: number | null;
+            /**
+             * Format: int64
+             * @description Inferred gap from turn creation to the first observed span in milliseconds. Null when model history is unavailable/truncated or an unattributed work span overlaps the turn; upper bound on platform wait when coverageReasons is non-empty.
+             */
+            setupWaitMs: number | null;
+            /** Format: int64 */
+            approvalWaitMs: number | null;
+            /**
+             * Format: int64
+             * @description Union duration of attributed model, tool, and child-run spans inside the turn window in milliseconds. Null when model history is unavailable/truncated, an unattributed work span overlaps the turn, or no work spans were observed; lower bound when coverageReasons is non-empty.
+             */
+            workMs: number | null;
+        };
+        ManagedTurnTimeline: {
+            /** @constant */
+            schemaVersion: 1;
+            sessionId: string;
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded";
+            coverageReasons: string[];
+            truncated: boolean;
+            spans: components["schemas"]["ManagedTurnTimelineSpan"][];
+            turns: components["schemas"]["ManagedTurnTimelineTurnSummary"][];
         };
         WebShellSessionPage: {
             data: components["schemas"]["WebShellSession"][];
@@ -2048,6 +2362,8 @@ export interface components {
                 code: string;
                 message: string;
                 request_id: string;
+                /** @description Optional W3C OpenTelemetry trace identifier when tracing or inbound traceparent correlation is active. */
+                trace_id?: string;
                 /** @description Present on Runtime Broker refusals; true permits retry, false is a definite refusal. Other errors may omit this field. */
                 retryable?: boolean;
                 /** Format: int64 */
@@ -2056,6 +2372,8 @@ export interface components {
                 snapshot_through_sequence?: number | null;
                 /** @description Names the definition field that cannot take effect on 409 agent_definition_unsupported; other errors may omit this field. */
                 field?: string;
+                /** @description Supported approval modes for the selected Agent/profile on 400 unsupported_approval_mode refusals; empty when selection requires a bound Workspace, and omitted on other errors. */
+                availableApprovalModes?: ("default" | "auto" | "auto-edit" | "yolo")[];
             };
         };
         /**
@@ -2258,6 +2576,7 @@ export interface components {
             id: string;
             label: string;
             description?: string;
+            recommended?: boolean;
         };
         WebShellQuestionResponse: {
             /** @constant */
@@ -2434,6 +2753,27 @@ export interface components {
         };
         /** @description state_changed, output or artifact. The set is open: a later minor version may add types and optional fields. Clients ignore unknown optional fields and unknown types, while still checkpointing event cursors; strict validation against an older minor response schema is not supported. Existing fields forbidden for a known type cannot be repurposed on that type. */
         TaskEventType: string;
+        PublicHookCatalog: {
+            /** @constant */
+            object: "agent.hook_catalog";
+            /** Format: uuid */
+            session_id: string;
+            catalogs: {
+                catalog_id: string;
+                catalog_revision: number;
+                hooks: {
+                    hook_id: string;
+                    event_name: string;
+                    /** @enum {string} */
+                    type: "command" | "http" | "prompt" | "function";
+                    sequential: boolean;
+                    async: boolean;
+                    fail_closed: boolean;
+                    once: boolean;
+                    matcher?: string;
+                }[];
+            }[];
+        };
         ToolResultPreview: {
             text: string;
             truncated: boolean;
@@ -2483,6 +2823,104 @@ export interface components {
             data: components["schemas"]["ArtifactResponse"][];
             nextCursor: string | null;
             hasMore: boolean;
+        };
+        PublicDeliverableTurnAttribution: {
+            turn_id: string;
+            /** @enum {string} */
+            action: "created" | "updated" | "referenced" | "removed";
+            /** Format: int64 */
+            revision: number;
+            /** Format: int64 */
+            occurred_at: number;
+            /** @enum {string} */
+            source: "tool" | "hook" | "client";
+            tool_name?: string | null;
+            tool_call_id?: string | null;
+            hook_event_name?: string | null;
+        };
+        PublicDeliverableArtifact: {
+            id: string;
+            /** @constant */
+            object: "agent.deliverable";
+            session_id: string;
+            /** @enum {string} */
+            kind: "file" | "link" | "html" | "image" | "video" | "audio" | "pdf" | "notebook" | "document" | "other";
+            /** @enum {string} */
+            storage: "workspace" | "managed" | "external_url" | "published";
+            /** @enum {string} */
+            source: "tool" | "hook" | "client";
+            /** @enum {string} */
+            status: "available" | "removed";
+            /** @enum {string} */
+            content_status: "none" | "available" | "oversized" | "unavailable";
+            title: string;
+            description?: string | null;
+            workspace_path?: string | null;
+            managed_id?: string | null;
+            url?: string | null;
+            mime_type?: string | null;
+            /** Format: int64 */
+            size_bytes?: number | null;
+            sha256?: string | null;
+            metadata?: {
+                [key: string]: string | number | boolean | null;
+            } | null;
+            /** Format: int64 */
+            revision: number;
+            turn_id?: string | null;
+            tool_name?: string | null;
+            tool_call_id?: string | null;
+            hook_event_name?: string | null;
+            turn_attributions: components["schemas"]["PublicDeliverableTurnAttribution"][];
+            can_read_content: boolean;
+            /** Format: int64 */
+            created_at: number;
+            /** Format: int64 */
+            updated_at: number;
+        };
+        WebShellDeliverableArtifactPage: {
+            data: components["schemas"]["PublicDeliverableArtifact"][];
+            nextCursor: string | null;
+            hasMore: boolean;
+        };
+        WebShellDeliverableQueryRequest: {
+            sessionId: string;
+            turnId?: string | null;
+            turnIds?: string[] | null;
+            includeRemoved?: boolean | null;
+            cursor?: string | null;
+            limit?: number | null;
+        };
+        WebShellDeliverableGetRequest: {
+            sessionId: string;
+            deliverableId: string;
+        };
+        WebShellDeliverableCreateRequest: {
+            sessionId: string;
+            title: string;
+            /** @enum {string|null} */
+            kind?: "file" | "link" | "html" | "image" | "video" | "audio" | "pdf" | "notebook" | "document" | "other" | null;
+            /** @enum {string|null} */
+            storage?: "workspace" | "managed" | "external_url" | "published" | null;
+            description?: string | null;
+            workspacePath?: string | null;
+            managedId?: string | null;
+            url?: string | null;
+            mimeType?: string | null;
+            /** Format: int64 */
+            sizeBytes?: number | null;
+            metadata?: {
+                [key: string]: string | number | boolean | null;
+            } | null;
+            turnId?: string | null;
+            toolName?: string | null;
+            toolCallId?: string | null;
+            hookEventName?: string | null;
+        };
+        WebShellDeliverableDeleteRequest: {
+            sessionId: string;
+            deliverableId: string;
+            turnId?: string | null;
         };
         WebShellToolResultRequest: {
             sessionId: string;
@@ -2760,13 +3198,28 @@ export interface components {
             sha256: string;
         };
         WebShellToolDetails: {
-            /** @description Allowlisted display arguments, or null when unavailable or larger than 4 KiB. */
+            /** @description Recorded arguments: allowlisted display fields for ReadFile and Shell, the recorded argument object for other tools. Null when unavailable or larger than 4 KiB; inputStatus says which. */
             input: {
                 [key: string]: unknown;
             } | null;
-            /** @description Recorded text or error, bounded to 8 KiB and 200 lines; null means unavailable, an empty string means recorded empty output. */
+            /**
+             * @description available: input holds the recorded arguments. too_large: the call was found but its display arguments exceed 4 KiB. unavailable: no matching call with object arguments in the bounded history.
+             * @enum {string}
+             */
+            inputStatus: "available" | "too_large" | "unavailable";
+            /** @description Recorded text or error, bounded to 8 KiB and 200 lines; null means no text was recorded, an empty string means recorded empty output. */
             output: string | null;
+            /** @description Recorded error text alone, bounded to 8 KiB and 200 lines; null when the result recorded no error text. Older clients read the same text in output. */
+            error: string | null;
+            /** @description output or error was shortened here, or the recorded result reports upstream shortening. */
             truncated: boolean;
+            /**
+             * @description available: a matching result was recorded. omitted: the result was recorded with its output omitted for size; output and error hold only what was recorded, such as the omission notice. unavailable: no matching result in the bounded history.
+             * @enum {string}
+             */
+            resultStatus: "available" | "omitted" | "unavailable";
+            /** @description The recorded result carried media or file parts, which this route never returns. */
+            mediaOmitted: boolean;
             /** @description Validated saved Shell display, when available. Text fields share an 8 KiB/200-line budget; directory and output-file paths share an 8 KiB UTF-8 budget. Legacy text remains in output. */
             shellResult?: components["schemas"]["WebShellShellResult"];
         };
@@ -2837,6 +3290,7 @@ export interface components {
             /** @enum {string|null} */
             outcome?: "compressed" | "noop" | null;
             failureCode?: string | null;
+            apiErrorDetail?: string | null;
             replayed: boolean;
         };
         ManagedMcpServerPin: {
@@ -3132,6 +3586,9 @@ export interface components {
             revision: number;
             extensions: components["schemas"]["ManagedExtensionPackagePin"][];
             requestedExtensions: components["schemas"]["ManagedExtensionPackagePin"][];
+            degradedComponents?: {
+                [key: string]: ("agents" | "mcp" | "hooks")[];
+            };
             operation?: components["schemas"]["ManagedExtensionApplyOperation"];
             selfService?: {
                 supported: boolean;
@@ -3298,6 +3755,7 @@ export interface components {
                 statusCode: number | null;
                 backoffRetryOrdinal: number;
             }[];
+            /** @description True when the model-name breakdown is incomplete. In a persisted self snapshot this means every model name was folded into overflow (models is empty). In a subtree rollup it also covers names dropped by the 16-key merge limit or by a descendant's own omission, even when named models survive; see the model_breakdown_truncated coverage reason. Totals remain exact either way. */
             modelBreakdownOmitted: boolean;
             samplesTruncated: boolean;
         };
@@ -3350,6 +3808,39 @@ export interface components {
             estimated: true;
             context: components["schemas"]["ManagedContextUsageSnapshot"] | null;
         };
+        ManagedDiagnosticTokenCounters: {
+            prompt: number;
+            candidates: number;
+            total: number;
+            cached: number;
+            thoughts: number;
+        };
+        ManagedDiagnosticAgentSource: {
+            id: string;
+            taskId: string;
+            sessionId: string | null;
+            name: string;
+            /** @enum {string} */
+            type: "child_agent" | "workflow";
+            depth: number;
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded" | "unsupported";
+            tokens: components["schemas"]["ManagedDiagnosticTokenCounters"];
+            usageKnown: components["schemas"]["ManagedDiagnosticTokenCounters"];
+            latencyMs: number;
+        };
+        ManagedDiagnosticStatsRollup: {
+            /** @constant */
+            scope: "subtree";
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded" | "unsupported";
+            coverageReasons: string[];
+            statistics: components["schemas"]["ManagedModelStatisticsSnapshot"] | null;
+            sources: components["schemas"]["ManagedDiagnosticAgentSource"][];
+            childSessionsIncluded: number;
+            childSessionsOmitted: number;
+            truncated: boolean;
+        };
         ManagedDiagnosticStats: {
             /** @constant */
             schemaVersion: 1;
@@ -3359,6 +3850,7 @@ export interface components {
             availability: "available" | "partial" | "not_recorded" | "unsupported";
             coverageReasons: string[];
             sourceSequence: string | null;
+            rollup?: components["schemas"]["ManagedDiagnosticStatsRollup"];
             statistics: components["schemas"]["ManagedModelStatisticsSnapshot"] | null;
         };
         ManagedDiagnosticSkill: {
@@ -3371,6 +3863,13 @@ export interface components {
             extensionId: string | null;
             modelInvocable: boolean;
             userInvocable: boolean;
+            allowedTools?: string[];
+            activeGrants?: string[];
+            refusedGrants?: {
+                rule: string;
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+            }[];
         };
         ManagedDiagnosticMcpServer: {
             serverId: string;
@@ -3378,6 +3877,7 @@ export interface components {
             /** @enum {string} */
             origin: "base" | "extension" | "independent";
             extensionId: string | null;
+            description?: string;
             /** @enum {string} */
             selectionState: "enabled" | "disabled" | "removed" | "unknown";
             /** @constant */
@@ -3416,6 +3916,14 @@ export interface components {
                 description?: string;
                 uri?: string;
                 mimeType?: string;
+            }[];
+            trustDeclared?: boolean;
+            trustGranted?: boolean;
+            refusedOptions?: {
+                /** @enum {string} */
+                option: "trust";
+                /** @enum {string} */
+                reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
             }[];
         };
         ManagedDiagnosticResources: {
@@ -3462,11 +3970,66 @@ export interface components {
             nextCursor: string | null;
             hasMore: boolean;
         };
+        WebShellDiagnosticStatsRequest: {
+            /** Format: uuid */
+            sessionId: string;
+            /**
+             * @description Only true requests a subtree rollup. Null and omission select self only.
+             * @default false
+             */
+            includeChildren?: boolean | null;
+        };
         WebShellDiagnosticTraceRequest: {
             /** Format: uuid */
             sessionId: string;
             cursor?: string | null;
             limit?: number | null;
+        };
+        WebShellTurnTimingsQueryRequest: {
+            /** Format: uuid */
+            sessionId: string;
+            /** @description Optional list of Turn identifiers to fetch. Mutually exclusive with cursor; supplying both returns HTTP 400 (invalid_cursor). */
+            turnIds?: string[] | null;
+            /** @description Opaque pagination cursor from a previous response. Mutually exclusive with turnIds; supplying both returns HTTP 400 (invalid_cursor). */
+            cursor?: string | null;
+            /** @description Maximum items to return. Defaults to 20 when paginating without turnIds. When turnIds is supplied and limit is omitted, all matching requested turnIds (up to 100) are returned; when both turnIds and limit are provided, results are capped at limit with hasMore set and nextCursor omitted. */
+            limit?: number | null;
+        };
+        ManagedTurnPhaseTimings: {
+            claimWaitMs?: number;
+            harnessQueueWaitMs?: number;
+            harnessExecutionMs?: number;
+            environmentProvisionMs?: number;
+            dispatchAttempts?: number;
+        };
+        ManagedToolPhaseTimings: {
+            approvalWaitMs?: number;
+            runtimeWaitMs?: number;
+            brokerDispatchMs?: number;
+            deliveryMs?: number;
+        };
+        ManagedDiagnosticTurnTimingItem: {
+            turnId: string;
+            promptId: string | null;
+            phaseTimings: components["schemas"]["ManagedTurnPhaseTimings"] | null;
+            traceId: string | null;
+        };
+        ManagedDiagnosticTurnTimingsPage: {
+            /** @constant */
+            schemaVersion: 1;
+            sessionId: string;
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded" | "unsupported";
+            items: components["schemas"]["ManagedDiagnosticTurnTimingItem"][];
+            hasMore: boolean;
+            nextCursor: string | null;
+        };
+        ManagedDiagnosticDecimalCounter: string;
+        ManagedActivityTimingTotals: {
+            executionDurationMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            executionDurationSamples: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            attributedMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            overlapMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
         };
         ManagedActivityMetrics: {
             requested: number;
@@ -3492,6 +4055,7 @@ export interface components {
                 unknown: number;
             };
             measurements?: components["schemas"]["ManagedActivityMeasurementTotals"];
+            timing?: components["schemas"]["ManagedActivityTimingTotals"];
         };
         ManagedActivityFile: {
             /** @enum {string} */
@@ -3537,6 +4101,8 @@ export interface components {
             taskState?: string;
             taskRuntimeState?: string | null;
             measurements?: components["schemas"]["ManagedActivityMeasurement"];
+            phaseTimings?: components["schemas"]["ManagedToolPhaseTimings"] | null;
+            traceId?: string | null;
         };
         ManagedActivityStatistics: {
             tools: components["schemas"]["ManagedActivityMetrics"];
@@ -3575,6 +4141,36 @@ export interface components {
             };
             measurementStartSequence?: string;
         };
+        ManagedDiagnosticToolRollup: {
+            key: string;
+            name: string;
+            count: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            success: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            fail: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            durationMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            measuredCount: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            attributedMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            overlapMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            timingComplete: boolean;
+        };
+        ManagedDiagnosticActivityRollup: {
+            /** @constant */
+            scope: "subtree";
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded" | "unsupported";
+            coverageReasons: string[];
+            tools: components["schemas"]["ManagedDiagnosticToolRollup"][];
+            otherTools?: components["schemas"]["ManagedDiagnosticToolRollup"];
+            totalCalls: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalSuccess: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalFail: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalDurationMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalAttributedMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            totalOverlapMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
+            childSessionsIncluded: number;
+            childSessionsOmitted: number;
+            truncated: boolean;
+        };
         ManagedDiagnosticActivityStats: {
             /** @constant */
             schemaVersion: 1;
@@ -3588,6 +4184,7 @@ export interface components {
             /** @enum {string} */
             availability: "available" | "partial" | "not_recorded" | "unsupported";
             coverageReasons: string[];
+            rollup?: components["schemas"]["ManagedDiagnosticActivityRollup"];
             statistics: components["schemas"]["ManagedActivityStatistics"] | null;
         };
         ManagedActivityToolsPage: {
@@ -3735,6 +4332,12 @@ export interface components {
             skills: {
                 name: string;
                 description: string;
+                allowedTools?: string[];
+                refusedGrants?: {
+                    rule: string;
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "rule_unsupported" | "dangerous_rule_refused" | "rule_not_permitted";
+                }[];
             }[];
             mcpServers: {
                 name: string;
@@ -3742,6 +4345,13 @@ export interface components {
                     [key: string]: unknown;
                 };
                 redacted: boolean;
+                trustGranted?: boolean;
+                refusedOptions?: {
+                    /** @enum {string} */
+                    option: "trust";
+                    /** @enum {string} */
+                    reason: "policy_disabled" | "publisher_unauthorized" | "server_not_permitted";
+                }[];
             }[];
             settings: {
                 name: string;
@@ -4114,6 +4724,7 @@ export interface components {
     };
     parameters: {
         IdempotencyKey: string;
+        SessionId: string;
     };
     requestBodies: never;
     headers: {
@@ -4181,6 +4792,61 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellExecute: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellUserShellRequest"];
+            };
+        };
+        responses: {
+            /** @description The recorded result, including nonzero exit and command timeout. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserShellCommandResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellAcpTicket: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Single-use ACP WebSocket upgrade ticket and its lifetime in seconds. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellAcpTicket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            503: components["responses"]["Unavailable"];
         };
     };
     webShellTerminalTicket: {
@@ -4793,6 +5459,32 @@ export interface operations {
             413: components["responses"]["PayloadTooLarge"];
         };
     };
+    getSessionHookCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sessionId: components["parameters"]["SessionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sanitized planning summary of the latest settled Hook registration in this Session. A pending or failed replacement preserves the previous catalog. Hook recipes, prompts, credentials and handler implementations are never returned. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicHookCatalog"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
     getWebShellToolResult: {
         parameters: {
             query?: never;
@@ -4980,6 +5672,124 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorEnvelope"];
                 };
             };
+        };
+    };
+    queryWebShellDeliverables: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellDeliverableQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Deliverable artifact page. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellDeliverableArtifactPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    getWebShellDeliverable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellDeliverableGetRequest"];
+            };
+        };
+        responses: {
+            /** @description Deliverable artifact metadata. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicDeliverableArtifact"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    createWebShellDeliverable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellDeliverableCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Recorded deliverable artifact metadata. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicDeliverableArtifact"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    deleteWebShellDeliverable: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellDeliverableDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Removed deliverable artifact metadata. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PublicDeliverableArtifact"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     queryWebShellWorkspaceArtifacts: {
@@ -5547,7 +6357,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Bounded saved ReadFile/Shell input and text output, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch. */
+            /** @description Bounded saved input, output and error text of any recorded tool call, read on demand; requires a trusted actor and current Session/Workspace read access. Available to authorized readers without a feature switch. */
             200: {
                 headers: {
                     "Cache-Control"?: "private, no-store";
@@ -6507,7 +7317,7 @@ export interface operations {
             409: components["responses"]["Conflict"];
         };
     };
-    querySessionDiagnosticModelStatistics: {
+    queryWebShellSessionComponentTimings: {
         parameters: {
             query?: never;
             header?: never;
@@ -6520,7 +7330,69 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Durable model statistics owned by this Session, including Hook and compression calls. Child Session totals are separate. Coverage gaps are retained. */
+            /** @description Session component timing diagnostics snapshot. */
+            200: {
+                headers: {
+                    /** @description no-store, private */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionComponentTimings"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    queryWebShellSessionTurnTimeline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Session turn timeline and coarse platform wait summary. */
+            200: {
+                headers: {
+                    /** @description no-store, private */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedTurnTimeline"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    querySessionDiagnosticModelStatistics: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellDiagnosticStatsRequest"];
+            };
+        };
+        responses: {
+            /** @description Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. */
             200: {
                 headers: {
                     /** @description private, no-store */
@@ -6609,7 +7481,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WebShellSessionRequest"];
+                "application/json": components["schemas"]["WebShellDiagnosticStatsRequest"];
             };
         };
         responses: {
@@ -6653,6 +7525,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ManagedDiagnosticActivityPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    querySessionDiagnosticTurnTimings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellTurnTimingsQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Bounded Turn phase timing diagnostics. */
+            200: {
+                headers: {
+                    /** @description private, no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedDiagnosticTurnTimingsPage"];
                 };
             };
             400: components["responses"]["BadRequest"];

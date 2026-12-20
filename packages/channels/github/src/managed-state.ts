@@ -4,22 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { join } from 'node:path';
-import {
-  getGlobalQwenDir,
-  getWorkspaceScopeDirName,
   MANAGED_OUTBOUND_LIMIT,
+  ManagedLedgerStore,
+  countUnsettledManagedOutbound,
+  isManagedLegacyLedgerShape,
+  managedChannelEntryDir,
   validManagedReceipt,
 } from '@qwen-code/channel-base';
 import type {
@@ -299,63 +289,142 @@ export function validManagedGithubState(
   );
 }
 
-export class ManagedGithubStateStore {
-  readonly directory: string;
-  readonly file: string;
-
-  constructor(name: string, cwd: string, baseUrl: string) {
-    // One directory per channel name per endpoint per workspace, beside the
-    // other channel state. Credentials never define identity. The lock
-    // serializes concurrent managed instances of this name + endpoint; it
-    // does not cross-lock the Legacy GitHub channel, so the operator must run
-    // exactly one consumer per bot identity.
-    const key = createHash('sha256')
-      .update(`${name}\u0000${baseUrl}`)
-      .digest('hex')
-      .slice(0, 16);
-    this.directory = join(
-      getGlobalQwenDir(),
-      'channels',
-      getWorkspaceScopeDirName(cwd),
-      `github-${key}`,
-    );
-    this.file = join(this.directory, 'managed-state.json');
+export class ManagedGithubStateStore extends ManagedLedgerStore<ManagedGithubState> {
+  // The lock does not cross-lock the Legacy GitHub channel, so the operator must run
+  // exactly one consumer per bot identity.
+  constructor(name: string, cwd: string, baseUrl: string, identityKey = '') {
+    super({
+      directory: managedChannelEntryDir(cwd, 'github', [name, baseUrl]),
+      identityKey,
+      label: 'GitHub',
+      validate: validManagedGithubState,
+    });
   }
 
-  load(): ManagedGithubState | undefined {
-    try {
-      const value: unknown = JSON.parse(readFileSync(this.file, 'utf8'));
-      if (!validManagedGithubState(value)) throw new Error('invalid state');
-      return value;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw new Error(
-        'Managed GitHub state is unreadable or invalid; restore it before restarting.',
-      );
-    }
-  }
-
-  save(state: ManagedGithubState): void {
-    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    const temporary = join(this.directory, `${randomUUID()}.tmp`);
-    try {
-      const fd = openSync(temporary, 'wx', 0o600);
-      try {
-        writeFileSync(fd, JSON.stringify(state));
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
+  /**
+   * The stranded pre-registration-identity ledger for this entry.
+   *
+   * The fresh ledger's null cursor starts the poll window at connect time, so the old
+   * notification is not re-listed — the drop is reported, never silent, and the legacy
+   * ledger is never adopted (that would replay one registration's pending into
+   * another).
+   *
+   * `watermark` is the legacy notification watermark: unread notifications updated
+   * after it while the bot was down are never listed. Surfacing it lets the notice
+   * name that skipped window even when the legacy staged no pending/outbound (R1-4).
+   *
+   * `watchPending` counts the PR entries whose queue is non-empty: the fresh ledger
+   * re-baselines `watch.prs` empty and does NOT adopt those detected-but-undelivered
+   * transitions, so they are stranded work (R3-1). `watchPendingKeys` lets the caller
+   * tell whether the loaded ledger holds a baseline to re-detect them against (R5).
+   * The durable episode counters are carried separately by `entryWatchEpisodes()`.
+   */
+  strandedLegacyLedger():
+    | {
+        path: string;
+        pending: number;
+        outbound: number;
+        watchPending: number;
+        watchPendingKeys: string[];
+        readable: boolean;
+        watermark: string | null;
       }
-      renameSync(temporary, this.file);
-    } catch (error) {
-      // The fixed sentence keeps platform data out of the message, but the fs
-      // error rides on `cause` so the adapter's logs can name ENOSPC/EACCES.
-      throw new Error(
-        'Managed GitHub state could not be saved; admission stopped.',
-        { cause: error },
-      );
-    } finally {
-      rmSync(temporary, { force: true });
+    | undefined {
+    const raw = this.readStrandedLegacy();
+    if (!raw) return undefined;
+    if (!raw.readable) {
+      return {
+        path: raw.path,
+        pending: 0,
+        outbound: 0,
+        watchPending: 0,
+        watchPendingKeys: [],
+        readable: false,
+        watermark: null,
+      };
     }
+    const value = raw.parsed as {
+      pending?: unknown[];
+      outbound?: unknown[];
+      cursor?: { lastProcessedAt?: unknown };
+      watch?: { prs?: unknown };
+    } | null;
+    const readable = isManagedLegacyLedgerShape(value);
+    const pending = Array.isArray(value?.pending) ? value.pending.length : 0;
+    const outbound = countUnsettledManagedOutbound(value?.outbound);
+    const lastProcessedAt = value?.cursor?.lastProcessedAt;
+    const watermark =
+      typeof lastProcessedAt === 'string' ? lastProcessedAt : null;
+    let watchPending = 0;
+    const watchPendingKeys: string[] = [];
+    const rawPrs = value?.watch?.prs;
+    if (!!rawPrs && typeof rawPrs === 'object' && !Array.isArray(rawPrs)) {
+      for (const [key, entry] of Object.entries(rawPrs)) {
+        const queue = (entry as { pending?: unknown } | null)?.pending;
+        if (Array.isArray(queue) && queue.length > 0) {
+          watchPending += 1;
+          watchPendingKeys.push(key);
+        }
+      }
+    }
+    return {
+      path: raw.path,
+      pending,
+      outbound,
+      watchPending,
+      watchPendingKeys,
+      readable,
+      watermark,
+    };
+  }
+
+  /**
+   * The entry-scoped durable PR-watch episode counters, merged across every ledger
+   * this entry directory holds (R3-1).
+   *
+   * The admission ledger is permanent and keyed without a registration discriminant,
+   * so the counters must outlive the legacy archive: registration A adopts them and
+   * archives the legacy, then registration B must still resume them rather than
+   * restart at 0 and re-derive an already-admitted input id (a silently deduped
+   * recurrence). `Math.max` per key only errs toward a new id (the input id already
+   * binds tenant/channel), and values are sanitized to safe integers >= 1. A counter
+   * whose only home is a `watch.prs` baseline (its watermark was evicted) is carried
+   * too, or a rebind would restart it and re-derive an admitted id.
+   *
+   * This is the carry SOURCE, not the persisted state: it is returned uncapped, and
+   * the adapter merges it into the loaded ledger non-destructively under the
+   * validator's bound (R7-1) — capping here would discard recoverable counters before
+   * the adapter can place them.
+   */
+  entryWatchEpisodes(): {
+    episodes: Record<string, number> | undefined;
+    skipped: string[];
+  } {
+    const merged: Record<string, number> = {};
+    const { skipped } = this.scanSiblingLedgers((value) => {
+      const watch = (
+        value as { watch?: { episodes?: unknown; prs?: unknown } } | null
+      )?.watch;
+      const raw = watch?.episodes;
+      if (!!raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const [key, entry] of Object.entries(raw)) {
+          if (Number.isSafeInteger(entry) && (entry as number) >= 1) {
+            merged[key] = Math.max(merged[key] ?? 0, entry as number);
+          }
+        }
+      }
+      const rawPrs = watch?.prs;
+      if (!!rawPrs && typeof rawPrs === 'object' && !Array.isArray(rawPrs)) {
+        for (const [key, entry] of Object.entries(rawPrs)) {
+          const episode = (entry as { episode?: unknown } | null)?.episode;
+          if (Number.isSafeInteger(episode) && (episode as number) >= 1) {
+            merged[key] = Math.max(merged[key] ?? 0, episode as number);
+          }
+        }
+      }
+    });
+    if (Object.keys(merged).length === 0)
+      return { episodes: undefined, skipped };
+    return { episodes: merged, skipped };
   }
 }

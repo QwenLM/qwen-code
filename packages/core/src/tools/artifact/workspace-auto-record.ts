@@ -58,9 +58,50 @@ export type WorkspaceToolArtifact = ToolArtifact & {
 export function buildWorkspaceArtifactCandidate(
   config: Config,
   filePath: string,
-  options: { recordAsArtifact?: boolean; sizeBytes?: number } = {},
+  options: {
+    recordAsArtifact?: boolean;
+    sizeBytes?: number;
+    onOutsideWorkspace?: () => void;
+  } = {},
 ): WorkspaceToolArtifact | null {
-  const recorded = resolveRecordedWorkspaceFile(config, filePath);
+  if (!config.isRecordArtifactEnabled()) {
+    return null;
+  }
+  return buildWorkspaceArtifactCandidateForDir(
+    config.getTargetDir(),
+    filePath,
+    {
+      ...options,
+      worktreeRoot: config.getWorktreeRoot?.(),
+      skipRealpath: Boolean(config.getFileSystemService().textFileIo),
+    },
+  );
+}
+
+/**
+ * Pure directory-scoped variant of {@link buildWorkspaceArtifactCandidate} for
+ * hosts (such as the Managed Runtime Worker) that keep tool-level
+ * `record_artifact` reminders disabled while still emitting canonical workspace
+ * artifact candidates on file mutations.
+ */
+export function buildWorkspaceArtifactCandidateForDir(
+  targetDir: string,
+  filePath: string,
+  options: {
+    recordAsArtifact?: boolean;
+    sizeBytes?: number;
+    worktreeRoot?: string;
+    skipRealpath?: boolean;
+    onOutsideWorkspace?: () => void;
+  } = {},
+): WorkspaceToolArtifact | null {
+  const recorded = resolveRecordedWorkspaceFileForDir(
+    targetDir,
+    filePath,
+    options.worktreeRoot,
+    options.skipRealpath === true,
+    options.recordAsArtifact === false ? undefined : options.onOutsideWorkspace,
+  );
   if (!recorded) {
     return null;
   }
@@ -134,17 +175,17 @@ export function formatRecordArtifactReminder(workspacePath: string): string {
   );
 }
 
-function resolveRecordedWorkspaceFile(
-  config: Config,
+function resolveRecordedWorkspaceFileForDir(
+  targetDir: string,
   filePath: string,
+  worktreeRoot: string | undefined,
+  skipRealpath: boolean,
+  onOutsideWorkspace?: () => void,
 ): { filePath: string; workspacePath: string } | null {
-  if (!config.isRecordArtifactEnabled()) {
-    return null;
-  }
   let resolvedFile = filePath;
-  let resolvedRoot = config.getTargetDir();
+  let resolvedRoot = targetDir;
   try {
-    if (!config.getFileSystemService().textFileIo) {
+    if (!skipRealpath) {
       resolvedFile = fs.realpathSync(filePath);
       resolvedRoot = fs.realpathSync(resolvedRoot);
     }
@@ -154,11 +195,17 @@ function resolveRecordedWorkspaceFile(
   const workspacePath = toCanonicalWorkspaceArtifactPath(
     resolvedFile,
     resolvedRoot,
+    worktreeRoot,
   );
   if (!workspacePath) {
+    if (
+      ARTIFACT_KIND_BY_EXTENSION.has(path.extname(resolvedFile).toLowerCase())
+    ) {
+      onOutsideWorkspace?.();
+    }
     return null;
   }
-  if (pathHasSkippedDirectoryComponent(workspacePath)) {
+  if (pathHasSkippedDirectoryComponent(workspacePath, worktreeRoot)) {
     return null;
   }
   return { filePath: resolvedFile, workspacePath };
