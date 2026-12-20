@@ -1342,9 +1342,9 @@ describe('MessageList — turn collapse (DOM)', () => {
         { compactMode },
       );
       const summary = c.querySelector<HTMLElement>('[data-turn-execution]')!;
-      expect(summary.getAttribute('data-turn-execution-mode')).toBe('icons');
+      expect(summary.getAttribute('data-turn-execution-mode')).toBe('prose');
       const readStat = summary.querySelector('[data-turn-stat="readFiles"]')!;
-      expect(readStat.textContent).toBe('2');
+      expect(readStat.textContent).toBe('Read files 2 times');
       expect(readStat.getAttribute('aria-label')).toBe('2 file reads');
       expect(c.textContent).not.toContain('3 tool calls');
       const assertAnswerVisible = () => {
@@ -4734,12 +4734,15 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const summaries = c.querySelectorAll('[data-turn-execution]');
     expect(summaries).toHaveLength(1);
-    expect(summaries[0].getAttribute('data-turn-execution-mode')).toBe('icons');
+    expect(summaries[0].getAttribute('data-turn-execution-mode')).toBe('prose');
     expect(summaries[0].querySelector('.text-destructive')).toBeNull();
     const statLabels = [
       ...summaries[0].querySelectorAll('[data-turn-stat]'),
     ].map((el) => `${el.getAttribute('aria-label')}:${el.textContent}`);
-    expect(statLabels).toEqual(['3 file edits:3', '1 file read:1']);
+    expect(statLabels).toEqual([
+      '3 file edits:3 file edits',
+      '1 file read:1 file read',
+    ]);
   });
 
   it('renders collapse metrics in the standalone turn row', () => {
@@ -4761,9 +4764,9 @@ describe('MessageList — turn collapse (DOM)', () => {
     ]);
     const text = c.textContent ?? '';
     const execution = c.querySelector('[data-turn-execution]')!;
-    expect(execution.getAttribute('data-turn-execution-mode')).toBe('icons');
+    expect(execution.getAttribute('data-turn-execution-mode')).toBe('prose');
     const readStat = execution.querySelector('[data-turn-stat="readFiles"]')!;
-    expect(readStat.textContent).toBe('1');
+    expect(readStat.textContent).toBe('Read files 1 time');
     expect(readStat.getAttribute('aria-label')).toBe('1 file read');
     expect(c.querySelector('[data-turn-duration]')?.textContent).toBe('13s');
     expect(toggleRow(c, 'u1').firstElementChild).toBe(queryToggle(c, 'u1'));

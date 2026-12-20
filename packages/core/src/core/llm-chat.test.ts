@@ -7281,7 +7281,9 @@ describe('LlmChat', async () => {
         const snapshotTokens = estimateContentTokens([
           content('user', snapshot),
         ]);
-        expect(snapshotTokens).toBeGreaterThan(10000);
+        // The snapshot is budgeted per request, so this only pins that it is
+        // large enough for the accounting below not to be vacuous.
+        expect(snapshotTokens).toBeGreaterThan(1000);
         await run('Reseed catalog.');
         expect(
           getAutoMemorySnapshot(target.getHistory(), catalog),

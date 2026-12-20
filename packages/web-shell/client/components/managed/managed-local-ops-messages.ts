@@ -149,6 +149,13 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     `Harness claim queue delayed: ${v?.['count'] ?? 0} waiting (oldest ${v?.['seconds'] ?? 0}s)`,
   'managedLocalOps.workload.unavailable':
     'Control-plane workload SQL query failed (JVM & DB pool metrics still live)',
+  'managedLocalOps.pauseRefresh': 'Pause refresh',
+  'managedLocalOps.resumeRefresh': 'Resume refresh',
+  'managedLocalOps.copyDiagnostics': 'Copy diagnostics',
+  'managedLocalOps.copiedDiagnostics': 'Copied',
+  'managedLocalOps.issues.title': 'Issues',
+  'managedLocalOps.issues.severity.error': 'Error',
+  'managedLocalOps.issues.severity.warning': 'Warning',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -284,6 +291,13 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
     `Harness 认领队列积压：${v?.['count'] ?? 0} 个等待（最长 ${v?.['seconds'] ?? 0} 秒）`,
   'managedLocalOps.workload.unavailable':
     '控制面业务负载查询失败（JVM 与数据库连接池指标仍可用）',
+  'managedLocalOps.pauseRefresh': '暂停刷新',
+  'managedLocalOps.resumeRefresh': '恢复刷新',
+  'managedLocalOps.copyDiagnostics': '复制诊断信息',
+  'managedLocalOps.copiedDiagnostics': '已复制',
+  'managedLocalOps.issues.title': '异常与警告',
+  'managedLocalOps.issues.severity.error': '错误',
+  'managedLocalOps.issues.severity.warning': '警告',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -420,6 +434,13 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `Harness 認領佇列積壓：${v?.['count'] ?? 0} 個等待（最長 ${v?.['seconds'] ?? 0} 秒）`,
   'managedLocalOps.workload.unavailable':
     '控制面業務負載查詢失敗（JVM 與資料庫連線池指標仍可用）',
+  'managedLocalOps.pauseRefresh': '暫停重新整理',
+  'managedLocalOps.resumeRefresh': '恢復重新整理',
+  'managedLocalOps.copyDiagnostics': '複製診斷資訊',
+  'managedLocalOps.copiedDiagnostics': '已複製',
+  'managedLocalOps.issues.title': '異常與警告',
+  'managedLocalOps.issues.severity.error': '錯誤',
+  'managedLocalOps.issues.severity.warning': '警告',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -560,6 +581,13 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     `Задержка очереди захвата Harness: ${v?.['count'] ?? 0} (макс. ${v?.['seconds'] ?? 0} с)`,
   'managedLocalOps.workload.unavailable':
     'Ошибка SQL-запроса нагрузки контрольной плоскости (метрики JVM и пула БД доступны)',
+  'managedLocalOps.pauseRefresh': 'Приостановить обновление',
+  'managedLocalOps.resumeRefresh': 'Возобновить обновление',
+  'managedLocalOps.copyDiagnostics': 'Скопировать диагностику',
+  'managedLocalOps.copiedDiagnostics': 'Скопировано',
+  'managedLocalOps.issues.title': 'Проблемы',
+  'managedLocalOps.issues.severity.error': 'Ошибка',
+  'managedLocalOps.issues.severity.warning': 'Предупреждение',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -697,4 +725,11 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     `تأخر قائمة مطالبة Harness: ${v?.['count'] ?? 0} في الانتظار (الأقدم ${v?.['seconds'] ?? 0} ثانية)`,
   'managedLocalOps.workload.unavailable':
     'تعذر استعلام حمل عمل مستوى التحكم (لا تزال مقاييس JVM وتجمع قاعدة البيانات متاحة)',
+  'managedLocalOps.pauseRefresh': 'إيقاف التحديث مؤقتاً',
+  'managedLocalOps.resumeRefresh': 'استئناف التحديث',
+  'managedLocalOps.copyDiagnostics': 'نسخ التشخيصات',
+  'managedLocalOps.copiedDiagnostics': 'تم النسخ',
+  'managedLocalOps.issues.title': 'المشكلات',
+  'managedLocalOps.issues.severity.error': 'خطأ',
+  'managedLocalOps.issues.severity.warning': 'تحذير',
 };

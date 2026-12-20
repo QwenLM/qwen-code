@@ -15,6 +15,10 @@ import {
   createWorkspacePrDecisionCache,
   registerWorkspaceGitHubPrDecisionRoutes,
 } from './workspace-github-pr-decision.js';
+import {
+  createWorkspacePrDiscussionCache,
+  registerWorkspaceGitHubPrDiscussionRoutes,
+} from './workspace-github-pr-discussion.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
 
 const REPORT_CACHE_TTL_MS = 30_000;
@@ -47,6 +51,7 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     deps,
   );
   const decisionCache = createWorkspacePrDecisionCache();
+  const discussionCache = createWorkspacePrDiscussionCache();
   const reportCache = new Map<
     string,
     {
@@ -201,14 +206,25 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     },
   });
 
+  const onPrMutated = (workspaceCwd: string, prNumber: number): void => {
+    discussionCache.invalidate(workspaceCwd, prNumber);
+    decisionCache.invalidate(workspaceCwd, prNumber);
+    invalidateReportCache(workspaceCwd, prNumber);
+    invalidatePrsCache(workspaceCwd, prNumber);
+  };
+
+  registerWorkspaceGitHubPrDiscussionRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
+    cache: discussionCache,
+    onPrMutated,
+  });
+
   registerWorkspaceGitHubPrActionsRoutes(app, {
     workspaceRegistry: deps.workspaceRegistry,
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,
-    onPrMutated: (workspaceCwd, prNumber) => {
-      decisionCache.invalidate(workspaceCwd, prNumber);
-      invalidateReportCache(workspaceCwd, prNumber);
-      invalidatePrsCache(workspaceCwd);
-    },
+    onPrMutated,
   });
 }
