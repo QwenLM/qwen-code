@@ -41,6 +41,14 @@ export function safePrLink(
   );
   if (!match || Number(match[2]) !== pr.number) return undefined;
   const activity = pr.activity;
+  const observedMs = activity ? Date.parse(activity.observedAt) : NaN;
+  const commentsMs = activity?.commentsObservedAt
+    ? Date.parse(activity.commentsObservedAt)
+    : NaN;
+  const commentsCurrent =
+    activity?.commentsObservedAt !== undefined &&
+    Number.isFinite(commentsMs) &&
+    (!Number.isFinite(observedMs) || commentsMs >= observedMs);
   return {
     sessionId,
     kind: 'binding',
@@ -49,12 +57,19 @@ export function safePrLink(
     activity: activity && {
       observedAt: activity.observedAt,
       ...(activity.headSha ? { headSha: activity.headSha } : {}),
+      ...(activity.isDraft !== undefined ? { isDraft: activity.isDraft } : {}),
+      ...(activity.mergeStateStatus !== undefined
+        ? { mergeStateStatus: activity.mergeStateStatus }
+        : {}),
+      ...(activity.reviewDecision !== undefined
+        ? { reviewDecision: activity.reviewDecision }
+        : {}),
       checks: activity.checks,
       mergeable: activity.mergeable,
       ...(activity.verification ? { verification: activity.verification } : {}),
-      ...(activity.commentsObservedAt &&
-      activity.commentsObservedAt === activity.observedAt
+      ...(commentsCurrent
         ? {
+            commentsObservedAt: activity.commentsObservedAt,
             unresolvedReviewThreads: activity.unresolvedReviewThreads ?? 0,
             unresolvedReviewThreadsTruncated:
               activity.unresolvedReviewThreadsTruncated,

@@ -503,4 +503,63 @@ describe('WatchCompactRow', () => {
     expect(details()).toBeNull();
     expect(row()?.textContent).toContain('Verification failed');
   });
+
+  it('shows Verification failed in collapsed meta for watch and link-only rows with current-head failure', async () => {
+    const head = 'a'.repeat(40);
+    const observedAt = '2026-12-19T00:00:00Z';
+    await render(
+      <WatchCompactRow
+        kind="watch"
+        row={makeWatchRow({
+          watch: makeWatch({ headSha: head }),
+          activity: {
+            observedAt,
+            headSha: head,
+            checks: 'passing',
+            reviewDecision: 'approved',
+            verification: {
+              status: 'failed',
+              headSha: head.slice(0, 7).toUpperCase(),
+              updatedAt: observedAt,
+            },
+          },
+        })}
+      />,
+    );
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
+
+    const group: WatchCompactRowLinkGroup = {
+      ...makeLinkGroup(),
+      links: [
+        {
+          url: 'https://github.com/o/r/pull/4',
+          kind: 'binding',
+          role: 'fix',
+          sessionId: 'link-session',
+          cwd: '/w/linked',
+          activity: {
+            observedAt,
+            headSha: head,
+            checks: 'passing',
+            mergeable: 'mergeable',
+            verification: {
+              status: 'failed',
+              headSha: head.slice(0, 7),
+              updatedAt: observedAt,
+            },
+          },
+        },
+      ],
+    };
+    await render(
+      <WatchCompactRow
+        kind="link-only"
+        group={group}
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(details()).toBeNull();
+    expect(row()?.textContent).toContain('Verification failed');
+  });
 });

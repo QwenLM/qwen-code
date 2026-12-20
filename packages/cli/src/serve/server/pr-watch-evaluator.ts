@@ -62,6 +62,8 @@ export interface PrWatchEvalState {
   conflicting: boolean;
   mergeQueueRemovalId?: string | null;
   verification?: PrWatchEvalVerification | null;
+  /** Last head SHA for which a verification-failed event was emitted (or baselined). */
+  verificationFailureReportedHeadSha?: string;
 }
 
 export interface PrWatchEvalDetail {
@@ -230,6 +232,12 @@ export function createPrWatchEvalState(
               : null,
           }
         : {}),
+      ...(endedWatch.verificationFailureReportedHeadSha !== undefined
+        ? {
+            verificationFailureReportedHeadSha:
+              endedWatch.verificationFailureReportedHeadSha,
+          }
+        : {}),
     };
     return inherited;
   }
@@ -245,6 +253,90 @@ export function createPrWatchEvalState(
       ? { checksPending: checksPendingAtStart }
       : {}),
     conflicting: false,
+  };
+}
+
+export interface PrWatchVerificationEvaluationResult {
+  change?: { kind: 'verification-failed'; headSha: string; summary?: string };
+  nextVerification: PrWatchEvalVerification | null | undefined;
+  nextVerificationFailureReportedHeadSha?: string;
+}
+
+/**
+ * Shared verification state update + event generation used by both full
+ * observation evaluation and fingerprint comment-only polling. Deduplicates
+ * per head SHA via `verificationFailureReportedHeadSha`, so a same-head rerun
+ * (`failed -> running -> failed`) never emits twice.
+ */
+export function evaluatePrWatchVerification(input: {
+  watch: Pick<
+    PrWatchEvalState,
+    | 'headSha'
+    | 'verification'
+    | 'verificationFailureReportedHeadSha'
+    | 'checksPending'
+    | 'awaitingBaseline'
+  >;
+  nextHeadSha: string | undefined;
+  detailVerification: PrWatchEvalVerification | null | undefined;
+}): PrWatchVerificationEvaluationResult {
+  const { watch, nextHeadSha, detailVerification } = input;
+  const baselineAll = watch.awaitingBaseline === 'all';
+
+  let nextVerification: PrWatchEvalVerification | null | undefined =
+    watch.verification &&
+    verificationHeadMatches(watch.verification.headSha, nextHeadSha)
+      ? watch.verification
+      : undefined;
+  if (detailVerification === null) {
+    nextVerification = null;
+  } else if (
+    detailVerification !== undefined &&
+    verificationHeadMatches(detailVerification.headSha, nextHeadSha)
+  ) {
+    nextVerification = { ...detailVerification };
+  }
+
+  let nextReportedHead = watch.verificationFailureReportedHeadSha;
+  let change: PrWatchVerificationEvaluationResult['change'];
+  if (
+    detailVerification &&
+    detailVerification.status === 'failed' &&
+    nextHeadSha !== undefined &&
+    verificationHeadMatches(detailVerification.headSha, nextHeadSha)
+  ) {
+    const alreadyReported = verificationHeadMatches(
+      watch.verificationFailureReportedHeadSha,
+      nextHeadSha,
+    );
+    if (!alreadyReported) {
+      nextReportedHead = nextHeadSha;
+      if (!baselineAll || watch.checksPending === true) {
+        const summary =
+          typeof detailVerification.summary === 'string' &&
+          detailVerification.summary.trim().length > 0
+            ? detailVerification.summary.trim()
+            : undefined;
+        change = {
+          kind: 'verification-failed',
+          headSha: nextHeadSha,
+          ...(summary !== undefined ? { summary } : {}),
+        };
+        nextVerification = {
+          ...detailVerification,
+          status: 'failed',
+          headSha: detailVerification.headSha ?? nextHeadSha,
+        };
+      }
+    }
+  }
+
+  return {
+    ...(change !== undefined ? { change } : {}),
+    nextVerification,
+    ...(nextReportedHead !== undefined
+      ? { nextVerificationFailureReportedHeadSha: nextReportedHead }
+      : {}),
   };
 }
 
@@ -541,51 +633,17 @@ export function evaluatePrWatch(
   }
 
   // 7. Sandboxed verification failure (matched to current headSha, deduped per head).
-  const prevReportedVerificationFailure =
-    watch.verification?.status === 'failed' &&
-    verificationHeadMatches(watch.verification.headSha, nextHeadSha);
-  const detailVerification = detail.verification;
-  const detailVerificationFailedForHead =
-    detailVerification?.status === 'failed' &&
-    verificationHeadMatches(detailVerification.headSha, nextHeadSha);
-
-  let nextVerification: PrWatchEvalVerification | null | undefined =
-    watch.verification &&
-    verificationHeadMatches(watch.verification.headSha, nextHeadSha)
-      ? watch.verification
-      : undefined;
-  if (detailVerification !== undefined) {
-    if (detailVerification === null) {
-      nextVerification = null;
-    } else if (
-      verificationHeadMatches(detailVerification.headSha, nextHeadSha)
-    ) {
-      nextVerification = { ...detailVerification };
-    }
+  const verificationUpdate = evaluatePrWatchVerification({
+    watch,
+    nextHeadSha,
+    detailVerification: detail.verification,
+  });
+  if (verificationUpdate.change !== undefined) {
+    changes.push(verificationUpdate.change);
   }
-
-  if (
-    detailVerificationFailedForHead &&
-    !prevReportedVerificationFailure &&
-    nextHeadSha !== undefined &&
-    (!baselineAll || watch.checksPending === true)
-  ) {
-    const summary =
-      typeof detailVerification?.summary === 'string' &&
-      detailVerification.summary.trim().length > 0
-        ? detailVerification.summary.trim()
-        : undefined;
-    changes.push({
-      kind: 'verification-failed',
-      headSha: nextHeadSha,
-      ...(summary !== undefined ? { summary } : {}),
-    });
-    nextVerification = {
-      ...detailVerification,
-      status: 'failed',
-      headSha: detailVerification.headSha ?? nextHeadSha,
-    };
-  }
+  const nextVerification = verificationUpdate.nextVerification;
+  const nextVerificationFailureReportedHeadSha =
+    verificationUpdate.nextVerificationFailureReportedHeadSha;
 
   // 8. Baseline exit & `checksPending` calculation.
   // Only a read that cannot be trusted to show checks leaves the baseline open.
@@ -629,6 +687,12 @@ export function evaluatePrWatch(
       : {}),
     ...(nextVerification !== undefined
       ? { verification: nextVerification }
+      : {}),
+    ...(nextVerificationFailureReportedHeadSha !== undefined
+      ? {
+          verificationFailureReportedHeadSha:
+            nextVerificationFailureReportedHeadSha,
+        }
       : {}),
   };
 

@@ -131,10 +131,12 @@ export function enrichGitHubPullRequestsWithActivity(
           : pr.mergeable;
 
     const unresolvedReviewThreads =
-      activityMatchesHead &&
-      typeof activity.unresolvedReviewThreads === 'number'
-        ? activity.unresolvedReviewThreads
-        : undefined;
+      typeof pr.unresolvedReviewThreads === 'number'
+        ? pr.unresolvedReviewThreads
+        : activityMatchesHead &&
+            typeof activity.unresolvedReviewThreads === 'number'
+          ? activity.unresolvedReviewThreads
+          : undefined;
 
     const existingVerification =
       prVerification &&

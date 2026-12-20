@@ -32,6 +32,54 @@ export function matchesHexShaPrefix(
   );
 }
 
+export function hasFailingVerificationForHead(
+  activity:
+    | Pick<DaemonSessionPrActivity, 'headSha' | 'verification'>
+    | undefined,
+  fallbackHeadSha?: string,
+): boolean {
+  const verification = activity?.verification;
+  if (!verification) return false;
+  const head = activity?.headSha ?? fallbackHeadSha;
+  return (
+    typeof verification.status === 'string' &&
+    verification.status.trim().toLowerCase() === 'failed' &&
+    matchesHexShaPrefix(verification.headSha, head)
+  );
+}
+
+/**
+ * Merge two PR activity snapshots when they describe the same HEAD (or one
+ * side omits HEAD): defined fields on the newer snapshot take precedence while
+ * missing fields from the other snapshot are preserved.
+ */
+export function mergeSameHeadPrActivity(
+  primary: DaemonSessionPrActivity | undefined,
+  fallback: DaemonSessionPrActivity | undefined,
+): DaemonSessionPrActivity | undefined {
+  if (!primary) return fallback;
+  if (!fallback) return primary;
+  if (
+    primary.headSha &&
+    fallback.headSha &&
+    !matchesHexShaPrefix(primary.headSha, fallback.headSha)
+  ) {
+    return primary;
+  }
+  const primaryTs = Date.parse(primary.observedAt ?? '');
+  const fallbackTs = Date.parse(fallback.observedAt ?? '');
+  const preferPrimary =
+    !Number.isFinite(primaryTs) ||
+    !Number.isFinite(fallbackTs) ||
+    primaryTs >= fallbackTs;
+  const base = preferPrimary ? fallback : primary;
+  const overlay = preferPrimary ? primary : fallback;
+  const overlayDefined = Object.fromEntries(
+    Object.entries(overlay).filter(([, value]) => value !== undefined),
+  ) as Partial<DaemonSessionPrActivity>;
+  return { ...base, ...overlayDefined };
+}
+
 const STORAGE_KEY = 'qwen.webShell.prAttentionAck.v1';
 const MAX_ENTRIES = 500;
 

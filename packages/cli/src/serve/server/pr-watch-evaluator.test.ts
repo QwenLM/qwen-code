@@ -824,6 +824,59 @@ describe('pr-watch-evaluator', () => {
       expect(stale.next.verification).toBeUndefined();
     });
 
+    it('does not re-alert when the same head reruns and fails verification again', () => {
+      const first = evaluatePrWatch(
+        createPrWatchEvalState({
+          startedAt: START_ISO,
+          checksPendingAtStart: true,
+        }),
+        makeDetail({
+          headSha: HEAD_A,
+          verification: { status: 'failed', headSha: HEAD_A },
+        }),
+        START_MS,
+      );
+      expect(first.changes).toEqual([
+        { kind: 'verification-failed', headSha: HEAD_A },
+      ]);
+      expect(first.next.verificationFailureReportedHeadSha).toBe(HEAD_A);
+
+      const rerunning = evaluatePrWatch(
+        first.next,
+        makeDetail({
+          headSha: HEAD_A,
+          verification: { status: 'running', headSha: HEAD_A },
+        }),
+        START_MS + 10_000,
+      );
+      expect(rerunning.changes).toEqual([]);
+      expect(rerunning.next.verification?.status).toBe('running');
+
+      const failedAgain = evaluatePrWatch(
+        rerunning.next,
+        makeDetail({
+          headSha: HEAD_A,
+          verification: { status: 'failed', headSha: HEAD_A },
+        }),
+        START_MS + 20_000,
+      );
+      expect(failedAgain.changes).toEqual([]);
+      expect(failedAgain.next.verification?.status).toBe('failed');
+
+      // A new head still alerts once with the new head SHA.
+      const newHead = evaluatePrWatch(
+        failedAgain.next,
+        makeDetail({
+          headSha: HEAD_B,
+          verification: { status: 'failed', headSha: HEAD_B },
+        }),
+        START_MS + 30_000,
+      );
+      expect(newHead.changes).toEqual([
+        { kind: 'verification-failed', headSha: HEAD_B },
+      ]);
+    });
+
     it('preserves verification baseline across endedWatch inheritance and emits on checksPendingAtStart', () => {
       const first = evaluatePrWatch(
         createPrWatchEvalState({

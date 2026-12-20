@@ -16,7 +16,11 @@ import {
   type DaemonSessionPrMergeResult,
 } from '@qwen-code/sdk/daemon';
 import { matchesHexShaPrefix } from '../../utils/prAttention';
-import type { ClassifiedFleetPr, WatchFleetFilter } from './watch-fleet-model';
+import {
+  isFleetPrVerificationBlocked,
+  type ClassifiedFleetPr,
+  type WatchFleetFilter,
+} from './watch-fleet-model';
 
 export interface BatchMergeTarget {
   prKey: string;
@@ -73,11 +77,26 @@ export interface RunWatchFleetBatchMergeOptions {
   method?: DaemonSessionPrMergeMethod;
   allowAutoMergeFallback?: boolean;
   signal?: AbortSignal;
+  /** Re-checked before starting each item and before every write (merge / auto-merge). */
+  resolveBlockingReason?: (target: BatchMergeTarget) => string | undefined;
   onItemUpdate?: (
     index: number,
     result: BatchMergeItemResult,
     allResults: readonly BatchMergeItemResult[],
   ) => void;
+}
+
+export function getFleetPrBatchMergeBlockReason(
+  item: ClassifiedFleetPr | undefined,
+): string | undefined {
+  if (!item) return 'PR is no longer in the ready-to-merge list';
+  if (isFleetPrVerificationBlocked(item)) {
+    return 'Sandboxed verification failed for the current HEAD';
+  }
+  if (item.bucket !== 'ready_to_merge') {
+    return `PR is no longer ready to merge (${item.bucket})`;
+  }
+  return undefined;
 }
 
 export function isMergeableFleetPr(item: ClassifiedFleetPr): boolean {
@@ -300,6 +319,25 @@ export async function runWatchFleetBatchMerge(
     const target = targets[i]!;
     emit(i, { target, status: 'running' });
 
+    const expectedHeadSha = target.expectedHeadSha?.trim();
+    if (
+      !expectedHeadSha ||
+      !matchesHexShaPrefix(expectedHeadSha, expectedHeadSha)
+    ) {
+      emit(i, {
+        target,
+        status: 'failed',
+        reason: 'Expected HEAD SHA is missing or invalid; refresh and retry',
+      });
+      continue;
+    }
+
+    const initialBlockReason = options.resolveBlockingReason?.(target);
+    if (initialBlockReason) {
+      emit(i, { target, status: 'failed', reason: initialBlockReason });
+      continue;
+    }
+
     let info: DaemonSessionPrMergeInfo;
     try {
       info = await client.getMergeInfo(target, signal);
@@ -354,14 +392,11 @@ export async function runWatchFleetBatchMerge(
       continue;
     }
 
-    if (
-      target.expectedHeadSha &&
-      !matchesHexShaPrefix(target.expectedHeadSha, currentHeadSha)
-    ) {
+    if (!matchesHexShaPrefix(expectedHeadSha, currentHeadSha)) {
       emit(i, {
         target,
         status: 'failed',
-        reason: `HEAD SHA changed (${shortSha(target.expectedHeadSha)} → ${shortSha(currentHeadSha)})`,
+        reason: `HEAD SHA changed (${shortSha(expectedHeadSha)} → ${shortSha(currentHeadSha)})`,
       });
       continue;
     }
@@ -375,11 +410,38 @@ export async function runWatchFleetBatchMerge(
       continue;
     }
 
+    if (info.mergeable === undefined) {
+      emit(i, {
+        target,
+        status: 'failed',
+        reason: 'Mergeability is unavailable; refresh and retry',
+      });
+      continue;
+    }
+
     if (info.mergeable === 'unknown' || info.mergeStateStatus === 'unknown') {
       emit(i, {
         target,
         status: 'failed',
         reason: 'Mergeability is still being calculated by GitHub',
+      });
+      continue;
+    }
+
+    if (info.mergeable !== 'mergeable') {
+      emit(i, {
+        target,
+        status: 'failed',
+        reason: `PR is not mergeable (${info.mergeable})`,
+      });
+      continue;
+    }
+
+    if (info.mergeStateStatus === undefined) {
+      emit(i, {
+        target,
+        status: 'failed',
+        reason: 'Merge state is unavailable; refresh and retry',
       });
       continue;
     }
@@ -393,10 +455,22 @@ export async function runWatchFleetBatchMerge(
       continue;
     }
 
+    const directMergeReady =
+      info.mergeStateStatus === 'clean' ||
+      info.mergeStateStatus === 'has_hooks';
     const blockedByProtection =
       info.mergeStateStatus === 'blocked' ||
       info.mergeStateStatus === 'behind' ||
       info.mergeStateStatus === 'unstable';
+
+    if (!directMergeReady && !blockedByProtection) {
+      emit(i, {
+        target,
+        status: 'failed',
+        reason: `Merge state "${info.mergeStateStatus}" is not mergeable; refresh and retry`,
+      });
+      continue;
+    }
 
     if (blockedByProtection) {
       if (!allowAutoMergeFallback) {
@@ -413,6 +487,11 @@ export async function runWatchFleetBatchMerge(
           status: 'failed',
           reason: `PR is ${info.mergeStateStatus} and repository does not allow Auto-Merge`,
         });
+        continue;
+      }
+      const preAutoBlockReason = options.resolveBlockingReason?.(target);
+      if (preAutoBlockReason) {
+        emit(i, { target, status: 'failed', reason: preAutoBlockReason });
         continue;
       }
       if (info.autoMergeRequest !== null) {
@@ -457,6 +536,12 @@ export async function runWatchFleetBatchMerge(
       continue;
     }
 
+    const preMergeBlockReason = options.resolveBlockingReason?.(target);
+    if (preMergeBlockReason) {
+      emit(i, { target, status: 'failed', reason: preMergeBlockReason });
+      continue;
+    }
+
     try {
       const mergedRes = await client.merge(
         target,
@@ -489,6 +574,11 @@ export async function runWatchFleetBatchMerge(
         info.autoMergeAllowed &&
         isAutoMergeFallbackEligibleError(error)
       ) {
+        const fallbackBlockReason = options.resolveBlockingReason?.(target);
+        if (fallbackBlockReason) {
+          emit(i, { target, status: 'failed', reason: fallbackBlockReason });
+          continue;
+        }
         if (info.autoMergeRequest !== null) {
           emit(i, {
             target,
@@ -544,6 +634,7 @@ export async function runWatchFleetBatchMerge(
 
 export interface UseWatchFleetBatchMergeOptions {
   visibleClassified: readonly ClassifiedFleetPr[];
+  allClassified?: readonly ClassifiedFleetPr[];
   watchSelectedTargets: readonly ClassifiedFleetPr[];
   decisionFilter: WatchFleetFilter;
   disabled: boolean;
@@ -552,6 +643,7 @@ export interface UseWatchFleetBatchMergeOptions {
 
 export function useWatchFleetBatchMerge({
   visibleClassified,
+  allClassified,
   watchSelectedTargets,
   decisionFilter,
   disabled,
@@ -568,6 +660,13 @@ export function useWatchFleetBatchMerge({
   const visibleReadyTargets = useMemo(
     () => selectBatchMergeTargets(visibleClassified),
     [visibleClassified],
+  );
+  const liveClassifiedByKey = useMemo(
+    () =>
+      new Map(
+        (allClassified ?? visibleClassified).map((item) => [item.prKey, item]),
+      ),
+    [allClassified, visibleClassified],
   );
   const visibleReadyKeySignature = visibleReadyTargets
     .map((item) => item.prKey)
@@ -712,6 +811,7 @@ export function useWatchFleetBatchMerge({
 
   return {
     dialogTargets,
+    liveClassifiedByKey,
     disabled,
     barAction:
       batchTargets.length > 0

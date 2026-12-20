@@ -14,6 +14,7 @@ import type {
   BatchMergeClient,
   BatchMergeTarget,
 } from './watch-fleet-batch-merge';
+import type { ClassifiedFleetPr } from './watch-fleet-model';
 import { WatchFleetBatchMergeDialog } from './WatchFleetBatchMergeDialog';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -329,5 +330,104 @@ describe('WatchFleetBatchMergeDialog', () => {
         .click();
     });
     expect(onClose).toHaveBeenCalledWith(true);
+  });
+
+  it('blocks confirmation when live classification loses qualification after the dialog opens', async () => {
+    const targets = [makeTarget(50, HEAD_1)];
+    const observedAt = '2026-12-20T00:00:00Z';
+    const readyItem: ClassifiedFleetPr = {
+      prKey: 'github.com/acme/widgets#50',
+      prNumber: 50,
+      prUrl: 'https://github.com/acme/widgets/pull/50',
+      repo: 'acme/widgets',
+      workspaceCwd: '/repo',
+      canStart: true,
+      headSha: HEAD_1,
+      bucket: 'ready_to_merge',
+      isActivelyWatched: false,
+      isQueued: false,
+      isAutonomous: false,
+      hasConflict: false,
+      hasFailingVerification: false,
+      needsHumanCount: 0,
+      pendingStart: false,
+      activity: {
+        observedAt,
+        headSha: HEAD_1,
+        checks: 'passing',
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 0,
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+      },
+    };
+    const blockedItem: ClassifiedFleetPr = {
+      ...readyItem,
+      bucket: 'needs_human',
+      hasFailingVerification: true,
+      activity: {
+        ...readyItem.activity,
+        verification: {
+          status: 'failed',
+          headSha: HEAD_1.slice(0, 7),
+          updatedAt: observedAt,
+        },
+      },
+    };
+    const mergeClient: BatchMergeClient = {
+      getMergeInfo: vi.fn(async () => makeInfo(50, HEAD_1)),
+      merge: vi.fn(),
+      enableAutoMerge: vi.fn(),
+    };
+    const onClose = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <WatchFleetBatchMergeDialog
+            targets={targets}
+            mergeClient={mergeClient}
+            liveClassifiedByKey={new Map([[readyItem.prKey, readyItem]])}
+            onClose={onClose}
+          />
+        </I18nProvider>,
+      );
+    });
+    // Same-head verification fails while the confirmation dialog stays open.
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <WatchFleetBatchMergeDialog
+            targets={targets}
+            mergeClient={mergeClient}
+            liveClassifiedByKey={new Map([[blockedItem.prKey, blockedItem]])}
+            onClose={onClose}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="batch-merge-confirm"]',
+        )!
+        .click();
+    });
+    await flush();
+
+    expect(mergeClient.getMergeInfo).not.toHaveBeenCalled();
+    expect(mergeClient.merge).not.toHaveBeenCalled();
+    expect(
+      document.body
+        .querySelector('[data-testid="batch-merge-item-50"]')
+        ?.getAttribute('data-status'),
+    ).toBe('failed');
+    expect(
+      document.body.querySelector('[data-testid="batch-merge-reason-50"]')
+        ?.textContent,
+    ).toContain('verification');
   });
 });

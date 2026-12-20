@@ -168,7 +168,11 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
             kind: 'binding',
             role: 'fix',
             cwd,
-            activity: pr.activity,
+            activity: {
+              observedAt: pr.activity?.observedAt,
+              checks: pr.activity?.checks,
+              mergeable: pr.activity?.mergeable,
+            },
           })),
         ),
       },
@@ -268,6 +272,9 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
   await watchesPage.getByTestId('watch-fleet-filter-needs_human').click();
   const row903 = watchesPage.getByRole('link', { name: /#903/ });
   await expect(row903).toBeVisible();
+  await expect(
+    watchesPage.getByTestId('watch-compact-row').filter({ hasText: '#903' }),
+  ).toContainText('Verification failed');
   await watchesPage.getByRole('button', { name: /Expand .*#903/ }).click();
   await expect(
     watchesPage.getByTestId('watch-fleet-badge-verification-failed'),

@@ -418,4 +418,129 @@ describe('pr-watch-observation verification and excerpt handling', () => {
       cleared.kind === 'state' && cleared.state.verification,
     ).toBeUndefined();
   });
+
+  it('emits ci_failure and updates evalState.verification on the fingerprint comment-only path for a subscribed binding', async () => {
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-verif-comment-only-'),
+    );
+    tempDirs.push(watchDir);
+    const prUrl = 'https://github.com/QwenLM/qwen-code/pull/20303';
+    const bindings = [
+      {
+        sessionId: 's1',
+        workspaceCwd: '/tmp/workspace',
+        prs: [{ number: 20303, url: prUrl, state: 'open' as const }],
+      },
+    ];
+    let clock = Date.parse(T0);
+    let remarks = 'remarks-0';
+    let verification: SessionPrVerification = {
+      ...VERIFICATION,
+      status: 'running',
+      updatedAt: T0,
+    };
+    let viewCalls = 0;
+    let commentCalls = 0;
+    const runObserve = () =>
+      observeWorkspacePrBindings(bindings, {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        events: new Set(['ci_failure']),
+        now: () => clock,
+        viewPullRequest: async () => {
+          viewCalls += 1;
+          return {
+            kind: 'ok',
+            view: {
+              url: prUrl,
+              title: 'PR with verification',
+              state: 'open',
+              headSha: HEAD_A,
+              mergeable: 'mergeable',
+              checks: 'passing',
+              failingChecks: [],
+              pendingChecks: [],
+              checkEntries: [{ name: 'ci', status: 'success', required: true }],
+            },
+          };
+        },
+        viewCommentActivity: async () => {
+          commentCalls += 1;
+          return {
+            kind: 'ok' as const,
+            latestComment: {
+              id: 'IC_verif',
+              createdAt: T0,
+              author: 'qwen-code-review-bot',
+              excerpt: 'Sandboxed verification: not passed',
+            },
+            verification,
+            reviewDecision: 'approved' as const,
+            unresolvedReviewThreads: 0,
+            approvedBy: [],
+          };
+        },
+        viewWatchFingerprintsBatch: async (urls) =>
+          new Map(
+            urls.map((url) => [
+              url,
+              {
+                kind: 'ok' as const,
+                fingerprint: {
+                  status: `OPEN MERGEABLE ${HEAD_A} SUCCESS:1  0`,
+                  remarks,
+                  state: 'open' as const,
+                  headSha: HEAD_A,
+                  inFlight: false,
+                },
+              },
+            ]),
+          ),
+      });
+
+    await runObserve();
+    expect(viewCalls).toBe(1);
+    expect(commentCalls).toBe(1);
+    const baseline = await readPrWatchState(watchDir, IDENTITY);
+    expect(baseline.kind).toBe('state');
+    if (baseline.kind !== 'state') return;
+    expect(baseline.state.evalState?.verification?.status).toBe('running');
+    expect(baseline.state.pending ?? []).toHaveLength(0);
+
+    // Comment-only tick: HEAD/CI fingerprint summary unchanged, verification flips failed.
+    clock = Date.parse(T1);
+    remarks = 'remarks-1';
+    verification = {
+      ...VERIFICATION,
+      status: 'failed',
+      reason: 'findings',
+      updatedAt: T1,
+    };
+    await runObserve();
+    expect(viewCalls).toBe(1);
+    expect(commentCalls).toBe(2);
+    const failed = await readPrWatchState(watchDir, IDENTITY);
+    expect(failed.kind).toBe('state');
+    if (failed.kind !== 'state') return;
+    expect(failed.state.verification?.status).toBe('failed');
+    expect(failed.state.evalState?.verification?.status).toBe('failed');
+    expect(failed.state.evalState?.verificationFailureReportedHeadSha).toBe(
+      HEAD_A,
+    );
+    expect(failed.state.pending?.map((entry) => entry.type)).toEqual([
+      'ci_failure',
+    ]);
+    expect(failed.state.pending?.[0]?.summary).toContain(
+      'sandboxed verification failed (findings)',
+    );
+
+    // Another comment-only tick with the same head still failed must not enqueue a duplicate.
+    clock = Date.parse(T2);
+    remarks = 'remarks-2';
+    await runObserve();
+    expect(viewCalls).toBe(1);
+    const repeated = await readPrWatchState(watchDir, IDENTITY);
+    expect(repeated.kind === 'state' && repeated.state.pending).toHaveLength(1);
+  });
 });

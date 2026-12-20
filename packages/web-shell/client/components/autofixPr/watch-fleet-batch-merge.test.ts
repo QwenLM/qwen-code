@@ -564,4 +564,111 @@ describe('watch-fleet-batch-merge', () => {
     expect(summary.failed).toBe(0);
     expect(client.enableAutoMerge).toHaveBeenCalledTimes(1);
   });
+
+  it('fails closed when expected SHA is missing or mergeability/state fields are absent, and allows clean/has_hooks only', async () => {
+    const client: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) => {
+        if (target.prNumber === 701) {
+          return makeMergeInfo({ prNumber: 701, mergeable: undefined });
+        }
+        if (target.prNumber === 702) {
+          return makeMergeInfo({ prNumber: 702, mergeStateStatus: undefined });
+        }
+        return makeMergeInfo({
+          prNumber: target.prNumber,
+          mergeStateStatus: 'has_hooks',
+        });
+      }),
+      merge: vi.fn(async (_target, opts) => ({
+        merged: true,
+        method: opts.method,
+        message: 'Merged',
+      })),
+      enableAutoMerge: vi.fn(),
+    };
+    const noShaTarget: BatchMergeTarget = {
+      prKey: 'github.com/acme/widgets#700',
+      prNumber: 700,
+      prUrl: 'https://github.com/acme/widgets/pull/700',
+      repo: 'acme/widgets',
+      workspaceCwd: '/repo',
+    };
+    const summary = await runWatchFleetBatchMerge(
+      [
+        noShaTarget,
+        makeTarget(701, HEAD_1),
+        makeTarget(702, HEAD_1),
+        makeTarget(703, HEAD_1),
+      ],
+      client,
+    );
+    expect(client.getMergeInfo).toHaveBeenCalledTimes(3);
+    expect(summary.results[0]?.status).toBe('failed');
+    expect(summary.results[0]?.reason).toContain('refresh');
+    expect(summary.results[1]?.reason).toContain('Mergeability is unavailable');
+    expect(summary.results[2]?.reason).toContain('Merge state is unavailable');
+    expect(summary.results[3]?.status).toBe('merged');
+    expect(client.merge).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-checks live blocking reasons before direct merge and Auto-Merge writes', async () => {
+    let directCalls = 0;
+    const directClient: BatchMergeClient = {
+      getMergeInfo: vi.fn(async () => makeMergeInfo({ prNumber: 711 })),
+      merge: vi.fn(),
+      enableAutoMerge: vi.fn(),
+    };
+    const directSummary = await runWatchFleetBatchMerge(
+      [makeTarget(711, HEAD_1)],
+      directClient,
+      {
+        resolveBlockingReason: () =>
+          ++directCalls === 1
+            ? undefined
+            : 'Sandboxed verification failed for the current HEAD',
+      },
+    );
+    expect(directClient.getMergeInfo).toHaveBeenCalledTimes(1);
+    expect(directClient.merge).not.toHaveBeenCalled();
+    expect(directSummary.results[0]?.status).toBe('failed');
+    expect(directSummary.results[0]?.reason).toContain('verification');
+
+    let autoCalls = 0;
+    const autoClient: BatchMergeClient = {
+      getMergeInfo: vi.fn(async () =>
+        makeMergeInfo({ prNumber: 712, mergeStateStatus: 'blocked' }),
+      ),
+      merge: vi.fn(),
+      enableAutoMerge: vi.fn(),
+    };
+    const autoSummary = await runWatchFleetBatchMerge(
+      [makeTarget(712, HEAD_1)],
+      autoClient,
+      {
+        allowAutoMergeFallback: true,
+        resolveBlockingReason: () =>
+          ++autoCalls === 1
+            ? undefined
+            : 'Sandboxed verification failed for the current HEAD',
+      },
+    );
+    expect(autoClient.enableAutoMerge).not.toHaveBeenCalled();
+    expect(autoSummary.results[0]?.reason).toContain('verification');
+
+    const blockedAtStart: BatchMergeClient = {
+      getMergeInfo: vi.fn(),
+      merge: vi.fn(),
+      enableAutoMerge: vi.fn(),
+    };
+    const startSummary = await runWatchFleetBatchMerge(
+      [makeTarget(713, HEAD_1)],
+      blockedAtStart,
+      {
+        resolveBlockingReason: () =>
+          'PR is no longer ready to merge (needs_human)',
+      },
+    );
+    expect(blockedAtStart.getMergeInfo).not.toHaveBeenCalled();
+    expect(startSummary.results[0]?.reason).toContain('no longer ready');
+  });
 });

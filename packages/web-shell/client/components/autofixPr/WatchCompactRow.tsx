@@ -16,6 +16,7 @@ import {
   type AutofixPrWatchPhase,
 } from '../../utils/autofixPrWatches';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
+import { hasFailingVerificationForHead } from '../../utils/prAttention';
 import { PrLinkGroup } from '../dialogs/PrLinkGroup';
 import {
   AutofixPrWatchSummary,
@@ -90,6 +91,7 @@ export interface WatchCompactRowLinkOnlyProps
   extends WatchCompactRowCommonProps {
   kind: 'link-only';
   group: WatchCompactRowLinkGroup;
+  activity?: DaemonSessionPrActivity;
   onOpenSession: (sessionId: string, cwd: string) => void;
   action?: ReactNode;
 }
@@ -334,9 +336,16 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
             })
           : t('autofixPrWatches.neverChecked'),
       ];
+      const watchFailingVerification = hasFailingVerificationForHead(
+        row.activity,
+        watch.headSha,
+      );
       meta = [
         props.workspaceLabel ?? row.workspaceCwd,
         row.title,
+        watchFailingVerification
+          ? t('watchFleet.badge.verificationFailed')
+          : undefined,
         watch.needsHuman.length > 0
           ? t('autofixPrWatches.needsHuman', {
               count: watch.needsHuman.length,
@@ -350,6 +359,9 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
       const workspace = props.workspaceLabel ?? row.workspaceCwd;
       const activityParts = row.activity
         ? [
+            watchFailingVerification
+              ? t('watchFleet.badge.verificationFailed')
+              : undefined,
             activityLabel(checkLabels, row.activity.checks, t),
             activityLabel(reviewLabels, row.activity.reviewDecision, t),
             t('sidebar.sessionPrUpdatedAt', {
@@ -391,7 +403,8 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
       const parsed = parseAutofixPrInput(group.url);
       prKey = group.key;
       prHref = parsed?.kind === 'url' ? parsed.url : undefined;
-      const activity = latestActivity(group.links);
+      const activity = props.activity ?? latestActivity(group.links);
+      const linkFailingVerification = hasFailingVerificationForHead(activity);
       const unknown = t('prLinks.unknown');
       if (group.links.length > 0) {
         const label = activity?.checks
@@ -408,6 +421,9 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
         chip = { label, tone };
       }
       const parts: string[] = [];
+      if (linkFailingVerification) {
+        parts.push(t('watchFleet.badge.verificationFailed'));
+      }
       if (group.links.length > 0) {
         parts.push(
           `${t('prLinks.threads')}: ${activity?.unresolvedReviewThreads ?? unknown}${

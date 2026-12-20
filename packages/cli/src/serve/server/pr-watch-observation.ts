@@ -69,8 +69,10 @@ import {
   PR_WATCH_NO_CHECKS_MS,
   createPrWatchEvalState,
   evaluatePrWatch,
+  evaluatePrWatchVerification,
   type PrWatchCheckEntry,
   type PrWatchEvalState,
+  type PrWatchEvalVerification,
 } from './pr-watch-evaluator.js';
 import type { BoundPromptLanguage } from '@qwen-code/channel-base';
 import {
@@ -532,6 +534,48 @@ function seedEvalStateFromPrevious(
   });
 }
 
+function evalVerificationFromSession(
+  verification: SessionPrVerification | null | undefined,
+): PrWatchEvalVerification | null | undefined {
+  if (verification === null) return null;
+  if (verification === undefined) return undefined;
+  return {
+    status: verification.status,
+    ...(verification.headSha !== undefined
+      ? { headSha: verification.headSha }
+      : {}),
+    ...(verification.reason !== undefined
+      ? { summary: sanitizeBoundedText(verification.reason, 256) }
+      : {}),
+  };
+}
+
+function buildVerificationFailedTransition(
+  identity: PrWatchIdentity,
+  change: { headSha: string; summary?: string },
+  detectedAt: string,
+  language?: BoundPromptLanguage,
+): PrWatchPendingEntry {
+  const summaryCopy = PR_WATCH_SUMMARY_COPY[language ?? 'en'];
+  const detail = change.summary
+    ? sanitizeBoundedText(
+        change.summary,
+        SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+      )
+    : undefined;
+  return {
+    type: 'ci_failure',
+    key: transitionKey(
+      identity,
+      'ci_failure',
+      `verification:${change.headSha}`,
+      detectedAt,
+    ),
+    summary: summaryCopy.verificationFailed(detail || undefined),
+    detectedAt,
+  };
+}
+
 function transitionKey(
   identity: PrWatchIdentity,
   type: PrTransitionType,
@@ -713,23 +757,9 @@ export function detectPrTransitions(
           : {}),
         ...(observation.verification !== undefined
           ? {
-              verification:
-                observation.verification === null
-                  ? null
-                  : {
-                      status: observation.verification.status,
-                      ...(observation.verification.headSha !== undefined
-                        ? { headSha: observation.verification.headSha }
-                        : {}),
-                      ...(observation.verification.reason !== undefined
-                        ? {
-                            summary: sanitizeBoundedText(
-                              observation.verification.reason,
-                              256,
-                            ),
-                          }
-                        : {}),
-                    },
+              verification: evalVerificationFromSession(
+                observation.verification,
+              ),
             }
           : {}),
         checksAlwaysReport:
@@ -810,23 +840,14 @@ export function detectPrTransitions(
           detectedAt,
         });
       } else if (change.kind === 'verification-failed') {
-        const detail = change.summary
-          ? sanitizeBoundedText(
-              change.summary,
-              SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
-            )
-          : undefined;
-        transitions.push({
-          type: 'ci_failure',
-          key: transitionKey(
+        transitions.push(
+          buildVerificationFailedTransition(
             identity,
-            'ci_failure',
-            `verification:${change.headSha}`,
+            change,
             detectedAt,
+            language,
           ),
-          summary: summaryCopy.verificationFailed(detail || undefined),
-          detectedAt,
-        });
+        );
       }
     }
   }
@@ -2328,6 +2349,9 @@ export async function observeWorkspacePrBindings(
                 .then(() => deps.resolveSelfComments!(target.identity))
                 .catch(() => undefined)
             : undefined;
+        const effectiveEvents = suppressed
+          ? new Set<PrTransitionType>()
+          : (target.events ?? PR_TRANSITION_TYPES);
         const commentUpdate = applyReviewAndCommentTransitions(
           {
             identity: target.identity,
@@ -2354,7 +2378,43 @@ export async function observeWorkspacePrBindings(
           PR_TRANSITION_TYPES,
           PR_WATCH_PENDING_CAP,
         );
-        if (commentUpdate.overflowed) {
+
+        const baseEval =
+          previous.evalState ??
+          seedEvalStateFromPrevious(previous, detectedAt, previous.state);
+        const verificationUpdate = evaluatePrWatchVerification({
+          watch: baseEval,
+          nextHeadSha: previous.headSha,
+          detailVerification: evalVerificationFromSession(
+            commentActivity.verification,
+          ),
+        });
+        let pending = commentUpdate.pending;
+        let addedCount = commentUpdate.added.length;
+        if (
+          verificationUpdate.change !== undefined &&
+          effectiveEvents.has('ci_failure')
+        ) {
+          const appended = appendDeduplicatedPendingEntries(
+            pending,
+            previous.delivered,
+            [
+              buildVerificationFailedTransition(
+                target.identity,
+                verificationUpdate.change,
+                detectedAt,
+                deps.language,
+              ),
+            ],
+            PR_WATCH_PENDING_CAP,
+          );
+          pending = appended.pending;
+          addedCount += appended.added.length;
+        }
+        if (
+          (previous.pending?.length ?? 0) + addedCount >
+          PR_WATCH_PENDING_CAP
+        ) {
           log(
             `PR watch: pending overflow for ${target.identity.repo}#${target.identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
           );
@@ -2377,11 +2437,27 @@ export async function observeWorkspacePrBindings(
             remarksComplete: normalizedThreads !== undefined,
           },
         };
-        if (commentUpdate.pending.length > 0) {
-          nextState.pending = commentUpdate.pending;
+        if (pending.length > 0) {
+          nextState.pending = pending;
         } else {
           delete nextState.pending;
         }
+        const nextEvalState: PrWatchEvalState = { ...baseEval };
+        if (verificationUpdate.nextVerification !== undefined) {
+          nextEvalState.verification = verificationUpdate.nextVerification;
+        } else {
+          delete nextEvalState.verification;
+        }
+        if (
+          verificationUpdate.nextVerificationFailureReportedHeadSha !==
+          undefined
+        ) {
+          nextEvalState.verificationFailureReportedHeadSha =
+            verificationUpdate.nextVerificationFailureReportedHeadSha;
+        } else {
+          delete nextEvalState.verificationFailureReportedHeadSha;
+        }
+        nextState.evalState = nextEvalState;
         if (commentActivity.reviewDecision === null) {
           delete nextState.reviewDecision;
         } else if (commentActivity.reviewDecision !== undefined) {
@@ -2389,7 +2465,7 @@ export async function observeWorkspacePrBindings(
         }
         if (commentActivity.verification === null) {
           delete nextState.verification;
-        } else {
+        } else if (commentActivity.verification !== undefined) {
           nextState.verification = { ...commentActivity.verification };
         }
         if (commentActivity.latestComment === null) {

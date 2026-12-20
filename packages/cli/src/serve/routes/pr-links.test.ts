@@ -87,19 +87,33 @@ it('forwards headSha and verification in safePrLink activity when present', () =
     headSha: 'a1b2c3d',
     updatedAt: '2026-12-19T00:05:00.000Z',
   };
+  const observedAt = '2026-12-19T00:05:00.000Z';
   const link = safePrLink(task.sessionId, {
     number: 42,
     url: 'https://github.com/o/r/pull/42',
     activity: {
-      observedAt: '2026-12-19T00:05:00.000Z',
+      observedAt,
+      commentsObservedAt: observedAt,
       headSha,
+      isDraft: false,
+      mergeStateStatus: 'clean',
+      reviewDecision: 'approved',
       checks: 'passing',
       mergeable: 'mergeable',
       verification,
     },
   });
-  expect(link?.activity?.headSha).toBe(headSha);
-  expect(link?.activity?.verification).toEqual(verification);
+  expect(link?.activity).toMatchObject({
+    headSha,
+    isDraft: false,
+    mergeStateStatus: 'clean',
+    reviewDecision: 'approved',
+    commentsObservedAt: observedAt,
+    checks: 'passing',
+    mergeable: 'mergeable',
+    unresolvedReviewThreads: 0,
+    verification,
+  });
 });
 
 describe('Verify-only links', () => {

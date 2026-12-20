@@ -687,5 +687,29 @@ describe('github-prs-filter-model', () => {
       activityNewer,
     );
     expect(activityWins?.verification?.status).toBe('passed');
+
+    // A stale session-cache count of 0 must not override the refreshed list's explicit 2.
+    const refreshedThreadsPr = makePr({
+      number: 414,
+      url: 'https://github.com/o/r/pull/414',
+      headSha: HEAD_A,
+      unresolvedReviewThreads: 2,
+    });
+    const staleSessionActivity = new Map([
+      [
+        'https://github.com/o/r/pull/414',
+        {
+          observedAt: '2026-12-19T00:01:00Z',
+          headSha: HEAD_A,
+          unresolvedReviewThreads: 0,
+        },
+      ],
+    ]);
+    const [refreshedWin] = enrichGitHubPullRequestsWithActivity(
+      [refreshedThreadsPr],
+      staleSessionActivity,
+    );
+    expect(refreshedWin?.unresolvedReviewThreads).toBe(2);
+    expect(isPrNeedsAttention(refreshedWin!)).toBe(true);
   });
 });

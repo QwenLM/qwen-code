@@ -516,6 +516,20 @@ function hasZeroUnresolvedThreads(
   );
 }
 
+export function isFleetPrVerificationBlocked(
+  item: Pick<
+    ClassifiedFleetPr,
+    'headSha' | 'activity' | 'watchEntry' | 'hasFailingVerification'
+  >,
+): boolean {
+  const effectiveHeadSha =
+    item.activity?.headSha ?? item.headSha ?? item.watchEntry?.watch.headSha;
+  return (
+    item.hasFailingVerification === true ||
+    isVerificationBlockingReadyToMerge(item.activity, effectiveHeadSha)
+  );
+}
+
 export function classifyPrDecisionBucket(input: {
   activity?: WatchFleetPrActivityInput;
   watchEntry?: IndexedAutofixPrWatch;

@@ -644,6 +644,12 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
   ) {
     return null;
   }
+  if (
+    raw.verificationFailureReportedHeadSha !== undefined &&
+    !isSafeText(raw.verificationFailureReportedHeadSha, 64)
+  ) {
+    return null;
+  }
   let verification: PrWatchEvalState['verification'];
   if (raw.verification === null) {
     verification = null;
@@ -691,6 +697,12 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
       ? { mergeQueueRemovalId: raw.mergeQueueRemovalId }
       : {}),
     ...(verification !== undefined ? { verification } : {}),
+    ...(raw.verificationFailureReportedHeadSha !== undefined
+      ? {
+          verificationFailureReportedHeadSha:
+            raw.verificationFailureReportedHeadSha,
+        }
+      : {}),
   };
 }
 

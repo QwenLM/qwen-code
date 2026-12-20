@@ -74,6 +74,9 @@ describe('detectPrTransitions verification-failed end-to-end wiring', () => {
       status: 'failed',
       headSha: 'abc1234',
     });
+    expect(persisted?.evalState?.verificationFailureReportedHeadSha).toBe(
+      'abc1234deadbeef',
+    );
 
     const repeatTick = detectPrTransitions(
       IDENTITY,

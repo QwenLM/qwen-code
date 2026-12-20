@@ -14,8 +14,10 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonWorkspaceCapability,
+  DaemonSessionPrActivity,
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
+import { mergeSameHeadPrActivity } from '../../utils/prAttention';
 import { WatchCompactRow } from '../autofixPr/WatchCompactRow';
 import { WatchRefresh } from '../autofixPr/WatchRefresh';
 import { useAutofixPrSelection } from '../autofixPr/use-autofix-pr-selection';
@@ -714,6 +716,10 @@ export function AutofixPrWatchesDialog({
       cwd: string;
     }> = [];
     const catalogStateByCanonicalKey = new Map<string, string>();
+    const catalogActivityByCanonicalKey = new Map<
+      string,
+      DaemonSessionPrActivity
+    >();
     const catalogHeadByCanonicalKey = new Map<string, string>();
     const catalogCwds = new Set<string>();
     for (const ws of operable) {
@@ -729,8 +735,19 @@ export function AutofixPrWatchesDialog({
           catalogSessions.push({ session, cwd });
           for (const pr of session.prs ?? []) {
             const prKey = normalizePrUrlKey(pr.url);
-            if (!prKey || !pr.state) continue;
-            catalogStateByCanonicalKey.set(canonicalKey(prKey), pr.state);
+            if (!prKey) continue;
+            const canonicalPrKey = canonicalKey(prKey);
+            if (pr.activity) {
+              catalogActivityByCanonicalKey.set(
+                canonicalPrKey,
+                mergeSameHeadPrActivity(
+                  pr.activity,
+                  catalogActivityByCanonicalKey.get(canonicalPrKey),
+                ) ?? pr.activity,
+              );
+            }
+            if (!pr.state) continue;
+            catalogStateByCanonicalKey.set(canonicalPrKey, pr.state);
           }
         }
       }
@@ -785,7 +802,10 @@ export function AutofixPrWatchesDialog({
         continue;
       }
 
-      const activity = primaryRow?.activity ?? latestActivity(fleetLinks);
+      const activity = mergeSameHeadPrActivity(
+        primaryRow?.activity ?? latestActivity(fleetLinks),
+        catalogActivityByCanonicalKey.get(canonicalPrKey),
+      );
       const watchEntry = findPrKeyedEntry(watchIndex, prKey);
       const headSha =
         activity?.headSha ??
@@ -1336,6 +1356,7 @@ export function AutofixPrWatchesDialog({
     visibleClassified: [...firstCard.values()].flatMap(
       (c) => c.classified ?? [],
     ),
+    allClassified: classifiedFleet,
     watchSelectedTargets: selection.selectedTargets,
     decisionFilter,
     disabled:
@@ -1404,6 +1425,11 @@ export function AutofixPrWatchesDialog({
           key={renderKey}
           kind="link-only"
           group={card.group}
+          activity={
+            card.classified?.activity?.observedAt
+              ? (card.classified.activity as DaemonSessionPrActivity)
+              : undefined
+          }
           onOpenSession={onOpenSession}
           badges={badges}
           action={action}
@@ -1804,6 +1830,7 @@ export function AutofixPrWatchesDialog({
       <WatchFleetBatchMergeDialog
         targets={batchMerge.dialogTargets}
         client={client}
+        liveClassifiedByKey={batchMerge.liveClassifiedByKey}
         onClose={batchMerge.closeDialog}
       />
     </div>

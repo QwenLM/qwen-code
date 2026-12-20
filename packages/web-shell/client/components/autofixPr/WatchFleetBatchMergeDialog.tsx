@@ -19,10 +19,12 @@ import {
   XCircleIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { matchesHexShaPrefix } from '../../utils/prAttention';
 import { DialogShell } from '../dialogs/DialogShell';
 import { Button } from '../ui/button';
 import {
   createWorkspaceBatchMergeClient,
+  getFleetPrBatchMergeBlockReason,
   isMergeableFleetPr,
   runWatchFleetBatchMerge,
   selectFailedBatchMergeTargets,
@@ -42,6 +44,8 @@ export interface WatchFleetBatchMergeDialogProps {
   targets: readonly BatchMergeTarget[] | null;
   client?: Pick<DaemonClient, 'workspaceJsonRequest'> | null;
   mergeClient?: BatchMergeClient;
+  /** Latest fleet classification keyed by prKey; re-checked before every write. */
+  liveClassifiedByKey?: ReadonlyMap<string, ClassifiedFleetPr>;
   onClose: (didMutate: boolean) => void;
 }
 
@@ -107,6 +111,7 @@ export function WatchFleetBatchMergeDialog({
   targets,
   client,
   mergeClient,
+  liveClassifiedByKey,
   onClose,
 }: WatchFleetBatchMergeDialogProps) {
   const { t } = useI18n();
@@ -119,6 +124,8 @@ export function WatchFleetBatchMergeDialog({
   const runningRef = useRef(false);
   const runIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const liveClassifiedRef = useRef(liveClassifiedByKey);
+  liveClassifiedRef.current = liveClassifiedByKey;
 
   const effectiveClient = useMemo<BatchMergeClient | null>(() => {
     if (mergeClient) return mergeClient;
@@ -204,6 +211,25 @@ export function WatchFleetBatchMergeDialog({
         method,
         allowAutoMergeFallback,
         signal: controller.signal,
+        resolveBlockingReason: (target) => {
+          const liveMap = liveClassifiedRef.current;
+          if (!liveMap) return undefined;
+          const item = liveMap.get(target.prKey);
+          const blockReason = getFleetPrBatchMergeBlockReason(item);
+          if (blockReason) return blockReason;
+          const liveHead =
+            item?.headSha ??
+            item?.activity?.headSha ??
+            item?.watchEntry?.watch.headSha;
+          if (
+            target.expectedHeadSha &&
+            liveHead &&
+            !matchesHexShaPrefix(target.expectedHeadSha, liveHead)
+          ) {
+            return 'HEAD SHA changed while the confirmation dialog was open';
+          }
+          return undefined;
+        },
         onItemUpdate: (_index, updated) => {
           if (!mountedRef.current || runIdRef.current !== runId) return;
           const slot = indexByKey.get(updated.target.prKey);
