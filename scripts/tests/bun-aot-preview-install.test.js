@@ -135,8 +135,8 @@ function buildArchive(
   return archivePath;
 }
 
-function runInstaller(args, envOverrides = {}) {
-  const result = spawnSync('sh', [installer, ...args], {
+function runShell(argv, envOverrides = {}) {
+  const result = spawnSync('sh', argv, {
     encoding: 'utf8',
     timeout: 15_000,
     env: {
@@ -149,6 +149,21 @@ function runInstaller(args, envOverrides = {}) {
   assert.equal(result.error, undefined, String(result.error));
   assert.equal(result.signal, null, result.stderr);
   return result;
+}
+
+function runInstaller(args, envOverrides = {}) {
+  return runShell([installer, ...args], envOverrides);
+}
+
+// The installer prints the commands a user is meant to copy, so the cases below
+// run those lines verbatim instead of re-deriving their arguments.
+function runPrinted(stdout, prefix, suffix = '', envOverrides = {}) {
+  const line = stdout.split('\n').find((l) => l.startsWith(prefix));
+  assert.ok(line, `installer printed no "${prefix}" command`);
+  return runShell(
+    ['-c', `${line.slice(prefix.length)}${suffix}`],
+    envOverrides,
+  );
 }
 
 // The installer only ever activates a build for the platform it runs on, so
@@ -220,33 +235,26 @@ describe.skipIf(process.platform === 'win32' || !supportsHostTarget)(
         { HOME: home },
       );
       expect(installB.status, installB.stderr).toBe(0);
-      expect(installB.stdout).toContain('--rollback');
-      expect(
-        execFileSync(
-          path.join(installDir, 'qwen-code/bin/qwen'),
-          ['--version'],
-          {
-            encoding: 'utf8',
-          },
-        ).trim(),
-      ).toBe('0.30.9-preview.0');
       expect(existsSync(path.join(installDir, 'qwen-code.previous'))).toBe(
         true,
       );
+      // A spaced prefix is a supported install location, so the commands the
+      // installer prints have to survive being pasted into a shell.
+      expect(
+        runPrinted(installB.stdout, 'run: ', ' --version', {
+          HOME: home,
+        }).stdout.trim(),
+      ).toBe('0.30.9-preview.0');
 
-      const rolledBack = runInstaller(['--rollback', '--dir', installDir], {
+      const rolledBack = runPrinted(installB.stdout, 'rollback: ', '', {
         HOME: home,
       });
       expect(rolledBack.status, rolledBack.stderr).toBe(0);
       expect(rolledBack.stdout).toContain('0.30.8-preview.0');
       expect(
-        execFileSync(
-          path.join(installDir, 'qwen-code/bin/qwen'),
-          ['--version'],
-          {
-            encoding: 'utf8',
-          },
-        ).trim(),
+        runPrinted(rolledBack.stdout, 'run: ', ' --version', {
+          HOME: home,
+        }).stdout.trim(),
       ).toBe('0.30.8-preview.0');
 
       expect(tree(home)).toEqual(beforeHome);

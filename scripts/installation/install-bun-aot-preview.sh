@@ -299,7 +299,7 @@ if [ "${rollback}" -eq 1 ]; then
     trap 'exit 143' TERM
     rm -rf "${stage}/replaced"
     printf 'rolled back: %s/qwen-code (version %s)\n' "${dir}" "${m_version}"
-    printf 'run: %s/qwen-code/bin/qwen\n' "${dir}"
+    printf "run: '%s/qwen-code/bin/qwen'\n" "${dir}"
     exit 0
 fi
 
@@ -430,6 +430,7 @@ if ! mv "${stage}/qwen-code" "${dir}/"; then
     fi
     fail "failed to activate AOT preview"
 fi
+snapshot_stale=""
 if [ -d "${stage}/previous" ]; then
     # The snapshot being replaced was already superseded; only this move
     # decides whether --rollback has anything to restore.
@@ -437,13 +438,14 @@ if [ -d "${stage}/previous" ]; then
     if [ -e "${dir}/qwen-code.previous" ] ||
         ! mv "${stage}/previous" "${dir}/qwen-code.previous"; then
         printf 'warning: could not preserve the previous build at %s/qwen-code.previous; it stays at %s/previous\n' "${dir}" "${stage}" >&2
+        snapshot_stale=1
     fi
 fi
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 printf 'installed: %s/qwen-code (version %s)\n' "${dir}" "${m_version}"
-printf 'run: %s/qwen-code/bin/qwen\n' "${dir}"
-if [ -d "${dir}/qwen-code.previous" ]; then
-    printf 'rollback: %s --rollback --dir %s\n' "$0" "${dir}"
+printf "run: '%s/qwen-code/bin/qwen'\n" "${dir}"
+if [ -d "${dir}/qwen-code.previous" ] && [ -z "${snapshot_stale}" ]; then
+    printf "rollback: '%s' --rollback --dir '%s'\n" "$0" "${dir}"
 fi
