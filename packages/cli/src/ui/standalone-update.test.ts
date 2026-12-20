@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { PassThrough } from 'node:stream';
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import archiver from 'archiver';
 import * as tar from 'tar';
 import {
@@ -64,16 +64,30 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-// Records every spawned command; each call still delegates to the real spawn.
+// Records every launched command, whichever entry point launches it; each call
+// still delegates to the real function.
 const spawnedCommands = vi.hoisted(() => [] as string[]);
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
+  const record = <F extends (...args: never[]) => unknown>(launch: F): F => {
+    const recorded = (...args: Parameters<F>) => {
+      spawnedCommands.push(String(args[0]));
+      return launch(...args);
+    };
+    // Keeps util.promisify.custom, which exec and execFile define.
+    return Object.defineProperties(
+      recorded,
+      Object.getOwnPropertyDescriptors(launch),
+    ) as unknown as F;
+  };
   return {
     ...actual,
-    spawn: (...args: Parameters<typeof actual.spawn>) => {
-      spawnedCommands.push(args[0]);
-      return actual.spawn(...args);
-    },
+    spawn: record(actual.spawn),
+    spawnSync: record(actual.spawnSync),
+    exec: record(actual.exec),
+    execSync: record(actual.execSync),
+    execFile: record(actual.execFile),
+    execFileSync: record(actual.execFileSync),
   };
 });
 
@@ -2148,6 +2162,19 @@ describe('standalone-update', () => {
       });
     }
 
+    function powerShellCommands() {
+      return spawnedCommands.filter((command) => /powershell/i.test(command));
+    }
+
+    it('records commands launched through execFile', async () => {
+      // No such program exists, so nothing runs on any platform.
+      const command = 'qwen-test-missing-powershell';
+      await new Promise<void>((resolve) => {
+        execFile(command, () => resolve());
+      });
+      expect(powerShellCommands()).toEqual([command]);
+    });
+
     it('extracts the release zip without spawning PowerShell', async () => {
       serveZip(
         await zip({
@@ -2167,7 +2194,7 @@ describe('standalone-update', () => {
       ).rejects.toThrow(
         /Smoke test failed: (?:CLI entry not found at|cli\.js not found)/,
       );
-      expect(spawnedCommands).not.toContain('powershell.exe');
+      expect(powerShellCommands()).toEqual([]);
     });
 
     it('rejects a zip entry that escapes the extraction directory', async () => {
@@ -2191,7 +2218,7 @@ describe('standalone-update', () => {
         performStandaloneUpdate(standaloneDir, '1.2.3'),
       ).rejects.toThrow('../evil');
       expect(fs.existsSync(path.join(tempDir, 'evil'))).toBe(false);
-      expect(spawnedCommands).not.toContain('powershell.exe');
+      expect(powerShellCommands()).toEqual([]);
     });
   });
 
