@@ -72,6 +72,8 @@ public class ManagedAgentProperties
     private final Harness harness = new Harness();
     private final SessionStore sessionStore = new SessionStore();
     private final ClientFiles clientFiles = new ClientFiles();
+    @org.springframework.boot.context.properties.NestedConfigurationProperty
+    private final PersonalWorkerSettings personalWorker = new PersonalWorkerSettings();
     private final Memory memory = new Memory();
     private final ToolPublication toolPublication = new ToolPublication();
     private final SessionResources sessionResources = new SessionResources();

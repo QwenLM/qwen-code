@@ -43,19 +43,26 @@
           {
             "name": "Acp-Connection-Id",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Acp-Session-Id",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
-              "schema": { "type": "object", "required": ["jsonrpc"] }
+              "schema": {
+                "type": "object",
+                "required": ["jsonrpc"]
+              }
             }
           }
         },
@@ -63,10 +70,18 @@
           "200": {
             "description": "ACP v1 initialization result.",
             "headers": {
-              "Acp-Connection-Id": { "schema": { "type": "string" } }
+              "Acp-Connection-Id": {
+                "schema": {
+                  "type": "string"
+                }
+              }
             },
             "content": {
-              "application/json": { "schema": { "type": "object" } }
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
             }
           },
           "202": {
@@ -75,22 +90,30 @@
           "400": {
             "description": "Invalid JSON-RPC envelope, missing Acp-Connection-Id, unknown method, or invalid parameters."
           },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "description": "The ACP connection or bound Session was not found."
           },
           "409": {
             "description": "A prompt or control request is already in progress."
           },
-          "410": { "description": "The bound Session stream is closed." },
+          "410": {
+            "description": "The bound Session stream is closed."
+          },
           "413": {
             "description": "The ACP message exceeds the 10 MiB body limit."
           },
           "429": {
             "description": "The ACP connection has reached its Session limit."
           },
-          "501": { "description": "JSON-RPC batch arrays are not supported." },
+          "501": {
+            "description": "JSON-RPC batch arrays are not supported."
+          },
           "503": {
             "description": "ACP connection capacity reached (includes Retry-After)."
           }
@@ -106,31 +129,51 @@
             "name": "Acp-Connection-Id",
             "in": "header",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Acp-Session-Id",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           },
           {
             "name": "Last-Event-ID",
             "in": "header",
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "ACP message stream.",
             "content": {
-              "text/event-stream": { "schema": { "type": "string" } }
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
             }
           },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "description": "Concurrent stream attachment conflict." },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "description": "Concurrent stream attachment conflict."
+          },
           "410": {
             "description": "The requested Last-Event-ID is outside the replay buffer."
           }
@@ -146,15 +189,27 @@
             "name": "Acp-Connection-Id",
             "in": "header",
             "required": true,
-            "schema": { "type": "string" }
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "202": { "description": "Connection released." },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" }
+          "202": {
+            "description": "Connection released."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
         }
       }
     },
@@ -201,11 +256,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -259,11 +314,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -309,14 +364,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -517,14 +572,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -558,14 +613,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -612,14 +667,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -684,14 +739,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/CursorExpired"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -842,11 +897,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/MessageProjectionChanged"
@@ -1089,16 +1144,6 @@
               }
             }
           },
-          "503": {
-            "description": "Resource temporarily unavailable.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
           "410": {
             "description": "Reserved for future retention support; O3 does not expire retained representations.",
             "content": {
@@ -1149,6 +1194,16 @@
               "Retry-After": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Resource temporarily unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -1304,13 +1359,27 @@
               }
             }
           },
-          "400": { "$ref": "#/components/responses/BadRequest" },
-          "401": { "$ref": "#/components/responses/Unauthorized" },
-          "403": { "$ref": "#/components/responses/Forbidden" },
-          "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/Conflict" },
-          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
-          "503": { "$ref": "#/components/responses/Unavailable" }
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
         }
       }
     },
@@ -1488,17 +1557,17 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "413": {
-            "$ref": "#/components/responses/MessagePageTooLarge"
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/MessageProjectionChanged"
+          },
+          "413": {
+            "$ref": "#/components/responses/MessagePageTooLarge"
           },
           "503": {
             "$ref": "#/components/responses/MessageProjectionPending"
@@ -1544,11 +1613,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1649,14 +1718,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1702,14 +1771,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -1763,11 +1832,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -1981,11 +2050,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -2028,14 +2097,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -2073,11 +2142,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2117,14 +2186,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2159,15 +2228,15 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound",
             "description": "Unknown or unreadable Session (session_not_found), or unknown Action (action_not_found)."
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         },
         "parameters": [
@@ -2221,15 +2290,15 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound",
             "description": "Unknown or unreadable Session (session_not_found), or unknown Action (action_not_found)."
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         },
         "description": "Serves Hosted permission and structured question Actions. Question answers preserve the original question and option IDs, allow one to four answers, and are bounded to 32 KiB of canonical UTF-8 JSON. vote_recorded remains planned. Reads follow Session authorization; the Session's recorded owner or any caller holding OPERATOR on the bound Workspace may respond; a Shell Session's Actions may be answered only by its recorded owner (an unbound Session with no recorded creator and no recorded create command answers to any caller in its tenant, matching its read ACL; a bound Session without an owner record answers through the create-command actor recorded for it, or through the Workspace role arm). Responses are durable operations, reconciled against the original journal decision."
@@ -2265,6 +2334,10 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "Responding requires the Session's recorded owner or a Workspace OPERATOR (action_forbidden); a Shell Session's Actions may be answered only by its recorded owner. An unbound Session with no recorded creator and no recorded create command (anonymous open-mode creation, or an unbound Session created before the V40 migration that also has no Workspace creation record) answers to any caller in its tenant, matching its read ACL; a bound Session with no recorded owner answers through the create-command actor recorded for it, or through the Workspace role arm. The tenant filter's 403 actor_scope_mismatch also applies on this route."
+          },
           "404": {
             "$ref": "#/components/responses/NotFound",
             "description": "Unknown or unreadable Session (session_not_found), or unknown Action (action_not_found)."
@@ -2272,10 +2345,6 @@
           "409": {
             "$ref": "#/components/responses/Conflict",
             "description": "Idempotency conflict, a non-active Session (session_inactive), or an ended Action (action_expired, action_cancelled, action_already_resolved). An existing matching response replays before the Session-state check."
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden",
-            "description": "Responding requires the Session's recorded owner or a Workspace OPERATOR (action_forbidden); a Shell Session's Actions may be answered only by its recorded owner. An unbound Session with no recorded creator and no recorded create command (anonymous open-mode creation, or an unbound Session created before the V40 migration that also has no Workspace creation record) answers to any caller in its tenant, matching its read ACL; a bound Session with no recorded owner answers through the create-command actor recorded for it, or through the Workspace role arm. The tenant filter's 403 actor_scope_mismatch also applies on this route."
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2327,14 +2396,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         },
         "parameters": [
@@ -2372,14 +2441,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         },
         "parameters": [
@@ -2427,14 +2496,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -2461,15 +2530,15 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound",
             "description": "Unknown or unreadable Session (session_not_found), or unknown Action (action_not_found)."
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2510,15 +2579,15 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound",
             "description": "Unknown or unreadable Session (session_not_found), or unknown Action (action_not_found)."
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2559,6 +2628,10 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden",
+            "description": "Responding requires the Session's recorded owner or a Workspace OPERATOR (action_forbidden); a Shell Session's Actions may be answered only by its recorded owner. An unbound Session with no recorded creator and no recorded create command (anonymous open-mode creation, or an unbound Session created before the V40 migration that also has no Workspace creation record) answers to any caller in its tenant, matching its read ACL; a bound Session with no recorded owner answers through the create-command actor recorded for it, or through the Workspace role arm. The tenant filter's 403 actor_scope_mismatch also applies on this route."
+          },
           "404": {
             "$ref": "#/components/responses/NotFound",
             "description": "Unknown or unreadable Session (session_not_found), or unknown Action (action_not_found)."
@@ -2566,10 +2639,6 @@
           "409": {
             "$ref": "#/components/responses/Conflict",
             "description": "Idempotency conflict, a non-active Session (session_inactive), or an ended Action (action_expired, action_cancelled, action_already_resolved). An existing matching response replays before the Session-state check."
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden",
-            "description": "Responding requires the Session's recorded owner or a Workspace OPERATOR (action_forbidden); a Shell Session's Actions may be answered only by its recorded owner. An unbound Session with no recorded creator and no recorded create command (anonymous open-mode creation, or an unbound Session created before the V40 migration that also has no Workspace creation record) answers to any caller in its tenant, matching its read ACL; a bound Session with no recorded owner answers through the create-command actor recorded for it, or through the Workspace role arm. The tenant filter's 403 actor_scope_mismatch also applies on this route."
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2610,14 +2679,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2658,14 +2727,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2706,14 +2775,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2765,11 +2834,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -2940,14 +3009,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           }
         },
         "parameters": [
@@ -3119,14 +3188,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -3219,11 +3288,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3249,17 +3318,17 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "400": {
-            "$ref": "#/components/responses/BadRequest"
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -3328,11 +3397,11 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         },
         "parameters": [
@@ -3423,14 +3492,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -3473,11 +3542,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -3523,14 +3592,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -3572,14 +3641,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
@@ -3630,11 +3699,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       },
@@ -3670,14 +3739,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
@@ -4210,14 +4279,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -4277,11 +4346,11 @@
           "400": {
             "$ref": "#/components/responses/BadRequest"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -4319,17 +4388,17 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "413": {
-            "$ref": "#/components/responses/PayloadTooLarge"
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
           }
         }
       }
@@ -5094,6 +5163,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
@@ -5106,9 +5178,6 @@
                 }
               }
             }
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
           }
         },
         "requestBody": {
@@ -5166,14 +5235,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -5214,14 +5283,14 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
           },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
@@ -5664,11 +5733,11 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "requestBody": {
@@ -5715,11 +5784,11 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "requestBody": {
@@ -5766,11 +5835,11 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "requestBody": {
@@ -5817,17 +5886,17 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "413": {
-            "$ref": "#/components/responses/MessagePageTooLarge"
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/MessageProjectionChanged"
+          },
+          "413": {
+            "$ref": "#/components/responses/MessagePageTooLarge"
           },
           "503": {
             "$ref": "#/components/responses/MessageProjectionPending"
@@ -7551,9 +7620,6 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "413": {
             "description": "The upload exceeds the 8 MiB binary limit.",
             "content": {
@@ -7573,6 +7639,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -8061,17 +8130,17 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "413": {
-            "$ref": "#/components/responses/MessagePageTooLarge"
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "409": {
             "$ref": "#/components/responses/MessageProjectionChanged"
+          },
+          "413": {
+            "$ref": "#/components/responses/MessagePageTooLarge"
           },
           "503": {
             "$ref": "#/components/responses/MessageProjectionPending"
@@ -8115,11 +8184,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       },
@@ -8145,11 +8214,11 @@
           "401": {
             "$ref": "#/components/responses/Unauthorized"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -8306,7 +8375,10 @@
             "name": "include_children",
             "in": "query",
             "required": false,
-            "schema": { "type": "boolean", "default": false }
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ]
       }
@@ -8637,7 +8709,10 @@
             "name": "include_children",
             "in": "query",
             "required": false,
-            "schema": { "type": "boolean", "default": false }
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
           }
         ]
       }
@@ -9030,9 +9105,6 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "415": {
             "description": "Package imports require unencoded application/octet-stream bytes.",
             "content": {
@@ -9042,6 +9114,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "parameters": [
@@ -9128,9 +9203,6 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "415": {
             "description": "Package imports require unencoded application/octet-stream bytes.",
             "content": {
@@ -9140,6 +9212,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "parameters": [
@@ -9303,9 +9378,6 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "415": {
             "description": "Inspection queries require application/json.",
             "content": {
@@ -9315,6 +9387,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "requestBody": {
@@ -9576,9 +9651,6 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "415": {
             "description": "Package imports require unencoded application/octet-stream bytes.",
             "content": {
@@ -9588,6 +9660,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "parameters": [
@@ -9662,9 +9737,6 @@
           "413": {
             "$ref": "#/components/responses/PayloadTooLarge"
           },
-          "503": {
-            "$ref": "#/components/responses/Unavailable"
-          },
           "415": {
             "description": "Package imports require unencoded application/octet-stream bytes.",
             "content": {
@@ -9674,6 +9746,9 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         },
         "parameters": [
@@ -10861,6 +10936,905 @@
                 "$ref": "#/components/schemas/WebShellSideQueryGetRequest"
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/agents/personal-workers": {
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "listPersonalWorkers",
+        "description": "Lists Personal NAT Worker devices owned by the authenticated actor.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "includeRevoked",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lists Personal NAT Worker devices owned by the authenticated actor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerNodeList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/agents/personal-workers/{nodeId}": {
+      "get": {
+        "tags": ["Public Resources"],
+        "operationId": "getPersonalWorker",
+        "description": "Gets one Personal NAT Worker device owned by the authenticated actor.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "nodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Gets one Personal NAT Worker device owned by the authenticated actor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "patch": {
+        "tags": ["Public Resources"],
+        "operationId": "renamePersonalWorker",
+        "description": "Renames a Personal NAT Worker device owned by the authenticated actor.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "nodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalWorkerRenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renames a Personal NAT Worker device owned by the authenticated actor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Public Resources"],
+        "operationId": "revokePersonalWorker",
+        "description": "Revokes a Personal NAT Worker device owned by the authenticated actor.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "nodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Revokes a Personal NAT Worker device owned by the authenticated actor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/agents/personal-workers/pairings/approve": {
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "approvePersonalWorkerPairing",
+        "description": "Approves a pending Personal NAT Worker Device Flow pairing code.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalWorkerPairingActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Approves a pending Personal NAT Worker Device Flow pairing code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerPairing"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/agents/personal-workers/pairings/deny": {
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "denyPersonalWorkerPairing",
+        "description": "Denies a pending Personal NAT Worker Device Flow pairing code.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalWorkerPairingActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Denies a pending Personal NAT Worker Device Flow pairing code.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerStatusResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/agents/personal-workers/enrollment-tokens": {
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "createPersonalWorkerEnrollmentToken",
+        "description": "Creates a one-time enrollment token for enrolling a headless Personal NAT Worker.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalWorkerEnrollmentTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Creates a one-time enrollment token for enrolling a headless Personal NAT Worker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerEnrollmentToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/agents/personal-workers/{nodeId}/check-directory": {
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "checkPersonalWorkerDirectory",
+        "description": "Probes a local directory on an online Personal NAT Worker.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "nodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalWorkerDirectoryCheckRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Probes a local directory on an online Personal NAT Worker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerDirectoryProbe"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/v1/agents/personal-workers/{nodeId}/workspaces": {
+      "post": {
+        "tags": ["Public Resources"],
+        "operationId": "registerPersonalWorkerWorkspace",
+        "description": "Registers an authorized local directory on a Personal NAT Worker as a private Workspace.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "nodeId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalWorkerWorkspaceRegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Registers an authorized local directory on a Personal NAT Worker as a private Workspace.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerRegisteredWorkspace"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/personal-workers/list": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellListPersonalWorkers",
+        "description": "Lists Personal NAT Worker devices owned by the authenticated Web Shell actor.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellPersonalWorkerListRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Lists Personal NAT Worker devices owned by the authenticated Web Shell actor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerNodeList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/personal-workers/get": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellGetPersonalWorker",
+        "description": "Gets one Personal NAT Worker device owned by the authenticated Web Shell actor.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellPersonalWorkerNodeIdRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Gets one Personal NAT Worker device owned by the authenticated Web Shell actor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/personal-workers/update": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellUpdatePersonalWorker",
+        "description": "Renames a Personal NAT Worker device owned by the authenticated Web Shell actor.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellPersonalWorkerUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Renames a Personal NAT Worker device owned by the authenticated Web Shell actor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/personal-workers/revoke": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRevokePersonalWorker",
+        "description": "Revokes a Personal NAT Worker device owned by the authenticated Web Shell actor.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellPersonalWorkerNodeIdRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Revokes a Personal NAT Worker device owned by the authenticated Web Shell actor.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerNode"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/personal-workers/pairings/approve": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellApprovePersonalWorkerPairing",
+        "description": "Approves a pending Device Flow pairing code from Web Shell.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalWorkerPairingActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Approves a pending Device Flow pairing code from Web Shell.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerPairing"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/personal-workers/pairings/deny": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellDenyPersonalWorkerPairing",
+        "description": "Denies a pending Device Flow pairing code from Web Shell.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalWorkerPairingActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Denies a pending Device Flow pairing code from Web Shell.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerStatusResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/personal-workers/enrollment-tokens/create": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellCreatePersonalWorkerEnrollmentToken",
+        "description": "Mints a one-time enrollment token for enrolling a Personal NAT Worker from Web Shell.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalWorkerEnrollmentTokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Mints a one-time enrollment token for enrolling a Personal NAT Worker from Web Shell.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerEnrollmentToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/personal-workers/check-directory": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellCheckPersonalWorkerDirectory",
+        "description": "Probes a local directory on a Personal NAT Worker from Web Shell.",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellPersonalWorkerDirectoryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Probes a local directory on a Personal NAT Worker from Web Shell.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerDirectoryProbe"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/personal-workers/workspaces/register": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellRegisterPersonalWorkerWorkspace",
+        "description": "Registers an authorized local directory on a Personal NAT Worker as a private Workspace from Web Shell.",
+        "x-qwen-implementation-status": "implemented",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellPersonalWorkerWorkspaceRegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Registers an authorized local directory on a Personal NAT Worker as a private Workspace from Web Shell.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalWorkerRegisteredWorkspace"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
           }
         }
       }
@@ -12428,7 +13402,11 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
-          "command": { "type": "string", "minLength": 1, "maxLength": 8192 }
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8192
+          }
         }
       },
       "UserShellCommandResult": {
@@ -12445,14 +13423,32 @@
           "aborted"
         ],
         "properties": {
-          "sessionId": { "type": "string" },
-          "executionId": { "type": "string" },
-          "command": { "type": "string" },
-          "output": { "type": "string", "maxLength": 8192 },
-          "exitCode": { "type": "integer", "format": "int32" },
-          "truncated": { "type": "boolean" },
-          "timedOut": { "type": "boolean" },
-          "aborted": { "type": "boolean" }
+          "sessionId": {
+            "type": "string"
+          },
+          "executionId": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "output": {
+            "type": "string",
+            "maxLength": 8192
+          },
+          "exitCode": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "timedOut": {
+            "type": "boolean"
+          },
+          "aborted": {
+            "type": "boolean"
+          }
         }
       },
       "WebShellTerminalTicketRequest": {
@@ -19952,8 +20948,14 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
-          "operationId": { "type": "string", "maxLength": 128 },
-          "state": { "type": "string", "enum": ["pending", "settled"] },
+          "operationId": {
+            "type": "string",
+            "maxLength": 128
+          },
+          "state": {
+            "type": "string",
+            "enum": ["pending", "settled"]
+          },
           "reference": {
             "$ref": "#/components/schemas/ManagedExtensionSourceReference"
           },
@@ -21568,12 +22570,33 @@
           "latencyMs"
         ],
         "properties": {
-          "id": { "type": "string" },
-          "taskId": { "type": "string" },
-          "sessionId": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
-          "name": { "type": "string" },
-          "type": { "type": "string", "enum": ["child_agent", "workflow"] },
-          "depth": { "type": "integer", "minimum": 1 },
+          "id": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["child_agent", "workflow"]
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 1
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
@@ -21605,16 +22628,28 @@
           "truncated"
         ],
         "properties": {
-          "scope": { "type": "string", "const": "subtree" },
+          "scope": {
+            "type": "string",
+            "const": "subtree"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "coverageReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "statistics": {
             "anyOf": [
-              { "$ref": "#/components/schemas/ManagedModelStatisticsSnapshot" },
-              { "type": "null" }
+              {
+                "$ref": "#/components/schemas/ManagedModelStatisticsSnapshot"
+              },
+              {
+                "type": "null"
+              }
             ]
           },
           "sources": {
@@ -21628,8 +22663,13 @@
             "minimum": 0,
             "maximum": 64
           },
-          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
-          "truncated": { "type": "boolean" }
+          "childSessionsOmitted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedDiagnosticStats": {
@@ -22283,7 +23323,10 @@
         "additionalProperties": false,
         "required": ["sessionId"],
         "properties": {
-          "sessionId": { "type": "string", "format": "uuid" },
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
           "includeChildren": {
             "type": ["boolean", "null"],
             "default": false,
@@ -22824,8 +23867,12 @@
           "timingComplete"
         ],
         "properties": {
-          "key": { "type": "string" },
-          "name": { "type": "string" },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
           "count": {
             "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
           },
@@ -22847,7 +23894,9 @@
           "overlapMs": {
             "$ref": "#/components/schemas/ManagedDiagnosticDecimalCounter"
           },
-          "timingComplete": { "type": "boolean" }
+          "timingComplete": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedDiagnosticActivityRollup": {
@@ -22869,12 +23918,20 @@
           "truncated"
         ],
         "properties": {
-          "scope": { "type": "string", "const": "subtree" },
+          "scope": {
+            "type": "string",
+            "const": "subtree"
+          },
           "availability": {
             "type": "string",
             "enum": ["available", "partial", "not_recorded", "unsupported"]
           },
-          "coverageReasons": { "type": "array", "items": { "type": "string" } },
+          "coverageReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "tools": {
             "type": "array",
             "maxItems": 64,
@@ -22908,8 +23965,13 @@
             "minimum": 0,
             "maximum": 64
           },
-          "childSessionsOmitted": { "type": "integer", "minimum": 0 },
-          "truncated": { "type": "boolean" }
+          "childSessionsOmitted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "truncated": {
+            "type": "boolean"
+          }
         }
       },
       "ManagedDiagnosticActivityStats": {
@@ -25070,6 +26132,309 @@
           "expected_main_input_boundary": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "PersonalWorkerNode": {
+        "type": "object",
+        "required": [
+          "nodeId",
+          "displayName",
+          "state",
+          "onlineState",
+          "protocolVersion",
+          "clientVersion",
+          "platform",
+          "capabilities",
+          "allowedRoots",
+          "connectedAt",
+          "lastHeartbeatAt",
+          "revokedAt",
+          "createdAt"
+        ],
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "onlineState": {
+            "type": "string"
+          },
+          "protocolVersion": {
+            "type": "integer"
+          },
+          "clientVersion": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowedRoots": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "connectedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "lastHeartbeatAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "revokedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "createdAt": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PersonalWorkerNodeList": {
+        "type": "object",
+        "required": ["nodes"],
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonalWorkerNode"
+            }
+          }
+        }
+      },
+      "PersonalWorkerRenameRequest": {
+        "type": "object",
+        "properties": {
+          "displayName": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalWorkerPairingActionRequest": {
+        "type": "object",
+        "required": ["userCode"],
+        "properties": {
+          "userCode": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalWorkerPairing": {
+        "type": "object",
+        "required": [
+          "pairingId",
+          "displayName",
+          "platform",
+          "clientVersion",
+          "state",
+          "expiresAt"
+        ],
+        "properties": {
+          "pairingId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          },
+          "clientVersion": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PersonalWorkerStatusResult": {
+        "type": "object",
+        "required": ["status"],
+        "properties": {
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalWorkerEnrollmentTokenRequest": {
+        "type": "object",
+        "properties": {
+          "displayName": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalWorkerEnrollmentToken": {
+        "type": "object",
+        "required": [
+          "pairingId",
+          "enrollmentToken",
+          "displayName",
+          "expiresAt"
+        ],
+        "properties": {
+          "pairingId": {
+            "type": "string"
+          },
+          "enrollmentToken": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "PersonalWorkerDirectoryCheckRequest": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalWorkerDirectoryProbe": {
+        "type": "object",
+        "required": ["exists", "isDirectory", "allowed"],
+        "properties": {
+          "exists": {
+            "type": "boolean"
+          },
+          "isDirectory": {
+            "type": "boolean"
+          },
+          "allowed": {
+            "type": "boolean"
+          },
+          "canonicalPath": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalWorkerWorkspaceRegisterRequest": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          }
+        }
+      },
+      "PersonalWorkerRegisteredWorkspace": {
+        "type": "object",
+        "required": [
+          "workspaceId",
+          "storageId",
+          "nodeId",
+          "canonicalRoot",
+          "displayName",
+          "created"
+        ],
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "storageId": {
+            "type": "string"
+          },
+          "nodeId": {
+            "type": "string"
+          },
+          "canonicalRoot": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "created": {
+            "type": "boolean"
+          }
+        }
+      },
+      "WebShellPersonalWorkerListRequest": {
+        "type": "object",
+        "properties": {
+          "includeRevoked": {
+            "type": "boolean"
+          }
+        }
+      },
+      "WebShellPersonalWorkerNodeIdRequest": {
+        "type": "object",
+        "required": ["nodeId"],
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          }
+        }
+      },
+      "WebShellPersonalWorkerUpdateRequest": {
+        "type": "object",
+        "required": ["nodeId"],
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
+          }
+        }
+      },
+      "WebShellPersonalWorkerDirectoryRequest": {
+        "type": "object",
+        "required": ["nodeId", "path"],
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      },
+      "WebShellPersonalWorkerWorkspaceRegisterRequest": {
+        "type": "object",
+        "required": ["nodeId", "path"],
+        "properties": {
+          "nodeId": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "displayName": {
+            "type": "string"
           }
         }
       }

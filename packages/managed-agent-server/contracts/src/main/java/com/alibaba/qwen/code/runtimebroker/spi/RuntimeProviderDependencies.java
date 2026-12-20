@@ -17,4 +17,8 @@ public interface RuntimeProviderDependencies {
     public default SshRuntimeAccess ssh() {
         throw new IllegalStateException("SSH Workspace access is unavailable");
     }
+
+    public default PersonalWorkerRelayPort personalWorker() {
+        throw new IllegalStateException("Personal NAT Worker relay is unavailable");
+    }
 }

@@ -274,6 +274,26 @@ tool publication 与 Session 资源 / journal 冷存储共用的通用 Aliyun OS
 | --- | --- | --- | --- | --- |
 | `enabled` | `QWEN_MANAGED_AGENT_OBJECT_STORAGE_ENABLED` | 布尔 | 同 `qwen.managed-agent.tool-publication.enabled` | 通用 Aliyun OSS 对象存储自动装配是否启用。默认跟随 `qwen.managed-agent.tool-publication.enabled`；在关闭 tool publication 时设为 true，可在不启用发布的情况下支撑 Session 资源与 journal 冷存储。OSS endpoint、region、bucket 仍从 `qwen.managed-agent.tool-publication.oss-*` 读取。 |
 
+## `qwen.managed-agent.personal-worker`
+
+个人 NAT Worker 支持：纯出站设备配对注册、按用户与租户的设备配额、长轮询中继生命周期、队列深度与 payload 上限，以及同时适用于自建与多租部署的最低 Worker 协议版本。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `allow-anonymous-device-pairing` | — | 布尔 | — | 是否允许匿名发起 `POST /v1/worker/v1/pairing/start`（Device Flow）。默认 `true`；关闭后仅允许使用预签发一次性注册令牌接入。 |
+| `enabled` | — | 布尔 | — | 开启个人 NAT Worker 设备配对注册、出站长轮询中继路由（`/v1/worker/v1/**`）、个人 Workspace 登记以及伴生 `personal-worker` Runtime Broker 路由。默认 false，对既有部署零行为影响。参见[个人 NAT Worker 设计](../design/2026-12-19-managed-personal-nat-worker.zh-CN.md)。 |
+| `enrollment-token-ttl` | — | 时长 | — | 面向自建或无头机器预签发的一次性注册令牌有效时长。接受时长字面量（如 `15m`），默认 `15m`。 |
+| `max-nodes-per-actor` | — | 整数 | — | 单个 `(tenantId, actorId)` 同时可持有的 `ACTIVE` 个人 NAT Worker 设备上限。设为 `0` 表示不限制，默认 `16`。 |
+| `max-nodes-per-tenant` | — | 整数 | — | 单个租户内允许同时持有的 `ACTIVE` 个人 NAT Worker 设备总数上限。`0` 表示不限制（自建默认）；多租部署建议配置显式配额。 |
+| `max-payload-bytes` | — | 整数 | — | 个人 Worker 内联请求或回复正文的 UTF-8 最大字节上限，超出返回 `413 personal_worker_payload_too_large`。默认 `1048576`（1 MiB）。 |
+| `max-queue-depth-per-node` | — | 整数 | — | 单台个人 Worker 设备允许同时排队或在途的中继请求上限，超出后返回 `429 personal_worker_queue_full`。默认 `64`。 |
+| `min-client-version` | — | 字符串 | — | 可选的个人 NAT Worker CLI 最低语义版本下限。留空表示仅检查 `min-protocol-version`。 |
+| `min-protocol-version` | — | 整数 | — | 服务端接受的个人 NAT Worker 最低线上协议版本；更低版本客户端将以 `426 upgrade_required` 拒绝。默认 `1`。 |
+| `offline-grace-period` | — | 时长 | — | 心跳静默宽限窗口，超出后活跃个人 NAT Worker 会被标记为 `OFFLINE`，新派发快速返回 `503 personal_worker_offline`。默认 `45s`。 |
+| `pairing-ttl` | — | 时长 | — | 交互式 Device Flow 配对码的有效时长，过期后不可再审批或消费。接受时长字面量（如 `10m`），默认 `10m`。 |
+| `poll-hold-timeout` | — | 时长 | — | `/v1/worker/v1/poll` 在无待执行请求时最长挂起时长，超时返回空批次。默认 `25s`，以低于常见反向代理的空闲超时。 |
+| `request-ttl` | — | 时长 | — | 排队中继请求在过期前的最长有效时长。接受时长字面量（如 `120s`），默认 `120s`。 |
+
 ## `qwen.managed-agent.runtime-broker`
 
 内嵌 Runtime Broker：包括在 Managed Agent 内部接口上面向 Hosted Harness 的 Spring 路由、放置并恢复执行 Hosted 工具的 Runtime worker 的 provisioner、worker 的 Workspace 挂载与隔离方式，以及加密其持久化 Runtime 凭据的密钥。Broker 不再有独立的监听器设置。

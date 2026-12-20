@@ -170,6 +170,10 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
     private java.util.function.Supplier<Map<String, Object>> privateRoot =
             () -> { throw WorkspaceExecutionProfile.confinementUnavailable(); };
 
+    public PersonalWorkerHttpAdapter personalWorkerAdapter() {
+        return adapter instanceof PersonalWorkerHttpAdapter pw ? pw : null;
+    }
+
     public HttpRuntimeTransport withTracer(ManagedTracer value) {
         this.tracer = value == null ? ManagedTracer.NOOP : value;
         return this;

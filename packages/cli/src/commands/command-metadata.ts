@@ -68,4 +68,9 @@ export const commandMetadata = {
     describe:
       'Inspect tool confinement, verify it, or run one confined command',
   },
+  worker: {
+    command: 'worker',
+    describe:
+      'Connect and run this machine as a Personal NAT Worker for Managed Agent',
+  },
 } as const;

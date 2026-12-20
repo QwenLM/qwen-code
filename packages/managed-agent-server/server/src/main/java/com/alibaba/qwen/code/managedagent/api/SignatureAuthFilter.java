@@ -77,7 +77,8 @@ public class SignatureAuthFilter extends OncePerRequestFilter
         // authenticate with a single-use ticket, not the signature headers a
         // browser WebSocket cannot set.
         if (PublicSurface.terminalUpgrade(request)
-                || PublicSurface.acpTicketUpgrade(request)) {
+                || PublicSurface.acpTicketUpgrade(request)
+                || PublicSurface.workerOutbound(request)) {
             return true;
         }
         // Coverage follows the routed path (as the tenant filter does); the

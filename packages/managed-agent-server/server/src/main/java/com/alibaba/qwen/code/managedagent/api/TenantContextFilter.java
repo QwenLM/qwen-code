@@ -45,7 +45,8 @@ public class TenantContextFilter extends OncePerRequestFilter {
         // their identity in the single-use ticket, not the tenant header a
         // browser WebSocket cannot set.
         if (PublicSurface.terminalUpgrade(request)
-                || PublicSurface.acpTicketUpgrade(request)) {
+                || PublicSurface.acpTicketUpgrade(request)
+                || PublicSurface.workerOutbound(request)) {
             return true;
         }
         // The client-files MCP leg carries no tenant context: the binding is

@@ -38,13 +38,16 @@ class RuntimeBrokerFlywaySchemaTest {
         Map<String, TableShape> actual = describe(migrate(dataSource(), MigrationVersion.LATEST));
 
         assertThat(expected)
-                .hasSize(com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.TABLES.size())
+                .hasSize(ManagedSchema.canonicalTargetTables(ManagedSchema.migrations()).size())
                 .containsKeys(
                         "ma_runtime_slot",
                         "ma_runtime_binding",
                         "ma_runtime_session",
                         "ma_tool_execution",
-                        "ma_workspace");
+                        "ma_workspace",
+                        "ma_personal_worker_node",
+                        "ma_personal_worker_pairing",
+                        "ma_personal_worker_request");
         assertThat(actual).containsKeys(expected.keySet().toArray(String[]::new));
         SoftAssertions.assertSoftly(
                 softly ->
@@ -81,7 +84,8 @@ class RuntimeBrokerFlywaySchemaTest {
         ManagedSchema.initialize(source);
         assertThat(executions.findByIdempotencyKey("retention-key")).usingRecursiveComparison().isEqualTo(settled);
         Map<String, TableShape> shape = describe(source);
-        assertThat(shape).hasSize(com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.TABLES.size());
+        assertThat(shape)
+                .hasSize(ManagedSchema.canonicalTargetTables(ManagedSchema.migrations()).size());
         assertThat(shape.get("ma_runtime_binding").indexes()).contains(
                 "INDEX [binding_state, last_active_at, binding_id]", "INDEX [tenant_id, binding_state]");
         assertThat(shape.get("ma_storage_owner").indexes())

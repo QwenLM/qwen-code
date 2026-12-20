@@ -68,6 +68,10 @@
       "en": "The generic Aliyun OSS object store shared by tool publication and Session resource / journal cold storage.",
       "zh": "tool publication 与 Session 资源 / journal 冷存储共用的通用 Aliyun OSS 对象存储。"
     },
+    "qwen.managed-agent.personal-worker": {
+      "en": "Personal NAT Worker support: outbound-only device enrollment, per-actor device quotas, long-poll relay lifetimes, queue depth and payload caps, and minimum worker protocol version across both self-hosted and multi-tenant deployments.",
+      "zh": "个人 NAT Worker 支持：纯出站设备配对注册、按用户与租户的设备配额、长轮询中继生命周期、队列深度与 payload 上限，以及同时适用于自建与多租部署的最低 Worker 协议版本。"
+    },
     "qwen.managed-agent.runtime-broker": {
       "en": "The embedded Runtime Broker: its Spring routes on the Managed Agent internal surface for the Hosted Harness, the provisioner that places and recovers the Runtime workers that run Hosted tools, their Workspace mounts and isolation, and the keys that encrypt the Runtime credentials it persists. The Broker has no dedicated listener settings.",
       "zh": "内嵌 Runtime Broker：包括在 Managed Agent 内部接口上面向 Hosted Harness 的 Spring 路由、放置并恢复执行 Hosted 工具的 Runtime worker 的 provisioner、worker 的 Workspace 挂载与隔离方式，以及加密其持久化 Runtime 凭据的密钥。Broker 不再有独立的监听器设置。"
@@ -1065,6 +1069,58 @@
     "qwen.managed-agent.runtime-broker.external-user-shell": {
       "en": "Whether external Shell workers (hosted-workspace-external-shell/1 and developer-capability hosted-workspace-shell/1) admit direct user-initiated `!cmd` shell commands. Defaults to false. Kept distinct from `qwen.managed-agent.runtime-broker.web-terminal` so external hosts opt in without exposing interactive WebSocket PTYs; the two switches stay independent. See the [Managed session user shell design](../design/2026-12-08-managed-user-shell.md).",
       "zh": "外部 Shell Worker（hosted-workspace-external-shell/1 与 developer-capability hosted-workspace-shell/1）是否接受用户直接发起的 `!cmd` shell 命令。默认 false。与 `qwen.managed-agent.runtime-broker.web-terminal` 分开，使外部宿主在显式开启的同时不暴露交互式 WebSocket PTY；两个开关彼此独立。参见 [Managed 会话用户 Shell 设计](../design/2026-12-08-managed-user-shell.zh-CN.md)。"
+    },
+    "qwen.managed-agent.personal-worker.enabled": {
+      "en": "Enables Personal NAT Worker device enrollment, outbound long-poll relay routes (`/v1/worker/v1/**`), personal Workspace registration, and companion `personal-worker` Runtime Broker routing. Defaults to false so existing deployments see zero behavior change. See the [Personal NAT Worker design](../design/2026-12-19-managed-personal-nat-worker.md).",
+      "zh": "开启个人 NAT Worker 设备配对注册、出站长轮询中继路由（`/v1/worker/v1/**`）、个人 Workspace 登记以及伴生 `personal-worker` Runtime Broker 路由。默认 false，对既有部署零行为影响。参见[个人 NAT Worker 设计](../design/2026-12-19-managed-personal-nat-worker.zh-CN.md)。"
+    },
+    "qwen.managed-agent.personal-worker.max-nodes-per-actor": {
+      "en": "Maximum number of ACTIVE Personal NAT Worker devices one `(tenantId, actorId)` may own concurrently. `0` disables the per-actor cap; defaults to `16`.",
+      "zh": "单个 `(tenantId, actorId)` 同时可持有的 `ACTIVE` 个人 NAT Worker 设备上限。设为 `0` 表示不限制，默认 `16`。"
+    },
+    "qwen.managed-agent.personal-worker.max-nodes-per-tenant": {
+      "en": "Maximum number of ACTIVE Personal NAT Worker devices allowed across an entire tenant. `0` disables the tenant-wide cap (self-hosted default); set a positive quota in multi-tenant deployments.",
+      "zh": "单个租户内允许同时持有的 `ACTIVE` 个人 NAT Worker 设备总数上限。`0` 表示不限制（自建默认）；多租部署建议配置显式配额。"
+    },
+    "qwen.managed-agent.personal-worker.pairing-ttl": {
+      "en": "Lifetime of interactive Device Flow pairing codes before they expire. Accepts a duration such as `10m`; defaults to `10m`.",
+      "zh": "交互式 Device Flow 配对码的有效时长，过期后不可再审批或消费。接受时长字面量（如 `10m`），默认 `10m`。"
+    },
+    "qwen.managed-agent.personal-worker.enrollment-token-ttl": {
+      "en": "Lifetime of pre-issued one-time enrollment tokens used for self-hosted or headless machines. Accepts a duration such as `15m`; defaults to `15m`.",
+      "zh": "面向自建或无头机器预签发的一次性注册令牌有效时长。接受时长字面量（如 `15m`），默认 `15m`。"
+    },
+    "qwen.managed-agent.personal-worker.poll-hold-timeout": {
+      "en": "Maximum duration `/v1/worker/v1/poll` holds an idle long-poll request before returning an empty batch. Defaults to `25s` to stay well under common reverse-proxy idle timeouts.",
+      "zh": "`/v1/worker/v1/poll` 在无待执行请求时最长挂起时长，超时返回空批次。默认 `25s`，以低于常见反向代理的空闲超时。"
+    },
+    "qwen.managed-agent.personal-worker.offline-grace-period": {
+      "en": "Heartbeat silence window after which an active Personal NAT Worker is marked `OFFLINE` and dispatch fails fast with `503 personal_worker_offline`. Defaults to `45s`.",
+      "zh": "心跳静默宽限窗口，超出后活跃个人 NAT Worker 会被标记为 `OFFLINE`，新派发快速返回 `503 personal_worker_offline`。默认 `45s`。"
+    },
+    "qwen.managed-agent.personal-worker.max-queue-depth-per-node": {
+      "en": "Maximum number of queued or in-flight relay requests permitted per personal worker device before additional requests fail with `429 personal_worker_queue_full`. Defaults to `64`.",
+      "zh": "单台个人 Worker 设备允许同时排队或在途的中继请求上限，超出后返回 `429 personal_worker_queue_full`。默认 `64`。"
+    },
+    "qwen.managed-agent.personal-worker.request-ttl": {
+      "en": "Upper bound on how long a queued relay request remains valid before expiring. Accepts a duration such as `120s`; defaults to `120s`.",
+      "zh": "排队中继请求在过期前的最长有效时长。接受时长字面量（如 `120s`），默认 `120s`。"
+    },
+    "qwen.managed-agent.personal-worker.max-payload-bytes": {
+      "en": "Maximum UTF-8 byte length of an inline personal worker request or reply body before failing with `413 personal_worker_payload_too_large`. Defaults to `1048576` (1 MiB).",
+      "zh": "个人 Worker 内联请求或回复正文的 UTF-8 最大字节上限，超出返回 `413 personal_worker_payload_too_large`。默认 `1048576`（1 MiB）。"
+    },
+    "qwen.managed-agent.personal-worker.min-protocol-version": {
+      "en": "Minimum wire protocol version accepted from Personal NAT Worker clients; older clients are refused with `426 upgrade_required`. Defaults to `1`.",
+      "zh": "服务端接受的个人 NAT Worker 最低线上协议版本；更低版本客户端将以 `426 upgrade_required` 拒绝。默认 `1`。"
+    },
+    "qwen.managed-agent.personal-worker.min-client-version": {
+      "en": "Optional minimum CLI semantic version floor for Personal NAT Worker clients. Leave empty to enforce only `min-protocol-version`.",
+      "zh": "可选的个人 NAT Worker CLI 最低语义版本下限。留空表示仅检查 `min-protocol-version`。"
+    },
+    "qwen.managed-agent.personal-worker.allow-anonymous-device-pairing": {
+      "en": "Whether anonymous `POST /v1/worker/v1/pairing/start` (Device Flow) is permitted. Defaults to `true`; disable to restrict enrollment strictly to pre-issued one-time enrollment tokens.",
+      "zh": "是否允许匿名发起 `POST /v1/worker/v1/pairing/start`（Device Flow）。默认 `true`；关闭后仅允许使用预签发一次性注册令牌接入。"
     }
   }
 }

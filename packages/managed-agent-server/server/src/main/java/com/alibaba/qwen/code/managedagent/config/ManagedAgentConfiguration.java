@@ -82,6 +82,7 @@ import java.util.ArrayList;
             "com.alibaba.qwen.code.managedagent.event",
             "com.alibaba.qwen.code.managedagent.session",
             "com.alibaba.qwen.code.managedagent.memory",
+            "com.alibaba.qwen.code.managedagent.personalworker",
             "com.alibaba.qwen.code.managedagent.persistence",
             "com.alibaba.qwen.code.managedagent.adapters.extensions"
         },

@@ -1643,6 +1643,159 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/personal-workers/list": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Lists Personal NAT Worker devices owned by the authenticated Web Shell actor. */
+        post: operations["webShellListPersonalWorkers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/personal-workers/get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Gets one Personal NAT Worker device owned by the authenticated Web Shell actor. */
+        post: operations["webShellGetPersonalWorker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/personal-workers/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Renames a Personal NAT Worker device owned by the authenticated Web Shell actor. */
+        post: operations["webShellUpdatePersonalWorker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/personal-workers/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Revokes a Personal NAT Worker device owned by the authenticated Web Shell actor. */
+        post: operations["webShellRevokePersonalWorker"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/personal-workers/pairings/approve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Approves a pending Device Flow pairing code from Web Shell. */
+        post: operations["webShellApprovePersonalWorkerPairing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/personal-workers/pairings/deny": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Denies a pending Device Flow pairing code from Web Shell. */
+        post: operations["webShellDenyPersonalWorkerPairing"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/personal-workers/enrollment-tokens/create": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Mints a one-time enrollment token for enrolling a Personal NAT Worker from Web Shell. */
+        post: operations["webShellCreatePersonalWorkerEnrollmentToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/personal-workers/check-directory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Probes a local directory on a Personal NAT Worker from Web Shell. */
+        post: operations["webShellCheckPersonalWorkerDirectory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/personal-workers/workspaces/register": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Registers an authorized local directory on a Personal NAT Worker as a private Workspace from Web Shell. */
+        post: operations["webShellRegisterPersonalWorkerWorkspace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4198,6 +4351,88 @@ export interface components {
         };
         WebShellClientFilesRespondReceipt: {
             settled: boolean;
+        };
+        PersonalWorkerNode: {
+            nodeId: string;
+            displayName: string;
+            state: string;
+            onlineState: string;
+            protocolVersion: number;
+            clientVersion: string;
+            platform: string;
+            capabilities: string[];
+            allowedRoots: string[];
+            /** Format: int64 */
+            connectedAt: number;
+            /** Format: int64 */
+            lastHeartbeatAt: number;
+            /** Format: int64 */
+            revokedAt: number;
+            /** Format: int64 */
+            createdAt: number;
+        };
+        PersonalWorkerNodeList: {
+            nodes: components["schemas"]["PersonalWorkerNode"][];
+        };
+        PersonalWorkerPairingActionRequest: {
+            userCode: string;
+            displayName?: string;
+        };
+        PersonalWorkerPairing: {
+            pairingId: string;
+            displayName: string;
+            platform: string;
+            clientVersion: string;
+            state: string;
+            /** Format: int64 */
+            expiresAt: number;
+        };
+        PersonalWorkerStatusResult: {
+            status: string;
+        };
+        PersonalWorkerEnrollmentTokenRequest: {
+            displayName?: string;
+        };
+        PersonalWorkerEnrollmentToken: {
+            pairingId: string;
+            enrollmentToken: string;
+            displayName: string;
+            /** Format: int64 */
+            expiresAt: number;
+        };
+        PersonalWorkerDirectoryProbe: {
+            exists: boolean;
+            isDirectory: boolean;
+            allowed: boolean;
+            canonicalPath?: string;
+            reason?: string;
+        };
+        PersonalWorkerRegisteredWorkspace: {
+            workspaceId: string;
+            storageId: string;
+            nodeId: string;
+            canonicalRoot: string;
+            displayName: string;
+            created: boolean;
+        };
+        WebShellPersonalWorkerListRequest: {
+            includeRevoked?: boolean;
+        };
+        WebShellPersonalWorkerNodeIdRequest: {
+            nodeId: string;
+        };
+        WebShellPersonalWorkerUpdateRequest: {
+            nodeId: string;
+            displayName?: string;
+        };
+        WebShellPersonalWorkerDirectoryRequest: {
+            nodeId: string;
+            path: string;
+        };
+        WebShellPersonalWorkerWorkspaceRegisterRequest: {
+            nodeId: string;
+            path: string;
+            displayName?: string;
         };
     };
     responses: {
@@ -7516,6 +7751,278 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
+        };
+    };
+    webShellListPersonalWorkers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellPersonalWorkerListRequest"];
+            };
+        };
+        responses: {
+            /** @description Lists Personal NAT Worker devices owned by the authenticated Web Shell actor. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerNodeList"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellGetPersonalWorker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellPersonalWorkerNodeIdRequest"];
+            };
+        };
+        responses: {
+            /** @description Gets one Personal NAT Worker device owned by the authenticated Web Shell actor. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerNode"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellUpdatePersonalWorker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellPersonalWorkerUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Renames a Personal NAT Worker device owned by the authenticated Web Shell actor. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerNode"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellRevokePersonalWorker: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellPersonalWorkerNodeIdRequest"];
+            };
+        };
+        responses: {
+            /** @description Revokes a Personal NAT Worker device owned by the authenticated Web Shell actor. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerNode"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellApprovePersonalWorkerPairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PersonalWorkerPairingActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Approves a pending Device Flow pairing code from Web Shell. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerPairing"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellDenyPersonalWorkerPairing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PersonalWorkerPairingActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Denies a pending Device Flow pairing code from Web Shell. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerStatusResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellCreatePersonalWorkerEnrollmentToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PersonalWorkerEnrollmentTokenRequest"];
+            };
+        };
+        responses: {
+            /** @description Mints a one-time enrollment token for enrolling a Personal NAT Worker from Web Shell. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerEnrollmentToken"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellCheckPersonalWorkerDirectory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellPersonalWorkerDirectoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Probes a local directory on a Personal NAT Worker from Web Shell. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerDirectoryProbe"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    webShellRegisterPersonalWorkerWorkspace: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebShellPersonalWorkerWorkspaceRegisterRequest"];
+            };
+        };
+        responses: {
+            /** @description Registers an authorized local directory on a Personal NAT Worker as a private Workspace from Web Shell. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalWorkerRegisteredWorkspace"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            503: components["responses"]["Unavailable"];
         };
     };
 }

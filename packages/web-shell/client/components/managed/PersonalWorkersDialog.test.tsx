@@ -1,0 +1,158 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * @vitest-environment jsdom
+ */
+
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../../i18n';
+import { PersonalWorkersDialog } from './PersonalWorkersDialog';
+import type { PersonalWorkerClient } from './personal-worker-client';
+
+function createMockClient(): PersonalWorkerClient {
+  return {
+    listNodes: vi.fn().mockResolvedValue({
+      nodes: [
+        {
+          nodeId: 'pwn_alpha123',
+          displayName: 'Alice MacBook',
+          state: 'ACTIVE',
+          onlineState: 'ONLINE',
+          protocolVersion: 1,
+          clientVersion: '0.31.0',
+          platform: 'darwin',
+          capabilities: ['files/1', 'fg-shell/1'],
+          allowedRoots: ['/Users/alice/projects'],
+          connectedAt: 1000,
+          lastHeartbeatAt: 2000,
+          revokedAt: 0,
+          createdAt: 1000,
+        },
+      ],
+    }),
+    approvePairing: vi.fn().mockResolvedValue({
+      pairingId: 'pwp_1',
+      displayName: 'Home Linux',
+      platform: 'linux',
+      clientVersion: '0.31.0',
+      state: 'APPROVED',
+      expiresAt: 999999,
+    }),
+    denyPairing: vi.fn().mockResolvedValue({ status: 'denied' }),
+    createEnrollmentToken: vi.fn().mockResolvedValue({
+      pairingId: 'pwp_2',
+      enrollmentToken: 'qw_enr_one_time_secret',
+      displayName: 'NAS Box',
+      expiresAt: 999999,
+    }),
+    renameNode: vi.fn(),
+    revokeNode: vi.fn().mockResolvedValue({
+      nodeId: 'pwn_alpha123',
+      displayName: 'Alice MacBook',
+      state: 'REVOKED',
+      onlineState: 'OFFLINE',
+      protocolVersion: 1,
+      clientVersion: '0.31.0',
+      platform: 'darwin',
+      capabilities: [],
+      allowedRoots: [],
+      connectedAt: 1000,
+      lastHeartbeatAt: 2000,
+      revokedAt: 3000,
+      createdAt: 1000,
+    }),
+    checkDirectory: vi.fn().mockResolvedValue({
+      exists: true,
+      isDirectory: true,
+      allowed: true,
+      canonicalPath: '/Users/alice/projects/app',
+    }),
+    registerWorkspace: vi.fn().mockResolvedValue({
+      workspaceId: 'ws_personal_1',
+      storageId: 'pw_storage_1',
+      nodeId: 'pwn_alpha123',
+      canonicalRoot: '/Users/alice/projects/app',
+      displayName: 'My App',
+      created: true,
+    }),
+  };
+}
+
+describe('PersonalWorkersDialog', () => {
+  it('renders devices, approves pairing codes, mints enrollment tokens, and registers local directories', async () => {
+    const client = createMockClient();
+    const onWorkspaceRegistered = vi.fn();
+
+    render(
+      <I18nProvider>
+        <PersonalWorkersDialog
+          open={true}
+          onOpenChange={() => {}}
+          client={client}
+          serverOrigin="https://cloud.example.com"
+          onWorkspaceRegistered={onWorkspaceRegistered}
+        />
+      </I18nProvider>,
+    );
+
+    expect(
+      (await screen.findAllByText('Alice MacBook')).length,
+    ).toBeGreaterThan(0);
+    expect(screen.getByText('ONLINE')).toBeTruthy();
+
+    // Approve Device Flow pairing code
+    fireEvent.change(screen.getByLabelText('Pairing Code'), {
+      target: { value: 'ABCD-EFGH' },
+    });
+    fireEvent.click(screen.getByText('Approve Pairing Code'));
+    await waitFor(() => {
+      expect(client.approvePairing).toHaveBeenCalledWith(
+        'ABCD-EFGH',
+        undefined,
+      );
+    });
+    expect(
+      await screen.findByText(/Approved device "Home Linux"/),
+    ).toBeTruthy();
+
+    // Generate one-time enrollment token
+    fireEvent.click(screen.getByText('Generate One-Time Enrollment Token'));
+    expect(await screen.findByText(/qw_enr_one_time_secret/)).toBeTruthy();
+
+    // Check directory & register Workspace
+    fireEvent.change(screen.getByLabelText('Local Directory Path'), {
+      target: { value: '/Users/alice/projects/app' },
+    });
+    fireEvent.change(screen.getByLabelText('Workspace Name (optional)'), {
+      target: { value: 'My App' },
+    });
+    fireEvent.click(screen.getByText('Check Directory'));
+    expect(
+      await screen.findByText('Allowed directory: /Users/alice/projects/app'),
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Register Workspace'));
+    await waitFor(() => {
+      expect(client.registerWorkspace).toHaveBeenCalledWith({
+        nodeId: 'pwn_alpha123',
+        path: '/Users/alice/projects/app',
+        displayName: 'My App',
+      });
+    });
+    expect(onWorkspaceRegistered).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceId: 'ws_personal_1',
+        canonicalRoot: '/Users/alice/projects/app',
+      }),
+    );
+
+    // Revoke device
+    fireEvent.click(screen.getByText('Revoke'));
+    await waitFor(() => {
+      expect(client.revokeNode).toHaveBeenCalledWith('pwn_alpha123');
+    });
+  });
+});

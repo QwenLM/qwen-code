@@ -2025,6 +2025,58 @@ class ManagedAgentApiContractTest {
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
         exchange(drift, "deleteAcpConnection", 404, delete("/acp").header(TENANT, tenant)
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
+        // Personal NAT Workers are disabled by default here, so every personal-worker
+        // management route fails closed with 503 personal_worker_disabled.
+        exchange(drift, "listPersonalWorkers", 503,
+                get("/v1/agents/personal-workers").header(TENANT, tenant).principal(actor(tenant)), null);
+        exchange(drift, "getPersonalWorker", 503,
+                get("/v1/agents/personal-workers/pwn-missing").header(TENANT, tenant).principal(actor(tenant)), null);
+        exchange(drift, "renamePersonalWorker", 503,
+                patch("/v1/agents/personal-workers/pwn-missing").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"displayName\":\"Renamed\"}");
+        exchange(drift, "revokePersonalWorker", 503,
+                delete("/v1/agents/personal-workers/pwn-missing").header(TENANT, tenant).principal(actor(tenant)), null);
+        exchange(drift, "approvePersonalWorkerPairing", 503,
+                post("/v1/agents/personal-workers/pairings/approve").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"userCode\":\"ABCD-EFGH\"}");
+        exchange(drift, "denyPersonalWorkerPairing", 503,
+                post("/v1/agents/personal-workers/pairings/deny").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"userCode\":\"ABCD-EFGH\"}");
+        exchange(drift, "createPersonalWorkerEnrollmentToken", 503,
+                post("/v1/agents/personal-workers/enrollment-tokens").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"displayName\":\"Box\"}");
+        exchange(drift, "checkPersonalWorkerDirectory", 503,
+                post("/v1/agents/personal-workers/pwn-missing/check-directory").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"path\":\"/tmp\"}");
+        exchange(drift, "registerPersonalWorkerWorkspace", 503,
+                post("/v1/agents/personal-workers/pwn-missing/workspaces").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"path\":\"/tmp\"}");
+        exchange(drift, "webShellListPersonalWorkers", 503,
+                post(WEB_SHELL + "/personal-workers/list").header(TENANT, tenant).principal(actor(tenant)), "{}");
+        exchange(drift, "webShellGetPersonalWorker", 503,
+                post(WEB_SHELL + "/personal-workers/get").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"nodeId\":\"pwn-missing\"}");
+        exchange(drift, "webShellUpdatePersonalWorker", 503,
+                post(WEB_SHELL + "/personal-workers/update").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"nodeId\":\"pwn-missing\",\"displayName\":\"Renamed\"}");
+        exchange(drift, "webShellRevokePersonalWorker", 503,
+                post(WEB_SHELL + "/personal-workers/revoke").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"nodeId\":\"pwn-missing\"}");
+        exchange(drift, "webShellApprovePersonalWorkerPairing", 503,
+                post(WEB_SHELL + "/personal-workers/pairings/approve").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"userCode\":\"ABCD-EFGH\"}");
+        exchange(drift, "webShellDenyPersonalWorkerPairing", 503,
+                post(WEB_SHELL + "/personal-workers/pairings/deny").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"userCode\":\"ABCD-EFGH\"}");
+        exchange(drift, "webShellCreatePersonalWorkerEnrollmentToken", 503,
+                post(WEB_SHELL + "/personal-workers/enrollment-tokens/create").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"displayName\":\"Box\"}");
+        exchange(drift, "webShellCheckPersonalWorkerDirectory", 503,
+                post(WEB_SHELL + "/personal-workers/check-directory").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"nodeId\":\"pwn-missing\",\"path\":\"/tmp\"}");
+        exchange(drift, "webShellRegisterPersonalWorkerWorkspace", 503,
+                post(WEB_SHELL + "/personal-workers/workspaces/register").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"nodeId\":\"pwn-missing\",\"path\":\"/tmp\"}");
         assertThat(exercised).containsExactlyInAnyOrderElementsOf(
                 CONTRACT.operations().stream()
                         .filter(operation -> !"planned".equals(

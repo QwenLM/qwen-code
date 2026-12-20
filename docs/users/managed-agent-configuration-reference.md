@@ -274,6 +274,26 @@ The generic Aliyun OSS object store shared by tool publication and Session resou
 | --- | --- | --- | --- | --- |
 | `enabled` | `QWEN_MANAGED_AGENT_OBJECT_STORAGE_ENABLED` | boolean | follows `qwen.managed-agent.tool-publication.enabled` | Whether the generic Aliyun OSS object-store auto-configuration is active. Defaults to follow `qwen.managed-agent.tool-publication.enabled`; set it true with tool publication disabled to back Session resources and journal cold storage without enabling publication. The OSS endpoint, region and bucket are still read from `qwen.managed-agent.tool-publication.oss-*`. |
 
+## `qwen.managed-agent.personal-worker`
+
+Personal NAT Worker support: outbound-only device enrollment, per-actor device quotas, long-poll relay lifetimes, queue depth and payload caps, and minimum worker protocol version across both self-hosted and multi-tenant deployments.
+
+| Property | Variable | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `allow-anonymous-device-pairing` | — | boolean | — | Whether anonymous `POST /v1/worker/v1/pairing/start` (Device Flow) is permitted. Defaults to `true`; disable to restrict enrollment strictly to pre-issued one-time enrollment tokens. |
+| `enabled` | — | boolean | — | Enables Personal NAT Worker device enrollment, outbound long-poll relay routes (`/v1/worker/v1/**`), personal Workspace registration, and companion `personal-worker` Runtime Broker routing. Defaults to false so existing deployments see zero behavior change. See the [Personal NAT Worker design](../design/2026-12-19-managed-personal-nat-worker.md). |
+| `enrollment-token-ttl` | — | duration | — | Lifetime of pre-issued one-time enrollment tokens used for self-hosted or headless machines. Accepts a duration such as `15m`; defaults to `15m`. |
+| `max-nodes-per-actor` | — | integer | — | Maximum number of ACTIVE Personal NAT Worker devices one `(tenantId, actorId)` may own concurrently. `0` disables the per-actor cap; defaults to `16`. |
+| `max-nodes-per-tenant` | — | integer | — | Maximum number of ACTIVE Personal NAT Worker devices allowed across an entire tenant. `0` disables the tenant-wide cap (self-hosted default); set a positive quota in multi-tenant deployments. |
+| `max-payload-bytes` | — | integer | — | Maximum UTF-8 byte length of an inline personal worker request or reply body before failing with `413 personal_worker_payload_too_large`. Defaults to `1048576` (1 MiB). |
+| `max-queue-depth-per-node` | — | integer | — | Maximum number of queued or in-flight relay requests permitted per personal worker device before additional requests fail with `429 personal_worker_queue_full`. Defaults to `64`. |
+| `min-client-version` | — | string | — | Optional minimum CLI semantic version floor for Personal NAT Worker clients. Leave empty to enforce only `min-protocol-version`. |
+| `min-protocol-version` | — | integer | — | Minimum wire protocol version accepted from Personal NAT Worker clients; older clients are refused with `426 upgrade_required`. Defaults to `1`. |
+| `offline-grace-period` | — | duration | — | Heartbeat silence window after which an active Personal NAT Worker is marked `OFFLINE` and dispatch fails fast with `503 personal_worker_offline`. Defaults to `45s`. |
+| `pairing-ttl` | — | duration | — | Lifetime of interactive Device Flow pairing codes before they expire. Accepts a duration such as `10m`; defaults to `10m`. |
+| `poll-hold-timeout` | — | duration | — | Maximum duration `/v1/worker/v1/poll` holds an idle long-poll request before returning an empty batch. Defaults to `25s` to stay well under common reverse-proxy idle timeouts. |
+| `request-ttl` | — | duration | — | Upper bound on how long a queued relay request remains valid before expiring. Accepts a duration such as `120s`; defaults to `120s`. |
+
 ## `qwen.managed-agent.runtime-broker`
 
 The embedded Runtime Broker: its Spring routes on the Managed Agent internal surface for the Hosted Harness, the provisioner that places and recovers the Runtime workers that run Hosted tools, their Workspace mounts and isolation, and the keys that encrypt the Runtime credentials it persists. The Broker has no dedicated listener settings.

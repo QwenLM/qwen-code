@@ -1,0 +1,660 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash, randomUUID } from 'node:crypto';
+import http from 'node:http';
+import os from 'node:os';
+import {
+  parseManagedContextBoot,
+  type ManagedContextBoot,
+} from '../serve/managed-context-envelope.js';
+import {
+  startManagedRuntimeAttestationWorker,
+  type ManagedRuntimeAttestationWorkerHandle,
+} from '../serve/managed-runtime-attestation-worker.js';
+import {
+  evaluateDirectoryAccess,
+  type PersonalWorkerConfig,
+} from './personal-worker-policy.js';
+
+export const PERSONAL_WORKER_PROTOCOL_VERSION = 1;
+const MAX_FORWARD_RESPONSE_BYTES = 2 * 1024 * 1024;
+const SHELL_TOOL_NAMES = new Set([
+  'run_shell_command',
+  'shell',
+  'bash',
+  'command',
+]);
+
+export interface PairingStartResponse {
+  pairingId: string;
+  deviceCode: string;
+  userCode: string;
+  verificationPath: string;
+  pollIntervalSeconds: number;
+  expiresAt: number;
+}
+
+export interface PairingPollResponse {
+  status: 'pending' | 'approved' | 'denied' | 'expired';
+  nodeId?: string;
+  deviceToken?: string;
+  displayName?: string;
+  expiresAt: number;
+}
+
+export interface EnrollResponse {
+  nodeId: string;
+  deviceToken: string;
+  displayName: string;
+}
+
+export interface RelayedWorkerRequest {
+  requestId: string;
+  kind:
+    | 'RUNTIME_HTTP'
+    | 'PROVISION'
+    | 'OBSERVE'
+    | 'PROBE_DIR'
+    | 'REGISTER_STORAGE';
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body?: string;
+  bindingId?: string;
+  runtimeGeneration?: number;
+  expiresAt?: number;
+}
+
+export interface RelayedWorkerReply {
+  connectionId: string;
+  status: number;
+  headers: Record<string, string>;
+  body?: string;
+  errorCode?: string;
+}
+
+export class PersonalWorkerHttpError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'PersonalWorkerHttpError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export class PersonalWorkerApiClient {
+  readonly #serverUrl: string;
+  readonly #fetchImpl: typeof fetch;
+
+  constructor(serverUrl: string, fetchImpl: typeof fetch = fetch) {
+    this.#serverUrl = serverUrl.replace(/\/+$/, '');
+    this.#fetchImpl = fetchImpl;
+  }
+
+  async startPairing(params: {
+    displayName: string;
+    platform: string;
+    clientVersion: string;
+    protocolVersion?: number;
+  }): Promise<PairingStartResponse> {
+    return this.#postJson<PairingStartResponse>('/v1/worker/v1/pairing/start', {
+      displayName: params.displayName,
+      platform: params.platform,
+      clientVersion: params.clientVersion,
+      protocolVersion:
+        params.protocolVersion ?? PERSONAL_WORKER_PROTOCOL_VERSION,
+    });
+  }
+
+  async pollPairing(deviceCode: string): Promise<PairingPollResponse> {
+    return this.#postJson<PairingPollResponse>('/v1/worker/v1/pairing/poll', {
+      deviceCode,
+    });
+  }
+
+  async enrollWithToken(params: {
+    enrollmentToken: string;
+    displayName: string;
+    platform: string;
+    clientVersion: string;
+    protocolVersion?: number;
+  }): Promise<EnrollResponse> {
+    return this.#postJson<EnrollResponse>('/v1/worker/v1/enroll', {
+      enrollmentToken: params.enrollmentToken,
+      displayName: params.displayName,
+      platform: params.platform,
+      clientVersion: params.clientVersion,
+      protocolVersion:
+        params.protocolVersion ?? PERSONAL_WORKER_PROTOCOL_VERSION,
+    });
+  }
+
+  async poll(
+    deviceToken: string,
+    body: {
+      connectionId: string;
+      agentBootId: string;
+      hostBootId?: string;
+      protocolVersion: number;
+      clientVersion: string;
+      platform: string;
+      capabilities: string[];
+      allowedRoots: string[];
+      maxItems: number;
+      waitMillis: number;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ nodeId: string; requests: RelayedWorkerRequest[] }> {
+    return this.#postJson('/v1/worker/v1/poll', body, deviceToken, signal);
+  }
+
+  async reply(
+    deviceToken: string,
+    requestId: string,
+    payload: RelayedWorkerReply,
+  ): Promise<{ accepted: boolean; requestId: string }> {
+    return this.#postJson(
+      `/v1/worker/v1/requests/${encodeURIComponent(requestId)}:reply`,
+      payload,
+      deviceToken,
+    );
+  }
+
+  async #postJson<T>(
+    routePath: string,
+    body: unknown,
+    bearerToken?: string,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    };
+    if (bearerToken) {
+      headers['Authorization'] = `Bearer ${bearerToken}`;
+    }
+    const response = await this.#fetchImpl(`${this.#serverUrl}${routePath}`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal,
+    });
+    const text = await response.text();
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+    }
+    if (!response.ok) {
+      const errorObj =
+        parsed['error'] && typeof parsed['error'] === 'object'
+          ? (parsed['error'] as Record<string, unknown>)
+          : parsed;
+      const code =
+        typeof errorObj['code'] === 'string'
+          ? errorObj['code']
+          : `http_${response.status}`;
+      const message =
+        typeof errorObj['message'] === 'string'
+          ? errorObj['message']
+          : `Request to ${routePath} failed with HTTP ${response.status}`;
+      throw new PersonalWorkerHttpError(response.status, code, message);
+    }
+    return parsed as T;
+  }
+}
+
+interface LiveRuntimeEntry {
+  runtimeInstanceId: string;
+  runtimeIncarnation: string;
+  canonicalRoot: string;
+  handle: ManagedRuntimeAttestationWorkerHandle;
+}
+
+export interface PersonalWorkerAgentOptions {
+  config: PersonalWorkerConfig;
+  clientVersion: string;
+  pollWaitMillis?: number;
+  fetchImpl?: typeof fetch;
+  onLog?: (message: string) => void;
+}
+
+export class PersonalWorkerAgent {
+  readonly #config: PersonalWorkerConfig;
+  readonly #clientVersion: string;
+  readonly #pollWaitMillis: number;
+  readonly #api: PersonalWorkerApiClient;
+  readonly #onLog: (message: string) => void;
+  readonly #agentBootId = `pwboot_${randomUUID()}`;
+  readonly #connectionId = `pwconn_${randomUUID()}`;
+  readonly #runtimes = new Map<string, LiveRuntimeEntry>();
+
+  constructor(options: PersonalWorkerAgentOptions) {
+    this.#config = options.config;
+    this.#clientVersion = options.clientVersion;
+    this.#pollWaitMillis = options.pollWaitMillis ?? 20_000;
+    this.#api = new PersonalWorkerApiClient(
+      options.config.serverUrl,
+      options.fetchImpl,
+    );
+    this.#onLog = options.onLog ?? (() => {});
+  }
+
+  get connectionId(): string {
+    return this.#connectionId;
+  }
+
+  get agentBootId(): string {
+    return this.#agentBootId;
+  }
+
+  capabilities(): string[] {
+    return this.#config.allowShell ? ['files/1', 'fg-shell/1'] : ['files/1'];
+  }
+
+  async runOnce(signal?: AbortSignal): Promise<number> {
+    const batch = await this.#api.poll(
+      this.#config.deviceToken,
+      {
+        connectionId: this.#connectionId,
+        agentBootId: this.#agentBootId,
+        hostBootId: `${os.hostname()}:${os.platform()}`,
+        protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
+        clientVersion: this.#clientVersion,
+        platform: process.platform,
+        capabilities: this.capabilities(),
+        allowedRoots: this.#config.allowedRoots,
+        maxItems: 4,
+        waitMillis: this.#pollWaitMillis,
+      },
+      signal,
+    );
+    for (const req of batch.requests) {
+      const reply = await this.handleRequest(req);
+      await this.#api.reply(this.#config.deviceToken, req.requestId, reply);
+    }
+    return batch.requests.length;
+  }
+
+  async start(signal?: AbortSignal): Promise<void> {
+    let backoffMs = 1_000;
+    this.#onLog(
+      `Personal worker "${this.#config.displayName}" (${this.#config.nodeId}) connecting outbound to ${this.#config.serverUrl}`,
+    );
+    while (!signal?.aborted) {
+      try {
+        await this.runOnce(signal);
+        backoffMs = 1_000;
+      } catch (error) {
+        if (signal?.aborted) {
+          break;
+        }
+        if (
+          error instanceof PersonalWorkerHttpError &&
+          (error.status === 401 || error.status === 426)
+        ) {
+          throw error;
+        }
+        const detail = error instanceof Error ? error.message : String(error);
+        this.#onLog(`Poll error (${detail}); retrying in ${backoffMs}ms`);
+        await sleep(backoffMs, signal);
+        backoffMs = Math.min(backoffMs * 2, 30_000);
+      }
+    }
+  }
+
+  async handleRequest(req: RelayedWorkerRequest): Promise<RelayedWorkerReply> {
+    try {
+      switch (req.kind) {
+        case 'PROBE_DIR':
+          return await this.#handleProbeDirectory(req);
+        case 'REGISTER_STORAGE':
+          return await this.#handleRegisterStorage(req);
+        case 'PROVISION':
+          return await this.#handleProvision(req);
+        case 'OBSERVE':
+          return await this.#handleObserveOrStop(req);
+        case 'RUNTIME_HTTP':
+          return await this.#handleRuntimeHttp(req);
+        default:
+          return this.#jsonReply(
+            400,
+            { code: 'unsupported_kind', error: `Unknown kind: ${req.kind}` },
+            'unsupported_kind',
+          );
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return this.#jsonReply(
+        500,
+        { code: 'personal_worker_internal_error', error: message },
+        'personal_worker_internal_error',
+      );
+    }
+  }
+
+  async close(): Promise<void> {
+    const closing = [...this.#runtimes.values()];
+    this.#runtimes.clear();
+    await Promise.allSettled(closing.map((entry) => entry.handle.close()));
+  }
+
+  async #handleProbeDirectory(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const payload = parseJsonRecord(req.body);
+    const target = typeof payload['path'] === 'string' ? payload['path'] : '';
+    const result = await evaluateDirectoryAccess(
+      target,
+      this.#config.allowedRoots,
+    );
+    return this.#jsonReply(200, result);
+  }
+
+  async #handleRegisterStorage(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const payload = parseJsonRecord(req.body);
+    const target = typeof payload['path'] === 'string' ? payload['path'] : '';
+    const access = await evaluateDirectoryAccess(
+      target,
+      this.#config.allowedRoots,
+    );
+    if (!access.allowed || !access.canonicalPath) {
+      return this.#jsonReply(
+        403,
+        {
+          allowed: false,
+          reason: access.reason ?? 'outside_allowed_roots',
+        },
+        'local_policy_denied',
+      );
+    }
+    const markerId = createHash('sha256')
+      .update(`${this.#config.nodeId}:${access.canonicalPath}`)
+      .digest('hex')
+      .slice(0, 32);
+    return this.#jsonReply(200, {
+      allowed: true,
+      canonicalRoot: access.canonicalPath,
+      markerId,
+    });
+  }
+
+  async #handleProvision(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const payload = parseJsonRecord(req.body);
+    const canonicalRoot =
+      typeof payload['canonicalRoot'] === 'string'
+        ? payload['canonicalRoot']
+        : '';
+    const access = await evaluateDirectoryAccess(
+      canonicalRoot,
+      this.#config.allowedRoots,
+    );
+    if (!access.allowed || !access.canonicalPath) {
+      return this.#jsonReply(
+        403,
+        {
+          code: 'local_policy_denied',
+          error: 'Requested root is not permitted by local worker policy.',
+        },
+        'local_policy_denied',
+      );
+    }
+    const bootRaw = payload['boot'];
+    let parsedBoot: ManagedContextBoot;
+    try {
+      parsedBoot = parseManagedContextBoot(bootRaw);
+    } catch {
+      return this.#jsonReply(
+        400,
+        {
+          code: 'invalid_boot_document',
+          error: 'Invalid managed-context boot document.',
+        },
+        'invalid_boot_document',
+      );
+    }
+    if (parsedBoot.mountRoot !== access.canonicalPath) {
+      return this.#jsonReply(
+        403,
+        {
+          code: 'local_policy_denied',
+          error: 'Boot mountRoot does not match authorized canonicalRoot.',
+        },
+        'local_policy_denied',
+      );
+    }
+    const existing = this.#runtimes.get(parsedBoot.runtimeInstanceId);
+    if (existing) {
+      return this.#jsonReply(200, existing.handle.ready);
+    }
+    const handle = await startManagedRuntimeAttestationWorker(parsedBoot);
+    this.#runtimes.set(parsedBoot.runtimeInstanceId, {
+      runtimeInstanceId: parsedBoot.runtimeInstanceId,
+      runtimeIncarnation: parsedBoot.runtimeIncarnation,
+      canonicalRoot: access.canonicalPath,
+      handle,
+    });
+    return this.#jsonReply(200, handle.ready);
+  }
+
+  async #handleObserveOrStop(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const payload = parseJsonRecord(req.body);
+    const runtimeInstanceId =
+      typeof payload['runtimeInstanceId'] === 'string'
+        ? payload['runtimeInstanceId']
+        : '';
+    const existing = this.#runtimes.get(runtimeInstanceId);
+    if (req.path === '/stop') {
+      if (existing) {
+        this.#runtimes.delete(runtimeInstanceId);
+        await existing.handle.close();
+      }
+      return this.#jsonReply(200, { stopped: true, runtimeInstanceId });
+    }
+    if (!existing) {
+      return this.#jsonReply(200, { state: 'absent', runtimeInstanceId });
+    }
+    return this.#jsonReply(200, {
+      state: 'alive',
+      runtimeInstanceId: existing.runtimeInstanceId,
+      runtimeIncarnation: existing.runtimeIncarnation,
+    });
+  }
+
+  async #handleRuntimeHttp(
+    req: RelayedWorkerRequest,
+  ): Promise<RelayedWorkerReply> {
+    const runtimeInstanceId = headerLookup(
+      req.headers,
+      'x-qwen-personal-runtime-instance',
+    );
+    const entry = runtimeInstanceId
+      ? this.#runtimes.get(runtimeInstanceId)
+      : undefined;
+    if (!entry) {
+      return this.#jsonReply(
+        404,
+        { code: 'runtime_not_found', error: 'Local runtime worker not found.' },
+        'runtime_not_found',
+      );
+    }
+    if (!this.#config.allowShell && isShellExecutionRequest(req)) {
+      return this.#jsonReply(
+        403,
+        {
+          code: 'local_policy_denied',
+          error: 'Shell execution is disabled by local worker policy.',
+        },
+        'local_policy_denied',
+      );
+    }
+    const forwardedHeaders: Record<string, string> = {};
+    for (const [key, value] of Object.entries(req.headers)) {
+      const lower = key.toLowerCase();
+      if (
+        lower === 'host' ||
+        lower === 'content-length' ||
+        lower === 'x-qwen-personal-runtime-instance'
+      ) {
+        continue;
+      }
+      forwardedHeaders[key] = value;
+    }
+    const localResponse = await forwardLoopbackHttp(
+      entry.handle.ready.url,
+      req.method,
+      req.path,
+      forwardedHeaders,
+      req.body,
+    );
+    return {
+      connectionId: this.#connectionId,
+      status: localResponse.status,
+      headers: localResponse.headers,
+      body: localResponse.body,
+    };
+  }
+
+  #jsonReply(
+    status: number,
+    payload: unknown,
+    errorCode?: string,
+  ): RelayedWorkerReply {
+    return {
+      connectionId: this.#connectionId,
+      status,
+      headers: {
+        'Content-Type': 'application/json',
+        'Cache-Control': 'no-store',
+      },
+      body: JSON.stringify(payload),
+      errorCode,
+    };
+  }
+}
+
+function parseJsonRecord(raw?: string): Record<string, unknown> {
+  if (!raw) {
+    return {};
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function headerLookup(
+  headers: Record<string, string>,
+  targetLower: string,
+): string | undefined {
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === targetLower) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+function isShellExecutionRequest(req: RelayedWorkerRequest): boolean {
+  if (req.path.includes('/user-shell')) {
+    return true;
+  }
+  const normalizedPath = req.path.split('?')[0] ?? req.path;
+  if (
+    !normalizedPath.endsWith('/execute') &&
+    !normalizedPath.includes('/tools/execute')
+  ) {
+    return false;
+  }
+  const payload = parseJsonRecord(req.body);
+  const toolName =
+    typeof payload['toolName'] === 'string'
+      ? payload['toolName'].toLowerCase()
+      : '';
+  return SHELL_TOOL_NAMES.has(toolName);
+}
+
+async function forwardLoopbackHttp(
+  endpoint: string,
+  method: string,
+  routePath: string,
+  headers: Record<string, string>,
+  body?: string,
+): Promise<{ status: number; headers: Record<string, string>; body: string }> {
+  const url = new URL(routePath, endpoint);
+  const bodyBuffer = body !== undefined ? Buffer.from(body, 'utf8') : undefined;
+  const reqHeaders: Record<string, string> = { ...headers };
+  if (bodyBuffer) {
+    reqHeaders['Content-Length'] = String(bodyBuffer.byteLength);
+  }
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method, headers: reqHeaders }, (res) => {
+      const chunks: Buffer[] = [];
+      let total = 0;
+      res.on('data', (chunk: Buffer) => {
+        total += chunk.byteLength;
+        if (total <= MAX_FORWARD_RESPONSE_BYTES) {
+          chunks.push(chunk);
+        }
+      });
+      res.on('end', () => {
+        const outHeaders: Record<string, string> = {};
+        for (const [k, v] of Object.entries(res.headers)) {
+          if (typeof v === 'string') {
+            outHeaders[k] = v;
+          } else if (Array.isArray(v) && v.length > 0) {
+            outHeaders[k] = v.join(', ');
+          }
+        }
+        resolve({
+          status: res.statusCode ?? 502,
+          headers: outHeaders,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+      });
+      res.on('error', reject);
+    });
+    req.on('error', reject);
+    if (bodyBuffer) {
+      req.write(bodyBuffer);
+    }
+    req.end();
+  });
+}
+
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}

@@ -15,6 +15,8 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
+import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerRelayService;
+import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerWorkspaceService;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.ManagedRuntimeCoordinator;
@@ -34,12 +36,15 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport;
+import com.alibaba.qwen.code.runtimebroker.adapter.PersonalWorkerHttpAdapter;
+import com.alibaba.qwen.code.runtimebroker.adapter.WorkerHttpAdapter;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.routing.RoutingRuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalWorkspaceAcquisitionVerifier;
+import com.alibaba.qwen.code.runtimebroker.spi.PersonalWorkerRelayPort;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeProviderDependencies;
 import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
@@ -81,6 +86,7 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
     private final RuntimeBindingRepository extensionBindings;
     private final HttpRuntimeTransport extensionTransport;
     private final List<HttpRuntimeTransport> httpTransports;
+    private final PersonalWorkerHttpAdapter personalHttpAdapter;
     private final SshConnections sshConnections;
     private final ManagedAgentProperties.RuntimeBroker brokerSettings;
     private final ExternalStorageRegistrationStore externalRegistrations;
@@ -147,12 +153,26 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             ToolPublicationStore publications, ToolPublicationDataStore publicationData,
             JdbcTemplate jdbc,
             PlatformTransactionManager manager, SshWorkspaceService ssh) {
+        this(store, properties, bindingRepository, sessionRepository, executionRepository,
+                workspaceExecutionStore, publications, publicationData, jdbc, manager, ssh, null, null);
+    }
+
+    public EmbeddedRuntimeBroker(SessionQueryStore store, ManagedAgentProperties properties,
+            RuntimeBindingRepository bindingRepository, RuntimeSessionRepository sessionRepository,
+            ToolExecutionRepository executionRepository, JdbcWorkspaceExecutionStore workspaceExecutionStore,
+            ToolPublicationStore publications, ToolPublicationDataStore publicationData,
+            JdbcTemplate jdbc,
+            PlatformTransactionManager manager, SshWorkspaceService ssh,
+            PersonalWorkerRelayService personalRelay,
+            PersonalWorkerWorkspaceService personalWorkspaces) {
         ManagedAgentProperties.RuntimeBroker broker =
                 properties.getRuntimeBroker();
         require(broker.getToken(), "Runtime Broker token");
         require(broker.getWorkspaceGeneration(),
                 "Runtime Broker workspace generation");
-        require(broker.getWorkspaceCwd(), "Runtime Broker workspace cwd");
+        if (!RuntimeProviderKinds.PERSONAL_WORKER.equals(broker.getProvisioner())) {
+            require(broker.getWorkspaceCwd(), "Runtime Broker workspace cwd");
+        }
         Duration v3ResultWindow = broker.getV3ResultWindow();
         if (v3ResultWindow == null || v3ResultWindow.compareTo(
                 RuntimeBrokerService.MIN_V3_RESULT_WINDOW) < 0) {
@@ -175,7 +195,26 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         if (remote && (ssh == null || !ssh.configured() || workspaceExecutionStore == null)) {
             throw new IllegalStateException("SSH Runtime requires configured Workspace services");
         }
-        HttpRuntimeTransport http = remote ? new HttpRuntimeTransport(ssh.connections()::resolveEndpoint) : new HttpRuntimeTransport();
+        boolean personal = selection.includes(RuntimeProviderKinds.PERSONAL_WORKER);
+        if (personal && (personalRelay == null || personalWorkspaces == null)) {
+            throw new IllegalStateException("Personal NAT Worker Runtime requires configured relay and workspace services");
+        }
+        PersonalWorkerHttpAdapter pwAdapter = personal
+                ? new PersonalWorkerHttpAdapter(
+                        WorkerHttpAdapter.fromHttpClient(
+                                java.net.http.HttpClient.newBuilder()
+                                        .version(java.net.http.HttpClient.Version.HTTP_1_1)
+                                        .followRedirects(java.net.http.HttpClient.Redirect.NEVER)
+                                        .connectTimeout(Duration.ofSeconds(5))
+                                        .build()),
+                        personalRelay)
+                : null;
+        this.personalHttpAdapter = pwAdapter;
+        HttpRuntimeTransport http = pwAdapter != null
+                ? (remote
+                        ? new HttpRuntimeTransport(pwAdapter, ssh.connections()::resolveEndpoint)
+                        : new HttpRuntimeTransport(pwAdapter))
+                : (remote ? new HttpRuntimeTransport(ssh.connections()::resolveEndpoint) : new HttpRuntimeTransport());
         this.sshConnections = remote ? ssh.connections() : null;
         List<HttpRuntimeTransport> transports = new ArrayList<>();
         transports.add(http);
@@ -191,6 +230,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             // Let the capability hint require the same recorded terminal digest
             // the relay's admission checks, so it never advertises a refused terminal.
             this.workspaces.setBindingRepository(bindingRepository);
+            if (personalWorkspaces != null) {
+                this.workspaces.setPersonalWorkspaces(personalWorkspaces);
+            }
         }
         WorkspaceRuntimeResolver workspaces = this.workspaces;
         this.childWorkspaces = broker.isChildWorkspacesEnabled()
@@ -219,6 +261,14 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                 }
                 return ssh;
             }
+
+            @Override
+            public PersonalWorkerRelayPort personalWorker() {
+                if (personalRelay == null) {
+                    return RuntimeProviderDependencies.super.personalWorker();
+                }
+                return personalRelay;
+            }
         };
         HttpRuntimeTransport provisionerTransport =
                 remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner())
@@ -229,23 +279,45 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         RuntimeProvisioner baseProvisioner = provisioner(properties,
                 provisionerTransport, dependencies);
         this.primaryProvisioner = baseProvisioner;
-        if (remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner())) {
-            RuntimeProvisioner local = baseProvisioner;
-            RuntimeProvisioner remoteProvisioner = null;
+        boolean routeSsh = remote && !RuntimeProviderKinds.SSH_PROCESS.equals(broker.getProvisioner());
+        boolean routePersonal = personal && !RuntimeProviderKinds.PERSONAL_WORKER.equals(broker.getProvisioner());
+        if (routeSsh || routePersonal) {
+            RuntimeProvisioner primary = baseProvisioner;
+            java.util.LinkedHashMap<String, RuntimeProvisioner> routed = new java.util.LinkedHashMap<>();
+            routed.put(primary.kind(), primary);
             try {
-                remoteProvisioner = registry.create(RuntimeProviderKinds.SSH_PROCESS, properties, http, dependencies);
+                if (routeSsh) {
+                    routed.put(RuntimeProviderKinds.SSH_PROCESS,
+                            registry.create(RuntimeProviderKinds.SSH_PROCESS, properties, http, dependencies));
+                }
+                if (routePersonal) {
+                    routed.put(RuntimeProviderKinds.PERSONAL_WORKER,
+                            registry.create(RuntimeProviderKinds.PERSONAL_WORKER, properties, http, dependencies));
+                }
                 baseProvisioner = new RoutingRuntimeProvisioner(
-                        Map.of(local.kind(), local, RuntimeProviderKinds.SSH_PROCESS, remoteProvisioner),
-                        scope -> ssh.runtimeStorage(scope) == null ? local.kind() : RuntimeProviderKinds.SSH_PROCESS,
+                        routed,
+                        scope -> {
+                            if (routePersonal && personalWorkspaces.isPersonalWorkspace(scope)) {
+                                return RuntimeProviderKinds.PERSONAL_WORKER;
+                            }
+                            if (routeSsh && ssh.runtimeStorage(scope) != null) {
+                                return RuntimeProviderKinds.SSH_PROCESS;
+                            }
+                            return primary.kind();
+                        },
                         (kind, lease) -> {
-                            if (!RuntimeProviderKinds.SSH_PROCESS.equals(kind)) {
+                            if (routeSsh && !RuntimeProviderKinds.SSH_PROCESS.equals(kind)) {
                                 ssh.connections().registerDirect(lease);
                             }
-                        }, ssh.connections()::forget);
+                        },
+                        lease -> {
+                            if (routeSsh) {
+                                ssh.connections().forget(lease);
+                            }
+                        });
             } catch (RuntimeException | Error failure) {
-                local.close();
-                if (remoteProvisioner != null) {
-                    remoteProvisioner.close();
+                for (RuntimeProvisioner delegate : routed.values()) {
+                    delegate.close();
                 }
                 throw failure;
             }
@@ -576,6 +648,9 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
         if (childWorkspaces != null) {
             childWorkspaces.git().close();
         }
+        if (personalHttpAdapter != null) {
+            personalHttpAdapter.close();
+        }
     }
 
     static RuntimeProvisioner provisioner(
@@ -608,6 +683,10 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
 
     private static String resolveWorkspaceCwd(
             ManagedAgentProperties.RuntimeBroker broker) {
+        if (RuntimeProviderKinds.PERSONAL_WORKER.equals(broker.getProvisioner())
+                && StringUtils.isBlank(broker.getWorkspaceCwd())) {
+            return "/personal-worker";
+        }
         if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(broker.getProvisioner())) {
             return broker.getWorkspaceCwd();
         }
@@ -624,6 +703,10 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
             ManagedAgentProperties.RuntimeBroker broker,
             String workspaceCwd) {
         String configured = broker.getWorkspaceId();
+        if (RuntimeProviderKinds.PERSONAL_WORKER.equals(broker.getProvisioner())
+                && StringUtils.isBlank(configured)) {
+            return "personal-worker";
+        }
         if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(broker.getProvisioner())) {
             require(configured, "Runtime Broker workspace ID");
             return configured;

@@ -24,6 +24,54 @@ import java.util.Set;
  */
 public enum SurfaceRegistry {
     PUBLIC_ACP_POST(Method.POST, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
+    PUBLIC_PERSONAL_WORKER_LIST(Method.GET, "/v1/agents/personal-workers",
+            Surface.PUBLIC, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_LIST)),
+    PUBLIC_PERSONAL_WORKER_GET(Method.GET, "/v1/agents/personal-workers/{nodeId}",
+            Surface.PUBLIC, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_GET)),
+    PUBLIC_PERSONAL_WORKER_UPDATE(Method.PATCH, "/v1/agents/personal-workers/{nodeId}",
+            Surface.PUBLIC, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_UPDATE)),
+    PUBLIC_PERSONAL_WORKER_REVOKE(Method.DELETE, "/v1/agents/personal-workers/{nodeId}",
+            Surface.PUBLIC, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_REVOKE)),
+    PUBLIC_PERSONAL_WORKER_PAIRING_APPROVE(Method.POST, "/v1/agents/personal-workers/pairings/approve",
+            Surface.PUBLIC, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_PAIRING_APPROVE)),
+    PUBLIC_PERSONAL_WORKER_PAIRING_DENY(Method.POST, "/v1/agents/personal-workers/pairings/deny",
+            Surface.PUBLIC, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_PAIRING_DENY)),
+    PUBLIC_PERSONAL_WORKER_ENROLLMENT_TOKEN(Method.POST, "/v1/agents/personal-workers/enrollment-tokens",
+            Surface.PUBLIC, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_ENROLLMENT_TOKEN)),
+    PUBLIC_PERSONAL_WORKER_CHECK_DIR(Method.POST, "/v1/agents/personal-workers/{nodeId}/check-directory",
+            Surface.PUBLIC, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_CHECK_DIR)),
+    PUBLIC_PERSONAL_WORKER_REGISTER_WORKSPACE(Method.POST, "/v1/agents/personal-workers/{nodeId}/workspaces",
+            Surface.PUBLIC, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_REGISTER_WORKSPACE)),
+    WEBSHELL_PERSONAL_WORKER_LIST(Method.POST, "/api/agent/web-shell/v1/personal-workers/list",
+            Surface.WEBSHELL, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_LIST)),
+    WEBSHELL_PERSONAL_WORKER_GET(Method.POST, "/api/agent/web-shell/v1/personal-workers/get",
+            Surface.WEBSHELL, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_GET)),
+    WEBSHELL_PERSONAL_WORKER_UPDATE(Method.POST, "/api/agent/web-shell/v1/personal-workers/update",
+            Surface.WEBSHELL, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_UPDATE)),
+    WEBSHELL_PERSONAL_WORKER_REVOKE(Method.POST, "/api/agent/web-shell/v1/personal-workers/revoke",
+            Surface.WEBSHELL, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_REVOKE)),
+    WEBSHELL_PERSONAL_WORKER_PAIRING_APPROVE(Method.POST, "/api/agent/web-shell/v1/personal-workers/pairings/approve",
+            Surface.WEBSHELL, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_PAIRING_APPROVE)),
+    WEBSHELL_PERSONAL_WORKER_PAIRING_DENY(Method.POST, "/api/agent/web-shell/v1/personal-workers/pairings/deny",
+            Surface.WEBSHELL, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_PAIRING_DENY)),
+    WEBSHELL_PERSONAL_WORKER_ENROLLMENT_TOKEN(Method.POST, "/api/agent/web-shell/v1/personal-workers/enrollment-tokens/create",
+            Surface.WEBSHELL, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_ENROLLMENT_TOKEN)),
+    WEBSHELL_PERSONAL_WORKER_CHECK_DIR(Method.POST, "/api/agent/web-shell/v1/personal-workers/check-directory",
+            Surface.WEBSHELL, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_CHECK_DIR)),
+    WEBSHELL_PERSONAL_WORKER_REGISTER_WORKSPACE(Method.POST, "/api/agent/web-shell/v1/personal-workers/workspaces/register",
+            Surface.WEBSHELL, RuleClass.PERSONAL_WORKER_OWNER, EnumSet.of(Capability.PERSONAL_WORKER_REGISTER_WORKSPACE)),
+    WORKER_PAIRING_START(Method.POST, "/v1/worker/v1/pairing/start",
+            Surface.PUBLIC, RuleClass.WORKER_OUTBOUND_UNKEYED, EnumSet.of(Capability.WORKER_PAIRING_START)),
+    WORKER_PAIRING_POLL(Method.POST, "/v1/worker/v1/pairing/poll",
+            Surface.PUBLIC, RuleClass.WORKER_OUTBOUND_UNKEYED, EnumSet.of(Capability.WORKER_PAIRING_POLL)),
+    WORKER_ENROLL(Method.POST, "/v1/worker/v1/enroll",
+            Surface.PUBLIC, RuleClass.WORKER_OUTBOUND_UNKEYED, EnumSet.of(Capability.WORKER_ENROLL)),
+    WORKER_POLL(Method.POST, "/v1/worker/v1/poll",
+            Surface.PUBLIC, RuleClass.WORKER_OUTBOUND_DEVICE, EnumSet.of(Capability.WORKER_POLL)),
+    WORKER_REPLY(Method.POST, "/v1/worker/v1/requests/{requestId}:reply",
+            Surface.PUBLIC, RuleClass.WORKER_OUTBOUND_DEVICE, EnumSet.of(Capability.WORKER_REPLY)),
+    WORKER_TOKEN_ROTATE(Method.POST, "/v1/worker/v1/token:rotate",
+            Surface.PUBLIC, RuleClass.WORKER_OUTBOUND_DEVICE, EnumSet.of(Capability.WORKER_TOKEN_ROTATE)),
     PUBLIC_ACP_STREAM(Method.GET, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
     PUBLIC_ACP_CLOSE(Method.DELETE, "/acp", Surface.PUBLIC, RuleClass.ACP_ACTOR, EnumSet.of(Capability.MANAGED_ACP)),
     WEBSHELL_ACP_TICKET(Method.POST, "/api/agent/web-shell/v1/acp/ticket",
@@ -975,6 +1023,10 @@ public enum SurfaceRegistry {
      */
     public enum Capability {
         MANAGED_ACP,
+        PERSONAL_WORKER_LIST, PERSONAL_WORKER_GET, PERSONAL_WORKER_UPDATE, PERSONAL_WORKER_REVOKE,
+        PERSONAL_WORKER_PAIRING_APPROVE, PERSONAL_WORKER_PAIRING_DENY, PERSONAL_WORKER_ENROLLMENT_TOKEN,
+        PERSONAL_WORKER_CHECK_DIR, PERSONAL_WORKER_REGISTER_WORKSPACE,
+        WORKER_PAIRING_START, WORKER_PAIRING_POLL, WORKER_ENROLL, WORKER_POLL, WORKER_REPLY, WORKER_TOKEN_ROTATE,
         SIDE_QUERY_CREATE, SIDE_QUERY_LIST, SIDE_QUERY_CONTEXT, SIDE_QUERY_GET, SIDE_QUERY_CANCEL, SIDE_QUERY_STREAM,
         STORE_SIDE_QUERY,
         CLIENT_FILES_REGISTER, CLIENT_FILES_UNREGISTER, CLIENT_FILES_STATUS, CLIENT_FILES_STREAM, CLIENT_FILES_RESPOND,
@@ -1357,6 +1409,12 @@ public enum SurfaceRegistry {
          * the service; injection forces the bound Session as its target.
          */
         INTERNAL_CHANNEL_ADAPTER,
-        INTERNAL_OPERATOR
+        INTERNAL_OPERATOR,
+        /** Authenticated actor managing their own Personal NAT Worker devices and workspaces. */
+        PERSONAL_WORKER_OWNER,
+        /** Unkeyed outbound pairing/enrollment bootstrap routes under {@code /v1/worker/v1/**}. */
+        WORKER_OUTBOUND_UNKEYED,
+        /** Device-token-authenticated outbound worker relay routes under {@code /v1/worker/v1/**}. */
+        WORKER_OUTBOUND_DEVICE
     }
 }

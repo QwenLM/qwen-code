@@ -7,6 +7,22 @@
 import { describe, expect, it } from 'vitest';
 import { initializeI18n } from '../i18n/index.js';
 import { commandMetadata } from './command-metadata.js';
+import { mcpCommand } from './mcp.js';
+import { memoryCommand } from './memory.js';
+import { extensionsCommand } from './extensions.js';
+import { authCommand } from './auth.js';
+import { hooksCommand } from './hooks.js';
+import { channelCommand } from './channel.js';
+import { boardCommand } from './board.js';
+import { serveCommand } from './serve.js';
+import { daemonCommand } from './daemon.js';
+import { attachCommand } from './attach.js';
+import { sessionsCommand } from './sessions.js';
+import { agentsCommand } from './agents.js';
+import { batchCommand } from './batch.js';
+import { updateCommand } from './update.js';
+import { sandboxCommand } from './sandbox.js';
+import { workerCommand } from './worker.js';
 
 const expected = [
   {
@@ -101,28 +117,33 @@ const expected = [
       'Inspect tool confinement, verify it, or run one confined command',
     aliases: [],
   },
+  {
+    key: 'worker',
+    command: 'worker',
+    describe:
+      'Connect and run this machine as a Personal NAT Worker for Managed Agent',
+    aliases: [],
+  },
 ];
 
-// Top-level await: the first transform of these heavy command modules must
-// finish during collect, not inside the timed test body, or a loaded machine
-// blows the test timeout on import alone.
-const originals = await Promise.all([
-  import('./mcp.js').then((module) => module.mcpCommand),
-  import('./memory.js').then((module) => module.memoryCommand),
-  import('./extensions.js').then((module) => module.extensionsCommand),
-  import('./auth.js').then((module) => module.authCommand),
-  import('./hooks.js').then((module) => module.hooksCommand),
-  import('./channel.js').then((module) => module.channelCommand),
-  import('./board.js').then((module) => module.boardCommand),
-  import('./serve.js').then((module) => module.serveCommand),
-  import('./daemon.js').then((module) => module.daemonCommand),
-  import('./attach.js').then((module) => module.attachCommand),
-  import('./sessions.js').then((module) => module.sessionsCommand),
-  import('./agents.js').then((module) => module.agentsCommand),
-  import('./batch.js').then((module) => module.batchCommand),
-  import('./update.js').then((module) => module.updateCommand),
-  import('./sandbox.js').then((module) => module.sandboxCommand),
-]);
+const originals = [
+  mcpCommand,
+  memoryCommand,
+  extensionsCommand,
+  authCommand,
+  hooksCommand,
+  channelCommand,
+  boardCommand,
+  serveCommand,
+  daemonCommand,
+  attachCommand,
+  sessionsCommand,
+  agentsCommand,
+  batchCommand,
+  updateCommand,
+  sandboxCommand,
+  workerCommand,
+];
 
 describe('top-level command metadata contract', () => {
   it('matches all original registrations and keeps update as a getter', async () => {

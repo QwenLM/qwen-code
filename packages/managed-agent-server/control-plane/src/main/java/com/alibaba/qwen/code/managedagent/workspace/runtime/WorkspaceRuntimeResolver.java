@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.workspace.runtime;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerWorkspaceService;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
@@ -38,6 +39,7 @@ public final class WorkspaceRuntimeResolver {
     private final WorkspaceExecutionStore authority;
     private final SshWorkspaceService ssh;
     private final ExternalStorageRegistry externalRegistrations;
+    private volatile PersonalWorkerWorkspaceService personalWorkspaces;
     private final Map<Storage, Mount> mounts = new LinkedHashMap<>();
     private final String boundSessionIsolationClass;
     private final boolean local;
@@ -52,6 +54,11 @@ public final class WorkspaceRuntimeResolver {
     public void setBindingRepository(
             RuntimeBindingRepository bindingRepository) {
         this.bindingRepository = bindingRepository;
+    }
+
+    public void setPersonalWorkspaces(
+            PersonalWorkerWorkspaceService personalWorkspaces) {
+        this.personalWorkspaces = personalWorkspaces;
     }
 
     public WorkspaceRuntimeResolver(SessionQueryStore sessions, WorkspaceExecutionStore authority,
@@ -181,6 +188,23 @@ public final class WorkspaceRuntimeResolver {
             authority.authorizeLifecycle(session, lifecycle);
         }
         ContextBinding binding = session.workspace();
+        PersonalWorkerWorkspaceService personal = this.personalWorkspaces;
+        if (personal != null && personal.findStorage(binding) != null) {
+            if (confined) {
+                throw WorkspaceExecutionProfile.confinementDenied();
+            }
+            var storage = personal.verifyBinding(session, binding);
+            return new Resolved(
+                    binding,
+                    new RuntimeScope(
+                                    session.tenantId(),
+                                    binding.getWorkspaceId(),
+                                    Long.toString(binding.getWorkspaceGeneration()),
+                                    storage.canonicalRoot(),
+                                    WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+                                    "session")
+                            .withLifecycleAuthority(lifecycle));
+        }
         if (ssh != null && ssh.runtimeStorage(binding) != null) {
             if (confined) {
                 throw WorkspaceExecutionProfile.confinementDenied();
@@ -229,6 +253,10 @@ public final class WorkspaceRuntimeResolver {
             return false;
         }
         if (ssh != null && ssh.runtimeStorage(binding) != null) {
+            return false;
+        }
+        PersonalWorkerWorkspaceService personal = this.personalWorkspaces;
+        if (personal != null && personal.findStorage(binding) != null) {
             return false;
         }
         try {

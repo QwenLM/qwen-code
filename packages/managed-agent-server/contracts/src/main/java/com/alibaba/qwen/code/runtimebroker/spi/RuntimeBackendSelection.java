@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.spi;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 
+import java.util.LinkedHashSet;
 import java.util.Set;
 
 /** The configured execution backends, independent of classpath discovery. */
@@ -22,19 +23,27 @@ public record RuntimeBackendSelection(Set<String> kinds) {
         }
         String primary = broker.getProvisioner();
         boolean nodes = !broker.getSsh().getNodes().isEmpty();
+        boolean personal = settings.getPersonalWorker().isEnabled()
+                || RuntimeProviderKinds.PERSONAL_WORKER.equals(primary);
+        Set<String> selected = new LinkedHashSet<>();
         if (RuntimeProviderKinds.SSH_PROCESS.equals(primary)) {
             if (!nodes) {
                 throw new IllegalStateException("SSH Runtime requires configured nodes");
             }
-            return new RuntimeBackendSelection(Set.of(primary));
-        }
-        if (nodes) {
+            selected.add(primary);
+        } else if (nodes) {
             if (!RuntimeProviderKinds.LOCAL_PROCESS.equals(primary)) {
                 throw new IllegalStateException("SSH nodes require local-process or ssh-process provisioning");
             }
-            return new RuntimeBackendSelection(Set.of(primary, RuntimeProviderKinds.SSH_PROCESS));
+            selected.add(primary);
+            selected.add(RuntimeProviderKinds.SSH_PROCESS);
+        } else {
+            selected.add(primary);
         }
-        return new RuntimeBackendSelection(Set.of(primary));
+        if (personal) {
+            selected.add(RuntimeProviderKinds.PERSONAL_WORKER);
+        }
+        return new RuntimeBackendSelection(selected);
     }
 
     public boolean includes(String kind) {

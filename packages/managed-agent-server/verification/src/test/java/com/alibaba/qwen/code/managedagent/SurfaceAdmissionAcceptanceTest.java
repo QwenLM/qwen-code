@@ -358,7 +358,9 @@ public class SurfaceAdmissionAcceptanceTest {
                 .filter(entry -> entry != SurfaceRegistry.INTERNAL_CLIENT_FILES_MCP
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_POLL
                         && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_REPLY
-                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_ABANDON);
+                        && entry != SurfaceRegistry.INTERNAL_HARNESS_WORK_ABANDON
+                        && entry.ruleClass() != RuleClass.WORKER_OUTBOUND_UNKEYED
+                        && entry.ruleClass() != RuleClass.WORKER_OUTBOUND_DEVICE);
     }
 
     public static Stream<SurfaceRegistry> refusalProbedRoutes() {
@@ -673,6 +675,12 @@ public class SurfaceAdmissionAcceptanceTest {
                     expect(entry, null, 404, "channel_not_found");
                 }
             }
+            case PERSONAL_WORKER_OWNER -> {
+                expect(entry, null, 401, "actor_required");
+                expect(entry, STRANGER, 503, "personal_worker_disabled");
+            }
+            case WORKER_OUTBOUND_UNKEYED, WORKER_OUTBOUND_DEVICE ->
+                expect(entry, null, 503, "personal_worker_disabled");
             case INTERNAL_WRITER ->
                 expectInternal(entry);
             default -> throw new AssertionError(
@@ -1870,6 +1878,7 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("slot", "0");
         variables.put("ordinal", "0");
         variables.put("requestId", "request-probe");
+        variables.put("nodeId", "pwn-probe");
         String path = entry.template();
         for (Map.Entry<String, String> variable : variables.entrySet()) {
             String placeholder = "{" + variable.getKey() + "}";
@@ -2016,6 +2025,12 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\",\"generation\":1,\"rpcRequestId\":\"probe\",\"responseJson\":\"{}\"}";
             case INTERNAL_CLIENT_FILES_MCP -> "{\"jsonrpc\":\"2.0\",\"id\":\"probe\",\"method\":\"tools/list\"}";
             case HARNESS_WORK_POLL, HARNESS_WORK_REPLY, HARNESS_WORK_ABANDON -> "{}";
+            case PERSONAL_WORKER_LIST, PERSONAL_WORKER_GET, PERSONAL_WORKER_UPDATE,
+                    PERSONAL_WORKER_REVOKE, PERSONAL_WORKER_PAIRING_APPROVE,
+                    PERSONAL_WORKER_PAIRING_DENY, PERSONAL_WORKER_ENROLLMENT_TOKEN,
+                    PERSONAL_WORKER_CHECK_DIR, PERSONAL_WORKER_REGISTER_WORKSPACE,
+                    WORKER_PAIRING_START, WORKER_PAIRING_POLL, WORKER_ENROLL,
+                    WORKER_POLL, WORKER_REPLY, WORKER_TOKEN_ROTATE -> "{}";
             case SIDE_QUERY_GET, SIDE_QUERY_STREAM, SIDE_QUERY_CANCEL -> "{\"sessionId\":\"" + session
                     + "\",\"queryId\":\"11111111-1111-4111-8111-111111111111\"}";
             case STORE_SIDE_QUERY -> {

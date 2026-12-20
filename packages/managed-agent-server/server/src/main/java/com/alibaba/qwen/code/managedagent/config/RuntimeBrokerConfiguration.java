@@ -13,6 +13,8 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStor
 import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
+import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerRelayService;
+import com.alibaba.qwen.code.managedagent.personalworker.PersonalWorkerWorkspaceService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
@@ -113,6 +115,8 @@ public class RuntimeBrokerConfiguration {
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
             SshWorkspaceService ssh,
+            ObjectProvider<PersonalWorkerRelayService> personalRelay,
+            ObjectProvider<PersonalWorkerWorkspaceService> personalWorkspaces,
             ManagedExtensionPackageService extensions,
             ManagedExtensionCommandVerifier extensionCommands,
             ObjectProvider<ManagedTracer> tracer,
@@ -121,7 +125,9 @@ public class RuntimeBrokerConfiguration {
         var broker = new EmbeddedRuntimeBroker(store, properties,
                 bindingRepository, sessionRepository, executionRepository,
                 workspaceExecutionStore, publications.getIfAvailable(),
-                publicationData.getIfAvailable(), jdbc, manager, ssh);
+                publicationData.getIfAvailable(), jdbc, manager, ssh,
+                personalRelay.getIfAvailable(),
+                personalWorkspaces.getIfAvailable());
         broker.configureExtensions(extensions);
         broker.service().configureExtensionCommandVerifier(extensionCommands);
         broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));

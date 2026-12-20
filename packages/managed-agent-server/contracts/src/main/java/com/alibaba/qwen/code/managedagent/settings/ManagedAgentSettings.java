@@ -44,6 +44,9 @@ public interface ManagedAgentSettings {
     public EventTransport getEventTransport();
     public SessionStore getSessionStore();
     public ClientFiles getClientFiles();
+    public default PersonalWorker getPersonalWorker() {
+        return PersonalWorker.DISABLED;
+    }
     public ToolPublication getToolPublication();
     /** Null means session-resource OSS externalization and journal compaction are disabled. */
     public default SessionResources getSessionResources() { return null; }
@@ -109,6 +112,52 @@ public interface ManagedAgentSettings {
         public Duration getBindingTtl();
         public int getMaxPayloadBytes();
         public String getRelayUrl();
+    }
+    public interface PersonalWorker {
+        PersonalWorker DISABLED = new PersonalWorker() {
+            @Override
+            public boolean isEnabled() {
+                return false;
+            }
+        };
+
+        public boolean isEnabled();
+        public default int getMaxNodesPerActor() {
+            return 16;
+        }
+        public default int getMaxNodesPerTenant() {
+            return 0;
+        }
+        public default Duration getPairingTtl() {
+            return Duration.ofMinutes(10);
+        }
+        public default Duration getEnrollmentTokenTtl() {
+            return Duration.ofMinutes(15);
+        }
+        public default Duration getPollHoldTimeout() {
+            return Duration.ofSeconds(25);
+        }
+        public default Duration getOfflineGracePeriod() {
+            return Duration.ofSeconds(45);
+        }
+        public default int getMaxQueueDepthPerNode() {
+            return 64;
+        }
+        public default Duration getRequestTtl() {
+            return Duration.ofSeconds(120);
+        }
+        public default int getMaxPayloadBytes() {
+            return 1_048_576;
+        }
+        public default int getMinProtocolVersion() {
+            return 1;
+        }
+        public default String getMinClientVersion() {
+            return "";
+        }
+        public default boolean isAllowAnonymousDevicePairing() {
+            return true;
+        }
     }
     public interface ToolPublication {
         public int getVerificationConcurrency();

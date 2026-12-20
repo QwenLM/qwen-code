@@ -46,7 +46,17 @@ public final class PublicSurface {
                 || path.startsWith("/v1/agent-automations/")
                 || path.equals("/v1/agent-channels")
                 || path.startsWith("/v1/agent-channels/")
+                || path.startsWith("/v1/worker/v1/")
                 || path.startsWith("/api/agent/web-shell/v1/");
+    }
+
+    /**
+     * Outbound Personal NAT Worker device routes under {@code /v1/worker/v1/**}.
+     * Authenticated by {@code WorkerTokenAuthFilter} using device-scoped bearer
+     * credentials (or unkeyed pairing bootstrap), never by gateway signatures.
+     */
+    public static boolean workerOutbound(HttpServletRequest request) {
+        return pathWithinApplication(request).startsWith("/v1/worker/v1/");
     }
 
     // Compiled once: both header filters call this on every request, and
