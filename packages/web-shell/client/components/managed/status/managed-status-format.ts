@@ -147,7 +147,7 @@ export function deriveStatusAlerts(
   }
   if (
     attentionCounts.quotaPressured > 0 ||
-    summary.quotas.rateLimitRejections1h > 0 ||
+    (summary.quotas.rateLimitRejections1h ?? 0) > 0 ||
     isQuotaPressured(summary.quotas.activeTurns) ||
     isQuotaPressured(summary.quotas.activeRuntimes)
   ) {
@@ -160,7 +160,7 @@ export function deriveStatusAlerts(
   }
   const gateFailures = Math.max(
     attentionCounts.scheduleGateFailures,
-    summary.schedulesSummary.gateFailures24h,
+    summary.schedulesSummary.gateFailures24h ?? 0,
   );
   if (gateFailures > 0) {
     alerts.push({
@@ -209,17 +209,17 @@ export interface SanitizedSupportBundle {
   overallLevel: ManagedStatusLevel;
   connectivity: {
     status: ManagedStatusSummary['connectivity']['status'];
-    activeSseStreams: number;
-    activeAcpStreams: number;
+    activeSseStreams?: number;
+    activeAcpStreams?: number;
     activeClientFilesBindings: number;
   };
   quotas: {
     activeTurns: ManagedQuotaMeter;
     activeRuntimes: ManagedQuotaMeter;
     outputCaptureBytes: ManagedQuotaMeter;
-    extensionPackageBytes: ManagedQuotaMeter;
-    activeWorktrees: ManagedQuotaMeter;
-    rateLimitRejections1h: number;
+    extensionPackageBytes?: ManagedQuotaMeter;
+    activeWorktrees?: ManagedQuotaMeter;
+    rateLimitRejections1h?: number;
   };
   attentionCounts: ManagedStatusSummary['attentionCounts'];
   workspaces: ReadonlyArray<{
@@ -303,8 +303,12 @@ export function buildSanitizedSupportBundle({
     overallLevel: summary.overallLevel,
     connectivity: {
       status: summary.connectivity.status,
-      activeSseStreams: summary.connectivity.activeSseStreams,
-      activeAcpStreams: summary.connectivity.activeAcpStreams,
+      ...(summary.connectivity.activeSseStreams !== undefined
+        ? { activeSseStreams: summary.connectivity.activeSseStreams }
+        : {}),
+      ...(summary.connectivity.activeAcpStreams !== undefined
+        ? { activeAcpStreams: summary.connectivity.activeAcpStreams }
+        : {}),
       activeClientFilesBindings: summary.connectivity.activeClientFilesBindings,
     },
     quotas: {
@@ -323,15 +327,25 @@ export function buildSanitizedSupportBundle({
           : {}),
         limit: summary.quotas.outputCaptureBytes.limit,
       },
-      extensionPackageBytes: {
-        used: summary.quotas.extensionPackageBytes.used,
-        limit: summary.quotas.extensionPackageBytes.limit,
-      },
-      activeWorktrees: {
-        used: summary.quotas.activeWorktrees.used,
-        limit: summary.quotas.activeWorktrees.limit,
-      },
-      rateLimitRejections1h: summary.quotas.rateLimitRejections1h,
+      ...(summary.quotas.extensionPackageBytes
+        ? {
+            extensionPackageBytes: {
+              used: summary.quotas.extensionPackageBytes.used,
+              limit: summary.quotas.extensionPackageBytes.limit,
+            },
+          }
+        : {}),
+      ...(summary.quotas.activeWorktrees
+        ? {
+            activeWorktrees: {
+              used: summary.quotas.activeWorktrees.used,
+              limit: summary.quotas.activeWorktrees.limit,
+            },
+          }
+        : {}),
+      ...(summary.quotas.rateLimitRejections1h !== undefined
+        ? { rateLimitRejections1h: summary.quotas.rateLimitRejections1h }
+        : {}),
     },
     attentionCounts: {
       pendingApprovals: summary.attentionCounts.pendingApprovals,
@@ -372,13 +386,21 @@ export function buildSanitizedSupportBundle({
     schedulesSummary: {
       enabledCount: summary.schedulesSummary.enabledCount,
       blockedCount: summary.schedulesSummary.blockedCount,
-      succeeded24h: summary.schedulesSummary.succeeded24h,
+      ...(summary.schedulesSummary.succeeded24h !== undefined
+        ? { succeeded24h: summary.schedulesSummary.succeeded24h }
+        : {}),
       failed24h: summary.schedulesSummary.failed24h,
-      missed24h: summary.schedulesSummary.missed24h,
-      gateFailures24h: summary.schedulesSummary.gateFailures24h,
+      ...(summary.schedulesSummary.missed24h !== undefined
+        ? { missed24h: summary.schedulesSummary.missed24h }
+        : {}),
+      ...(summary.schedulesSummary.gateFailures24h !== undefined
+        ? { gateFailures24h: summary.schedulesSummary.gateFailures24h }
+        : {}),
     },
     prWatchSummary: {
-      activeBindings: summary.prWatchSummary.activeBindings,
+      ...(summary.prWatchSummary.activeBindings !== undefined
+        ? { activeBindings: summary.prWatchSummary.activeBindings }
+        : {}),
       ...(summary.prWatchSummary.degradedBindings !== undefined
         ? { degradedBindings: summary.prWatchSummary.degradedBindings }
         : {}),

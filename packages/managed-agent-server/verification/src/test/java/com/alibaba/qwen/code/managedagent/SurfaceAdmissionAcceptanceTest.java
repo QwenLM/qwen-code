@@ -670,6 +670,7 @@ public class SurfaceAdmissionAcceptanceTest {
             case SESSION_OPTIONS ->
                 expect(entry, null, 401, "actor_required");
             case INTERNAL_OPERATOR -> expect(entry, null, 403, "operator_credential_required");
+            case INTERNAL_OPERATOR_ASSET -> expect(entry, null, 200, null);
             case INTERNAL_CHANNEL_ADAPTER -> {
                 // The tenant header admits the trusted adapter; the channel
                 // is the first domain gate. Registration is the one route

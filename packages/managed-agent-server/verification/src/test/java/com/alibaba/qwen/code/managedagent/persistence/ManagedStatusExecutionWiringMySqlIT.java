@@ -112,8 +112,8 @@ class ManagedStatusExecutionWiringMySqlIT {
         for (int i = 0; i < workers; i++) {
             String sid = "sess-my-" + i + "-" + suffix;
             sessions.add(sid);
-            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, title,"
-                            + " status, harness_boot_id, gmt_create, gmt_modified, creator_actor_key,"
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, title, status,"
+                            + " harness_boot_id, gmt_create, gmt_modified, creator_actor_key,"
                             + " owner_actor_key, owner_only, session_kind)"
                             + " VALUES (?, ?, 'qwen-code', 'MySQL Target', 'ACTIVE', 'boot-my', ?, ?, ?, ?, 0, 'PUBLIC')",
                     tenantId, sid, now, now, actorId, actorId);
@@ -219,6 +219,20 @@ class ManagedStatusExecutionWiringMySqlIT {
 
         // Exercise Surface A & Surface B read queries on real MySQL 8.4.
         assertThat(statusQueryStore.listReadableWorkspaces(tenantId, actorId, workspaceId)).hasSize(1);
+        String boundSession = admittedSessions.getFirst();
+        byte[] sessionContextRef = JdbcManagedWorkspaceRegistry.descriptorRef("cfg", "pol")
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        jdbc.update("UPDATE ma_session SET workspace_id = ?, workspace_generation = 1,"
+                        + " workspace_storage_id = ?, cwd_relative = '.', context_config_ref = ?,"
+                        + " context_revision = 1, workspace_config_ref = ?, workspace_policy_ref = ?"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                workspaceId, storageId, sessionContextRef, cfg, pol, tenantId, boundSession);
+        jdbc.update("UPDATE ma_turn SET retry_count = 2 WHERE tenant_id = ? AND session_id = ?",
+                tenantId, boundSession);
+        var visibleSessions = statusQueryStore.listVisibleSessions(tenantId, actorId, List.of(workspaceId));
+        assertThat(visibleSessions).hasSize(1);
+        assertThat(visibleSessions.getFirst().sessionId()).isEqualTo(boundSession);
+        assertThat(visibleSessions.getFirst().retryCount()).isEqualTo(2);
         var cluster = opsQueryStore.queryClusterStoreSummary();
         assertThat(cluster.activeTurns()).isGreaterThanOrEqualTo(cap);
         assertThat(cluster.drainingHarnesses()).isGreaterThanOrEqualTo(1L);

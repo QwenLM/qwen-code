@@ -476,6 +476,11 @@ describe('ManagedStatusDialog', () => {
 
     expect(host!.textContent).toContain('qwen3-coder');
     expect(host!.textContent).toContain('legacy-unknown-model');
+    // Managed usage rollups do not track session counts; sessions metrics stay hidden.
+    const sessionStatLabels = Array.from(
+      host!.querySelectorAll('[role="dialog"] div, [role="dialog"] span'),
+    ).filter((el) => el.textContent?.trim() === 'Sessions');
+    expect(sessionStatLabels).toHaveLength(0);
     expect(host!.textContent).toContain('Cache: unavailable');
     expect(
       host!.querySelector('[data-managed-usage-cache-notice]')?.textContent,
@@ -545,6 +550,35 @@ describe('ManagedStatusDialog', () => {
       { window: '24h' },
       expect.anything(),
     );
+  });
+
+  it('localizes adapter-synthesized performance attribution codes', async () => {
+    const { provider, status } = createMockProvider();
+    status.queryPerformance.mockResolvedValue({
+      ...makePerformance(),
+      primaryAttributionCode: 'upstream_rate_limited',
+    });
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-1"
+      />,
+    );
+
+    await act(async () =>
+      host!
+        .querySelector<HTMLButtonElement>(
+          '[data-managed-status-tab="performance"]',
+        )!
+        .click(),
+    );
+
+    expect(host!.textContent).toContain(
+      'Dominated by upstream rate limiting (HTTP 429)',
+    );
+    expect(host!.textContent).not.toContain('upstream_rate_limited');
   });
 
   it('enforces RBAC, inline two-step cancel confirmation, batch cancel, and queue controls in Diagnostics tab', async () => {

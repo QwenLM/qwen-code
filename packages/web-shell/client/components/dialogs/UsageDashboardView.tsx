@@ -141,6 +141,8 @@ export interface UsageDashboardViewProps {
   cacheUnavailableHint?: string;
   dimensionGroupLabel?: string;
   emptyDimensionLabel?: string;
+  /** Whether the data source tracks session counts; false hides sessions metrics. */
+  showSessions?: boolean;
 }
 
 const RANGES: readonly UsageDashboardRange[] = ['today', 'week', 'month'];
@@ -341,6 +343,7 @@ export function UsageDashboardView({
   cacheUnavailableHint,
   dimensionGroupLabel,
   emptyDimensionLabel,
+  showSessions = true,
 }: UsageDashboardViewProps) {
   const { t, language } = useI18n();
   const labels = usageDashboardMessages[language];
@@ -501,10 +504,12 @@ export function UsageDashboardView({
           {t(expanded ? 'common.collapse' : 'common.expand')}
         </button>
       </div>
-      <div className={styles.dayRow}>
+      <div
+        className={`${styles.dayRow} ${showSessions ? '' : styles.dayRowNoSessions}`}
+      >
         <span>{labels.date}</span>
         <span>{t('daemon.usage.dailyTokensTitle')}</span>
-        <span>{t('daemon.usage.sessions')}</span>
+        {showSessions && <span>{t('daemon.usage.sessions')}</span>}
         <span>{labels.cache}</span>
       </div>
       {rows.map((row) => {
@@ -513,7 +518,7 @@ export function UsageDashboardView({
           <button
             key={row.date}
             type="button"
-            className={styles.dayRow}
+            className={`${styles.dayRow} ${showSessions ? '' : styles.dayRowNoSessions}`}
             aria-pressed={
               snapshot.range === 'today' &&
               row.date === (snapshot.date ?? today)
@@ -532,7 +537,7 @@ export function UsageDashboardView({
               {row.date.slice(5)}
             </time>
             <span>{formatMegaTokens(row.tokens)}</span>
-            <span>{row.sessions.toLocaleString()}</span>
+            {showSessions && <span>{row.sessions.toLocaleString()}</span>}
             <span>{formatCacheReadRate(cache)}</span>
           </button>
         );
@@ -599,7 +604,9 @@ export function UsageDashboardView({
       </header>
 
       <div className={styles.stats}>
-        <Stat label={t('daemon.usage.sessions')} value={summary.sessions} />
+        {showSessions && (
+          <Stat label={t('daemon.usage.sessions')} value={summary.sessions} />
+        )}
         <Stat label={t('daemon.usage.requests')} value={summary.requests} />
         {summary.toolCalls !== undefined && (
           <Stat label={t('daemon.usage.tools')} value={summary.toolCalls} />
@@ -778,7 +785,7 @@ export function UsageDashboardView({
         </section>
       )}
 
-      {daily.length > 1 && (
+      {showSessions && daily.length > 1 && (
         <section className={styles.section}>
           <h4 className={styles.sectionTitle}>
             {rangeWord} {t('daemon.usage.dailySessionsTitle')}

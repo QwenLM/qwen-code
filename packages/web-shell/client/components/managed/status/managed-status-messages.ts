@@ -120,6 +120,7 @@ export interface ManagedStatusMessages {
   readonly perfAttrClaimWait: string;
   readonly perfAttrModelTtft: string;
   readonly perfAttrModelRetries: string;
+  readonly perfAttrRateLimited: string;
   readonly perfAttrInsufficient: string;
   readonly perfFailuresTitle: string;
   readonly perfFailure429: string;
@@ -295,6 +296,7 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfAttrClaimWait: 'Dominated by turn queue claim wait',
     perfAttrModelTtft: 'Dominated by model time-to-first-token',
     perfAttrModelRetries: 'Elevated model backoff retries',
+    perfAttrRateLimited: 'Dominated by upstream rate limiting (HTTP 429)',
     perfAttrInsufficient: 'Insufficient completed samples in this window',
     perfFailuresTitle: 'Failure Classification',
     perfFailure429: 'Rate limit (429)',
@@ -463,6 +465,7 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfAttrClaimWait: '主要由 Turn 队列认领等待导致',
     perfAttrModelTtft: '主要由模型首字响应慢导致',
     perfAttrModelRetries: '模型退避重试率偏高',
+    perfAttrRateLimited: '主要由上游限流（HTTP 429）导致',
     perfAttrInsufficient: '当前窗口内已完成样本不足',
     perfFailuresTitle: '失败分类',
     perfFailure429: '限流（429）',
@@ -631,6 +634,7 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfAttrClaimWait: '主要由 Turn 佇列認領等待導致',
     perfAttrModelTtft: '主要由模型首字回應慢導致',
     perfAttrModelRetries: '模型退避重試率偏高',
+    perfAttrRateLimited: '主要由上游限流（HTTP 429）導致',
     perfAttrInsufficient: '目前視窗內已完成樣本不足',
     perfFailuresTitle: '失敗分類',
     perfFailure429: '限流（429）',
@@ -802,6 +806,7 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfAttrClaimWait: 'Преобладает ожидание в очереди ходов',
     perfAttrModelTtft: 'Преобладает время ответа модели (TTFT)',
     perfAttrModelRetries: 'Повышенная доля повторов модели',
+    perfAttrRateLimited: 'Преобладает ограничение частоты запросов (HTTP 429)',
     perfAttrInsufficient: 'Недостаточно завершённых замеров в окне',
     perfFailuresTitle: 'Классификация ошибок',
     perfFailure429: 'Лимит (429)',
@@ -971,6 +976,7 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfAttrClaimWait: 'يهيمن عليه انتظار طابور الأدوار',
     perfAttrModelTtft: 'يهيمن عليه زمن استجابة النموذج',
     perfAttrModelRetries: 'ارتفاع معدل إعادة محاولة النموذج',
+    perfAttrRateLimited: 'يهيمن عليه تحديد معدل الطلبات (HTTP 429)',
     perfAttrInsufficient: 'عينات مكتملة غير كافية في هذه النافذة',
     perfFailuresTitle: 'تصنيف الإخفاقات',
     perfFailure429: 'حد المعدل (429)',

@@ -108,7 +108,7 @@
 
 ### 公共 API 契约（`/api/agent/web-shell/v1/status/*`）
 
-所有接口遵循现有 `WebShellAgentController` 的 `POST` JSON 惯例，经过 `TenantContextFilter`，响应头固定 `Cache-Control: no-store`，封闭领域 record 一律经显式 wire map 投影输出。
+所有接口遵循现有 `WebShellAgentController` 的 `POST` JSON 惯例，经过 `TenantContextFilter`，响应头固定 `Cache-Control: no-store`，封闭领域 record 一律经显式 wire map 投影输出。Java 侧直接序列化封闭的后端领域 record（`controlPlane`、`quota`、`attention`、`workspaces`、`channels`、`automations`、`clientFiles`、`totals`/`models`/`dailySeries`、`summary`/`hourlySeries`），由 Web Shell 的 `managed-status-wire-adapter` 归一化为下表展示字段。后端未暴露的指标（例如 usage rollup 中的 session 计数、按 actor 的 SSE/ACP 活跃流、扩展包/worktree 配额、PR watch 绑定数或 24h 调度成功/错过数）统一渲染为 `—`，不再伪造为 `0`。
 
 | 端点                                                           | 用途                                     | 核心请求字段                                                                                                                   | 核心响应字段                                                                                                                                                                                                                  |
 | -------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -165,7 +165,7 @@
 
 ### 内部运维 API 契约（`/internal/managed-ops/v1/*`）
 
-全部路由置于 `/internal/managed-ops/v1/*` 下，由 `PublicSurface.internal(request)` 锁定在内部监听端口，且每个 Controller 方法在读写前均调用 `OperatorCredential.require(request, properties, server)`。
+全部路由置于 `/internal/managed-ops/v1/*` 下，由 `PublicSurface.internal(request)` 锁定在内部监听端口。所有数据与变更 Controller 方法在读写前均调用 `OperatorCredential.require(request, properties, server)`；三个静态运维台壳资源（`ui`、`ui/styles.css`、`ui/app.js`）仅要求命中内部 loopback 监听（`OperatorCredential.requireLoopback`），使浏览器能先加载令牌输入页，且这些静态资源不含任何租户或集群数据。
 
 | 端点                                                        | 用途                                                                                    | 读写与审计              |
 | ----------------------------------------------------------- | --------------------------------------------------------------------------------------- | ----------------------- |
@@ -214,7 +214,7 @@
    - 定向用例覆盖：
      - 跨租户隔离与 `ma_workspace_access` 角色门控（`READER` 拒绝写操作、`owner_only` 隔离、未知/外租户工作区统一 fail-closed）。
      - 表面 A 全部 JSON 载荷的负向脱敏断言（不得含 `pid`、`runtime_endpoint`、`binding_id`、`boot_id`、绝对路径、堆栈）。
-     - `/internal/managed-ops/v1/*` 对非 loopback 或无效 `OperatorCredential` 拒绝返回 `403 operator_credential_required`。
+     - `/internal/managed-ops/v1/*` 数据与变更端点对非 loopback 或无效 `OperatorCredential` 拒绝返回 `403 operator_credential_required`；静态运维台壳资源仅要求 loopback，以便浏览器先加载令牌输入页。
      - `ma_usage_rollup_hourly` 保留 `cache_known_prompt_tokens`，对未上报缓存模型绝不伪造 `0%`。
      - 状态查询对 `IDLE` 绑定零 provision / 探活调用。
 2. **Web Shell 单测、产物与类型检查门禁**：

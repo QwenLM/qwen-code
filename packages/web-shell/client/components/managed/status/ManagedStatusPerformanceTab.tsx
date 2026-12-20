@@ -51,6 +51,14 @@ function attributionLabel(code: string, msg: ManagedStatusMessages): string {
       return msg.perfAttrModelTtft;
     case 'model_retries':
       return msg.perfAttrModelRetries;
+    case 'upstream_rate_limited':
+      return msg.perfAttrRateLimited;
+    case 'runtime_cold_start':
+      return msg.perfAttrProvision;
+    case 'queue_wait':
+      return msg.perfAttrClaimWait;
+    case 'model_latency':
+      return msg.perfAttrModelTtft;
     case 'insufficient_data':
       return msg.perfAttrInsufficient;
     default:

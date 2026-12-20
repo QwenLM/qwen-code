@@ -27,7 +27,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -42,6 +46,7 @@ import java.util.Map;
 @RequestMapping("/api/agent/web-shell/v1/status")
 public class ManagedStatusController {
     private static final int MAX_BATCH_RETRY_DELIVERY_IDS = 50;
+    private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
     private final ManagedStatusService statusService;
 
     public ManagedStatusController(ManagedStatusService statusService) {
@@ -164,11 +169,8 @@ public class ManagedStatusController {
             ChannelDeliveryRetryResult last = null;
             int idx = 0;
             for (String deliveryId : targetIds) {
-                String perItemKey = request.idempotencyKey() == null
-                        ? null
-                        : targetIds.size() == 1
-                                ? request.idempotencyKey()
-                                : request.idempotencyKey() + ":" + idx;
+                String perItemKey = perItemRetryKey(
+                        request.idempotencyKey(), idx, targetIds.size());
                 idx++;
                 try {
                     ChannelDeliveryRetryResult res = statusService.retryChannelDelivery(
@@ -213,6 +215,24 @@ public class ManagedStatusController {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(body);
+    }
+
+    private static String perItemRetryKey(String baseKey, int index, int total) {
+        if (baseKey == null || total == 1) {
+            return baseKey;
+        }
+        String suffix = ":" + index;
+        if (baseKey.length() > MAX_IDEMPOTENCY_KEY_LENGTH
+                || baseKey.length() + suffix.length() <= MAX_IDEMPOTENCY_KEY_LENGTH) {
+            return baseKey + suffix;
+        }
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256")
+                    .digest(baseKey.getBytes(StandardCharsets.UTF_8));
+            return "r:" + HexFormat.of().formatHex(digest) + suffix;
+        } catch (NoSuchAlgorithmException ex) {
+            throw new IllegalStateException("SHA-256 unavailable", ex);
+        }
     }
 
     private static Map<String, Object> projectSummary(StatusSummary summary) {
@@ -293,6 +313,7 @@ public class ManagedStatusController {
         map.put("runtimeState", entry.runtimeState());
         map.put("activeSessions", entry.activeSessions());
         map.put("runningTurns", entry.runningTurns());
+        map.put("queuedMessages", entry.queuedMessages());
         map.put("pendingApprovals", entry.pendingApprovals());
         map.put("failedDeliveries", entry.failedDeliveries());
         map.put("failedSchedules", entry.failedSchedules());
@@ -370,6 +391,7 @@ public class ManagedStatusController {
         if (row.activeTurnStatus() != null) {
             map.put("activeTurnStatus", row.activeTurnStatus());
         }
+        map.put("retryCount", row.retryCount());
         map.put("queuedMessages", row.queuedMessages());
         map.put("queuePaused", row.queuePaused());
         map.put("pendingApprovals", row.pendingApprovals());

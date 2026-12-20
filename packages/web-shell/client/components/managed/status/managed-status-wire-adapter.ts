@@ -227,9 +227,6 @@ export function adaptManagedStatusSummary(raw: unknown): ManagedStatusSummary {
       used: asNumber(storageDim?.['used']),
       limit: asNullableNumber(storageDim?.['limit']),
     },
-    extensionPackageBytes: { used: 0, limit: null },
-    activeWorktrees: { used: 0, limit: null },
-    rateLimitRejections1h: 0,
   };
 
   const attentionCounts: ManagedStatusAttentionCounts = {
@@ -248,8 +245,6 @@ export function adaptManagedStatusSummary(raw: unknown): ManagedStatusSummary {
         : cpStatus === 'unavailable'
           ? 'unavailable'
           : 'degraded',
-    activeSseStreams: 0,
-    activeAcpStreams: 0,
     activeClientFilesBindings: clientFilesRaw.length,
     nearestClientFilesExpiryAt: nearestExpiry,
   };
@@ -289,12 +284,10 @@ export function adaptManagedStatusSummary(raw: unknown): ManagedStatusSummary {
     schedulesSummary: {
       enabledCount,
       blockedCount,
-      succeeded24h: 0,
       failed24h,
-      missed24h: 0,
       gateFailures24h: attentionCounts.scheduleGateFailures,
     },
-    prWatchSummary: { activeBindings: 0 },
+    prWatchSummary: {},
     attentionCounts,
   };
 }
@@ -549,7 +542,7 @@ export function adaptManagedStatusSessions(
         queuePaused: asBoolean(s['queuePaused']),
         pendingApprovalCount: pendingApprovals,
         recoveryBlocked,
-        retryCount: 0,
+        retryCount: asNumber(s['retryCount']),
         subSessionCount: 0,
         hasActiveTerminal: false,
       };

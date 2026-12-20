@@ -18,8 +18,9 @@ import java.util.Objects;
 
 /**
  * Internal-only platform fleet operations console UI (Surface B, {@code /internal/managed-ops/v1/ui}).
- * Locked to the internal loopback listener and guarded by {@link OperatorCredential}; completely
- * decoupled from the public tenant Web Shell bundle.
+ * Static shell assets require the internal loopback listener so a browser can load the token prompt;
+ * every data and mutation endpoint still requires {@link OperatorCredential}. Completely decoupled
+ * from the public tenant Web Shell bundle.
  */
 @RestController
 @RequestMapping("/internal/managed-ops/v1/ui")
@@ -51,19 +52,19 @@ public final class ManagedOpsConsoleController {
 
     @GetMapping
     public ResponseEntity<String> index(HttpServletRequest request) {
-        OperatorCredential.require(request, properties, server);
+        OperatorCredential.requireLoopback(request, properties, server);
         return securedAsset(TEXT_HTML_UTF8, indexHtml);
     }
 
     @GetMapping("/styles.css")
     public ResponseEntity<String> styles(HttpServletRequest request) {
-        OperatorCredential.require(request, properties, server);
+        OperatorCredential.requireLoopback(request, properties, server);
         return securedAsset(TEXT_CSS_UTF8, stylesCss);
     }
 
     @GetMapping("/app.js")
     public ResponseEntity<String> script(HttpServletRequest request) {
-        OperatorCredential.require(request, properties, server);
+        OperatorCredential.requireLoopback(request, properties, server);
         return securedAsset(APPLICATION_JS_UTF8, appJs);
     }
 

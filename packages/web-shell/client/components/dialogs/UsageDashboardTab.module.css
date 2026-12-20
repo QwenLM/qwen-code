@@ -60,6 +60,10 @@
   overflow-wrap: anywhere;
 }
 
+.dayRowNoSessions {
+  grid-template-columns: 1fr 1.4fr 1fr;
+}
+
 .dayRow > :first-child,
 .dayRow time {
   text-align: start;

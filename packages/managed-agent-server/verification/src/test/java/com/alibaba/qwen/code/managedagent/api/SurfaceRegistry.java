@@ -783,15 +783,15 @@ public enum SurfaceRegistry {
             EnumSet.of(Capability.OPS_QUEUES_SUMMARY)),
     INTERNAL_OPS_UI_INDEX(Method.GET,
             "/internal/managed-ops/v1/ui",
-            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR_ASSET,
             EnumSet.of(Capability.OPS_UI_INDEX)),
     INTERNAL_OPS_UI_STYLES(Method.GET,
             "/internal/managed-ops/v1/ui/styles.css",
-            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR_ASSET,
             EnumSet.of(Capability.OPS_UI_STYLES)),
     INTERNAL_OPS_UI_SCRIPT(Method.GET,
             "/internal/managed-ops/v1/ui/app.js",
-            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR,
+            Surface.INTERNAL, RuleClass.INTERNAL_OPERATOR_ASSET,
             EnumSet.of(Capability.OPS_UI_SCRIPT)),
     INTERNAL_APPROVAL_QUERY(Method.POST,
             "/internal/managed-session-store/v1/sessions/{sessionId}/approval:query",
@@ -1506,6 +1506,7 @@ public enum SurfaceRegistry {
          * the service; injection forces the bound Session as its target.
          */
         INTERNAL_CHANNEL_ADAPTER,
-        INTERNAL_OPERATOR
+        INTERNAL_OPERATOR,
+        INTERNAL_OPERATOR_ASSET
     }
 }

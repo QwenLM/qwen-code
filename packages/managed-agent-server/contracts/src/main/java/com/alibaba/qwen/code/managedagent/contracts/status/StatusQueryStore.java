@@ -37,6 +37,7 @@ public interface StatusQueryStore {
             String recoveryStatus,
             String activeTurnId,
             String activeTurnStatus,
+            int retryCount,
             int queuedMessages,
             boolean queuePaused,
             int pendingApprovals,

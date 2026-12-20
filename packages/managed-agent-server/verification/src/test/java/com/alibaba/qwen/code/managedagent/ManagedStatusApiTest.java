@@ -195,6 +195,7 @@ class ManagedStatusApiTest {
         assertThat(wsById.keySet()).containsExactlyInAnyOrder(wsActive, wsIdle);
         assertThat(wsById.get(wsActive).path("runtimeState").asText()).isEqualTo("READY");
         assertThat(wsById.get(wsActive).path("role").asText()).isEqualTo("READER");
+        assertThat(wsById.get(wsActive).path("queuedMessages").asInt()).isEqualTo(1);
         assertThat(wsById.get(wsIdle).path("runtimeState").asText()).isEqualTo("IDLE");
 
         // Owner sees their own owner_only session and its pending approval/recovery block.
@@ -465,7 +466,54 @@ class ManagedStatusApiTest {
     }
 
     @Test
+    void sessionsQueryReturnsActiveTurnRetryCountAndFiltersRetryTurns() throws Exception {
+        jdbc.update("UPDATE ma_turn SET retry_count = 2 WHERE tenant_id = ? AND session_id = ?"
+                + " AND status = 'RUNNING'", tenantA, sessionShared);
+
+        MvcResult retryFilter = mvc.perform(post(BASE + "/sessions/query")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"filter\":\"retry\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode items = objectMapper.readTree(
+                retryFilter.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("items");
+        assertThat(items.size()).isEqualTo(1);
+        assertThat(items.get(0).path("sessionId").asText()).isEqualTo(sessionShared);
+        assertThat(items.get(0).path("retryCount").asInt()).isEqualTo(2);
+
+        MvcResult allFilter = mvc.perform(post(BASE + "/sessions/query")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"filter\":\"all\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode allItems = objectMapper.readTree(
+                allFilter.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("items");
+        assertThat(allItems.get(0).path("retryCount").asInt()).isEqualTo(2);
+    }
+
+    @Test
     void batchChannelDeliveryRetrySkipsNonRetryableDeliveriesAndPreservesChannelId() throws Exception {
+        // Batch retry with a max-length idempotency key still derives safe per-item keys.
+        String longKey = "k".repeat(128);
+        MvcResult longKeyRes = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"deliveryIds\":[\"" + deliveryFailed + "\",\"" + deliveryDelivered
+                                + "\"],\"idempotencyKey\":\"" + longKey + "\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode longKeyJson = objectMapper.readTree(
+                longKeyRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(longKeyJson.path("channelId").asText()).isEqualTo(channelA);
+        assertThat(longKeyJson.path("acceptedCount").asInt()).isEqualTo(1);
+        assertThat(longKeyJson.path("skippedCount").asInt()).isEqualTo(1);
+
         // Mixed batch: 1 retryable failed delivery + 1 already delivered -> acceptedCount=1, skippedCount=1.
         MvcResult mixedRes = mvc.perform(post(BASE + "/channel-deliveries/retry")
                         .header(TenantContextFilter.HEADER, tenantA)

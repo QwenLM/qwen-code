@@ -137,6 +137,10 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                 + "   WHERE t.tenant_id = s.tenant_id AND t.session_id = s.session_id"
                 + "   AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING', 'RECOVERY_BLOCKED')"
                 + "   ORDER BY t.gmt_modified DESC, t.id DESC LIMIT 1) AS active_turn_status,"
+                + " COALESCE((SELECT t.retry_count FROM ma_turn t"
+                + "   WHERE t.tenant_id = s.tenant_id AND t.session_id = s.session_id"
+                + "   AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING', 'RECOVERY_BLOCKED')"
+                + "   ORDER BY t.gmt_modified DESC, t.id DESC LIMIT 1), 0) AS active_turn_retry_count,"
                 + " (SELECT COUNT(*) FROM ma_user_message m"
                 + "   WHERE m.tenant_id = s.tenant_id AND m.session_id = s.session_id"
                 + "   AND m.state = 'queued') AS queued_messages,"
@@ -168,6 +172,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                         rs.getString("recovery_status"),
                         rs.getString("active_turn_id"),
                         rs.getString("active_turn_status"),
+                        rs.getInt("active_turn_retry_count"),
                         rs.getInt("queued_messages"),
                         rs.getInt("queue_paused") == 1,
                         rs.getInt("pending_approvals"),

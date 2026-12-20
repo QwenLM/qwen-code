@@ -41,19 +41,12 @@ class ManagedOpsConsoleControllerTest {
     private MockMvc mvc;
 
     @Test
-    void consoleEndpointsRejectMissingWrongTokenAndNonLoopbackWith403() throws Exception {
+    void consoleAssetsLoadOnLoopbackWithoutBearerAndRejectNonLoopbackWith403() throws Exception {
         for (String path : List.of(BASE, BASE + "/styles.css", BASE + "/app.js")) {
             mvc.perform(get(path))
-                    .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error.code").value("operator_credential_required"));
+                    .andExpect(status().isOk());
 
             mvc.perform(get(path)
-                            .header("Authorization", "Bearer wrong-token"))
-                    .andExpect(status().isForbidden())
-                    .andExpect(jsonPath("$.error.code").value("operator_credential_required"));
-
-            mvc.perform(get(path)
-                            .header("Authorization", "Bearer " + TOKEN)
                             .with(req -> {
                                 req.setRemoteAddr("10.0.0.42");
                                 return req;
@@ -64,9 +57,8 @@ class ManagedOpsConsoleControllerTest {
     }
 
     @Test
-    void authenticatedLoopbackServesSelfContainedAssetsWithStrictSecurityHeaders() throws Exception {
-        MvcResult htmlRes = mvc.perform(get(BASE)
-                        .header("Authorization", "Bearer " + TOKEN))
+    void loopbackServesSelfContainedAssetsWithStrictSecurityHeaders() throws Exception {
+        MvcResult htmlRes = mvc.perform(get(BASE))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith("text/html"))
                 .andExpect(header().string("Cache-Control", containsString("no-store")))
@@ -83,8 +75,7 @@ class ManagedOpsConsoleControllerTest {
         assertThat(html).doesNotContain("https://");
         assertThat(html).doesNotContain(TOKEN);
 
-        MvcResult cssRes = mvc.perform(get(BASE + "/styles.css")
-                        .header("Authorization", "Bearer " + TOKEN))
+        MvcResult cssRes = mvc.perform(get(BASE + "/styles.css"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith("text/css"))
                 .andExpect(header().string("Cache-Control", containsString("no-store")))
@@ -95,8 +86,7 @@ class ManagedOpsConsoleControllerTest {
         assertThat(css).doesNotContain("http://");
         assertThat(css).doesNotContain("https://");
 
-        MvcResult jsRes = mvc.perform(get(BASE + "/app.js")
-                        .header("Authorization", "Bearer " + TOKEN))
+        MvcResult jsRes = mvc.perform(get(BASE + "/app.js"))
                 .andExpect(status().isOk())
                 .andExpect(content().contentTypeCompatibleWith("application/javascript"))
                 .andExpect(header().string("Cache-Control", containsString("no-store")))

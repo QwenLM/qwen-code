@@ -108,7 +108,7 @@ Surface A aggregates **only** workspaces where the authenticated `(tenantId, act
 
 ### Public API Contract (`/api/agent/web-shell/v1/status/*`)
 
-All endpoints use `POST` JSON bodies matching existing `WebShellAgentController` conventions, enforce `TenantContextFilter`, set `Cache-Control: no-store`, and project closed domain records through explicit wire maps.
+All endpoints use `POST` JSON bodies matching existing `WebShellAgentController` conventions, enforce `TenantContextFilter`, set `Cache-Control: no-store`, and project closed domain records through explicit wire maps. Java serializes closed backend domain records (`controlPlane`, `quota`, `attention`, `workspaces`, `channels`, `automations`, `clientFiles`, `totals`/`models`/`dailySeries`, `summary`/`hourlySeries`), and the Web Shell `managed-status-wire-adapter` normalizes them into the display-facing fields listed below. Metrics the backend does not expose (such as session counts in usage rollups, per-actor SSE/ACP stream counts, extension-package/worktree quotas, PR-watch binding counts, or 24h succeeded/missed schedule counts) render as `—` instead of a fabricated `0`.
 
 | Endpoint                                                       | Purpose                                                                       | Key Request Fields                                                                                                             | Key Response Fields                                                                                                                                                                                                                  |
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -165,7 +165,7 @@ Surface B is an internal-only operational console (hosted separately from the pu
 
 ### Internal API Contract (`/internal/managed-ops/v1/*`)
 
-All routes reside under `/internal/managed-ops/v1/*`, so `PublicSurface.internal(request)` locks them to the internal listener and every controller method invokes `OperatorCredential.require(request, properties, server)` before reading or mutating state.
+All routes reside under `/internal/managed-ops/v1/*`, so `PublicSurface.internal(request)` locks them to the internal listener. Every data and mutation controller method invokes `OperatorCredential.require(request, properties, server)` before reading or mutating state; the three static console shell assets (`ui`, `ui/styles.css`, `ui/app.js`) require only the loopback internal listener (`OperatorCredential.requireLoopback`) so a browser can load the token prompt, and contain no tenant or fleet data.
 
 | Endpoint                                                    | Purpose                                                                                                | Mutating / Audited            |
 | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | ----------------------------- |
@@ -214,7 +214,7 @@ Slices are designed with minimal file overlap so independent slices can be devel
    - Focused tests verify:
      - Cross-tenant isolation and `ma_workspace_access` role enforcement (`READER` denied mutations, `owner_only` isolation, unknown/foreign workspace returns uniform fail-closed error).
      - Negative redaction assertions on every Surface A JSON payload (absent: `pid`, `runtime_endpoint`, `binding_id`, `boot_id`, absolute filesystem path, stack trace).
-     - `/internal/managed-ops/v1/*` rejects non-loopback or missing/invalid `OperatorCredential` with `403 operator_credential_required`.
+     - `/internal/managed-ops/v1/*` data and mutation endpoints reject non-loopback or missing/invalid `OperatorCredential` with `403 operator_credential_required`; static UI shell assets require loopback only so the browser can load the token prompt.
      - `ma_usage_rollup_hourly` preserves `cache_known_prompt_tokens` and never manufactures `0%` for unknown-cache models.
      - Status reads never invoke Runtime provision/health-probe calls for `IDLE` bindings.
 2. **Web Shell unit, bundle & typecheck gates**:

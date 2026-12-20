@@ -41,8 +41,8 @@ export interface ManagedQuotaMeter {
 
 export interface ManagedStatusConnectivity {
   status: 'connected' | 'degraded' | 'unavailable';
-  activeSseStreams: number;
-  activeAcpStreams: number;
+  activeSseStreams?: number;
+  activeAcpStreams?: number;
   activeClientFilesBindings: number;
   nearestClientFilesExpiryAt?: number | null;
 }
@@ -51,9 +51,9 @@ export interface ManagedStatusQuotas {
   activeTurns: ManagedQuotaMeter;
   activeRuntimes: ManagedQuotaMeter;
   outputCaptureBytes: ManagedQuotaMeter;
-  extensionPackageBytes: ManagedQuotaMeter;
-  activeWorktrees: ManagedQuotaMeter;
-  rateLimitRejections1h: number;
+  extensionPackageBytes?: ManagedQuotaMeter;
+  activeWorktrees?: ManagedQuotaMeter;
+  rateLimitRejections1h?: number;
   quotaRejections1h?: number;
 }
 
@@ -91,14 +91,14 @@ export interface ManagedStatusChannel {
 export interface ManagedStatusSchedulesSummary {
   enabledCount: number;
   blockedCount: number;
-  succeeded24h: number;
+  succeeded24h?: number;
   failed24h: number;
-  missed24h: number;
-  gateFailures24h: number;
+  missed24h?: number;
+  gateFailures24h?: number;
 }
 
 export interface ManagedStatusPrWatchSummary {
-  activeBindings: number;
+  activeBindings?: number;
   degradedBindings?: number;
 }
 

@@ -196,6 +196,7 @@ public class ManagedStatusService {
             }
             if (acc != null) {
                 acc.pendingApprovals += s.pendingApprovals();
+                acc.queuedMessages += s.queuedMessages();
                 if (acc.lastActiveAt == null || s.updatedAt() > acc.lastActiveAt) {
                     acc.lastActiveAt = s.updatedAt();
                 }
@@ -266,6 +267,7 @@ public class ManagedStatusService {
                     runtimeState,
                     acc.activeSessions,
                     acc.runningTurns,
+                    acc.queuedMessages,
                     acc.pendingApprovals,
                     acc.failedDeliveries,
                     acc.failedSchedules,
@@ -347,7 +349,8 @@ public class ManagedStatusService {
                 case "attention" -> needsAttention;
                 case "approval" -> s.pendingApprovals() > 0;
                 case "recovery" -> isBlocked;
-                case "retry" -> "RETRY_SCHEDULED".equalsIgnoreCase(s.activeTurnStatus())
+                case "retry" -> s.retryCount() > 0
+                        || "RETRY_SCHEDULED".equalsIgnoreCase(s.activeTurnStatus())
                         || "RETRYING".equalsIgnoreCase(s.activeTurnStatus());
                 case "queued" -> s.queuedMessages() > 0;
                 default -> false;
@@ -366,6 +369,7 @@ public class ManagedStatusService {
                     s.status(),
                     s.activeTurnId(),
                     s.activeTurnStatus(),
+                    s.retryCount(),
                     s.queuedMessages(),
                     s.queuePaused(),
                     s.pendingApprovals(),
@@ -917,6 +921,7 @@ public class ManagedStatusService {
     private static final class WorkspaceAccumulator {
         int activeSessions;
         int runningTurns;
+        int queuedMessages;
         int pendingApprovals;
         int failedDeliveries;
         int failedSchedules;

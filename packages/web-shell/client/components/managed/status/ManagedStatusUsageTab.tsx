@@ -197,6 +197,7 @@ export function ManagedStatusUsageTab({
       cacheUnavailableHint={msg.usageCacheUnavailableHint}
       dimensionGroupLabel={msg.usageDimensionLabel}
       emptyDimensionLabel={msg.usageEmptyDimension}
+      showSessions={false}
       heroActions={
         data ? (
           <Button

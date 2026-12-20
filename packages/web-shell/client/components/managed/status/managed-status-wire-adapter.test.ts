@@ -54,6 +54,7 @@ describe('managed-status-wire-adapter', () => {
           runtimeState: 'DEGRADED',
           activeSessions: 2,
           runningTurns: 1,
+          queuedMessages: 3,
           pendingApprovals: 1,
           failedDeliveries: 3,
           failedSchedules: 1,
@@ -141,6 +142,7 @@ describe('managed-status-wire-adapter', () => {
     expect(adapted.quotas.activeTurns).toEqual({ used: 28, limit: 32 });
     expect(adapted.attentionCounts.quotaPressured).toBe(1);
     expect(adapted.workspaces[0]?.runtimeState).toBe('RECOVERY_BLOCKED');
+    expect(adapted.workspaces[0]?.queuedMessages).toBe(3);
     expect(adapted.workspaces[0]?.canRecheckRecovery).toBe(true);
     expect(adapted.workspaces[0]?.recoverySessionId).toBe('sess-rec-1');
     expect(adapted.workspaces[0]?.recoveryTurnId).toBe('turn-rec-1');
@@ -148,6 +150,14 @@ describe('managed-status-wire-adapter', () => {
     expect(adapted.workspaces[2]?.runtimeState).toBe('READY');
     expect(adapted.workspaces[3]?.runtimeState).toBe('READY');
     expect(adapted.quotas.activeRuntimes.used).toBe(3);
+    expect(adapted.quotas.extensionPackageBytes).toBeUndefined();
+    expect(adapted.quotas.activeWorktrees).toBeUndefined();
+    expect(adapted.quotas.rateLimitRejections1h).toBeUndefined();
+    expect(adapted.connectivity.activeSseStreams).toBeUndefined();
+    expect(adapted.connectivity.activeAcpStreams).toBeUndefined();
+    expect(adapted.schedulesSummary.succeeded24h).toBeUndefined();
+    expect(adapted.schedulesSummary.missed24h).toBeUndefined();
+    expect(adapted.prWatchSummary.activeBindings).toBeUndefined();
     expect(adapted.channels[0]?.canRetryDeliveries).toBe(true);
     expect(adapted.schedulesSummary.enabledCount).toBe(1);
     expect(adapted.schedulesSummary.blockedCount).toBe(1);
@@ -318,6 +328,7 @@ describe('managed-status-wire-adapter', () => {
           status: 'ACTIVE',
           activeTurnId: 'turn-1',
           activeTurnStatus: 'RUNNING',
+          retryCount: 3,
           queuedMessages: 2,
           pendingApprovals: 0,
           recoveryBlocked: false,
@@ -342,6 +353,7 @@ describe('managed-status-wire-adapter', () => {
       hasMore: false,
     });
     expect(sessions.items[0]?.canMutate).toBe(true);
+    expect(sessions.items[0]?.retryCount).toBe(3);
     expect(sessions.items[1]?.canMutate).toBe(false);
 
     const incidents = adaptManagedStatusIncidents({

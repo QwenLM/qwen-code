@@ -253,8 +253,10 @@ export function ManagedStatusOverviewTab({
           <div className={styles.row}>
             <span className={styles.rowLabel}>{msg.overviewActiveStreams}</span>
             <span className={styles.rowValue}>
-              {summary.connectivity.activeSseStreams} /{' '}
-              {summary.connectivity.activeAcpStreams}
+              {summary.connectivity.activeSseStreams !== undefined &&
+              summary.connectivity.activeAcpStreams !== undefined
+                ? `${summary.connectivity.activeSseStreams} / ${summary.connectivity.activeAcpStreams}`
+                : '—'}
             </span>
           </div>
           <div className={styles.row}>
@@ -322,11 +324,13 @@ export function ManagedStatusOverviewTab({
               {msg.overviewExtensionBytes}
             </span>
             <span className={styles.rowValue}>
-              {formatQuotaMeter(
-                summary.quotas.extensionPackageBytes,
-                msg.overviewUnlimited,
-                formatStatusBytes,
-              )}
+              {summary.quotas.extensionPackageBytes
+                ? formatQuotaMeter(
+                    summary.quotas.extensionPackageBytes,
+                    msg.overviewUnlimited,
+                    formatStatusBytes,
+                  )
+                : '—'}
             </span>
           </div>
           <div className={styles.row}>
@@ -334,16 +338,18 @@ export function ManagedStatusOverviewTab({
               {msg.overviewActiveWorktrees}
             </span>
             <span className={styles.rowValue}>
-              {formatQuotaMeter(
-                summary.quotas.activeWorktrees,
-                msg.overviewUnlimited,
-              )}
+              {summary.quotas.activeWorktrees
+                ? formatQuotaMeter(
+                    summary.quotas.activeWorktrees,
+                    msg.overviewUnlimited,
+                  )
+                : '—'}
             </span>
           </div>
           <div className={styles.row}>
             <span className={styles.rowLabel}>{msg.overviewRateLimit1h}</span>
             <span className={styles.rowValue}>
-              {summary.quotas.rateLimitRejections1h}
+              {summary.quotas.rateLimitRejections1h ?? '—'}
               {summary.quotas.quotaRejections1h !== undefined
                 ? ` / ${summary.quotas.quotaRejections1h}`
                 : ''}
@@ -519,9 +525,9 @@ export function ManagedStatusOverviewTab({
                   {msg.overviewSchedules24h}
                 </span>
                 <span className={styles.rowValue}>
-                  {summary.schedulesSummary.succeeded24h} /{' '}
+                  {summary.schedulesSummary.succeeded24h ?? '—'} /{' '}
                   {summary.schedulesSummary.failed24h} /{' '}
-                  {summary.schedulesSummary.missed24h}
+                  {summary.schedulesSummary.missed24h ?? '—'}
                 </span>
               </div>
               <div className={styles.row}>
@@ -529,7 +535,7 @@ export function ManagedStatusOverviewTab({
                   {msg.overviewGateFailures}
                 </span>
                 <span className={styles.rowValue}>
-                  {summary.schedulesSummary.gateFailures24h}
+                  {summary.schedulesSummary.gateFailures24h ?? '—'}
                 </span>
               </div>
             </div>
@@ -541,7 +547,7 @@ export function ManagedStatusOverviewTab({
                   {msg.overviewPrWatchActive}
                 </span>
                 <span className={styles.rowValue}>
-                  {summary.prWatchSummary.activeBindings}
+                  {summary.prWatchSummary.activeBindings ?? '—'}
                 </span>
               </div>
             </div>

@@ -66,6 +66,7 @@ function renderView(
     cacheUnavailableLabel?: string;
     notice?: React.ReactNode;
     heroActions?: React.ReactNode;
+    showSessions?: boolean;
   } = {},
 ) {
   container = document.createElement('div');
@@ -84,6 +85,7 @@ function renderView(
           cacheUnavailableLabel={options.cacheUnavailableLabel}
           notice={options.notice}
           heroActions={options.heroActions}
+          showSessions={options.showSessions}
         />
       </I18nProvider>,
     );
@@ -204,5 +206,34 @@ describe('UsageDashboardView (neutral)', () => {
     expect(container!.textContent).toContain('Export CSV');
     expect(container!.textContent).not.toContain('Tool calls');
     expect(container!.textContent).not.toContain('Line changes');
+  });
+
+  it('omits session counts, history column, and daily sessions trend when showSessions is false', () => {
+    const base = makeSnapshot();
+    renderView(
+      {
+        ...base,
+        range: 'week',
+        summary: {
+          ...base.summary,
+          sessions: 987_654,
+          requests: 42,
+        },
+        recentDaily: [
+          { date: '2026-12-19', tokens: 5_000_000, sessions: 654_321 },
+        ],
+        daily: [
+          { date: '2026-12-18', tokens: 6_000_000, sessions: 123_456 },
+          { date: '2026-12-19', tokens: 5_000_000, sessions: 654_321 },
+        ],
+      },
+      { showSessions: false },
+    );
+
+    const text = container!.textContent ?? '';
+    expect(text).toContain('42');
+    expect(text).not.toContain('987,654');
+    expect(text).not.toContain('654,321');
+    expect(text).not.toContain('123,456');
   });
 });
