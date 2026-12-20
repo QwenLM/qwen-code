@@ -21,13 +21,13 @@ import { basename, dirname, join } from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import * as autofixPrState from '../../commands/autofix-pr/state.js';
+import * as autofixPrState from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import {
   autofixPrPaths,
   writeState,
   type AutofixPrState,
-} from '../../commands/autofix-pr/state.js';
-import * as autofixPrStatus from '../../commands/autofix-pr/status.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
+import * as autofixPrStatus from '@qwen-code/serve/support/commands/autofix-pr/status.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,

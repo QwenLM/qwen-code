@@ -15,9 +15,8 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
-import type { Readable } from 'node:stream';
 import { parseLandlockStatus } from './landlock-status.js';
-import { MAX_STATUS_BYTES } from './sandbox-status.js';
+import { openStatusWireFd, readStatusWireFd } from './sandbox-status.js';
 
 const [parentPid, statusPath, payloadEnvPath, inputBridge, runner, ...args] =
   process.argv.slice(2);
@@ -77,43 +76,35 @@ if (!shareInput && !inputBridge) {
 // mode; lazy initialization after spawn would race and re-enable O_NONBLOCK.
 void process.stdout;
 void process.stderr;
+const statusWireFd = openStatusWireFd(statusPath);
 const child = spawn(
   shareInput ? runner : inputBridge,
   shareInput ? args : ['--relay-stdin', runner, ...args],
   {
-    stdio: ['inherit', 'inherit', 'inherit', 'pipe'],
+    stdio: ['inherit', 'inherit', 'inherit', statusWireFd],
     env,
   },
 );
-let wire = '';
-let bytes = 0;
 let failed = false;
 // A backend or input-helper spawn error proves the payload never ran. A status-stream
 // transport error or a wire overflow can happen after the payload has
 // executed, so those must stay unattested (PR #12067 review, round 2).
 let spawnFailed = false;
-const statusStream = child.stdio[3] as Readable;
-statusStream.on('data', (chunk: Buffer) => {
-  bytes += chunk.length;
-  if (bytes <= MAX_STATUS_BYTES) wire += chunk.toString('utf8');
-  else failed = true;
-});
-statusStream.on('error', () => {
-  failed = true;
-});
 child.on('error', () => {
   failed = true;
   spawnFailed = true;
 });
 child.on('close', (code, signal) => {
   clearInterval(parentWatch);
+  const wire = readStatusWireFd(statusWireFd);
+  if (wire === undefined) failed = true;
   // A spawn failure of the backend or input helper means the payload never ran —
   // attest that explicitly so the finalizer can clean up instead of
   // retaining the dirs for inspection. Every other failure mode leaves the
   // field absent: absence of evidence is not evidence of absence.
   const status = signal
     ? { state: 'interrupted' }
-    : failed
+    : failed || wire === undefined
       ? spawnFailed
         ? { state: 'unconfirmed', payloadExitObserved: false }
         : { state: 'unconfirmed' }

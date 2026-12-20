@@ -16,7 +16,7 @@ import {
   setBoundedLru,
   statSigAsync,
   touchLru,
-} from '../stat-cache-utils.js';
+} from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 
 /**
  * Hard ceiling before a fingerprint-validated `GET /git/branches` snapshot is
