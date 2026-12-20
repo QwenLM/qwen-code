@@ -1,6 +1,6 @@
 {
   "name": "@qwen-code/channel-plugin-example",
-  "version": "0.30.9",
+  "version": "0.30.9-nightly.20261220.15911151",
   "private": true,
   "type": "module",
   "main": "dist/index.js",
