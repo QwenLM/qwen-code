@@ -101,6 +101,7 @@ describe('SkillTool query mode', () => {
       addChangeListener: vi.fn(() => () => {}),
       getParseErrors: vi.fn().mockReturnValue(new Map()),
       hasDiscoveryErrors: vi.fn().mockReturnValue(false),
+      hasDiscoveryReadErrors: vi.fn().mockReturnValue(false),
       getCachedSkills: vi.fn().mockReturnValue(mockSkills),
       isSkillActive: vi.fn().mockReturnValue(true),
     } as unknown as SkillManager;
