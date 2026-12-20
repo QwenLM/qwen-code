@@ -248,6 +248,55 @@ it('bounds the alternating search cycle in #21548 without treating failures alon
   expect(cycle('**/*', 'new match')[0]).toBeUndefined();
 });
 
+it('escalates an unchanged search batch whose response order alternates', () => {
+  const guard = new StalledToolGuard();
+  const calls = [
+    {
+      name: 'grep_search',
+      args: { pattern: 'rule', path: '/src' },
+      output:
+        'Found 1 match for pattern "rule" in path "/src":\n---\n/src/a:1: rule',
+    },
+    {
+      name: 'grep_search',
+      args: { pattern: 'rule', path: '/skill' },
+      output: 'No matches found for pattern "rule" in the workspace directory.',
+    },
+  ];
+  const send = (order: number[]) => {
+    const round = order.map((i) => ({ ...calls[i], id: String(i) }));
+    return guard.observe(
+      {
+        role: 'model',
+        parts: round.map(({ id, name, args }) => ({
+          functionCall: { id, name, args },
+        })),
+      },
+      {
+        role: 'user',
+        parts: round.map(
+          ({ id, name, output }) =>
+            attachToolOutputProvenance(
+              [{ functionResponse: { id, name, response: { output } } }],
+              {
+                callId: id,
+                toolName: name,
+                promptId: 'test',
+                toolType: 'native',
+              },
+            )[0],
+        ),
+      },
+    )?.action;
+  };
+  // The same two results keep coming back; only their order changes, so the
+  // positive search still separates one empty result from the next.
+  const actions = Array.from({ length: 11 }, (_, i) =>
+    send(i % 2 ? [1, 0] : [0, 1]),
+  );
+  expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+});
+
 it('does not reset a redundant lookup streak by switching between reads and searches', () => {
   const send = sequence();
   const actions = Array.from({ length: 12 }, (_, i) =>

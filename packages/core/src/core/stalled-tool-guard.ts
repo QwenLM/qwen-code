@@ -116,7 +116,10 @@ export class StalledToolGuard {
     query: object;
     evidence: string;
     matched: boolean;
+    batch: number;
   }> = [];
+  private matchedBatch = 0;
+  private batch = 0;
   private transcript?: string;
   private waitStarted?: number;
   private sleep?: SleepLaunch;
@@ -137,6 +140,8 @@ export class StalledToolGuard {
     this.extents.clear();
     this.storedChars = 0;
     this.searches.length = 0;
+    this.matchedBatch = 0;
+    this.batch = 0;
     this.transcript = undefined;
     this.status = undefined;
     this.waitStarted = undefined;
@@ -190,6 +195,7 @@ export class StalledToolGuard {
     // Narrated launches still identify the job so ordinary polls stay exempt.
     const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
     if (hasText) this.resetProgress();
+    this.batch++;
     const results: Array<Pattern | undefined> = [];
     for (const part of parts) {
       const result = part.functionResponse;
@@ -413,6 +419,9 @@ export class StalledToolGuard {
     }
     // Empty or incomplete searches only contribute when the same target
     // recurs around a positive search. Never infer absence from a failure.
+    // Compare batches, not history positions: response order within a batch
+    // must not decide whether that positive search sits between the two.
+    if (matched) this.matchedBatch = this.batch;
     const prior = this.searches.findIndex((s) =>
       isDeepStrictEqual(s.query, query),
     );
@@ -420,8 +429,8 @@ export class StalledToolGuard {
       prior >= 0 &&
       this.searches[prior].matched === matched &&
       this.searches[prior].evidence === evidence &&
-      (matched || this.searches.slice(0, prior).some((s) => s.matched));
-    this.searches.unshift({ query, matched, evidence });
+      (matched || this.matchedBatch >= this.searches[prior].batch);
+    this.searches.unshift({ query, matched, evidence, batch: this.batch });
     if (this.searches.length > SEARCH_HISTORY_LIMIT) this.searches.pop();
     return repeated;
   }
