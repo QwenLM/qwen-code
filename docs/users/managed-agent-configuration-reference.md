@@ -138,6 +138,14 @@ Session-scoped deliverable artifacts independent from stdout/stderr tool-output 
 | `read-revalidation-interval` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL` | duration | `5s` | How often an in-flight deliverable content download re-checks the caller's Session read grant; `PT0S` checks before every chunk. A bare number is seconds. |
 | `read-timeout` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_TIMEOUT` | duration | `2m` | Maximum total duration for one deliverable content download; a download exceeding it returns `503 deliverable_content_unavailable` before headers commit or stops mid-stream. A bare number is seconds. |
 
+## `qwen.managed-agent.diagnostics`
+
+Read-only Session diagnostics controls, including whether persisted W3C trace IDs are exposed in Turn and Tool diagnostic responses.
+
+| Property | Variable | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | boolean | `true` | Whether read-only Turn, Tool, and component-timing diagnostics responses expose the validated 32-character lowercase hexadecimal W3C `traceId` extracted from persisted `traceparent` metadata (and any `traceUrl` rendered from it). When false, `traceId` and `traceUrl` are always returned as `null`. `tracestate` and `spanId` are never exposed. |
+
 ## `qwen.managed-agent.dispatch`
 
 Leases, retry backoff and retry budgets for the work the control plane hands to the Hosted Harness, such as Turns, Session lifecycle operations and Action responses.
