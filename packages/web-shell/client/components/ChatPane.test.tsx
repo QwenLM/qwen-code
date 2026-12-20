@@ -6342,3 +6342,28 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     expect(container?.textContent).toContain('Connection lost: too large');
   });
 });
+
+describe('ChatPane scroll-to-bottom button', () => {
+  it('jumps back on click and hides when the viewport follows again', () => {
+    render();
+    const button = () => testid('pane-scroll-to-bottom');
+    expect(button()).toBeNull();
+    const report = latestTranscriptViewportProps.onCanScrollToBottomChange;
+    act(() => report(true));
+    expect(button()?.getAttribute('aria-label')).toBe('Scroll to bottom');
+    // The real viewport reports that it resumed following after the jump.
+    transcriptScrollToBottom.mockImplementationOnce(() => report(false));
+    act(() => button()!.click());
+    expect(transcriptScrollToBottom).toHaveBeenCalledTimes(1);
+    expect(transcriptScrollToBottom).toHaveBeenCalledWith('smooth');
+    expect(button()).toBeNull();
+  });
+
+  it('keeps the viewport return control in read-only panes', () => {
+    render({ readOnly: true });
+    expect(testid('pane-scroll-to-bottom')).toBeNull();
+    expect(
+      latestTranscriptViewportProps.onCanScrollToBottomChange,
+    ).toBeUndefined();
+  });
+});
