@@ -96,9 +96,11 @@ import {
   runHostedTurnTiming,
 } from '../hosted-turn-timing.js';
 import {
+  canProjectHostedHistoryFromCompaction,
   consumedHostedModelRounds,
   excludedHostedPrompts,
   isExcludedHostedRecord,
+  lastManagedProjectedRecordUuid,
   normalizeHostedTurnRecords,
 } from '../hosted-turn-history.js';
 import type { HostedTurnTokenCounts } from '../hosted-turn-token-counts.js';
@@ -803,6 +805,16 @@ export async function executeHostedTurn(
           await session.managed.sink.projectTurnRecords(
             committedSequence,
             turnEvents,
+            resumeFromToolResults
+              ? undefined
+              : {
+                  fromLastCompaction: (summary, compactionSequence) =>
+                    canProjectHostedHistoryFromCompaction(
+                      turnEvents,
+                      summary,
+                      compactionSequence,
+                    ),
+                },
           );
         const unanswered = excludedHostedPrompts(turnEvents, projected);
         const modelRecords = normalizeHostedTurnRecords(
@@ -834,7 +846,9 @@ export async function executeHostedTurn(
               )
             : modelRecords
         ).filter((entry) => !isExcludedHostedRecord(entry, unanswered));
-        let parentUuid = projected.at(-1)?.uuid ?? null;
+        let parentUuid =
+          projected.at(-1)?.uuid ??
+          lastManagedProjectedRecordUuid(turnEvents, committedSequence);
         if (!resumeFromToolResults && !resumeApproval && !resumeModel) {
           const continuation = isHostedWakeContinuationId(promptId);
           const inputRecord = record(

@@ -37,6 +37,7 @@ interface HarnessProps {
   sessionHasActivePrompt?: boolean;
   standaloneWriterBlocked?: boolean;
   initialComposerText?: string;
+  queuedShellCommandsCount?: number;
 }
 
 const mounted: Array<{ root: Root; container: HTMLElement }> = [];
@@ -106,6 +107,7 @@ function renderCollapseHarness(initialProps: HarnessProps) {
       workspaceContextActive: false,
       hasComposerAttachments: false,
       queuedPromptsCount: 0,
+      queuedShellCommandsCount: props.queuedShellCommandsCount ?? 0,
       liveVoiceSlot: null,
       liveVoicePageSlot: null,
       showBottomPanels: false,
@@ -430,5 +432,19 @@ describe('useMobileComposerCollapse', () => {
     });
     expect(view.result.canCollapseMobileComposer).toBe(false);
     expect(view.result.effectiveComposerCollapsed).toBe(false);
+  });
+
+  it('counts queued shell commands as draft content while collapsed', () => {
+    const view = renderCollapseHarness({
+      defaultMobileComposerCollapsed: true,
+      hasCollapsibleChatContent: true,
+    });
+    expect(view.result.hasComposerDraft).toBe(false);
+
+    view.rerender({ queuedShellCommandsCount: 1 });
+    expect(view.result.hasComposerDraft).toBe(true);
+    expect(view.result.collapsedComposerExpandLabelKey).toBe(
+      'composerMobile.expandComposerWithDraft',
+    );
   });
 });

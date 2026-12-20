@@ -34,6 +34,10 @@ import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import { clampSuggestionCount } from '@qwen-code/qwen-code-core/followup/suggestionGenerator.js';
 import {
+  clearSessionFollowupSidecar,
+  persistSessionFollowupSidecar,
+} from './session-followup-persistence.js';
+import {
   CodeModeToolTiming,
   getToolApiDurationOverlap,
   PermissionNotificationTiming,
@@ -4571,6 +4575,8 @@ export class Session implements SessionContext {
       this.settings.merged.modelProviders,
       this.settings.merged.providerProtocol ?? {},
     );
+    this.config.setFastModel?.(this.settings.merged.fastModel);
+    this.config.setCompactionModel?.(this.settings.merged.compactionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
   }
 
@@ -5502,6 +5508,7 @@ export class Session implements SessionContext {
       void this.#drainCronQueue();
       void this.#drainNotificationQueue();
     }
+    this.#cancelAndClearFollowupSuggestion();
 
     return {
       targetTurnIndex,
@@ -5531,6 +5538,7 @@ export class Session implements SessionContext {
         });
       const result = await recording.deleteMessageGroups(request);
       persisted = true;
+      this.#cancelAndClearFollowupSuggestion();
       deletedGroupIds = result.deletedGroupIds;
       deletedPromptIds = result.deletedPromptIds;
       this.pendingDeletedApiPromptIds = new Set(result.removedApiPromptIds);
@@ -6186,13 +6194,10 @@ export class Session implements SessionContext {
     };
 
     // Abort the previous turn's in-flight follow-up suggestion
-    // generation (if any). Mirrors `pendingPrompt?.abort()` above —
-    // a fresh prompt arriving means any pending suggestion would be
+    // generation (if any) and drop any persisted sidecar — a fresh
+    // prompt arriving means any pending or saved suggestion would be
     // stale before it could ever render.
-    if (this.followupAbort) {
-      this.followupAbort.abort();
-      this.followupAbort = null;
-    }
+    this.#cancelAndClearFollowupSuggestion();
     // Abort any in-progress cron execution (user prompt takes priority)
     if (this.cronAbortController) {
       this.cronAbortController.abort();
@@ -6760,8 +6765,8 @@ export class Session implements SessionContext {
   ): void {
     if (result.stopReason !== 'end_turn') return;
     const ac = new AbortController();
-    const promptId =
-      this.config.getSessionId() + '########' + String(this.turn);
+    const recordingSessionId = this.config.getSessionId();
+    const promptId = recordingSessionId + '########' + String(this.turn);
     void (async () => {
       let started: number | undefined;
       const report = (reason: string | undefined, count = 0) => {
@@ -6858,16 +6863,22 @@ export class Session implements SessionContext {
           suggestionCount > 1 ? (r.suggestions ?? []) : [];
         if (r.suggestion || followupSuggestions.length > 0) {
           report(undefined, r.suggestion ? 1 : followupSuggestions.length);
+          const payload = {
+            sessionId: this.sessionId,
+            suggestion: r.suggestion ?? '',
+            suggestions: followupSuggestions,
+            promptId,
+            ...(daemonPromptId ? { daemonPromptId } : {}),
+          };
+          await persistSessionFollowupSidecar(
+            this.config.getChatRecordingService(),
+            { ...payload, sessionId: recordingSessionId },
+            () => !ac.signal.aborted && !this.closing,
+          );
+          if (ac.signal.aborted) return report('aborted');
           await this.client.extNotification(
             'qwen/notify/session/prompt-suggestion',
-            {
-              v: 1,
-              sessionId: this.sessionId,
-              suggestion: r.suggestion ?? '',
-              suggestions: followupSuggestions,
-              promptId,
-              ...(daemonPromptId ? { daemonPromptId } : {}),
-            },
+            { v: 1, ...payload },
           );
         } else {
           report(r.filterReason ?? 'empty');
@@ -6880,6 +6891,12 @@ export class Session implements SessionContext {
         }
       }
     })();
+  }
+
+  #cancelAndClearFollowupSuggestion(): void {
+    this.followupAbort?.abort();
+    this.followupAbort = null;
+    clearSessionFollowupSidecar(this.config.getChatRecordingService());
   }
 
   async #executePrompt(
@@ -11640,30 +11657,33 @@ export class Session implements SessionContext {
     // update for clients that do not implement Qwen extensions.
     this.config
       .getChatRecordingService()
-      ?.setTitleRecordedCallback((customTitle, titleSource, sessionId) => {
-        const update: SessionUpdate = {
-          sessionUpdate: 'session_info_update',
-          title: customTitle,
-        };
-        void this.messageEmitter
-          .runNonCoalesced(() =>
-            this.client.sessionUpdate({ sessionId, update }),
-          )
-          .catch(() => {
-            // Best-effort, matching the vendor notification below.
-          });
-        void this.client
-          .extNotification('qwen/notify/session/title-update', {
-            v: 1,
-            sessionId,
+      ?.setTitleRecordedCallback(
+        (customTitle, titleSource, sessionId, explicitRename) => {
+          const update: SessionUpdate = {
+            sessionUpdate: 'session_info_update',
             title: customTitle,
-            titleSource,
-          })
-          .catch(() => {
-            // Best-effort: a dropped notification only delays the title
-            // until the client's next session-list refresh.
-          });
-      });
+          };
+          void this.messageEmitter
+            .runNonCoalesced(() =>
+              this.client.sessionUpdate({ sessionId, update }),
+            )
+            .catch(() => {
+              // Best-effort, matching the vendor notification below.
+            });
+          void this.client
+            .extNotification('qwen/notify/session/title-update', {
+              v: 1,
+              sessionId,
+              title: customTitle,
+              titleSource,
+              ...(explicitRename ? { explicitRename: true } : {}),
+            })
+            .catch(() => {
+              // Best-effort: a dropped notification only delays the title
+              // until the client's next session-list refresh.
+            });
+        },
+      );
 
     // Shell-detected `gh pr create` bindings persist in the child's own
     // sidecar write; the daemon never sees it, so carry the catalog-clock
@@ -12704,7 +12724,7 @@ export class Session implements SessionContext {
             );
             return;
           }
-          // A send that throws never reaches either loop's recording site, so
+          // A send that throws never reaches the loop's recording site, so
           // write the admitted turn's unmarked record here (idempotent).
           recordNotificationTurn(false);
           if (ac.signal.aborted) {
