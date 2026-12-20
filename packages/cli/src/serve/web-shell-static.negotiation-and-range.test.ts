@@ -9,7 +9,12 @@ import type { AddressInfo } from 'node:net';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { brotliCompressSync, gzipSync } from 'node:zlib';
+import {
+  brotliCompressSync,
+  brotliDecompressSync,
+  gunzipSync,
+  gzipSync,
+} from 'node:zlib';
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -278,5 +283,47 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
         bytes: 0,
       });
     }
+  });
+
+  it('restores full-body compression negotiation on managed HTML when If-Range ignores Range, even with identity;q=0', async () => {
+    const expectedManaged = htmlText.replace(
+      /<\/head>/iu,
+      '<meta name="qwen-managed-app" content="true"></head>',
+    );
+
+    const brRes = await rawHttpRequest(managedApp, 'GET', '/', {
+      'Accept-Encoding': 'br, identity;q=0',
+      Range: 'bytes=1-5',
+      'If-Range': '"old-version"',
+    });
+    expect(brRes.status).toBe(200);
+    expect(brRes.headers['content-encoding']).toBe('br');
+    expect(brRes.headers['content-length']).toBe(String(brRes.body.byteLength));
+    expect(brotliDecompressSync(brRes.body).toString('utf8')).toBe(
+      expectedManaged,
+    );
+
+    const gzRes = await rawHttpRequest(managedApp, 'GET', '/', {
+      'Accept-Encoding': 'gzip, identity;q=0',
+      Range: 'bytes=1-5',
+      'If-Range': '"old-version"',
+    });
+    expect(gzRes.status).toBe(200);
+    expect(gzRes.headers['content-encoding']).toBe('gzip');
+    expect(gzRes.headers['content-length']).toBe(String(gzRes.body.byteLength));
+    expect(gunzipSync(gzRes.body).toString('utf8')).toBe(expectedManaged);
+
+    // Without If-Range, applying Range requires identity and must still 406.
+    const rangeBr406 = await rawHttpRequest(managedApp, 'GET', '/', {
+      'Accept-Encoding': 'br, identity;q=0',
+      Range: 'bytes=1-5',
+    });
+    expect(rangeBr406.status).toBe(406);
+
+    const rangeGz406 = await rawHttpRequest(managedApp, 'GET', '/', {
+      'Accept-Encoding': 'gzip, identity;q=0',
+      Range: 'bytes=1-5',
+    });
+    expect(rangeGz406.status).toBe(406);
   });
 });

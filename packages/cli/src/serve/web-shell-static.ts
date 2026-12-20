@@ -632,7 +632,7 @@ function createSendIndex(
           const applyRange = hasRange && req.headers['if-range'] === undefined;
           let encoding: StaticContentEncoding | undefined;
           let payload = entry.identity;
-          if (!hasRange) {
+          if (!applyRange) {
             for (const candidate of negotiation.encodings) {
               const compressed = candidate === 'br' ? entry.br : entry.gzip;
               if (compressed) {
