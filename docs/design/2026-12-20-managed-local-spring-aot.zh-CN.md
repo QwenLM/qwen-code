@@ -46,7 +46,7 @@ cannot be cast to class org.springframework.cglib.proxy.Dispatcher
 
 ### 2. 隔离暂存的 opt-in Maven Profile（`-Pmanaged-local-aot`）
 
-在 `packages/managed-agent-server/server/pom.xml` 中：
+在 `packages/managed-agent-server/server/pom.xml` 与 `packages/managed-agent-server/server-local/pom.xml`（#21587 引入的精简本地运行时模块）中：
 
 - 将 `<mainClass>com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication</mainClass>` 提升至 `spring-boot-maven-plugin` 顶层 `<configuration>`，由 `repackage` 与 `process-aot` 共享唯一主类声明；同时在共享的 `standalone-resources` 执行中启用 `<forceCreation>true</forceCreation>`，确保不执行 `clean` 在 `-Pmanaged-local-aot` 与默认构建间来回切换时始终重建 `-exec.jar`。
 - 新增显式 opt-in profile `managed-local-aot`（默认绝不激活）：
@@ -65,10 +65,11 @@ cannot be cast to class org.springframework.cglib.proxy.Dispatcher
 3. **动态 `@ConditionalOnProperty` 守卫**：`managedLocalJavaEnvironment` 允许透传 `QWEN_MANAGED_AGENT_TELEMETRY_*`。由于 `qwen.managed-agent.telemetry.enabled` 与 `qwen.managed-agent.telemetry.metrics-export-enabled` 在 AOT 构建期求值为 `false`，一旦用户在环境变量或 `SPRING_APPLICATION_JSON` 中任一开启它们，CLI 自动回退为非 AOT 模式，确保 `ManagedTelemetryConfiguration.OtelTracing` / `OtelMetrics` Bean 正常注册。而 `session-component-timings-enabled`、`server.port`、`approval-mode`、`model-catalog`、`definition-models`、`QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY` 等运行期读取属性在 AOT 下均正常动态绑定。
 4. **有界 ZIP 探测**：`hasManagedLocalAotArtifact(serverJarPath)` 仅读取 ZIP 末尾 EOCD、中央目录与 `META-INF/MANIFEST.MF`（不解压整包，耗时 <1 ms，带严格字节上限），同时兼容胖包（`BOOT-INF/classes/...`）与 `-Djarmode=tools` 解压布局，要求同时具备 `Qwen-Managed-Local-Aot: true` 与 `ManagedAgentServerApplication__ApplicationContextInitializer.class`。旧版非 AOT JAR 与测试桩均安全返回 `false`。
 
-### 4. 构建与发布集成
+### 4. 构建、AppCDS 缓存与发布集成
 
-- `scripts/managed-local-dev.mjs`：本地 `npm run dev:managed-local` 打包 `server-exec.jar` 时传入 `-Pmanaged-local-aot`，并在传给 Maven 的子进程环境中剥离宿主机 `QWEN_MANAGED_AGENT_*`、`SPRING_*`、`MANAGEMENT_*`、`SERVER_*` 与 `OTEL_*` 环境变量。
-- `.github/workflows/release-managed-runtime.yml`：发布校验/打包步骤使用 `-Pcentral-release,managed-local-aot`，使发布的 Managed Runtime JAR 开箱携带 `managed-local` AOT 产物，同时保持库 JAR 纯净与云端用法零影响。
+- `packages/cli/src/serve/managed-local-serve.ts` 与 `managed-local-runtime-cache.ts`：启用 AOT 时，在所有缓存模式（`fat-jar`、`extracted`、`cds`）下均为 Java 启动参数前置 `-Dspring.aot.enabled=true`，并向后台 `startManagedLocalCdsTraining` 传入 `aotEnabled: true`，使预生成的 AOT BeanDefinition 与 CGLIB 代理一并归档进 `application.jsa`。
+- `scripts/managed-local-dev.mjs`：本地 `npm run dev:managed-local` 打包精简模块 `server-local`（`qwen-managed-agent-server-local-*-exec.jar`）时传入 `-Pmanaged-local-aot`，并在传给 Maven 的子进程环境中剥离宿主机 `QWEN_MANAGED_AGENT_*`、`SPRING_*`、`MANAGEMENT_*`、`SERVER_*` 与 `OTEL_*` 环境变量。
+- `.github/workflows/release-managed-runtime.yml`：发布校验/打包步骤使用 `-Pcentral-release,managed-local-aot`，使发布的精简 `server-local` Managed Runtime JAR 开箱携带 `managed-local` AOT 产物，同时保持库 JAR 纯净与云端用法零影响。
 
 ## 验证与基准实测结果
 

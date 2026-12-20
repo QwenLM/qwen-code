@@ -432,6 +432,52 @@ it('prevents Escape from arming or cancelling an active turn while the search di
   expect(onCancel).not.toHaveBeenCalled();
 });
 
+it('scrolls the active result only when the active descendant changes, not on streaming rerenders', async () => {
+  const scrollIntoView = vi.fn();
+  const descriptor = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    'scrollIntoView',
+  );
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: scrollIntoView,
+  });
+  try {
+    const messages = [
+      userMessage('m-1', 'alpha target'),
+      assistantMessage('m-2', 'beta target'),
+    ];
+    await renderSearch({ messages });
+    await openDialog();
+    await setQuery('target');
+    expect(scrollIntoView).toHaveBeenCalled();
+    scrollIntoView.mockClear();
+
+    await renderSearch({
+      messages: [
+        messages[0]!,
+        { ...messages[1]!, content: 'beta target streaming delta' },
+      ],
+    });
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    const input = getSearchInput()!;
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+      );
+    });
+    expect(scrollIntoView).toHaveBeenCalled();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor);
+    } else {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  }
+});
+
 it('debounces older-page scans, merges multi-page transcript events in chronological order, and aborts stale scans', async () => {
   const page1 = deferred<ManagedAgentSessionTranscript>();
   const page2 = deferred<ManagedAgentSessionTranscript>();

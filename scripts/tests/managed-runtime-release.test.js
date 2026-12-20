@@ -372,7 +372,10 @@ describe('Managed runtime publication gates', () => {
       'Verify the executable JAR and publication profile',
     ).run;
     expect(verification).toContain(
-      'qwen-managed-agent-server-${CLI_VERSION}-exec.jar',
+      'runtime_jar="packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-${CLI_VERSION}-exec.jar"',
+    );
+    expect(verification).toContain(
+      'if [[ ! -f "${runtime_jar}" ]]; then runtime_jar="packages/managed-agent-server/server/target/qwen-managed-agent-server-${CLI_VERSION}-exec.jar"; fi',
     );
     expect(verification).toContain(
       'Main-Class: org.springframework.boot.loader.launch.JarLauncher',
@@ -679,27 +682,35 @@ describe('Managed runtime publication gates', () => {
       '<classifier>exec</classifier>',
       '<classifier>exec</classifier>',
     ]);
-    expect(serverPom).toContain('<forceCreation>true</forceCreation>');
-    expect(serverPom).toContain('<id>managed-local-aot</id>');
-    expect(serverPom).toContain('<goal>process-aot</goal>');
-    expect(serverPom).toContain(
-      '<argument>--management.endpoint.health.access=unrestricted</argument>',
-    );
-    expect(serverPom).toContain(
-      '<argument>--management.endpoint.health.probes.enabled=true</argument>',
-    );
-    expect(serverPom).toContain(
-      '<argument>--management.endpoints.web.exposure.include=health,info</argument>',
-    );
-    expect(serverPom).toContain(
-      '<argument>--qwen.managed-agent.telemetry.enabled=false</argument>',
-    );
-    expect(serverPom).toContain(
-      '<argument>--qwen.managed-agent.telemetry.metrics-export-enabled=false</argument>',
-    );
-    expect(serverPom).toContain(
-      '<Qwen-Managed-Local-Aot>true</Qwen-Managed-Local-Aot>',
-    );
+    for (const pomRelPath of [
+      'packages/managed-agent-server/server/pom.xml',
+      'packages/managed-agent-server/server-local/pom.xml',
+    ]) {
+      const targetPom = fs.readFileSync(path.join(root, pomRelPath), 'utf8');
+      expect(targetPom, pomRelPath).toContain(
+        '<forceCreation>true</forceCreation>',
+      );
+      expect(targetPom, pomRelPath).toContain('<id>managed-local-aot</id>');
+      expect(targetPom, pomRelPath).toContain('<goal>process-aot</goal>');
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--management.endpoint.health.access=unrestricted</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--management.endpoint.health.probes.enabled=true</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--management.endpoints.web.exposure.include=health,info</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--qwen.managed-agent.telemetry.enabled=false</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--qwen.managed-agent.telemetry.metrics-export-enabled=false</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<Qwen-Managed-Local-Aot>true</Qwen-Managed-Local-Aot>',
+      );
+    }
   });
 });
 

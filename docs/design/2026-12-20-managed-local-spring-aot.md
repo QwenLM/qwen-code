@@ -46,7 +46,7 @@ cannot be cast to class org.springframework.cglib.proxy.Dispatcher
 
 ### 2. Opt-in Maven Profile (`-Pmanaged-local-aot`) with Isolated Staging
 
-In `packages/managed-agent-server/server/pom.xml`:
+In both `packages/managed-agent-server/server/pom.xml` and `packages/managed-agent-server/server-local/pom.xml` (the slim local runtime artifact introduced by #21587):
 
 - Promote `<mainClass>com.alibaba.qwen.code.managedagent.ManagedAgentServerApplication</mainClass>` to top-level `spring-boot-maven-plugin` configuration so both `repackage` and `process-aot` share a single entry point, and enable `<forceCreation>true</forceCreation>` on the shared `standalone-resources` execution so switching between `-Pmanaged-local-aot` and default builds without `clean` always recreates `-exec.jar`.
 - Add an explicit opt-in profile `managed-local-aot` (never active by default):
@@ -65,10 +65,11 @@ In `packages/managed-agent-server/server/pom.xml`:
 3. **Dynamic `@ConditionalOnProperty` guard**: `managedLocalJavaEnvironment` allows users to pass `QWEN_MANAGED_AGENT_TELEMETRY_*`. Because `qwen.managed-agent.telemetry.enabled` and `qwen.managed-agent.telemetry.metrics-export-enabled` evaluate to `false` at AOT build time, enabling either flag (via env var or `SPRING_APPLICATION_JSON`) automatically falls back to non-AOT mode so `ManagedTelemetryConfiguration.OtelTracing` / `OtelMetrics` beans register normally. Runtime-read properties such as `session-component-timings-enabled`, `server.port`, `approval-mode`, `model-catalog`, `definition-models`, and `QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY` bind dynamically under AOT and remain active.
 4. **Bounded ZIP verification**: `hasManagedLocalAotArtifact(serverJarPath)` reads only the ZIP End-of-Central-Directory, Central Directory, and `META-INF/MANIFEST.MF` (no full archive decompression, <1 ms, bounded sizes). It supports both fat-JAR (`BOOT-INF/classes/...`) and `-Djarmode=tools` extracted layouts, requiring both `Qwen-Managed-Local-Aot: true` and `ManagedAgentServerApplication__ApplicationContextInitializer.class`. Older non-AOT JARs and test stubs safely return `false`.
 
-### 4. Build & Release Integration
+### 4. Build, AppCDS Cache, & Release Integration
 
-- `scripts/managed-local-dev.mjs`: passes `-Pmanaged-local-aot` when packaging `server-exec.jar` for local `npm run dev:managed-local` and scrubs host `QWEN_MANAGED_AGENT_*`, `SPRING_*`, `MANAGEMENT_*`, `SERVER_*`, and `OTEL_*` variables from the Maven build subprocess environment.
-- `.github/workflows/release-managed-runtime.yml`: passes `-Pcentral-release,managed-local-aot` on the release verification/packaging command so published Managed Runtime JARs include `managed-local` AOT while keeping the library JAR pure and cloud usage unaffected.
+- `packages/cli/src/serve/managed-local-serve.ts` & `managed-local-runtime-cache.ts`: when AOT is enabled, prepends `-Dspring.aot.enabled=true` to the Java launch args across all cache modes (`fat-jar`, `extracted`, `cds`) and forwards `aotEnabled: true` to background `startManagedLocalCdsTraining` so pre-generated AOT bean definitions and CGLIB proxies are archived into `application.jsa`.
+- `scripts/managed-local-dev.mjs`: passes `-Pmanaged-local-aot` when packaging `server-local` (`qwen-managed-agent-server-local-*-exec.jar`) for local `npm run dev:managed-local` and scrubs host `QWEN_MANAGED_AGENT_*`, `SPRING_*`, `MANAGEMENT_*`, `SERVER_*`, and `OTEL_*` variables from the Maven build subprocess environment.
+- `.github/workflows/release-managed-runtime.yml`: passes `-Pcentral-release,managed-local-aot` on the release verification/packaging command so the published slim `server-local` Managed Runtime JAR includes `managed-local` AOT while keeping the library JAR pure and cloud usage unaffected.
 
 ## Verification & Benchmark Results
 

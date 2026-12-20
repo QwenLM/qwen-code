@@ -375,6 +375,9 @@ export function normalizeDaemonEvent(
       const rawTimedOut = isRecord(event.data)
         ? event.data['timedOut']
         : undefined;
+      const rawTruncated = isRecord(event.data)
+        ? event.data['truncated']
+        : undefined;
       const error = stringField(event.data, 'error');
       return [
         {
@@ -385,6 +388,9 @@ export function normalizeDaemonEvent(
           ...(typeof rawAborted === 'boolean' ? { aborted: rawAborted } : {}),
           ...(typeof rawTimedOut === 'boolean'
             ? { timedOut: rawTimedOut }
+            : {}),
+          ...(typeof rawTruncated === 'boolean'
+            ? { truncated: rawTruncated }
             : {}),
           ...(error ? { error } : {}),
         },

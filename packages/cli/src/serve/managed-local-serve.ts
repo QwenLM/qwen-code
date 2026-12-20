@@ -39,12 +39,21 @@ import {
   type ManagedLocalRuntime,
 } from './managed-local-runtime.js';
 import {
+  invalidateManagedLocalRuntimeCache,
+  isManagedLocalRuntimeCacheEnabled,
+  JVM_LAUNCH_ENV_KEYS,
+  prepareManagedLocalJavaLaunch,
+  startManagedLocalCdsTraining,
+  type ManagedLocalCdsTrainingHandle,
+} from './managed-local-runtime-cache.js';
+import {
   openManagedLocalState,
   type ManagedLocalState,
 } from './managed-local-state.js';
 import { captureLogOffset } from './managed-local-storage-doctor.js';
 import { signedManagedHeaders } from './managed-local-web.js';
 import {
+  prewarmServeRuntimeModules,
   runQwenServe,
   validateAndCanonicalizeWorkspaceInput,
   type RunHandle,
@@ -63,12 +72,6 @@ import {
 import { shouldEnableManagedLocalAot } from './managed-local-aot.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
-
-const JVM_LAUNCH_ENV_KEYS = new Set([
-  'JAVA_TOOL_OPTIONS',
-  'JDK_JAVA_OPTIONS',
-  '_JAVA_OPTIONS',
-]);
 
 const HARNESS_RESTART_WINDOW_MS = 60_000;
 const HARNESS_MAX_RESTARTS_IN_WINDOW = 3;
@@ -357,9 +360,15 @@ export async function runManagedLocalServe(
     group: boolean;
   }> = [];
   let harnessEntry: { process: ChildProcess; group: boolean } | undefined;
+  let serverEntry: { process: ChildProcess; group: boolean } | undefined;
+  let javaLaunchPreparation: Promise<unknown> | undefined;
+  let pendingFallbackCleanup: Promise<void> | undefined;
+  let pendingStartupMetaWrite: Promise<void> | undefined;
+  let cdsTraining: ManagedLocalCdsTrainingHandle | undefined;
   let frontDoor: Pick<RunHandle, 'url' | 'server' | 'close'> | undefined;
   let ready = false;
   let failure: Error | undefined;
+  let harnessStartupFailure: Error | undefined;
   let closing: Promise<void> | undefined;
   const shutdownAbort = new AbortController();
   const harnessRestartTimestamps: number[] = [];
@@ -382,6 +391,13 @@ export async function runManagedLocalServe(
         }
       };
       await cleanup(async () => frontDoor?.close());
+      // Wait for any in-flight extraction, cache-fallback cleanup, startup
+      // metadata write, or background CDS training to finish before releasing
+      // the data-directory lock.
+      await cleanup(async () => javaLaunchPreparation);
+      await cleanup(async () => pendingFallbackCleanup);
+      await cleanup(async () => pendingStartupMetaWrite);
+      await cleanup(async () => cdsTraining?.cancel());
       // Stop the Hosted Harness before the Java control plane so open work
       // long-poll requests close immediately instead of stalling Tomcat
       // graceful shutdown.
@@ -436,14 +452,18 @@ export async function runManagedLocalServe(
     group: boolean,
   ) => {
     const { child, logPath } = spawnLoggedChild(name, command, args, env);
-    children.push({ process: child, group });
+    const entry = { process: child, group };
+    children.push(entry);
     let handled = false;
+    let superseded = false;
+    let ownFailure: Error | undefined;
     const failed = (reason: string) => {
-      if (handled) return;
+      if (handled || superseded) return;
       handled = true;
       if (closing) return;
       const detail = `${name} ${reason} (pid=${child.pid ?? 'unknown'}). See ${logPath}`;
-      failure ??= new Error(`${name} ${reason}. See ${logPath}`);
+      ownFailure = new Error(`${name} ${reason}. See ${logPath}`);
+      failure ??= ownFailure;
       appendLifecycleLog(logPath, detail);
       if (ready) {
         writeStderrLine(`qwen serve --managed: ${failure.message}`);
@@ -452,7 +472,19 @@ export async function runManagedLocalServe(
     };
     child.once('error', (error) => failed(error.message));
     child.once('exit', (code, signal) => failed(`exited (${signal ?? code})`));
-    return child;
+    return {
+      child,
+      entry,
+      isOwnFailure: () => ownFailure !== undefined && failure === ownFailure,
+      supersede: () => {
+        superseded = true;
+        const idx = children.indexOf(entry);
+        if (idx >= 0) children.splice(idx, 1);
+        if (ownFailure !== undefined && failure === ownFailure) {
+          failure = harnessStartupFailure;
+        }
+      },
+    };
   };
   const waitFor = async (name: string, probe: () => Promise<boolean>) => {
     const startedAt = Date.now();
@@ -461,9 +493,16 @@ export async function runManagedLocalServe(
       if (failure) throw failure;
       if (closing) throw new Error('Managed startup interrupted.');
       try {
-        if (await probe()) return;
-      } catch {
+        if (await probe()) {
+          if (failure) throw failure;
+          if (closing) throw new Error('Managed startup interrupted.');
+          return;
+        }
+      } catch (probeError) {
+        if (failure) throw failure;
+        if (closing) throw new Error('Managed startup interrupted.');
         /* process is still starting */
+        void probeError;
       }
       await delay(Date.now() - startedAt < 10_000 ? 50 : 200);
     }
@@ -473,14 +512,29 @@ export async function runManagedLocalServe(
   };
 
   try {
+    const launcherBaseEnv: NodeJS.ProcessEnv = { ...process.env };
     const { models, defaultModelId } = loadManagedLocalModels();
-    const assetManifestPaths =
-      await ensureManagedLocalAssetManifestPaths(directory);
     if (state.javaPort === options.port) {
       throw new Error(
         'Public --port conflicts with a persisted private service port. Choose another public port.',
       );
     }
+    const launchPrepPromise = prepareManagedLocalJavaLaunch({
+      dataDirectory: directory,
+      runtime,
+      env: launcherBaseEnv,
+      enabled: isManagedLocalRuntimeCacheEnabled(
+        launcherBaseEnv['QWEN_MANAGED_LOCAL_RUNTIME_CACHE'],
+      ),
+      signal: shutdownAbort.signal,
+    });
+    javaLaunchPreparation = launchPrepPromise.catch(() => {});
+    const [assetManifestPaths, preparedJavaLaunch] = await Promise.all([
+      ensureManagedLocalAssetManifestPaths(directory),
+      launchPrepPromise,
+    ]);
+    let javaLaunch = preparedJavaLaunch;
+    if (closing) throw new Error('Managed startup interrupted.');
     writeStdoutLine(`Starting Managed local services. Data: ${directory}`);
     if (local.ambientGitAncestors?.length) {
       writeStdoutLine(
@@ -503,9 +557,8 @@ export async function runManagedLocalServe(
       harnessDir,
       HOSTED_HARNESS_HEALTH_FILENAME,
     );
-    const harnessBaseEnv: NodeJS.ProcessEnv = { ...process.env };
     const harnessGitCeilingDirectories = withGitCeilingDirectories(
-      harnessBaseEnv['GIT_CEILING_DIRECTORIES'],
+      launcherBaseEnv['GIT_CEILING_DIRECTORIES'],
       directory,
     );
     const harnessArgs = [
@@ -519,7 +572,7 @@ export async function runManagedLocalServe(
       harnessDir,
     ];
     const harnessEnv: NodeJS.ProcessEnv = {
-      ...harnessBaseEnv,
+      ...launcherBaseEnv,
       ...(harnessGitCeilingDirectories
         ? { GIT_CEILING_DIRECTORIES: harnessGitCeilingDirectories }
         : {}),
@@ -563,7 +616,9 @@ export async function runManagedLocalServe(
         if (!ready) {
           const detail = `harness ${reason} (pid=${child.pid ?? 'unknown'}). See ${logPath}`;
           appendLifecycleLog(logPath, detail);
-          failure ??= new Error(`harness ${reason}. See ${logPath}`);
+          const harnessError = new Error(`harness ${reason}. See ${logPath}`);
+          harnessStartupFailure ??= harnessError;
+          failure ??= harnessError;
           return;
         }
         if (shouldReapGroup) {
@@ -623,7 +678,6 @@ export async function runManagedLocalServe(
     };
     const harnessChild = startHarness(false);
     const serverLogPath = path.join(directory, 'logs', 'server.log');
-    const serverLogOffset = await captureLogOffset(serverLogPath);
     const startedAt = new Date().toISOString();
     const javaEnv = managedLocalJavaEnvironment(
       state,
@@ -633,16 +687,13 @@ export async function runManagedLocalServe(
       approvalMode,
       assetManifestPaths,
     );
-    const javaArgs = shouldEnableManagedLocalAot(
+    const aotEnabled = shouldEnableManagedLocalAot(
       runtime.serverJar,
       javaEnv,
-      process.env,
-    )
-      ? ['-Dspring.aot.enabled=true', '-jar', runtime.serverJar]
-      : ['-jar', runtime.serverJar];
-    const serverChild = start('server', runtime.java, javaArgs, javaEnv, false);
-    try {
-      await waitFor('Java control plane', async () => {
+      launcherBaseEnv,
+    );
+    const waitForJavaReadiness = () =>
+      waitFor('Java control plane', async () => {
         const response = await fetch(`${javaUrl}/actuator/health/readiness`, {
           signal: AbortSignal.timeout(3000),
         });
@@ -650,6 +701,51 @@ export async function runManagedLocalServe(
         await response.body?.cancel();
         return ok;
       });
+    const diagnoseOrThrowJavaFailure = async (
+      error: unknown,
+      logOffset: number,
+    ): Promise<never> => {
+      const originalError =
+        error instanceof Error ? error.message : String(error);
+      let diagnosis;
+      try {
+        diagnosis = await local.diagnoseJavaFailure?.(
+          serverLogPath,
+          logOffset,
+          originalError,
+        );
+      } catch {
+        diagnosis = undefined;
+      }
+      if (diagnosis) {
+        throw new Error(diagnosis.formattedMessage);
+      }
+      throw error;
+    };
+
+    let serverLogOffset = await captureLogOffset(serverLogPath);
+    if (closing) throw new Error('Managed startup interrupted.');
+    if (harnessStartupFailure) throw harnessStartupFailure;
+    const serverLaunchArgs = aotEnabled
+      ? ['-Dspring.aot.enabled=true', ...javaLaunch.args]
+      : javaLaunch.args;
+    let activeServer = start(
+      'server',
+      runtime.java,
+      serverLaunchArgs,
+      javaEnv,
+      false,
+    );
+    serverEntry = activeServer.entry;
+    // Warm lazy front-door serve modules while waiting for the Java control plane.
+    if (!options.managedOnly) {
+      prewarmServeRuntimeModules?.();
+    }
+    const runtimeMetadataPromise = readManagedLocalRuntimeMetadata(
+      runtime,
+    ).catch(() => ({}));
+    try {
+      await waitForJavaReadiness();
     } catch (error) {
       const originalError =
         error instanceof Error ? error.message : String(error);
@@ -666,32 +762,58 @@ export async function runManagedLocalServe(
       if (diagnosis) {
         throw new Error(diagnosis.formattedMessage);
       }
-      throw error;
-    }
-    try {
-      await local.markStartupReady?.();
-    } catch (error) {
+      if (harnessStartupFailure) {
+        throw harnessStartupFailure;
+      }
+      const canFallbackToFatJar =
+        javaLaunch.mode !== 'fat-jar' &&
+        !closing &&
+        (failure === undefined || activeServer.isOwnFailure());
+      if (!canFallbackToFatJar) {
+        throw error;
+      }
       writeStderrLine(
-        `Warning: failed to persist Managed local startup metadata: ${error instanceof Error ? error.message : String(error)}`,
+        'Warning: Managed local cached runtime failed during startup; invalidating cache and retrying with verified server.jar.',
       );
+      const cacheDirToInvalidate = javaLaunch.cacheDir;
+      const supersededServer = activeServer;
+      supersededServer.supersede();
+      serverEntry = undefined;
+      const fallbackCleanup = (async () => {
+        await stopChild(supersededServer.child, false).catch(() => {});
+        await invalidateManagedLocalRuntimeCache(cacheDirToInvalidate);
+      })();
+      pendingFallbackCleanup = fallbackCleanup;
+      try {
+        await fallbackCleanup;
+      } finally {
+        if (pendingFallbackCleanup === fallbackCleanup) {
+          pendingFallbackCleanup = undefined;
+        }
+      }
+      javaLaunch = {
+        args: ['-jar', runtime.serverJar],
+        mode: 'fat-jar',
+        needsCdsTraining: false,
+      };
+      serverLogOffset = await captureLogOffset(serverLogPath);
+      if (closing) throw new Error('Managed startup interrupted.');
+      if (harnessStartupFailure) throw harnessStartupFailure;
+      activeServer = start(
+        'server',
+        runtime.java,
+        javaLaunch.args,
+        javaEnv,
+        false,
+      );
+      serverEntry = activeServer.entry;
+      try {
+        await waitForJavaReadiness();
+      } catch (retryError) {
+        if (harnessStartupFailure) throw harnessStartupFailure;
+        await diagnoseOrThrowJavaFailure(retryError, serverLogOffset);
+      }
     }
-    await waitFor('Hosted Harness', async () => {
-      const body: unknown = JSON.parse(readFileSync(harnessHealthFile, 'utf8'));
-      return Boolean(
-        body &&
-          typeof body === 'object' &&
-          'format' in body &&
-          body.format === HOSTED_HARNESS_HEALTH_FORMAT &&
-          'pid' in body &&
-          body.pid === harnessChild.pid &&
-          'instanceId' in body &&
-          body.instanceId === 'managed-local' &&
-          'state' in body &&
-          body.state === 'ACCEPTING' &&
-          'pollStatus' in body &&
-          body.pollStatus === 'ok',
-      );
-    });
     const tenantId = resolveManagedLocalTenantId(state);
     const actorId = 'local-user';
     const modelPresets: Array<{
@@ -716,29 +838,71 @@ export async function runManagedLocalServe(
         idempotencyKey: 'managed-local-default-workspace-v1',
       }),
     );
-    const bootstrap = await fetch(`${javaUrl}${route}`, {
-      method: 'POST',
-      headers: {
-        ...signedManagedHeaders({
-          method: 'POST',
-          path: route,
-          body,
-          signingKey: state.signingKey,
-          tenantId,
-          actorId,
-        }),
-        'Content-Type': 'application/json',
-      },
-      body,
-      signal: AbortSignal.timeout(30_000),
+    const markReadyPromise = (async () => {
+      try {
+        await local.markStartupReady?.();
+      } catch (error) {
+        writeStderrLine(
+          `Warning: failed to persist Managed local startup metadata: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    })();
+    const trackedMarkReady = markReadyPromise.finally(() => {
+      if (pendingStartupMetaWrite === trackedMarkReady) {
+        pendingStartupMetaWrite = undefined;
+      }
     });
-    if (!bootstrap.ok) {
-      const message = (await bootstrap.text()).slice(0, 2000);
-      throw new Error(
-        `Local Workspace admission failed (${bootstrap.status}): ${message}`,
+    pendingStartupMetaWrite = trackedMarkReady;
+    const harnessReadyPromise = waitFor('Hosted Harness', async () => {
+      const healthBody: unknown = JSON.parse(
+        readFileSync(harnessHealthFile, 'utf8'),
       );
-    }
-    await bootstrap.body?.cancel();
+      return Boolean(
+        healthBody &&
+          typeof healthBody === 'object' &&
+          'format' in healthBody &&
+          healthBody.format === HOSTED_HARNESS_HEALTH_FORMAT &&
+          'pid' in healthBody &&
+          healthBody.pid === harnessChild.pid &&
+          'instanceId' in healthBody &&
+          healthBody.instanceId === 'managed-local' &&
+          'state' in healthBody &&
+          healthBody.state === 'ACCEPTING' &&
+          'pollStatus' in healthBody &&
+          healthBody.pollStatus === 'ok',
+      );
+    });
+    const workspaceBootstrapPromise = (async () => {
+      const bootstrap = await fetch(`${javaUrl}${route}`, {
+        method: 'POST',
+        headers: {
+          ...signedManagedHeaders({
+            method: 'POST',
+            path: route,
+            body,
+            signingKey: state.signingKey,
+            tenantId,
+            actorId,
+          }),
+          'Content-Type': 'application/json',
+        },
+        body,
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!bootstrap.ok) {
+        const message = (await bootstrap.text()).slice(0, 2000);
+        throw new Error(
+          `Local Workspace admission failed (${bootstrap.status}): ${message}`,
+        );
+      }
+      await bootstrap.body?.cancel();
+    })();
+    const [, , , runtimeMetadata] = await Promise.all([
+      markReadyPromise,
+      harnessReadyPromise,
+      workspaceBootstrapPromise,
+      runtimeMetadataPromise,
+    ]);
     if (failure) throw failure;
     if (closing) throw new Error('Managed startup interrupted.');
     const { token: frontDoorToken } = resolveManagedLocalFrontDoorToken(
@@ -746,7 +910,6 @@ export async function runManagedLocalServe(
       process.env['QWEN_SERVER_TOKEN'],
       state.publicToken,
     );
-    const runtimeMetadata = await readManagedLocalRuntimeMetadata(runtime);
     const redactedSecrets = [
       ...new Set([
         frontDoorToken,
@@ -770,7 +933,9 @@ export async function runManagedLocalServe(
       modelPresets,
       localOps: {
         startedAt,
-        javaPid: serverChild.pid,
+        get javaPid() {
+          return serverEntry?.process.pid;
+        },
         get harnessPid() {
           return harnessEntry?.process.pid;
         },
@@ -828,6 +993,14 @@ export async function runManagedLocalServe(
     if (failure || closing) {
       await frontDoor.close();
       throw failure ?? new Error('Managed startup interrupted.');
+    }
+    if (javaLaunch.needsCdsTraining) {
+      cdsTraining = startManagedLocalCdsTraining({
+        dataDirectory: directory,
+        plan: javaLaunch,
+        env: launcherBaseEnv,
+        aotEnabled,
+      });
     }
     if (options.managedOnly) {
       writeStdoutLine('Mode: managed-only (no legacy local daemon)');

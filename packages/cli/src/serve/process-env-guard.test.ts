@@ -426,7 +426,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:OTEL_SERVICE_NAME': 2,
         'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
         'key:QWEN_SERVER_TOKEN': 1,
-        whole: 3,
+        whole: 2,
       },
     },
   ],
