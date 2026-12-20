@@ -6,14 +6,17 @@
 
 import type { Content, Part } from '@google/genai';
 import { isDeepStrictEqual } from 'node:util';
+import { getSummaryTurns } from './chat-summary-state.js';
 import { isTurnResultRecordPayload } from './chatRecordingService.js';
 import type {
   BackgroundNotificationDeliveryRecordPayload,
   ChatCompressionRecordPayload,
   ChatRecord,
+  ChatRecordingService,
   GoalTurnEndRecordPayload,
   MicrocompactionRecordPayload,
   NotificationRecordPayload,
+  SessionSourceRecordPayload,
   SlashCommandRecordPayload,
   TurnResultRecordPayload,
   UserPromptRecordPayload,
@@ -25,6 +28,7 @@ import {
   appendAutoMemorySnapshot,
   AUTO_MEMORY_SNAPSHOT_METADATA,
   findLatestAutoMemorySnapshot,
+  restoreMemoryCatalogs,
 } from '../memory/request-context.js';
 import {
   getStartupContextLength,
@@ -36,11 +40,13 @@ import {
 } from '../core/permission-context.js';
 import {
   clearApiHistoryDirectoryContext,
+  clearInheritedSideTaskPrompt,
   getApiHistoryPromptId,
   isApiHistoryDirectoryContext,
   markApiHistoryDeliveredNotificationTurn,
   markApiHistoryPrompt,
   markApiHistoryDirectoryContext,
+  markInheritedSideTaskPrompt,
 } from '../utils/api-history-metadata.js';
 import { replayMicrocompactionEdits } from './microcompaction/microcompact.js';
 import { withoutCompactionTranscriptHint } from './compaction-transcript-hint.js';
@@ -148,6 +154,43 @@ function isPromptEntry(content: Content): boolean {
     content.role === 'user' &&
     !content.parts?.some((part) => part.functionResponse)
   );
+}
+
+export function isTrailingUserPrompt(
+  history: readonly Content[],
+  promptId: string,
+): boolean {
+  const last = history.at(-1);
+  return (
+    !!last && isPromptEntry(last) && getApiHistoryPromptId(last) === promptId
+  );
+}
+
+/** A rejected prompt occupies no model entries. On resume the next recorded
+ * prompt identifies its cut without persisting a model history offset. */
+export function findRewindCutPoint(
+  history: readonly Content[],
+  promptId: string,
+  startIndex: number,
+  recorder?: Pick<ChatRecordingService, 'getRejectedPromptSuccessor'>,
+  liveCut?: number,
+): number {
+  const successor = recorder?.getRejectedPromptSuccessor?.(promptId);
+  if (liveCut === undefined && successor === undefined) {
+    return findApiHistoryPromptIndex(history, promptId, startIndex);
+  }
+  if (
+    history.some(
+      (content) =>
+        isPromptEntry(content) && getApiHistoryPromptId(content) === promptId,
+    )
+  ) {
+    return findApiHistoryPromptIndex(history, promptId, startIndex);
+  }
+  if (liveCut !== undefined)
+    return liveCut >= startIndex && liveCut <= history.length ? liveCut : -1;
+  if (successor === null) return history.length;
+  return findApiHistoryPromptIndex(history, successor ?? promptId, startIndex);
 }
 
 /** Returns the unique matching prompt entry at or after `startIndex`, or -1. */
@@ -406,6 +449,7 @@ function appendApiHistoryRecord(
     ) {
       previous.parts = [...(previous.parts ?? []), ...(message.parts ?? [])];
       clearApiHistoryDirectoryContext(previous);
+      if (!record.forkedFrom) clearInheritedSideTaskPrompt(previous);
       return;
     }
   }
@@ -512,6 +556,7 @@ export function selectApiHistoryRecordUuids({
         entry?.subtype === 'microcompaction' ||
         entry?.subtype === 'memory_catalog_snapshot' ||
         entry?.subtype === 'permission_context_snapshot' ||
+        entry?.subtype === 'input_rejected' ||
         entry?.subtype === 'goal_turn_end' ||
         entry?.subtype === 'background_notification_delivery' ||
         entry?.subtype === 'slash_command') &&
@@ -526,6 +571,7 @@ export function selectApiHistoryRecordUuids({
 
 export class SessionApiHistoryAccumulator {
   private history: Content[] = [];
+  readonly rejectedPromptIds = new Set<string>();
   /**
    * Per-entry companion to {@link history}: `true` when the entry was appended
    * from a record the recorder stamped as a cold system-injected notification
@@ -540,8 +586,10 @@ export class SessionApiHistoryAccumulator {
   private notificationIndexByTaskId = new Map<string, number>();
   private pendingBackgroundNotifications = new Map<string, ChatRecord>();
   private compressionCandidate: unknown;
+  private summaryTurns: number[] = [];
   private completedToolCallIds = new Set<string>();
   private lastMaterialRecord?: ChatRecord;
+  private sideTaskParentId?: string;
 
   constructor(
     private readonly options: { recoverPendingNotifications?: boolean } = {},
@@ -553,6 +601,14 @@ export class SessionApiHistoryAccumulator {
       return;
     }
     if (record.type === 'system') {
+      if (record.subtype === 'session_source') {
+        const source = record.systemPayload as
+          | SessionSourceRecordPayload
+          | undefined;
+        this.sideTaskParentId =
+          source?.sourceType === 'side_task' ? source.sourceId : undefined;
+        return;
+      }
       if (record.subtype === 'microcompaction') {
         const payload = record.systemPayload as
           | MicrocompactionRecordPayload
@@ -620,6 +676,18 @@ export class SessionApiHistoryAccumulator {
         }
         return;
       }
+      if (record.subtype === 'input_rejected') {
+        if (
+          record.promptId &&
+          isTrailingUserPrompt(this.history, record.promptId)
+        ) {
+          this.rejectedPromptIds.add(record.promptId);
+          this.history.pop();
+          this.systemNotificationFlags.pop();
+          this.lastMaterialRecord = undefined;
+        }
+        return;
+      }
       if (record.subtype === 'slash_command') {
         const previous = this.lastMaterialRecord;
         // ACP records local command input as user and its output as a system
@@ -658,8 +726,10 @@ export class SessionApiHistoryAccumulator {
         return;
       }
       if (!isApiHistoryCompressionCandidate(record)) return;
+      this.rejectedPromptIds.clear();
       const payload = record.systemPayload as ChatCompressionRecordPayload;
       this.compressionCandidate = payload.compressedHistory;
+      this.summaryTurns = getSummaryTurns(record);
       const directoryContextIndices = new Set(
         Array.isArray(payload.directoryContextIndices)
           ? payload.directoryContextIndices
@@ -755,6 +825,17 @@ export class SessionApiHistoryAccumulator {
     // A `mid_turn_user_message` merges into the previous entry instead of
     // pushing; only a real append gets a flag, so the two arrays stay aligned.
     if (this.history.length > lengthBeforeAppend) {
+      // Forking remaps prompt IDs. Only the copied record and the side-task
+      // source together prove that this prompt belongs to the parent.
+      if (
+        record.type === 'user' &&
+        !record.subtype &&
+        this.sideTaskParentId &&
+        record.forkedFrom?.sessionId === this.sideTaskParentId &&
+        record.forkedFrom.messageUuid === record.uuid
+      ) {
+        markInheritedSideTaskPrompt(this.history[lengthBeforeAppend]!);
+      }
       const isColdNotification = isSystemNotificationRecord(record);
       this.systemNotificationFlags.push(isColdNotification);
       if (isColdNotification) {
@@ -775,6 +856,10 @@ export class SessionApiHistoryAccumulator {
       }
     }
     this.lastMaterialRecord = record;
+  }
+
+  getSummaryTurnState(): { summaryTurns?: number[] } {
+    return this.summaryTurns.length ? { summaryTurns: this.summaryTurns } : {};
   }
 
   getCompletedToolCallIds(): string[] {
@@ -843,7 +928,10 @@ export class SessionApiHistoryAccumulator {
     for (let i = flags.length - 1; i >= 0 && flags[i]; i--) {
       trailingSystemNotifications++;
     }
-    return { apiHistory, trailingSystemNotifications };
+    return {
+      apiHistory: restoreMemoryCatalogs(apiHistory),
+      trailingSystemNotifications,
+    };
   }
 }
 

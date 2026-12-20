@@ -16,7 +16,7 @@ import {
   turnError,
 } from './__tests__/create-sub-session-fakes.js';
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: () => {},
 }));
 
@@ -383,6 +383,64 @@ describe('sub-session launcher persistence', () => {
       expect(text).toContain('"pendingNotifications":[]');
     });
     second.stop();
+  });
+
+  it('backs off recovered notification retries while the bridge is unavailable', async () => {
+    const firstFake = makeFakeBridge({
+      events: (pid) => [chunk('child-result'), turnComplete(pid)],
+      notificationAcks: Array.from({ length: 100 }, () => false),
+    });
+    const first = createSubSessionLauncher({
+      getBridge: () => firstFake.bridge,
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      notifySentCompletion: true,
+    });
+    await first.launch({
+      prompt: 'notify later',
+      completion: 'sent',
+      callerSessionId: 'parent-1',
+    });
+    await vi.waitFor(() => {
+      const files = fs.readdirSync(registryPath());
+      const text = fs.readFileSync(
+        path.join(registryPath(), files[0]!),
+        'utf8',
+      );
+      expect(text).toContain('"pendingNotifications":[{"recordId"');
+    });
+    first.stop();
+    await vi.waitFor(() =>
+      expect(first.listOutgoing('parent-1')[0]?.status).not.toBe('running'),
+    );
+
+    const delays: number[] = [];
+    const nativeSetTimeout = globalThis.setTimeout;
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      callback: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (typeof delay === 'number' && delay >= 250) delays.push(delay);
+      return nativeSetTimeout(callback, delay, ...args);
+    }) as typeof setTimeout);
+    const second = createSubSessionLauncher({
+      getBridge: () => undefined,
+      boundWorkspace: WS,
+      runtimeBaseDir: root,
+      notifySentCompletion: true,
+    });
+    try {
+      await vi.waitFor(
+        () => {
+          expect(delays).toEqual(expect.arrayContaining([250, 500, 1000]));
+        },
+        { timeout: 2500 },
+      );
+    } finally {
+      timeoutSpy.mockRestore();
+      second.stop();
+    }
   });
 
   it('keeps tasks isolated by parent and workspace when persisting', async () => {

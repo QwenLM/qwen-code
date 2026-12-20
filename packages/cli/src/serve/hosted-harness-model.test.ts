@@ -41,7 +41,7 @@ import {
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCliConfig } from '../config/config.js';
-import * as stdioHelpers from '../utils/stdioHelpers.js';
+import * as stdioHelpers from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   HostedModelRoundLimitError,
   applyHostedPublicChildModelPin,
@@ -147,7 +147,6 @@ function config(
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
-    isUnifiedAgentLoopEnabled: () => false,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory,
@@ -461,9 +460,10 @@ describe('Hosted Harness model boundary', () => {
       expect(classify).toHaveBeenCalledWith(
         expect.objectContaining({
           toolParams: call.args,
-          config: state.config,
         }),
       );
+      // The classifier receives a streaming-fallback proxy of state.config.
+      expect(classify.mock.calls[0][0].config.getModel()).toBe('test-model');
       const messages = classify.mock.calls[0][0].messages;
       const serialized = JSON.stringify(messages);
       expect(serialized).toContain('prior genuine user request');
@@ -1638,6 +1638,7 @@ describe('Hosted Harness model boundary', () => {
       allowed: false,
     });
     expect(args?.[9]?.lspDisabled).toBe(true);
+    expect(args?.[9]?.localToolsDisabled).toBe(true);
   });
 
   it('returns complete no-tool model Parts without aliasing provider history', async () => {
@@ -3741,7 +3742,6 @@ describe('Hosted Harness resume and retraction', () => {
       }),
       getModel: () => 'test-model',
       getMaxSessionTurns: () => -1,
-      isUnifiedAgentLoopEnabled: () => false,
       getContentGeneratorConfig: () => undefined,
       setUserMemory: vi.fn(),
       setPromptToolSnapshot: vi.fn(),
@@ -4405,149 +4405,93 @@ describe('createHostedLoopFireClassifier', () => {
   });
 });
 
-describe('Hosted model-round-only migration parity (#17248)', () => {
+describe('Hosted model round on the shared loop (#17248)', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it.each([false, true])(
-    'hands the route interaction span to the model call (unified loop: %s)',
-    async (unified) => {
-      const span = {} as Span;
-      const active = vi
-        .spyOn(sessionTracing, 'getActiveInteractionSpan')
-        .mockImplementation((promptId) =>
-          promptId === input.promptId ? span : undefined,
-        );
-      try {
-        const model = config([
-          { type: LlmEventType.Content, value: 'done' },
-          { type: LlmEventType.Finished },
-        ]);
-        state.config['isUnifiedAgentLoopEnabled'] = () => unified;
-        await runHostedHarnessTextTurn(input);
-        expect(model.sendOptions).toEqual([
-          expect.objectContaining({
-            type: SendMessageType.UserQuery,
-            interactionSpan: span,
-          }),
-        ]);
-      } finally {
-        active.mockRestore();
-      }
-    },
-  );
+  it('hands the route interaction span to the model call', async () => {
+    const span = {} as Span;
+    const active = vi
+      .spyOn(sessionTracing, 'getActiveInteractionSpan')
+      .mockImplementation((promptId) =>
+        promptId === input.promptId ? span : undefined,
+      );
+    try {
+      const model = config([
+        { type: LlmEventType.Content, value: 'done' },
+        { type: LlmEventType.Finished },
+      ]);
+      await runHostedHarnessTextTurn(input);
+      expect(model.sendOptions).toEqual([
+        expect.objectContaining({
+          type: SendMessageType.UserQuery,
+          interactionSpan: span,
+        }),
+      ]);
+    } finally {
+      active.mockRestore();
+    }
+  });
 
-  it('runs the shared round with the setting on and matches the legacy text round', async () => {
-    const events = [
+  it('runs a text turn on the shared round', async () => {
+    const model = config([
       { type: LlmEventType.Content, value: 'hello ' },
       { type: LlmEventType.Content, value: 'world' },
       { type: LlmEventType.Finished },
-    ];
-    const off = config(events);
-    const offSpy = vi.spyOn(agentLoop, 'runModelRound');
-    const offResult = await runHostedHarnessTextTurn(input);
-    expect(offSpy).not.toHaveBeenCalled();
-    offSpy.mockRestore();
-
-    const on = config(events);
-    const flag = vi.fn(() => true);
-    state.config['isUnifiedAgentLoopEnabled'] = flag;
-    const onSpy = vi.spyOn(agentLoop, 'runModelRound');
-    const onResult = await runHostedHarnessTextTurn(input);
-    expect(onSpy).toHaveBeenCalledTimes(1);
-    expect(flag).toHaveBeenCalledWith('hosted');
-    onSpy.mockRestore();
-
-    expect(offResult.text).toBe('hello world');
-    expect(onResult.text).toBe(offResult.text);
-    expect(on.requests).toEqual(off.requests);
-    expect(on.sendOptions).toEqual(off.sendOptions);
+    ]);
+    const spy = vi.spyOn(agentLoop, 'runModelRound');
+    const result = await runHostedHarnessTextTurn(input);
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+    expect(result.text).toBe('hello world');
+    expect(model.requests).toEqual([[{ text: 'hello' }]]);
+    expect(model.sendOptions).toEqual([
+      { type: SendMessageType.UserQuery, retractDeliveredOutputOnRetry: true },
+    ]);
   });
 
-  it('retracts the abandoned prefix on a non-continuation retry, as the legacy path', async () => {
-    const events = [
+  it('drops the abandoned prefix on a non-continuation retry', async () => {
+    const model = config([
       { type: LlmEventType.Content, value: 'orphan' },
       { type: LlmEventType.Retry },
       { type: LlmEventType.Content, value: 'final' },
       { type: LlmEventType.Finished },
-    ];
-    const off = config(events);
-    const offResult = await runHostedHarnessTextTurn(input);
-    const on = config(events);
-    const flag = vi.fn(() => true);
-    state.config['isUnifiedAgentLoopEnabled'] = flag;
-    const onSpy = vi.spyOn(agentLoop, 'runModelRound');
-    const onResult = await runHostedHarnessTextTurn(input);
-    expect(onSpy).toHaveBeenCalledTimes(1);
-    expect(flag).toHaveBeenCalledWith('hosted');
-    onSpy.mockRestore();
-    expect(offResult.text).toBe('final');
-    expect(onResult.text).toBe(offResult.text);
-    expect(on.requests).toEqual(off.requests);
+    ]);
+    const result = await runHostedHarnessTextTurn(input);
+    expect(result.text).toBe('final');
+    expect(model.requests).toEqual([[{ text: 'hello' }]]);
   });
 
-  it('keeps the published prefix on a continuation retry, as the legacy path', async () => {
-    const events = [
+  it('keeps the published prefix on a continuation retry', async () => {
+    const model = config([
       { type: LlmEventType.Content, value: 'keep' },
       { type: LlmEventType.Retry, isContinuation: true },
       { type: LlmEventType.Content, value: ' more' },
       { type: LlmEventType.Finished },
-    ];
-    const off = config(events);
-    const offResult = await runHostedHarnessTextTurn(input);
-    const on = config(events);
-    const flag = vi.fn(() => true);
-    state.config['isUnifiedAgentLoopEnabled'] = flag;
-    const onSpy = vi.spyOn(agentLoop, 'runModelRound');
-    const onResult = await runHostedHarnessTextTurn(input);
-    expect(onSpy).toHaveBeenCalledTimes(1);
-    expect(flag).toHaveBeenCalledWith('hosted');
-    onSpy.mockRestore();
-    expect(offResult.text).toBe('keep more');
-    expect(onResult.text).toBe(offResult.text);
-    expect(on.requests).toEqual(off.requests);
+    ]);
+    const result = await runHostedHarnessTextTurn(input);
+    expect(result.text).toBe('keep more');
+    expect(model.requests).toEqual([[{ text: 'hello' }]]);
   });
 
-  it('observes the durable-feed retraction on a non-continuation retry, as the legacy path', async () => {
-    const events = [
+  it('retracts the durable feed on a non-continuation retry', async () => {
+    config([
       { type: LlmEventType.Content, value: 'orphan' },
       { type: LlmEventType.Retry },
       { type: LlmEventType.Content, value: 'final' },
       { type: LlmEventType.Finished },
-    ];
-    const offDeltas = {
+    ]);
+    const textDeltas = {
       delta: vi.fn(),
       flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
-    config(events);
-    const offResult = await runHostedHarnessTextTurn({
-      ...input,
-      textDeltas: offDeltas,
-    });
-    const onDeltas = {
-      delta: vi.fn(),
-      flush: vi.fn(async () => undefined),
-      retract: vi.fn(async () => undefined),
-    };
-    config(events);
-    const flag = vi.fn(() => true);
-    state.config['isUnifiedAgentLoopEnabled'] = flag;
-    const onSpy = vi.spyOn(agentLoop, 'runModelRound');
-    const onResult = await runHostedHarnessTextTurn({
-      ...input,
-      textDeltas: onDeltas,
-    });
-    expect(onSpy).toHaveBeenCalledTimes(1);
-    expect(flag).toHaveBeenCalledWith('hosted');
-    onSpy.mockRestore();
-    expect(offResult.text).toBe('final');
-    expect(onResult.text).toBe(offResult.text);
-    expect(offDeltas.retract).toHaveBeenCalledTimes(1);
-    expect(onDeltas.retract).toHaveBeenCalledTimes(1);
-    expect(onDeltas.delta.mock.calls).toEqual(offDeltas.delta.mock.calls);
+    const result = await runHostedHarnessTextTurn({ ...input, textDeltas });
+    expect(result.text).toBe('final');
+    expect(textDeltas.retract).toHaveBeenCalledTimes(1);
+    expect(textDeltas.delta.mock.calls).toEqual([['orphan'], ['final']]);
   });
 
-  it('runs a prepared-recovery resume through the shared round, as the legacy path', async () => {
+  it('runs a prepared-recovery resume on the shared round', async () => {
     const prepared = {
       request: { model: 'saved-model', config: {}, contents: [] },
     } as unknown as LlmPreparedRequest;
@@ -4563,31 +4507,16 @@ describe('Hosted model-round-only migration parity (#17248)', () => {
       });
     try {
       config([]);
-      const offResult = await runHostedHarnessTextTurn({
-        ...input,
-        resumeModel,
-      });
-      const offReplayCalls = replay.mock.calls.length;
+      const spy = vi.spyOn(agentLoop, 'runModelRound');
+      const result = await runHostedHarnessTextTurn({ ...input, resumeModel });
+      expect(spy).toHaveBeenCalledTimes(1);
+      spy.mockRestore();
 
-      config([]);
-      const flag = vi.fn(() => true);
-      state.config['isUnifiedAgentLoopEnabled'] = flag;
-      const onSpy = vi.spyOn(agentLoop, 'runModelRound');
-      const onResult = await runHostedHarnessTextTurn({
-        ...input,
-        resumeModel,
-      });
-      expect(onSpy).toHaveBeenCalledTimes(1);
-      expect(flag).toHaveBeenCalledWith('hosted');
-      onSpy.mockRestore();
-
-      expect(offResult.text).toBe('recovered');
-      expect(onResult.text).toBe(offResult.text);
-      expect(replay.mock.calls.length).toBe(offReplayCalls * 2);
-      // Both arms must replay the persisted prepared request, not build a fresh
+      expect(result.text).toBe('recovered');
+      // The round must replay the persisted prepared request, not build a fresh
       // one: same model, empty contents, the turn signal, and the saved request
-      // as the fourth argument. Dropping or substituting it turns these red.
-      expect(replay.mock.calls[1]).toEqual(replay.mock.calls[0]);
+      // as the fourth argument. Dropping or substituting it turns this red.
+      expect(replay).toHaveBeenCalledTimes(1);
       expect(replay.mock.calls[0][0]).toBe('saved-model');
       expect(replay.mock.calls[0][1]).toEqual([]);
       expect(replay.mock.calls[0][2]).toBe(input.signal);
@@ -4611,65 +4540,60 @@ describe('Hosted Harness interaction span telemetry attributes', () => {
     return { span, attrs };
   }
 
-  it.each([false, true])(
-    'populates model, user id, input/output messages, and forwards config to toolTurn (unified loop: %s)',
-    async (unified) => {
-      const { span, attrs } = recordingSpan();
-      const active = vi
-        .spyOn(sessionTracing, 'getActiveInteractionSpan')
-        .mockImplementation((promptId) =>
-          promptId === input.promptId ? span : undefined,
-        );
-      const sdkInit = vi
-        .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
-        .mockReturnValue(true);
-      try {
-        config([
-          { type: LlmEventType.Content, value: 'hello ' },
-          { type: LlmEventType.Content, value: 'world' },
-          {
-            type: LlmEventType.Finished,
-            value: { reason: 'STOP', usageMetadata: undefined },
-          },
-        ]);
-        state.config['isUnifiedAgentLoopEnabled'] = () => unified;
-        state.config['getModel'] = () => 'qwen3.5-plus';
-        state.config['getTelemetryUserId'] = () => 'user-42';
-        state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
-        state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () =>
-          4096;
-        const setTelemetryConfig = vi.fn();
-        const toolTurn = {
-          execute: vi.fn(async () => []),
-          consumeResults: vi.fn(async () => undefined),
-          declarations: vi.fn(async () => []),
-          setTelemetryConfig,
-        };
+  it('populates model, user id, input/output messages, and forwards config to toolTurn', async () => {
+    const { span, attrs } = recordingSpan();
+    const active = vi
+      .spyOn(sessionTracing, 'getActiveInteractionSpan')
+      .mockImplementation((promptId) =>
+        promptId === input.promptId ? span : undefined,
+      );
+    const sdkInit = vi
+      .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+      .mockReturnValue(true);
+    try {
+      config([
+        { type: LlmEventType.Content, value: 'hello ' },
+        { type: LlmEventType.Content, value: 'world' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: 'STOP', usageMetadata: undefined },
+        },
+      ]);
+      state.config['getModel'] = () => 'qwen3.5-plus';
+      state.config['getTelemetryUserId'] = () => 'user-42';
+      state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+      state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () => 4096;
+      const setTelemetryConfig = vi.fn();
+      const toolTurn = {
+        execute: vi.fn(async () => []),
+        consumeResults: vi.fn(async () => undefined),
+        declarations: vi.fn(async () => []),
+        setTelemetryConfig,
+      };
 
-        await runHostedHarnessTextTurn({ ...input, toolTurn });
+      await runHostedHarnessTextTurn({ ...input, toolTurn });
 
-        expect(setTelemetryConfig).toHaveBeenCalledWith(state.config);
-        expect(attrs['qwen-code.model']).toBe('qwen3.5-plus');
-        expect(attrs['gen_ai.user.id']).toBe('user-42');
-        expect(JSON.parse(attrs['gen_ai.input.messages'] as string)).toEqual([
-          {
-            role: 'user',
-            parts: [{ type: 'text', content: 'hello' }],
-          },
-        ]);
-        expect(JSON.parse(attrs['gen_ai.output.messages'] as string)).toEqual([
-          {
-            role: 'assistant',
-            parts: [{ type: 'text', content: 'hello world' }],
-            finish_reason: 'stop',
-          },
-        ]);
-      } finally {
-        active.mockRestore();
-        sdkInit.mockRestore();
-      }
-    },
-  );
+      expect(setTelemetryConfig).toHaveBeenCalledWith(state.config);
+      expect(attrs['qwen-code.model']).toBe('qwen3.5-plus');
+      expect(attrs['gen_ai.user.id']).toBe('user-42');
+      expect(JSON.parse(attrs['gen_ai.input.messages'] as string)).toEqual([
+        {
+          role: 'user',
+          parts: [{ type: 'text', content: 'hello' }],
+        },
+      ]);
+      expect(JSON.parse(attrs['gen_ai.output.messages'] as string)).toEqual([
+        {
+          role: 'assistant',
+          parts: [{ type: 'text', content: 'hello world' }],
+          finish_reason: 'stop',
+        },
+      ]);
+    } finally {
+      active.mockRestore();
+      sdkInit.mockRestore();
+    }
+  });
 
   it('omits input messages on tool-result resume and omits output when suppressed or without finish reason', async () => {
     const { span, attrs } = recordingSpan();

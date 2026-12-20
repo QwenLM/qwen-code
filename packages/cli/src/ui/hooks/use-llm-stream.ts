@@ -103,7 +103,10 @@ import type {
   AgentLoopStopReason,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { findPlanModeEntryBatchBoundaryIndex } from '@qwen-code/qwen-code-core/core/plan-mode-entry-policy.js';
-import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
+import {
+  finishHeldTurnTiming,
+  getActiveTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import {
   startInkSharedLoopRound,
   type SharedLoopRound,
@@ -459,7 +462,7 @@ interface SharedToolBatchHandle {
 
 /**
  * A shared model round's tool calls, which run as one batch of the shared
- * loop on the TUI's scheduler (`experimental.unifiedAgentLoop`).
+ * loop on the TUI's scheduler.
  */
 interface SharedToolBatch {
   calls: ToolCallRequestInfo[];
@@ -534,11 +537,11 @@ function backgroundSlotsSpent(config: Config): boolean {
 }
 
 /**
- * A round on the shared agent loop (`experimental.unifiedAgentLoop`): the
- * round and its tool batch run in one `runAgentLoop` call, which collects
- * the round's tool calls and turns the client's terminal events into a stop
- * reason. `loop` is the call once the processor started it; the caller
- * closes it, so a processor that leaves without the batch skips it.
+ * A round on the shared agent loop: the round and its tool batch run in one
+ * `runAgentLoop` call, which collects the round's tool calls and turns the
+ * client's terminal events into a stop reason. `loop` is the call once the
+ * processor started it; the caller closes it, so a processor that leaves
+ * without the batch skips it.
  */
 interface SharedModelRound {
   client: LlmClient;
@@ -823,6 +826,8 @@ export const useLlmStream = (
   const activeInteractionOwnerRef = useRef<
     NonNullable<ReturnType<typeof getActiveInteractionSpan>> | undefined
   >(undefined);
+  const activeTurnTimingOwnerRef =
+    useRef<ReturnType<typeof getActiveTurnTiming>>(undefined);
   const activeGoalTurnRef = useRef<GoalTurnBinding | null>(null);
   const activeGoalAdmissionRef = useRef<GoalTurnAdmission | null>(null);
   const goalTurnBindingsRef = useRef(new Map<string, GoalTurnBinding>());
@@ -1775,6 +1780,11 @@ export const useLlmStream = (
     }
     const activeInteractionPromptId = activeInteractionPromptIdRef.current;
     const activeInteractionOwner = activeInteractionOwnerRef.current;
+    finishHeldTurnTiming(
+      activeTurnTimingOwnerRef,
+      activeInteractionPromptId,
+      'cancelled',
+    );
     if (
       activeInteractionPromptId &&
       activeInteractionOwner &&
@@ -3017,9 +3027,11 @@ export const useLlmStream = (
           ? `accumulated enough tool screenshots to trigger compaction for ${activeModel}`
           : eventValue?.triggerReason === 'payload_overflow'
             ? `exceeded the endpoint request-body limit for ${activeModel}`
-            : eventValue?.triggerReason === 'repetitive_tool_calls'
-              ? `was rejected for repetitive tool calls by ${activeModel} and was automatically compacted to recover`
-              : `approached the input token limit for ${activeModel}`;
+            : eventValue?.triggerReason === 'stalled_tool_calls'
+              ? 'was automatically compacted because repeated tool calls made no progress'
+              : eventValue?.triggerReason === 'repetitive_tool_calls'
+                ? `was rejected for repetitive tool calls by ${activeModel} and was automatically compacted to recover`
+                : `approached the input token limit for ${activeModel}`;
       const warningSuffix = eventValue?.warning
         ? `\n⚠️ ${eventValue.warning}`
         : '';
@@ -3347,6 +3359,9 @@ export const useLlmStream = (
           if (trackInteractionOwner && streamInteractionOwner) {
             activeInteractionOwnerRef.current ??= streamInteractionOwner;
           }
+        }
+        if (trackInteractionOwner && promptId) {
+          activeTurnTimingOwnerRef.current ??= getActiveTurnTiming(promptId);
         }
         dualOutput?.processEvent(event);
         const modTurn = modTurnRef.current;
@@ -4535,6 +4550,7 @@ export const useLlmStream = (
           submitType !== SendMessageType.Steer
         ) {
           activeInteractionOwnerRef.current = undefined;
+          activeTurnTimingOwnerRef.current = undefined;
         }
       }
 
@@ -5023,7 +5039,6 @@ export const useLlmStream = (
                   }
                 : {}),
           };
-          logAgentLoopEntry(config, 'ink');
           const source: SharedModelRound = {
             client: llmClient,
             signal: providerSignal,
@@ -6360,6 +6375,9 @@ export const useLlmStream = (
         ) {
           abortControllerRef.current = null;
         }
+        if (activeInteractionPromptIdRef.current === promptId) {
+          finishHeldTurnTiming(activeTurnTimingOwnerRef, promptId, status);
+        }
         if (
           !promptId ||
           !interactionOwner ||
@@ -7460,9 +7478,7 @@ export const useLlmStream = (
       const ranCallIds = new Set<string>();
       let planModeEntryCallId: string | undefined;
       let batchEnded = false;
-      const abandonment = config.isEventBusAgentLoopEnabled?.('ink')
-        ? new AbortController()
-        : undefined;
+      const abandonment = new AbortController();
       let finishBatch!: () => void;
       const batchFinished = new Promise<void>((resolve) => {
         finishBatch = resolve;
@@ -7529,7 +7545,7 @@ export const useLlmStream = (
           return waitForModelStreamsIdle(batchFinished);
         },
         schedulerHold,
-        abandonment?.signal,
+        abandonment.signal,
       );
       const backgroundLaunchCallIds = new Set<string>();
       // Failed or abandoned batches roll back only their own replay answers.
@@ -7593,7 +7609,7 @@ export const useLlmStream = (
         }
         if (result.stop === 'cancelled' && settled.length === 0) {
           batchEnded = true;
-          if (!result.responses) abandonment?.abort();
+          if (!result.responses) abandonment.abort();
           let continuationOwner: ToolContinuationOwner | undefined;
           let goalBinding: GoalTurnBinding | undefined;
           for (const { callId, goalContext } of batch.calls) {

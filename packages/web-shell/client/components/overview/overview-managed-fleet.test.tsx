@@ -259,6 +259,7 @@ beforeEach(() => {
     archiveSession: vi.fn(),
     renameSession: vi.fn(),
     bindSessionPr: vi.fn(),
+    unbindSessionPr: vi.fn(),
     exportSession: vi.fn(),
     restoreWorktreeSession: vi.fn(),
   };
@@ -358,6 +359,17 @@ describe('SessionOverviewPanel Managed fleet integration', () => {
       },
     });
 
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions[0]!.clientCount = 1;
+    workspaceClient['sessionContext'] = vi.fn(async (sessionId: string) => ({
+      sessionId,
+      workspaceCwd: '/home/dev/qwen-code',
+      state: {},
+    }));
+    workspaceClient['setSessionModel'] = vi.fn();
     act(() => {
       root.render(
         <I18nProvider language="en">
@@ -373,6 +385,10 @@ describe('SessionOverviewPanel Managed fleet integration', () => {
     });
     await flushPromises();
 
+    expect(container.querySelector('[aria-label="All models"]')).not.toBeNull();
+    expect(workspaceClient['sessionContext']).toHaveBeenCalledExactlyOnceWith(
+      'local-1',
+    );
     // Provider tabs reflect accurate Local (1) + Managed (2) = All (3) counts
     expect(
       container.querySelector('[data-web-shell-fleet-provider-filter="all"]')
@@ -455,6 +471,8 @@ describe('SessionOverviewPanel Managed fleet integration', () => {
       container.querySelector('[data-web-shell-managed-pending-queue]'),
     ).not.toBeNull();
 
+    expect(container.querySelector('[aria-label="All models"]')).toBeNull();
+    expect(workspaceClient['setSessionModel']).not.toHaveBeenCalled();
     // Clicking Refresh reloads both Local and Managed
     const beforeManagedCalls = listSessions.mock.calls.length;
     const refreshButton = Array.from(container.querySelectorAll('button')).find(

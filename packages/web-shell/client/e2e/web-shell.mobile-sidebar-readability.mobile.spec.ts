@@ -432,9 +432,10 @@ async function verifyViewportReadability(
         'Remote head bbbbbbb',
       );
       await expect(
-        sheet.locator(
-          'a[href="https://github.com/QwenLM/qwen-code/pull/19802"]',
-        ),
+        sheet.locator('[data-web-shell-session-pr-open-console="19802"]'),
+      ).toBeVisible();
+      await expect(
+        sheet.locator('[data-web-shell-session-pr-open-external="19802"]'),
       ).toBeVisible();
 
       // A badge-opened sheet must hand focus back to the badge on close, the

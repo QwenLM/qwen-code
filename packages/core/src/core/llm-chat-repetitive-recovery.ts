@@ -6,7 +6,6 @@
 
 import type { Content, Part } from '@google/genai';
 import { createUserContent } from './genai-compat.js';
-import { clampOutputTokensToWindow } from './tokenLimits.js';
 import {
   createUserPromptSubmitContextPart,
   hasUserPromptSubmitContext,
@@ -20,10 +19,44 @@ import type { ChatCompressionInfo } from './turn.js';
 export const REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT =
   'Continue from the summarized context above using the latest completed tool results without repeating completed tool calls.';
 
+export const REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS =
+  'This compaction was triggered because the model provider rejected the request for repetitive tool calls in the conversation history. ' +
+  'Preserve the original user goal, key state transitions, errors, and latest completed tool results. ' +
+  'Explicitly record which tool-call pattern repeated without making progress and any remaining blocker so the assistant does not resume the same loop after compaction.';
+
+export const REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER =
+  '<system-reminder>\n' +
+  'The model provider rejected the previous request because repetitive tool calls were detected in the conversation history, so the session was automatically compacted and completed tool calls were folded into the summary above. ' +
+  'Review the summary and latest results before acting. Do not repeat completed tool calls or resume the same tool-call pattern without making progress. ' +
+  'If the previous approach is stuck, try a different approach or explain the blocker to the user.\n' +
+  '</system-reminder>';
+
 export interface RepetitiveCompactionOptions {
   repetitiveToolCalls?: boolean;
+  customInstructions?: string;
   preserveTrailingUserContent?: Content;
   trailingNonToolPartsAfterRepetitiveCompaction?: Part[];
+}
+
+function hasRecoveryReminder(parts: readonly Part[] | undefined): boolean {
+  return Boolean(
+    parts?.some((part) =>
+      part.text?.includes(REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER),
+    ),
+  );
+}
+
+function appendRecoveryReminder(content: Content): Content {
+  if (hasRecoveryReminder(content.parts)) {
+    return content;
+  }
+  return {
+    ...content,
+    parts: [
+      ...(content.parts ?? []),
+      { text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER },
+    ],
+  };
 }
 
 export function detectRepetitiveToolCallsRejection(
@@ -64,6 +97,7 @@ export function buildRepetitiveCompactionOptions(
       : undefined;
   return {
     repetitiveToolCalls: true,
+    customInstructions: REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS,
     preserveTrailingUserContent,
     trailingNonToolPartsAfterRepetitiveCompaction,
   };
@@ -85,16 +119,22 @@ export function resolveRepetitiveCompactionTrailingUser(
   excludeTrailingUser: boolean,
 ): Content | undefined {
   if (excludeTrailingUser && options?.preserveTrailingUserContent) {
-    return options.preserveTrailingUserContent;
+    return options.repetitiveToolCalls
+      ? appendRecoveryReminder(options.preserveTrailingUserContent)
+      : options.preserveTrailingUserContent;
   }
-  const trailingParts = options?.trailingNonToolPartsAfterRepetitiveCompaction;
-  if (options?.repetitiveToolCalls && trailingParts !== undefined) {
-    if (trailingParts.length > 0) return createUserContent(trailingParts);
-    if (newHistory.at(-1)?.role === 'model') {
-      return createUserContent([
-        { text: REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT },
-      ]);
-    }
+  if (!options?.repetitiveToolCalls) {
+    return undefined;
+  }
+  const trailingParts = options.trailingNonToolPartsAfterRepetitiveCompaction;
+  if (trailingParts !== undefined && trailingParts.length > 0) {
+    return appendRecoveryReminder(createUserContent(trailingParts));
+  }
+  if (newHistory.at(-1)?.role === 'model') {
+    return createUserContent([
+      { text: REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT },
+      { text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER },
+    ]);
   }
   return undefined;
 }
@@ -111,13 +151,24 @@ export function buildRepetitiveHistoryCommit(
     options,
     excludeTrailingUser,
   );
-  const committedHistory = trailingUser
-    ? [...newHistory, trailingUser]
-    : newHistory;
+  let committedHistory: Content[];
+  if (trailingUser) {
+    committedHistory = [...newHistory, trailingUser];
+  } else if (
+    options?.repetitiveToolCalls &&
+    newHistory.at(-1)?.role === 'user'
+  ) {
+    committedHistory = [
+      ...newHistory.slice(0, -1),
+      appendRecoveryReminder(newHistory.at(-1)!),
+    ];
+  } else {
+    committedHistory = newHistory;
+  }
   const recordedHistory =
     trailingUser || !options?.pendingUserMessage
       ? committedHistory
-      : [...newHistory, options.pendingUserMessage];
+      : [...committedHistory, options.pendingUserMessage];
   return { committedHistory, recordedHistory };
 }
 
@@ -136,34 +187,6 @@ export function canAttemptReactiveCompaction(params: {
   );
 }
 
-/**
- * Re-derives the `prompt + max_tokens <= window` clamp (#5950) for the retry
- * that follows a repetitive-tool-call compaction. Unlike the 413 and
- * context-overflow reactive paths, this trigger admits a summary that merely
- * fits the main model's window rather than one that shrinks the history, so
- * the rebuilt prompt can be larger than the rejected one and the clamp sized
- * for that prompt can overflow. Shifting the first-send estimate by the
- * compaction delta keeps the system/tool overhead it already accounted for
- * instead of re-estimating it from a bare history walk.
- */
-export function recompressedRetryOutputTokens(
-  outputCeiling: number,
-  contextWindow: number,
-  firstSendPromptEstimate: number,
-  compression: ChatCompressionInfo,
-): number {
-  return clampOutputTokensToWindow(
-    outputCeiling,
-    contextWindow,
-    Math.max(
-      0,
-      firstSendPromptEstimate -
-        compression.originalTokenCount +
-        compression.newTokenCount,
-    ),
-  );
-}
-
 export function createRepetitiveRecoveryError(
   info: RepetitiveToolCallsErrorInfo,
   cause: unknown,
@@ -179,7 +202,15 @@ export function createRepetitiveRecoveryError(
         : attemptedRecovery
           ? 'Automatic session compaction did not recover the session.'
           : 'Automatic session compaction already ran or failed for this history; stopping to prevent recursive recovery.';
-  const actionableError = new Error(`${info.message} ${detail}`, { cause });
+  const detailSuffix = reactiveInfo?.apiErrorDetail
+    ? ` (${reactiveInfo.apiErrorDetail})`
+    : '';
+  const actionableError = new Error(
+    `${info.message} ${detail}${detailSuffix}`,
+    {
+      cause,
+    },
+  );
   if (info.status !== undefined) {
     Object.assign(actionableError, { status: info.status });
   }

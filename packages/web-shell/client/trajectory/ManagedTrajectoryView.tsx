@@ -17,9 +17,17 @@ import {
   readManagedTrajectoryBootstrap,
 } from '../components/managed/managed-trajectory';
 import { managedStatsSummarySupplement } from '../components/managed/managed-trajectory-stats';
+import { managedToolDetailsLoader } from '../components/managed/managed-tool-details';
 import { failureRetryDelayMs } from '../components/managed/use-managed-session';
+import {
+  ToolDetailsContext,
+  type ToolDetailsLoader,
+} from '../components/messages/tools/ToolDetailsContext';
+import { useI18n } from '../i18n';
 import { TrajectoryPanel } from '../components/artifacts/TrajectoryPanel';
 import { createTrajectoryPageLoader } from './transcriptPageLoader';
+import type { TrajectoryNavigation } from './trajectory-links';
+import type { ManagedTrajectoryNavigation } from './use-managed-trajectory-navigation';
 import { createTrajectoryLiveStore } from './trajectory-live-store';
 import { TrajectoryLiveContext } from './trajectory-live-context';
 
@@ -39,6 +47,8 @@ export interface ManagedTrajectoryViewProps {
    * Managed mode; disconnects the live SSE feed and pauses auto-refreshes.
    */
   active?: boolean;
+  /** Bidirectional chat <-> trajectory navigation bridge for this session. */
+  navigation?: ManagedTrajectoryNavigation;
 }
 
 export function ManagedTrajectoryView({
@@ -47,6 +57,7 @@ export function ManagedTrajectoryView({
   clientId,
   session,
   active = true,
+  navigation,
 }: ManagedTrajectoryViewProps) {
   const capabilities = useMemo(
     () =>
@@ -108,13 +119,27 @@ export function ManagedTrajectoryView({
   toolTimingRef.current = capabilities.toolTiming;
   const modelStatsRef = useRef(capabilities.modelStats);
   modelStatsRef.current = capabilities.modelStats;
+  const [prevActive, setPrevActive] = useState(active);
+  if (active !== prevActive) {
+    setPrevActive(active);
+    if (!prevActive && active) {
+      setRefreshRevision((revision) => revision + 1);
+    }
+  }
   const wasActiveRef = useRef(active);
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
 
   useEffect(() => {
     const previouslyActive = wasActiveRef.current;
     wasActiveRef.current = active;
-    if (!previouslyActive && active) {
-      setRefreshRevision((revision) => revision + 1);
+    if (
+      previouslyActive &&
+      !active &&
+      navigationRef.current?.sessionId === currentSessionIdRef.current &&
+      navigationRef.current.target !== undefined
+    ) {
+      navigationRef.current.consume();
     }
   }, [active]);
 
@@ -238,20 +263,50 @@ export function ManagedTrajectoryView({
     handleStatsRead,
   ]);
 
+  const panelNavigation = useMemo<TrajectoryNavigation | undefined>(() => {
+    if (!navigation || navigation.sessionId !== sessionId) return undefined;
+    return {
+      sessionId,
+      loader: loadPage,
+      target: active ? navigation.target : undefined,
+      consume: navigation.consume,
+      locate: navigation.locate,
+    };
+  }, [navigation, sessionId, loadPage, active]);
+
+  const { t } = useI18n();
+  const truncatedLabel = t('managed.truncated');
+  const toolDetailsReader = provider.toolDetails;
+  const toolDetailsLoader = useMemo<ToolDetailsLoader | undefined>(() => {
+    if (!toolDetailsReader) return undefined;
+    return managedToolDetailsLoader(
+      toolDetailsReader,
+      sessionId,
+      clientId,
+      truncatedLabel,
+      { stripTurnPrefix: false },
+    );
+  }, [toolDetailsReader, sessionId, clientId, truncatedLabel]);
+
   if (!capabilities.history) return null;
 
   return (
     <div style={{ height: '100%', minHeight: 0 }}>
-      <TrajectoryLiveContext.Provider value={store}>
-        <TrajectoryPanel
-          loadPage={loadPage}
-          refreshRevision={
-            active && capabilities.live ? refreshRevision : undefined
-          }
-          requestRecordsAvailable={statsSummary.requestRecordsAvailable}
-          summarySupplement={statsSummary.supplement}
-        />
-      </TrajectoryLiveContext.Provider>
+      <ToolDetailsContext.Provider
+        value={active ? toolDetailsLoader : undefined}
+      >
+        <TrajectoryLiveContext.Provider value={store}>
+          <TrajectoryPanel
+            loadPage={loadPage}
+            navigation={panelNavigation}
+            refreshRevision={
+              active && capabilities.live ? refreshRevision : undefined
+            }
+            requestRecordsAvailable={statsSummary.requestRecordsAvailable}
+            summarySupplement={statsSummary.supplement}
+          />
+        </TrajectoryLiveContext.Provider>
+      </ToolDetailsContext.Provider>
     </div>
   );
 }

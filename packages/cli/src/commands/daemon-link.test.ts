@@ -23,7 +23,10 @@ import {
   readDaemonLinks,
   removeDaemonLink,
 } from '../serve/daemon-links.js';
-import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
+import {
+  writeStderrLine,
+  writeStdoutLine,
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { daemonCommand } from './daemon.js';
 
 vi.mock('../serve/daemon-discovery.js', async (importOriginal) => ({
@@ -46,12 +49,17 @@ vi.mock('../serve/daemon-links.js', () => ({
   removeDaemonLink: vi.fn(),
 }));
 
-vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/stdioHelpers.js')>()),
-  ignoreBrokenPipe: vi.fn(),
-  writeStderrLine: vi.fn(),
-  writeStdoutLine: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    ignoreBrokenPipe: vi.fn(),
+    writeStderrLine: vi.fn(),
+    writeStdoutLine: vi.fn(),
+  }),
+);
 
 const DISCOVERY_DIR = '/tmp/link-test-runtime/daemon';
 const GRANTS_FILE = `${DISCOVERY_DIR}/grants.json`;

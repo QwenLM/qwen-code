@@ -12,9 +12,13 @@ import {
   daemonBlockToPlainText,
   reduceDaemonTranscriptEvents,
 } from '../../src/daemon/ui/index.js';
-import { capDetails } from '../../src/daemon/ui/utils.js';
+import { capDetails, sliceTextPrefix } from '../../src/daemon/ui/utils.js';
 
 describe('daemon transcript Unicode truncation', () => {
+  it.each([-1, 0])('returns an empty prefix for a limit of %i', (limit) => {
+    expect(sliceTextPrefix('abcdef', limit)).toBe('');
+  });
+
   it.each([
     ['Markdown', daemonBlockToMarkdown],
     ['plain text', daemonBlockToPlainText],
@@ -50,11 +54,16 @@ describe('daemon transcript Unicode truncation', () => {
     const state = reduceDaemonTranscriptEvents(createDaemonTranscriptState(), [
       { type: 'assistant.text.delta', text },
       { type: 'assistant.text.delta', text: 'z' },
+      { type: 'assistant.text.delta', text: 'q' },
     ]);
     expect(state.blocks[0]).toMatchObject({ text: text + 'z' });
   });
 
-  it.each(['shell.output', 'user.shell.output'] as const)(
+  it.each([
+    'assistant.text.delta',
+    'shell.output',
+    'user.shell.output',
+  ] as const)(
     'preserves a truncation on the first %s chunk when another chunk arrives',
     (type) => {
       const suffix = '\n[truncated]\n';

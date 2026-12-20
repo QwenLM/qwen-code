@@ -522,6 +522,19 @@ export function createFileProvider(
   };
 }
 
+export function createSessionReferenceTag(
+  sessionId: string,
+  displayName?: string | null,
+) {
+  const serialized = `@${SESSION_REFERENCE_PREFIX}${sessionId}`;
+  return {
+    id: serialized,
+    kind: 'session',
+    value: sanitizeDisplayText(displayName ?? '') ?? sessionId,
+    serialized,
+  } satisfies WebShellComposerTag;
+}
+
 export function createSessionProvider(
   getActions: () => AtMentionWorkspaceActions | undefined,
   getCache: () => BuiltinProviderCache,
@@ -557,19 +570,13 @@ export function createSessionProvider(
             ),
         )
         .map(({ sessionId, displayName }) => {
-          const title = sanitizeDisplayText(displayName ?? '') ?? sessionId;
-          const serialized = `@${SESSION_REFERENCE_PREFIX}${sessionId}`;
+          const composerTag = createSessionReferenceTag(sessionId, displayName);
           return {
             id: sessionId,
-            label: title,
+            label: composerTag.value,
             detail: sessionId,
-            insertText: `${serialized} `,
-            composerTag: {
-              id: serialized,
-              kind: 'session',
-              value: title,
-              serialized,
-            },
+            insertText: `${composerTag.serialized} `,
+            composerTag,
           };
         })
         .filter((item) => matchesQuery(needle, item.label, item.id));

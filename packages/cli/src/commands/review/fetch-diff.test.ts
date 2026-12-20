@@ -34,10 +34,16 @@ vi.mock('./lib/gh.js', async (importOriginal) => {
 });
 
 const ensureReviewTmpDirMock = vi.hoisted(() => vi.fn());
-vi.mock('./lib/paths.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./lib/paths.js')>();
-  return { ...actual, ensureReviewTmpDir: ensureReviewTmpDirMock };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/paths.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/paths.js')
+      >();
+    return { ...actual, ensureReviewTmpDir: ensureReviewTmpDirMock };
+  },
+);
 
 vi.mock('node:fs', async (importOriginal) => {
   const actual = (await importOriginal()) as Record<string, unknown>;
@@ -56,12 +62,12 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...mock, default: mock };
 });
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: writeStdoutLineMock,
   writeStderrLineSafe: vi.fn(),
 }));
 
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { fetchDiffCommand, runFetchDiff } from './fetch-diff.js';
 
 const OUT = '/tmp/diff.txt';

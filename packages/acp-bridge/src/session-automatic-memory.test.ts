@@ -99,6 +99,32 @@ describe('acp-bridge per-session automatic memory opt-out', () => {
     }
   });
 
+  it('registers the spawn owner before an idle snapshot can reclaim the session', async () => {
+    const handle = makeChannel();
+    let clientsAtFirstYield: number | undefined;
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionLifecycle: (event) => {
+        if (event.type === 'registered') {
+          queueMicrotask(() => {
+            clientsAtFirstYield = bridge.getSessionSummary(
+              event.sessionId,
+            ).clientCount;
+          });
+        }
+      },
+    });
+    try {
+      await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      expect(clientsAtFirstYield).toBe(1);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('fails closed when the ACP child does not acknowledge automaticMemory "off"', async () => {
     const handle = makeChannel();
     vi.spyOn(handle.agent, 'newSession').mockResolvedValue({
@@ -140,7 +166,7 @@ describe('acp-bridge per-session automatic memory opt-out', () => {
         [SESSION_AUTOMATIC_MEMORY_OPT_OUT_META_KEY]: true,
       },
     });
-    vi.spyOn(handle.agent, 'unstable_resumeSession').mockResolvedValue({
+    vi.spyOn(handle.agent, 'resumeSession').mockResolvedValue({
       _meta: {
         [SESSION_AUTOMATIC_MEMORY_META_KEY]: 'off',
         [SESSION_AUTOMATIC_MEMORY_OPT_OUT_META_KEY]: true,
