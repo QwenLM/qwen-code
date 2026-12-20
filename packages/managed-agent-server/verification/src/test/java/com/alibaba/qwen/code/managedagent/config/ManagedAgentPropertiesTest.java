@@ -1561,4 +1561,19 @@ public class ManagedAgentPropertiesTest {
         assertThat(ManagedAgentProperties.utf8FileNames("UTF-8")).isTrue();
         assertThat(ManagedAgentProperties.utf8FileNames("ANSI_X3.4-1968")).isFalse();
     }
+
+    @Test
+    void validatesLocalWarmPoolSizeDefaultAndRange() {
+        ManagedAgentProperties defaults = new ManagedAgentProperties();
+        assertThat(defaults.getRuntimeBroker().getLocalWarmPoolSize()).isZero();
+
+        for (int invalid : List.of(-1,
+                com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE + 1)) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.getRuntimeBroker().setLocalWarmPoolSize(invalid);
+            assertThatThrownBy(properties::validateWorkspaceFiles)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("local-warm-pool-size");
+        }
+    }
 }

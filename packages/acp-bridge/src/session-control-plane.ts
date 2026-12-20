@@ -5,6 +5,12 @@
  */
 
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { hydrateRestoredTitle } from './session-title-hydration.js';
+import {
+  applyOptimisticInitialTitle,
+  shouldUpgradePendingInitialTitle,
+  type PendingInitialTitle,
+} from './session-initial-title.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
   clearLiveSessionPromptTime,
@@ -91,6 +97,12 @@ import {
   canonicalSessionPrUrl,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  reconcileSessionPrList,
+  recordSessionPrWrite,
+  resolveMetadataPrSource,
+  seedSessionPrList,
+} from './session-pr-merge.js';
 import { validateSessionSourceInput } from '@qwen-code/qwen-code-core/services/session-sources.js';
 import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
@@ -793,6 +805,9 @@ interface SessionEntry {
   effectiveCwd: string;
   createdAt: string;
   displayName?: string;
+  /** Precedence guard: a late auto title must not overwrite a manual rename. */
+  displayNameSource?: 'auto' | 'manual';
+  pendingInitialTitle?: PendingInitialTitle;
   /** Id of the session that spawned this one (via `create_sub_session`).
    * Immutable — written once at creation, never on attach. Absent for a
    * top-level session. */
@@ -6074,10 +6089,13 @@ export function createSessionControlPlane(
       sessionRegistered = true;
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
+      // An idle snapshot can arrive at the first await and reclaim an unowned entry.
+      const clientId = registerClient(entry, requestedClientId);
       await confirmStartupAutomaticMemory(
         automaticMemory,
         entry,
         async () => {
+          unregisterClient(entry, clientId);
           await closeSessionImpl(entry.sessionId, undefined, {
             reason: 'automatic_memory_not_honored',
           });
@@ -6085,7 +6103,6 @@ export function createSessionControlPlane(
         },
         () => onFailedSpawnTeardown?.(Promise.resolve(false)),
       );
-      const clientId = registerClient(entry, requestedClientId);
       // Persist the parent lineage into the child's transcript so it survives a
       // daemon restart (rehydrated by `listSessions`). The live `SessionEntry`
       // already exposes `parentSessionId`, so the in-memory filter works this
@@ -9754,6 +9771,7 @@ export function createSessionControlPlane(
           state._meta['hasRunningBackgroundTasks'];
       }
       Object.assign(entry, extractAutomaticMemoryMeta(state._meta));
+      hydrateRestoredTitle(workspaceKey, req.sessionId, opts, entry);
       if (replayPartial === true) {
         entry.restoreReplayPartial = true;
       }
@@ -14118,35 +14136,24 @@ export function createSessionControlPlane(
       if (!entry) throw new SessionNotFoundError(sessionId);
       resolveTrustedClientId(entry, context?.clientId);
       if (entry.displayName === undefined) {
-        // Keep the route's session lease free for admission and renames.
-        void entry.connection
-          .extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
-            sessionId,
-            initialDisplayName: displayName,
-          })
-          .then((result: unknown) => {
-            const outcome = result as { persisted?: boolean } | undefined;
-            if (outcome?.persisted !== true) return;
-            markSessionCatalogChanged();
-            // A manual rename can already be visible while its write queues
-            // behind the automatic title write.
-            if (
-              byId.get(sessionId) !== entry ||
-              entry.displayName !== undefined
-            ) {
-              return;
-            }
-            entry.displayName = displayName;
+        applyOptimisticInitialTitle(entry, displayName, {
+          isCurrent: () => byId.get(sessionId) === entry,
+          persist: (name) =>
+            entry.connection.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitle, {
+              sessionId,
+              initialDisplayName: name,
+            }),
+          onPublished: markSessionCatalogChanged,
+          publishAuto: (name) =>
             entry.events.publish({
               type: 'session_metadata_updated',
-              data: { sessionId, displayName, titleSource: 'auto' },
-            });
-          })
-          .catch((error: unknown) => {
+              data: { sessionId, displayName: name, titleSource: 'auto' },
+            }),
+          onError: (error) =>
             writeStderrLine(
               `qwen serve: failed to initialize displayName for ${sessionId}: ${String(error)}`,
-            );
-          });
+            ),
+        });
       }
       return { displayName: entry.displayName };
     },
@@ -14190,8 +14197,18 @@ export function createSessionControlPlane(
         // fresh spawn was still attaching).
         const skipInitialTitleClobber =
           metadata.initialTitle === true && !wasUntitled;
-        if (!skipInitialTitleClobber && entry.displayName !== nextDisplayName) {
+        const upgradesPendingInitialTitle = shouldUpgradePendingInitialTitle(
+          entry,
+          titleSource,
+          nextDisplayName,
+        );
+        if (
+          !skipInitialTitleClobber &&
+          (entry.displayName !== nextDisplayName || upgradesPendingInitialTitle)
+        ) {
+          entry.pendingInitialTitle = undefined;
           entry.displayName = nextDisplayName;
+          entry.displayNameSource = nextDisplayName ? titleSource : undefined;
           // The catalog exposes display names; an actual rename is a
           // static-metadata change. Mark before the SSE publish so the
           // revision never trails the client-visible event.
@@ -14277,6 +14294,7 @@ export function createSessionControlPlane(
             {
               number: bound.number,
               url: bound.url,
+              source: resolveMetadataPrSource(known?.source, bound.source),
               ...((bound.state ?? known?.state)
                 ? {
                     state: (bound.state ??
@@ -14293,6 +14311,7 @@ export function createSessionControlPlane(
               ...(known?.issues ? { issues: known.issues } : {}),
             },
           ].slice(-SESSION_PR_LIST_LIMIT);
+          recordSessionPrWrite(entry, 'bind', bound);
           markSessionCatalogChanged();
           writeStderrLine(
             `qwen serve: updated session metadata ${JSON.stringify(sessionId)} ` +
@@ -14331,6 +14350,7 @@ export function createSessionControlPlane(
         if (removed) {
           removedLivePr = removed;
           entry.prs = next;
+          recordSessionPrWrite(entry, 'unbind', removed);
           markSessionCatalogChanged();
           writeStderrLine(
             `qwen serve: updated session metadata ${JSON.stringify(sessionId)} ` +
@@ -14371,9 +14391,11 @@ export function createSessionControlPlane(
     },
 
     seedSessionPrs(sessionId, prs) {
-      const entry = byId.get(sessionId);
-      if (!entry || (entry.prs && entry.prs.length > 0)) return;
-      entry.prs = prs.map(toSessionPrInfo).slice(-SESSION_PR_LIST_LIMIT);
+      seedSessionPrList(byId.get(sessionId), prs);
+    },
+
+    reconcileSessionPrs(sessionId, prs) {
+      reconcileSessionPrList(byId.get(sessionId), prs);
     },
 
     setSessionPrs(sessionId, prs, options) {
@@ -14402,6 +14424,7 @@ export function createSessionControlPlane(
             sameIssueList(p.issues, next[index]!.issues),
         );
       entry.prs = next;
+      recordSessionPrWrite(entry, 'persisted');
       if (unchanged && !options?.forceNotify) return;
       // The reconciled list DIVERGES from what the caller's mutation
       // already published: past the cap the positional merge above and the
@@ -18548,6 +18571,12 @@ export function createSessionControlPlane(
     shutdown(options) {
       if (shutdownPromise) return shutdownPromise;
       const shutdownReason = options?.reason ?? 'daemon_shutdown';
+      const promptMessage = {
+        daemon_shutdown: 'daemon shut down before the prompt completed',
+        workspace_removed: 'workspace was removed before the prompt completed',
+        trust_reconfigured:
+          'workspace trust was reconfigured before the prompt completed',
+      }[shutdownReason];
       let resolveShutdown: (() => void) | undefined;
       let rejectShutdown: ((reason?: unknown) => void) | undefined;
       shutdownPromise = new Promise<void>((resolve, reject) => {
@@ -18606,11 +18635,7 @@ export function createSessionControlPlane(
           });
           // DAEMON-002/005: pending prompts owe their formal terminal
           // before the bus closes.
-          flushPromptTerminals(
-            e,
-            'daemon_shutdown',
-            'daemon shut down before the prompt completed',
-          );
+          flushPromptTerminals(e, shutdownReason, promptMessage);
           try {
             e.events.publish({
               type: 'session_died',

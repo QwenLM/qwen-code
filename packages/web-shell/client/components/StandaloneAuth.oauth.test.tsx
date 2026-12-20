@@ -308,4 +308,38 @@ describe('StandaloneAuth OAuth login integration', () => {
     expect(container.textContent).toContain('使用 GitHub 登录');
     expect(container.textContent).toContain('改用 Bearer token 连接');
   });
+
+  it('renders DingTalk and future slug OAuth providers from /auth/oauth/config', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('/auth/oauth/config')) {
+          return jsonResponse({
+            enabled: true,
+            allowBearer: false,
+            providers: [
+              { id: 'dingtalk', type: 'dingtalk', label: 'DingTalk' },
+              { id: 'wecom', type: 'wecom', label: 'WeCom' },
+            ],
+          });
+        }
+        return jsonResponse({ error: 'Unauthorized' }, 401);
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <StandaloneAuth baseUrl={window.location.origin} language="zh-CN">
+          {() => <div>connected</div>}
+        </StandaloneAuth>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(container.textContent).toContain('使用 DingTalk 登录');
+    expect(container.textContent).toContain('使用 WeCom 登录');
+  });
 });

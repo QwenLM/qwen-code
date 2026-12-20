@@ -114,6 +114,7 @@ jobs:
               /^packages\/core\/src\/config\/config\./,
               /^packages\/cli\/(scripts\/|src\/(utils\/(tui-runtime|npm-runtime)\.|index\.|cli\.|llm\.|config\/(config|settings)\.|ui\/(App[./]|AppContainer[./]|startInteractiveUI\.|opentui\/(opentui-(runtime|host|app-shell|assets)|renderer-selection|start-opentui-ui))))/,
               /^packages\/settings\/src\/config\/settings\./,
+              /^packages\/serve\/src\/support\/config\/config\./,
               /^integration-tests\/(test-helper|interactive\/interactive-session\.|vitest|installed\/)/,
             ];
             try {
