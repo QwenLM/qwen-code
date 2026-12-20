@@ -6570,17 +6570,19 @@ export class Session implements SessionContext {
     }
   }
 
-  async #getTurnCancellation() {
+  async #readRecoveryTranscript() {
     const recorder = this.config.getChatRecordingService();
     if (!recorder) throw new Error('Recovery requires a session transcript');
-    return getLastApiPromptCancellation(
+    const transcript = await recorder.readActiveTranscriptChain();
+    const cancellation = getLastApiPromptCancellation(
       this.#getCurrentChat().getHistoryShallow(),
-      await recorder.readActiveTranscriptChain(),
+      transcript,
     );
+    return { cancellation, transcript };
   }
 
   async #isContinueBlocked(confirmCancellation?: unknown): Promise<boolean> {
-    const cancellation = await this.#getTurnCancellation();
+    const { cancellation } = await this.#readRecoveryTranscript();
     return (
       (cancellation !== undefined &&
         cancellation.confirmationId === undefined) ||
@@ -6659,7 +6661,13 @@ export class Session implements SessionContext {
     const initial = this.getRecoveryStatus();
     if (!initial.canContinue) return initial;
     try {
-      const cancellation = await this.#getTurnCancellation();
+      // Finish both reads before taking the recovery snapshot. The user may
+      // have started a different turn while the ledger was being read.
+      const ledger =
+        initial.kind === 'interrupted_prompt'
+          ? await this.promptLedgerRecords?.().catch(() => undefined)
+          : undefined;
+      const { cancellation, transcript } = await this.#readRecoveryTranscript();
       // Re-classify after the await: a turn may have started while the
       // cancellation check was in flight.
       const recoveryPlan = this.#getRecoveryPlan(false);
@@ -6673,10 +6681,7 @@ export class Session implements SessionContext {
       if (
         status.canContinue &&
         recoveryPlan !== undefined &&
-        (await isLedgerClearedInterruptedTail(
-          this.promptLedgerRecords,
-          recoveryPlan,
-        ))
+        isLedgerClearedInterruptedTail(ledger, recoveryPlan, transcript)
       ) {
         return { kind: 'clean', canContinue: false };
       }

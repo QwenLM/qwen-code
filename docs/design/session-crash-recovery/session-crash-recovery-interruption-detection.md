@@ -216,11 +216,12 @@ Covered immediately:
     (swallowed append, torn-only tail, garbage — including the zero-byte
     file a first append leaves when it creates the file and then fails) —
     the classification stays conservative and the banner is kept.
-    Accepted residual: self-driven turns (notification / cron / goal) write
-    no `in_flight` record — the ledger records control-plane prompt
-    admissions only — so a self-driven turn that crashed on a closed tool
-    pair is indistinguishable from the settled case (its newest record is an
-    earlier prompt's terminal) and is cleared too.
+    The ledger `promptId` must match the `daemonPromptId` on the current
+    user prompt or retry (`turn_attempt`). The history `promptId` is a
+    separate rewind key. Check both the calls and their results on the
+    active transcript chain within that admission. Missing ownership, a
+    later automatic turn or a conflicting result keeps the banner visible
+    even when the previous request has an `end_turn` record.
 
 - Dangling tool call: `interrupted_turn`, with synthesized error tool results.
 - Non-adjacent tool result: existing repair hoists it into a legal position.

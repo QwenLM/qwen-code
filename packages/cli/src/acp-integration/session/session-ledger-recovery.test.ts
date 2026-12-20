@@ -7,6 +7,8 @@
 import {
   setupSessionTests,
   mockChat,
+  chatRecord,
+  mockChatRecordingService,
   mockConfig,
   mockClient,
   mockSettings,
@@ -71,10 +73,26 @@ describe('settled closed tool-result tail (recovery banner false positive)', () 
     ...overrides,
   });
 
+  function recordedTurn(daemonPromptId: string | undefined) {
+    return [
+      chatRecord({
+        type: 'user',
+        promptId: 'history-id',
+        daemonPromptId,
+        message: closedToolTail[0],
+      }),
+      chatRecord({ type: 'assistant', message: closedToolTail[2] }),
+      chatRecord({ type: 'tool_result', message: closedToolTail[3] }),
+    ];
+  }
+
   function createSessionWithLedger(
     records?: () => readonly PromptLedgerRecord[] | undefined,
     history: typeof closedToolTail = closedToolTail,
   ): void {
+    mockChatRecordingService.readActiveTranscriptChain.mockResolvedValue(
+      recordedTurn('prompt-1'),
+    );
     session.dispose();
     vi.mocked(mockChat.getHistory).mockReturnValue(history);
     setTestSession(
@@ -121,6 +139,127 @@ describe('settled closed tool-result tail (recovery banner false positive)', () 
       accepted: false,
       interruption: 'none',
     });
+  });
+
+  it.each([
+    [
+      'a later prompt without a ledger append',
+      [...recordedTurn('prompt-1'), ...recordedTurn('prompt-2')],
+    ],
+    ['missing daemon identity', recordedTurn(undefined)],
+    [
+      'a later automatic turn',
+      [
+        ...recordedTurn('prompt-1'),
+        chatRecord({ type: 'user', subtype: 'notification' }),
+        ...recordedTurn(undefined).slice(1),
+      ],
+    ],
+    [
+      'a result belonging to another call',
+      [
+        ...recordedTurn('prompt-1').slice(0, 2),
+        chatRecord({
+          type: 'tool_result',
+          message: {
+            role: 'user',
+            parts: [{ functionResponse: { id: 'another' } }],
+          },
+        }),
+      ],
+    ],
+    [
+      'a call before the current prompt',
+      [
+        recordedTurn('prompt-1')[1]!,
+        recordedTurn('prompt-1')[0]!,
+        recordedTurn('prompt-1')[2]!,
+      ],
+    ],
+    [
+      'a later attempt',
+      [
+        ...recordedTurn('prompt-1'),
+        chatRecord({
+          type: 'system',
+          subtype: 'turn_attempt',
+          daemonPromptId: 'prompt-2',
+        }),
+        ...recordedTurn(undefined).slice(1),
+      ],
+    ],
+    [
+      'a terminal before the tool result',
+      [
+        ...recordedTurn('prompt-1'),
+        chatRecord({
+          type: 'system',
+          subtype: 'turn_result',
+          systemPayload: { promptId: 'prompt-1' },
+        }),
+        ...recordedTurn(undefined).slice(1),
+      ],
+    ],
+    [
+      'a conflicting turn result',
+      [
+        ...recordedTurn('prompt-1'),
+        chatRecord({
+          type: 'system',
+          subtype: 'turn_result',
+          systemPayload: { promptId: 'other' },
+        }),
+      ],
+    ],
+    [
+      'a newer cron',
+      [
+        ...recordedTurn('prompt-1'),
+        chatRecord({ type: 'system', subtype: 'cron' }),
+      ],
+    ],
+    ['no transcript', []],
+  ] as const)('rejects stale end_turn for %s', async (_label, chain) => {
+    createSessionWithLedger(() => [completedTerminal()]);
+    mockChatRecordingService.readActiveTranscriptChain.mockResolvedValue(chain);
+    expect(await session.getRecoveryStatusForClient()).toEqual({
+      kind: 'interrupted_prompt',
+      canContinue: true,
+    });
+  });
+
+  it('rechecks the current prompt after waiting for the ledger', async () => {
+    createSessionWithLedger(() => {
+      vi.mocked(mockChat.getHistory).mockReturnValue([
+        ...closedToolTail,
+        { role: 'user', parts: [{ text: 'new question' }] },
+      ]);
+      return [completedTerminal()];
+    });
+    expect(await session.getRecoveryStatusForClient()).toEqual({
+      kind: 'interrupted_prompt',
+      canContinue: true,
+    });
+  });
+
+  it('matches a retry by its daemon admission, even without a tool-loop marker', async () => {
+    createSessionWithLedger(() => [completedTerminal()]);
+    mockChatRecordingService.readActiveTranscriptChain.mockResolvedValue([
+      ...recordedTurn('previous'),
+      chatRecord({
+        type: 'system',
+        subtype: 'turn_attempt',
+        daemonPromptId: 'prompt-1',
+      }),
+      ...recordedTurn(undefined).slice(1),
+    ]);
+    expect(await session.getRecoveryStatusForClient()).toEqual({
+      kind: 'clean',
+      canContinue: false,
+    });
+    expect(
+      mockChatRecordingService.readActiveTranscriptChain,
+    ).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the banner when a terminal record sits beside a still in_flight admission', async () => {

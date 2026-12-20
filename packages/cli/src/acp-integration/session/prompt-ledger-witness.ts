@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { SessionRecoveryPlan } from '@qwen-code/qwen-code-core';
+import type {
+  ChatRecord,
+  SessionRecoveryPlan,
+} from '@qwen-code/qwen-code-core';
 import { statSync } from 'node:fs';
 import {
   danglingInFlightPromptIds,
@@ -108,62 +111,110 @@ export type PromptLedgerWitness = ReturnType<typeof createPromptLedgerWitness>;
  * witness that the turn settled. A tail carrying a real prompt text is
  * a genuine interrupted prompt and keeps the banner.
  *
- * Accepted residual: self-driven turns (notification / cron / goal)
- * write no `in_flight` record — the ledger records control-plane prompt
- * admissions only — so a self-driven turn that crashed on a closed tool
- * pair is indistinguishable from the settled case (its newest record is
- * an earlier prompt's terminal) and is cleared too. A clear reports
- * `kind: 'clean'`, `canContinue: false`, which hides the whole recovery
- * banner; a pending user prompt carries text (or a dangling call) and
- * keeps its banner.
+ * Automatic turns can run without a ledger admission. An earlier end_turn
+ * cannot certify their tool results. The active transcript ties the daemon
+ * admission to the exact tool calls, even outside the bounded API history.
  */
-export async function isLedgerClearedInterruptedTail(
-  witness: PromptLedgerWitness | undefined,
+export function isLedgerClearedInterruptedTail(
+  records: readonly PromptLedgerRecord[] | undefined,
   plan: SessionRecoveryPlan,
-): Promise<boolean> {
-  if (plan.kind !== 'interrupted_prompt') return false;
-  if (witness === undefined) return false;
-  let records: readonly PromptLedgerRecord[] | undefined;
-  try {
-    records = await witness();
-  } catch {
-    return false;
-  }
-  if (records === undefined) return false;
+  transcript: readonly ChatRecord[],
+): boolean {
+  if (!records || plan.kind !== 'interrupted_prompt') return false;
   // A prompt admitted in this session that never settled: the dangling
   // tail may belong to ITS turn, and a terminal written by an EARLIER
   // prompt cannot certify it — any dangling `in_flight` record vetoes.
   // (`in_flight` is written at admission, before dispatch, so a
   // later-admitted prompt legitimately has no terminal yet.)
   if (danglingInFlightPromptIds(records).length > 0) return false;
-  if (!isClosedToolResultTail(plan)) return false;
   const newest = records.at(-1);
   return (
     newest !== undefined &&
     isPromptLedgerTerminalRecord(newest) &&
     newest.terminal === 'completed' &&
-    newest.stopReason === 'end_turn'
+    newest.stopReason === 'end_turn' &&
+    ownsToolTail(plan, transcript, newest.promptId)
   );
 }
 
-/**
- * Whether the trailing user run of an `interrupted_prompt` plan is a pure
- * closed tool-result submission: every part is a `functionResponse` whose
- * `functionCall` exists in the history. A tail carrying any other part (a
- * real prompt text) is not one.
- */
-function isClosedToolResultTail(plan: SessionRecoveryPlan): boolean {
+// History prompt IDs are local rewind keys. Only daemonPromptId identifies
+// a ledger admission. Stop at the first boundary, even if it has no ID.
+function ownsToolTail(
+  plan: SessionRecoveryPlan,
+  transcript: readonly ChatRecord[],
+  promptId: string,
+): boolean {
   const parts = plan.continuation?.parts;
-  if (!parts || parts.length === 0) return false;
-  const callIds = new Set<string>();
+  if (!promptId || !parts?.length) return false;
+  const historyCalls = new Set<string>();
   for (const entry of plan.originalApiHistory) {
+    if (
+      entry.role === 'user' &&
+      !entry.parts?.every((part) => part.functionResponse)
+    ) {
+      historyCalls.clear();
+    }
     for (const part of entry.parts ?? []) {
-      const id = part.functionCall?.id;
-      if (id) callIds.add(id);
+      if (part.functionCall?.id) historyCalls.add(part.functionCall.id);
     }
   }
-  return parts.every((part) => {
+  const pending = new Set<string>();
+  for (const part of parts) {
     const id = part.functionResponse?.id;
-    return id !== undefined && callIds.has(id);
-  });
+    if (!id || !historyCalls.has(id) || pending.has(id)) return false;
+    pending.add(id);
+  }
+
+  // Match the result rows at the end of the active chain, then their calls.
+  // Never look through a later turn to find a matching admission.
+  const calls = new Set<string>();
+  let sawResult = false;
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    const record = transcript[i]!;
+    if (
+      record.backgroundTurn ||
+      record.subtype === 'session_clear' ||
+      record.subtype === 'background_notification_delivery' ||
+      record.subtype === 'cron'
+    )
+      return false;
+    if (record.type === 'user' || record.subtype === 'turn_attempt') {
+      return (
+        (record.subtype === undefined || record.subtype === 'turn_attempt') &&
+        record.daemonPromptId === promptId &&
+        pending.size === 0 &&
+        calls.size === 0
+      );
+    }
+    if (record.type === 'system') {
+      if (record.subtype === 'turn_result') {
+        const payload = record.systemPayload;
+        if (
+          sawResult ||
+          !payload ||
+          !('promptId' in payload) ||
+          payload.promptId !== promptId
+        )
+          return false;
+      }
+      continue;
+    }
+    if (record.type === 'tool_result' && pending.size) {
+      sawResult = true;
+      const results = record.message?.parts;
+      if (!results?.length) return false;
+      for (const part of results) {
+        const id = part.functionResponse?.id;
+        if (!id || !pending.delete(id)) return false;
+        calls.add(id);
+      }
+    } else if (record.type === 'assistant') {
+      if (pending.size) return false;
+      for (const part of record.message?.parts ?? []) {
+        const id = part.functionCall?.id;
+        if (id) calls.delete(id);
+      }
+    }
+  }
+  return false;
 }
