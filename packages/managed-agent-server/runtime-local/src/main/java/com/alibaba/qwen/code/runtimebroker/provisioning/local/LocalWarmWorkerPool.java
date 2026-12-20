@@ -72,6 +72,7 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
     private final Deque<WarmWorker> ready = new ArrayDeque<>();
     private final Set<Process> spawning = new HashSet<>();
     private final Set<Process> retiring = new HashSet<>();
+    private final Deque<Process> overflowRetiring = new ArrayDeque<>();
     private final Thread exitHook;
     private int inFlight;
     private long spawnFailureCount;
@@ -120,10 +121,12 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         this.standbyTimeout = standbyTimeout;
         this.failureBackoffNanos = failureBackoff.toNanos();
         this.nanoClock = Objects.requireNonNull(nanoClock, "nanoClock");
-        // Standby handshake reads a blocking pipe (FileInputStream.read) and retirement
-        // calls Process.waitFor; both occupy/pin JDK 21 virtual-thread carriers. Use
-        // bounded daemon platform pools with core timeout so idle pools hold zero threads
-        // and hung workers can never starve unrelated virtual threads.
+        // Standby handshakes block on Process.PipeInputStream (FileInputStream.read),
+        // which pins a JDK 21 virtual-thread carrier inside Blocker.begin()/end() and
+        // triggers ForkJoinPool compensation up to jdk.virtualThreadScheduler.maxPoolSize.
+        // Using bounded daemon platform pools with core timeout caps OS threads to
+        // poolSize, keeps idle pools at zero threads, and isolates blocking worker I/O
+        // from the JVM's virtual-thread scheduler.
         this.refillExecutor = boundedPlatformPool("runtime-warm-pool-", poolSize, poolSize);
         this.retireExecutor = boundedPlatformPool(
                 "runtime-warm-pool-retire-", poolSize, Math.max(poolSize * 2, 8));
@@ -303,6 +306,7 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         spawning.clear();
         drained.addAll(retiring);
         retiring.clear();
+        overflowRetiring.clear();
         return drained;
     }
 
@@ -316,7 +320,7 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         long now = nanoClock.getAsLong();
         lifecycle.lock();
         try {
-            if (closed || ready.isEmpty()) {
+            if (closed || (ready.isEmpty() && overflowRetiring.isEmpty())) {
                 return;
             }
             int size = ready.size();
@@ -334,6 +338,17 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                     evicted.add(candidate.process());
                     retiring.add(candidate.process());
                     evictedCount++;
+                }
+            }
+            while (!overflowRetiring.isEmpty()) {
+                Process overflow = overflowRetiring.pollFirst();
+                if (overflow.isAlive()) {
+                    if (evicted == null) {
+                        evicted = new ArrayList<>();
+                    }
+                    evicted.add(overflow);
+                } else {
+                    retiring.remove(overflow);
                 }
             }
         } finally {
@@ -676,26 +691,43 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
     private void retireAsync(List<Process> processes) {
         for (Process process : processes) {
             try {
-                retireExecutor.execute(() -> {
-                    try {
-                        destroyAndReap(process);
-                    } finally {
-                        lifecycle.lock();
-                        try {
-                            retiring.remove(process);
-                        } finally {
-                            lifecycle.unlock();
-                        }
-                    }
-                });
+                retireExecutor.execute(() -> retireWorker(process));
             } catch (RejectedExecutionException rejected) {
-                destroyAndReap(process);
+                // Never block acquire() or the single-threaded scheduler in waitFor().
+                // Signal exit non-blockingly and defer forced reaping of any survivor
+                // to the next periodic sweep (or close()), while keeping it tracked.
+                closeQuietly(process.getOutputStream());
+                if (process.isAlive()) {
+                    process.destroy();
+                }
+                boolean poolClosed;
                 lifecycle.lock();
                 try {
-                    retiring.remove(process);
+                    poolClosed = closed;
+                    if (poolClosed || !process.isAlive()) {
+                        retiring.remove(process);
+                    } else {
+                        overflowRetiring.addLast(process);
+                    }
                 } finally {
                     lifecycle.unlock();
                 }
+                if (poolClosed && process.isAlive()) {
+                    process.destroyForcibly();
+                }
+            }
+        }
+    }
+
+    private void retireWorker(Process process) {
+        try {
+            destroyAndReap(process);
+        } finally {
+            lifecycle.lock();
+            try {
+                retiring.remove(process);
+            } finally {
+                lifecycle.unlock();
             }
         }
     }
