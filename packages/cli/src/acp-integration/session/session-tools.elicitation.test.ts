@@ -186,6 +186,15 @@ describe('Session standard ACP form elicitation for ask_user_question', () => {
 
     expect(mockClient.unstable_createElicitation).not.toHaveBeenCalled();
     expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+    expect(
+      vi.mocked(mockClient.requestPermission).mock.calls[0][0].toolCall,
+    ).toMatchObject({
+      rawInput: { questions: multiQuestions },
+      _meta: {
+        qwenQuestions: multiQuestions,
+        qwenInteractionKind: 'user_question',
+      },
+    });
     expect(onConfirm).toHaveBeenCalledWith(
       core.ToolConfirmationOutcome.ProceedOnce,
       { answers: { '0': 'Vitest', '1': 'Linux' } },
@@ -220,38 +229,52 @@ describe('Session standard ACP form elicitation for ask_user_question', () => {
     },
   );
 
-  it('falls back to requestPermission when elicitation fails with a non-abort error', async () => {
-    recreateSessionWithCapabilities({ elicitation: { form: {} } });
-    const { onConfirm } = useMultiQuestionAskUserTool();
-    vi.mocked(mockClient.unstable_createElicitation).mockRejectedValue(
-      new Error('Method not found'),
-    );
-    vi.mocked(mockClient.requestPermission).mockResolvedValue({
-      outcome: {
-        outcome: 'selected',
-        optionId: core.ToolConfirmationOutcome.Cancel,
-      },
-    });
+  it.each([
+    { reason: 'without capabilities', capabilities: undefined },
+    {
+      reason: 'after a non-abort elicitation error',
+      capabilities: { elicitation: { form: {} } },
+    },
+  ])(
+    'omits raw questions from the permission fallback $reason',
+    async ({ capabilities }) => {
+      recreateSessionWithCapabilities(capabilities);
+      const { onConfirm } = useMultiQuestionAskUserTool();
+      vi.mocked(mockClient.unstable_createElicitation).mockRejectedValue(
+        new Error('Method not found'),
+      );
+      vi.mocked(mockClient.requestPermission).mockResolvedValue({
+        outcome: {
+          outcome: 'selected',
+          optionId: core.ToolConfirmationOutcome.Cancel,
+        },
+      });
 
-    await runAskUserQuestion('call-elicit-fallback');
+      await runAskUserQuestion('call-elicit-fallback');
 
-    expect(mockClient.unstable_createElicitation).toHaveBeenCalledOnce();
-    expect(mockClient.requestPermission).toHaveBeenCalledOnce();
-    expect(
-      vi.mocked(mockClient.requestPermission).mock.calls[0][0].options,
-    ).toEqual([
-      {
-        kind: 'reject_once',
-        optionId: core.ToolConfirmationOutcome.Cancel,
-        name: 'Cancel (reply in chat)',
-      },
-    ]);
-    expect(onConfirm).toHaveBeenCalledWith(
-      core.ToolConfirmationOutcome.Cancel,
-      { answers: undefined },
-    );
-    expect(mockLlmClient.recordTrustedUserAnswers).not.toHaveBeenCalled();
-  });
+      expect(mockClient.unstable_createElicitation).toHaveBeenCalledTimes(
+        capabilities ? 1 : 0,
+      );
+      expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+      const { toolCall, options } = vi.mocked(mockClient.requestPermission).mock
+        .calls[0][0];
+      expect(toolCall.rawInput).toBeUndefined();
+      expect(toolCall._meta?.['qwenQuestions']).toBeUndefined();
+      expect(toolCall._meta?.['qwenInteractionKind']).toBe('user_question');
+      expect(options).toEqual([
+        {
+          kind: 'reject_once',
+          optionId: core.ToolConfirmationOutcome.Cancel,
+          name: 'Cancel (reply in chat)',
+        },
+      ]);
+      expect(onConfirm).toHaveBeenCalledWith(
+        core.ToolConfirmationOutcome.Cancel,
+        { answers: undefined },
+      );
+      expect(mockLlmClient.recordTrustedUserAnswers).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not fall back to requestPermission when aborted during elicitation', async () => {
     recreateSessionWithCapabilities({ elicitation: { form: {} } });

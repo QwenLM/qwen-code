@@ -7,14 +7,15 @@
 在 `packages/cli/src/acp-integration/` 中为 `ask_user_question` 增加标准 ACP
 表单诱导（`elicitation/create`，`mode: 'form'`）支持，覆盖主链路 `Session`
 工具执行、共享循环 `acp-tool-batch` 以及嵌套子代理 `SubAgentTracker` 审批路径。
-保持 #11361 跟踪的 `session/request_permission` 降级路径以及现有 Qwen 富客户端行为不变。
+[权限选项设计](2026-12-17-acp-question-choices.zh-CN.md) 定义了富客户端识别规则和
+`session/request_permission` 回退行为（#11361）。
 
 ## 能力分层与回退
 
-1. **Qwen 富客户端**：声明
-   `clientCapabilities._meta['qwen.structuredQuestions'] === true` 的客户端
-   （以及未声明 `clientCapabilities.elicitation` 的现有 Qwen 客户端）继续走原有
-   `session/request_permission`（`_meta.qwenQuestions` + `answers`）流程。
+1. **Qwen 富客户端**必须声明
+   `clientCapabilities._meta['qwen.structuredQuestions'] === true` 才能使用
+   携带 `_meta.qwenQuestions` 和 `answers` 的 `session/request_permission` 流程。
+   此流程优先于原生表单。
 2. **标准 ACP 客户端**：声明表单诱导能力（`clientCapabilities.elicitation.form`，
    或未设置 `form: null` 且未仅声明 `url` 的 `clientCapabilities.elicitation`）时，
    通过 `unstable_createElicitation` 发送单次 `elicitation/create` 表单请求：
@@ -27,7 +28,10 @@
      直接向上传播而不回退。
    - 非中断运行时失败（或客户端未实现 `unstable_createElicitation`）时，平滑回退到
      `session/request_permission`。
-3. **未声明任一能力的客户端**：继续直接走 `session/request_permission`。
+3. **未声明任一能力的客户端**直接使用与表单请求失败时相同的权限回退流程。
+   请求中省略 `rawInput` 和 `_meta.qwenQuestions`。只有一道单选题时，每个选项
+   对应一个按钮，另有 **Cancel (reply in chat)** 按钮。多道题或一道多选题
+   仅提供取消按钮。
 
 ## 答案映射与可信答案记录
 

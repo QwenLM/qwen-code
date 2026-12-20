@@ -419,6 +419,59 @@ describe('runAcpToolBatch', () => {
     },
   );
 
+  it('passes the selected single-choice label to the batch confirmation', async () => {
+    const questions = [
+      {
+        header: 'Color',
+        question: 'Which color?',
+        options: [
+          { label: 'Red', description: 'Warm' },
+          { label: 'Blue', description: 'Cool' },
+        ],
+      },
+    ];
+    const request = { ...read, name: 'ask_user_question', args: { questions } };
+    host.requestPermission = async ({ options }) => ({
+      outcome: {
+        outcome: 'selected',
+        optionId: options.find((option) => option.name === 'Blue')!.optionId,
+      },
+    });
+    const confirmed = deferred<void>();
+    const onConfirm = vi.fn(async () => confirmed.resolve());
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request,
+          tool: { kind: 'think' },
+          invocation,
+          confirmationDetails: {
+            type: 'ask_user_question',
+            title: 'Color',
+            questions,
+            onConfirm,
+          },
+        },
+      ]);
+      await confirmed.promise;
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [request],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+    expect(onConfirm).toHaveBeenCalledWith(
+      ToolConfirmationOutcome.ProceedOnce,
+      {
+        answers: { '0': 'Blue' },
+      },
+    );
+  });
+
   it('uses form elicitation for ask_user_question in shared-loop batches and falls back on non-abort error', async () => {
     const question: ToolCallRequestInfo = {
       ...read,

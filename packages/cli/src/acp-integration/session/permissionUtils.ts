@@ -14,6 +14,10 @@ import type {
   RequestPermissionResponse,
   ToolCallContent,
 } from '@agentclientprotocol/sdk';
+import {
+  formatAskUserOptionTitle,
+  uniqueQuestionOptions,
+} from './ask-user-elicitation.js';
 
 const basicPermissionOptions = [
   {
@@ -199,8 +203,9 @@ export function buildPermissionRequestContent(
     const lines = confirmation.questions.map((question) =>
       [
         question.question,
-        ...question.options.map(
-          ({ label, description }) => `- ${label} — ${description}`,
+        ...uniqueQuestionOptions(question.options).map(
+          ({ label, description, recommended }) =>
+            `- ${formatAskUserOptionTitle(label, recommended)} — ${description}`,
         ),
       ].join('\n'),
     );

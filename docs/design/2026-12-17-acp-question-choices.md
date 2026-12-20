@@ -11,14 +11,17 @@ a selected option ID or cancel. Selecting Submit alone gives the model no answer
 
 ## Negotiation and compatibility
 
+This design supersedes the permission fallback and rich-client detection
+rules in the [native ACP forms design](acp-ask-user-elicitation.md).
+
 The daemon bridge (Web Shell and channels), direct channel bridge and VS Code
 connection advertise `clientCapabilities._meta["qwen.structuredQuestions"] = true`.
 They retain `_meta.qwenQuestions`, raw input, Submit/Cancel and indexed `answers`,
 including custom text. This capability is independent of asynchronous delivery.
 Managed Java sessions and non-ACP SDK transports are separate.
 
-For other clients, [native ACP forms](acp-ask-user-elicitation.md) take
-precedence over permission buttons. Clients advertising `elicitation.form`
+For other clients, native ACP forms take precedence over permission buttons.
+Clients advertising `elicitation.form`
 can answer multiple questions or make multiple selections in one request.
 A decline, cancellation or abort ends the interaction. If the client lacks
 form support or the RPC fails without an abort, use the permission fallback.
@@ -31,8 +34,10 @@ picking the first answer.
 ## Interaction
 
 Every question permission request includes the questions, option labels
-and descriptions in `toolCall.content`. A standard client also sees instructions
-to cancel and reply in a new chat message. Cancellation submits no answers.
+and descriptions in `toolCall.content`. As in native forms, the text shows
+each label once and marks recommended options. A standard client also sees
+instructions to cancel and reply in a new chat message. Cancellation submits
+no answers.
 
 For one single-select question, offer one `allow_once` option per label
 and a `reject_once` option named **Cancel (reply in chat)**. The core tool

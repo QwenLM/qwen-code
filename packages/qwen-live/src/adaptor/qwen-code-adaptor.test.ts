@@ -1222,6 +1222,31 @@ describe('QwenCodeAdaptor.events', () => {
     expect(adaptor.isBusy(handle)).toBe(false);
   });
 
+  it('cancels user questions before spoken approvals or standing rules can apply', async () => {
+    const question = envelope('permission_request', {
+      requestId: 'question',
+      toolCall: { _meta: { qwenInteractionKind: 'user_question' } },
+      options: [
+        { optionId: 'proceed_once', name: 'Submit', kind: 'allow_once' },
+      ],
+    });
+    const client = makeClient({
+      subscribeEvents: () =>
+        envelopeStream([question, permissionRequestEnvelope()]),
+    });
+    const adaptor = makeAdaptor(client);
+
+    expect(await collect(adaptor, handleFor())).toMatchObject([
+      { type: 'permission_request', requestId: 'req-1' },
+    ]);
+    expect(client.respondToSessionPermission).toHaveBeenCalledExactlyOnceWith(
+      SESSION_ID,
+      'question',
+      { outcome: { outcome: 'cancelled' } },
+      undefined,
+    );
+  });
+
   it('normalizes permission_request with a descriptive title and classified options', async () => {
     const client = makeClient({
       subscribeEvents: vi.fn(() =>

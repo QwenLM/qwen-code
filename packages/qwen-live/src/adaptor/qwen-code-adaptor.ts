@@ -597,6 +597,19 @@ export class QwenCodeAdaptor implements BackendAdaptor {
       ...(state.clientId !== undefined ? { clientId: state.clientId } : {}),
     });
     for await (const envelope of stream) {
+      if (envelope.type === 'permission_request' && isRecord(envelope.data)) {
+        const { requestId, toolCall } = envelope.data;
+        const meta = isRecord(toolCall) && toolCall['_meta'];
+        if (
+          typeof requestId === 'string' &&
+          isRecord(meta) &&
+          meta['qwenInteractionKind'] === 'user_question'
+        ) {
+          // A spoken approval or standing rule cannot supply an answer.
+          await this.respondPermission(handle, requestId, 'cancel');
+          continue;
+        }
+      }
       const events = this.normalize(state, envelope);
       for (const event of events) {
         yield event;

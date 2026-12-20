@@ -76,6 +76,48 @@ describe('ACP question choices', () => {
     });
   });
 
+  it('deduplicates recommended labels in the text while keeping every choice in order', () => {
+    const [red, blue] = color.options;
+    const options = [{ ...red, recommended: true }, red, blue];
+    const request = { ...details, questions: [{ ...color, options }] };
+    const expected = 'Which color?\n- Red (Recommended) — Warm\n- Blue — Cool';
+    expect(buildPermissionRequestContent(request)).toMatchObject([
+      { content: { text: expect.stringContaining(expected) } },
+    ]);
+    expect(buildPermissionRequestContent(request, true)).toMatchObject([
+      { content: { text: expected } },
+    ]);
+    expect(toPermissionOptions(request).map((option) => option.name)).toEqual([
+      'Red',
+      'Red',
+      'Blue',
+      cancel.name,
+    ]);
+  });
+
+  it('distinguishes a label matching Cancel and returns the original label', () => {
+    const option = { label: cancel.name, description: 'Answer literally' };
+    const request = {
+      ...details,
+      questions: [{ ...color, options: [option] }],
+    };
+    const options = toPermissionOptions(request);
+    expect(options).toMatchObject([
+      { name: 'Answer “Cancel (reply in chat)”', kind: 'allow_once' },
+      cancel,
+    ]);
+    expect(
+      resolvePermissionOutcome(
+        { outcome: { outcome: 'selected', optionId: options[0].optionId } },
+        options,
+        request,
+      ),
+    ).toEqual({
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      answers: { '0': cancel.name },
+    });
+  });
+
   it.each([[drinks], [color, drinks]].map((questions) => ({ questions })))(
     'keeps complex questions readable without offering a partial answer ($questions.length questions)',
     ({ questions }) => {
@@ -151,9 +193,7 @@ describe('ACP question choices', () => {
     expect(buildPermissionRequestContent(request, true)).toMatchObject([
       {
         content: {
-          text: expect.stringContaining(
-            'Which drinks?\n- Tea — Green\n- Coffee — Black',
-          ),
+          text: 'Which color?\n- Red — Warm\n- Blue — Cool\n\nWhich drinks?\n- Tea — Green\n- Coffee — Black',
         },
       },
     ]);
