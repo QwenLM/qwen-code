@@ -6,7 +6,7 @@
 
 import type { Application } from 'express';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
-import { resolveWebShellBrand } from '../../services/web-shell-brand.js';
+import { resolveWebShellBrand } from '@qwen-code/serve/support/services/web-shell-brand.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 export interface BrandRouteDeps {

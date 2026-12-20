@@ -14,6 +14,11 @@ import {
   createManagedGitlabDeps,
   type ManagedGitlabFetchHandle,
 } from '@qwen-code/channel-gitlab';
+import {
+  ManagedQqAdapter,
+  createManagedQqDeps,
+  qqSettings,
+} from '@qwen-code/channel-qqbot';
 import { loadSettings } from '../../config/settings.js';
 import { loadUndici } from '../../utils/load-undici.js';
 import {
@@ -79,6 +84,26 @@ const managedFeishuSpec: ManagedChannelCommandSpec = {
   },
 };
 
+const managedQqSpec: ManagedChannelCommandSpec = {
+  command: 'managed-qq <name>',
+  adapterType: 'qq',
+  label: 'QQ',
+  nameDescribe: 'The configured QQ channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane) => {
+    const resolved = qqSettings(channel.config, channel.name);
+    return new ManagedQqAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      settings: resolved,
+      controlPlane,
+      deps: createManagedQqDeps({ settings: resolved }),
+    });
+  },
+};
+
 const managedGitlabSpec: ManagedChannelCommandSpec = {
   command: 'managed-gitlab <name>',
   adapterType: 'gitlab',
@@ -116,6 +141,7 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedGithubSpec,
   managedWecomSpec,
   managedFeishuSpec,
+  managedQqSpec,
   managedGitlabSpec,
 ];
 

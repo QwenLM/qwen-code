@@ -56,6 +56,7 @@ vi.mock('./run-qwen-serve.js', async () => {
   const fs = await import('node:fs');
   const nodePath = await import('node:path');
   return {
+    prewarmServeRuntimeModules: vi.fn(),
     runQwenServe: mocks.startWeb,
     validateAndCanonicalizeWorkspaceInput: (raw: string) => {
       if (!nodePath.isAbsolute(raw)) {
