@@ -1,0 +1,383 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import os from 'node:os';
+import WebSocket, { type RawData } from 'ws';
+import {
+  PERSONAL_WORKER_PROTOCOL_VERSION,
+  PersonalWorkerHttpError,
+  type RelayedWorkerReply,
+  type RelayedWorkerRequest,
+} from './personal-worker-agent.js';
+import type { PersonalWorkerConfig } from './personal-worker-policy.js';
+
+const WS_SUBPROTOCOL = 'qwen-ws';
+const HEARTBEAT_INTERVAL_MS = 15_000;
+const TERMINAL_LOST_CLOSE_CODE = 4003;
+
+export interface StreamSessionOptions {
+  config: PersonalWorkerConfig;
+  connectionId: string;
+  agentBootId: string;
+  clientVersion: string;
+  capabilities: string[];
+  handleRequest: (req: RelayedWorkerRequest) => Promise<RelayedWorkerReply>;
+  getRuntimeEndpoint: (runtimeInstanceId: string) => string | undefined;
+  onLog: (message: string) => void;
+  signal?: AbortSignal;
+}
+
+export interface StreamSessionOutcome {
+  outcome: 'closed' | 'fallback';
+  reason: string;
+}
+
+export function buildWorkerStreamUrl(serverUrl: string): string {
+  const parsed = new URL(serverUrl);
+  parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+  const basePath = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = `${basePath}/v1/worker/v1/stream`;
+  return parsed.toString();
+}
+
+export async function runPersonalWorkerStreamSession(
+  options: StreamSessionOptions,
+): Promise<StreamSessionOutcome> {
+  const wsUrl = buildWorkerStreamUrl(options.config.serverUrl);
+  return new Promise<StreamSessionOutcome>((resolve, reject) => {
+    if (options.signal?.aborted) {
+      resolve({ outcome: 'closed', reason: 'aborted' });
+      return;
+    }
+
+    let settled = false;
+    let welcomed = false;
+    let heartbeatTimer: ReturnType<typeof setInterval> | undefined;
+    const localTerminals = new Map<string, WebSocket>();
+
+    const ws = new WebSocket(wsUrl, WS_SUBPROTOCOL, {
+      headers: {
+        Authorization: `Bearer ${options.config.deviceToken}`,
+      },
+      handshakeTimeout: 10_000,
+    });
+
+    const cleanup = () => {
+      if (heartbeatTimer) {
+        clearInterval(heartbeatTimer);
+        heartbeatTimer = undefined;
+      }
+      options.signal?.removeEventListener('abort', onAbort);
+      for (const localWs of localTerminals.values()) {
+        try {
+          localWs.close();
+        } catch {
+          // Ignore close errors during teardown.
+        }
+      }
+      localTerminals.clear();
+    };
+
+    const finish = (result: StreamSessionOutcome) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(result);
+    };
+
+    const failFatal = (error: PersonalWorkerHttpError) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+
+    const sendFrame = (payload: Record<string, unknown>) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(payload));
+      }
+    };
+
+    const buildPresencePayload = (type: 'hello' | 'heartbeat') => ({
+      type,
+      connectionId: options.connectionId,
+      agentBootId: options.agentBootId,
+      hostBootId: `${os.hostname()}:${os.platform()}`,
+      protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
+      clientVersion: options.clientVersion,
+      platform: process.platform,
+      capabilities: options.capabilities,
+      allowedRoots: options.config.allowedRoots,
+    });
+
+    const onAbort = () => {
+      try {
+        ws.close(1000, 'shutdown');
+      } catch {
+        // Ignore.
+      }
+      finish({ outcome: 'closed', reason: 'aborted' });
+    };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    ws.on('unexpected-response', (_req, res) => {
+      const status = res.statusCode ?? 502;
+      if (status === 401) {
+        failFatal(
+          new PersonalWorkerHttpError(
+            401,
+            'worker_token_invalid',
+            'Worker credential rejected on WebSocket upgrade.',
+          ),
+        );
+        return;
+      }
+      if (status === 426) {
+        failFatal(
+          new PersonalWorkerHttpError(
+            426,
+            'upgrade_required',
+            'Worker version rejected on WebSocket upgrade.',
+          ),
+        );
+        return;
+      }
+      finish({ outcome: 'fallback', reason: `ws_upgrade_http_${status}` });
+    });
+
+    ws.on('open', () => {
+      sendFrame(buildPresencePayload('hello'));
+      heartbeatTimer = setInterval(() => {
+        sendFrame(buildPresencePayload('heartbeat'));
+      }, HEARTBEAT_INTERVAL_MS);
+    });
+
+    ws.on('message', (raw: RawData) => {
+      const text = typeof raw === 'string' ? raw : raw.toString('utf8');
+      let frame: Record<string, unknown>;
+      try {
+        frame = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const type = typeof frame['type'] === 'string' ? frame['type'] : '';
+      if (type === 'welcome') {
+        welcomed = true;
+        options.onLog(
+          `Personal worker WSS stream established (${options.connectionId})`,
+        );
+        return;
+      }
+      if (
+        type === 'request' &&
+        frame['request'] &&
+        typeof frame['request'] === 'object'
+      ) {
+        const req = frame['request'] as RelayedWorkerRequest;
+        void options
+          .handleRequest(req)
+          .then((reply) => {
+            sendFrame({
+              type: 'reply',
+              requestId: req.requestId,
+              connectionId: reply.connectionId,
+              status: reply.status,
+              headers: reply.headers,
+              body: reply.body,
+              errorCode: reply.errorCode,
+            });
+          })
+          .catch((error) => {
+            sendFrame({
+              type: 'reply',
+              requestId: req.requestId,
+              connectionId: options.connectionId,
+              status: 500,
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                error: error instanceof Error ? error.message : String(error),
+              }),
+              errorCode: 'personal_worker_internal_error',
+            });
+          });
+        return;
+      }
+      if (type === 'terminal.open') {
+        handleTerminalOpen(frame, options, localTerminals, sendFrame);
+        return;
+      }
+      if (type === 'terminal.data') {
+        const channelId =
+          typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
+        const localWs = localTerminals.get(channelId);
+        if (!localWs || localWs.readyState !== WebSocket.OPEN) {
+          return;
+        }
+        const encoding =
+          typeof frame['encoding'] === 'string' ? frame['encoding'] : 'utf8';
+        const data = typeof frame['data'] === 'string' ? frame['data'] : '';
+        if (encoding === 'base64') {
+          localWs.send(Buffer.from(data, 'base64'));
+        } else {
+          localWs.send(data);
+        }
+        return;
+      }
+      if (type === 'terminal.close') {
+        const channelId =
+          typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
+        const localWs = localTerminals.get(channelId);
+        if (localWs) {
+          localTerminals.delete(channelId);
+          try {
+            localWs.close();
+          } catch {
+            // Ignore.
+          }
+        }
+      }
+    });
+
+    ws.on('close', (code, reasonBuf) => {
+      const reason = reasonBuf.toString('utf8') || `ws_close_${code}`;
+      if (code === 4401) {
+        failFatal(
+          new PersonalWorkerHttpError(
+            401,
+            'worker_token_revoked',
+            'Worker credential is no longer active.',
+          ),
+        );
+        return;
+      }
+      if (code === 4426) {
+        failFatal(new PersonalWorkerHttpError(426, 'upgrade_required', reason));
+        return;
+      }
+      finish({
+        outcome: welcomed ? 'closed' : 'fallback',
+        reason,
+      });
+    });
+
+    ws.on('error', (error) => {
+      if (!welcomed) {
+        finish({ outcome: 'fallback', reason: error.message });
+      } else {
+        finish({ outcome: 'closed', reason: error.message });
+      }
+    });
+  });
+}
+
+function handleTerminalOpen(
+  frame: Record<string, unknown>,
+  options: StreamSessionOptions,
+  localTerminals: Map<string, WebSocket>,
+  sendFrame: (payload: Record<string, unknown>) => void,
+): void {
+  const channelId =
+    typeof frame['channelId'] === 'string' ? frame['channelId'] : '';
+  if (!channelId) return;
+
+  if (!options.config.allowShell) {
+    sendFrame({
+      type: 'terminal.closed',
+      channelId,
+      code: TERMINAL_LOST_CLOSE_CODE,
+      reason: 'local_policy_denied',
+    });
+    return;
+  }
+
+  const runtimeInstanceId =
+    typeof frame['runtimeInstanceId'] === 'string'
+      ? frame['runtimeInstanceId']
+      : '';
+  const endpoint = options.getRuntimeEndpoint(runtimeInstanceId);
+  if (!endpoint) {
+    sendFrame({
+      type: 'terminal.closed',
+      channelId,
+      code: TERMINAL_LOST_CLOSE_CODE,
+      reason: 'runtime_not_found',
+    });
+    return;
+  }
+
+  const sessionId =
+    typeof frame['sessionId'] === 'string' ? frame['sessionId'] : '';
+  const terminalId =
+    typeof frame['terminalId'] === 'string' ? frame['terminalId'] : '';
+  const leaseToken =
+    typeof frame['leaseToken'] === 'string' ? frame['leaseToken'] : '';
+  const leaseId = typeof frame['leaseId'] === 'string' ? frame['leaseId'] : '';
+  const leaseEpoch =
+    typeof frame['leaseEpoch'] === 'number' ? String(frame['leaseEpoch']) : '1';
+
+  const localUrl = new URL('/internal/managed-runtime/v3/terminal', endpoint);
+  localUrl.protocol = localUrl.protocol === 'https:' ? 'wss:' : 'ws:';
+  localUrl.searchParams.set('terminalId', terminalId);
+  localUrl.searchParams.set('cwd', sessionId);
+  localUrl.searchParams.set('replay', '1');
+
+  const localWs = new WebSocket(localUrl.toString(), {
+    headers: {
+      Authorization: `Bearer ${leaseToken}`,
+      'Cache-Control': 'no-store',
+      'X-Qwen-Managed-Lease-Id': leaseId,
+      'X-Qwen-Managed-Lease-Epoch': leaseEpoch,
+    },
+  });
+  localTerminals.set(channelId, localWs);
+
+  localWs.on('open', () => {
+    sendFrame({ type: 'terminal.opened', channelId });
+  });
+
+  localWs.on('message', (data: RawData, isBinary: boolean) => {
+    if (isBinary) {
+      const buf = Buffer.isBuffer(data)
+        ? data
+        : Array.isArray(data)
+          ? Buffer.concat(data)
+          : Buffer.from(data);
+      sendFrame({
+        type: 'terminal.data',
+        channelId,
+        encoding: 'base64',
+        data: buf.toString('base64'),
+      });
+    } else {
+      sendFrame({
+        type: 'terminal.data',
+        channelId,
+        encoding: 'utf8',
+        data: typeof data === 'string' ? data : data.toString('utf8'),
+      });
+    }
+  });
+
+  localWs.on('close', (code, reasonBuf) => {
+    localTerminals.delete(channelId);
+    sendFrame({
+      type: 'terminal.closed',
+      channelId,
+      code,
+      reason: reasonBuf.toString('utf8'),
+    });
+  });
+
+  localWs.on('error', () => {
+    localTerminals.delete(channelId);
+    sendFrame({
+      type: 'terminal.closed',
+      channelId,
+      code: TERMINAL_LOST_CLOSE_CODE,
+      reason: 'local_terminal_error',
+    });
+  });
+}

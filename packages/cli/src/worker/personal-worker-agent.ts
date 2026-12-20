@@ -19,14 +19,17 @@ import {
   evaluateDirectoryAccess,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
+import { runPersonalWorkerStreamSession } from './personal-worker-stream.js';
 
 export const PERSONAL_WORKER_PROTOCOL_VERSION = 1;
 const MAX_FORWARD_RESPONSE_BYTES = 2 * 1024 * 1024;
+const WS_FALLBACK_POLL_ROUNDS = 3;
 const SHELL_TOOL_NAMES = new Set([
   'run_shell_command',
   'shell',
   'bash',
   'command',
+  'monitor',
 ]);
 
 export interface PairingStartResponse {
@@ -221,10 +224,13 @@ interface LiveRuntimeEntry {
   handle: ManagedRuntimeAttestationWorkerHandle;
 }
 
+export type PersonalWorkerTransportMode = 'auto' | 'ws' | 'http';
+
 export interface PersonalWorkerAgentOptions {
   config: PersonalWorkerConfig;
   clientVersion: string;
   pollWaitMillis?: number;
+  transport?: PersonalWorkerTransportMode;
   fetchImpl?: typeof fetch;
   onLog?: (message: string) => void;
 }
@@ -233,6 +239,7 @@ export class PersonalWorkerAgent {
   readonly #config: PersonalWorkerConfig;
   readonly #clientVersion: string;
   readonly #pollWaitMillis: number;
+  readonly #transport: PersonalWorkerTransportMode;
   readonly #api: PersonalWorkerApiClient;
   readonly #onLog: (message: string) => void;
   readonly #agentBootId = `pwboot_${randomUUID()}`;
@@ -243,6 +250,7 @@ export class PersonalWorkerAgent {
     this.#config = options.config;
     this.#clientVersion = options.clientVersion;
     this.#pollWaitMillis = options.pollWaitMillis ?? 20_000;
+    this.#transport = options.transport ?? 'auto';
     this.#api = new PersonalWorkerApiClient(
       options.config.serverUrl,
       options.fetchImpl,
@@ -258,8 +266,13 @@ export class PersonalWorkerAgent {
     return this.#agentBootId;
   }
 
-  capabilities(): string[] {
-    return this.#config.allowShell ? ['files/1', 'fg-shell/1'] : ['files/1'];
+  capabilities(streamActive = false): string[] {
+    if (!this.#config.allowShell) {
+      return ['files/1'];
+    }
+    return streamActive
+      ? ['files/1', 'fg-shell/1', 'bg-shell/1', 'terminal/1']
+      : ['files/1', 'fg-shell/1', 'bg-shell/1'];
   }
 
   async runOnce(signal?: AbortSignal): Promise<number> {
@@ -272,7 +285,7 @@ export class PersonalWorkerAgent {
         protocolVersion: PERSONAL_WORKER_PROTOCOL_VERSION,
         clientVersion: this.#clientVersion,
         platform: process.platform,
-        capabilities: this.capabilities(),
+        capabilities: this.capabilities(false),
         allowedRoots: this.#config.allowedRoots,
         maxItems: 4,
         waitMillis: this.#pollWaitMillis,
@@ -288,12 +301,49 @@ export class PersonalWorkerAgent {
 
   async start(signal?: AbortSignal): Promise<void> {
     let backoffMs = 1_000;
+    let fallbackPollRoundsRemaining = 0;
     this.#onLog(
-      `Personal worker "${this.#config.displayName}" (${this.#config.nodeId}) connecting outbound to ${this.#config.serverUrl}`,
+      `Personal worker "${this.#config.displayName}" (${this.#config.nodeId}) connecting outbound to ${this.#config.serverUrl} (transport=${this.#transport})`,
     );
     while (!signal?.aborted) {
       try {
+        const useWs =
+          this.#transport === 'ws' ||
+          (this.#transport === 'auto' && fallbackPollRoundsRemaining === 0);
+        if (useWs) {
+          const wsResult = await runPersonalWorkerStreamSession({
+            config: this.#config,
+            connectionId: this.#connectionId,
+            agentBootId: this.#agentBootId,
+            clientVersion: this.#clientVersion,
+            capabilities: this.capabilities(true),
+            handleRequest: (req) => this.handleRequest(req),
+            getRuntimeEndpoint: (id) =>
+              this.#runtimes.get(id)?.handle.ready.url,
+            onLog: this.#onLog,
+            signal,
+          });
+          if (signal?.aborted) {
+            break;
+          }
+          if (wsResult.outcome === 'fallback' && this.#transport === 'auto') {
+            this.#onLog(
+              `WSS stream unavailable (${wsResult.reason}); falling back to HTTPS long-poll`,
+            );
+            fallbackPollRoundsRemaining = WS_FALLBACK_POLL_ROUNDS;
+            continue;
+          }
+          this.#onLog(
+            `WSS stream ended (${wsResult.outcome}: ${wsResult.reason}); reconnecting in ${backoffMs}ms`,
+          );
+          await sleep(backoffMs, signal);
+          backoffMs = Math.min(backoffMs * 2, 30_000);
+          continue;
+        }
         await this.runOnce(signal);
+        if (fallbackPollRoundsRemaining > 0) {
+          fallbackPollRoundsRemaining--;
+        }
         backoffMs = 1_000;
       } catch (error) {
         if (signal?.aborted) {
@@ -306,7 +356,7 @@ export class PersonalWorkerAgent {
           throw error;
         }
         const detail = error instanceof Error ? error.message : String(error);
-        this.#onLog(`Poll error (${detail}); retrying in ${backoffMs}ms`);
+        this.#onLog(`Connection error (${detail}); retrying in ${backoffMs}ms`);
         await sleep(backoffMs, signal);
         backoffMs = Math.min(backoffMs * 2, 30_000);
       }

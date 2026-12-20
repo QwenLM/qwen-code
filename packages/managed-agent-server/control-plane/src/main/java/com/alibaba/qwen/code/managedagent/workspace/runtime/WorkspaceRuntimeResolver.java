@@ -194,6 +194,10 @@ public final class WorkspaceRuntimeResolver {
                 throw WorkspaceExecutionProfile.confinementDenied();
             }
             var storage = personal.verifyBinding(session, binding);
+            String digest =
+                    webTerminal && personal.isTerminalCapable(binding)
+                            ? WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST
+                            : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
             return new Resolved(
                     binding,
                     new RuntimeScope(
@@ -201,7 +205,7 @@ public final class WorkspaceRuntimeResolver {
                                     binding.getWorkspaceId(),
                                     Long.toString(binding.getWorkspaceGeneration()),
                                     storage.canonicalRoot(),
-                                    WorkspaceExecutionProfile.CAPABILITY_DIGEST,
+                                    digest,
                                     "session")
                             .withLifecycleAuthority(lifecycle));
         }
@@ -257,7 +261,17 @@ public final class WorkspaceRuntimeResolver {
         }
         PersonalWorkerWorkspaceService personal = this.personalWorkspaces;
         if (personal != null && personal.findStorage(binding) != null) {
-            return false;
+            if (!personal.isTerminalCapable(binding)) {
+                return false;
+            }
+            var repository = bindingRepository;
+            if (repository == null) {
+                return true;
+            }
+            var latest = latestReadyBinding(repository, session);
+            return latest != null
+                    && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
+                            latest.getRequest().getScope().getCapabilityDigest());
         }
         try {
             if (mount(binding) == null) {

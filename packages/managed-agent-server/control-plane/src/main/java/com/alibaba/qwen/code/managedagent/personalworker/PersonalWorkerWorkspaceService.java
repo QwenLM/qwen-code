@@ -187,6 +187,19 @@ public class PersonalWorkerWorkspaceService {
                         != null;
     }
 
+    public boolean isTerminalCapable(ContextBinding binding) {
+        PersonalWorkerStorage storage = findStorage(binding);
+        if (storage == null) {
+            return false;
+        }
+        WorkerNode node = nodeService.findNodeForBroker(storage.tenantId(), storage.nodeId());
+        return node != null
+                && node.online()
+                && storage.actorId().equals(node.actorId())
+                && node.capabilities() != null
+                && node.capabilities().contains("terminal/1");
+    }
+
     public PersonalWorkerStorage verifyBinding(SessionRecord session, ContextBinding binding) {
         PersonalWorkerStorage storage = findStorage(binding);
         if (storage == null) {

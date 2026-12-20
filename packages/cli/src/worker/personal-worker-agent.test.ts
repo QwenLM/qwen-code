@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -302,6 +303,85 @@ describe('Personal NAT Worker policy and agent', () => {
       });
     } finally {
       await agent.close();
+    }
+  });
+
+  it('automatically falls back from blocked WSS upgrade to HTTPS long-poll without terminal/1', async () => {
+    const base = await makeTempDir('pw-fallback-');
+    const allowedDir = path.join(base, 'work');
+    await fs.mkdir(allowedDir, { recursive: true });
+
+    const seenCaps: string[][] = [];
+    const controller = new AbortController();
+    const server = http.createServer((req, res) => {
+      if (req.url === '/v1/worker/v1/stream') {
+        res.statusCode = 403;
+        res.end('proxy blocks websocket');
+        return;
+      }
+      if (req.url === '/v1/worker/v1/poll' && req.method === 'POST') {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            capabilities?: string[];
+          };
+          if (Array.isArray(parsed.capabilities)) {
+            seenCaps.push(parsed.capabilities);
+          }
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ nodeId: 'pwn_fb', requests: [] }));
+          controller.abort();
+        });
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', () => resolve()),
+    );
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    const logs: string[] = [];
+    const agent = new PersonalWorkerAgent({
+      config: {
+        version: 1,
+        serverUrl: `http://127.0.0.1:${port}`,
+        nodeId: 'pwn_fb',
+        deviceToken: 'qw_wrk_pwn_fb.secret',
+        displayName: 'Proxy Box',
+        allowedRoots: [allowedDir],
+        allowShell: true,
+      },
+      clientVersion: '0.31.0',
+      transport: 'auto',
+      pollWaitMillis: 0,
+      onLog: (line) => logs.push(line),
+    });
+    try {
+      expect(agent.capabilities(true)).toEqual([
+        'files/1',
+        'fg-shell/1',
+        'bg-shell/1',
+        'terminal/1',
+      ]);
+      expect(agent.capabilities(false)).toEqual([
+        'files/1',
+        'fg-shell/1',
+        'bg-shell/1',
+      ]);
+      await agent.start(controller.signal);
+      expect(
+        logs.some((l) => l.includes('falling back to HTTPS long-poll')),
+      ).toBe(true);
+      expect(seenCaps).toHaveLength(1);
+      expect(seenCaps[0]).toEqual(['files/1', 'fg-shell/1', 'bg-shell/1']);
+      expect(seenCaps[0]).not.toContain('terminal/1');
+    } finally {
+      await agent.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

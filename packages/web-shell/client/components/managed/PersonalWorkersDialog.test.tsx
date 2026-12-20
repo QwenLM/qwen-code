@@ -31,7 +31,7 @@ function createMockClient(): PersonalWorkerClient {
           protocolVersion: 1,
           clientVersion: '0.31.0',
           platform: 'darwin',
-          capabilities: ['files/1', 'fg-shell/1'],
+          capabilities: ['files/1', 'fg-shell/1', 'bg-shell/1', 'terminal/1'],
           allowedRoots: ['/Users/alice/projects'],
           connectedAt: 1000,
           lastHeartbeatAt: 2000,
@@ -113,6 +113,8 @@ describe('PersonalWorkersDialog', () => {
       (await screen.findAllByText('Alice MacBook')).length,
     ).toBeGreaterThan(0);
     expect(screen.getByText('ONLINE')).toBeTruthy();
+    expect(screen.getByText('terminal/1')).toBeTruthy();
+    expect(screen.getByText('bg-shell/1')).toBeTruthy();
 
     // Approve Device Flow pairing code
     fireEvent.change(screen.getByLabelText('Pairing Code'), {

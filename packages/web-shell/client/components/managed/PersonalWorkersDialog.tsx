@@ -265,6 +265,19 @@ export function PersonalWorkersDialog({
                       {node.nodeId} · {node.platform || 'unknown'} · v
                       {node.clientVersion || '0'}
                     </div>
+                    {node.capabilities.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {node.capabilities.map((cap) => (
+                          <Badge
+                            key={cap}
+                            variant="outline"
+                            className="text-[10px] px-1.5 py-0"
+                          >
+                            {cap}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <Button

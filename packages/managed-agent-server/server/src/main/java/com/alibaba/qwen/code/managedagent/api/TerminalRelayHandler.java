@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.api;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.adapter.PersonalWorkerHttpAdapter;
 import org.springframework.web.socket.BinaryMessage;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.SubProtocolCapable;
@@ -45,6 +46,8 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
             "/internal/managed-runtime/v3/terminal";
     private static final String RELAY_ATTRIBUTE =
             TerminalRelayHandler.class.getName() + ".relay";
+    private static final String PERSONAL_CHANNEL_ATTRIBUTE =
+            TerminalRelayHandler.class.getName() + ".personalChannel";
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(10);
     /**
      * The relay-owned non-retryable close code for irretrievable worker loss.
@@ -66,14 +69,28 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
 
     private final HttpClient client;
     private final RuntimeBrokerOperations broker;
+    private final PersonalWorkerStreamRegistry personalStreams;
 
     public TerminalRelayHandler(RuntimeBrokerOperations broker) {
-        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build());
+        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(), null);
+    }
+
+    public TerminalRelayHandler(
+            RuntimeBrokerOperations broker, PersonalWorkerStreamRegistry personalStreams) {
+        this(broker, HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build(), personalStreams);
     }
 
     TerminalRelayHandler(RuntimeBrokerOperations broker, HttpClient client) {
+        this(broker, client, null);
+    }
+
+    TerminalRelayHandler(
+            RuntimeBrokerOperations broker,
+            HttpClient client,
+            PersonalWorkerStreamRegistry personalStreams) {
         this.broker = broker;
         this.client = client;
+        this.personalStreams = personalStreams;
     }
 
     @Override
@@ -117,6 +134,17 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
                                 admission.hold().getExecutionCallId());
                     }
                     closeQuietly(session, CloseStatus.SERVER_ERROR);
+                    return;
+                }
+                if (isPersonalWorkerLease(lease)) {
+                    openPersonalWorkerTerminal(
+                            session,
+                            binding,
+                            lease,
+                            sessionId,
+                            terminalId,
+                            admission.created(),
+                            admission.hold().getExecutionCallId());
                     return;
                 }
                 openWorker(session, relay, lease, workerUri, sessionId, terminalId,
@@ -200,8 +228,103 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
         return URLEncoder.encode(value, StandardCharsets.UTF_8);
     }
 
+    private static boolean isPersonalWorkerLease(RuntimeLease lease) {
+        return lease != null
+                && lease.getEndpoint() != null
+                && lease.getEndpoint().getHost() != null
+                && lease.getEndpoint()
+                        .getHost()
+                        .toLowerCase(java.util.Locale.ROOT)
+                        .endsWith(PersonalWorkerHttpAdapter.HOST_SUFFIX);
+    }
+
+    private void openPersonalWorkerTerminal(
+            WebSocketSession session,
+            RuntimeBindingRecord binding,
+            RuntimeLease lease,
+            String sessionId,
+            String terminalId,
+            boolean createdHold,
+            String holdCallId) {
+        String tenantId = binding.getRequest().getScope().getTenantId();
+        Object rawNodeId =
+                binding.getResourceHandle() == null || binding.getResourceHandle().getValue() == null
+                        ? null
+                        : binding.getResourceHandle().getValue().get("nodeId");
+        String nodeId = rawNodeId instanceof String s && !s.isBlank() ? s : null;
+        if (personalStreams == null || nodeId == null) {
+            abandonHold(sessionId, terminalId, createdHold, holdCallId);
+            closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
+            return;
+        }
+        String channelId =
+                personalStreams.openTerminalChannel(
+                        tenantId,
+                        nodeId,
+                        lease.getRuntimeInstanceId(),
+                        lease.getToken(),
+                        lease.getLeaseId(),
+                        lease.getEpoch(),
+                        sessionId,
+                        terminalId,
+                        new PersonalWorkerStreamRegistry.TerminalChannelListener() {
+                            @Override
+                            public void onOpened() {
+                                if (!createdHold) {
+                                    try {
+                                        broker.markTerminalPtyEstablished(sessionId, terminalId);
+                                    } catch (RuntimeException ignored) {
+                                        // Drain remains the backstop.
+                                    }
+                                }
+                            }
+
+                            @Override
+                            public void onText(String text) {
+                                sendToBrowser(session, new TextMessage(text));
+                            }
+
+                            @Override
+                            public void onBinary(byte[] bytes) {
+                                sendToBrowser(session, new BinaryMessage(bytes));
+                            }
+
+                            @Override
+                            public void onClosed(int code, String reason) {
+                                session.getAttributes().remove(PERSONAL_CHANNEL_ATTRIBUTE);
+                                closeQuietly(session, browserCloseFor(code));
+                            }
+                        });
+        if (channelId == null) {
+            abandonHold(sessionId, terminalId, createdHold, holdCallId);
+            closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
+            return;
+        }
+        session.getAttributes().put(PERSONAL_CHANNEL_ATTRIBUTE, channelId);
+    }
+
+    private static void sendToBrowser(WebSocketSession session, WebSocketMessage<?> message) {
+        synchronized (session) {
+            if (!session.isOpen()) {
+                return;
+            }
+            try {
+                session.sendMessage(message);
+            } catch (Exception ignored) {
+                closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
+            }
+        }
+    }
+
     @Override
     protected void handleTextMessage(WebSocketSession session, TextMessage message) {
+        String channelId = personalChannel(session);
+        if (channelId != null && personalStreams != null) {
+            if (!personalStreams.sendTerminalText(channelId, message.getPayload())) {
+                closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
+            }
+            return;
+        }
         Relay relay = relay(session);
         if (relay != null) {
             relay.toWorkerText(message.getPayload());
@@ -210,6 +333,16 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
 
     @Override
     protected void handleBinaryMessage(WebSocketSession session, BinaryMessage message) {
+        String channelId = personalChannel(session);
+        if (channelId != null && personalStreams != null) {
+            ByteBuffer payload = message.getPayload();
+            byte[] copy = new byte[payload.remaining()];
+            payload.slice().get(copy);
+            if (!personalStreams.sendTerminalBinary(channelId, copy)) {
+                closeQuietly(session, new CloseStatus(TERMINAL_LOST_CLOSE_CODE));
+            }
+            return;
+        }
         Relay relay = relay(session);
         if (relay != null) {
             relay.toWorkerBinary(message.getPayload());
@@ -218,6 +351,13 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
 
     @Override
     public void afterConnectionClosed(WebSocketSession session, CloseStatus status) {
+        String channelId = (String) session.getAttributes().remove(PERSONAL_CHANNEL_ATTRIBUTE);
+        if (channelId != null && personalStreams != null) {
+            personalStreams.closeTerminalChannel(
+                    channelId,
+                    status == null ? CloseStatus.NORMAL.getCode() : status.getCode(),
+                    status == null ? null : status.getReason());
+        }
         Relay relay = relay(session);
         if (relay != null) {
             relay.fail();
@@ -227,11 +367,20 @@ public final class TerminalRelayHandler extends AbstractWebSocketHandler
 
     @Override
     public void handleTransportError(WebSocketSession session, Throwable exception) {
+        String channelId = (String) session.getAttributes().remove(PERSONAL_CHANNEL_ATTRIBUTE);
+        if (channelId != null && personalStreams != null) {
+            personalStreams.closeTerminalChannel(
+                    channelId, TERMINAL_LOST_CLOSE_CODE, "browser_transport_error");
+        }
         Relay relay = relay(session);
         if (relay != null) {
             relay.fail();
         }
         closeQuietly(session, CloseStatus.SERVER_ERROR);
+    }
+
+    private static String personalChannel(WebSocketSession session) {
+        return (String) session.getAttributes().get(PERSONAL_CHANNEL_ATTRIBUTE);
     }
 
     private static Relay relay(WebSocketSession session) {

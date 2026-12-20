@@ -21,7 +21,8 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 })
 @Import({BrokerSecurity.class, WebConfiguration.class, ManagedSessionJsonConfiguration.class,
         InternalSurfaceConfiguration.class, InternalSurfaceConfiguration.RoutingFilter.class,
-        AcpWebSocketConfig.class, TerminalWebSocketConfig.class, RuntimeBrokerHttpController.class,
+        AcpWebSocketConfig.class, PersonalWorkerWebSocketConfig.class, TerminalWebSocketConfig.class,
+        RuntimeBrokerHttpController.class,
         RuntimeBrokerAuthenticationFilter.class,
         ManagedAgentWebConfiguration.StandaloneExceptionHandler.class})
 public class ManagedAgentWebConfiguration {

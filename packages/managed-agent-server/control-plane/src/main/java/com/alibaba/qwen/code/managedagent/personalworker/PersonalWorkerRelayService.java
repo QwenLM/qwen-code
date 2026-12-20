@@ -25,8 +25,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BiConsumer;
 
 /**
  * Outbound SQL-backed request/reply relay for Personal NAT Workers.
@@ -49,6 +51,8 @@ public class PersonalWorkerRelayService implements PersonalWorkerRelayPort, Auto
             new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CompletableFuture<RelayResponse>> responseWaiters =
             new ConcurrentHashMap<>();
+    private final CopyOnWriteArrayList<BiConsumer<String, String>> enqueueListeners =
+            new CopyOnWriteArrayList<>();
     private volatile StorageLookup storageLookup = (tenantId, workspaceId, storageId) -> null;
 
     @FunctionalInterface
@@ -179,6 +183,19 @@ public class PersonalWorkerRelayService implements PersonalWorkerRelayPort, Auto
         } finally {
             responseWaiters.remove(responseKey, waiter);
         }
+    }
+
+    public AutoCloseable addEnqueueListener(BiConsumer<String, String> listener) {
+        Objects.requireNonNull(listener, "listener");
+        enqueueListeners.add(listener);
+        return () -> enqueueListeners.remove(listener);
+    }
+
+    public List<RelayRequest> claimQueued(
+            AuthenticatedWorkerNode worker, String connectionId, int maxItems) {
+        int capped = maxItems <= 0 ? 4 : Math.min(maxItems, 16);
+        return relayRepository.claimNext(
+                worker.tenantId(), worker.nodeId(), connectionId, capped, clock.millis());
     }
 
     public List<RelayRequest> poll(AuthenticatedWorkerNode worker, WorkerPollCommand command) {
@@ -424,6 +441,13 @@ public class PersonalWorkerRelayService implements PersonalWorkerRelayPort, Auto
         CompletableFuture<Void> waiter = pollWaiters.remove(nodeKey(tenantId, nodeId));
         if (waiter != null) {
             waiter.complete(null);
+        }
+        for (BiConsumer<String, String> listener : enqueueListeners) {
+            try {
+                listener.accept(tenantId, nodeId);
+            } catch (RuntimeException ignored) {
+                // Keep fan-out resilient across listeners.
+            }
         }
     }
 

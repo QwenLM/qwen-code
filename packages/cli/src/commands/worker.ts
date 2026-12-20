@@ -33,6 +33,7 @@ interface StartArgs {
   root?: string[];
   shell?: boolean;
   allowUnsafeRoot?: boolean;
+  transport?: 'auto' | 'ws' | 'http';
 }
 
 interface ConfigPathArgs {
@@ -187,6 +188,13 @@ const startCommand: CommandModule<object, StartArgs> = {
         default: false,
         describe:
           'Explicitly allow authorizing filesystem root or home directory',
+      })
+      .option('transport', {
+        type: 'string',
+        choices: ['auto', 'ws', 'http'] as const,
+        default: 'auto' as const,
+        describe:
+          'Outbound transport mode: auto (WSS with automatic HTTPS long-poll fallback), ws, or http',
       }),
   handler: async (argv) => {
     const configPath = argv.config ?? defaultPersonalWorkerConfigPath();
@@ -215,6 +223,7 @@ const startCommand: CommandModule<object, StartArgs> = {
     const agent = new PersonalWorkerAgent({
       config: effectiveConfig,
       clientVersion,
+      transport: argv.transport ?? 'auto',
       onLog: (line) => process.stdout.write(`[qwen-worker] ${line}\n`),
     });
     const controller = new AbortController();

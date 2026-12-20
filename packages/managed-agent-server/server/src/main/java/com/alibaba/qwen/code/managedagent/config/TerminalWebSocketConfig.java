@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.config;
 
+import com.alibaba.qwen.code.managedagent.api.PersonalWorkerStreamRegistry;
 import com.alibaba.qwen.code.managedagent.api.TerminalRelayHandler;
 import com.alibaba.qwen.code.managedagent.api.TerminalRelayHandshakeInterceptor;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketStore;
@@ -8,6 +9,8 @@ import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
@@ -34,14 +37,24 @@ public class TerminalWebSocketConfig implements WebSocketConfigurer {
     private final ManagedAgentService sessions;
     private final ManagedAgentSettings settings;
     private final JdbcTemplate jdbc;
+    private final PersonalWorkerStreamRegistry personalStreams;
 
     public TerminalWebSocketConfig(RuntimeBrokerService broker,
             ManagedAgentService sessions, ManagedAgentSettings settings,
             @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
+        this(broker, sessions, settings, jdbc, null);
+    }
+
+    @Autowired
+    public TerminalWebSocketConfig(RuntimeBrokerService broker,
+            ManagedAgentService sessions, ManagedAgentSettings settings,
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            ObjectProvider<PersonalWorkerStreamRegistry> personalStreams) {
         this.broker = broker;
         this.sessions = sessions;
         this.settings = settings;
         this.jdbc = jdbc;
+        this.personalStreams = personalStreams == null ? null : personalStreams.getIfAvailable();
     }
 
     @Bean
@@ -75,7 +88,7 @@ public class TerminalWebSocketConfig implements WebSocketConfigurer {
     public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
         // The intercepted @Bean calls return the singletons the ticket
         // controller also injects; mint and consume must share one store.
-        registry.addHandler(new TerminalRelayHandler(broker),
+        registry.addHandler(new TerminalRelayHandler(broker, personalStreams),
                         PublicSurface
                                 .TERMINAL_UPGRADE_PATH)
                 .addInterceptors(new TerminalRelayHandshakeInterceptor(
