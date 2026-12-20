@@ -9,6 +9,7 @@ import type { LoadedSettings } from '../../config/settings.js';
 import {
   collectManagedHooks,
   resolveHookTarget,
+  scopesStillDisabling,
 } from '../../config/hook-management.js';
 import type {
   ManagedHook,
@@ -26,8 +27,8 @@ export function loadHookSettings(): LoadedSettings {
   return loadSettings();
 }
 
-export function listManagedHooks(): ManagedHooks {
-  return collectManagedHooks(loadHookSettings());
+export function listManagedHooks(settings = loadHookSettings()): ManagedHooks {
+  return collectManagedHooks(settings);
 }
 
 /** `--scope` for the switch commands: the user file is always writable. */
@@ -207,12 +208,21 @@ export function stateLabel(
   hook: ManagedHook,
   allDisabled: boolean,
   trusted: boolean,
+  settings?: LoadedSettings,
 ): string {
   if (allDisabled) return 'disabled (disableAllHooks)';
   if (hook.scope === SettingScope.Workspace && !trusted) {
     return 'withheld (untrusted workspace)';
   }
-  if (hook.disabledByList) return 'disabled (hooks.disabled)';
+  if (hook.disabledByList) {
+    if (!settings) return 'disabled (hooks.disabled)';
+    const scopes = scopesStillDisabling(settings, hook).map((scope) =>
+      scope === SettingScope.SystemDefaults
+        ? 'systemDefaults'
+        : scopeLabel(scope),
+    );
+    return `disabled (hooks.disabled in ${scopes.join(', ')})`;
+  }
   if (hook.disabledByConfig) return 'disabled (enabled: false)';
   return 'enabled (settings)';
 }
@@ -222,12 +232,13 @@ export function hookAttributeLine(
   hook: ManagedHook,
   allDisabled: boolean,
   trusted: boolean,
+  settings: LoadedSettings,
 ): string {
   const parts = [
     scopeLabel(hook.scope),
     hook.eventName,
     sanitizeText(hook.matcher),
-    stateLabel(hook, allDisabled, trusted),
+    stateLabel(hook, allDisabled, trusted, settings),
   ];
   const health = healthLabel(hook);
   if (health) parts.push(`${health} ${hook.health.code ?? ''}`.trim());

@@ -11,6 +11,7 @@ import {
   hookAttributeLine,
   hookToJson,
   listManagedHooks,
+  loadHookSettings,
   sanitizeText,
   terminalSafeJson,
 } from './common.js';
@@ -21,7 +22,8 @@ export interface ListArgs {
 }
 
 export function handleList(argv: ListArgs): void {
-  const { hooks, disableAllHooks, trusted } = listManagedHooks();
+  const settings = loadHookSettings();
+  const { hooks, disableAllHooks, trusted } = listManagedHooks(settings);
   const rows = argv.broken
     ? hooks.filter((hook) => hook.health.status !== 'ok')
     : hooks;
@@ -66,7 +68,7 @@ export function handleList(argv: ListArgs): void {
         '[hook key cannot be safely pasted; use --json or edit settings.json]',
     );
     writeStdoutLine(
-      `  ${hookAttributeLine(hook, disableAllHooks, trusted)} — ${sanitizeText(hook.displayText)}`,
+      `  ${hookAttributeLine(hook, disableAllHooks, trusted, settings)} — ${sanitizeText(hook.displayText)}`,
     );
   }
   writeStdoutLine(

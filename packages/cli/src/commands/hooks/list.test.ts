@@ -109,7 +109,7 @@ describe('qwen hooks list', () => {
     expect(text).toContain('[broken]');
     expect(text).toContain('[warning] legacy_ms_timeout');
     expect(text).toContain('enabled');
-    expect(text).toContain('disabled (hooks.disabled)');
+    expect(text).toContain('disabled (hooks.disabled in user)');
     state.out = [];
     handleList({ json: true });
     const row = state.out
@@ -119,6 +119,43 @@ describe('qwen hooks list', () => {
       enabled: false,
       disabledReason: 'hooks.disabled',
     });
+  });
+
+  it('shows each disabling scope once without changing the definition scope', () => {
+    const hook = commandHook('echo ws', { name: 'notify' });
+    const key = computeHookKey(hook as unknown as HookConfig, 'Stop');
+    fixture.writeSystem({ hooks: { disabled: [key] } });
+    fixture.writeSystemDefaults({ hooks: { disabled: ['notify'] } });
+    fixture.writeUser({ hooks: { disabled: ['notify', key] } });
+    fixture.writeWorkspace({
+      hooks: { ...hookBlock('Stop', [hook]), disabled: ['notify'] },
+    });
+
+    handleList({});
+
+    expect(state.out.join('\n')).toContain(
+      'workspace · Stop · * · disabled (hooks.disabled in system, systemDefaults, user, workspace)',
+    );
+  });
+
+  it('keeps a workspace disable local to the project hook with that name', () => {
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [commandHook('echo user', { name: 'notify' })]),
+    });
+    fixture.writeWorkspace({
+      hooks: {
+        ...hookBlock('Stop', [commandHook('echo ws', { name: 'notify' })]),
+        disabled: ['notify'],
+      },
+    });
+
+    handleList({});
+
+    const text = state.out.join('\n');
+    expect(text).toContain('user · Stop · * · enabled (settings)');
+    expect(text).toContain(
+      'workspace · Stop · * · disabled (hooks.disabled in workspace)',
+    );
   });
 
   it('--broken keeps only hooks with findings', () => {
