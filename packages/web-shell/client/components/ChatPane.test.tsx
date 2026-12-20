@@ -5,9 +5,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { registerPaneTodoCases } from '../test/chatPaneTodoCases';
 import * as messageDeletion from '../utils/message-deletion';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, forwardRef, useImperativeHandle } from 'react';
+import { act, forwardRef, useContext, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
@@ -60,6 +61,7 @@ let streamingStateValue: string;
 let pendingPermission: any;
 let blocksState: any[] = [];
 let sessionHasActivePromptValue: boolean;
+let activeWorkStateValue: 'idle' | 'active';
 let queuedPromptDispatchError:
   | ((text: string) => string | undefined)
   | undefined;
@@ -254,7 +256,10 @@ vi.mock(
 
 vi.mock('../session-catalog/session-catalog-hooks', () => ({
   useSessionCatalogController: () => catalogController,
-  useDaemonActivePromptBridge: () => sessionHasActivePromptValue,
+  useDaemonSessionActivityBridge: () => ({
+    hasActivePrompt: sessionHasActivePromptValue,
+    activeWorkState: activeWorkStateValue,
+  }),
 }));
 
 vi.mock('../hooks/useQueuedPrompts', () => ({
@@ -317,88 +322,102 @@ vi.mock('../monitorDetailsContext', async () => {
 
 let latestTranscriptViewportProps: Record<string, any> = {};
 let latestDaemonStatusCards: DaemonStatusCardRenderers | undefined;
-vi.mock('./TranscriptViewport', () => ({
-  TranscriptViewport: forwardRef(function MockTranscriptViewport(
-    props: any,
-    ref: any,
-  ) {
-    latestTranscriptViewportProps = props;
-    latestDaemonStatusCards = useDaemonStatusCards();
-    useImperativeHandle(ref, () => ({
-      scrollToBottom: transcriptScrollToBottom,
-    }));
-    return (
-      <div
-        data-testid="pane-messages"
-        data-approval={props.pendingApproval ? 'yes' : 'no'}
-        data-responding={String(Boolean(props.isResponding))}
-        data-session-viewport={String(Boolean(props.sessionViewportEnabled))}
-        data-file-changes={JSON.stringify(
-          [...(props.turnFileChanges?.values() ?? [])].flat(),
-        )}
-      >
-        {props.messages.length}
-        {props.failedPromptMessageId ? (
+vi.mock('./TranscriptViewport', async () => {
+  const { TodoDetailContext, TodoTimelineContext } = await import(
+    '../WebShellContexts'
+  );
+  return {
+    TranscriptViewport: forwardRef(function MockTranscriptViewport(
+      props: any,
+      ref: any,
+    ) {
+      latestTranscriptViewportProps = props;
+      latestDaemonStatusCards = useDaemonStatusCards();
+      const todoTimeline = useContext(TodoTimelineContext);
+      const todoDetails = useContext(TodoDetailContext);
+      useImperativeHandle(ref, () => ({
+        scrollToBottom: transcriptScrollToBottom,
+      }));
+      return (
+        <div
+          data-testid="pane-messages"
+          data-approval={props.pendingApproval ? 'yes' : 'no'}
+          data-responding={String(Boolean(props.isResponding))}
+          data-session-viewport={String(Boolean(props.sessionViewportEnabled))}
+          data-file-changes={JSON.stringify(
+            [...(props.turnFileChanges?.values() ?? [])].flat(),
+          )}
+          data-todo-timeline={JSON.stringify(
+            [...todoTimeline.entries()].map(([key, diff]) => [
+              key,
+              diff.events.map((event) => [event.kind, event.id]),
+            ]),
+          )}
+          data-todo-details={String(todoDetails.size)}
+        >
+          {props.messages.length}
+          {props.failedPromptMessageId ? (
+            <button
+              data-testid="pane-failed-prompt-retry"
+              data-failed-status={props.failedPromptStatus}
+              type="button"
+              onClick={props.onRetryFailedPrompt}
+            >
+              {props.failedPromptMessageId}
+            </button>
+          ) : null}
           <button
-            data-testid="pane-failed-prompt-retry"
-            data-failed-status={props.failedPromptStatus}
+            data-testid="pane-open-turn-output"
             type="button"
-            onClick={props.onRetryFailedPrompt}
-          >
-            {props.failedPromptMessageId}
-          </button>
-        ) : null}
-        <button
-          data-testid="pane-open-turn-output"
-          type="button"
-          onClick={() =>
-            props.onTurnOutputOpen?.({
-              id: 'artifact:turn-artifact',
-              kind: 'artifact',
-              title: 'Turn artifact',
-              turnId: 'turn-1',
-              artifactId: 'turn-artifact',
-              artifact: { id: 'turn-artifact', title: 'Turn artifact' },
-              workspaceCwd: '/w',
-            })
-          }
-        />
-        <button
-          data-testid="pane-open-attachment"
-          type="button"
-          onClick={() =>
-            props.onAttachmentPreview?.({
-              name: 'data.json',
-              attachmentId: 'attachment-1',
-            })
-          }
-        />
-        <button
-          data-testid="pane-open-review"
-          type="button"
-          onClick={() =>
-            props.onTurnOutputOpen?.({
-              id: 'review',
-              kind: 'review',
-              title: 'Turn review',
-              turnId: 'turn-1',
-              changes: [
-                {
-                  path: '/w/source.ts',
-                  status: 'modified',
-                  toolCallId: 'write-0',
-                  isArtifact: false,
-                  diffs: [],
-                },
-              ],
-            })
-          }
-        />
-        {props.tailContent}
-      </div>
-    );
-  }),
-}));
+            onClick={() =>
+              props.onTurnOutputOpen?.({
+                id: 'artifact:turn-artifact',
+                kind: 'artifact',
+                title: 'Turn artifact',
+                turnId: 'turn-1',
+                artifactId: 'turn-artifact',
+                artifact: { id: 'turn-artifact', title: 'Turn artifact' },
+                workspaceCwd: '/w',
+              })
+            }
+          />
+          <button
+            data-testid="pane-open-attachment"
+            type="button"
+            onClick={() =>
+              props.onAttachmentPreview?.({
+                name: 'data.json',
+                attachmentId: 'attachment-1',
+              })
+            }
+          />
+          <button
+            data-testid="pane-open-review"
+            type="button"
+            onClick={() =>
+              props.onTurnOutputOpen?.({
+                id: 'review',
+                kind: 'review',
+                title: 'Turn review',
+                turnId: 'turn-1',
+                changes: [
+                  {
+                    path: '/w/source.ts',
+                    status: 'modified',
+                    toolCallId: 'write-0',
+                    isArtifact: false,
+                    diffs: [],
+                  },
+                ],
+              })
+            }
+          />
+          {props.tailContent}
+        </div>
+      );
+    }),
+  };
+});
 vi.mock('./StreamingStatus', () => ({
   StreamingStatus: (props: any) => {
     if (streamingStateValue === 'idle' && !sessionHasActivePromptValue) {
@@ -684,6 +703,7 @@ beforeEach(() => {
   renderRealAskUserQuestion = false;
   transcriptScrollToBottom.mockClear();
   sessionHasActivePromptValue = false;
+  activeWorkStateValue = 'idle';
   queuedPromptStreamingState = undefined;
   queuedPromptSessionHasActivePrompt = undefined;
   latestComposerCoreOptions.current = null;
@@ -5144,6 +5164,15 @@ describe('pane approval mode allowlist', () => {
     expect(latestChatEditorProps.availableModes).toEqual([]);
   });
 });
+
+registerPaneTodoCases((messages, options) => {
+  messagesState = messages;
+  if (options?.active) activeWorkStateValue = 'active';
+  if (options?.catchingUp)
+    connectionState = { ...connectionState, catchingUp: true };
+  render();
+  return container!;
+}, testid);
 
 describe('pane reported-artifact registration (R6-1)', () => {
   it('registers reported artifacts for the pane session under its own provider', async () => {
