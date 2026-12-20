@@ -346,6 +346,24 @@ describe.skipIf(process.platform === 'win32' || !supportsHostTarget)(
       expect(badHash.status).not.toBe(0);
       expect(badHash.stderr).toContain('SHA256 mismatch');
 
+      // An explicitly supplied but empty digest must not fall through to the
+      // no-checksum path, which would activate an unverified archive.
+      const emptyHash = runInstaller(
+        [
+          '--archive',
+          good,
+          '--sha256',
+          '',
+          '--target',
+          target,
+          '--dir',
+          installDir,
+        ],
+        { HOME: home },
+      );
+      expect(emptyHash.status).not.toBe(0);
+      expect(emptyHash.stderr).toContain('--sha256 requires a value');
+
       const wrongFlavor = buildArchive(root, 'opentui', {
         version: '0.30.9-preview.0',
         target,

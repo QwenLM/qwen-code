@@ -70,7 +70,9 @@ while [ $# -gt 0 ]; do
             shift 2
             ;;
         --sha256)
-            [ $# -ge 2 ] || fail "--sha256 requires a value"
+            # An empty value would otherwise reach the no-checksum path below
+            # and silently skip archive verification.
+            [ $# -ge 2 ] && [ -n "$2" ] || fail "--sha256 requires a value"
             expected_sha256="$2"
             shift 2
             ;;
