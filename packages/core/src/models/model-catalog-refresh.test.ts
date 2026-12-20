@@ -203,6 +203,32 @@ describe('trimModelsDevCatalog', () => {
     expect(models).not.toHaveProperty('deepseek-r1');
   });
 
+  it('keeps a quantized build from folding onto its base model', () => {
+    // An FP8 build listed without an output limit used to share its base
+    // model's key, so the two records disagreed and the base entry was
+    // dropped, sending the unquantized model to the family fallback.
+    const models = trimModelsDevCatalog(
+      {
+        zai: {
+          models: {
+            base: chat('glm-4.5-air', { context: 131072, output: 98304 }),
+            fp8: chat('glm-4.5-air-fp8', { context: 131072 }),
+          },
+        },
+      },
+      NOW,
+    ).models;
+    expect(models['glm-4.5-air']).toEqual({
+      context: 131072,
+      output: 98304,
+      modalities: {},
+    });
+    expect(models['glm-4.5-air-fp8']).toEqual({
+      context: 131072,
+      modalities: {},
+    });
+  });
+
   it('does not widen non-vision DeepSeek models', () => {
     const models = trimModelsDevCatalog(
       {

@@ -570,6 +570,8 @@ describe('model catalog', () => {
     }
     expect(tokenLimit('zai-org/GLM-4.5-Air-FP8')).toBe(131_072);
     expect(tokenLimit('zai-org/GLM-4.5-Air-FP8', 'output')).toBe(98_304);
+    // A date after the method still reaches the base entry.
+    expect(tokenLimit('Qwen/Qwen2.5-72B-Instruct-AWQ-20250219')).toBe(131_072);
   });
 
   it.each([
