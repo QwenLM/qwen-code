@@ -998,6 +998,105 @@ describe('V3 managed trajectory data completeness & lifecycle', () => {
     expect(listModelAttempts).toHaveBeenCalledTimes(2);
   });
 
+  it('retries the attempts walk on the next page after a failed walk at the same revision', async () => {
+    const base = makeStats();
+    const stats = { ...base, readRevision: '40' };
+    const attempt = {
+      executionId: '00000000-0000-4000-8000-000000000001',
+      source: 'main' as const,
+      modelKey: MODEL_KEY,
+      startedAt: 1_000,
+      at: 1_500,
+      outcome: 'success' as const,
+      durationMs: 500,
+      ttftMs: 100,
+      generationMs: 400,
+      firstVisibleOffsetMs: null,
+      model: 'qwen-test',
+      turnId: null,
+      attemptId: null,
+      inputTokens: 10,
+      outputTokens: 5,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 15,
+      failureKind: null,
+      statusCode: null,
+      backoffRetryOrdinal: 0,
+    };
+    const listModelAttempts = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('transient'))
+      .mockResolvedValue({
+        schemaVersion: 1,
+        sessionId: SESSION_ID,
+        scope: 'self',
+        readRevision: '40',
+        coveredThroughSequence: '40',
+        availability: 'available',
+        coverageReasons: [],
+        items: [attempt],
+        hasMore: false,
+        nextCursor: null,
+      });
+    const getTranscript = vi
+      .fn()
+      .mockResolvedValueOnce({
+        events: [
+          {
+            id: 1,
+            sessionId: SESSION_ID,
+            type: 'accepted',
+            at: 1_000,
+            data: { itemId: 'u-1', prompt: [{ type: 'text', text: 'Ask' }] },
+          },
+          {
+            id: 2,
+            sessionId: SESSION_ID,
+            type: 'assistant_delta',
+            at: 2_000,
+            data: { itemId: 'a-1', text: 'Answer' },
+          },
+        ],
+        lastEventId: 2,
+        olderCursor: 'older-1',
+      })
+      .mockResolvedValue({
+        events: [
+          {
+            id: 3,
+            sessionId: SESSION_ID,
+            type: 'accepted',
+            at: 8_000,
+            data: { itemId: 'u-0', prompt: [{ type: 'text', text: 'Old' }] },
+          },
+        ],
+        lastEventId: 3,
+        olderCursor: null,
+      });
+    const seen: boolean[] = [];
+    const provider = {
+      storageKey: 'test-managed',
+      getTranscript,
+      diagnostics: {
+        getStatistics: vi.fn().mockResolvedValue(stats),
+        listModelAttempts,
+      },
+    } as unknown as ManagedAgentProvider;
+    const client = createManagedTrajectoryTranscriptClient(provider, REQUEST, {
+      onStatsRead: (_stats, meta) => seen.push(meta.hasPersistedAttempts),
+    });
+    await client.getSessionTranscriptPage(SESSION_ID, { limit: 100 });
+    expect(listModelAttempts).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([false]);
+    await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+      cursor: 'older-1',
+    });
+    expect(listModelAttempts).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([false, true]);
+  });
+
   it('paginates durable listModelAttempts (>20) and unlocks P4 per-request token, context, and growth insights', async () => {
     const events: ManagedAgentSessionEvent[] = [
       {
