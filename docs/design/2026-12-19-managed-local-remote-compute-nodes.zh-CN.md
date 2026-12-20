@@ -272,7 +272,7 @@ CREATE INDEX idx_ma_pool_member_node ON ma_workspace_pool_member (tenant_id, nod
 扩展 `executeSshBootstrap()`（及本机等价实现）：
 
 - `mirror-ensure`：接收 `(allowedRoots, mirrorPath, repoUrl, defaultBranch)`，校验 `mirrorPath` 位于 `allowedRoots` 内且不与 `stateDirectory` 重叠；目录不存在时执行 `git clone --origin origin <repoUrl> <mirrorPath>`，已存在时校验 `origin` URL 一致并执行 `git fetch --prune origin`（有界超时、`GIT_TERMINAL_PROMPT=0`）。
-- `mirror-fetch`：创建 worktree 前的轻量刷新（当 `now - last_fetch_at > fetchMinInterval`，例如 15s）：执行 `git fetch --prune origin +refs/heads/*:refs/remotes/origin/*`，即使单分支克隆也会刷新所有远端跟踪分支，使成员级限频范围与抓取范围一致；同时依据上游默认分支 symref 刷新 `refs/remotes/origin/HEAD`，无法确认时以 `worktree_remote_default_unresolved` 拒绝解析；指定 `baseRef` 若 `origin/<ref>` 不存在则返回 `worktree_base_ref_not_found`，不再回退到本地残留分支；分支解析错误仅作用于当次请求，不会把镜像成员标为 `SYNC_FAILED`。未配置 `repoUrl` 的池成员保留本地分支解析语义。
+- `mirror-fetch`：创建 worktree 前的轻量刷新（当 `now - last_fetch_at > fetchMinInterval`，例如 15s）：执行 `git fetch --prune origin +refs/heads/*:refs/remotes/origin/*`，即使单分支克隆也会刷新所有远端跟踪分支，使成员级限频范围与抓取范围一致；同时依据上游默认分支 symref 刷新 `refs/remotes/origin/HEAD`，写后校验其确实指向该分支才报成功，无法确认时以 `worktree_remote_default_unresolved` 拒绝解析；显式 `baseRef` 请求不依赖远端默认分支可解析；指定 `baseRef` 若 `origin/<ref>` 不存在则返回 `worktree_base_ref_not_found`，不再回退到本地残留分支；分支解析错误仅作用于当次请求，不会把镜像成员标为 `SYNC_FAILED`。未配置 `repoUrl` 的池成员保留本地分支解析语义。
 
 CLI 辅助命令：
 
