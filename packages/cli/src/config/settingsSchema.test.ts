@@ -31,11 +31,11 @@ import { DAEMON_APPROVAL_MODES } from '@qwen-code/sdk/daemon';
 import { advertisedMaxSessions } from '../serve/server/serve-features.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
 import {
-  DEFAULT_SUB_SESSION_COMPLETION_TTL_MS,
   MAX_CONCURRENT_SUB_SESSIONS_PER_CALLER,
   MAX_CONCURRENT_SUB_SESSIONS_TOTAL,
   MAX_TRACKED_SPAWNED_SESSIONS,
 } from '../serve/create-sub-session.js';
+import { DEFAULT_SUB_SESSION_COMPLETION_TTL_MS } from '../serve/sub-session-completion-ttl.js';
 
 describe('SettingsSchema', () => {
   it('bounds dialog numeric settings that previously lacked schema limits', () => {
