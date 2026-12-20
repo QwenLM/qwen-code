@@ -53,7 +53,12 @@ type SleepLaunch = {
 type WaitStatus =
   | { pattern: 'wait'; output: string; name?: string; args?: object }
   | { pattern: 'completed' };
-type SearchEntry = { query: object; matched: boolean; evidence: string };
+type SearchEntry = {
+  query: object;
+  glob: unknown;
+  matched: boolean;
+  evidence: string;
+};
 
 function sleepStatus(
   sleep: SleepLaunch,
@@ -110,7 +115,7 @@ function searchEvidence(
   args: Record<string, unknown>,
   output: string,
 ): SearchEntry | undefined {
-  const { limit: _limit, glob: _glob, path, ...rest } = args;
+  const { limit: _limit, glob, path, ...rest } = args;
   const query = { ...rest, path: localPath(path) };
   const header = /^Found [1-9]\d* match(?:es)? for pattern [^\n]*\n---\n/.exec(
     output,
@@ -131,7 +136,7 @@ function searchEvidence(
     const evidence = createHash('sha256')
       .update(hits.sort().join('\n'))
       .digest('hex');
-    return { query, matched: true, evidence };
+    return { query, glob, matched: true, evidence };
   }
   // Never infer absence from a failure, so an incomplete search keeps its own
   // outcome instead of sharing the empty one.
@@ -140,7 +145,7 @@ function searchEvidence(
     : output.startsWith('Search did not complete for pattern ')
       ? 'incomplete'
       : undefined;
-  return outcome && { query, matched: false, evidence: outcome };
+  return outcome && { query, glob, matched: false, evidence: outcome };
 }
 
 // Scope evidence to one live conversation turn. A batch earns at most one
@@ -379,6 +384,9 @@ export class StalledToolGuard {
       this.matchedBatch = this.batch;
     for (const { at, entry } of searched) {
       if (this.repeated(entry)) results[at] = 'search';
+    }
+    // Compare every result with the same history before storing this batch.
+    for (const { entry } of searched) {
       this.searches.unshift({ ...entry, batch: this.batch });
       if (this.searches.length > SEARCH_HISTORY_LIMIT) this.searches.pop();
     }
@@ -438,18 +446,26 @@ export class StalledToolGuard {
     return;
   }
 
-  // Empty or incomplete searches only contribute when the same target recurs
-  // around a positive search. Compare against the last search of the same
-  // kind: another filter's outcome is not this search's baseline.
   private repeated(entry: SearchEntry): boolean {
-    const prior = this.searches.find(
-      (s) =>
-        s.matched === entry.matched && isDeepStrictEqual(s.query, entry.query),
+    // A known filter changing from hits to empty (or back) is progress.
+    // A new filter can still return exactly the same evidence as before.
+    const history = this.searches.filter((s) =>
+      isDeepStrictEqual(s.query, entry.query),
     );
+    const prior =
+      history.find((s) => s.glob === entry.glob) ??
+      history.find((s) => s.matched === entry.matched);
+    if (!prior || prior.matched !== entry.matched) return false;
+    if (entry.matched) {
+      // Widening a previously used filter can reproduce the exact hits
+      // just seen under a different filter, even if its own older hits differ.
+      return (
+        prior.evidence === entry.evidence ||
+        history[0]?.evidence === entry.evidence
+      );
+    }
     return (
-      prior !== undefined &&
-      prior.evidence === entry.evidence &&
-      (entry.matched || this.matchedBatch >= prior.batch)
+      prior.evidence === entry.evidence && this.matchedBatch >= prior.batch
     );
   }
 

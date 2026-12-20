@@ -350,7 +350,19 @@ it('bounds an empty search alternating with a mixed batch in either order', () =
   }
 });
 
-it('bounds a repeated batch whose searches differ only by filter', () => {
+it('allows one search to alternate between hits and no matches as files change', () => {
+  const send = batchSequence();
+  for (let i = 0; i < 14; i++) {
+    expect(
+      send([{ ...FOUND, output: i % 2 ? EMPTY.output : FOUND.output }]),
+    ).toBeUndefined();
+  }
+});
+
+it.each([
+  { kind: 'empty', other: EMPTY.output },
+  { kind: 'different match', other: FOUND.output },
+])('bounds stable filters with a $kind alongside another hit', ({ other }) => {
   const send = batchSequence();
   const filtered = (glob: string, output: string) => ({
     name: 'grep_search',
@@ -364,7 +376,7 @@ it('bounds a repeated batch whose searches differ only by filter', () => {
       '*.ts',
       'Found 1 match for pattern "rule" in path "/src" (filter: "*.ts"):\n---\n/src/a.ts:1: rule',
     ),
-    filtered('*.md', 'No matches found for pattern "rule" in path "/src".'),
+    filtered('*.md', other),
   ];
   const actions = Array.from({ length: 11 }, () => send(batch));
   expect(actions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
