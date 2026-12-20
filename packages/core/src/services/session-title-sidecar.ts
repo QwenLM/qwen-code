@@ -184,13 +184,14 @@ export function readSessionTitleSidecar(
   return parseSessionTitleSidecar(raw);
 }
 
-const NON_TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
-  'ENOENT',
-  'ENOTDIR',
-  'ELOOP',
-  'EISDIR',
-  'EACCES',
-  'EPERM',
+// Retrying hides the whole session until the title can be read.
+const TRANSIENT_TITLE_SIDECAR_ERRNOS = new Set([
+  'EMFILE',
+  'ENFILE',
+  'EAGAIN',
+  'EWOULDBLOCK',
+  'EBUSY',
+  'EINTR',
 ]);
 
 export async function readSessionTitleSidecarAsync(
@@ -213,7 +214,8 @@ export async function readSessionTitleSidecarAsync(
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (
       options.rethrowTransientError &&
-      (code === undefined || !NON_TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code))
+      code !== undefined &&
+      TRANSIENT_TITLE_SIDECAR_ERRNOS.has(code)
     ) {
       throw error;
     }
