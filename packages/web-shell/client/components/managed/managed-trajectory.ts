@@ -1018,6 +1018,12 @@ export interface ManagedTrajectoryTurnSettledInfo {
    * running overlays instead of leaving them stuck as running.
    */
   readonly resetLiveOverlays: boolean;
+  /**
+   * Sequence of a non-turn event (a standalone shell or compaction outcome)
+   * whose materialized item may lag the live stream; callers can wait for
+   * transcript projection coverage through this sequence before refreshing.
+   */
+  readonly eventId?: number;
 }
 
 export interface ManagedTrajectoryLiveFeedOptions {
@@ -1221,7 +1227,10 @@ export function createManagedTrajectoryLiveFeed(
               event.type === 'user_shell' ||
               event.type === 'context_compacted'
             ) {
-              options.onTurnSettled?.({ resetLiveOverlays: false });
+              options.onTurnSettled?.({
+                resetLiveOverlays: false,
+                eventId: event.id,
+              });
             }
           }
           finish();

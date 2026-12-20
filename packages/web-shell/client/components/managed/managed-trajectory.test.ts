@@ -1517,7 +1517,10 @@ describe('createManagedTrajectoryLiveFeed', () => {
     );
     expect(listActivity).not.toHaveBeenCalled();
     expect(onTurnSettled).toHaveBeenCalledTimes(1);
-    expect(onTurnSettled).toHaveBeenCalledWith({ resetLiveOverlays: false });
+    expect(onTurnSettled).toHaveBeenCalledWith({
+      resetLiveOverlays: false,
+      eventId: 11,
+    });
   });
 
   it('asks for a window refresh when a context compaction completes', async () => {
@@ -1547,7 +1550,10 @@ describe('createManagedTrajectoryLiveFeed', () => {
     );
     expect(listActivity).not.toHaveBeenCalled();
     expect(onTurnSettled).toHaveBeenCalledTimes(1);
-    expect(onTurnSettled).toHaveBeenCalledWith({ resetLiveOverlays: false });
+    expect(onTurnSettled).toHaveBeenCalledWith({
+      resetLiveOverlays: false,
+      eventId: 12,
+    });
   });
 
   it('signals establishment, starts tools, and settles them from one activity read', async () => {

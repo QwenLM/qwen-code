@@ -174,13 +174,21 @@ sequence the live stream resumes after.
   operation settles as `compressed`, the server appends one idempotent
   `context.compacted` public event keyed by the compaction revision, carrying
   the recorded `contextCompression` metadata (`phase: 'done'` token counts,
-  estimate flags, and optional warning) read from the persisted candidate. The
-  message projection materializes it as a turn-less `context_compaction` item;
-  the adapter emits an `agent_message_chunk` frame with the recorded
-  `_meta.contextCompression` and a readable compression sentence. The shared
-  trajectory analysis renders the Context `↓` point and the row keeps its
-  recorded identity; malformed metadata without non-negative integer counts
-  produces no marker rather than a fabricated one.
+  estimate flags, and optional warning) read from the persisted candidate;
+  candidates over the inline resource limit are reassembled from their ordered
+  part resources first. Metadata is read best-effort before settlement and a
+  valid payload rides the same store transaction that settles the operation
+  and releases the next-turn barrier. The message projection materializes it
+  as a turn-less `context_compaction` item; the adapter emits an
+  `agent_message_chunk` frame with the recorded `_meta.contextCompression` and
+  a readable compression sentence. The shared trajectory analysis renders the
+  Context `↓` point and the row keeps its recorded identity; malformed
+  metadata without non-negative integer counts produces no marker rather than a
+  fabricated one. Like a standalone shell row, a compaction row does not
+  inherit the previous model request's collapse group. Live compaction events
+  keep their sequence and the view waits with a bounded, cancellable retry
+  until latest-page projection coverage reaches that sequence before
+  refreshing, so a projection lag is not missed when no later SSE arrives.
 - **Standalone shell rows stay outside model requests.** A completed
   `user_shell` row runs while the Session is idle, so it carries no request
   index and does not inherit the previous model round's collapse group; a

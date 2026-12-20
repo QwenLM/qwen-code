@@ -156,6 +156,29 @@ class ManagedContextCompressionOperationTest {
     }
 
     @Test
+    void compressedSettlementRecordsContextCompactedWithTheSettlement() {
+        String id = admit("atomic", "atomic", 0, true).operation().operationId();
+        var operation = tx(() -> store.claimContextCompression("tenant", session, id, "owner",
+                Duration.ofMinutes(1))).orElseThrow();
+        assertThat(tx(() -> store.markContextCompressionSubmitted(operation, "owner"))).isTrue();
+        Map<String, Object> meta = Map.of("phase", "done", "originalTokenCount", 200L,
+                "newTokenCount", 80L, "newTokenCountIsEstimated", true);
+        assertThat(tx(() -> store.settleContextCompression(operation, "owner", "compressed",
+                7L, null, meta))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", Integer.class,
+                "tenant", session)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT data_json FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", String.class,
+                "tenant", session)).contains("\"compactionRevision\":7").contains("200");
+        assertThat(tx(() -> store.settleContextCompression(operation, "owner", "compressed",
+                7L, null, meta))).isFalse();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", Integer.class,
+                "tenant", session)).isEqualTo(1);
+    }
+
+    @Test
     void aRevokedInitiatorIsRefusedBeforeSubmissionAndReleasesTheBarrier() {
         String id = admit("before-send", "before-send", 0, true).operation().operationId();
         var operation = tx(() -> store.claimContextCompression("tenant", session, id, "owner", Duration.ofMinutes(1)))

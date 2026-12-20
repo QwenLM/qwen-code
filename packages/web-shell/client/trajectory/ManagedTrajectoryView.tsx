@@ -32,6 +32,25 @@ import type { ManagedTrajectoryNavigation } from './use-managed-trajectory-navig
 import { createTrajectoryLiveStore } from './trajectory-live-store';
 import { TrajectoryLiveContext } from './trajectory-live-context';
 
+const PROJECTION_RETRY_ATTEMPTS = 15;
+const PROJECTION_RETRY_DELAY_MS = 200;
+
+function waitForProjectionRetry(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, PROJECTION_RETRY_DELAY_MS);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
+
 export interface ManagedTrajectoryViewProps {
   provider: ManagedAgentProvider;
   sessionId: string;
@@ -199,6 +218,31 @@ export function ManagedTrajectoryView({
           events: bootstrap.page.events,
           incomplete: false,
         });
+        const refreshWhenProjected = async (sequence: number) => {
+          for (
+            let attempt = 0;
+            attempt < PROJECTION_RETRY_ATTEMPTS;
+            attempt++
+          ) {
+            if (disposed || controller.signal.aborted) return;
+            let covered = -1;
+            try {
+              const transcript = await provider.getTranscript(sessionId, {
+                clientId,
+                signal: controller.signal,
+                limit: 1,
+              });
+              covered = transcript.lastEventId;
+            } catch {
+              covered = -1;
+            }
+            if (covered >= sequence) break;
+            await waitForProjectionRetry(controller.signal);
+          }
+          if (!disposed && !controller.signal.aborted) {
+            setRefreshRevision((revision) => revision + 1);
+          }
+        };
         let resync = false;
         const feed = createManagedTrajectoryLiveFeed(provider, sessionId, {
           request: { clientId, signal: controller.signal },
@@ -220,7 +264,11 @@ export function ManagedTrajectoryView({
               });
               store.ingest(owner, { v: 1, type: 'replay_complete', data: {} });
             }
-            setRefreshRevision((revision) => revision + 1);
+            if (info?.eventId !== undefined) {
+              void refreshWhenProjected(info.eventId);
+            } else {
+              setRefreshRevision((revision) => revision + 1);
+            }
           },
         });
         for await (const frame of feed) {

@@ -150,10 +150,14 @@ helper 返回最新页与实时流续传所需的覆盖序列号。
 - **上下文压缩会被记录并投影。** 压缩操作以 `compressed` 落定时，服务端按压缩
   修订号追加一条幂等的 `context.compacted` 公共事件，携带从已持久化候选中读到的
   记录元数据 `contextCompression`（`phase: 'done'` 的 token 数、估算标记与可选
-  警告）。消息投影将其物化为无轮次的 `context_compaction` item；适配器发出带
-  记录字段 `_meta.contextCompression` 与可读压缩句子的 `agent_message_chunk`
-  帧。共享轨迹分析据此渲染 Context `↓` 点，行保持记录身份；缺少非负整数 token
-  数的畸形元数据不产生标记，绝不伪造。
+  警告）；超过内联资源上限的候选先按顺序重组分片资源再读取。元数据在落定前尽力
+  读取，有效载荷随完成操作、释放下一轮准入限制的同一条存储事务一起提交。消息
+  投影将其物化为无轮次的 `context_compaction` item；适配器发出带记录字段
+  `_meta.contextCompression` 与可读压缩句子的 `agent_message_chunk` 帧。共享
+  轨迹分析据此渲染 Context `↓` 点，行保持记录身份；缺少非负整数 token 数的
+  畸形元数据不产生标记，绝不伪造。与独立 Shell 行一样，压缩行不继承上一轮模型
+  请求的折叠组。实时压缩事件保留事件序号，视图在最新页投影覆盖追平该序号前做有
+  上限、可取消的重试后再刷新，因此即使后续没有新的 SSE 事件也不会漏掉这次刷新。
 - **独立 Shell 行不归入模型请求。** 已完成的 `user_shell` 行在 Session 空闲时
   执行，因此不带 request index，也不继承上一轮模型请求的折叠组；首条真实提问
   之前的独立 Shell 命令由第一个真实回合接管，不会在其前面多出一个不完整回合

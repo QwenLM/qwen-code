@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
@@ -14,6 +15,8 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -113,12 +116,11 @@ public class ContextCompressionCoordinator {
         if (evidence != null && "settled".equals(evidence.path("phase").asText())) {
             JsonNode revision = evidence.path("compactionRevision");
             String outcome = evidence.path("outcome").asText();
-            boolean settled = store.settleContextCompression(operation, owner, outcome,
-                    revision.isIntegralNumber() ? revision.longValue() : null,
-                    evidence.path("failureCode").textValue());
-            if (settled && "compressed".equals(outcome) && revision.isIntegralNumber()) {
-                recordContextCompacted(operation, evidence, revision.longValue());
-            }
+            Long validRevision = revision.isIntegralNumber() ? revision.longValue() : null;
+            Map<String, Object> contextCompression = "compressed".equals(outcome) && validRevision != null
+                    ? contextCompactionMeta(operation, evidence) : null;
+            store.settleContextCompression(operation, owner, outcome, validRevision,
+                    evidence.path("failureCode").textValue(), contextCompression);
             return;
         }
         String blocked = evidence != null && "recovery_blocked".equals(evidence.path("run").path("state").asText())
@@ -126,19 +128,22 @@ public class ContextCompressionCoordinator {
         store.awaitContextCompression(operation, owner, evidence != null, blocked, clock.millis() + 1000);
     }
 
-    private void recordContextCompacted(OperationRecord operation, JsonNode evidence, long revision) {
+    private Map<String, Object> contextCompactionMeta(OperationRecord operation, JsonNode evidence) {
         JsonNode reference = evidence.path("candidateRef");
         if (reference.isMissingNode() || reference.isNull()) {
-            return;
+            return null;
         }
         try {
-            JsonNode info = records.readRecordResource(operation.tenantId(), operation.sessionId(), reference)
-                    .path("info");
+            JsonNode candidate = recordResourceContent(operation, reference);
+            if (candidate == null) {
+                return null;
+            }
+            JsonNode info = candidate.path("info");
             JsonNode original = info.path("originalTokenCount");
             JsonNode next = info.path("newTokenCount");
             if (!original.isIntegralNumber() || original.longValue() < 0
                     || !next.isIntegralNumber() || next.longValue() < 0) {
-                return;
+                return null;
             }
             Map<String, Object> meta = new LinkedHashMap<>();
             meta.put("phase", "done");
@@ -150,11 +155,36 @@ public class ContextCompressionCoordinator {
             if (warning.isTextual() && !warning.textValue().isEmpty()) {
                 meta.put("warning", warning.textValue());
             }
-            store.recordContextCompacted(operation.tenantId(), operation.sessionId(), revision, meta);
+            return meta;
         } catch (RuntimeException error) {
-            LOG.debug("Context compaction marker could not be recorded tenant={} session={} operation={} failure={}",
+            LOG.debug("Context compaction marker could not be read tenant={} session={} operation={} failure={}",
                     operation.tenantId(), operation.sessionId(), operation.operationId(), error.getMessage());
+            return null;
         }
+    }
+
+    private JsonNode recordResourceContent(OperationRecord operation, JsonNode reference) {
+        StoredResource resource = records.readCommittedResource(operation.tenantId(), operation.sessionId(), reference);
+        if (!"managed-message-chunks".equals(resource.kind())) {
+            return records.readRecordResource(operation.tenantId(), operation.sessionId(), reference);
+        }
+        JsonNode parts = records.readRecordResource(operation.tenantId(), operation.sessionId(), reference)
+                .path("parts");
+        if (!parts.isArray() || parts.isEmpty()) {
+            return null;
+        }
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (JsonNode part : parts) {
+            if (!"managed-message-part".equals(part.path("kind").asText())) {
+                return null;
+            }
+            StoredResource chunk = records.readCommittedResource(operation.tenantId(), operation.sessionId(), part);
+            if (!"managed-message-part".equals(chunk.kind()) || chunk.bytes() == null) {
+                return null;
+            }
+            body.writeBytes(chunk.bytes());
+        }
+        return ManagedExtensionRecordStore.parse(body.toString(StandardCharsets.UTF_8));
     }
 
     private JsonNode evidence(OperationRecord operation) {

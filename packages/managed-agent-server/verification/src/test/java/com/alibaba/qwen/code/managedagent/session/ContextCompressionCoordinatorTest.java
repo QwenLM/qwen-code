@@ -2,17 +2,20 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.Map;
 import java.util.Optional;
@@ -54,7 +57,7 @@ class ContextCompressionCoordinatorTest {
         fixture.coordinator.dispatch("tenant", "session", "operation");
         verify(fixture.harness, never()).runContextCompression(anyString(), anyString(), any());
         verify(fixture.harness).readContextCompression("tenant", "session", "operation");
-        verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(), eq("compressed"), eq(42L), eq(null));
+        verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(), eq("compressed"), eq(42L), eq(null), eq(null));
     }
 
     @Test
@@ -64,17 +67,72 @@ class ContextCompressionCoordinatorTest {
         var terminal = json.readTree("{\"phase\":\"settled\",\"outcome\":\"compressed\","
                 + "\"compactionRevision\":42,\"failureCode\":null,"
                 + "\"candidateRef\":{\"resourceId\":\"candidate-42\"}}");
+        byte[] candidate = ("{\"info\":{\"originalTokenCount\":200,"
+                + "\"newTokenCount\":80,\"originalTokenCountIsEstimated\":false,"
+                + "\"newTokenCountIsEstimated\":true,\"warning\":\"shortened\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+        when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of(terminal));
+        when(fixture.records.readCommittedResource(eq("tenant"), eq("session"), any()))
+                .thenReturn(new StoredResource("candidate-42", "managed-message", 1, candidate.length, "d", candidate));
+        when(fixture.records.readRecordResource(eq("tenant"), eq("session"), any()))
+                .thenReturn(json.readTree(candidate));
+        when(fixture.store.settleContextCompression(eq(fixture.operation), anyString(),
+                eq("compressed"), eq(42L), eq(null), any())).thenReturn(true);
+        fixture.coordinator.dispatch("tenant", "session", "operation");
+        ArgumentCaptor<Map<String, Object>> meta = ArgumentCaptor.forClass(Map.class);
+        verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
+                eq("compressed"), eq(42L), eq(null), meta.capture());
+        assertThat(meta.getValue())
+                .containsEntry("phase", "done")
+                .containsEntry("originalTokenCount", 200L)
+                .containsEntry("newTokenCount", 80L)
+                .containsEntry("originalTokenCountIsEstimated", false)
+                .containsEntry("newTokenCountIsEstimated", true)
+                .containsEntry("warning", "shortened");
+    }
+
+    @Test
+    void settledCompressionReadsAChunkedCandidateManifest() throws Exception {
+        var fixture = new Fixture("HARNESS_ACCEPTED");
+        var json = new ObjectMapper();
+        var terminal = json.readTree("{\"phase\":\"settled\",\"outcome\":\"compressed\","
+                + "\"compactionRevision\":43,\"failureCode\":null,"
+                + "\"candidateRef\":{\"resourceId\":\"candidate-chunks\"}}");
+        byte[] candidate = ("{\"info\":{\"originalTokenCount\":200,"
+                + "\"newTokenCount\":80,\"originalTokenCountIsEstimated\":false,"
+                + "\"newTokenCountIsEstimated\":true,\"warning\":\"shortened\"}}")
+                .getBytes(StandardCharsets.UTF_8);
+        int split = candidate.length / 2;
+        byte[] first = java.util.Arrays.copyOfRange(candidate, 0, split);
+        byte[] second = java.util.Arrays.copyOfRange(candidate, split, candidate.length);
+        var manifest = json.readTree("{\"parts\":["
+                + "{\"resourceId\":\"part-1\",\"kind\":\"managed-message-part\"},"
+                + "{\"resourceId\":\"part-2\",\"kind\":\"managed-message-part\"}]}");
         when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Optional.of(terminal));
         when(fixture.records.readRecordResource(eq("tenant"), eq("session"), any()))
-                .thenReturn(json.readTree("{\"info\":{\"originalTokenCount\":200,"
-                        + "\"newTokenCount\":80,\"originalTokenCountIsEstimated\":false,"
-                        + "\"newTokenCountIsEstimated\":true,\"warning\":\"shortened\"}}"));
+                .thenReturn(manifest);
+        when(fixture.records.readCommittedResource(eq("tenant"), eq("session"), any()))
+                .thenAnswer(invocation -> {
+                    JsonNode ref = invocation.getArgument(2);
+                    String id = ref.path("resourceId").asText();
+                    return switch (id) {
+                        case "candidate-chunks" -> new StoredResource(id, "managed-message-chunks",
+                                1, 1, "d", new byte[] {1});
+                        case "part-1" -> new StoredResource(id, "managed-message-part",
+                                1, first.length, "d", first);
+                        case "part-2" -> new StoredResource(id, "managed-message-part",
+                                1, second.length, "d", second);
+                        default -> throw new IllegalStateException("unexpected resource " + id);
+                    };
+                });
         when(fixture.store.settleContextCompression(eq(fixture.operation), anyString(),
-                eq("compressed"), eq(42L), eq(null))).thenReturn(true);
+                eq("compressed"), eq(43L), eq(null), any())).thenReturn(true);
         fixture.coordinator.dispatch("tenant", "session", "operation");
         ArgumentCaptor<Map<String, Object>> meta = ArgumentCaptor.forClass(Map.class);
-        verify(fixture.store).recordContextCompacted(eq("tenant"), eq("session"), eq(42L), meta.capture());
+        verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
+                eq("compressed"), eq(43L), eq(null), meta.capture());
         assertThat(meta.getValue())
                 .containsEntry("phase", "done")
                 .containsEntry("originalTokenCount", 200L)

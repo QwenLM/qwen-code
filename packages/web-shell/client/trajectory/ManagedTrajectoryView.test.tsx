@@ -517,6 +517,55 @@ describe('ManagedTrajectoryView', () => {
     expect(container.textContent).toContain('Context compressed (200 -> ~80).');
   });
 
+  it('retries until the compaction projection covers the live event', async () => {
+    const events = [...HISTORY_EVENTS];
+    let pushed = false;
+    let readsAfterPush = 0;
+    const { provider, getTranscript, streams } = stubProvider(events);
+    const compaction = event(
+      4,
+      'context_compacted',
+      {
+        itemId: 'context_compaction_42',
+        compactionRevision: 42,
+        contextCompression: {
+          phase: 'done',
+          originalTokenCount: 200,
+          newTokenCount: 80,
+          originalTokenCountIsEstimated: false,
+          newTokenCountIsEstimated: true,
+        },
+      },
+      6000,
+    );
+    getTranscript.mockImplementation(async () => {
+      if (!pushed) return { events, lastEventId: 3, history: 'items' };
+      readsAfterPush += 1;
+      if (readsAfterPush === 1)
+        return { events, lastEventId: 3, history: 'items' };
+      return {
+        events: [...events, compaction],
+        lastEventId: 4,
+        history: 'items',
+      };
+    });
+    const container = await render(provider);
+    await flush();
+    const before = getTranscript.mock.calls.length;
+    await act(async () => {
+      pushed = true;
+      streams[0]!.established();
+      streams[0]!.push(compaction);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    await flush();
+    await flush();
+    expect(getTranscript.mock.calls.length).toBeGreaterThan(before + 1);
+    expect(container.textContent).toContain('Context compressed (200 -> ~80).');
+  });
+
   it('drops frames for another session', async () => {
     const { provider, streams } = stubProvider(HISTORY_EVENTS);
     const container = await render(provider);
