@@ -3,7 +3,7 @@
 import { act, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { I18nProvider, getTranslator } from '../../i18n';
+import { I18nProvider, getTranslator, loadLanguage } from '../../i18n';
 
 const {
   connection,
@@ -785,6 +785,62 @@ it.each([
     expect(prompt.startsWith('1. Which cache backend?')).toBe(true);
     expect(prompt).toContain('ASD-STE100');
     expect(prompt).toContain('.qwen/tmp/');
+  },
+);
+
+it.each([
+  [
+    'en',
+    'Files under .qwen/tmp/ are not registered as session artifacts automatically',
+    'call the record_artifact tool with a short title, kind html, and workspacePath set to the saved file',
+    'Finally reply with the file path',
+  ],
+  [
+    'zh-CN',
+    '.qwen/tmp/ 下的文件不会自动登记为会话产物',
+    '调用 record_artifact 工具（title 为简短标题，kind 为 html，workspacePath 为已保存的文件）',
+    '最后回复文件路径',
+  ],
+  [
+    'ru',
+    'Файлы в .qwen/tmp/ не регистрируются автоматически',
+    'вызови инструмент record_artifact',
+    'Затем укажи в ответе путь',
+  ],
+  [
+    'zh-TW',
+    '.qwen/tmp/ 下的檔案不會自動登錄',
+    '呼叫 record_artifact 工具',
+    '最後回覆檔案路徑',
+  ],
+  [
+    'ar',
+    'لا تُسجّل الملفات ضمن .qwen/tmp/ تلقائيًا',
+    'استدعِ أداة record_artifact',
+    'أخيرًا ردّ بمساره',
+  ],
+] as const)(
+  'details prompt tells the child to record the saved file as an artifact (%s)',
+  async (language, autoRecordNote, recordStep, replyStep) => {
+    // #16962: the mandated output location .qwen/tmp/ is skipped by the
+    // write_file auto artifact recording (dot directory), so the page never
+    // surfaces as a turn-output card with a Preview action unless the child
+    // records it explicitly. Pin the note plus the record step before the
+    // final reply in every locale.
+    await loadLanguage(language);
+    const prompt = getTranslator(language)('askUser.detailsPrompt', {
+      questions: '1. Which cache backend?',
+    });
+    expect(prompt).toContain(autoRecordNote);
+    expect(prompt).toContain(recordStep);
+    const instruction = prompt.slice(
+      prompt.indexOf(recordStep),
+      prompt.indexOf(replyStep),
+    );
+    for (const field of ['title', 'kind', 'html', 'workspacePath']) {
+      expect(instruction).toContain(field);
+    }
+    expect(prompt.indexOf(recordStep)).toBeLessThan(prompt.indexOf(replyStep));
   },
 );
 
