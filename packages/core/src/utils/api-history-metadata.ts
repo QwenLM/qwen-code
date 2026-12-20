@@ -7,12 +7,28 @@
 import type { Content } from '@google/genai';
 
 const API_HISTORY_PROMPT_ID = Symbol('apiHistoryPromptId');
+const INHERITED_SIDE_TASK_PROMPT = Symbol('inheritedSideTaskPrompt');
 const DIRECTORY_CONTEXT = Symbol('directoryContext');
+const DELIVERED_NOTIFICATION_TURN = Symbol('deliveredNotificationTurn');
 
 type IdentifiedContent = Content & {
   [API_HISTORY_PROMPT_ID]?: string;
+  [INHERITED_SIDE_TASK_PROMPT]?: boolean;
   [DIRECTORY_CONTEXT]?: boolean;
+  [DELIVERED_NOTIFICATION_TURN]?: boolean;
 };
+
+export function markInheritedSideTaskPrompt(content: Content): void {
+  (content as IdentifiedContent)[INHERITED_SIDE_TASK_PROMPT] = true;
+}
+
+export function clearInheritedSideTaskPrompt(content: Content): void {
+  delete (content as IdentifiedContent)[INHERITED_SIDE_TASK_PROMPT];
+}
+
+export function isInheritedSideTaskPrompt(content: Content): boolean {
+  return (content as IdentifiedContent)[INHERITED_SIDE_TASK_PROMPT] === true;
+}
 
 export function markApiHistoryDirectoryContext(content: Content): Content {
   (content as IdentifiedContent)[DIRECTORY_CONTEXT] = true;
@@ -29,6 +45,22 @@ export function isApiHistoryDirectoryContext(content: Content): boolean {
     (content as IdentifiedContent)[DIRECTORY_CONTEXT] === true &&
     content.parts?.every((part) => typeof part.text === 'string') === true &&
     getApiHistoryPromptId(content) === undefined
+  );
+}
+
+export function markApiHistoryDeliveredNotificationTurn(
+  content: Content,
+): Content {
+  (content as IdentifiedContent)[DELIVERED_NOTIFICATION_TURN] = true;
+  return content;
+}
+
+export function isApiHistoryDeliveredNotificationTurn(
+  content: Content,
+): boolean {
+  return (
+    content.role === 'user' &&
+    (content as IdentifiedContent)[DELIVERED_NOTIFICATION_TURN] === true
   );
 }
 

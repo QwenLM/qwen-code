@@ -12,7 +12,12 @@ import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import { setBoundedLru, statSigAsync, touchLru } from '../stat-cache-utils.js';
 
-export const GIT_IGNORED_CACHE_TTL_MS = 10_000;
+/**
+ * Hard ceiling before a fingerprint-validated `check-ignore` bucket is
+ * re-probed even when all repo, config-graph, index, `HEAD`, and ancestor
+ * `.gitignore` signatures match (aligned with `AUTOFIX_PR_WATCHES_CACHE_TTL_MS`).
+ */
+export const GIT_IGNORED_CACHE_TTL_MS = 300_000;
 
 const MAX_REPO_CACHE_ENTRIES = 64;
 const MAX_CACHED_PATHS_PER_REPO = 1_024;
@@ -46,12 +51,20 @@ interface CachedGitConfigGraph {
   excludesPaths: string[];
 }
 
+interface InFlightIgnoreProbe {
+  controller: AbortController;
+  waiters: number;
+  promise: Promise<{ ignored: string[]; complete: boolean }>;
+}
+
 const gitIgnoredCache = new Map<string, RepoIgnoreCacheBucket>();
 const gitConfigGraphCache = new Map<string, CachedGitConfigGraph>();
+const inFlightGitIgnoreProbes = new Map<string, InFlightIgnoreProbe>();
 
 export function clearGitIgnoredCacheForTesting(): void {
   gitIgnoredCache.clear();
   gitConfigGraphCache.clear();
+  inFlightGitIgnoreProbes.clear();
 }
 
 export function isGitIgnorePaths(value: unknown): value is string[] {
@@ -759,6 +772,82 @@ function createLocalGitIgnoreQuery(
     });
 }
 
+async function runCoalescedGitIgnoreProbe(
+  probeKey: string,
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  sortedMisses: readonly string[],
+  requestSignal: AbortSignal,
+): Promise<{ ignored: string[]; complete: boolean }> {
+  if (requestSignal.aborted) {
+    return { ignored: [], complete: false };
+  }
+  let entry = inFlightGitIgnoreProbes.get(probeKey);
+  if (!entry) {
+    const controller = new AbortController();
+    const sharedSignal = AbortSignal.any([
+      AbortSignal.timeout(5_000),
+      controller.signal,
+    ]);
+    const sharedQuery = createLocalGitIgnoreQuery(cwd, env, sharedSignal);
+    const created: InFlightIgnoreProbe = {
+      controller,
+      waiters: 0,
+      promise: collectGitIgnoredPathsWithStatus(
+        sortedMisses,
+        sharedQuery,
+        sharedSignal,
+      ).finally(() => {
+        if (inFlightGitIgnoreProbes.get(probeKey) === created) {
+          inFlightGitIgnoreProbes.delete(probeKey);
+        }
+      }),
+    };
+    // Prevent unhandled rejections if all callers abort before settlement.
+    void created.promise.catch(() => {});
+    inFlightGitIgnoreProbes.set(probeKey, created);
+    entry = created;
+  }
+
+  entry.waiters += 1;
+  return await new Promise<{ ignored: string[]; complete: boolean }>(
+    (resolve, reject) => {
+      let done = false;
+      const release = (aborted: boolean) => {
+        if (done) return;
+        done = true;
+        requestSignal.removeEventListener('abort', onAbort);
+        entry.waiters -= 1;
+        if (aborted && entry.waiters === 0) {
+          if (inFlightGitIgnoreProbes.get(probeKey) === entry) {
+            inFlightGitIgnoreProbes.delete(probeKey);
+          }
+          entry.controller.abort();
+        }
+      };
+      const onAbort = () => {
+        release(true);
+        resolve({ ignored: [], complete: false });
+      };
+      if (requestSignal.aborted) {
+        onAbort();
+        return;
+      }
+      requestSignal.addEventListener('abort', onAbort, { once: true });
+      entry.promise.then(
+        (result) => {
+          release(false);
+          resolve(result);
+        },
+        (error) => {
+          release(false);
+          reject(error);
+        },
+      );
+    },
+  );
+}
+
 export async function getGitIgnoredPaths(
   cwd: string,
   paths: readonly string[],
@@ -782,10 +871,10 @@ export async function getGitIgnoredPaths(
     }
   }
 
-  const query = createLocalGitIgnoreQuery(cwd, env, requestSignal);
   const dirs = await resolveGitDirsAsync(cwd);
   if (requestSignal.aborted) return [];
   if (!dirs) {
+    const query = createLocalGitIgnoreQuery(cwd, env, requestSignal);
     return collectGitIgnoredPaths(uniquePaths, query, requestSignal);
   }
 
@@ -796,6 +885,7 @@ export async function getGitIgnoredPaths(
   ]);
   if (requestSignal.aborted) return [];
   if (!repoFingerprint || !perPathSig) {
+    const query = createLocalGitIgnoreQuery(cwd, env, requestSignal);
     return collectGitIgnoredPaths(uniquePaths, query, requestSignal);
   }
 
@@ -836,8 +926,17 @@ export async function getGitIgnoredPaths(
     return uniquePaths.filter((p) => verdicts.get(p) === true);
   }
 
-  const { ignored: missIgnored, complete } =
-    await collectGitIgnoredPathsWithStatus(misses, query, requestSignal);
+  const sortedMisses = [...misses].sort();
+  const probeKey = `${bucketKey}\0${repoFingerprint}\0${sortedMisses
+    .map((p) => `${p}\0${perPathSig.get(p)!}`)
+    .join('\0')}`;
+  const { ignored: missIgnored, complete } = await runCoalescedGitIgnoreProbe(
+    probeKey,
+    cwd,
+    env,
+    sortedMisses,
+    requestSignal,
+  );
   const missIgnoredSet = new Set(missIgnored);
   for (const p of misses) {
     verdicts.set(p, missIgnoredSet.has(p));

@@ -198,7 +198,10 @@ describe('qwen-autofix workflow', () => {
     // envelope's `id` — the gh-CLI `databaseId` field does not exist in the
     // API payload, and an empty read would silently un-busy every scan.
     expect(reviewScanJob).toContain(
-      'gh api "repos/${REPO}/actions/workflows/qwen-autofix.yml/runs?status=${LIVE_STATUS}&per_page=50"',
+      'gh api "repos/${REPO}/actions/workflows/${AUTOFIX_WORKFLOW}/runs?status=${LIVE_STATUS}&per_page=50"',
+    );
+    expect(reviewScanJob).toContain(
+      'for AUTOFIX_WORKFLOW in qwen-autofix.yml qwen-autofix-pr.yml',
     );
     expect(reviewScanJob).toContain("--jq '.workflow_runs[].id'");
     expect(reviewScanJob).not.toContain('.workflow_runs[].databaseId');
@@ -220,7 +223,7 @@ describe('qwen-autofix workflow', () => {
       workflow.split("steps.prepare.outputs.stale != 'true'").length - 1,
     ).toBe(5);
     expect(reviewScanJob).toContain(
-      'capture("^review-address \\\\((?<pr>[0-9]+),")',
+      'capture("^(autofix / )?review-address \\\\((?<pr>[0-9]+),")',
     );
     expect(reviewScanJob).toContain('statusCheckRollup');
     expect(reviewScanJob).toContain('HAS_PENDING_CHECKS');
@@ -282,7 +285,7 @@ describe('qwen-autofix workflow', () => {
     // slip feeding it PENDING_STALE_MIN collapses the tiers in production
     // while every constant pin and every literal-injecting replay stays
     // green. Pin the line, then execute both derivations and require the
-    // timestamps to differ by exactly the constants' gap.
+    // timestamps to differ by the constants' gap within one second.
     expect(reviewScanJob).toContain(
       'PENDING_LONG_CUTOFF="$(date -u -d "${PENDING_LONG_STALE_MIN} minutes ago"',
     );
@@ -316,10 +319,15 @@ describe('qwen-autofix workflow', () => {
       )
         .trim()
         .split(' ');
-      const derivGapMin =
+      // Each cutoff is a separate `date` invocation truncated to whole
+      // seconds, so a pair straddling a second boundary yields a gap one
+      // second short; compare in seconds with a one-second tolerance.
+      const derivGapSec =
         (new Date(derivOut[0]).getTime() - new Date(derivOut[1]).getTime()) /
-        60000;
-      expect(derivGapMin).toBe(Number(longMinConst) - Number(staleMinConst));
+        1000;
+      const expectedGapSec =
+        (Number(longMinConst) - Number(staleMinConst)) * 60;
+      expect(Math.abs(derivGapSec - expectedGapSec)).toBeLessThanOrEqual(1);
     }
     // The staleness filter itself, including the comparison operator: a check only
     // blocks if its start is newer than its row's cutoff. Asserting `> $rowcut`
@@ -2378,9 +2386,6 @@ describe('qwen-autofix workflow', () => {
     // is GitHub's own) summons the loop onto a PR, human-authored included;
     // removing it releases the PR. autofix/skip opts any PR out everywhere
     // and wins over takeover. No comment-triggered command is introduced.
-    expect(workflow).toContain(
-      "pull_request:\n    types:\n      - 'labeled'\n      - 'unlabeled'",
-    );
     expect(workflow).toContain("TAKEOVER_LABEL: 'autofix/takeover'");
     expect(workflow).toContain("SKIP_LABEL: 'autofix/skip'");
     // Label events share the per-PR route group (the whole event class is

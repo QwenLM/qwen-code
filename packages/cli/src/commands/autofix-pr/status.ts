@@ -32,7 +32,6 @@ import {
   currentSessionId,
   isRegularFile,
   isRegularFileAsync,
-  MAX_PUSHES,
   readGateCursor,
   readGateCursorAsync,
   readState,
@@ -44,9 +43,15 @@ import {
   vouchedScanRootsAsync,
   type AutofixPrGateCursor,
   type AutofixPrSavedWatchOptions,
+  type AutofixPrState,
   type AutofixPrWatchOptions,
   type NeedsHumanItem,
 } from './state.js';
+import {
+  loadWatchProfile,
+  resolveEffectiveMaxPushes,
+  userWatchProfileSettingsPath,
+} from './watch-profile.js';
 import {
   fixInFlight,
   fixSnapshotPath,
@@ -88,12 +93,16 @@ export interface WatchStatus {
   lastWatch?: AutofixPrSavedWatchOptions;
   /** A `cleanup` that kept the worktree ended the watch: when and why. */
   ended: { at: string; reason: string } | null;
+  activity?: AutofixPrState['activity'];
   needsHuman: NeedsHumanItem[];
   worktreePath: string;
   worktreeExists: boolean;
   /** `prepare --in-place`: the watch fixes in the user's own checkout
    * (`worktreePath`), so `worktreeWork` is what that checkout holds. */
   inPlace: boolean;
+  /** `prepare --autonomous`: set when autonomous execution is active. */
+  autonomous?: true;
+  strict?: boolean;
   /** Every git directory a command in the worktree reads — its own and
    * each checked-out submodule's — is one the clone keeps, outside the
    * worktree; read from the files (Section 6.12 of the design). */
@@ -346,6 +355,7 @@ export function runStatus(args: {
     now: new Date(now).toISOString(),
     watches: [],
   };
+  const profile = loadWatchProfile();
   for (const pr of numbers) {
     const root = rootByPr.get(pr)!;
     const paths = autofixPrPaths(root, pr);
@@ -376,7 +386,7 @@ export function runStatus(args: {
         pushTarget: state.pushTarget,
         headSha: state.lastKnownHeadSha,
         pushes: state.pushCount ?? 0,
-        maxPushes: MAX_PUSHES,
+        maxPushes: resolveEffectiveMaxPushes(state, profile),
         session: state.sessionId,
         preparedAt: state.preparedAt ?? null,
         thisSession: state.sessionId === session,
@@ -393,6 +403,7 @@ export function runStatus(args: {
         watch: state.watch ?? null,
         ...(state.lastWatch ? { lastWatch: state.lastWatch } : {}),
         ended: state.ended ?? null,
+        ...(state.activity ? { activity: state.activity } : {}),
         needsHuman: state.needsHuman ?? [],
         // The recorded path goes stale when the clone moves; this one does
         // not — except an in-place watch's, which is the user's checkout
@@ -400,6 +411,8 @@ export function runStatus(args: {
         worktreePath: watchPaths.worktreePath,
         worktreeExists: existsSync(watchPaths.worktreePath),
         inPlace: state.inPlace === true,
+        ...(state.autonomous === true ? { autonomous: true as const } : {}),
+        ...(state.strict === true ? { strict: true } : {}),
         // Trust is anchored to the genuine clone recorded for the watch, never
         // to a discovered worktree whose `.git` a round's code could rewrite.
         // Only asked when git checks run — the daemon's `git: false` listing
@@ -561,6 +574,8 @@ export async function runStatusAsync(args: {
     watches: [],
   };
   const watchTimeInputs: WatchTimeInputs[] = [];
+  const profile = loadWatchProfile();
+  await recordSig(userWatchProfileSettingsPath(), true);
 
   for (const pr of numbers) {
     const root = rootByPr.get(pr)!;
@@ -620,7 +635,7 @@ export async function runStatusAsync(args: {
         pushTarget: state.pushTarget,
         headSha: state.lastKnownHeadSha,
         pushes: state.pushCount ?? 0,
-        maxPushes: MAX_PUSHES,
+        maxPushes: resolveEffectiveMaxPushes(state, profile),
         session: state.sessionId,
         preparedAt: state.preparedAt ?? null,
         thisSession: state.sessionId === session,
@@ -633,10 +648,13 @@ export async function runStatusAsync(args: {
         watch: state.watch ?? null,
         ...(state.lastWatch ? { lastWatch: state.lastWatch } : {}),
         ended: state.ended ?? null,
+        ...(state.activity ? { activity: state.activity } : {}),
         needsHuman: state.needsHuman ?? [],
         worktreePath: watchPaths.worktreePath,
         worktreeExists,
         inPlace: state.inPlace === true,
+        ...(state.autonomous === true ? { autonomous: true as const } : {}),
+        ...(state.strict === true ? { strict: true } : {}),
         gitTrusted: false,
         worktreeWork: null,
         fix: fixMarker

@@ -5,7 +5,7 @@
  */
 
 import type { WebSocket } from 'ws';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type {
   DeliveryResult,
   TransportCloseReason,

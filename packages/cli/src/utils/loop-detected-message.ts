@@ -31,6 +31,8 @@ export function describeLoopStop(
       const limit = stop.toolCallLimit;
       return `the turn reached the per-turn tool-call limit set by \`model.maxToolCallsPerTurn\`${limit !== undefined ? ` (${limit})` : ''}`;
     }
+    case LoopType.EMPTY_TASK_LIST_LOOP:
+      return 'task_list repeatedly returned an empty task list with no other progress';
     default:
       return undefined;
   }

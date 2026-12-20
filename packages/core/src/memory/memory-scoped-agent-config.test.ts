@@ -17,6 +17,7 @@ import {
   type MemoryScopedAgentConfigOptions,
 } from './memory-scoped-agent-config.js';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME as ARCHIVE,
   AUTO_MEMORY_PINNED_DIRNAME as PINNED,
   clearAutoMemoryRootCache,
   getAutoMemoryRoot,
@@ -208,6 +209,55 @@ describe('createMemoryScopedAgentConfig', () => {
     denyRuleIs(pm, EDIT, pinnedFile, readOnly('edit'));
     denyRuleIs(pm, EDIT, aliasFile, readOnly('edit'));
     denyRuleIs(pm, WRITE_FILE, pinnedNew, readOnly('write_file'));
+  });
+
+  it('protects project and user archive directories and aliases while leaving nested archive paths writable', async () => {
+    const archiveDir = projMem(ARCHIVE);
+    const archiveFile = path.join(archiveDir, 'retired.md');
+    const archiveAlias = projMem('project', `${ARCHIVE}-alias`);
+    const userArchiveFile = userMem(ARCHIVE, 'old-pref.md');
+    await fs.mkdir(archiveDir, { recursive: true });
+    await fs.writeFile(archiveFile, 'retired project note');
+    await fs.symlink(archiveDir, archiveAlias);
+    await fs.mkdir(path.dirname(userArchiveFile), { recursive: true });
+    await fs.writeFile(userArchiveFile, 'retired user note');
+
+    const pm = scopedPm();
+
+    await evalIs(pm, EDIT, archiveFile, 'deny');
+    await evalIs(pm, WRITE_FILE, path.join(archiveDir, 'new.md'), 'deny');
+    await evalIs(
+      pm,
+      WRITE_FILE,
+      projMem(ARCHIVE.toUpperCase(), 'retired.md'),
+      'deny',
+    );
+    await evalIs(pm, EDIT, path.join(archiveAlias, 'retired.md'), 'deny');
+    await evalIs(pm, EDIT, userArchiveFile, 'deny');
+    await evalIs(
+      pm,
+      WRITE_FILE,
+      projMem(`${ARCHIVE}-notes`, 'ordinary.md'),
+      'allow',
+    );
+    await evalIs(
+      pm,
+      WRITE_FILE,
+      projMem('project', ARCHIVE, 'notes.md'),
+      'allow',
+    );
+    denyRuleIs(
+      pm,
+      EDIT,
+      archiveFile,
+      'ManagedAutoMemory(edit: archived memory is read-only)',
+    );
+    denyRuleIs(
+      pm,
+      WRITE_FILE,
+      path.join(archiveDir, 'new.md'),
+      'ManagedAutoMemory(write_file: archived memory is read-only)',
+    );
   });
 
   it('protects user pinned memory when user memory is included', async () => {

@@ -86,6 +86,7 @@ export function useContextualTips({
       thresholds: computeThresholds(
         contextWindowSize,
         config.getAutoCompactThreshold(),
+        config.autoCompactTokenLimit,
       ),
     };
 
