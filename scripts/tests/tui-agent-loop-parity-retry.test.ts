@@ -11,9 +11,9 @@ import { getWorkflowJob, getWorkflowStep } from './workflow-helpers.js';
 
 const root = resolve(import.meta.dirname, '../..');
 
-// The TUI parity suite runs two TUI sessions per scenario in the required
-// no-AK lane. A green run cannot show whether a stall would be retried, so this
-// pin keeps the integration root's `retry: 2` from tripling one.
+// The TUI parity suite runs a TUI session per scenario in the required no-AK
+// lane. A green run cannot show whether a stall would be retried, so this pin
+// keeps the integration root's `retry: 2` from tripling one.
 const source = readFileSync(
   join(root, 'integration-tests/interactive/tui-agent-loop-parity.test.ts'),
   'utf8',

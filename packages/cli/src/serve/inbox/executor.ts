@@ -20,6 +20,8 @@ export interface InboxActionCandidate {
   sessionId: string;
   eventId: string;
   eventVersion: string;
+  /** Additional sibling events consolidated into this action; all must remain current on execute. */
+  mergedEvents?: ReadonlyArray<{ eventId: string; eventVersion: string }>;
   playbookId?: string;
   promptText?: string;
   /** Optional PR watch key (from `prWatchKey`) for PR-scoped watch collision checks. */
@@ -91,6 +93,26 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
     promptText: string,
     idempotencyKey: string,
   ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * Optional session-scoped model switch invoked before `dispatchPrompt` when
+   * an explicit `modelServiceId` is passed on `execute()`. Must not persist
+   * workspace or global default model settings.
+   */
+  setSessionModel?: (
+    runtime: TRuntime,
+    sessionId: string,
+    modelServiceId: string,
+  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * Optional default repair model pool applicator invoked before
+   * `dispatchPrompt` when `execute()` omits `modelServiceId`. Must return
+   * `{ ok: true }` (no-op when unconfigured) to proceed, or `{ ok: false, reason }`
+   * to fail closed without dispatching.
+   */
+  applyDefaultRepairModel?: (
+    runtime: TRuntime,
+    sessionId: string,
+  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Optional private audit persistence path (0600 atomic write). */
   auditFilePath?: string;
   now?: () => number;
@@ -102,6 +124,7 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
 export interface InboxExecuteRequest {
   actionIds: readonly string[];
   confirmed: boolean;
+  modelServiceId?: string;
 }
 
 export interface InboxActionExecutor {
@@ -188,6 +211,22 @@ function isValidId(value: unknown, disallowNul = false): value is string {
   );
 }
 
+function normalizeOptionalModelServiceId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    value.length > MAX_ID_LENGTH * 2 ||
+    /\p{Cc}/u.test(value)
+  ) {
+    throw new InboxExecutionError('Invalid modelServiceId', 400);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_ID_LENGTH) {
+    throw new InboxExecutionError('Invalid modelServiceId', 400);
+  }
+  return trimmed;
+}
+
 function makeTargetKey(workspaceId: string, sessionId: string): string {
   return `${workspaceId}\0${sessionId}`;
 }
@@ -247,12 +286,36 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
     throw new InboxExecutionError('Invalid action candidate metadata', 400);
   }
 
+  let mergedEvents:
+    | Array<{ eventId: string; eventVersion: string }>
+    | undefined;
+  if (candidate.mergedEvents !== undefined) {
+    if (
+      !Array.isArray(candidate.mergedEvents) ||
+      candidate.mergedEvents.length > 16
+    ) {
+      throw new InboxExecutionError('Invalid action candidate metadata', 400);
+    }
+    mergedEvents = candidate.mergedEvents.map((ref) => {
+      if (
+        !ref ||
+        typeof ref !== 'object' ||
+        !isValidId(ref.eventId) ||
+        !isValidId(ref.eventVersion)
+      ) {
+        throw new InboxExecutionError('Invalid action candidate metadata', 400);
+      }
+      return { eventId: ref.eventId, eventVersion: ref.eventVersion };
+    });
+  }
+
   const base = {
     actionId: candidate.actionId,
     workspaceId: candidate.workspaceId,
     sessionId: candidate.sessionId,
     eventId: candidate.eventId,
     eventVersion: candidate.eventVersion,
+    ...(mergedEvents && mergedEvents.length > 0 ? { mergedEvents } : {}),
     ...(candidate.playbookId !== undefined
       ? { playbookId: candidate.playbookId }
       : {}),
@@ -285,6 +348,9 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
 }
 
 function computeIdempotencyKey(candidate: StoredCandidate): string {
+  const mergedRefs = (candidate.mergedEvents ?? [])
+    .map((ref) => `${ref.eventId}@${ref.eventVersion}`)
+    .sort();
   const digest = createHash('sha256')
     .update(
       JSON.stringify([
@@ -293,6 +359,8 @@ function computeIdempotencyKey(candidate: StoredCandidate): string {
         candidate.eventId,
         candidate.eventVersion,
         candidate.playbookId ?? '',
+        candidate.kind === 'dispatch_playbook' ? candidate.promptText : '',
+        ...(mergedRefs.length > 0 ? [mergedRefs] : []),
       ]),
     )
     .digest('hex');
@@ -452,15 +520,34 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     }
     const excess = candidateMap.size - maxCandidates;
     if (excess <= 0) return;
-    const ordered = [...candidateMap.entries()].sort(
+    let newestIssuedAt = -Infinity;
+    for (const candidate of candidateMap.values()) {
+      if (candidate.issuedAt > newestIssuedAt) {
+        newestIssuedAt = candidate.issuedAt;
+      }
+    }
+    const older = [...candidateMap.entries()]
+      .filter(([, candidate]) => candidate.issuedAt < newestIssuedAt)
+      .sort((a, b) => a[1].issuedAt - b[1].issuedAt);
+    const deleteOlder = Math.min(excess, older.length);
+    for (let i = 0; i < deleteOlder; i++) {
+      candidateMap.delete(older[i][0]);
+    }
+    const hardCap = Math.max(maxCandidates * 4, 2000);
+    const hardExcess = candidateMap.size - hardCap;
+    if (hardExcess <= 0) return;
+    const allOrdered = [...candidateMap.entries()].sort(
       (a, b) => a[1].issuedAt - b[1].issuedAt,
     );
-    for (let i = 0; i < excess; i++) {
-      candidateMap.delete(ordered[i][0]);
+    for (let i = 0; i < hardExcess; i++) {
+      candidateMap.delete(allOrdered[i][0]);
     }
   }
 
-  async function executeOne(actionId: string): Promise<InboxAuditEntry> {
+  async function executeOne(
+    actionId: string,
+    modelServiceId?: string,
+  ): Promise<InboxAuditEntry> {
     const candidate = candidateMap.get(actionId);
     if (candidate) {
       candidateMap.delete(actionId);
@@ -506,13 +593,20 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         return finish('failed', 'Workspace unavailable or untrusted');
       }
 
-      let current = false;
+      let current = true;
       try {
-        current =
-          deps.isEventVersionCurrent(
-            candidate.eventId,
-            candidate.eventVersion,
-          ) === true;
+        const refs = [
+          { eventId: candidate.eventId, eventVersion: candidate.eventVersion },
+          ...(candidate.mergedEvents ?? []),
+        ];
+        for (const ref of refs) {
+          if (
+            deps.isEventVersionCurrent(ref.eventId, ref.eventVersion) !== true
+          ) {
+            current = false;
+            break;
+          }
+        }
       } catch {
         current = false;
       }
@@ -549,6 +643,50 @@ export function createInboxActionExecutor<TRuntime = unknown>(
               ? 'Active PR watch owns this session'
               : 'PR watch status unavailable',
           );
+        }
+
+        if (modelServiceId !== undefined) {
+          if (!deps.setSessionModel) {
+            return finish('failed', 'Session model switching is unavailable');
+          }
+          let switchOutcome: { ok: true } | { ok: false; reason: string };
+          try {
+            switchOutcome = await deps.setSessionModel(
+              runtime,
+              candidate.sessionId,
+              modelServiceId,
+            );
+          } catch {
+            return finish('failed', 'Failed to switch session model');
+          }
+          if (!switchOutcome.ok) {
+            return finish(
+              'failed',
+              sanitizeDetail(
+                switchOutcome.reason,
+                'Failed to switch session model',
+              ),
+            );
+          }
+        } else if (deps.applyDefaultRepairModel) {
+          let poolOutcome: { ok: true } | { ok: false; reason: string };
+          try {
+            poolOutcome = await deps.applyDefaultRepairModel(
+              runtime,
+              candidate.sessionId,
+            );
+          } catch {
+            return finish('failed', 'Failed to apply repair model');
+          }
+          if (!poolOutcome.ok) {
+            return finish(
+              'failed',
+              sanitizeDetail(
+                poolOutcome.reason,
+                'Failed to apply repair model',
+              ),
+            );
+          }
         }
       }
 
@@ -600,6 +738,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     async execute({
       actionIds,
       confirmed,
+      modelServiceId,
     }: InboxExecuteRequest): Promise<InboxAuditEntry[]> {
       if (confirmed !== true) {
         throw new InboxExecutionError(
@@ -616,6 +755,8 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           400,
         );
       }
+      const normalizedModelServiceId =
+        normalizeOptionalModelServiceId(modelServiceId);
       const uniqueActionIds: string[] = [];
       const seen = new Set<string>();
       for (const actionId of actionIds) {
@@ -627,7 +768,11 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           uniqueActionIds.push(actionId);
         }
       }
-      return Promise.all(uniqueActionIds.map(executeOne));
+      return Promise.all(
+        uniqueActionIds.map((actionId) =>
+          executeOne(actionId, normalizedModelServiceId),
+        ),
+      );
     },
 
     async undo(executionId: string): Promise<InboxAuditEntry> {

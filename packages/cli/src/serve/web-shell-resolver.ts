@@ -4,18 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { existsSync } from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-const BUNDLE_CHUNK_DIR = 'chunks';
-
-function resolveBundleDirFastPath(importMetaUrl: string): string {
-  const moduleDir = path.dirname(fileURLToPath(importMetaUrl));
-  return path.basename(moduleDir) === BUNDLE_CHUNK_DIR
-    ? path.dirname(moduleDir)
-    : moduleDir;
-}
 
 /**
  * Locate the built Web Shell assets directory (the one containing
@@ -28,10 +20,7 @@ export function resolveWebShellDir(): string | undefined {
     existsSync(path.join(dir, 'index.html')) &&
     existsSync(path.join(dir, 'assets'));
 
-  const bundled = path.join(
-    resolveBundleDirFastPath(import.meta.url),
-    'web-shell',
-  );
+  const bundled = path.join(resolveBundleDir(import.meta.url), 'web-shell');
   if (hasShell(bundled)) return bundled;
 
   let dir = selfDir;

@@ -169,7 +169,9 @@ public enum ManagedSchemaProjection {
                     + "last_sequence, event_count, events_digest, previous_commit_digest, commit_digest, "
                     + "writer_generation, writer_id, writer_token_hash, activation_epoch, "
                     + "latest_checkpoint_resource_id, record_encoding, record_bytes, byte_length, "
-                    + "record_digest, activation_lease_until, activation_renewal_seq, is_activation_record, gmt_create"),
+                    + "record_digest, activation_id, activation_event_epoch, activation_worker_id, "
+                    + "activation_initial_renewal_seq, activation_initial_expires_at, "
+                    + "activation_lease_until, activation_renewal_seq, is_activation_record, gmt_create"),
     SESSION_RECORD(
             "tenant_id, workspace_id, session_id, domain, "
                     + "record_id, operation_id, revision, record_resource_id, task_kind, task_state, "

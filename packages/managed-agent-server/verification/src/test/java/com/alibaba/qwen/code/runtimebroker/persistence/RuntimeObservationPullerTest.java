@@ -13,10 +13,12 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcRuntimeStageStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.HarnessSessionResolver;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeMountOperation.Mode;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import javax.sql.DataSource;
 import org.springframework.jdbc.core.ConnectionCallback;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -147,6 +149,34 @@ class RuntimeObservationPullerTest {
         if (workerServer != null) {
             workerServer.stop(0);
         }
+    }
+
+    @Test
+    void coldBrokerKeepsTerminalReleaseRecoveryDistinctFromReleaseInProgress() {
+        var first = newBroker("first");
+        var second = newBroker("second");
+        first.acquire(harnessSessionId, runtimeSessionId, "bootstrap", null, "original-claim")
+                .toCompletableFuture().join();
+        var ready = runtimeSessionRepo.findById(scope, runtimeSessionId);
+        var releasing = runtimeSessionRepo.compareAndSet(ready,
+                ready.withState(RuntimeSessionRecord.State.RELEASING, Instant.now()));
+        assertThat(releasing).isNotNull();
+        assertThatThrownBy(() -> second.releaseMount(harnessSessionId, runtimeSessionId, "original-claim", null)
+                .toCompletableFuture().join()).cause().isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo("runtime_session_not_ready");
+                });
+
+        var released = runtimeSessionRepo.compareAndSet(releasing,
+                releasing.withState(RuntimeSessionRecord.State.RELEASED, Instant.now()));
+        assertThat(released).isNotNull();
+        assertThatThrownBy(() -> second.releaseMount(harnessSessionId, runtimeSessionId, "original-claim", null)
+                .toCompletableFuture().join()).cause().isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(503);
+                    assertThat(error.getCode()).isEqualTo("runtime_reconciliation_required");
+                });
+        assertThatThrownBy(() -> second.releaseMount(harnessSessionId, runtimeSessionId, "stale-claim", null)
+                .toCompletableFuture().join()).hasRootCauseMessage("Mount claim was superseded by a later acquire");
     }
 
     @Test

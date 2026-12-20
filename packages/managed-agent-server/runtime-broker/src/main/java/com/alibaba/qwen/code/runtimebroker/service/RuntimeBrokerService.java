@@ -1548,7 +1548,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                 }
                 requireLifecycleRelease(binding.getRequest(), saved.getSession(), authority);
                 sessionRepository.mountOperations().requireClaim(saved, mountClaimId);
-                return observationCoordinator.requireOrAdoptReadySession(harnessId, runtimeId);
+                return observationCoordinator.requireOrAdoptClaimedMount(harnessId, runtimeId);
             }).exceptionallyCompose(error -> {
                 Throwable cause = unwrap(error);
                 return cause instanceof RuntimeBrokerException e && "runtime_session_not_found".equals(e.getCode())

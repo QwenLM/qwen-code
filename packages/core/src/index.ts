@@ -569,6 +569,7 @@ export * from './services/worktreeSessionService.js';
 export * from './services/worktree-snapshot-service.js';
 export * from './services/session-pr-service.js';
 export * from './services/session-goal-sidecar.js';
+export * from './services/session-followup-sidecar.js';
 export {
   stripTerminalControlSequences,
   stripDisplayControlChars,

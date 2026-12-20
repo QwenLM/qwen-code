@@ -321,6 +321,7 @@ class ContextInstallationFaultGateTest {
         // The adopted worker still holds the installation: with the context
         // directory moved away, only a replay of it succeeds.
         Path away = moveContextAway();
+        rig.awaitMountOperationLapse(SESSION);
         second.acquire(HARNESS, SESSION).requireOk();
 
         // The worker is re-proved before reuse.

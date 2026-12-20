@@ -229,6 +229,36 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
   const streamMock = () =>
     vi.mocked(mockContentGenerator.generateContentStream);
 
+  it('offers the transcript only when the search tool is registered', async () => {
+    const path = '/chat/current.jsonl';
+    const recorder = { getExistingTranscriptPath: async () => path };
+    chat = new LlmChat(
+      mockConfig,
+      {},
+      [],
+      recorder as unknown as ConstructorParameters<typeof LlmChat>[3],
+    );
+    const names = ['read_file'];
+    vi.mocked(mockConfig.getToolRegistry).mockReturnValue({
+      getAllToolNames: () => names,
+    } as ReturnType<Config['getToolRegistry']>);
+    const compress = vi
+      .spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValue({
+        newHistory: null,
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 100,
+          compressionStatus: CompressionStatus.NOOP,
+        },
+      });
+    await chat.tryCompress('test', true);
+    const resolve = compress.mock.calls[0][1].getExistingTranscriptPath!;
+    await expect(resolve()).resolves.toBeUndefined();
+    names.push('grep_search');
+    await expect(resolve()).resolves.toBe(path);
+  });
+
   it('warns, folds one stalled sequence and stops continued sliding reads on successful replies', async () => {
     const checkpoint = vi.fn().mockResolvedValue(undefined);
     chat.setCompressionObserver(checkpoint);
@@ -505,7 +535,7 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     expect(compressSpy).toHaveBeenCalledTimes(2);
   });
 
-  it('only fires completion effects after the entire recovery turn fits', async () => {
+  function mockRecoverySummary(summary: string) {
     const postCompact = vi.fn();
     const invalidate = vi.fn();
     vi.mocked(mockConfig.getHookSystem).mockReturnValue({
@@ -515,11 +545,64 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     vi.mocked(mockConfig.getMemoryManager).mockReturnValue({
       invalidatePendingExtract: invalidate,
     } as unknown as ReturnType<Config['getMemoryManager']>);
+    const generateText = vi.fn().mockResolvedValue({
+      text: `<state_snapshot>${summary}</state_snapshot>`,
+    });
     vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
-      generateText: vi.fn().mockResolvedValue({
-        text: '<state_snapshot>Job finished.</state_snapshot>',
-      }),
+      generateText,
     } as unknown as ReturnType<Config['getBaseLlmClient']>);
+    return { postCompact, invalidate, generateText };
+  }
+
+  it.each([
+    {
+      source: 'the provider-reported prompt remainder',
+      contextWindowSize: 128_000,
+      summary: 'Job finished.',
+      error: `${REPETITIVE_ERROR_TEXT} maximum context length is 256000 tokens, requested 127900 tokens`,
+    },
+    {
+      source: 'the original request overhead',
+      contextWindowSize: 32_768,
+      summary: 's'.repeat(32_000),
+      lastPromptTokens: 26_000,
+      error: REPETITIVE_ERROR_TEXT,
+    },
+  ])(
+    'rejects the recovery turn before retry or completion effects when it overflows with $source',
+    async ({ contextWindowSize, summary, lastPromptTokens, error }) => {
+      const { postCompact, invalidate, generateText } =
+        mockRecoverySummary(summary);
+      vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
+        ...mockConfig.getContentGeneratorConfig(),
+        contextWindowSize,
+      });
+      chat.setHistory([
+        userText('Monitor job demo'),
+        { role: 'model', parts: [{ text: 'Finished polling job demo.' }] },
+      ]);
+      if (lastPromptTokens) chat.setLastPromptTokenCount(lastPromptTokens);
+      streamMock().mockRejectedValueOnce(
+        Object.assign(new Error(error), { status: 400 }),
+      );
+
+      const stream = await chat.sendMessageStream(
+        'qwen3.7-plus',
+        { message: 'go' },
+        'retry-budget',
+      );
+      await expect(collect(stream)).rejects.toThrow(
+        /Automatic session compaction did not recover the session/,
+      );
+      expect(generateText).toHaveBeenCalledTimes(1);
+      expect(streamMock()).toHaveBeenCalledTimes(1);
+      expect(postCompact).not.toHaveBeenCalled();
+      expect(invalidate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('only fires completion effects after the entire recovery turn fits', async () => {
+    const { postCompact, invalidate } = mockRecoverySummary('Job finished.');
     chat.setHistory(buildPollingHistory());
     const before = chat.getHistory();
     const compress = (text: string) =>
