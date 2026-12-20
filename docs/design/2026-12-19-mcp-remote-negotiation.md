@@ -78,7 +78,7 @@ The helper does not fall back on:
 
 - the transport fields point at the transport in use;
 - the status goes from connecting to connected without passing through disconnected, because a failed probe calls neither `onerror` nor `onclose`;
-- an attempt that `disconnect()` or a newer `connect()` superseded makes no second attempt; a counter of connect attempts tells them apart. The check runs again after the fresh transport is created, because creating an OAuth transport can refresh a token.
+- an attempt that `disconnect()` or a newer `connect()` superseded makes no second attempt; a counter of connect attempts tells them apart. The check runs again after the fresh transport is created, because creating an OAuth transport can refresh a token. When such an attempt fails, it leaves the shared state of the newer connection alone: its status, instructions, workspace-roots listener and recorded error.
 
 `qwen mcp list` keeps its 10 s window for both attempts.
 
@@ -156,9 +156,10 @@ Unit tests:
 - **Scope:** `httpUrl` with `"auto"` negotiates with a 2.5 s probe on the default budget and 5 s on a large one; `url`, TCP, SDK servers and the default stay on `legacy`; a configuration with both `httpUrl` and `command` follows `httpUrl`.
 - **Fallback:** the real SDK client against loopback HTTP servers.
   - A probe timeout, HTTP 500, an HTML page and a dropped connection connect with the 2025 handshake.
-  - 401 fails without a second attempt. (The spike showed that the OAuth requirement is recorded.)
+  - 401 and 403 fail without a second attempt. (The spike showed that the OAuth requirement is recorded.)
   - A slow `initialize` after the SDK chose the 2025 handshake fails without a second attempt.
   - `disconnect()` or a newer `connect()` during the probe, or while the fresh transport is created, makes no second attempt.
+  - A replaced attempt that fails after a newer `connect()` succeeded leaves that connection connected, with its instructions, its roots listener and no recorded error.
   - The statuses are exactly connecting, connected.
   - The exported `connectToMcpServer()` falls back too.
 - **Listen module (fake timers):** reopening after `remote` and `graceful`; the refresh after reopening; stopping on a refusal; three failures mark the connection lost; the waits and their reset; stopping cancels a pending reopen and closes a stream that opens afterwards; nothing happens while inactive.

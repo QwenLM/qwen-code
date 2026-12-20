@@ -87,6 +87,7 @@ async function startServer(discover: 'answer' | 'silent') {
             protocolVersion: message.params?.protocolVersion,
             capabilities: { tools: {} },
             serverInfo: { name: 'remote', version: '1.0.0' },
+            instructions: 'remote instructions',
           },
         });
       case 'subscriptions/listen':
@@ -145,14 +146,18 @@ async function startServer(discover: 'answer' | 'silent') {
   };
 }
 
-function newClient(url: string, config: Partial<MCPServerConfig> = {}) {
+function newClient(
+  url: string,
+  config: Partial<MCPServerConfig> = {},
+  context: WorkspaceContext = workspaceContext,
+) {
   const serverName = `remote-negotiation-${serverCount++}`;
   const client = new McpClient(
     serverName,
     { httpUrl: url, versionNegotiation: 'auto', ...config } as MCPServerConfig,
     {} as ToolRegistry,
     {} as PromptRegistry,
-    workspaceContext,
+    context,
     false,
   );
   cleanups.push(async () => {
@@ -272,6 +277,52 @@ describe('McpClient with a remote server that opts into negotiation', () => {
     await current;
     expect(server.count('initialize')).toBe(1);
     expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+  });
+
+  it('leaves a later connection alone when a replaced connect fails afterwards', async () => {
+    const server = await startServer('silent');
+    const unlistens: Array<ReturnType<typeof vi.fn>> = [];
+    const context = {
+      getDirectories: () => [],
+      onDirectoriesChanged: () => {
+        const unlisten = vi.fn();
+        unlistens.push(unlisten);
+        return unlisten;
+      },
+    } as unknown as WorkspaceContext;
+    const { client, serverName } = newClient(server.url, SHORT_PROBE, context);
+    const internals = client as unknown as {
+      createTransport(): Promise<Transport>;
+    };
+    const create = internals.createTransport.bind(client);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let fallbackStarted!: () => void;
+    const inFallback = new Promise<void>(
+      (resolve) => (fallbackStarted = resolve),
+    );
+    vi.spyOn(internals, 'createTransport')
+      .mockImplementationOnce(create)
+      .mockImplementationOnce(async () => {
+        fallbackStarted();
+        await released;
+        return create();
+      })
+      .mockImplementation(create);
+
+    const replaced = client.connect();
+    replaced.catch(() => {});
+    await inFallback;
+    await client.disconnect();
+    await client.connect();
+    release();
+
+    await expect(replaced).rejects.toThrow('Version negotiation probe');
+    expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+    expect(client.getInstructions()).toBe('remote instructions');
+    expect(getMCPServerLastError(serverName)).toBeUndefined();
+    expect(unlistens.at(-1)).not.toHaveBeenCalled();
+    expect(server.count('initialize')).toBe(1);
   });
 
   it('reopens the listen stream and lists the tools changed while it was closed', async () => {

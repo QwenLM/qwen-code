@@ -113,9 +113,12 @@ describe('connectWithLegacyFallback', () => {
     },
   );
 
-  it('does not retry an authorization failure', async () => {
+  it.each([
+    [401, 'CLIENT_HTTP_AUTHENTICATION'],
+    [403, 'CLIENT_HTTP_FORBIDDEN'],
+  ])('does not retry an HTTP %i probe answer', async (status, code) => {
     const server = await legacyServer((response) =>
-      response.writeHead(401, { 'www-authenticate': 'Bearer' }).end(),
+      response.writeHead(status, { 'www-authenticate': 'Bearer' }).end(),
     );
     const freshTransport = vi.fn();
 
@@ -126,7 +129,7 @@ describe('connectWithLegacyFallback', () => {
         {},
         freshTransport,
       ),
-    ).rejects.toMatchObject({ code: 'CLIENT_HTTP_AUTHENTICATION' });
+    ).rejects.toMatchObject({ code });
     expect(freshTransport).not.toHaveBeenCalled();
   });
 

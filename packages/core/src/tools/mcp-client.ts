@@ -122,10 +122,10 @@ export const MCP_DEFAULT_TIMEOUT_MSEC = 10 * 60 * 1000; // default to 10 minutes
 // Auto-negotiation `server/discover` otherwise inherits connect()'s
 // timeout (10 minutes here, 60s SDK default). Silent legacy stdio
 // servers never answer that probe; cap it so fallback fits inside
-// the discovery window. Remote HTTP/SSE/WS skip the probe
-// entirely (`mode: 'legacy'`): SDK v2 rejects HTTP probe timeouts
-// with no `initialize` fallback. Modern-only remotes are deferred
-// until that SDK gap closes.
+// the discovery window. Streamable HTTP probes use half the discovery
+// budget instead. SDK v2 fails the connect when an HTTP probe times out
+// or gets no usable answer, so `connectWithLegacyFallback` retries on a
+// fresh transport. SSE and TCP always use `initialize`.
 export const MCP_VERSION_NEGOTIATION_PROBE_TIMEOUT_MS = 5_000;
 /** Reserve a full handshake window after a silent stdio discovery probe. */
 export const MCP_VERSION_NEGOTIATION_FALLBACK_HEADROOM_MS =
@@ -829,6 +829,13 @@ export class McpClient {
       this.updateStatus(MCPServerStatus.CONNECTED);
       this.keepListenStreamOpen(attemptTransport);
     } catch (error) {
+      const enriched = enrichErrorWithStderr(
+        error,
+        attemptTransport,
+        getErrorMessage(error),
+      );
+      // A later connect() owns the shared state now; leave it alone.
+      if (attempt !== this.connectAttempts) throw enriched.error;
       this.unlistenDirectories?.();
       this.unlistenDirectories = undefined;
       this.instructions = undefined;
@@ -856,11 +863,6 @@ export class McpClient {
       // Same guard as `updateStatus()`: a late rejection from a doomed
       // in-flight connect (server disabled/removed mid-connect) must not
       // resurrect a cause entry that `removeMCPServerStatus` already dropped.
-      const enriched = enrichErrorWithStderr(
-        error,
-        attemptTransport,
-        getErrorMessage(error),
-      );
       if (!this.isDisconnecting) {
         // `onerror` may already hold a more specific transport cause for this
         // same attempt; keep it rather than flattening it to the connect error.
