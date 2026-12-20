@@ -91,6 +91,13 @@ class PersonalWorkerHttpIntegrationTest {
         assertThat(RuntimeBackendSelection.from(withLocal).kinds())
                 .containsExactlyInAnyOrder(
                         RuntimeProviderKinds.LOCAL_PROCESS, RuntimeProviderKinds.PERSONAL_WORKER);
+
+        // Synthetic origins remain collision-free across long common prefixes and case differences
+        String longPrefix = "rt-personal-worker-very-long-shared-prefix-0123456789abcdef-";
+        assertThat(PersonalWorkerHttpAdapter.syntheticOrigin(longPrefix + "a"))
+                .isNotEqualTo(PersonalWorkerHttpAdapter.syntheticOrigin(longPrefix + "b"));
+        assertThat(PersonalWorkerHttpAdapter.syntheticOrigin("rt-Case-A"))
+                .isNotEqualTo(PersonalWorkerHttpAdapter.syntheticOrigin("rt-case-a"));
     }
 
     @Test

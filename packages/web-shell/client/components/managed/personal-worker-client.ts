@@ -144,7 +144,14 @@ export function createPersonalWorkerClient(
       signal,
     });
     const text = await response.text();
-    const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    let parsed: Record<string, unknown> = {};
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+    }
     if (!response.ok) {
       const errObj =
         parsed['error'] && typeof parsed['error'] === 'object'

@@ -22,12 +22,17 @@ import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @Repository
 @Transactional(transactionManager = "managedAgentTransactionManager")
 public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayRepository {
     private static final TypeReference<Map<String, String>> STRING_MAP = new TypeReference<>() {};
+    private static final String HEADER_CIPHER_PREFIX = "enc:v1:";
+    private static final Set<String> SENSITIVE_HEADERS =
+            Set.of("authorization", "x-qwen-tool-publication-token", "cookie");
     private static final String COLUMNS =
             "tenant_id,node_id,request_id,binding_id,runtime_generation,kind,method,path,"
                     + "headers_json,body_ciphertext,credential_key_id,state,"
@@ -83,6 +88,13 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
                 keyIdBytes = sealed.getKeyId().getBytes(StandardCharsets.UTF_8);
             }
         }
+        String encodedHeaders =
+                encodeProtectedHeaders(
+                        request.tenantId(),
+                        request.nodeId(),
+                        request.requestId(),
+                        request.headers(),
+                        protector);
         jdbc.update(
                 "INSERT INTO ma_personal_worker_request ("
                         + COLUMNS
@@ -95,7 +107,7 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
                 request.kind(),
                 request.method(),
                 request.path(),
-                encodeMap(request.headers()),
+                encodedHeaders,
                 storedBody,
                 keyIdBytes,
                 PersonalWorkerModels.REQ_QUEUED,
@@ -285,7 +297,7 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
                 rs.getString("kind"),
                 rs.getString("method"),
                 rs.getString("path"),
-                decodeMap(rs.getString("headers_json")),
+                decodeProtectedHeaders(tenantId, nodeId, requestId, rs.getString("headers_json")),
                 bodyPayload,
                 rs.getString("state"),
                 rs.getString("claimed_connection_id"),
@@ -300,6 +312,100 @@ public class JdbcPersonalWorkerRelayStore implements PersonalWorkerRelayReposito
 
     private static String aadContext(String tenantId, String nodeId, String requestId) {
         return "personal-worker-request:" + tenantId + ":" + nodeId + ":" + requestId;
+    }
+
+    private static String headerAadContext(
+            String tenantId, String nodeId, String requestId, String headerLower) {
+        return "personal-worker-header:" + tenantId + ":" + nodeId + ":" + requestId + ":" + headerLower;
+    }
+
+    private String encodeProtectedHeaders(
+            String tenantId,
+            String nodeId,
+            String requestId,
+            Map<String, String> headers,
+            SecretProtector protector) {
+        if (headers == null || headers.isEmpty() || protector == null) {
+            return encodeMap(headers);
+        }
+        Map<String, String> sealed = new LinkedHashMap<>(headers.size());
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            String key = entry.getKey();
+            String val = entry.getValue();
+            if (key != null
+                    && val != null
+                    && SENSITIVE_HEADERS.contains(key.toLowerCase(Locale.ROOT))) {
+                byte[] plain = val.getBytes(StandardCharsets.UTF_8);
+                if (plain.length <= 8192) {
+                    ProtectedSecret encrypted =
+                            protector.protect(
+                                    headerAadContext(
+                                            tenantId,
+                                            nodeId,
+                                            requestId,
+                                            key.toLowerCase(Locale.ROOT)),
+                                    plain);
+                    sealed.put(
+                            key,
+                            HEADER_CIPHER_PREFIX
+                                    + encrypted.getKeyId()
+                                    + ":"
+                                    + encrypted.getCiphertext());
+                    continue;
+                }
+            }
+            sealed.put(key, val);
+        }
+        return encodeMap(sealed);
+    }
+
+    private Map<String, String> decodeProtectedHeaders(
+            String tenantId, String nodeId, String requestId, String raw) {
+        Map<String, String> decoded = decodeMap(raw);
+        if (decoded.isEmpty()) {
+            return decoded;
+        }
+        boolean hasEncrypted = false;
+        for (String val : decoded.values()) {
+            if (val != null && val.startsWith(HEADER_CIPHER_PREFIX)) {
+                hasEncrypted = true;
+                break;
+            }
+        }
+        if (!hasEncrypted) {
+            return decoded;
+        }
+        SecretProtector protector = secretProtector();
+        if (protector == null) {
+            throw new IllegalStateException(
+                    "Encrypted personal worker request header requires SecretProtector");
+        }
+        Map<String, String> plain = new LinkedHashMap<>(decoded.size());
+        for (Map.Entry<String, String> entry : decoded.entrySet()) {
+            String key = entry.getKey();
+            String val = entry.getValue();
+            if (val != null && val.startsWith(HEADER_CIPHER_PREFIX)) {
+                String rest = val.substring(HEADER_CIPHER_PREFIX.length());
+                int sep = rest.indexOf(':');
+                if (sep <= 0) {
+                    throw new IllegalStateException("Malformed encrypted personal worker header");
+                }
+                String keyId = rest.substring(0, sep);
+                String ciphertext = rest.substring(sep + 1);
+                byte[] bytes =
+                        protector.unprotect(
+                                headerAadContext(
+                                        tenantId,
+                                        nodeId,
+                                        requestId,
+                                        key.toLowerCase(Locale.ROOT)),
+                                new ProtectedSecret(keyId, ciphertext));
+                plain.put(key, new String(bytes, StandardCharsets.UTF_8));
+            } else {
+                plain.put(key, val);
+            }
+        }
+        return Map.copyOf(plain);
     }
 
     private SecretProtector secretProtector() {

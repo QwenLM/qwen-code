@@ -98,6 +98,7 @@ public class PersonalWorkerStreamRegistry {
             new ConcurrentHashMap<>();
     private final ExecutorService dispatchExecutor = Executors.newVirtualThreadPerTaskExecutor();
     private final AutoCloseable enqueueSubscription;
+    private final AutoCloseable revocationSubscription;
 
     public PersonalWorkerStreamRegistry(
             PersonalWorkerNodeService nodeService,
@@ -107,6 +108,18 @@ public class PersonalWorkerStreamRegistry {
         this.relayService = Objects.requireNonNull(relayService, "relayService");
         this.json = Objects.requireNonNull(json, "json");
         this.enqueueSubscription = this.relayService.addEnqueueListener(this::scheduleDrain);
+        this.revocationSubscription = this.nodeService.addRevocationListener(this::evictRevoked);
+    }
+
+    public void evictRevoked(String tenantId, String nodeId) {
+        String key = nodeKey(tenantId, nodeId);
+        StreamConnection conn = connections.remove(key);
+        if (conn == null) {
+            return;
+        }
+        closeQuietly(conn.session(), new CloseStatus(4401, "worker_token_revoked"));
+        closeTerminalChannelsFor(
+                key, conn.connectionId(), TERMINAL_LOST_CLOSE_CODE, "worker_token_revoked");
     }
 
     public StreamConnection register(
@@ -248,7 +261,14 @@ public class PersonalWorkerStreamRegistry {
             return;
         }
         if ("base64".equals(encoding)) {
-            byte[] decoded = Base64.getDecoder().decode(data == null ? "" : data);
+            byte[] decoded;
+            try {
+                decoded = Base64.getDecoder().decode(data == null ? "" : data);
+            } catch (IllegalArgumentException malformed) {
+                terminalChannels.remove(channelId, channel);
+                channel.listener().onClosed(TERMINAL_LOST_CLOSE_CODE, "malformed_terminal_frame");
+                return;
+            }
             channel.listener().onBinary(decoded);
         } else {
             channel.listener().onText(data == null ? "" : data);
@@ -342,6 +362,11 @@ public class PersonalWorkerStreamRegistry {
     public void shutdown() {
         try {
             enqueueSubscription.close();
+        } catch (Exception ignored) {
+            // Best-effort unsubscribe.
+        }
+        try {
+            revocationSubscription.close();
         } catch (Exception ignored) {
             // Best-effort unsubscribe.
         }

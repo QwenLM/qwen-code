@@ -393,6 +393,7 @@ class PersonalWorkerS1CoreTest {
         assertThat(h.relayService().poll(auth, pollCmd)).isEmpty();
 
         String secretMarker = "lease-secret-plaintext-sentinel";
+        String headerSecretMarker = "header-lease-secret-sentinel";
         ExecutorService executor = Executors.newSingleThreadExecutor();
         try {
             Future<RelayResponse> brokerCall =
@@ -407,7 +408,9 @@ class PersonalWorkerS1CoreTest {
                                                     PersonalWorkerModels.KIND_PROVISION,
                                                     "POST",
                                                     "/provision",
-                                                    Map.of("x-test", "1"),
+                                                    Map.of(
+                                                            "x-test", "1",
+                                                            "Authorization", "Bearer " + headerSecretMarker),
                                                     "{\"leaseToken\":\"" + secretMarker + "\"}",
                                                     Duration.ofSeconds(5)));
 
@@ -430,14 +433,25 @@ class PersonalWorkerS1CoreTest {
             assertThat(claimed).hasSize(1);
             RelayRequest req = claimed.getFirst();
             assertThat(req.bodyPayload()).contains(secretMarker);
+            assertThat(req.headers().get("Authorization"))
+                    .isEqualTo("Bearer " + headerSecretMarker);
 
-            // Verify the persisted SQL column does NOT store plaintext secrets.
+            // Verify persisted SQL columns do NOT store plaintext body or Authorization secrets.
             String rawSqlBody =
                     h.jdbc().queryForObject(
                             "SELECT body_ciphertext FROM ma_personal_worker_request WHERE request_id=?",
                             String.class,
                             req.requestId());
             assertThat(rawSqlBody).isNotNull().doesNotContain(secretMarker);
+            String rawSqlHeaders =
+                    h.jdbc().queryForObject(
+                            "SELECT headers_json FROM ma_personal_worker_request WHERE request_id=?",
+                            String.class,
+                            req.requestId());
+            assertThat(rawSqlHeaders)
+                    .isNotNull()
+                    .contains("enc:v1:")
+                    .doesNotContain(headerSecretMarker);
 
             // Stale/wrong connectionId reply is fenced off and ignored.
             assertThat(

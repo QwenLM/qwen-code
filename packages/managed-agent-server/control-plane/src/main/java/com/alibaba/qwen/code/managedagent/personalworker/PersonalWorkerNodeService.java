@@ -20,6 +20,8 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 
 /**
  * Lifecycle, pairing, authentication, and ownership enforcement for Personal
@@ -35,6 +37,8 @@ public class PersonalWorkerNodeService {
     private final PersonalWorkerPairingRepository pairings;
     private final ManagedAgentSettings settings;
     private final Clock clock;
+    private final CopyOnWriteArrayList<BiConsumer<String, String>> revocationListeners =
+            new CopyOnWriteArrayList<>();
 
     public PersonalWorkerNodeService(
             PersonalWorkerNodeRepository nodes,
@@ -390,10 +394,23 @@ public class PersonalWorkerNodeService {
         return nodes.findById(tenantId, nodeId);
     }
 
+    public AutoCloseable addRevocationListener(BiConsumer<String, String> listener) {
+        Objects.requireNonNull(listener, "listener");
+        revocationListeners.add(listener);
+        return () -> revocationListeners.remove(listener);
+    }
+
     public WorkerNode revokeNode(String tenantId, String actorId, String nodeId) {
         WorkerNode existing = requireOwnedNode(tenantId, actorId, nodeId);
         if (existing.active()) {
             nodes.revoke(tenantId, actorId, nodeId, clock.millis());
+            for (BiConsumer<String, String> listener : revocationListeners) {
+                try {
+                    listener.accept(tenantId, nodeId);
+                } catch (RuntimeException ignored) {
+                    // Best-effort live connection eviction.
+                }
+            }
         }
         return nodes.findById(tenantId, nodeId);
     }

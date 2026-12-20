@@ -17,7 +17,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { PersonalWorkersDialog } from './PersonalWorkersDialog';
 import { PersonalWorkersTrigger } from './PersonalWorkersTrigger';
-import type { PersonalWorkerClient } from './personal-worker-client';
+import {
+  createPersonalWorkerClient,
+  type PersonalWorkerClient,
+} from './personal-worker-client';
 
 function createMockClient(): PersonalWorkerClient {
   return {
@@ -184,5 +187,62 @@ describe('PersonalWorkersDialog', () => {
       expect(client.listNodes).toHaveBeenCalledTimes(1);
     });
     expect(await screen.findByText('Personal NAT Workers')).toBeTruthy();
+  });
+
+  it('guards rapid double-click on Revoke and surfaces clean errors on non-JSON 502 responses', async () => {
+    const httpClient = createPersonalWorkerClient({
+      apiBaseUrl: '/api/agent/web-shell/v1',
+      fetchImpl: vi.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        text: async () => '<html><body>502 Bad Gateway</body></html>',
+      } as unknown as Response),
+    });
+    await expect(httpClient.listNodes()).rejects.toThrow(
+      'Personal worker request failed (502)',
+    );
+
+    let resolveRevoke!: (value: unknown) => void;
+    const client = createMockClient();
+    client.revokeNode = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveRevoke = resolve;
+        }),
+    );
+
+    render(
+      <I18nProvider>
+        <PersonalWorkersDialog
+          open={true}
+          onOpenChange={() => {}}
+          client={client}
+        />
+      </I18nProvider>,
+    );
+
+    const revokeBtn = await screen.findByRole('button', { name: 'Revoke' });
+    fireEvent.click(revokeBtn);
+    fireEvent.click(revokeBtn);
+    expect(client.revokeNode).toHaveBeenCalledTimes(1);
+
+    resolveRevoke({
+      nodeId: 'pwn_alpha123',
+      displayName: 'Alice MacBook',
+      state: 'REVOKED',
+      onlineState: 'OFFLINE',
+      protocolVersion: 1,
+      clientVersion: '0.31.0',
+      platform: 'darwin',
+      capabilities: [],
+      allowedRoots: [],
+      connectedAt: 1000,
+      lastHeartbeatAt: 2000,
+      revokedAt: 3000,
+      createdAt: 1000,
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/Revoked device pwn_alpha123/)).toBeTruthy();
+    });
   });
 });

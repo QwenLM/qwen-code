@@ -62,6 +62,10 @@ export function PersonalWorkersDialog({
     React.useState<PersonalWorkerDirectoryProbeView | null>(null);
   const [probing, setProbing] = React.useState(false);
   const [registering, setRegistering] = React.useState(false);
+  const [revokingNodeId, setRevokingNodeId] = React.useState<string | null>(
+    null,
+  );
+  const revokingRef = React.useRef<string | null>(null);
 
   const refreshNodes = React.useCallback(async () => {
     setLoading(true);
@@ -131,6 +135,9 @@ export function PersonalWorkersDialog({
   };
 
   const handleRevoke = async (nodeId: string) => {
+    if (revokingRef.current === nodeId) return;
+    revokingRef.current = nodeId;
+    setRevokingNodeId(nodeId);
     setError(null);
     setNotice(null);
     try {
@@ -139,6 +146,11 @@ export function PersonalWorkersDialog({
       await refreshNodes();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (revokingRef.current === nodeId) {
+        revokingRef.current = null;
+      }
+      setRevokingNodeId((curr) => (curr === nodeId ? null : curr));
     }
   };
 
@@ -297,9 +309,12 @@ export function PersonalWorkersDialog({
                       type="button"
                       variant="destructive"
                       size="sm"
+                      disabled={revokingNodeId === node.nodeId}
                       onClick={() => void handleRevoke(node.nodeId)}
                     >
-                      Revoke
+                      {revokingNodeId === node.nodeId
+                        ? 'Revoking...'
+                        : 'Revoke'}
                     </Button>
                   </div>
                 </li>

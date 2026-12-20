@@ -279,14 +279,60 @@ class PersonalWorkerS3StreamTest {
             assertThat(inputFrame.get("type")).isEqualTo("terminal.data");
             assertThat(inputFrame.get("data")).isEqualTo("ls\r");
 
-            // Dropping the worker WSS closes the browser terminal channel with 4003
-            ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye").get(5, TimeUnit.SECONDS);
+            // Malformed base64 on a second channel closes ONLY that channel without tearing down the WSS stream
+            AtomicInteger badChannelClose = new AtomicInteger();
+            String badChannelId =
+                    streamRegistry.openTerminalChannel(
+                            "tenant-s3",
+                            enrolled.nodeId(),
+                            "rt-1",
+                            "lease-tok",
+                            "lease-1",
+                            1L,
+                            "sess-1",
+                            "term-bad",
+                            new PersonalWorkerStreamRegistry.TerminalChannelListener() {
+                                @Override
+                                public void onOpened() {}
+
+                                @Override
+                                public void onText(String text) {}
+
+                                @Override
+                                public void onBinary(byte[] bytes) {}
+
+                                @Override
+                                public void onClosed(int code, String reason) {
+                                    badChannelClose.set(code);
+                                }
+                            });
+            assertThat(incoming.poll(5, TimeUnit.SECONDS)).isNotNull();
+            ws.sendText(
+                            objectMapper.writeValueAsString(
+                                    Map.of(
+                                            "type", "terminal.data",
+                                            "channelId", badChannelId,
+                                            "encoding", "base64",
+                                            "data", "!!!not-valid-base64!!!")),
+                            true)
+                    .get(5, TimeUnit.SECONDS);
+            long badDeadline = System.currentTimeMillis() + 5_000L;
+            while (badChannelClose.get() == 0 && System.currentTimeMillis() < badDeadline) {
+                Thread.sleep(50);
+            }
+            assertThat(badChannelClose.get())
+                    .isEqualTo(PersonalWorkerStreamRegistry.TERMINAL_LOST_CLOSE_CODE);
+            assertThat(streamRegistry.hasActiveStream("tenant-s3", enrolled.nodeId())).isTrue();
+
+            // Revoking the device immediately evicts the live WSS stream and closes remaining PTY channel (4003)
+            nodeService.revokeNode("tenant-s3", "alice", enrolled.nodeId());
             long deadline = System.currentTimeMillis() + 5_000L;
             while (browserCloseCode.get() == 0 && System.currentTimeMillis() < deadline) {
                 Thread.sleep(50);
             }
             assertThat(browserCloseCode.get())
                     .isEqualTo(PersonalWorkerStreamRegistry.TERMINAL_LOST_CLOSE_CODE);
+            assertThat(streamRegistry.hasActiveStream("tenant-s3", enrolled.nodeId())).isFalse();
         } finally {
             ws.abort();
         }

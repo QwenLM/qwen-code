@@ -11,7 +11,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -52,20 +55,17 @@ public final class PersonalWorkerHttpAdapter implements WorkerHttpAdapter, AutoC
     }
 
     public static URI syntheticOrigin(String runtimeInstanceId) {
-        StringBuilder label = new StringBuilder("pw-");
-        String source = runtimeInstanceId == null ? "" : runtimeInstanceId.toLowerCase(Locale.ROOT);
-        for (int i = 0; i < source.length() && label.length() < 56; i++) {
-            char c = source.charAt(i);
-            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-                label.append(c);
-            } else {
-                label.append('-');
-            }
+        String source = runtimeInstanceId == null ? "" : runtimeInstanceId;
+        try {
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            String hex =
+                    HexFormat.of()
+                            .formatHex(digest.digest(source.getBytes(StandardCharsets.UTF_8)))
+                            .substring(0, 24);
+            return URI.create("http://pw-" + hex + HOST_SUFFIX);
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException("SHA-256 is unavailable", error);
         }
-        while (label.length() > 3 && label.charAt(label.length() - 1) == '-') {
-            label.setLength(label.length() - 1);
-        }
-        return URI.create("http://" + label + HOST_SUFFIX);
     }
 
     public void registerRoute(URI origin, Route route) {
