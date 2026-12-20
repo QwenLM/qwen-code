@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  classifyChangedFiles,
   isNonExecutableDocFile,
   parseVitestSummary,
   verifyCheckout,
@@ -83,6 +84,20 @@ describe('strict-pr-verifier', () => {
     expect(isNonExecutableDocFile('scripts/strict-pr-verifier.mjs')).toBe(
       false,
     );
+  });
+
+  it('probes modules moved to the serve package like their CLI originals', () => {
+    const classify = (relPath) => classifyChangedFiles(REPO_ROOT, [relPath]);
+    expect(
+      classify('packages/serve/src/support/commands/autofix-pr/state.ts'),
+    ).toMatchObject({ touchesAutofixCli: true, touchesServeRuntime: false });
+    expect(
+      classify('packages/serve/src/support/serve/stat-cache-utils.ts'),
+    ).toMatchObject({ touchesAutofixCli: false, touchesServeRuntime: true });
+    expect(classify('packages/serve/src/support/utils/host.ts')).toMatchObject({
+      touchesAutofixCli: false,
+      touchesServeRuntime: false,
+    });
   });
 
   it('strips ANSI escapes before parsing vitest summary lines', () => {

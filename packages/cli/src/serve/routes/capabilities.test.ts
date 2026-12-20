@@ -22,7 +22,7 @@ import {
   SETTINGS_VERSION,
 } from '@qwen-code/settings/config/settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
-import * as statCacheUtils from '../stat-cache-utils.js';
+import * as statCacheUtils from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,

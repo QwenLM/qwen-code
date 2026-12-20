@@ -246,11 +246,15 @@ export function classifyChangedFiles(checkout, changedFiles) {
     }
     if (
       relPath.startsWith('packages/cli/src/serve/') ||
+      relPath.startsWith('packages/serve/src/support/serve/') ||
       relPath === 'packages/cli/src/commands/serve.ts'
     ) {
       touchesServeRuntime = true;
     }
-    if (relPath.startsWith('packages/cli/src/commands/autofix-pr/')) {
+    if (
+      relPath.startsWith('packages/cli/src/commands/autofix-pr/') ||
+      relPath.startsWith('packages/serve/src/support/commands/autofix-pr/')
+    ) {
       touchesAutofixCli = true;
     }
     if (

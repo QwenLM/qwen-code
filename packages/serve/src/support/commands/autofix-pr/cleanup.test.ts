@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 const stdout = vi.hoisted(() => vi.fn((_line: string) => {}));
-vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: stdout,
   writeStderrLineSafe: () => {},
 }));
