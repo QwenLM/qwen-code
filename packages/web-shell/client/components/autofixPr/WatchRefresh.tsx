@@ -8,6 +8,7 @@ import { RefreshCwIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { watchRefresh } from './watch-refresh-i18n';
+import { fillWatchTemplate } from './watch-template';
 import styles from './WatchRefresh.module.css';
 
 export interface WatchRefreshProps {
@@ -21,14 +22,6 @@ export interface WatchRefreshProps {
   lastSyncedAt: number | null;
   /** Trigger a manual refresh/retry. The hook deduplicates concurrent calls. */
   onRefresh: () => void | Promise<unknown>;
-}
-
-function fill(template: string, values: Record<string, string>): string {
-  let text = template;
-  for (const [key, value] of Object.entries(values)) {
-    text = text.split(`{${key}}`).join(value);
-  }
-  return text;
 }
 
 export function WatchRefresh({
@@ -53,13 +46,13 @@ export function WatchRefresh({
       : labels.refresh;
   const statusText = error
     ? syncedAt !== null
-      ? fill(labels.statusFailedWithLastSync, {
+      ? fillWatchTemplate(labels.statusFailedWithLastSync, {
           error,
           time: syncedAt,
         })
-      : fill(labels.statusFailedNoSync, { error })
+      : fillWatchTemplate(labels.statusFailedNoSync, { error })
     : syncedAt !== null
-      ? fill(labels.statusSynced, { time: syncedAt })
+      ? fillWatchTemplate(labels.statusSynced, { time: syncedAt })
       : loaded
         ? labels.statusNeverSynced
         : labels.statusLoading;

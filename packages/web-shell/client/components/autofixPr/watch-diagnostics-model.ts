@@ -14,6 +14,29 @@ export function normalizeWatchDiagnosticKey(key: string): string {
   return canonicalizeAutofixPrKey(key) ?? key.trim().toLowerCase();
 }
 
+export interface WatchRefreshControls {
+  refresh?: () => Promise<{ ok: boolean; error: string | null }>;
+  reload: () => Promise<void>;
+}
+
+/**
+ * A successful watch-list refresh updates `lastSyncedAt`, which triggers the
+ * diagnostics hook through its reload signal. Only refresh diagnostics here
+ * when that signal will not change (a failed refresh or a reload-only source).
+ */
+export async function refreshWatchesWithDiagnostics(
+  watches: WatchRefreshControls,
+  reloadDiagnostics: () => Promise<void>,
+): Promise<void> {
+  if (watches.refresh) {
+    const result = await watches.refresh();
+    if (!result.ok) await reloadDiagnostics();
+    return;
+  }
+  await watches.reload();
+  await reloadDiagnostics();
+}
+
 export function hasUnconfirmedWatchChecks(
   entry: DaemonPrWatchDiagnosticEntry,
 ): boolean {

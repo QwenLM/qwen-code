@@ -20,12 +20,10 @@ describe('registerPrWatchDiagnosticsRoutes', () => {
         {
           key: 'github.com/owner/repo#42',
           observedAt: '2026-12-18T00:00:00.000Z',
-          checks: 'pending',
           eval: {
             awaitingBaseline: 'checks',
             checksPending: true,
             checksAwaitedSince: '2026-12-18T00:00:00.000Z',
-            conflicting: false,
           },
           ended: false,
           pendingCount: 1,

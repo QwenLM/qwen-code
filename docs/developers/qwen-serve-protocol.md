@@ -789,9 +789,10 @@ repair concurrency gate (`serve.autofixPr`) and post-fix audit visibility:
 native PR watch state store: `{ v: 1, now, watches, unreadableCount,
 invalidCount, truncated, unavailable? }`. Each `watches` entry carries the
 canonical `host/repo#number` key, `observedAt` / `detailObservedAt`, optional
-`state` and `checks`, optional evaluator flags (`awaitingBaseline`,
-`checksPending`, `checksAwaitedSince`, `conflicting`), `ended`, and bounded
-`pendingCount` / `pendingKinds`. The route never creates or mutates the store,
+evaluator flags (`awaitingBaseline`, `checksPending`, `checksAwaitedSince`),
+`ended`, and bounded `pendingCount` / `pendingKinds`. `state`, `checks`, and
+conflict flags are omitted until the surface consumes them. The route never
+creates or mutates the store,
 omits filesystem paths and error details, returns `unavailable: true` when the
 store cannot be listed, and never selects or falls back to a workspace runtime.
 

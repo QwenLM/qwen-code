@@ -30,6 +30,7 @@ import {
   defaultPrWatchUiDir,
   prWatchOwnerPath,
   releaseOwnedPrWatch,
+  writePrWatchState,
 } from './server/pr-watch-store.js';
 
 const SNAPSHOT: BridgeDaemonStatusSnapshot = {
@@ -503,5 +504,93 @@ describe('runQwenServe Managed Local PR-watch UI directory isolation', () => {
     expect(rebuilt?.watchDir).toBe(expectedScopedDir);
     expect(rebuilt?.watchDir).not.toBe(standaloneDir);
     expect(rebuilt?.locks).toBe(first?.locks);
+  });
+
+  async function seedDiagnosticWatchStore(watchDir: string): Promise<void> {
+    fs.mkdirSync(watchDir, { recursive: true, mode: 0o700 });
+    const identity = {
+      host: 'github.com',
+      repo: 'owner/repo',
+      number: 42,
+    };
+    await writePrWatchState(watchDir, identity, {
+      pr: identity,
+      observedAt: '2026-12-19T00:00:00.000Z',
+    });
+    fs.writeFileSync(path.join(watchDir, `${'b'.repeat(40)}.json`), '{broken');
+  }
+
+  async function fetchWatchDiagnostics(): Promise<{
+    watches: Array<{ key: string }>;
+    invalidCount: number;
+    unreadableCount: number;
+    unavailable?: true;
+  }> {
+    const response = await fetch(
+      `${handle!.url}/autofix-pr/watch-diagnostics`,
+      { headers: { authorization: 'Bearer secret-token' } },
+    );
+    expect(response.status).toBe(200);
+    return (await response.json()) as {
+      watches: Array<{ key: string }>;
+      invalidCount: number;
+      unreadableCount: number;
+      unavailable?: true;
+    };
+  }
+
+  it('serves real PR-watch diagnostics through the booted runQwenServe route', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-managed-pr-watch-diag-')),
+    );
+    const fakeHome = path.join(tmpDir, 'home-qwen');
+    const workspace = path.join(tmpDir, 'project');
+    const managedDataDir = path.join(tmpDir, 'managed-local');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.mkdirSync(managedDataDir, { recursive: true });
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(fakeHome);
+
+    const { deps } = await bootManagedServe({
+      workspace,
+      dataDirectory: managedDataDir,
+      productScope: 'local:diagnostics',
+    });
+    await seedDiagnosticWatchStore(deps.watchDir);
+
+    const body = await fetchWatchDiagnostics();
+    expect(body.watches).toHaveLength(1);
+    expect(body.watches[0]?.key).toBe('github.com/owner/repo#42');
+    expect(body.invalidCount).toBe(1);
+    expect(body.unreadableCount).toBe(0);
+    expect(body.unavailable).toBeUndefined();
+  });
+
+  it('serves diagnostics from the shared drain directory after boot', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qws-managed-pr-watch-diag-drain-'),
+      ),
+    );
+    const fakeHome = path.join(tmpDir, 'home-qwen');
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(workspace, { recursive: true });
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(fakeHome);
+
+    const { deps } = await bootManagedServe({
+      workspace,
+      productScope: 'local:diagnostics-drain',
+      watchEventsEnv: 'head_change',
+    });
+    expect(deps.drainEnabled).not.toBe(false);
+    expect(deps.watchDir).toBe(defaultPrWatchDir());
+    await seedDiagnosticWatchStore(deps.watchDir);
+
+    const body = await fetchWatchDiagnostics();
+    expect(body.watches).toHaveLength(1);
+    expect(body.watches[0]?.key).toBe('github.com/owner/repo#42');
+    expect(body.invalidCount).toBe(1);
+    expect(body.unreadableCount).toBe(0);
   });
 });

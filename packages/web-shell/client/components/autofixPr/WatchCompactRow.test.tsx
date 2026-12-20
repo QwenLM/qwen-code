@@ -415,12 +415,10 @@ describe('WatchCompactRow', () => {
     const diagnostic: DaemonPrWatchDiagnosticEntry = {
       key: 'github.com/o/r#12',
       observedAt: '2026-01-01T00:00:00.000Z',
-      checks: 'pending',
       eval: {
         awaitingBaseline: 'checks',
         checksPending: true,
         checksAwaitedSince: '2026-01-01T00:00:00.000Z',
-        conflicting: false,
       },
       ended: false,
       pendingCount: 1,
@@ -453,7 +451,7 @@ describe('WatchCompactRow', () => {
         watchDiagnostic={{
           ...diagnostic,
           pendingCount: 0,
-          eval: { checksPending: false, conflicting: false },
+          eval: { checksPending: false },
         }}
       />,
     );

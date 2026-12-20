@@ -19,21 +19,11 @@ import {
   hasWatchDiagnosticIssue,
   summarizeWatchDiagnostics,
 } from './watch-diagnostics-model';
+import { fillWatchTemplate } from './watch-template';
 import styles from './WatchDiagnosticsSummary.module.css';
 
 type WatchDiagnosticsLabels = (typeof watchDiagnostics)['en'];
 type Translate = ReturnType<typeof useI18n>['t'];
-
-function fill(
-  template: string,
-  values: Record<string, string | number>,
-): string {
-  let text = template;
-  for (const [key, value] of Object.entries(values)) {
-    text = text.split(`{${key}}`).join(String(value));
-  }
-  return text;
-}
 
 function diagnosticFacts(
   entry: DaemonPrWatchDiagnosticEntry,
@@ -43,14 +33,14 @@ function diagnosticFacts(
   const facts: string[] = [];
   if (entry.observedAt) {
     facts.push(
-      fill(labels.observedAt, {
+      fillWatchTemplate(labels.observedAt, {
         time: formatRelativeTime(entry.observedAt, t),
       }),
     );
   }
   if (entry.detailObservedAt && entry.detailObservedAt !== entry.observedAt) {
     facts.push(
-      fill(labels.detailObservedAt, {
+      fillWatchTemplate(labels.detailObservedAt, {
         time: formatRelativeTime(entry.detailObservedAt, t),
       }),
     );
@@ -60,7 +50,7 @@ function diagnosticFacts(
     const since = entry.eval?.checksAwaitedSince;
     if (typeof since === 'string' && since.length > 0) {
       facts.push(
-        fill(labels.checksAwaitedSince, {
+        fillWatchTemplate(labels.checksAwaitedSince, {
           time: formatRelativeTime(since, t),
         }),
       );
@@ -70,11 +60,13 @@ function diagnosticFacts(
     const kinds = entry.pendingKinds.filter(Boolean).join(', ');
     facts.push(
       kinds
-        ? fill(labels.pendingSummary, {
+        ? fillWatchTemplate(labels.pendingSummary, {
             count: entry.pendingCount,
             kinds,
           })
-        : fill(labels.pendingSummaryNoKinds, { count: entry.pendingCount }),
+        : fillWatchTemplate(labels.pendingSummaryNoKinds, {
+            count: entry.pendingCount,
+          }),
     );
   }
   if (entry.ended) facts.push(labels.ended);
@@ -120,13 +112,19 @@ export function WatchDiagnosticsSummary({
   const parts: string[] = [];
   if (view.unavailable) parts.push(labels.unavailable);
   if (view.pendingEvents > 0) {
-    parts.push(fill(labels.pending, { count: view.pendingEvents }));
+    parts.push(
+      fillWatchTemplate(labels.pending, { count: view.pendingEvents }),
+    );
   }
   if (view.checksUnconfirmed > 0) {
-    parts.push(fill(labels.checksPending, { count: view.checksUnconfirmed }));
+    parts.push(
+      fillWatchTemplate(labels.checksPending, {
+        count: view.checksUnconfirmed,
+      }),
+    );
   }
   if (view.fileProblems > 0) {
-    parts.push(fill(labels.files, { count: view.fileProblems }));
+    parts.push(fillWatchTemplate(labels.files, { count: view.fileProblems }));
   }
   if (view.truncated) parts.push(labels.truncated);
 
@@ -163,7 +161,9 @@ export function WatchDiagnosticsSummary({
           )}
           {view.fileProblems > 0 && (
             <p className={styles.note}>
-              {fill(labels.filesDetail, { count: view.fileProblems })}
+              {fillWatchTemplate(labels.filesDetail, {
+                count: view.fileProblems,
+              })}
             </p>
           )}
           {view.truncated && (
@@ -205,7 +205,9 @@ export function WatchDiagnosticBadge({
   const labels = watchDiagnostics[language];
   const parts: string[] = [];
   if (entry.pendingCount > 0) {
-    parts.push(fill(labels.badgePending, { count: entry.pendingCount }));
+    parts.push(
+      fillWatchTemplate(labels.badgePending, { count: entry.pendingCount }),
+    );
   }
   if (hasUnconfirmedWatchChecks(entry)) {
     parts.push(labels.badgeChecks);
