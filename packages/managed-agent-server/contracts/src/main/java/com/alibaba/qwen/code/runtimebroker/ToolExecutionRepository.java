@@ -222,11 +222,30 @@ public interface ToolExecutionRepository {
     }
 
     /**
+     * Lists tenant-scoped sanitized phase timings and optional validated W3C {@code traceId}
+     * for Tool executions belonging to {@code (tenantId, harnessSessionId)}.
+     */
+    default List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String tenantId, String harnessSessionId) {
+        return List.of();
+    }
+
+    /**
      * Lists sanitized phase timings and optional validated W3C {@code traceId} for Tool
      * executions belonging to a Harness Session matching the given {@code toolCallIds}.
      */
     default List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
             String harnessSessionId, Collection<String> toolCallIds) {
+        return List.of();
+    }
+
+    /**
+     * Lists tenant-scoped sanitized phase timings and optional validated W3C {@code traceId}
+     * for Tool executions belonging to {@code (tenantId, harnessSessionId)} matching
+     * {@code toolCallIds}.
+     */
+    default List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String tenantId, String harnessSessionId, Collection<String> toolCallIds) {
         return List.of();
     }
 }

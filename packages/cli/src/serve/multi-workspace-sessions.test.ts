@@ -8924,30 +8924,45 @@ describe('batch workspace session live-state route', () => {
     expect(secondaryBridge.listCalls).toEqual([SECONDARY_CWD]);
   });
 
-  it('hides internal workspaces without reading their bridges', async () => {
-    const { app, registry, secondaryBridge } = await makeHarness();
+  it('accepts a trusted internal workspace by exact selector and rejects aliases', async () => {
+    const { app, registry } = await makeHarness();
+    const internalCwd = path.resolve(path.sep, 'work', 'internal');
+    const internalBridge = makeBridge(internalCwd, [
+      makeSummary('internal-session', internalCwd, {
+        hasRunningBackgroundTasks: true,
+      }),
+    ]);
     registry.add(
       makeRuntime({
         workspaceId: 'internal-id',
-        workspaceCwd: path.resolve(path.sep, 'work', 'internal'),
+        workspaceCwd: internalCwd,
         primary: false,
         trusted: true,
-        bridge: secondaryBridge,
+        bridge: internalBridge,
         provenance: 'live-conversation',
       }),
     );
-    const res = await batch(app, ['internal-id']).expect(200);
-    expect(res.body.workspaces).toEqual([
-      {
-        workspace: 'internal-id',
-        error: {
-          status: 404,
-          code: 'workspace_not_found',
-          message: expect.any(String),
-        },
+    const alias = `${internalCwd}${path.sep}.`;
+    const res = await batch(app, ['internal-id', alias]).expect(200);
+    expect(res.body.workspaces[0]).toMatchObject({
+      workspaceId: 'internal-id',
+      cwd: internalCwd,
+      sessions: [
+        expect.objectContaining({
+          sessionId: 'internal-session',
+          hasRunningBackgroundTasks: true,
+        }),
+      ],
+    });
+    expect(res.body.workspaces[1]).toEqual({
+      workspace: alias,
+      error: {
+        status: 404,
+        code: 'workspace_not_found',
+        message: expect.any(String),
       },
-    ]);
-    expect(secondaryBridge.listCalls).toEqual([]);
+    });
+    expect(internalBridge.listCalls).toEqual([internalCwd]);
   });
 
   it('rejects invalid envelopes before reading any bridge', async () => {

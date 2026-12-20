@@ -32,6 +32,11 @@ export interface MergePrDialogProps {
   onOpenChange: (open: boolean) => void;
   pr: DaemonSessionPrInfo;
   mergeActions: SessionPrMergeHandlers;
+  /** The panel knows the loaded files belong to another head. */
+  headMismatch?: boolean;
+  /** Head the panel's decision reports, to compare against merge info. */
+  panelHeadSha?: string;
+  onReloadHead?: () => void;
   onActionCompleted: (outcome: {
     action: 'merged' | 'auto_merge_enabled' | 'auto_merge_disabled';
     method?: DaemonSessionPrMergeMethod;
@@ -54,6 +59,9 @@ export function MergePrDialog({
   onOpenChange,
   pr,
   mergeActions,
+  headMismatch = false,
+  panelHeadSha,
+  onReloadHead,
   onActionCompleted,
 }: MergePrDialogProps) {
   const { t } = useI18n();
@@ -69,6 +77,10 @@ export function MergePrDialog({
     'merge' | 'enable_auto_merge' | 'disable_auto_merge' | null
   >(null);
   const [submitError, setSubmitError] = useState<string | undefined>();
+  const [acknowledgedHeadSha, setAcknowledgedHeadSha] = useState<
+    string | undefined
+  >();
+  const draftHeadShaRef = useRef<string | undefined>(undefined);
   const loadGenRef = useRef(0);
   const mountedRef = useRef(true);
   const busyRef = useRef(false);
@@ -89,17 +101,27 @@ export function MergePrDialog({
     const gen = ++loadGenRef.current;
     setLoading(true);
     setLoadError(undefined);
-    setSubmitError(undefined);
     try {
       const info = await mergeActionsRef.current.getMergeInfo(prRef.current);
       if (!mountedRef.current || loadGenRef.current !== gen) return;
       setData(info);
+      // Remember the head the draft was written against so a later reload can
+      // ask for explicit confirmation instead of silently retargeting it.
+      if (draftHeadShaRef.current === undefined) {
+        draftHeadShaRef.current = info.headSha;
+      }
       const preferred =
         info.autoMergeRequest?.mergeMethod &&
         info.allowedMergeMethods.includes(info.autoMergeRequest.mergeMethod)
           ? info.autoMergeRequest.mergeMethod
           : pickDefaultMethod(info.allowedMergeMethods);
-      setSelectedMethod(preferred);
+      // A reload must not silently replace an explicitly chosen method: keep it
+      // while it is still allowed and only fall back to the default otherwise.
+      setSelectedMethod((current) =>
+        current && info.allowedMergeMethods.includes(current)
+          ? current
+          : preferred,
+      );
     } catch (error) {
       if (!mountedRef.current || loadGenRef.current !== gen) return;
       setLoadError(extractPrActionErrorMessage(error));
@@ -125,6 +147,8 @@ export function MergePrDialog({
     setCommitTitle('');
     setCommitMessage('');
     setSubmitError(undefined);
+    setAcknowledgedHeadSha(undefined);
+    draftHeadShaRef.current = undefined;
     void loadMergeInfo();
   }, [open, pr.url, loadMergeInfo]);
 
@@ -164,10 +188,34 @@ export function MergePrDialog({
       data?.mergeStateStatus === 'has_hooks' ||
       data?.mergeStateStatus === 'unstable');
 
+  // A successful merge-info read can still lag the refreshed panel, so compare
+  // the two known heads instead of trusting merge info alone.
+  const mergeInfoDisagreesWithPanel =
+    open &&
+    Boolean(headSha) &&
+    Boolean(panelHeadSha) &&
+    headSha !== panelHeadSha;
+  const effectiveHeadMismatch = headMismatch || mergeInfoDisagreesWithPanel;
+  // A head change must never discard the draft or a pending submission: pause
+  // the actions and let the user reload and confirm the new head explicitly.
+  const needsHeadConfirmation =
+    open &&
+    !effectiveHeadMismatch &&
+    Boolean(headSha) &&
+    draftHeadShaRef.current !== undefined &&
+    draftHeadShaRef.current !== headSha &&
+    acknowledgedHeadSha !== headSha;
+  const headBlocked = effectiveHeadMismatch || needsHeadConfirmation;
+  // While merge info is loading or failed, `data` is the previous snapshot, so
+  // head-dependent writes must not be offered against it.
+  const staleMergeInfo = loading || Boolean(loadError);
+
   const canMergeNow =
     isOpenPr &&
     !isDraft &&
     !hasConflict &&
+    !headBlocked &&
+    !staleMergeInfo &&
     Boolean(activeMethod) &&
     Boolean(headSha) &&
     busyAction === null;
@@ -182,10 +230,14 @@ export function MergePrDialog({
     showEnableAutoMerge &&
     !isDraft &&
     !hasConflict &&
+    !headBlocked &&
+    !staleMergeInfo &&
     Boolean(activeMethod) &&
     Boolean(headSha) &&
     busyAction === null;
 
+  // Disabling auto-merge sends no head and only reduces risk, so a head
+  // mismatch must not block the user from turning it off.
   const canDisableAutoMerge =
     isOpenPr && data?.autoMergeRequest !== null && busyAction === null;
 
@@ -575,15 +627,77 @@ export function MergePrDialog({
               </div>
             )}
 
-            {submitError && (
+            {effectiveHeadMismatch && (
               <div
-                role="alert"
-                className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive [overflow-wrap:anywhere]"
-                data-web-shell-merge-pr-submit-error=""
+                role="status"
+                className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
+                data-web-shell-merge-pr-head-mismatch=""
               >
-                {submitError}
+                <span>{t('prDecision.headMismatch.warning')}</span>
+                {onReloadHead && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={busyAction !== null}
+                    className="gap-1.5 self-start max-md:min-h-11"
+                    data-web-shell-merge-pr-head-reload=""
+                    onClick={() => {
+                      onReloadHead();
+                      void loadMergeInfo();
+                    }}
+                  >
+                    <RefreshCwIcon className="size-3.5" aria-hidden="true" />
+                    <span>{t('prDecision.headMismatch.reload')}</span>
+                  </Button>
+                )}
               </div>
             )}
+
+            {needsHeadConfirmation && headSha && (
+              <div
+                role="status"
+                className="flex flex-col gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs"
+                data-web-shell-merge-pr-head-changed=""
+              >
+                <span>
+                  {t('prDecision.headChanged.warning', {
+                    draftSha: (draftHeadShaRef.current ?? '').slice(0, 7),
+                    newSha: headSha.slice(0, 7),
+                  })}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busyAction !== null}
+                  className="self-start max-md:min-h-11"
+                  data-web-shell-merge-pr-head-confirm=""
+                  onClick={() => {
+                    // The draft now targets this head; a later move (including
+                    // a reset back to an earlier head) must ask again.
+                    draftHeadShaRef.current = headSha;
+                    setAcknowledgedHeadSha(headSha);
+                  }}
+                >
+                  {t('prDecision.headChanged.confirm', {
+                    newSha: headSha.slice(0, 7),
+                  })}
+                </Button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* A failed submission must stay visible even when a later reload of
+            merge info fails and hides the summary above. */}
+        {submitError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-destructive/40 bg-destructive/5 p-2.5 text-xs text-destructive [overflow-wrap:anywhere]"
+            data-web-shell-merge-pr-submit-error=""
+          >
+            {submitError}
           </div>
         )}
 

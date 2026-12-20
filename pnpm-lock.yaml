@@ -2129,6 +2129,9 @@ importers:
       remark-parse:
         specifier: ^11.0.0
         version: 11.0.0(supports-color@7.2.0)
+      saxes:
+        specifier: 6.0.0
+        version: 6.0.0
       string-width:
         specifier: ^7.1.0
         version: 7.2.0
@@ -2154,6 +2157,9 @@ importers:
       '@types/command-exists':
         specifier: ^1.2.3
         version: 1.2.3
+      '@types/yargs':
+        specifier: ^17.0.32
+        version: 17.0.33
       typescript:
         specifier: 5.8.3
         version: 5.8.3

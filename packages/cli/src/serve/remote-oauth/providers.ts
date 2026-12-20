@@ -14,13 +14,19 @@ import {
 import { normalizeProxyUrl } from '@qwen-code/qwen-code-core/utils/proxyUtils.js';
 import { loadUndici } from '@qwen-code/serve/support/utils/load-undici.js';
 import { isLoopbackHostname } from './config.js';
-import type {
-  RemoteOAuthErrorCode,
-  ResolvedGitHubOAuthProvider,
-  ResolvedOidcOAuthProvider,
-  ResolvedRemoteOAuthProvider,
-  VerifiedOAuthIdentity,
+import {
+  buildDingTalkAuthorizationUrl,
+  exchangeDingTalkCode,
+} from './dingtalk.js';
+import {
+  RemoteOAuthFlowError,
+  type ResolvedGitHubOAuthProvider,
+  type ResolvedOidcOAuthProvider,
+  type ResolvedRemoteOAuthProvider,
+  type VerifiedOAuthIdentity,
 } from './types.js';
+
+export { RemoteOAuthFlowError };
 
 const OUTBOUND_TIMEOUT_MS = 10_000;
 const MAX_OUTBOUND_RESPONSE_BYTES = 1024 * 1024;
@@ -30,16 +36,6 @@ const MIN_JWKS_FORCE_REFRESH_INTERVAL_MS = 30_000;
 const MAX_JWKS_KEYS = 64;
 const MAX_ID_TOKEN_LENGTH = 16_384;
 const JWT_CLOCK_SKEW_SECONDS = 60;
-
-export class RemoteOAuthFlowError extends Error {
-  readonly code: RemoteOAuthErrorCode;
-
-  constructor(code: RemoteOAuthErrorCode, message: string) {
-    super(message);
-    this.name = 'RemoteOAuthFlowError';
-    this.code = code;
-  }
-}
 
 interface OidcDiscoveryDocument {
   issuer: string;
@@ -376,6 +372,13 @@ export class RemoteOAuthProviderClient {
       url.searchParams.set('code_challenge_method', 'S256');
       return url.toString();
     }
+    if (provider.type === 'dingtalk') {
+      return buildDingTalkAuthorizationUrl({
+        provider,
+        redirectUri,
+        state,
+      });
+    }
 
     const discovery = await this.#getOidcDiscovery(provider);
     const url = new URL(discovery.authorization_endpoint);
@@ -404,6 +407,13 @@ export class RemoteOAuthProviderClient {
         params.redirectUri,
         params.codeVerifier,
       );
+    }
+    if (params.provider.type === 'dingtalk') {
+      return exchangeDingTalkCode({
+        provider: params.provider,
+        code: params.code,
+        fetchJson: (url, init, label) => this.#fetchJson(url, init, label),
+      });
     }
     return this.#exchangeOidc(
       params.provider,

@@ -187,27 +187,109 @@ describe('createInboxActionExecutor', () => {
       ['newest', 'skipped_stale', exp, false],
     ]);
     expect(deps.archiveSession).toHaveBeenCalledTimes(1);
+
+    // Same-issuedAt cohort above maxCandidates does not evict its own L0 entries; newer batch evicts older
+    let cohortClock = 20_000;
+    const { deps: cDeps } = mkDeps({
+      now: () => cohortClock,
+      maxCandidates: 2,
+    });
+    const cEx = mk(cDeps);
+    reg(
+      cEx,
+      c('same-1', 's1', { issuedAt: 20_000 }),
+      c('same-2', 's2', { issuedAt: 20_000 }),
+      c('same-3', 's3', { issuedAt: 20_000 }),
+    );
+    eq(
+      (await run(cEx, ['same-1', 'same-2', 'same-3'])).map((r) => r.status),
+      ['succeeded', 'succeeded', 'succeeded'],
+    );
+    reg(
+      cEx,
+      c('old-1', 's4', { issuedAt: 20_000 }),
+      c('old-2', 's5', { issuedAt: 20_000 }),
+    );
+    cohortClock = 20_100;
+    reg(cEx, c('newer-1', 's6', { issuedAt: 20_100 }));
+    eq(
+      (await run(cEx, ['old-1', 'old-2', 'newer-1'])).map((r) => r.status),
+      ['skipped_stale', 'succeeded', 'succeeded'],
+    );
+    // Hard safety cap clamps single same-issuedAt cohort above max(maxCandidates * 4, 2000)
+    cohortClock = 20_200;
+    reg(
+      cEx,
+      ...Array.from({ length: 2005 }, (_, i) =>
+        c(`hc-${i}`, `shc-${i}`, { issuedAt: 20_200 }),
+      ),
+    );
+    eq(
+      (await run(cEx, ['hc-0', 'hc-4', 'hc-5', 'hc-2004'])).map(
+        (r) => r.status,
+      ),
+      ['skipped_stale', 'skipped_stale', 'succeeded', 'succeeded'],
+    );
   });
 
-  it('enforces per-event optimistic lock without blocking sibling actions', async () => {
+  it('enforces per-event optimistic lock across primary and merged sibling events without blocking sibling actions', async () => {
     const vers = new Map([
       ['evt-1', 'ver-2'],
       ['evt-2', 'ver-1'],
+      ['evt-3', 'ver-1'],
+      ['evt-sib', 'ver-2'],
     ]);
     const { deps } = mkDeps({
       isEventVersionCurrent: vi.fn((id, v) => vers.get(id) === v),
     });
     const ex = mk(deps);
+    expect(() =>
+      reg(
+        ex,
+        pb('bad-merged', 's1', {
+          mergedEvents: [{ eventId: '', eventVersion: 'v1' }],
+        }),
+      ),
+    ).toThrow(InboxExecutionError);
+    expect(() =>
+      reg(
+        ex,
+        pb('too-many-merged', 's1', {
+          mergedEvents: Array.from({ length: 17 }, (_, i) => ({
+            eventId: `e-${i}`,
+            eventVersion: 'v1',
+          })),
+        }),
+      ),
+    ).toThrow(InboxExecutionError);
+    for (const badMerged of [
+      'evt-1' as unknown as InboxActionCandidate['mergedEvents'],
+      [{ eventId: 'evt-1', eventVersion: ' ' }],
+      [null as unknown as { eventId: string; eventVersion: string }],
+    ]) {
+      expect(() =>
+        reg(ex, pb('bad-merged-shape', 's1', { mergedEvents: badMerged })),
+      ).toThrow(InboxExecutionError);
+    }
+    const mergedRefs = [{ eventId: 'evt-sib', eventVersion: 'ver-1' }];
     reg(
       ex,
       c('a1', 's1', { eventId: 'evt-1' }),
       c('a2', 's2', { eventId: 'evt-2' }),
+      pb('a3', 's3', {
+        eventId: 'evt-3',
+        eventVersion: 'ver-1',
+        mergedEvents: mergedRefs,
+      }),
     );
-    eq(rows(await run(ex, ['a1', 'a2'])), [
+    mergedRefs.pop();
+    eq(rows(await run(ex, ['a1', 'a2', 'a3'])), [
       ['a1', 'skipped_stale', 'Event changed since planning', false],
       ['a2', 'succeeded', undefined, true],
+      ['a3', 'skipped_stale', 'Event changed since planning', false],
     ]);
     eq(calls(deps.archiveSession), [[{ workspaceId: 'ws-1' }, 's2']]);
+    expect(deps.dispatchPrompt).not.toHaveBeenCalled();
   });
 
   it('fails closed on untrusted workspace, non-idle session, and active or unreadable PR watch', async () => {
@@ -345,9 +427,68 @@ describe('createInboxActionExecutor', () => {
     const hash = (parts: string[]) =>
       `inbox:${createHash('sha256').update(JSON.stringify(parts)).digest('hex')}`;
     eq(keys.slice(0, 2), [
-      hash(['ws-1', 'sess-1', 'evt-1', 'ver-1', 'pb-ci']),
-      hash(['ws-1', 'sess-2', 'evt-2', 'ver-2', '']),
+      hash(['ws-1', 'sess-1', 'evt-1', 'ver-1', 'pb-ci', 'Fix CI']),
+      hash(['ws-1', 'sess-2', 'evt-2', 'ver-2', '', 'Inspect']),
     ]);
+    // Expanded merged prompt with same event identity gets a distinct idempotency key
+    reg(
+      ex,
+      pb('pb-merged', 'sess-1', {
+        playbookId: 'pb-ci',
+        promptText: 'Fix CI #1, #2',
+      }),
+    );
+    eq((await run(ex, ['pb-merged']))[0].status, 'succeeded');
+    expect(keys.at(-1)).toBe(
+      hash(['ws-1', 'sess-1', 'evt-1', 'ver-1', 'pb-ci', 'Fix CI #1, #2']),
+    );
+    expect(keys.at(-1)).not.toBe(keys[0]);
+
+    // Merged sibling event version or ID changes produce distinct idempotency keys even with identical promptText
+    const sibV1 = [{ eventId: 'evt-2', eventVersion: 'v1' }];
+    const sibV2 = [{ eventId: 'evt-2', eventVersion: 'v2' }];
+    const sibOther = [{ eventId: 'evt-3', eventVersion: 'v1' }];
+    reg(
+      ex,
+      pb('pb-sib-1', 'sess-1', {
+        playbookId: 'pb-ci',
+        promptText: 'Fix CI #1, #2',
+        mergedEvents: sibV1,
+      }),
+    );
+    eq((await run(ex, ['pb-sib-1']))[0].status, 'succeeded');
+    const kSib1 = keys.at(-1);
+    reg(
+      ex,
+      pb('pb-sib-1-dup', 'sess-1', {
+        playbookId: 'pb-ci',
+        promptText: 'Fix CI #1, #2',
+        mergedEvents: sibV1,
+      }),
+    );
+    eq((await run(ex, ['pb-sib-1-dup']))[0].status, 'succeeded');
+    expect(keys.at(-1)).toBe(kSib1);
+    reg(
+      ex,
+      pb('pb-sib-2', 'sess-1', {
+        playbookId: 'pb-ci',
+        promptText: 'Fix CI #1, #2',
+        mergedEvents: sibV2,
+      }),
+    );
+    eq((await run(ex, ['pb-sib-2']))[0].status, 'succeeded');
+    const kSib2 = keys.at(-1);
+    reg(
+      ex,
+      pb('pb-sib-other', 'sess-1', {
+        playbookId: 'pb-ci',
+        promptText: 'Fix CI #1, #2',
+        mergedEvents: sibOther,
+      }),
+    );
+    eq((await run(ex, ['pb-sib-other']))[0].status, 'succeeded');
+    const kSibOther = keys.at(-1);
+    expect(new Set([kSib1, kSib2, kSibOther]).size).toBe(3);
     const d2 = res[2].detail!;
     eq(
       [

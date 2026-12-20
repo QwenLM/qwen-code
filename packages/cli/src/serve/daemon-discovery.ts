@@ -21,6 +21,8 @@ const RECORD_SUFFIX = '.json';
 
 export type DaemonDiscoveryAuth = 'none' | 'bearer';
 
+export type DaemonDiscoveryManagedLocalApprovalMode = 'default' | 'auto-edit';
+
 /**
  * Non-secret metadata marking a fused `qwen serve --managed` front door.
  * Must never carry tokens, signing keys, or runtime credentials.
@@ -28,6 +30,8 @@ export type DaemonDiscoveryAuth = 'none' | 'bearer';
 export interface DaemonDiscoveryManagedLocal {
   enabled: true;
   dataDirectory?: string;
+  approvalMode?: DaemonDiscoveryManagedLocalApprovalMode;
+  managedOnly?: boolean;
 }
 
 /**
@@ -230,6 +234,13 @@ function isValidAbsoluteDirPath(value: unknown): value is string {
   );
 }
 
+const ALLOWED_MANAGED_LOCAL_KEYS = new Set([
+  'enabled',
+  'dataDirectory',
+  'approvalMode',
+  'managedOnly',
+]);
+
 function isValidManagedLocal(
   value: unknown,
 ): value is DaemonDiscoveryManagedLocal {
@@ -238,12 +249,25 @@ function isValidManagedLocal(
   }
   const obj = value as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
-    if (key !== 'enabled' && key !== 'dataDirectory') return false;
+    if (!ALLOWED_MANAGED_LOCAL_KEYS.has(key)) return false;
   }
   if (obj['enabled'] !== true) return false;
   if (
     obj['dataDirectory'] !== undefined &&
     !isValidAbsoluteDirPath(obj['dataDirectory'])
+  ) {
+    return false;
+  }
+  if (
+    obj['approvalMode'] !== undefined &&
+    obj['approvalMode'] !== 'default' &&
+    obj['approvalMode'] !== 'auto-edit'
+  ) {
+    return false;
+  }
+  if (
+    obj['managedOnly'] !== undefined &&
+    typeof obj['managedOnly'] !== 'boolean'
   ) {
     return false;
   }
