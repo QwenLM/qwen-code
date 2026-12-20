@@ -112,6 +112,50 @@ it('only stops consecutive unavailable approvals for this compacted transcript',
   expect(deny({ ...read, offset: 2, limit: 3 }, true, transcript)).toBe('stop');
 });
 
+it('escalates narrated denied transcript lookups until a result breaks it', () => {
+  const guard = new StalledToolGuard();
+  const transcript = '/chat/current.jsonl';
+  const id = 'lookup';
+  const observe = (response: Record<string, unknown>) =>
+    guard.observe(
+      {
+        role: 'model',
+        parts: [
+          { text: 'Let me check the transcript again.' },
+          {
+            functionCall: {
+              id,
+              name: 'read_file',
+              args: { file_path: transcript },
+            },
+          },
+        ],
+      },
+      {
+        role: 'user',
+        parts: attachToolOutputProvenance(
+          [{ functionResponse: { id, name: 'read_file', response } }],
+          {
+            callId: id,
+            promptId: 'test',
+            toolName: 'read_file',
+            toolType: 'native',
+            approvalRequired: response['error'] ? true : undefined,
+          },
+        ),
+      },
+      transcript,
+    )?.action;
+  // The model's own narration is neither progress nor a person's response.
+  expect(observe({ error: 'denied' })).toBe('warn');
+  expect(observe({ error: 'denied' })).toBeUndefined();
+  expect(observe({ error: 'denied' })).toBe('stop');
+  expect(
+    observe({ output: 'Showing lines 1-1 of 1 total lines.\n\n---\n\nok\n' }),
+  ).toBeUndefined();
+  expect(observe({ error: 'denied' })).toBe('warn');
+});
+
 it('only counts growing limits for the same complete search', () => {
   const send = sequence();
   const match = 'Found 1 match for pattern "log" in /src:\n---\na.ts:4: log()';

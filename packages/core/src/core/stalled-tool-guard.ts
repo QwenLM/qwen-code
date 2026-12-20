@@ -123,6 +123,10 @@ export class StalledToolGuard {
     // Narration breaks the streak, but a narrated launch still identifies
     // a running job whose polls must not count as ordinary file rereads.
     const hasText = last.parts?.some((p) => !p.thought && p.text?.trim());
+    // Narrating a denied transcript lookup is neither progress nor a person's
+    // response, so that streak is the one thing the reset below must keep.
+    const narratedDenials =
+      hasText && this.pattern === 'transcript' ? this.rounds : undefined;
     if (hasText) this.resetProgress();
     const byId = new Map(calls.map((call) => [call.id, call]));
     const results: Array<Pattern | undefined> = [];
@@ -143,7 +147,6 @@ export class StalledToolGuard {
       const args = call.args ?? {};
       if (result.response?.['error'] !== undefined) {
         if (
-          !hasText &&
           parts.length === 1 &&
           transcriptPath &&
           getToolOutputProvenance(part)?.approvalRequired &&
@@ -153,7 +156,10 @@ export class StalledToolGuard {
               args['path'] === dirname(transcriptPath) &&
               args['glob'] === basename(transcriptPath)))
         ) {
-          if (this.pattern !== 'transcript') this.reset();
+          if (narratedDenials !== undefined) {
+            this.pattern = 'transcript';
+            this.rounds = narratedDenials;
+          } else if (this.pattern !== 'transcript') this.reset();
           results.push('transcript');
           continue;
         }
