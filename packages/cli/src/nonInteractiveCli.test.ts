@@ -14207,4 +14207,20 @@ describe('formatGoalState', () => {
       formatGoalState({ v: 2, activity: 'idle', goal: null }, 'clear'),
     ).toBe('Goal cleared.');
   });
+
+  it('uses the localized budget reason and groups usage in the same locale', () => {
+    const snapshot = goalSnapshot({
+      status: 'usage_limited',
+      tokensUsed: 30_000_000,
+      tokenBudget: 30_000_000,
+      limitKind: 'token_budget',
+      lastReason: 'raw reason',
+    });
+    const output = formatGoalState(snapshot, 'status', () => 'Лимит', 'ru-RU');
+    expect(output).toContain(
+      'Usage: 30\u00a0000\u00a0000 of 30\u00a0000\u00a0000 tokens',
+    );
+    expect(output).toContain('Reason: Лимит');
+    expect(formatGoalState(snapshot, 'status')).toContain('Reason: raw reason');
+  });
 });

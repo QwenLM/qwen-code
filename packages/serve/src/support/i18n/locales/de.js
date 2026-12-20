@@ -2375,6 +2375,28 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     'Änderungen durch den Auto-Skill-Kurator sind nur in vertrauenswürdigen Arbeitsbereichen verfügbar. Stufen Sie diesen Ordner mit `/trust` als vertrauenswürdig ein und versuchen Sie es erneut.',
   'Kept model as {{model}}': 'Modell als {{model}} beibehalten',
+
+  // ============================================================================
+  // Goal budget stop-reason
+  // ============================================================================
+  'goal.reason.token_budget':
+    'Das Ziel hat sein autonomes Token-Budget ({{count}} {{unit}}) aufgebraucht. Setze das Ziel fort, um ein weiteres Budgetfenster freizugeben, oder lösche es.',
+  'goal.reason.turn_budget':
+    'Das Ziel hat sein Rundenbudget ({{count}} {{unit}}) aufgebraucht. Setze das Ziel fort, um ein weiteres Rundenfenster freizugeben, oder lösche es.',
+  'goal.reason.time_budget':
+    'Das Ziel hat sein Aktivzeit-Budget ({{count}} {{unit}}) aufgebraucht. Setze das Ziel fort, um ein weiteres Zeitfenster freizugeben, oder lösche es.',
+  'goal.reason.unit.token.one': 'Token',
+  'goal.reason.unit.token.few': 'Token',
+  'goal.reason.unit.token.many': 'Token',
+  'goal.reason.unit.turn.one': 'Runde',
+  'goal.reason.unit.turn.few': 'Runden',
+  'goal.reason.unit.turn.many': 'Runden',
+  'goal.reason.unit.minute.one': 'Minute',
+  'goal.reason.unit.minute.few': 'Minuten',
+  'goal.reason.unit.minute.many': 'Minuten',
+  'goal.reason.unit.second.one': 'Sekunde',
+  'goal.reason.unit.second.few': 'Sekunden',
+  'goal.reason.unit.second.many': 'Sekunden',
   'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all> | remove <target> [--scope <scope>]]':
     'Verwendung: /hooks [list | doctor | disable <Ziel|--broken|--all> | enable <Ziel|--all> | remove <Ziel> [--scope <Bereich>]]',
   'There is no active hook system to reload. Changes to hook settings take effect after restarting this session.':

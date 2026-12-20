@@ -1300,6 +1300,26 @@ describe('web-shell ru locale', () => {
     );
   });
 
+  it('pluralises the RU budget units the Russian way', () => {
+    const t = getTranslator('ru');
+    expect(t('goal.reason.unit.token.one')).toBe('токен');
+    expect(t('goal.reason.unit.token.few')).toBe('токена');
+    expect(t('goal.reason.unit.token.many')).toBe('токенов');
+    expect(t('goal.reason.unit.turn.one')).toBe('ход');
+    expect(t('goal.reason.unit.turn.few')).toBe('хода');
+    expect(t('goal.reason.unit.turn.many')).toBe('ходов');
+    expect(t('goal.reason.unit.minute.few')).toBe('минуты');
+    expect(t('goal.reason.unit.minute.many')).toBe('минут');
+    expect(t('goal.reason.unit.second.few')).toBe('секунды');
+  });
+
+  it('carries the zh-CN budget units', () => {
+    const t = getTranslator('zh-CN');
+    expect(t('goal.reason.unit.turn.one')).toBe('轮');
+    expect(t('goal.reason.unit.minute.one')).toBe('分钟');
+    expect(t('goal.reason.unit.second.many')).toBe('秒');
+  });
+
   it('pluralises the goals counter the Russian way', () => {
     const t = getTranslator('ru');
     expect(t('goals.count', { count: 1 })).toBe('1 активная цель');

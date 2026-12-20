@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { t } from './i18n/index.js';
+import { getCurrentLanguage, t } from './i18n/index.js';
 import { isWrappedSystemReminderPart } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import { getLastApiPromptCancellation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
@@ -48,6 +48,10 @@ import { formatDuration } from './ui/utils/formatters.js';
 import { waitForPendingMemoryTasks } from './nonInteractive/memory-tasks.js';
 import { cancelAndSettleWorkflowRuns } from './nonInteractive/workflow-shutdown.js';
 import { isSlashCommand } from './ui/utils/commandUtils.js';
+import {
+  composeGoalBudgetReason,
+  goalLocale,
+} from './ui/utils/goal-budget-reason.js';
 import { sanitizeTerminalText } from './ui/utils/textUtils.js';
 import { isInlineModelOverrideAllowed } from './utils/acpModelUtils.js';
 import type { LoadedSettings } from './config/settings.js';
@@ -331,6 +335,10 @@ function sameGoalPermit(
 export function formatGoalState(
   snapshot: GoalSnapshotV2,
   operation: 'status' | 'set' | 'edit' | 'pause' | 'resume' | 'clear',
+  budgetReason?: (
+    goal: NonNullable<GoalSnapshotV2['goal']>,
+  ) => string | undefined,
+  locale = 'en-US',
 ): string {
   const goal = snapshot.goal;
   if (!goal) {
@@ -354,11 +362,11 @@ export function formatGoalState(
     );
   }
   if (goal.tokensUsed > 0) {
-    const used = goal.tokensUsed.toLocaleString('en-US');
+    const used = goal.tokensUsed.toLocaleString(locale);
     usage.push(
       goal.tokenBudget === undefined
         ? `${used} tokens`
-        : `${used} of ${goal.tokenBudget.toLocaleString('en-US')} tokens`,
+        : `${used} of ${goal.tokenBudget.toLocaleString(locale)} tokens`,
     );
   }
   const lines = [summary];
@@ -368,8 +376,9 @@ export function formatGoalState(
   // ships it -- and the user doc promises every pause states why.
   // Written to stdout as it is, so it is sanitized: a pause reason can embed
   // a raw provider error.
-  if (goal.status !== 'active' && goal.lastReason) {
-    lines.push(`Reason: ${sanitizeTerminalText(goal.lastReason)}`);
+  if (goal.status !== 'active') {
+    const reason = budgetReason?.(goal) ?? goal.lastReason;
+    if (reason) lines.push(`Reason: ${sanitizeTerminalText(reason)}`);
   }
   return lines.join('\n');
 }
@@ -1528,9 +1537,12 @@ export async function runNonInteractive(
               }
               emitGoalSnapshot(snapshot);
 
+              const language = getCurrentLanguage();
               const message = formatGoalState(
                 snapshot,
                 slashCommandResult.operation.kind,
+                (goal) => composeGoalBudgetReason(goal, t, language),
+                goalLocale(language),
               );
               if (!shouldRunGoalWorker) {
                 await emitNonInteractiveFinalMessage({
