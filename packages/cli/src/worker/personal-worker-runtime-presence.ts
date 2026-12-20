@@ -77,7 +77,7 @@ async function presenceDirectoryState(
       return 'invalid';
     }
     try {
-      if (!(await fs.lstat(PRESENCE_DIRECTORY_ROOT)).isDirectory()) {
+      if (!(await fs.stat(PRESENCE_DIRECTORY_ROOT)).isDirectory()) {
         return 'invalid';
       }
     } catch {

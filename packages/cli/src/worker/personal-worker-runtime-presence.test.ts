@@ -176,4 +176,32 @@ describe('personal worker runtime presence', () => {
       await fs.rm(invalidDirectory, { recursive: true, force: true });
     }
   });
+
+  it('returns absent before the first lease when the shared directory is missing', async () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const runtimeInstanceId = `rt-presence-missing-${randomUUID()}`;
+    let fakeUid =
+      (typeof process.getuid === 'function' ? process.getuid() : 0) + 2_000_000;
+    for (;;) {
+      try {
+        await fs.lstat(path.join('/tmp', `qwen-pw-${fakeUid}`));
+        fakeUid += 1;
+      } catch {
+        break;
+      }
+    }
+    const moduleUrl = pathToFileURL(PRESENCE_MODULE_PATH).href;
+    const script = `const presence = await import(${JSON.stringify(moduleUrl)});\nObject.defineProperty(process, 'getuid', { value: () => ${fakeUid}, configurable: true });\nconst result = await presence.probeRuntimePresence(process.env.TEST_RUNTIME_ID);\nprocess.stdout.write(JSON.stringify(result));\n`;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      ['--experimental-strip-types', '--input-type=module', '-e', script],
+      {
+        env: { ...process.env, TEST_RUNTIME_ID: runtimeInstanceId },
+        timeout: 10_000,
+      },
+    );
+    expect(JSON.parse(stdout)).toMatchObject({ state: 'absent' });
+  });
 });

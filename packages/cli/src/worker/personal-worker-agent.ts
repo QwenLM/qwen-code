@@ -336,6 +336,16 @@ export class PersonalWorkerAgent {
           if (signal?.aborted) {
             break;
           }
+          if (wsResult.outcome === 'replaced') {
+            this.#onLog(
+              `WSS stream replaced by another worker (${wsResult.reason}); preserving ${this.#runtimes.size} local runtime(s) without reconnecting`,
+            );
+            if (this.#runtimes.size === 0) {
+              return;
+            }
+            await waitForAbort(signal);
+            break;
+          }
           if (wsResult.outcome === 'fallback' && this.#transport === 'auto') {
             this.#onLog(
               `WSS stream unavailable (${wsResult.reason}); falling back to HTTPS long-poll`,
@@ -374,19 +384,8 @@ export class PersonalWorkerAgent {
   }
 
   async handleRequest(req: RelayedWorkerRequest): Promise<RelayedWorkerReply> {
-    if (
-      typeof req.expiresAt === 'number' &&
-      req.expiresAt > 0 &&
-      Date.now() >= req.expiresAt
-    ) {
-      return this.#jsonReply(
-        504,
-        {
-          code: 'personal_worker_request_expired',
-          error: 'Relayed request expired before local execution started.',
-        },
-        'personal_worker_request_expired',
-      );
+    if (this.#requestExpired(req)) {
+      return this.#expiredRequestReply();
     }
     try {
       switch (req.kind) {
@@ -669,6 +668,9 @@ export class PersonalWorkerAgent {
         );
       }
     }
+    if (this.#requestExpired(req)) {
+      return this.#expiredRequestReply();
+    }
     if (!runtimeUrl) {
       return this.#jsonReply(
         404,
@@ -781,6 +783,25 @@ export class PersonalWorkerAgent {
     };
   }
 
+  #requestExpired(req: RelayedWorkerRequest): boolean {
+    return (
+      typeof req.expiresAt === 'number' &&
+      req.expiresAt > 0 &&
+      Date.now() >= req.expiresAt
+    );
+  }
+
+  #expiredRequestReply(): RelayedWorkerReply {
+    return this.#jsonReply(
+      504,
+      {
+        code: 'personal_worker_request_expired',
+        error: 'Relayed request expired before local execution started.',
+      },
+      'personal_worker_request_expired',
+    );
+  }
+
   #jsonReply(
     status: number,
     payload: unknown,
@@ -842,6 +863,18 @@ function isShellExecutionRequest(req: RelayedWorkerRequest): boolean {
       ? payload['toolName'].toLowerCase()
       : '';
   return SHELL_TOOL_NAMES.has(toolName);
+}
+
+function waitForAbort(signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    return new Promise(() => {});
+  }
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    signal.addEventListener('abort', () => resolve(), { once: true });
+  });
 }
 
 function isLoopbackRuntimeUrl(value: string): boolean {

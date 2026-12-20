@@ -17,6 +17,7 @@ import type { PersonalWorkerConfig } from './personal-worker-policy.js';
 const WS_SUBPROTOCOL = 'qwen-ws';
 const HEARTBEAT_INTERVAL_MS = 15_000;
 const TERMINAL_LOST_CLOSE_CODE = 4003;
+const CONNECTION_REPLACED_CLOSE_CODE = 4409;
 const MAX_PREOPEN_FRAMES = 64;
 const MAX_PREOPEN_BYTES = 256 * 1024;
 
@@ -59,7 +60,7 @@ export interface StreamSessionOptions {
 }
 
 export interface StreamSessionOutcome {
-  outcome: 'closed' | 'fallback';
+  outcome: 'closed' | 'fallback' | 'replaced';
   reason: string;
 }
 
@@ -243,16 +244,22 @@ export async function runPersonalWorkerStreamSession(
       let endpoint: RuntimeTerminalEndpoint | undefined;
       let pending: PendingTerminalOpen | undefined;
       if (maybeEndpoint instanceof Promise) {
-        pendingTerminalOpens.set(channelId, { frames: [], bytes: 0 });
+        const pendingOpen: PendingTerminalOpen = { frames: [], bytes: 0 };
+        pendingTerminalOpens.set(channelId, pendingOpen);
         try {
           endpoint = await maybeEndpoint;
         } catch {
-          pendingTerminalOpens.delete(channelId);
-          sendTerminalClosed(channelId, 'runtime_not_found');
+          if (pendingTerminalOpens.get(channelId) === pendingOpen) {
+            pendingTerminalOpens.delete(channelId);
+            sendTerminalClosed(channelId, 'runtime_not_found');
+          }
           return;
         }
-        pending = pendingTerminalOpens.get(channelId);
+        if (pendingTerminalOpens.get(channelId) !== pendingOpen) {
+          return;
+        }
         pendingTerminalOpens.delete(channelId);
+        pending = pendingOpen;
       } else {
         endpoint = maybeEndpoint;
       }
@@ -428,6 +435,10 @@ export async function runPersonalWorkerStreamSession(
 
     ws.on('close', (code, reasonBuf) => {
       const reason = reasonBuf.toString('utf8') || `ws_close_${code}`;
+      if (code === CONNECTION_REPLACED_CLOSE_CODE) {
+        finish({ outcome: 'replaced', reason });
+        return;
+      }
       if (code === 4401) {
         failFatal(
           new PersonalWorkerHttpError(

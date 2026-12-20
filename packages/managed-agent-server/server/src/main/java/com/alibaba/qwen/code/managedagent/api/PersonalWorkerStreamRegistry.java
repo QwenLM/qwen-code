@@ -32,6 +32,7 @@ import java.util.concurrent.Executors;
 @Component
 public class PersonalWorkerStreamRegistry {
     public static final int TERMINAL_LOST_CLOSE_CODE = 4003;
+    public static final int CONNECTION_REPLACED_CLOSE_CODE = 4409;
 
     public interface TerminalChannelListener {
         void onOpened();
@@ -128,7 +129,9 @@ public class PersonalWorkerStreamRegistry {
         StreamConnection fresh = new StreamConnection(worker, connectionId, session);
         StreamConnection previous = connections.put(key, fresh);
         if (previous != null && previous.session() != session) {
-            closeQuietly(previous.session(), CloseStatus.NORMAL);
+            closeQuietly(
+                    previous.session(),
+                    new CloseStatus(CONNECTION_REPLACED_CLOSE_CODE, "worker_connection_replaced"));
             closeTerminalChannelsFor(key, previous.connectionId(), TERMINAL_LOST_CLOSE_CODE, "superseded");
         }
         scheduleDrain(worker.tenantId(), worker.nodeId());

@@ -339,6 +339,182 @@ class PersonalWorkerS3StreamTest {
     }
 
     @Test
+    void replacedWorkerStreamClosesOldConnectionWithReplacedCodeAndKeepsTerminal()
+            throws Exception {
+        HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        URI streamUri = URI.create("ws://127.0.0.1:" + port + PersonalWorkerStreamHandler.STREAM_PATH);
+        EnrollResult enrolled =
+                nodeService.enrollWithToken(
+                        nodeService
+                                .createEnrollmentToken("tenant-s3-replace", "alice", "Replace Mac")
+                                .enrollmentToken(),
+                        "Replace Mac",
+                        "darwin",
+                        "0.31.0",
+                        1);
+
+        BlockingQueue<Map<String, Object>> firstFrames = new LinkedBlockingQueue<>();
+        CompletableFuture<Map<String, Object>> firstClosed = new CompletableFuture<>();
+        WebSocket first =
+                connectWorkerStream(
+                        client, streamUri, enrolled.deviceToken(), firstFrames, firstClosed);
+        BlockingQueue<Map<String, Object>> secondFrames = new LinkedBlockingQueue<>();
+        CompletableFuture<Map<String, Object>> secondClosed = new CompletableFuture<>();
+        WebSocket second = null;
+        try {
+            sendWorkerHello(first, "ws-replace-a", "boot-replace-a");
+            Map<String, Object> firstWelcome = firstFrames.poll(5, TimeUnit.SECONDS);
+            assertThat(firstWelcome).isNotNull();
+            assertThat(firstWelcome.get("type")).isEqualTo("welcome");
+
+            second =
+                    connectWorkerStream(
+                            client, streamUri, enrolled.deviceToken(), secondFrames, secondClosed);
+            sendWorkerHello(second, "ws-replace-b", "boot-replace-b");
+            Map<String, Object> secondWelcome = secondFrames.poll(5, TimeUnit.SECONDS);
+            assertThat(secondWelcome).isNotNull();
+            assertThat(secondWelcome.get("type")).isEqualTo("welcome");
+
+            Map<String, Object> replaced = firstClosed.get(5, TimeUnit.SECONDS);
+            assertThat(replaced.get("code"))
+                    .isEqualTo(PersonalWorkerStreamRegistry.CONNECTION_REPLACED_CLOSE_CODE);
+            assertThat(replaced.get("reason")).isEqualTo("worker_connection_replaced");
+            assertThat(streamRegistry.hasActiveStream("tenant-s3-replace", enrolled.nodeId()))
+                    .isTrue();
+
+            BlockingQueue<Integer> browserClose = new LinkedBlockingQueue<>();
+            CompletableFuture<String> opened = new CompletableFuture<>();
+            String channelId =
+                    streamRegistry.openTerminalChannel(
+                            "tenant-s3-replace",
+                            enrolled.nodeId(),
+                            "rt-replace",
+                            "tok-replace",
+                            "lease-replace",
+                            1L,
+                            "sess-replace",
+                            "term-replace",
+                            new PersonalWorkerStreamRegistry.TerminalChannelListener() {
+                                @Override
+                                public void onOpened() {
+                                    opened.complete("opened");
+                                }
+
+                                @Override
+                                public void onText(String text) {}
+
+                                @Override
+                                public void onBinary(byte[] bytes) {}
+
+                                @Override
+                                public void onClosed(int code, String reason) {
+                                    browserClose.add(code);
+                                }
+                            });
+            assertThat(channelId).isNotNull();
+            Map<String, Object> openFrame = secondFrames.poll(5, TimeUnit.SECONDS);
+            assertThat(openFrame).isNotNull();
+            assertThat(openFrame.get("type")).isEqualTo("terminal.open");
+            assertThat(openFrame.get("channelId")).isEqualTo(channelId);
+            second.sendText(
+                            objectMapper.writeValueAsString(
+                                    Map.of("type", "terminal.opened", "channelId", channelId)),
+                            true)
+                    .get(5, TimeUnit.SECONDS);
+            assertThat(opened.get(5, TimeUnit.SECONDS)).isEqualTo("opened");
+
+            Thread.sleep(1_200L);
+            assertThat(browserClose.poll(150, TimeUnit.MILLISECONDS)).isNull();
+            assertThat(streamRegistry.sendTerminalText(channelId, "ls\r")).isTrue();
+            Map<String, Object> terminalData = secondFrames.poll(5, TimeUnit.SECONDS);
+            assertThat(terminalData).isNotNull();
+            assertThat(terminalData.get("type")).isEqualTo("terminal.data");
+            assertThat(terminalData.get("data")).isEqualTo("ls\r");
+        } finally {
+            first.abort();
+            if (second != null) {
+                second.abort();
+            }
+        }
+    }
+
+    private static WebSocket connectWorkerStream(
+            HttpClient client,
+            URI streamUri,
+            String deviceToken,
+            BlockingQueue<Map<String, Object>> frames,
+            CompletableFuture<Map<String, Object>> closed)
+            throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        StringBuilder frameBuffer = new StringBuilder();
+        return client.newWebSocketBuilder()
+                .header("Authorization", "Bearer " + deviceToken)
+                .subprotocols(PersonalWorkerStreamHandler.WS_SUBPROTOCOL)
+                .buildAsync(
+                        streamUri,
+                        new WebSocket.Listener() {
+                            @Override
+                            public CompletionStage<?> onText(
+                                    WebSocket webSocket, CharSequence data, boolean last) {
+                                frameBuffer.append(data);
+                                if (last) {
+                                    try {
+                                        frames.add(
+                                                mapper.readValue(
+                                                        frameBuffer.toString(), MAP_TYPE));
+                                    } catch (Exception ignored) {
+                                        // Malformed frame ignored.
+                                    } finally {
+                                        frameBuffer.setLength(0);
+                                    }
+                                }
+                                webSocket.request(1);
+                                return CompletableFuture.completedFuture(null);
+                            }
+
+                            @Override
+                            public CompletionStage<?> onClose(
+                                    WebSocket webSocket, int statusCode, String reason) {
+                                closed.complete(
+                                        Map.of(
+                                                "code",
+                                                statusCode,
+                                                "reason",
+                                                reason == null ? "" : reason));
+                                return CompletableFuture.completedFuture(null);
+                            }
+
+                            @Override
+                            public void onError(WebSocket webSocket, Throwable error) {
+                                if (!closed.isDone()) {
+                                    closed.completeExceptionally(error);
+                                }
+                            }
+                        })
+                .get(5, TimeUnit.SECONDS);
+    }
+
+    private static void sendWorkerHello(
+            WebSocket webSocket, String connectionId, String agentBootId) throws Exception {
+        ObjectMapper mapper = new ObjectMapper();
+        webSocket
+                .sendText(
+                        mapper.writeValueAsString(
+                                Map.of(
+                                        "type", "hello",
+                                        "connectionId", connectionId,
+                                        "agentBootId", agentBootId,
+                                        "protocolVersion", 1,
+                                        "clientVersion", "0.31.0",
+                                        "platform", "darwin",
+                                        "capabilities",
+                                        List.of("files/1", "fg-shell/1", "terminal/1"),
+                                        "allowedRoots", List.of("/Users/alice/work"))),
+                        true)
+                .get(5, TimeUnit.SECONDS);
+    }
+
+    @Test
     void realNodeWorkerConnectsOverWssStreamAndAnswersDirectoryProbes(@TempDir Path tempDir)
             throws Exception {
         Path cliEntry =

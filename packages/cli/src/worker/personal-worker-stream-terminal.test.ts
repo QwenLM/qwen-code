@@ -214,4 +214,110 @@ describe('personal worker stream terminal forwarding', () => {
       cloudStreamServer.close();
     }
   });
+
+  it('does not open a local terminal when pending frames overflow while resolving an endpoint', async () => {
+    const localPtyServer = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    const cloudStreamServer = new WebSocketServer({
+      host: '127.0.0.1',
+      port: 0,
+      handleProtocols: () => 'qwen-ws',
+    });
+    const localPort = await listen(localPtyServer);
+    const cloudPort = await listen(cloudStreamServer);
+    let localConnections = 0;
+    localPtyServer.on('connection', (ptySocket) => {
+      localConnections += 1;
+      ptySocket.close();
+    });
+    let resolveEndpoint:
+      | ((value: { url: string; allowShell: boolean }) => void)
+      | undefined;
+    const endpointPromise = new Promise<{
+      url: string;
+      allowShell: boolean;
+    }>((resolve) => {
+      resolveEndpoint = resolve;
+    });
+    const cloudFrames: string[] = [];
+    const closedReason = new Promise<string>((resolve) => {
+      cloudStreamServer.on('connection', (workerSocket) => {
+        workerSocket.on('message', (raw) => {
+          const frame = JSON.parse(raw.toString('utf8')) as {
+            type?: string;
+            reason?: string;
+          };
+          cloudFrames.push(frame.type ?? '');
+          if (frame.type === 'hello') {
+            workerSocket.send(
+              JSON.stringify({
+                type: 'welcome',
+                nodeId: 'pwn_overflow_pty',
+                connectionId: 'conn_overflow_pty',
+              }),
+            );
+            workerSocket.send(
+              JSON.stringify({
+                type: 'terminal.open',
+                channelId: 'ch-overflow',
+                runtimeInstanceId: 'rt-overflow',
+                sessionId: 'sess-1',
+                terminalId: 'term-1',
+              }),
+            );
+            for (let index = 0; index < 65; index += 1) {
+              workerSocket.send(
+                JSON.stringify({
+                  type: 'terminal.data',
+                  channelId: 'ch-overflow',
+                  encoding: 'utf8',
+                  data: `frame-${index}`,
+                }),
+              );
+            }
+          } else if (frame.type === 'terminal.closed') {
+            resolve(frame.reason ?? '');
+          }
+        });
+      });
+    });
+    const controller = new AbortController();
+    const sessionPromise = runPersonalWorkerStreamSession({
+      config: {
+        version: 1,
+        serverUrl: `http://127.0.0.1:${cloudPort}`,
+        nodeId: 'pwn_overflow_pty',
+        deviceToken: 'qw_wrk_pwn_overflow_pty.secret',
+        displayName: 'Overflow PTY Box',
+        allowedRoots: ['/tmp'],
+        allowShell: true,
+      },
+      connectionId: 'conn_overflow_pty',
+      agentBootId: 'boot_overflow_pty',
+      clientVersion: '0.31.0',
+      capabilities: ['files/1', 'terminal/1'],
+      handleRequest: async () => ({
+        connectionId: 'conn_overflow_pty',
+        status: 200,
+        headers: {},
+      }),
+      getRuntimeEndpoint: () => endpointPromise,
+      onLog: () => {},
+      signal: controller.signal,
+    });
+    try {
+      await expect(closedReason).resolves.toBe('terminal_buffer_overflow');
+      resolveEndpoint?.({
+        url: `http://127.0.0.1:${localPort}`,
+        allowShell: true,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(localConnections).toBe(0);
+      expect(cloudFrames).not.toContain('terminal.opened');
+      controller.abort();
+      await sessionPromise;
+    } finally {
+      localPtyServer.close();
+      cloudStreamServer.close();
+    }
+  });
 });
