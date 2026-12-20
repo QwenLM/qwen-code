@@ -17,9 +17,11 @@ export function mapCiGuardStatusToAlert(
   workspaceCwd: string,
   status: DaemonAutofixCiStatus,
 ): EventInboxCiGuardAlert | null {
-  if (!status.available || !status.branch) return null;
+  if (!status.available || !status.branch || !status.config.enabled) {
+    return null;
+  }
   const openPr = status.openFixPrs[0];
-  const isFailing = status.health === 'failing';
+  const isFailing = status.health === 'failing' || status.health === 'fixing';
   if (!isFailing && !openPr) return null;
   const repoLabel =
     status.owner && status.repo
@@ -53,6 +55,8 @@ function buildStatusUrl(baseUrl: string, workspaceId?: string): string {
 
 export const CI_GUARD_ALERT_REFRESH_MS = 30_000;
 export const CI_GUARD_ALERT_REQUEST_TIMEOUT_MS = 15_000;
+const EMPTY_ALERTS: EventInboxCiGuardAlert[] = [];
+const EMPTY_CWDS: readonly string[] = [];
 
 export function useCiGuardInboxAlerts(input: {
   enabled: boolean;
@@ -60,16 +64,31 @@ export function useCiGuardInboxAlerts(input: {
   baseUrl?: string;
   token?: string;
   restFetch?: typeof globalThis.fetch;
-}): { alerts: EventInboxCiGuardAlert[]; loaded: boolean } {
+}): {
+  alerts: EventInboxCiGuardAlert[];
+  loaded: boolean;
+  loadedCwds: readonly string[];
+  scopeKey: string;
+} {
   const { enabled, targets, baseUrl, token, restFetch } = input;
-  const [state, setState] = useState<{
-    alerts: EventInboxCiGuardAlert[];
-    loaded: boolean;
-  }>({ alerts: [], loaded: false });
+  const scopeKey = `${baseUrl ?? ''}\0${token ?? ''}\0${enabled ? '1' : '0'}`;
   const targetKey = useMemo(
     () => targets.map((t) => `${t.id ?? ''}:${t.cwd}`).join('|'),
     [targets],
   );
+  const [state, setState] = useState<{
+    scopeKey: string;
+    targetKey: string;
+    alerts: EventInboxCiGuardAlert[];
+    loaded: boolean;
+    loadedCwds: readonly string[];
+  }>({
+    scopeKey,
+    targetKey,
+    alerts: EMPTY_ALERTS,
+    loaded: false,
+    loadedCwds: EMPTY_CWDS,
+  });
   const latestTargets = useRef(targets);
   useEffect(() => {
     latestTargets.current = targets;
@@ -78,23 +97,64 @@ export function useCiGuardInboxAlerts(input: {
   useEffect(() => {
     const fetcher =
       restFetch ??
-      (typeof globalThis.fetch === 'function' ? globalThis.fetch : undefined);
-    if (!enabled || !fetcher || latestTargets.current.length === 0) {
-      setState({ alerts: [], loaded: true });
+      (typeof globalThis.fetch === 'function'
+        ? globalThis.fetch.bind(globalThis)
+        : undefined);
+    if (!enabled || !fetcher) {
+      setState({
+        scopeKey,
+        targetKey,
+        alerts: EMPTY_ALERTS,
+        loaded: true,
+        loadedCwds: EMPTY_CWDS,
+      });
       return;
     }
+    if (latestTargets.current.length === 0) {
+      setState({
+        scopeKey,
+        targetKey,
+        alerts: EMPTY_ALERTS,
+        loaded: false,
+        loadedCwds: EMPTY_CWDS,
+      });
+      return;
+    }
+    const activeCwds = new Set(latestTargets.current.map((t) => t.cwd));
+    setState((prev) => {
+      const retained =
+        prev.scopeKey === scopeKey
+          ? prev.alerts.filter((alert) => activeCwds.has(alert.workspaceCwd))
+          : EMPTY_ALERTS;
+      const retainedLoaded =
+        prev.scopeKey === scopeKey
+          ? prev.loadedCwds.filter((cwd) => activeCwds.has(cwd))
+          : EMPTY_CWDS;
+      return {
+        scopeKey,
+        targetKey,
+        alerts: retained.length > 0 ? retained : EMPTY_ALERTS,
+        loaded: false,
+        loadedCwds: retainedLoaded.length > 0 ? retainedLoaded : EMPTY_CWDS,
+      };
+    });
     let cancelled = false;
     let inFlight = false;
+    const activeControllers = new Set<AbortController>();
     const headers: Record<string, string> = token
       ? { Authorization: `Bearer ${token}` }
       : {};
-    const refresh = async () => {
-      if (inFlight) return;
+    const isHidden = () =>
+      typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const refresh = async (opts?: { skipIfHidden?: boolean }) => {
+      if (cancelled || inFlight) return;
+      if (opts?.skipIfHidden && isHidden()) return;
       inFlight = true;
       try {
         const results = await Promise.all(
           latestTargets.current.map(async (target) => {
             const controller = new AbortController();
+            activeControllers.add(controller);
             const timeout = setTimeout(
               () => controller.abort(),
               CI_GUARD_ALERT_REQUEST_TIMEOUT_MS,
@@ -115,49 +175,124 @@ export function useCiGuardInboxAlerts(input: {
               return { target, ok: false as const };
             } finally {
               clearTimeout(timeout);
+              activeControllers.delete(controller);
             }
           }),
         );
         if (cancelled) return;
         setState((prev) => {
+          const prevForScope = prev.scopeKey === scopeKey ? prev.alerts : [];
+          const nextLoadedSet = new Set<string>(
+            prev.scopeKey === scopeKey ? prev.loadedCwds : [],
+          );
           const alerts: EventInboxCiGuardAlert[] = [];
           for (const result of results) {
             if (result.ok) {
+              nextLoadedSet.add(result.target.cwd);
               if (result.alert) alerts.push(result.alert);
               continue;
             }
             // Keep the last known alert for this workspace on a transient
             // failed poll instead of silently resolving it away.
-            for (const stale of prev.alerts) {
+            for (const stale of prevForScope) {
               if (stale.workspaceCwd === result.target.cwd) {
                 alerts.push(stale);
               }
             }
           }
-          return { alerts, loaded: true };
+          const nextLoadedCwds = [...nextLoadedSet];
+          return {
+            scopeKey,
+            targetKey,
+            alerts: alerts.length > 0 ? alerts : EMPTY_ALERTS,
+            loaded: true,
+            loadedCwds: nextLoadedCwds.length > 0 ? nextLoadedCwds : EMPTY_CWDS,
+          };
         });
       } finally {
         inFlight = false;
       }
     };
-    void refresh();
+    void refresh({ skipIfHidden: true });
     const interval = setInterval(() => {
-      void refresh();
+      void refresh({ skipIfHidden: true });
     }, CI_GUARD_ALERT_REFRESH_MS);
     const onFocus = () => {
-      void refresh();
+      void refresh({ skipIfHidden: true });
+    };
+    const onVisibility = () => {
+      if (!isHidden()) void refresh();
     };
     if (typeof window !== 'undefined') {
       window.addEventListener('focus', onFocus);
     }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
     return () => {
       cancelled = true;
       clearInterval(interval);
+      for (const controller of activeControllers) {
+        controller.abort();
+      }
+      activeControllers.clear();
       if (typeof window !== 'undefined') {
         window.removeEventListener('focus', onFocus);
       }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
     };
-  }, [baseUrl, enabled, restFetch, targetKey, token]);
+  }, [baseUrl, enabled, restFetch, scopeKey, targetKey, token]);
 
-  return state;
+  // Project synchronously for the current render's scope/target props with
+  // memoized stable array references so callers never observe a 1-frame stale
+  // alerts/loaded pair or trigger effect loops after prop changes.
+  return useMemo(() => {
+    if (!enabled) {
+      return {
+        alerts: EMPTY_ALERTS,
+        loaded: true,
+        loadedCwds: EMPTY_CWDS,
+        scopeKey,
+      };
+    }
+    if (targets.length === 0) {
+      return {
+        alerts: EMPTY_ALERTS,
+        loaded: false,
+        loadedCwds: EMPTY_CWDS,
+        scopeKey,
+      };
+    }
+    if (state.scopeKey !== scopeKey) {
+      return {
+        alerts: EMPTY_ALERTS,
+        loaded: false,
+        loadedCwds: EMPTY_CWDS,
+        scopeKey,
+      };
+    }
+    if (state.targetKey !== targetKey) {
+      const activeCwds = new Set(targets.map((t) => t.cwd));
+      const filtered = state.alerts.filter((alert) =>
+        activeCwds.has(alert.workspaceCwd),
+      );
+      const filteredLoaded = state.loadedCwds.filter((cwd) =>
+        activeCwds.has(cwd),
+      );
+      return {
+        alerts: filtered.length > 0 ? filtered : EMPTY_ALERTS,
+        loaded: false,
+        loadedCwds: filteredLoaded.length > 0 ? filteredLoaded : EMPTY_CWDS,
+        scopeKey,
+      };
+    }
+    return {
+      alerts: state.alerts,
+      loaded: state.loaded,
+      loadedCwds: state.loadedCwds,
+      scopeKey,
+    };
+  }, [enabled, scopeKey, state, targetKey, targets]);
 }

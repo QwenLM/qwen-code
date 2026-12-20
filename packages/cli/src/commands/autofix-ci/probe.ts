@@ -15,7 +15,7 @@ import {
   computeFailureSignature,
   extractFailureLocus,
   extractSigFromPr,
-  isAutofixCiPr,
+  isTrustedAutofixCiPr,
   parseAutofixCiMarker,
   prMatchesSignature,
 } from './signature.js';
@@ -23,6 +23,7 @@ import {
   assertValidGitRefName,
   autofixCiPaths,
   detectLocalDefaultBranch,
+  detectPersistedStateBranch,
   loadCiGuardConfig,
   readCiStateForRepo,
   resolveGitHubRepo,
@@ -43,7 +44,7 @@ import {
   type RecordedOpenFixPr,
 } from './types.js';
 
-const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out']);
+const FAILED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 const GREEN_CONCLUSIONS = new Set(['success', 'neutral', 'skipped']);
 const LOG_FETCH_CONCURRENCY = 4;
 
@@ -104,19 +105,69 @@ export function resolveDraftOriginatingWorkflow(input: {
   pr: Pick<CiOpenPr, 'number' | 'body'>;
   openFixPrs: readonly RecordedOpenFixPr[];
   runs: readonly CiWorkflowRun[];
+  workflowNamesByRunId?: ReadonlyMap<number, string>;
 }): string | null {
+  const marker = parseAutofixCiMarker(input.pr.body);
+  const fromMarker = marker?.workflowName?.trim();
+  if (fromMarker) return fromMarker;
   const stateEntry = input.openFixPrs.find(
     (entry) => entry.number === input.pr.number,
   );
   const fromState = stateEntry?.workflowName?.trim();
   if (fromState) return fromState;
-  const marker = parseAutofixCiMarker(input.pr.body);
   const runId = marker?.runId ?? stateEntry?.runId ?? null;
   if (runId !== null) {
+    const fromLookup = input.workflowNamesByRunId?.get(runId)?.trim();
+    if (fromLookup) return fromLookup;
     const run = input.runs.find((entry) => entry.id === runId);
     if (run?.name) return run.name;
   }
   return null;
+}
+
+/**
+ * Resolves originating workflow names for draft PRs whose runId aged out of
+ * the recent branch-run window. Returns a `runId -> workflowName` map only so
+ * fetched runs can never pollute tip-recovery evaluation.
+ */
+export async function resolveMissingDraftWorkflowNames(input: {
+  prs: ReadonlyArray<Pick<CiOpenPr, 'number' | 'body'>>;
+  openFixPrs: readonly RecordedOpenFixPr[];
+  runs: readonly CiWorkflowRun[];
+  provider: CiGuardProvider;
+  host: string;
+  owner: string;
+  repo: string;
+}): Promise<Map<number, string>> {
+  const names = new Map<number, string>();
+  if (!input.provider.getWorkflowRun) return names;
+  const missingIds = new Set<number>();
+  for (const pr of input.prs) {
+    if (
+      resolveDraftOriginatingWorkflow({
+        pr,
+        openFixPrs: input.openFixPrs,
+        runs: input.runs,
+      })
+    ) {
+      continue;
+    }
+    const stateEntry = input.openFixPrs.find((e) => e.number === pr.number);
+    const runId = parseAutofixCiMarker(pr.body)?.runId ?? stateEntry?.runId;
+    if (runId && Number.isSafeInteger(runId) && runId > 0) {
+      missingIds.add(runId);
+    }
+  }
+  for (const runId of missingIds) {
+    const run = await input.provider.getWorkflowRun({
+      host: input.host,
+      owner: input.owner,
+      repo: input.repo,
+      runId,
+    });
+    if (run?.name) names.set(runId, run.name);
+  }
+  return names;
 }
 
 export function evaluateDraftRecovery(input: {
@@ -124,13 +175,34 @@ export function evaluateDraftRecovery(input: {
   openFixPrs: readonly RecordedOpenFixPr[];
   runs: readonly CiWorkflowRun[];
   tipSha: string;
-}): { ok: true; workflowName: string } | { ok: false; reason: string } {
+  workflowNamesByRunId?: ReadonlyMap<number, string>;
+  workflowFilter?: {
+    workflows: readonly string[];
+    ignoreWorkflows: readonly string[];
+  };
+}):
+  | { ok: true; workflowName: string }
+  | { ok: false; reason: string; excluded?: true } {
   const workflowName = resolveDraftOriginatingWorkflow(input);
   if (!workflowName) {
     return {
       ok: false,
       reason:
         'cannot resolve the originating workflow from the marker run id or persisted metadata',
+    };
+  }
+  if (
+    input.workflowFilter &&
+    !matchesWorkflowFilter(
+      workflowName,
+      input.workflowFilter.workflows,
+      input.workflowFilter.ignoreWorkflows,
+    )
+  ) {
+    return {
+      ok: false,
+      excluded: true,
+      reason: `originating workflow "${workflowName}" is excluded by workflow filters`,
     };
   }
   const shortTip = input.tipSha.slice(0, 12);
@@ -344,6 +416,33 @@ export async function runProbe(
     host: options.host,
   });
   const config = loadCiGuardConfig(root);
+
+  if (!config.enabled) {
+    const checkedAt = new Date(now()).toISOString();
+    const branch = assertValidGitRefName(
+      options.branch?.trim() ||
+        config.branch.trim() ||
+        detectLocalDefaultBranch(root, repoInfo.remote) ||
+        detectPersistedStateBranch(root, repoInfo) ||
+        'main',
+    );
+    const paths = autofixCiPaths(root, branch);
+    const existing = readCiStateForRepo(paths.statePath, repoInfo, branch);
+    return {
+      action: 'waiting',
+      actionable: false,
+      host: repoInfo.host,
+      owner: repoInfo.owner,
+      repo: repoInfo.repo,
+      branch,
+      tipSha: existing?.lastProbe?.tipSha ?? '',
+      lastGreenSha: existing?.lastProbe?.lastGreenSha ?? null,
+      checkedAt,
+      reason:
+        'Branch CI guard is disabled (ciGuard.enabled=false); skipping probe.',
+    };
+  }
+
   const branch = await resolveTargetBranch(
     root,
     repoInfo,
@@ -377,22 +476,6 @@ export async function runProbe(
       return result;
     };
 
-    if (!config.enabled) {
-      return {
-        action: 'waiting',
-        actionable: false,
-        host: repoInfo.host,
-        owner: repoInfo.owner,
-        repo: repoInfo.repo,
-        branch,
-        tipSha: existingState.lastProbe?.tipSha ?? '',
-        lastGreenSha: existingState.lastProbe?.lastGreenSha ?? null,
-        checkedAt,
-        reason:
-          'Branch CI guard is disabled (ciGuard.enabled=false); skipping probe.',
-      };
-    }
-
     const priorProbe = existingState.lastProbe;
     if (
       options.respectPollInterval &&
@@ -403,7 +486,11 @@ export async function runProbe(
       const last = Date.parse(priorProbe.checkedAt);
       const age = now() - last;
       const intervalMs = config.pollIntervalMinutes * 60_000;
-      if (Number.isFinite(last) && age >= 0 && age < intervalMs) {
+      // Leave a 30s jitter tolerance so recurring cron ticks scheduled at
+      // `pollIntervalMinutes` do not skip every other slot due to sub-second
+      // scheduler/startup drift.
+      const effectiveIntervalMs = Math.max(0, intervalMs - 30_000);
+      if (Number.isFinite(last) && age >= 0 && age < effectiveIntervalMs) {
         return {
           action: 'waiting',
           actionable: false,
@@ -445,8 +532,13 @@ export async function runProbe(
       repo: repoInfo.repo,
       baseBranch: branch,
     });
+    const persistedOpenNumbers = new Set(
+      existingState.openFixPrs.map((entry) => entry.number),
+    );
     const managedOpenPrs = openPrs.filter(
-      (pr) => pr.baseRefName === branch && isAutofixCiPr(pr),
+      (pr) =>
+        pr.baseRefName === branch &&
+        isTrustedAutofixCiPr(pr, persistedOpenNumbers),
     );
 
     // Sync state.openFixPrs with remote reality.
@@ -536,15 +628,31 @@ export async function runProbe(
           sig12: string | null;
         }> = [];
         const blockedDrafts: string[] = [];
+        const workflowNamesByRunId = await resolveMissingDraftWorkflowNames({
+          prs: draftCandidates,
+          openFixPrs: existingState.openFixPrs,
+          runs: filteredRuns,
+          provider,
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+        });
         for (const pr of draftCandidates) {
           const recovery = evaluateDraftRecovery({
             pr,
             openFixPrs: existingState.openFixPrs,
             runs: filteredRuns,
             tipSha,
+            workflowNamesByRunId,
+            workflowFilter: {
+              workflows: config.workflows,
+              ignoreWorkflows: config.ignoreWorkflows,
+            },
           });
           if (!recovery.ok) {
-            blockedDrafts.push(`#${pr.number} (${recovery.reason})`);
+            if (!recovery.excluded) {
+              blockedDrafts.push(`#${pr.number} (${recovery.reason})`);
+            }
             continue;
           }
           staleDraftPrs.push({
@@ -610,23 +718,44 @@ export async function runProbe(
         tipSha,
         lastGreenSha,
         checkedAt,
-        reason: `Watched workflows on ${branch} tip ${tipSha.slice(0, 12)} were cancelled without failure.`,
+        reason: `Watched workflows on ${branch} tip ${tipSha.slice(0, 12)} finished without a pass or actionable failure.`,
       });
     }
 
     // Case 2: One or more watched workflows failed on the branch tip.
-    // Inspect failed runs in newest-first order so a deduped/cooldown failure
-    // on one workflow cannot starve an actionable failure on another workflow.
+    // Inspect failed runs in newest-first order so a deduped/cooldown/0-job
+    // failure on one workflow cannot starve an actionable failure on another.
     let firstDeduped: ProbeResult | null = null;
+    let firstNoFailedJob: ProbeResult | null = null;
     for (const targetRun of tipFailed) {
-      const { summary } = await analyzeFailedRun({
-        provider,
-        host: repoInfo.host,
-        owner: repoInfo.owner,
-        repo: repoInfo.repo,
-        run: targetRun,
-        infraFailurePatterns: config.infraFailurePatterns,
-      });
+      let summary: CiFailureSummary;
+      try {
+        ({ summary } = await analyzeFailedRun({
+          provider,
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          run: targetRun,
+          infraFailurePatterns: config.infraFailurePatterns,
+        }));
+      } catch (err) {
+        if (err instanceof AutofixCiRefusal && err.code === 'no_failed_job') {
+          firstNoFailedJob ??= {
+            action: 'waiting',
+            actionable: false,
+            host: repoInfo.host,
+            owner: repoInfo.owner,
+            repo: repoInfo.repo,
+            branch,
+            tipSha,
+            lastGreenSha,
+            checkedAt,
+            reason: err.message,
+          };
+          continue;
+        }
+        throw err;
+      }
 
       // Stage 3: Infrastructure-only attempt 1 -> rerun without waking LLM or opening a PR.
       if (
@@ -780,7 +909,7 @@ export async function runProbe(
       });
     }
 
-    return persistAndReturn(firstDeduped!);
+    return persistAndReturn(firstDeduped ?? firstNoFailedJob!);
   });
 }
 
@@ -815,7 +944,18 @@ export async function runCiLog(options: {
     branch,
     perPage: 50,
   });
-  const run = runs.find((entry) => entry.id === options.runId);
+  let run = runs.find((entry) => entry.id === options.runId);
+  if (!run && provider.getWorkflowRun) {
+    const fetched = await provider.getWorkflowRun({
+      host: repoInfo.host,
+      owner: repoInfo.owner,
+      repo: repoInfo.repo,
+      runId: options.runId,
+    });
+    if (fetched && fetched.headBranch === branch && fetched.event === 'push') {
+      run = fetched;
+    }
+  }
   if (!run) {
     throw new AutofixCiRefusal(
       'no_failed_job',
@@ -853,6 +993,12 @@ export async function runRerunCi(options: {
   branch?: string;
   provider?: CiGuardProvider;
 }): Promise<{ rerun: true; runId: number; branch: string }> {
+  if (!Number.isSafeInteger(options.runId) || options.runId <= 0) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      `Invalid run id "${String(options.runId)}"; expected a positive integer.`,
+    );
+  }
   const provider = options.provider ?? new GitHubActionsCiProvider();
   const root = resolveWorkspaceRoot(options.cwd);
   const repoInfo = resolveGitHubRepo(root, {
@@ -864,6 +1010,12 @@ export async function runRerunCi(options: {
     throw new AutofixCiRefusal(
       'invalid_config',
       'Branch CI guard is disabled (ciGuard.enabled=false); refusing to re-run jobs.',
+    );
+  }
+  if (!config.autoRerunInfra) {
+    throw new AutofixCiRefusal(
+      'invalid_config',
+      'Automatic infrastructure re-runs are disabled (ciGuard.autoRerunInfra=false); refusing to re-run jobs.',
     );
   }
   const branch = await resolveTargetBranch(
@@ -880,6 +1032,52 @@ export async function runRerunCi(options: {
       throw new AutofixCiRefusal(
         'rerun_failed',
         `Run ${options.runId} was already re-run once by autofix-ci; treat repeated failure as real.`,
+      );
+    }
+    const runs = await provider.listBranchRuns({
+      host: repoInfo.host,
+      owner: repoInfo.owner,
+      repo: repoInfo.repo,
+      branch,
+      perPage: 30,
+    });
+    const run =
+      runs.find((entry) => entry.id === options.runId) ??
+      (await provider.getWorkflowRun?.({
+        host: repoInfo.host,
+        owner: repoInfo.owner,
+        repo: repoInfo.repo,
+        runId: options.runId,
+      })) ??
+      null;
+    if (!run || run.headBranch !== branch || run.event !== 'push') {
+      throw new AutofixCiRefusal(
+        'no_failed_job',
+        `Run ${options.runId} is not a push workflow run for branch "${branch}".`,
+      );
+    }
+    if (
+      run.status !== 'completed' ||
+      run.conclusion === null ||
+      !FAILED_CONCLUSIONS.has(run.conclusion)
+    ) {
+      throw new AutofixCiRefusal(
+        'no_failed_job',
+        `Run ${options.runId} has not concluded with a failure (status=${run.status}, conclusion=${run.conclusion ?? 'none'}).`,
+      );
+    }
+    if (
+      !matchesWorkflowFilter(run.name, config.workflows, config.ignoreWorkflows)
+    ) {
+      throw new AutofixCiRefusal(
+        'invalid_config',
+        `Run ${options.runId} workflow "${run.name}" is excluded by ciGuard workflow filters.`,
+      );
+    }
+    if (run.runAttempt > 1) {
+      throw new AutofixCiRefusal(
+        'rerun_failed',
+        `Run ${options.runId} is already on attempt ${run.runAttempt}; refusing to re-run more than once.`,
       );
     }
     try {
@@ -907,6 +1105,29 @@ export async function runRerunCi(options: {
       openFixPrs: [],
     };
     nextState.rerunRunIds.push(options.runId);
+    const rerunAt = new Date().toISOString();
+    const rerunFailure = nextState.lastProbe?.failure;
+    if (
+      nextState.lastProbe?.action === 'rerun_infra' &&
+      rerunFailure?.runId === options.runId
+    ) {
+      nextState.lastProbe = {
+        ...nextState.lastProbe,
+        actionable: false,
+        rerunApplied: true,
+        checkedAt: rerunAt,
+        reason: `Run ${options.runId} matched infrastructure-only failure patterns on attempt 1 and was re-run.`,
+      };
+      nextState.attempts.push({
+        sig12: rerunFailure.sig12,
+        signatureKey: rerunFailure.signatureKey,
+        headSha: rerunFailure.headSha,
+        runId: options.runId,
+        status: 'rerun_infra',
+        at: rerunAt,
+        reason: 'Re-ran failed jobs via autofix-ci rerun',
+      });
+    }
     writeCiState(paths.statePath, nextState);
     return { rerun: true, runId: options.runId, branch };
   });

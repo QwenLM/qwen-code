@@ -37,24 +37,23 @@ describe('autofix-ci refusal reporting', () => {
     );
     expect(
       [...line.message].some((ch) => {
-        const code = ch.codePointAt(0)!;
-        return code < 0x20 || code === 0x200b || code === 0x202e;
+        const c = ch.codePointAt(0)!;
+        return c < 0x20 || c === 0x200b || c === 0x202e;
       }),
     ).toBe(false);
     expect(line.message.length).toBeLessThanOrEqual(MAX_REFUSAL_MESSAGE);
   });
 
-  it('maps every refusal code to a non-empty next step', () => {
+  it('maps every refusal code to a non-empty next step and masks gh auth errors', () => {
     for (const code of CI_REFUSAL_CODES) {
       expect(ciNextStep(code).length).toBeGreaterThan(0);
     }
-    const triage = ciRefusalLine(
-      new AutofixCiRefusal('invalid_config', 'triage', 'triage_only'),
-    );
-    expect(triage.next).toBe('triage_only');
-  });
+    expect(
+      ciRefusalLine(
+        new AutofixCiRefusal('invalid_config', 'triage', 'triage_only'),
+      ).next,
+    ).toBe('triage_only');
 
-  it('maps gh authentication errors to a stable non-leaking message', () => {
     const err = { stderr: 'gh: Bad credentials token=ghs_secret' };
     expect(isGhAuthError(err)).toBe(true);
     const line = ciRefusalLine(err);
@@ -62,27 +61,22 @@ describe('autofix-ci refusal reporting', () => {
     expect(line.message).not.toContain('ghs_secret');
   });
 
-  it('reports refusals via process.exitCode instead of process.exit', () => {
+  it('reports refusals via process.exitCode and converts handler throws to exitCode 1', async () => {
     const write = vi
       .spyOn(process.stderr, 'write')
       .mockImplementation(() => true);
     const exit = vi
       .spyOn(process, 'exit')
       .mockImplementation((() => undefined) as never);
-
     reportCiRefusal(new AutofixCiRefusal('busy', 'locked'));
-
     expect(exit).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
     expect(String(write.mock.calls[0]?.[0])).toContain('"refused":"busy"');
-  });
 
-  it('withCiRefusalHandler converts thrown refusals into exitCode 1', async () => {
-    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
-    const handler = withCiRefusalHandler(async () => {
+    process.exitCode = undefined;
+    await withCiRefusalHandler(async () => {
       throw new AutofixCiRefusal('diff_budget_exceeded', 'too big');
-    });
-    await handler({} as never);
+    })({} as never);
     expect(process.exitCode).toBe(1);
   });
 });

@@ -27,6 +27,7 @@ export interface ParsedAutofixCiMarker {
   branch: string;
   sig12: string;
   runId: number | null;
+  workflowName?: string;
 }
 
 export interface DiffGuardrailInput {
@@ -84,75 +85,638 @@ const BUILTIN_INFRA_PATTERNS: ReadonlyArray<{ label: string; re: RegExp }> = [
 
 const MAX_CUSTOM_PATTERN_LENGTH = 200;
 const MAX_CUSTOM_PATTERNS = 20;
+const MAX_CUSTOM_BRACE_BOUND = 20;
+const MAX_CUSTOM_NFA_STATES = 128;
+const MAX_CUSTOM_NFA_STEPS_PER_PATTERN = 800_000;
+const MAX_CUSTOM_NFA_TOTAL_STEPS = 2_000_000;
+const MAX_CUSTOM_LINES = 200;
+const MAX_CUSTOM_LINE_CHARS = 256;
 const CUSTOM_PATTERN_SAMPLE_BYTES = 32_768;
 
+type NfaAnchor = 'start' | 'end' | 'word' | 'nonword';
+type NfaState =
+  | { kind: 'pred'; test: (ch: string) => boolean; out: number }
+  | { kind: 'anchor'; anchor: NfaAnchor; out: number }
+  | { kind: 'split'; out1: number; out2: number }
+  | { kind: 'match' };
+
+interface LinearNfa {
+  states: NfaState[];
+  start: number;
+  match: number;
+}
+
+type AstNode =
+  | { kind: 'empty' }
+  | { kind: 'pred'; test: (ch: string) => boolean }
+  | { kind: 'anchor'; anchor: NfaAnchor }
+  | { kind: 'seq'; items: AstNode[] }
+  | { kind: 'alt'; branches: AstNode[] }
+  | { kind: 'repeat'; body: AstNode; min: number; max: number | null };
+
+const isWordCode = (code: number): boolean =>
+  (code >= 48 && code <= 57) ||
+  (code >= 65 && code <= 90) ||
+  (code >= 97 && code <= 122) ||
+  code === 95;
+const isWsCode = (code: number): boolean =>
+  code === 32 ||
+  code === 9 ||
+  code === 10 ||
+  code === 13 ||
+  code === 12 ||
+  code === 11;
+const isDigitCode = (code: number): boolean => code >= 48 && code <= 57;
+
+const isWordChar = (ch: string | undefined): boolean =>
+  ch !== undefined && isWordCode(ch.charCodeAt(0));
+
 /**
- * Rejects common catastrophic-backtracking (ReDoS) regex constructs before
- * compiling untrusted user/workspace patterns: nested quantifiers, backreferences,
- * lookbehinds, and quantified alternation groups.
+ * ECMAScript §22.2.2.8.2 non-Unicode `/i` canonicalization: folds via
+ * single-character `toUpperCase()`, never crossing from non-ASCII (`>=128`)
+ * into ASCII (`<128`) and never using multi-character expansions like `ß -> SS`.
  */
-export function isSafeCustomRegex(pattern: string): boolean {
-  const trimmed = pattern.trim();
-  if (!trimmed || trimmed.length > MAX_CUSTOM_PATTERN_LENGTH) return false;
-  // Disallow backreferences (\1..\9), lookbehinds ((?<...), and huge `{m,n}` bounds (>=100).
-  if (/\\[1-9]|\(\?<|\{\d{3,}|\{\d+,\d{3,}/.test(trimmed)) return false;
-  // Walk parentheses to detect any group that both contains a quantifier or
-  // alternation AND is itself followed by a quantifier, and cap unbounded
-  // quantifiers to block ungrouped polynomial ReDoS (e.g. `.*.*.*.*.*x`).
+function ecmascriptCanonical(ch: string): string {
+  const up = ch.toUpperCase();
+  if (up.length !== 1) return ch;
+  const srcCode = ch.charCodeAt(0);
+  const upCode = up.charCodeAt(0);
+  if (srcCode >= 128 && upCode < 128) return ch;
+  return up;
+}
+
+function escapeCharPred(
+  pattern: string,
+  pos: number,
+  inClass: boolean,
+): { test: (ch: string) => boolean; nextPos: number; literal?: string } | null {
+  if (pos >= pattern.length) return null;
+  const esc = pattern[pos]!;
+  if (esc === 's')
+    return { test: (c) => isWsCode(c.charCodeAt(0)), nextPos: pos + 1 };
+  if (esc === 'S')
+    return { test: (c) => !isWsCode(c.charCodeAt(0)), nextPos: pos + 1 };
+  if (esc === 'd')
+    return { test: (c) => isDigitCode(c.charCodeAt(0)), nextPos: pos + 1 };
+  if (esc === 'D')
+    return { test: (c) => !isDigitCode(c.charCodeAt(0)), nextPos: pos + 1 };
+  if (esc === 'w')
+    return { test: (c) => isWordCode(c.charCodeAt(0)), nextPos: pos + 1 };
+  if (esc === 'W')
+    return { test: (c) => !isWordCode(c.charCodeAt(0)), nextPos: pos + 1 };
+  let ch = esc;
+  let nextPos = pos + 1;
+  if (inClass && esc === 'b') ch = '\b';
+  else if (esc === 'n') ch = '\n';
+  else if (esc === 'r') ch = '\r';
+  else if (esc === 't') ch = '\t';
+  else if (esc === 'f') ch = '\f';
+  else if (esc === 'v') ch = '\v';
+  else if (esc === '0') ch = '\0';
+  else if (esc === 'x') {
+    const hex = pattern.slice(pos + 1, pos + 3);
+    if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
+    ch = String.fromCharCode(Number.parseInt(hex, 16));
+    nextPos = pos + 3;
+  } else if (esc === 'u') {
+    const hex = pattern.slice(pos + 1, pos + 5);
+    if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
+    ch = String.fromCharCode(Number.parseInt(hex, 16));
+    nextPos = pos + 5;
+  } else if (!inClass && /[1-9]/.test(esc)) {
+    return null;
+  }
+  const canon = ecmascriptCanonical(ch);
+  return {
+    test: (c) => ecmascriptCanonical(c) === canon,
+    nextPos,
+    literal: ch,
+  };
+}
+
+function compileLinearNfa(pattern: string): LinearNfa | null {
+  let i = 0;
+
+  const parseCharClass = (): AstNode | null => {
+    i++; // consume '['
+    let negated = false;
+    if (pattern[i] === '^') {
+      negated = true;
+      i++;
+    }
+    // Precompute O(1) ASCII 128-byte bitmap + O(1) non-ASCII canonical Set
+    // (plus bounded wide-range / shorthand fallbacks) with exact ECMAScript `/i`
+    // canonicalization so large character classes stay O(1) per char.
+    const ascii = new Uint8Array(128);
+    const nonAsciiChars = new Set<string>();
+    const nonAsciiPreds: Array<(ch: string) => boolean> = [];
+    const seenShorthands = new Set<string>();
+    const markChar = (ch: string) => {
+      const code = ch.charCodeAt(0);
+      if (code < 128) {
+        ascii[code] = 1;
+        const lo = ch.toLowerCase().charCodeAt(0);
+        const up = ch.toUpperCase().charCodeAt(0);
+        if (lo < 128) ascii[lo] = 1;
+        if (up < 128) ascii[up] = 1;
+      } else {
+        nonAsciiChars.add(ecmascriptCanonical(ch));
+      }
+    };
+    const markPred = (key: string, fn: (ch: string) => boolean) => {
+      if (seenShorthands.has(key)) return;
+      seenShorthands.add(key);
+      for (let c = 0; c < 128; c++) {
+        if (fn(String.fromCharCode(c))) ascii[c] = 1;
+      }
+      nonAsciiPreds.push(fn);
+    };
+
+    while (i < pattern.length && pattern[i] !== ']') {
+      let startLit: string | undefined;
+      let startPred: ((ch: string) => boolean) | null = null;
+      let startKey = '';
+      if (pattern[i] === '\\') {
+        startKey = `\\${pattern[i + 1] ?? ''}`;
+        const res = escapeCharPred(pattern, i + 1, true);
+        if (!res) return null;
+        startPred = res.test;
+        startLit = res.literal;
+        i = res.nextPos;
+      } else {
+        startLit = pattern[i]!;
+        i++;
+      }
+      if (
+        startLit !== undefined &&
+        pattern[i] === '-' &&
+        i + 1 < pattern.length &&
+        pattern[i + 1] !== ']'
+      ) {
+        i++; // consume '-'
+        let endLit: string | undefined;
+        if (pattern[i] === '\\') {
+          const res = escapeCharPred(pattern, i + 1, true);
+          if (!res || res.literal === undefined) return null;
+          endLit = res.literal;
+          i = res.nextPos;
+        } else {
+          endLit = pattern[i]!;
+          i++;
+        }
+        const lo = startLit.charCodeAt(0);
+        const hi = endLit.charCodeAt(0);
+        if (lo > hi) return null;
+        for (let code = lo; code <= Math.min(hi, 127); code++) {
+          markChar(String.fromCharCode(code));
+        }
+        if (hi >= 128) {
+          const nonAsciiLo = Math.max(lo, 128);
+          if (hi - nonAsciiLo <= 512) {
+            for (let code = nonAsciiLo; code <= hi; code++) {
+              nonAsciiChars.add(ecmascriptCanonical(String.fromCharCode(code)));
+            }
+          } else {
+            if (nonAsciiPreds.length >= 8) return null;
+            const loHex = `\\u${nonAsciiLo.toString(16).padStart(4, '0')}`;
+            const hiHex = `\\u${hi.toString(16).padStart(4, '0')}`;
+            const rangeRe = new RegExp(`[${loHex}-${hiHex}]`, 'i');
+            nonAsciiPreds.push((c) => rangeRe.test(c));
+          }
+        }
+      } else if (startLit !== undefined) {
+        markChar(startLit);
+      } else if (startPred) {
+        markPred(startKey, startPred);
+      }
+    }
+    if (pattern[i] !== ']') return null;
+    i++; // consume ']'
+    if (negated) {
+      for (let c = 0; c < 128; c++) ascii[c] = ascii[c] ? 0 : 1;
+    }
+    const hasNonAsciiChars = nonAsciiChars.size > 0;
+    const hasNonAsciiPreds = nonAsciiPreds.length > 0;
+    return {
+      kind: 'pred',
+      test: (c) => {
+        const code = c.charCodeAt(0);
+        if (code < 128) return ascii[code] === 1;
+        let matched = false;
+        if (hasNonAsciiChars && nonAsciiChars.has(ecmascriptCanonical(c))) {
+          matched = true;
+        }
+        if (!matched && hasNonAsciiPreds) {
+          matched = nonAsciiPreds.some((fn) => fn(c));
+        }
+        return negated ? !matched : matched;
+      },
+    };
+  };
+
+  const parseAtom = (): AstNode | null => {
+    if (i >= pattern.length) return null;
+    const ch = pattern[i]!;
+    if (ch === ')' || ch === '|') return null;
+    if (ch === '^') {
+      i++;
+      return { kind: 'anchor', anchor: 'start' };
+    }
+    if (ch === '$') {
+      i++;
+      return { kind: 'anchor', anchor: 'end' };
+    }
+    if (ch === '.') {
+      i++;
+      return { kind: 'pred', test: (c) => c !== '\n' && c !== '\r' };
+    }
+    if (ch === '[') return parseCharClass();
+    if (ch === '(') {
+      i++;
+      if (pattern[i] === '?') {
+        if (pattern[i + 1] !== ':') return null;
+        i += 2;
+      }
+      const inner = parseAlt();
+      if (!inner || pattern[i] !== ')') return null;
+      i++;
+      return inner;
+    }
+    if (ch === '\\') {
+      const next = pattern[i + 1];
+      if (next === 'b') {
+        i += 2;
+        return { kind: 'anchor', anchor: 'word' };
+      }
+      if (next === 'B') {
+        i += 2;
+        return { kind: 'anchor', anchor: 'nonword' };
+      }
+      const res = escapeCharPred(pattern, i + 1, false);
+      if (!res) return null;
+      i = res.nextPos;
+      return { kind: 'pred', test: res.test };
+    }
+    if (ch === '*' || ch === '+' || ch === '?') return null;
+    i++;
+    const canon = ecmascriptCanonical(ch);
+    return { kind: 'pred', test: (c) => ecmascriptCanonical(c) === canon };
+  };
+
+  const parseQuant = (): AstNode | null => {
+    const atom = parseAtom();
+    if (!atom) return null;
+    const ch = pattern[i];
+    if (ch === '*' || ch === '+' || ch === '?') {
+      if (atom.kind === 'anchor') return null;
+      i++;
+      if (pattern[i] === '?') i++; // lazy modifier does not change boolean match
+      return {
+        kind: 'repeat',
+        body: atom,
+        min: ch === '+' ? 1 : 0,
+        max: ch === '?' ? 1 : null,
+      };
+    }
+    if (ch === '{') {
+      const brace = /^\{(\d+)(,(\d*))?\}/.exec(pattern.slice(i));
+      if (brace) {
+        if (atom.kind === 'anchor') return null;
+        const min = Number.parseInt(brace[1]!, 10);
+        const unbounded = brace[2] === ',';
+        const max = unbounded
+          ? null
+          : brace[3]
+            ? Number.parseInt(brace[3], 10)
+            : min;
+        if (
+          min > MAX_CUSTOM_BRACE_BOUND ||
+          (max !== null && (max > MAX_CUSTOM_BRACE_BOUND || max < min))
+        ) {
+          return null;
+        }
+        i += brace[0].length;
+        if (pattern[i] === '?') i++;
+        return { kind: 'repeat', body: atom, min, max };
+      }
+    }
+    return atom;
+  };
+
+  const parseSeq = (): AstNode | null => {
+    const items: AstNode[] = [];
+    while (i < pattern.length && pattern[i] !== ')' && pattern[i] !== '|') {
+      const node = parseQuant();
+      if (!node) return null;
+      items.push(node);
+    }
+    if (items.length === 0) return { kind: 'empty' };
+    return items.length === 1 ? items[0]! : { kind: 'seq', items };
+  };
+
+  const parseAlt = (): AstNode | null => {
+    const first = parseSeq();
+    if (!first) return null;
+    const branches: AstNode[] = [first];
+    while (i < pattern.length && pattern[i] === '|') {
+      i++;
+      const next = parseSeq();
+      if (!next) return null;
+      branches.push(next);
+    }
+    return branches.length === 1 ? first : { kind: 'alt', branches };
+  };
+
+  const ast = parseAlt();
+  if (!ast || i !== pattern.length) return null;
+
+  // Build Thompson NFA from AST with strict state cap so runtime is O(states * len).
+  const states: NfaState[] = [];
+  const addState = (state: NfaState): number => {
+    if (states.length >= MAX_CUSTOM_NFA_STATES) return -1;
+    states.push(state);
+    return states.length - 1;
+  };
+
+  const emit = (node: AstNode, next: number): number => {
+    if (next < 0) return -1;
+    switch (node.kind) {
+      case 'empty':
+        return next;
+      case 'pred':
+        return addState({ kind: 'pred', test: node.test, out: next });
+      case 'anchor':
+        return addState({ kind: 'anchor', anchor: node.anchor, out: next });
+      case 'seq': {
+        let target = next;
+        for (let idx = node.items.length - 1; idx >= 0; idx--) {
+          target = emit(node.items[idx]!, target);
+          if (target < 0) return -1;
+        }
+        return target;
+      }
+      case 'alt': {
+        let cur = emit(node.branches[node.branches.length - 1]!, next);
+        for (let idx = node.branches.length - 2; idx >= 0; idx--) {
+          const left = emit(node.branches[idx]!, next);
+          if (left < 0 || cur < 0) return -1;
+          cur = addState({ kind: 'split', out1: left, out2: cur });
+        }
+        return cur;
+      }
+      case 'repeat': {
+        let tail = next;
+        if (node.max === null) {
+          const splitId = addState({ kind: 'split', out1: -1, out2: next });
+          if (splitId < 0) return -1;
+          const loopStart = emit(node.body, splitId);
+          if (loopStart < 0) return -1;
+          (
+            states[splitId] as { kind: 'split'; out1: number; out2: number }
+          ).out1 = loopStart;
+          tail = splitId;
+        } else {
+          for (let k = node.max - node.min; k > 0; k--) {
+            const opt = emit(node.body, tail);
+            if (opt < 0) return -1;
+            tail = addState({ kind: 'split', out1: opt, out2: tail });
+            if (tail < 0) return -1;
+          }
+        }
+        for (let k = node.min; k > 0; k--) {
+          tail = emit(node.body, tail);
+          if (tail < 0) return -1;
+        }
+        return tail;
+      }
+      default:
+        return -1;
+    }
+  };
+
+  const match = addState({ kind: 'match' });
+  const start = emit(ast, match);
+  if (start < 0) return null;
+  return { states, start, match };
+}
+
+function testLinearNfa(
+  nfa: LinearNfa,
+  text: string,
+  visited = new Uint32Array(nfa.states.length),
+  budget?: { remaining: number },
+): boolean {
+  visited.fill(0);
+  let gen = 0;
+  let current: number[] = [];
+  let next: number[] = [];
+  const stack: number[] = [];
+  const states = nfa.states;
+  const matchState = nfa.match;
+
+  const checkAnchor = (anchor: NfaAnchor, pos: number): boolean => {
+    if (anchor === 'start') return pos === 0;
+    if (anchor === 'end') return pos === text.length;
+    const boundary = isWordChar(text[pos - 1]) !== isWordChar(text[pos]);
+    return anchor === 'word' ? boundary : !boundary;
+  };
+
+  const addClosure = (list: number[], id: number, pos: number): boolean => {
+    stack.length = 0;
+    stack.push(id);
+    while (stack.length > 0) {
+      if (budget && --budget.remaining <= 0) return false;
+      const cur = stack.pop()!;
+      if (visited[cur] === gen) continue;
+      visited[cur] = gen;
+      if (cur === matchState) return true;
+      const st = states[cur]!;
+      if (st.kind === 'split') {
+        stack.push(st.out2, st.out1);
+      } else if (st.kind === 'anchor') {
+        if (checkAnchor(st.anchor, pos)) stack.push(st.out);
+      } else {
+        list.push(cur);
+      }
+    }
+    return false;
+  };
+
+  gen++;
+  if (addClosure(current, nfa.start, 0)) return true;
+
+  for (let pos = 0; pos < text.length; pos++) {
+    if (budget && budget.remaining <= 0) return false;
+    const ch = text[pos]!;
+    next.length = 0;
+    gen++;
+    for (let idx = 0; idx < current.length; idx++) {
+      if (budget && --budget.remaining <= 0) return false;
+      const st = states[current[idx]!]!;
+      if (st.kind === 'pred' && st.test(ch)) {
+        if (addClosure(next, st.out, pos + 1)) return true;
+      }
+    }
+    if (addClosure(next, nfa.start, pos + 1)) return true;
+    const swap = current;
+    current = next;
+    next = swap;
+  }
+  return false;
+}
+
+function hasUnsafeBacktrackingConstructs(trimmed: string): boolean {
+  // Reject nested quantifiers (e.g. `(a+)+`, `(a|aa)+`, `(a?a?)+`),
+  // adjacent quantifiers, and repeated `.*` / `[\s\S]*` wildcards.
   const groupStack: Array<{ hasQuantifierOrAlt: boolean }> = [];
   let inCharClass = false;
-  let unboundedQuantifiers = 0;
+  let wildcardStars = 0;
+  let prevToken: 'none' | 'lparen' | 'quantifier' | 'wildcard' | 'other' =
+    'none';
   for (let i = 0; i < trimmed.length; i++) {
     const ch = trimmed[i]!;
     if (ch === '\\') {
+      if (i + 1 >= trimmed.length) return true;
       i++;
+      prevToken = 'other';
       continue;
     }
     if (inCharClass) {
-      if (ch === ']') inCharClass = false;
+      if (ch === ']') {
+        inCharClass = false;
+        prevToken = 'other';
+      }
       continue;
     }
     if (ch === '[') {
+      if (trimmed.slice(i, i + 6) === '[\\s\\S]') {
+        i += 5;
+        prevToken = 'wildcard';
+        continue;
+      }
       inCharClass = true;
+      prevToken = 'other';
+      continue;
+    }
+    if (ch === '.') {
+      prevToken = 'wildcard';
       continue;
     }
     if (ch === '(') {
       groupStack.push({ hasQuantifierOrAlt: false });
+      prevToken = 'lparen';
       continue;
     }
     if (ch === ')') {
       const closed = groupStack.pop();
-      if (!closed) return false;
+      if (!closed) return true;
       const next = trimmed[i + 1];
-      const quantified = next === '+' || next === '*' || next === '{';
-      if (quantified && closed.hasQuantifierOrAlt) return false;
-      if (groupStack.length > 0 && (closed.hasQuantifierOrAlt || quantified)) {
+      const repeating = next === '+' || next === '*' || next === '{';
+      const optional = next === '?';
+      if (repeating && closed.hasQuantifierOrAlt) return true;
+      if (
+        groupStack.length > 0 &&
+        (closed.hasQuantifierOrAlt || repeating || optional)
+      ) {
         groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
       }
+      prevToken = 'other';
       continue;
     }
-    if (ch === '+' || ch === '*' || ch === '{' || ch === '|') {
-      // Also disallow adjacent quantifiers like `a++` or `a**` or `a+*`.
-      const next = trimmed[i + 1];
-      if ((ch === '+' || ch === '*') && (next === '+' || next === '*')) {
-        return false;
+    if (ch === '?') {
+      if (prevToken === 'lparen') {
+        if (trimmed[i + 1] !== ':') return true;
+        i++;
+        prevToken = 'other';
+        continue;
       }
-      if (ch === '+' || ch === '*') {
-        unboundedQuantifiers++;
-        if (unboundedQuantifiers > 3) return false;
+      const next = trimmed[i + 1];
+      if (next === '+' || next === '*' || next === '{') return true;
+      if (groupStack.length > 0) {
+        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
+      }
+      prevToken = 'quantifier';
+      continue;
+    }
+    if (ch === '|') {
+      if (groupStack.length > 0) {
+        groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
+      }
+      prevToken = 'other';
+      continue;
+    }
+    if (ch === '+' || ch === '*' || ch === '{') {
+      const next = trimmed[i + 1];
+      if (
+        (ch === '+' || ch === '*') &&
+        (next === '+' || next === '*' || next === '{')
+      ) {
+        return true;
+      }
+      if (
+        prevToken === 'wildcard' &&
+        (ch === '*' || ch === '+' || /^\{\d+,\}/.test(trimmed.slice(i)))
+      ) {
+        wildcardStars++;
+        if (wildcardStars > 2) return true;
+        if (
+          trimmed.slice(i + 1).startsWith('.*') ||
+          trimmed.slice(i + 1).startsWith('[\\s\\S]*')
+        ) {
+          return true;
+        }
+      }
+      if (ch === '{') {
+        const brace = /^\{(\d+)(,(\d*))?\}/.exec(trimmed.slice(i));
+        if (brace) i += brace[0].length - 1;
       }
       if (groupStack.length > 0) {
         groupStack[groupStack.length - 1]!.hasQuantifierOrAlt = true;
       }
+      prevToken = 'quantifier';
+      continue;
     }
+    prevToken = 'other';
   }
-  if (inCharClass || groupStack.length !== 0) return false;
+  return inCharClass || groupStack.length !== 0;
+}
+
+function compileValidatedCustomRegex(pattern: string): LinearNfa | null {
+  const trimmed = pattern.trim();
+  if (!trimmed || trimmed.length > MAX_CUSTOM_PATTERN_LENGTH) return null;
+  if (hasUnsafeBacktrackingConstructs(trimmed)) return null;
+  // Reject patterns that are pure repeated `.*` / `[\s\S]*` / `.{0,}`, or
+  // trivial exponential shapes like `a{0,9}`×N, `a?`×N, or `(a|a)`×N.
+  if (/(?:(?:\.|\[\\s\\S\])(?:\*|\+|\{\d+,\})){2,}/.test(trimmed)) return null;
+  if ((trimmed.match(/\{\d+,\d*\}/g)?.length ?? 0) > 6) return null;
+  if ((trimmed.match(/\?/g)?.length ?? 0) > 6) return null;
+  if ((trimmed.match(/\|/g)?.length ?? 0) > 12) return null;
   try {
     new RegExp(trimmed, 'i');
-    return true;
   } catch {
-    return false;
+    return null;
   }
+  const nfa = compileLinearNfa(trimmed);
+  if (!nfa) return null;
+  // Reject vacuous/catch-all patterns (e.g. `.*`, `.+`, `..`, `\S`, `\w`, `^`)
+  // that would misclassify ordinary test output as infrastructure noise.
+  if (
+    testLinearNfa(nfa, '') ||
+    testLinearNfa(nfa, 'ok') ||
+    testLinearNfa(nfa, 'PASS 1/1') ||
+    testLinearNfa(nfa, '00')
+  ) {
+    return null;
+  }
+  return nfa;
+}
+
+/**
+ * Validates untrusted user/workspace infrastructure patterns and ensures they
+ * compile into a bounded linear-time Thompson NFA (zero backtracking / ReDoS).
+ */
+export function isSafeCustomRegex(pattern: string): boolean {
+  return compileValidatedCustomRegex(pattern) !== null;
 }
 
 export function classifyInfraFailure(
@@ -170,17 +734,50 @@ export function classifyInfraFailure(
     sample.length > CUSTOM_PATTERN_SAMPLE_BYTES
       ? sample.slice(-CUSTOM_PATTERN_SAMPLE_BYTES)
       : sample;
-  const limitedExtras = extraPatterns.slice(0, MAX_CUSTOM_PATTERNS);
-  for (const raw of limitedExtras) {
+  const customLines: string[] = [];
+  for (const rawLine of customSample.split('\n').slice(-MAX_CUSTOM_LINES)) {
+    if (rawLine.length <= MAX_CUSTOM_LINE_CHARS) {
+      customLines.push(rawLine);
+      continue;
+    }
+    const tabIdx = rawLine.indexOf('\t');
+    const body = (tabIdx !== -1 ? rawLine.slice(tabIdx + 1) : rawLine).replace(
+      /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\s+/,
+      '',
+    );
+    customLines.push(
+      body.slice(0, MAX_CUSTOM_LINE_CHARS),
+      body.slice(-MAX_CUSTOM_LINE_CHARS),
+    );
+  }
+  const compiledExtras: Array<{ trimmed: string; nfa: LinearNfa }> = [];
+  for (const raw of extraPatterns.slice(0, MAX_CUSTOM_PATTERNS)) {
     const trimmed = raw.trim();
-    if (!isSafeCustomRegex(trimmed)) continue;
-    try {
-      const re = new RegExp(trimmed, 'i');
-      if (re.test(customSample)) {
+    const nfa = compileValidatedCustomRegex(trimmed);
+    if (nfa) compiledExtras.push({ trimmed, nfa });
+  }
+  // Fair per-pattern share of the total step budget so early multi-branch
+  // patterns can never starve later patterns from matching trailing error lines.
+  const perPatternCap =
+    compiledExtras.length > 0
+      ? Math.min(
+          MAX_CUSTOM_NFA_STEPS_PER_PATTERN,
+          Math.max(
+            50_000,
+            Math.floor(MAX_CUSTOM_NFA_TOTAL_STEPS / compiledExtras.length),
+          ),
+        )
+      : 0;
+  for (const { trimmed, nfa } of compiledExtras) {
+    const scratch = new Uint32Array(nfa.states.length);
+    const budget = { remaining: perPatternCap };
+    // Scan newest (trailing) lines first where CI failure messages appear so
+    // long prefix output cannot exhaust the step budget before the error line.
+    for (let idx = customLines.length - 1; idx >= 0; idx--) {
+      if (testLinearNfa(nfa, customLines[idx]!, scratch, budget)) {
         matched.push(`custom:${trimmed}`);
+        break;
       }
-    } catch {
-      // Ignore malformed user regexes instead of breaking CI probing.
     }
   }
   return {
@@ -315,13 +912,21 @@ export function formatAutofixCiMarker(input: {
   branch: string;
   sig12: string;
   runId: number;
+  workflowName?: string;
 }): string {
-  const safeBranch = input.branch.replace(/\s+/g, '_');
-  return `<!-- qwen-autofix-ci:${AUTOFIX_CI_MARKER_VERSION} branch=${safeBranch} sig=${input.sig12} run=${input.runId} -->`;
+  const escapeHyphenRuns = (s: string) =>
+    s.replace(/--+/g, (run) => '%2D'.repeat(run.length));
+  const safeBranch = escapeHyphenRuns(
+    encodeURIComponent(input.branch).replace(/%2F/gi, '/'),
+  );
+  const wf = input.workflowName?.trim()
+    ? ` wf=${escapeHyphenRuns(encodeURIComponent(input.workflowName.trim()))}`
+    : '';
+  return `<!-- qwen-autofix-ci:${AUTOFIX_CI_MARKER_VERSION} branch=${safeBranch} sig=${input.sig12} run=${input.runId}${wf} -->`;
 }
 
 const MARKER_GLOBAL_RE =
-  /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?\s*-->/gi;
+  /<!--\s*qwen-autofix-ci:(v\d+)\s+branch=([^\s>]+)\s+sig=([0-9a-f]{8,16})(?:\s+run=(\d+))?(?:\s+wf=([^\s>]+))?\s*-->/gi;
 
 export function stripAutofixCiMarkers(text: string): string {
   return text.replace(/<!--[^>\n]{0,300}qwen-autofix-ci[^>\n]{0,300}-->/gi, '');
@@ -343,19 +948,56 @@ export function parseAutofixCiMarker(
   }
   if (!last) return null;
   const runId = last[4] ? Number.parseInt(last[4], 10) : null;
+  let branch = last[2]!;
+  try {
+    branch = decodeURIComponent(branch);
+  } catch {
+    // Keep raw token if malformed percent-escape.
+  }
+  let workflowName: string | undefined;
+  if (last[5]) {
+    try {
+      const decoded = decodeURIComponent(last[5]).trim();
+      if (decoded) workflowName = decoded;
+    } catch {
+      workflowName = last[5].trim() || undefined;
+    }
+  }
   return {
     version: last[1]!,
-    branch: last[2]!,
+    branch,
     sig12: last[3]!.toLowerCase(),
     runId: runId !== null && Number.isSafeInteger(runId) ? runId : null,
+    ...(workflowName ? { workflowName } : {}),
   };
 }
+
+const TRUSTED_PR_AUTHOR_ASSOCIATIONS = new Set([
+  'OWNER',
+  'MEMBER',
+  'COLLABORATOR',
+]);
 
 export function isAutofixCiPr(
   pr: Pick<CiOpenPr, 'headRefName' | 'body'>,
 ): boolean {
-  if (parseAutofixCiMarker(pr.body) !== null) return true;
   return pr.headRefName.startsWith(AUTOFIX_CI_BRANCH_PREFIX);
+}
+
+/**
+ * Restricts dedupe, open-PR caps, and stale-draft reconciliation to PRs created
+ * on an `autofix-ci/` branch by a repository maintainer/collaborator (or
+ * explicitly tracked in local state), failing closed when authorAssociation is
+ * absent or untrusted.
+ */
+export function isTrustedAutofixCiPr(
+  pr: Pick<CiOpenPr, 'number' | 'headRefName' | 'body' | 'authorAssociation'>,
+  persistedOpenPrNumbers?: ReadonlySet<number>,
+): boolean {
+  if (!isAutofixCiPr(pr)) return false;
+  if (persistedOpenPrNumbers?.has(pr.number)) return true;
+  if (!pr.authorAssociation) return false;
+  return TRUSTED_PR_AUTHOR_ASSOCIATIONS.has(pr.authorAssociation.toUpperCase());
 }
 
 export function extractSigFromPr(
@@ -453,6 +1095,314 @@ export function matchGlobPath(filePath: string, pattern: string): boolean {
 }
 
 const UNDER_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|specs?)\//i;
+const JS_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
+const JS_TS_TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const isJsTsTestFile = (file: string): boolean =>
+  JS_TS_EXT_RE.test(file) &&
+  (JS_TS_TEST_FILE_RE.test(file) || UNDER_TEST_DIR_RE.test(file));
+
+const BRACKET_SKIP_KEYS = new Set(['skip', 'todo', 'skipIf', 'runIf']);
+const REGEX_START_PREV_RE =
+  /(?:[=([{,;:!?&|~+\-*^%>]|\b(?:return|case|throw|in|of|else)|\b(?:if|while|for)\s*\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*\))$/;
+
+interface LineSanitizeOptions {
+  isPython: boolean;
+  isRust: boolean;
+  isGo: boolean;
+  isJsTs: boolean;
+  inTemplate: boolean;
+  templateBraceDepths: number[];
+  inGoRawString: boolean;
+  inBlockComment: boolean;
+  inPyTripleQuote: '"""' | "'''" | null;
+}
+
+function findRegexLiteralEnd(src: string, startSlash: number): number {
+  let j = startSlash + 1;
+  let inClass = false;
+  while (j < src.length) {
+    const rc = src[j]!;
+    if (rc === '\\' && j + 1 < src.length) {
+      j += 2;
+      continue;
+    }
+    if (rc === '[') inClass = true;
+    else if (rc === ']') inClass = false;
+    else if (rc === '/' && !inClass) {
+      j++;
+      while (j < src.length && /[a-z]/i.test(src[j]!)) j++;
+      return j;
+    }
+    j++;
+  }
+  return -1;
+}
+
+/**
+ * Single-pass lexical sanitizer for an added diff line: tracks multiline block
+ * comments, Python triple-quoted strings, JS template `${...}` expressions,
+ * Go raw strings, regex literals (only when validly closed on the line and not
+ * JSX `</Tag>`), Rust lifetimes, and bracket skip keys (`['skip']`).
+ */
+function stripCommentsAndMaskStrings(
+  line: string,
+  opts: LineSanitizeOptions,
+): {
+  text: string;
+  inTemplate: boolean;
+  templateBraceDepths: number[];
+  inGoRawString: boolean;
+  inBlockComment: boolean;
+  inPyTripleQuote: '"""' | "'''" | null;
+} {
+  const { isPython, isRust, isGo, isJsTs } = opts;
+  let src = line;
+  let inTemplate = opts.inTemplate;
+  let inGoRawString = opts.inGoRawString;
+  let inBlockComment = opts.inBlockComment;
+  let inPyTripleQuote = opts.inPyTripleQuote;
+  const templateBraceDepths = [...opts.templateBraceDepths];
+
+  if (!isPython && !inTemplate && !inGoRawString && !inBlockComment) {
+    if (/^\s*\*(?:\s|$|\/)/.test(src)) {
+      const closeIdx = src.indexOf('*/');
+      if (closeIdx !== -1) {
+        src = src.slice(closeIdx + 2);
+      } else if (/^\s*\*\s+(?:@\w|[A-Z][a-z]+(?:[:\s]|$))/.test(src)) {
+        return {
+          text: '',
+          inTemplate: false,
+          templateBraceDepths,
+          inGoRawString: false,
+          inBlockComment: false,
+          inPyTripleQuote: null,
+        };
+      }
+    }
+  }
+
+  let out = '';
+  let i = 0;
+
+  const scanTemplateBody = (): void => {
+    while (i < src.length) {
+      const c = src[i]!;
+      if (c === '\\' && i + 1 < src.length) {
+        i += 2;
+        continue;
+      }
+      if (c === '`') {
+        out += '`';
+        i++;
+        inTemplate = false;
+        return;
+      }
+      if (c === '$' && src[i + 1] === '{') {
+        out += ' ';
+        i += 2;
+        inTemplate = false;
+        templateBraceDepths.push(1);
+        return;
+      }
+      i++;
+    }
+    inTemplate = true;
+  };
+
+  if (inPyTripleQuote) {
+    while (i < src.length && !src.startsWith(inPyTripleQuote, i)) {
+      if (src[i] === '\\' && i + 1 < src.length) i += 2;
+      else i++;
+    }
+    if (!src.startsWith(inPyTripleQuote, i)) {
+      return {
+        text: '',
+        inTemplate: false,
+        templateBraceDepths,
+        inGoRawString: false,
+        inBlockComment: false,
+        inPyTripleQuote,
+      };
+    }
+    i += 3;
+    out += '""';
+    inPyTripleQuote = null;
+  } else if (inGoRawString) {
+    while (i < src.length && src[i] !== '`') i++;
+    if (i < src.length) {
+      out += '`';
+      i++;
+      inGoRawString = false;
+    }
+  } else if (inTemplate) {
+    scanTemplateBody();
+  }
+
+  while (i < src.length) {
+    const ch = src[i]!;
+    if (inBlockComment) {
+      if (ch === '*' && src[i + 1] === '/') {
+        inBlockComment = false;
+        out += ' ';
+        i += 2;
+      } else {
+        i++;
+      }
+      continue;
+    }
+    if (isPython && ch === '#') break;
+    if (!isPython && ch === '/' && src[i + 1] === '/') break;
+    if (!isPython && ch === '/' && src[i + 1] === '*') {
+      inBlockComment = true;
+      i += 2;
+      continue;
+    }
+    if (templateBraceDepths.length > 0) {
+      if (ch === '{') {
+        templateBraceDepths[templateBraceDepths.length - 1]!++;
+      } else if (ch === '}') {
+        const top = templateBraceDepths[templateBraceDepths.length - 1]! - 1;
+        if (top === 0) {
+          templateBraceDepths.pop();
+          out += ' ';
+          i++;
+          scanTemplateBody();
+          continue;
+        }
+        templateBraceDepths[templateBraceDepths.length - 1] = top;
+      }
+    }
+    // JS/TS regex literal `/.../`: require a non-empty valid prefix token and
+    // an actual closing `/` on this line so JSX `</...>` and leading `/ 2`
+    // continuation divisions are never mistaken for regex literals.
+    if (isJsTs && ch === '/' && src[i + 1] !== '/' && src[i + 1] !== '*') {
+      const trimmedPrev = out.trimEnd();
+      if (
+        trimmedPrev.length > 0 &&
+        !trimmedPrev.endsWith('<') &&
+        !/(?:\+\+|--)$/.test(trimmedPrev) &&
+        REGEX_START_PREV_RE.test(trimmedPrev)
+      ) {
+        const endIdx = findRegexLiteralEnd(src, i);
+        if (endIdx !== -1) {
+          out += '/ /';
+          i = endIdx;
+          continue;
+        }
+      }
+    }
+    // Python triple-quoted strings `"""..."""` / `'''...'''` (may span lines).
+    if (
+      isPython &&
+      (ch === '"' || ch === "'") &&
+      src[i + 1] === ch &&
+      src[i + 2] === ch
+    ) {
+      const triple = (ch + ch + ch) as '"""' | "'''";
+      out += '""';
+      i += 3;
+      while (i < src.length && !src.startsWith(triple, i)) {
+        if (src[i] === '\\' && i + 1 < src.length) i += 2;
+        else i++;
+      }
+      if (src.startsWith(triple, i)) {
+        i += 3;
+      } else {
+        inPyTripleQuote = triple;
+      }
+      continue;
+    }
+    // Rust lifetime `'a` / `'static` vs char literal `'x'` / `'\n'`.
+    if (isRust && ch === "'") {
+      const isCharLit =
+        (src[i + 1] === '\\' && i + 2 < src.length) ||
+        (i + 2 < src.length && src[i + 2] === "'");
+      if (!isCharLit) {
+        out += ch;
+        i++;
+        continue;
+      }
+    }
+    // Go raw backtick strings do not process `\` escapes and can span lines.
+    if (isGo && ch === '`') {
+      out += '`';
+      i++;
+      while (i < src.length && src[i] !== '`') i++;
+      if (i < src.length) {
+        out += '`';
+        i++;
+      } else {
+        inGoRawString = true;
+      }
+      continue;
+    }
+    // JS/TS template strings: scan body so `${...}` code stays visible.
+    if (!isPython && ch === '`') {
+      const trimmedOut = out.trimEnd();
+      const afterBracket = trimmedOut.endsWith('[');
+      const startBody = i + 1;
+      out += '`';
+      i++;
+      if (afterBracket) {
+        let closeIdx = startBody;
+        let hasInterp = false;
+        while (closeIdx < src.length && src[closeIdx] !== '`') {
+          if (src[closeIdx] === '\\' && closeIdx + 1 < src.length) {
+            closeIdx += 2;
+            continue;
+          }
+          if (src[closeIdx] === '$' && src[closeIdx + 1] === '{') {
+            hasInterp = true;
+            break;
+          }
+          closeIdx++;
+        }
+        if (!hasInterp && closeIdx < src.length && src[closeIdx] === '`') {
+          const lit = src.slice(startBody, closeIdx);
+          if (BRACKET_SKIP_KEYS.has(lit)) out += lit;
+          out += '`';
+          i = closeIdx + 1;
+          continue;
+        }
+      }
+      scanTemplateBody();
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const afterBracket = out.trimEnd().endsWith('[');
+      const startBody = i + 1;
+      out += quote;
+      i++;
+      while (i < src.length && src[i] !== quote) {
+        if (src[i] === '\\' && i + 1 < src.length) i += 2;
+        else i++;
+      }
+      if (afterBracket && i < src.length) {
+        const lit = src.slice(startBody, i);
+        if (BRACKET_SKIP_KEYS.has(lit)) out += lit;
+      }
+      if (i < src.length) {
+        out += quote;
+        i++;
+      }
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return {
+    text: out,
+    inTemplate,
+    templateBraceDepths,
+    inGoRawString,
+    inBlockComment,
+    inPyTripleQuote,
+  };
+}
+
+const JS_TEST_CALL_AT_POS_RE =
+  /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
 
 const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   label: string;
@@ -461,63 +1411,343 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
 }> = [
   {
     label: 'js_ts_test_skip',
-    re: /^\s*(?:it|test|describe)\.(?:skip|todo)\s*\(/,
-    matchesFile: (file) =>
-      /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(file) ||
-      UNDER_TEST_DIR_RE.test(file),
+    re: /(?:^|[;\s{(=!:,])(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential|each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?(?:\s*(?:\?\.)?\s*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)|`[^`]*`))?)*\s*(?:\??\.\s*(?:skip|todo|skipIf|runIf)(?:\s*\??\.\s*(?:each|for|concurrent|sequential)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?)*\s*(?:\?\.)?\s*(?:\(|`|<)|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/,
+    matchesFile: isJsTsTestFile,
   },
   {
     label: 'js_ts_xtest_skip',
-    re: /^\s*(?:xit|xtest|xdescribe)\s*\(/,
-    matchesFile: (file) =>
-      /\.(?:test|spec)\.[cm]?[jt]sx?$/i.test(file) ||
-      UNDER_TEST_DIR_RE.test(file),
+    re: /(?:^|[;\s{(=!:,])(?:xit|xtest|xdescribe)\s*(?:\?\.)?\s*\(/,
+    matchesFile: isJsTsTestFile,
   },
   {
     label: 'pytest_skip',
-    re: /^\s*(?:@pytest\.mark\.skip(?:if)?\b|pytest\.skip\s*\()/,
+    re: /(?:^|[;\s:])(?:@pytest\.mark\.skip(?:if)?\b|pytest\.skip\s*\()/,
     matchesFile: (file) =>
       /(?:^|\/)test_[^/]+\.py$|_test\.py$/i.test(file) ||
-      UNDER_TEST_DIR_RE.test(file),
+      (/\.py$/i.test(file) && UNDER_TEST_DIR_RE.test(file)),
   },
   {
     label: 'junit_disabled',
-    re: /^\s*@(?:Disabled|Ignore)\b/,
+    re: /(?:^|\s)@(?:Disabled|Ignore)\b/,
     matchesFile: (file) =>
       /(?:Tests?|Spec)\.(?:java|kt|kts|scala)$/.test(file) ||
       /(?:^|\/)src\/test\//.test(file),
   },
   {
     label: 'rust_ignore',
-    re: /^\s*#\[ignore(?:\s*=|\])/,
+    re: /(?:^|[\s\]])#\[(?:[^\]\n]*,\s*)?ignore(?:\s*=|\s*[,\]])/,
     matchesFile: (file) => file.endsWith('.rs'),
   },
   {
     label: 'go_t_skip',
-    re: /^\s*t\.Skip(?:f|Now)?\s*\(/,
+    re: /\bt\.Skip(?:f|Now)?\s*\(/,
     matchesFile: (file) => /_test\.go$/.test(file),
   },
 ];
 
+interface TestCallOptionTracker {
+  parenDepth: number;
+  braceDepth: number;
+  atArgStart: boolean;
+  inOptionsObject: boolean;
+  isEachDataTable: boolean;
+  optionText: string;
+}
+
+/**
+ * Stack-based scanner for `it/test/describe(...)` argument lists across nested
+ * `describe` blocks, same-line multiple calls, TS generic calls, and multiline
+ * `test.each([...])(...)` tables. Only captures `{ ... }` literals that begin
+ * at the start of a top-level argument slot (`atArgStart`), eliminating false
+ * positives on callback bodies, TS return type annotations, arrow expressions,
+ * `makeTest({...})`, and `.each` data tables.
+ */
+function scanJsTestCallsOnLine(
+  state: {
+    callStack: TestCallOptionTracker[];
+    awaitingEachCall: boolean;
+    awaitingEachTemplateClose: boolean;
+  },
+  sanitized: string,
+): boolean {
+  let foundSkip = false;
+  let i = 0;
+  const pushCall = (isEachDataTable: boolean) => {
+    state.callStack.push({
+      parenDepth: 1,
+      braceDepth: 0,
+      atArgStart: true,
+      inOptionsObject: false,
+      isEachDataTable,
+      optionText: '',
+    });
+  };
+  while (i < sanitized.length) {
+    const ch = sanitized[i]!;
+    if (state.awaitingEachTemplateClose) {
+      if (ch === '`') {
+        state.awaitingEachTemplateClose = false;
+        state.awaitingEachCall = true;
+      }
+      i++;
+      continue;
+    }
+    if (state.awaitingEachCall) {
+      if (/\s/.test(ch)) {
+        i++;
+        continue;
+      }
+      if (ch === '?' && sanitized[i + 1] === '.') {
+        i += 2;
+        continue;
+      }
+      if (ch === '<') {
+        const gm = /^<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>/.exec(
+          sanitized.slice(i),
+        );
+        if (gm) {
+          i += gm[0].length;
+          continue;
+        }
+      }
+      state.awaitingEachCall = false;
+      if (ch === '(') {
+        pushCall(false);
+        i++;
+        continue;
+      }
+    }
+    const atBoundary = i === 0 || /[;\s{(=!:,]/.test(sanitized[i - 1]!);
+    const topBefore = state.callStack[state.callStack.length - 1];
+    const allowNestedCall = !topBefore || !topBefore.isEachDataTable;
+    if (atBoundary && allowNestedCall) {
+      const m = JS_TEST_CALL_AT_POS_RE.exec(sanitized.slice(i));
+      if (m) {
+        const eachClause = m[1];
+        if (eachClause && eachClause.endsWith('`')) {
+          state.awaitingEachTemplateClose = true;
+          i += m[0].length;
+          continue;
+        }
+        const isEachDataTable = Boolean(
+          eachClause && !eachClause.includes('`'),
+        );
+        pushCall(isEachDataTable);
+        i += m[0].length;
+        continue;
+      }
+    }
+    const top = state.callStack[state.callStack.length - 1];
+    if (!top) {
+      i++;
+      continue;
+    }
+    if (top.isEachDataTable) {
+      if (ch === '(') top.parenDepth++;
+      else if (ch === ')') {
+        top.parenDepth--;
+        if (top.parenDepth <= 0) {
+          state.callStack.pop();
+          state.awaitingEachCall = true;
+        }
+      }
+      i++;
+      continue;
+    }
+    if (top.parenDepth === 1 && top.braceDepth === 0) {
+      if (ch === ',') {
+        top.atArgStart = true;
+        i++;
+        continue;
+      }
+      if (ch === '{') {
+        top.braceDepth = 1;
+        top.inOptionsObject = top.atArgStart;
+        top.atArgStart = false;
+        top.optionText = '';
+        i++;
+        continue;
+      }
+      if (ch === '(') {
+        top.atArgStart = false;
+        top.parenDepth++;
+        i++;
+        continue;
+      }
+      if (ch === ')') {
+        top.parenDepth--;
+        if (top.parenDepth <= 0) state.callStack.pop();
+        i++;
+        continue;
+      }
+      if (!/\s/.test(ch)) {
+        top.atArgStart = false;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '(') {
+      top.parenDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      top.parenDepth--;
+      if (top.parenDepth <= 0) {
+        state.callStack.pop();
+      }
+      i++;
+      continue;
+    }
+    if (ch === '{') {
+      top.braceDepth++;
+      i++;
+      continue;
+    }
+    if (ch === '}') {
+      if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
+        if (/\b(?:skip|todo)\s*:\s*true\b/.test(top.optionText)) {
+          foundSkip = true;
+        }
+        top.inOptionsObject = false;
+        top.optionText = '';
+      }
+      if (top.braceDepth > 0) top.braceDepth--;
+      i++;
+      continue;
+    }
+    if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
+      top.optionText += ch;
+      if (/\b(?:skip|todo)\s*:\s*true\b/.test(top.optionText)) {
+        foundSkip = true;
+      }
+    }
+    i++;
+  }
+  return foundSkip;
+}
+
 export function detectAddedTestSkips(unifiedDiff: string): string[] {
   const hits = new Set<string>();
   // `undefined` means a headerless diff (callers may pass a hunk alone);
-  // once a `+++` header is seen, non-test files are skipped per language.
+  // once a `+++` file header is seen, non-test files are skipped per language.
   let currentFile: string | null | undefined = undefined;
-  for (const line of unifiedDiff.split('\n')) {
-    if (line.startsWith('+++ ')) {
-      const raw = line.slice(4).trim();
+  let inHunk = false;
+  let expectPlusHeader = false;
+  const jsCallState: {
+    callStack: TestCallOptionTracker[];
+    awaitingEachCall: boolean;
+    awaitingEachTemplateClose: boolean;
+  } = {
+    callStack: [],
+    awaitingEachCall: false,
+    awaitingEachTemplateClose: false,
+  };
+  let pendingTestRoot = false;
+  let inJsTemplate = false;
+  let jsTemplateBraceDepths: number[] = [];
+  let inGoRawString = false;
+  let inBlockComment = false;
+  let inPyTripleQuote: '"""' | "'''" | null = null;
+  const resetLineState = () => {
+    jsCallState.callStack.length = 0;
+    jsCallState.awaitingEachCall = false;
+    jsCallState.awaitingEachTemplateClose = false;
+    pendingTestRoot = false;
+    inJsTemplate = false;
+    jsTemplateBraceDepths = [];
+    inGoRawString = false;
+    inBlockComment = false;
+    inPyTripleQuote = null;
+  };
+  const hasDiffGit = unifiedDiff.includes('diff --git ');
+  const lines = unifiedDiff.split('\n');
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx]!;
+    if (line.startsWith('diff --git ')) {
+      inHunk = false;
+      expectPlusHeader = false;
+      resetLineState();
+      continue;
+    }
+    const isHeaderTriplet =
+      !hasDiffGit &&
+      line.startsWith('--- ') &&
+      lines[idx + 1]?.startsWith('+++ ') === true &&
+      lines[idx + 2]?.startsWith('@@ ') === true;
+    if ((!inHunk && line.startsWith('--- ')) || isHeaderTriplet) {
+      inHunk = false;
+      expectPlusHeader = true;
+      resetLineState();
+      continue;
+    }
+    if (
+      !inHunk &&
+      line.startsWith('+++ ') &&
+      (expectPlusHeader || currentFile === undefined)
+    ) {
+      expectPlusHeader = false;
+      let raw = line.slice(4).trim();
+      if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
+        raw = raw.slice(1, -1);
+      }
       currentFile =
         raw === '/dev/null' ? null : raw.replace(/^b\//, '') || null;
       continue;
     }
-    if (!line.startsWith('+') || line.startsWith('+++')) continue;
+    if (line.startsWith('@@ ')) {
+      inHunk = true;
+      expectPlusHeader = false;
+      resetLineState();
+      continue;
+    }
+    if (!line.startsWith('+') || (!inHunk && line.startsWith('+++'))) {
+      resetLineState();
+      continue;
+    }
     if (currentFile === null) continue;
-    const added = line.slice(1);
-    if (/^\s*(?:\/\/|\/\*|\*)/.test(added)) continue;
+    const isPython = currentFile !== undefined && /\.py$/i.test(currentFile);
+    const isRust = currentFile !== undefined && currentFile.endsWith('.rs');
+    const isGo = currentFile !== undefined && currentFile.endsWith('.go');
+    const isJsTs = currentFile === undefined || isJsTsTestFile(currentFile);
+    const sanitizedState = stripCommentsAndMaskStrings(line.slice(1), {
+      isPython,
+      isRust,
+      isGo,
+      isJsTs,
+      inTemplate: inJsTemplate,
+      templateBraceDepths: jsTemplateBraceDepths,
+      inGoRawString,
+      inBlockComment,
+      inPyTripleQuote,
+    });
+    const sanitized = sanitizedState.text;
+    inJsTemplate = isJsTs && sanitizedState.inTemplate;
+    jsTemplateBraceDepths = isJsTs ? sanitizedState.templateBraceDepths : [];
+    inGoRawString = isGo && sanitizedState.inGoRawString;
+    inBlockComment = !isPython && sanitizedState.inBlockComment;
+    inPyTripleQuote = isPython ? sanitizedState.inPyTripleQuote : null;
+    if (!sanitized.trim()) continue;
+    if (isJsTs) {
+      if (
+        pendingTestRoot &&
+        /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/.test(
+          sanitized,
+        )
+      ) {
+        hits.add('js_ts_test_skip');
+      }
+      pendingTestRoot =
+        /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/.test(
+          sanitized,
+        );
+      if (scanJsTestCallsOnLine(jsCallState, sanitized)) {
+        hits.add('js_ts_test_skip');
+      }
+    }
     for (const { label, re, matchesFile } of ADDED_SKIP_PATTERNS) {
       if (currentFile !== undefined && !matchesFile(currentFile)) continue;
-      if (re.test(added)) {
+      if (re.test(sanitized)) {
         hits.add(label);
       }
     }

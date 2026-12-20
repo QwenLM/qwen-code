@@ -134,6 +134,11 @@ describe('MainCiGuardSection', () => {
       'https://github.com/acme/demo/pull/42',
     );
 
+    // Check now stays disabled while guard is turned off.
+    expect(
+      (screen.getByTestId('main-ci-guard-probe') as HTMLButtonElement).disabled,
+    ).toBe(true);
+
     // Toggle on.
     fireEvent.click(screen.getByTestId('main-ci-guard-toggle'));
     await waitFor(() =>
@@ -148,11 +153,11 @@ describe('MainCiGuardSection', () => {
     fireEvent.click(screen.getByTestId('main-ci-guard-expand'));
     expect(screen.getByTestId('main-ci-guard-settings')).not.toBeNull();
 
-    // Run manual probe.
+    // Run manual probe (read-only: applyRerun false).
     fireEvent.click(screen.getByTestId('main-ci-guard-probe'));
     await expectHealth('Healthy');
     expect(probeAutofixCi).toHaveBeenCalledWith(
-      { branch: 'main', applyRerun: true },
+      { branch: 'main', applyRerun: false },
       'ws-1',
     );
   });

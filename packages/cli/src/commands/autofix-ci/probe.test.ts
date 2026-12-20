@@ -152,6 +152,7 @@ describe('autofix-ci probe funnel', () => {
     baseRefName: 'main',
     headRefOid: 'abc',
     body: 'body',
+    authorAssociation: 'COLLABORATOR',
     ...over,
   });
 
@@ -165,14 +166,15 @@ describe('autofix-ci probe funnel', () => {
   });
 
   it('returns healthy when all tip workflows succeeded and no stale draft PR exists', async () => {
-    const provider = makeProvider({
-      tipSha: '111111111111111111111111',
-      runs: [ciRun({ id: 10, headSha: '111111111111111111111111' })],
+    const tip = '111111111111111111111111';
+    const res = await probe(
+      makeProvider({ tipSha: tip, runs: [ciRun({ id: 10, headSha: tip })] }),
+    );
+    expect(res).toMatchObject({
+      action: 'healthy',
+      actionable: false,
+      lastGreenSha: tip,
     });
-    const res = await probe(provider);
-    expect(res.action).toBe('healthy');
-    expect(res.actionable).toBe(false);
-    expect(res.lastGreenSha).toBe('111111111111111111111111');
   });
 
   it('keeps workspace-scoped probe state inside the selected linked worktree', async () => {
@@ -184,11 +186,10 @@ describe('autofix-ci probe funnel', () => {
     try {
       setCiGuardSettings(linkedDir, { enabled: true, branch: 'release' });
       const tipSha = '222222222222222222222222';
-      const provider = makeProvider({
-        tipSha,
-        runs: [ciRun({ id: 77, headSha: tipSha })],
-      });
-      const res = await probe(provider, { cwd: linkedDir, branch: 'release' });
+      const res = await probe(
+        makeProvider({ tipSha, runs: [ciRun({ id: 77, headSha: tipSha })] }),
+        { cwd: linkedDir, branch: 'release' },
+      );
       expect(res.branch).toBe('release');
       expect(
         readCiState(autofixCiPaths(linkedDir, 'release').statePath),
@@ -196,192 +197,134 @@ describe('autofix-ci probe funnel', () => {
       expect(
         readCiState(autofixCiPaths(repoDir, 'release').statePath),
       ).toBeNull();
-      const status = await runStatus({ cwd: linkedDir, branch: 'release' });
-      expect(status.stateExists).toBe(true);
+      expect(
+        (await runStatus({ cwd: linkedDir, branch: 'release' })).stateExists,
+      ).toBe(true);
     } finally {
       rmSync(linkedDir, { recursive: true, force: true });
     }
   });
 
   it('returns reconcile when tip is green and an autofix-ci draft PR is still open', async () => {
+    const tip = '222222222222222222222222';
     const marker = formatAutofixCiMarker({
       branch: 'main',
       sig12: 'deadbeef1234',
       runId: 12,
     });
-    const provider = makeProvider({
-      tipSha: '222222222222222222222222',
-      runs: [
-        ciRun({
-          id: 12,
-          headSha: '222222222222222222222222',
-          createdAt: '2026-12-19T02:00:00Z',
-          updatedAt: '2026-12-19T02:05:00Z',
-        }),
-      ],
-      openPrs: [openPr(42, { body: `body\n${marker}` })],
-    });
-    const res = await probe(provider);
-    expect(res.action).toBe('reconcile');
-    expect(res.actionable).toBe(true);
-    expect(res.staleDraftPrs).toHaveLength(1);
-    expect(res.staleDraftPrs?.[0]?.number).toBe(42);
+    const res = await probe(
+      makeProvider({
+        tipSha: tip,
+        runs: [ciRun({ id: 12, headSha: tip })],
+        openPrs: [openPr(42, { body: `body\n${marker}` })],
+      }),
+    );
+    expect(res).toMatchObject({ action: 'reconcile', actionable: true });
+    expect(res.staleDraftPrs?.map((p) => p.number)).toEqual([42]);
   });
 
   it('returns waiting while another watched workflow on tip is still in progress', async () => {
-    const provider = makeProvider({
-      tipSha: '333333333333333333333333',
-      runs: [
-        ciRun({
-          id: 20,
-          headSha: '333333333333333333333333',
-          name: 'Lint',
-          createdAt: '2026-12-19T02:00:00Z',
-          updatedAt: '2026-12-19T02:02:00Z',
-        }),
-        ciRun({
-          id: 21,
-          headSha: '333333333333333333333333',
-          name: 'Unit Tests',
-          status: 'in_progress',
-          conclusion: null,
-          createdAt: '2026-12-19T02:00:00Z',
-          updatedAt: '2026-12-19T02:03:00Z',
-        }),
-      ],
-    });
-    const res = await probe(provider);
-    expect(res.action).toBe('waiting');
-    expect(res.actionable).toBe(false);
+    const tip = '333333333333333333333333';
+    const res = await probe(
+      makeProvider({
+        tipSha: tip,
+        runs: [
+          ciRun({ id: 20, headSha: tip, name: 'Lint' }),
+          ciRun({
+            id: 21,
+            headSha: tip,
+            name: 'Unit Tests',
+            status: 'in_progress',
+            conclusion: null,
+          }),
+        ],
+      }),
+    );
+    expect(res).toMatchObject({ action: 'waiting', actionable: false });
   });
 
   it('suppresses older commit failures once branch tip has moved on', async () => {
-    const provider = makeProvider({
-      tipSha: '444444444444444444444444',
-      runs: [
-        ciRun({
-          id: 30,
-          headSha: '333333333333333333333333',
-          conclusion: 'failure',
-        }),
-      ],
-    });
-    const res = await probe(provider);
-    expect(res.action).toBe('superseded');
-    expect(res.actionable).toBe(false);
+    const res = await probe(
+      makeProvider({
+        tipSha: '444444444444444444444444',
+        runs: [
+          ciRun({
+            id: 30,
+            headSha: '333333333333333333333333',
+            conclusion: 'failure',
+          }),
+        ],
+      }),
+    );
+    expect(res).toMatchObject({ action: 'superseded', actionable: false });
   });
 
   it('classifies attempt-1 infrastructure failures as rerun_infra and executes rerun when --apply-rerun is set', async () => {
     const rerunSpy = vi.fn(async () => undefined);
+    const tip = '555555555555555555555555';
     const provider = makeProvider({
-      tipSha: '555555555555555555555555',
-      runs: [
-        ciRun({
-          id: 40,
-          headSha: '555555555555555555555555',
-          conclusion: 'failure',
-          createdAt: '2026-12-19T03:00:00Z',
-          updatedAt: '2026-12-19T03:02:00Z',
-        }),
-      ],
-      jobs: [
-        ciJob({
-          id: 401,
-          name: 'Build',
-          htmlUrl: 'https://github.com/acme/demo/actions/runs/40/job/401',
-          steps: [
-            {
-              name: 'Checkout',
-              status: 'completed',
-              conclusion: 'failure',
-              number: 1,
-            },
-          ],
-        }),
-      ],
+      tipSha: tip,
+      runs: [ciRun({ id: 40, headSha: tip, conclusion: 'failure' })],
+      jobs: [ciJob({ id: 401, name: 'Build' })],
       log: 'Build\tfatal: RPC failed; curl 56 Connection reset by peer',
       rerunFn: rerunSpy,
     });
-
-    const first = await probe(provider, { applyRerun: true });
-    expect(first.action).toBe('rerun_infra');
-    expect(first.rerunApplied).toBe(true);
-    expect(first.actionable).toBe(false);
-    expect(rerunSpy).toHaveBeenCalledTimes(1);
-
-    const second = await probe(provider, { applyRerun: true });
-    expect(second.action).toBe('fix');
-    expect(second.actionable).toBe(true);
+    expect(await probe(provider, { applyRerun: true })).toMatchObject({
+      action: 'rerun_infra',
+      rerunApplied: true,
+      actionable: false,
+    });
+    expect(await probe(provider, { applyRerun: true })).toMatchObject({
+      action: 'fix',
+      actionable: true,
+    });
     expect(rerunSpy).toHaveBeenCalledTimes(1);
   });
 
   it('deduplicates against remote open autofix-ci PR matching signature and enforces maxOpenFixPrs', async () => {
-    const failingRun: CiWorkflowRun = ciRun({
-      id: 50,
-      headSha: '666666666666666666666666',
-      conclusion: 'failure',
-      createdAt: '2026-12-19T04:00:00Z',
-      updatedAt: '2026-12-19T04:05:00Z',
-    });
-    const failingJobs: CiRunJob[] = [
-      ciJob({
-        id: 501,
-        name: 'Unit',
-        htmlUrl: 'https://github.com/acme/demo/actions/runs/50/job/501',
-        steps: [
-          {
-            name: 'vitest',
-            status: 'completed',
-            conclusion: 'failure',
-            number: 2,
-          },
-        ],
-      }),
-    ];
-    const log = 'Unit\tFAIL src/calc.test.ts > adds two numbers';
+    const tip = '666666666666666666666666';
     const failingProvider = (openPrs: CiOpenPr[] = []) =>
       makeProvider({
-        tipSha: failingRun.headSha,
-        runs: [failingRun],
-        jobs: failingJobs,
-        log,
+        tipSha: tip,
+        runs: [ciRun({ id: 50, headSha: tip, conclusion: 'failure' })],
+        jobs: [ciJob({ id: 501, name: 'Unit' })],
+        log: 'Unit\tFAIL src/calc.test.ts > adds two numbers',
         openPrs,
       });
 
     const actionable = await probe(failingProvider());
-    expect(actionable.action).toBe('fix');
-    expect(actionable.actionable).toBe(true);
+    expect(actionable).toMatchObject({ action: 'fix', actionable: true });
     const sig12 = actionable.failure!.sig12;
 
-    const dupRes = await probe(
-      failingProvider([
-        openPr(77, {
-          headRefName: `autofix-ci/main-${sig12.slice(0, 8)}-6666666`,
-          headRefOid: 'fff',
-          body: formatAutofixCiMarker({ branch: 'main', sig12, runId: 50 }),
-        }),
-      ]),
-    );
-    expect(dupRes.action).toBe('deduped_remote_pr');
-    expect(dupRes.actionable).toBe(false);
-    expect(dupRes.existingPr?.number).toBe(77);
-
-    const capRes = await probe(
-      failingProvider([
-        openPr(88, {
-          title: 'fix(ci): other failure',
-          headRefName: 'autofix-ci/main-00000000-6666666',
-          headRefOid: 'eee',
-          body: formatAutofixCiMarker({
-            branch: 'main',
-            sig12: '000000000000',
-            runId: 49,
+    expect(
+      await probe(
+        failingProvider([
+          openPr(77, {
+            headRefName: `autofix-ci/main-${sig12.slice(0, 8)}-6666666`,
+            body: formatAutofixCiMarker({ branch: 'main', sig12, runId: 50 }),
           }),
-        }),
-      ]),
-    );
-    expect(capRes.action).toBe('deduped_max_open_prs');
-    expect(capRes.actionable).toBe(false);
+        ]),
+      ),
+    ).toMatchObject({
+      action: 'deduped_remote_pr',
+      actionable: false,
+      existingPr: { number: 77 },
+    });
+
+    expect(
+      await probe(
+        failingProvider([
+          openPr(88, {
+            headRefName: 'autofix-ci/main-00000000-6666666',
+            body: formatAutofixCiMarker({
+              branch: 'main',
+              sig12: '000000000000',
+              runId: 49,
+            }),
+          }),
+        ]),
+      ),
+    ).toMatchObject({ action: 'deduped_max_open_prs', actionable: false });
   });
 
   it('rejects flag-like or invalid branch names before invoking provider', async () => {
@@ -460,101 +403,131 @@ describe('autofix-ci probe funnel', () => {
     expect(nextProbe.failure?.workflowName).toBe('Unit');
   });
 
-  it('skips remediation when ciGuard.enabled is false', async () => {
+  it('skips remediation when ciGuard.enabled is false without network or locks', async () => {
     const getBranchTipSha = vi.fn(async () => '111111111111111111111111');
+    const getDefaultBranch = vi.fn(async () => 'main');
     const provider: CiGuardProvider = {
       ...makeProvider(),
       getBranchTipSha,
+      getDefaultBranch,
     };
     setCiGuardSettings(repoDir, { enabled: false });
-    const res = await probe(provider);
+    const res = await runProbe({ cwd: repoDir, repo: 'acme/demo', provider });
     expect(res.action).toBe('waiting');
     expect(res.actionable).toBe(false);
     expect(res.reason).toContain('disabled');
     expect(getBranchTipSha).not.toHaveBeenCalled();
+    expect(getDefaultBranch).not.toHaveBeenCalled();
+  });
+
+  it('ignores untrusted external PRs and 0-job failed runs so real failures are not starved', async () => {
+    const tipSha = '9999999999999999999999999999999999999999';
+    const runs = [
+      ciRun({
+        id: 701,
+        name: 'BrokenYaml',
+        headSha: tipSha,
+        conclusion: 'startup_failure',
+      }),
+      ciRun({ id: 702, name: 'Unit', headSha: tipSha, conclusion: 'failure' }),
+    ];
+    const provider: CiGuardProvider = {
+      ...makeProvider({ tipSha, runs }),
+      listRunJobs: async ({ runId }) =>
+        runId === 701 ? [] : [ciJob({ id: 7020, name: 'vitest' })],
+      fetchJobLog: async () => 'vitest\tFAIL src/unit.test.ts > math',
+      listOpenPrs: async () => [
+        openPr(888, {
+          headRefName: 'autofix-ci/main-deadbeef-1111111',
+          authorAssociation: 'NONE',
+        }),
+      ],
+    };
+    const res = await probe(provider);
+    expect(res.action).toBe('fix');
+    expect(res.failure?.workflowName).toBe('Unit');
   });
 
   it('reports the newest green run per workflow as lastGreenSha', async () => {
     const olderGreen = 'aaaaaaaaaaaaaaaaaaaaaaaa';
     const newerGreen = 'bbbbbbbbbbbbbbbbbbbbbbbb';
     const tip = 'cccccccccccccccccccccccc';
-    const provider = makeProvider({
-      tipSha: tip,
-      runs: [
-        ciRun({
-          id: 30,
-          headSha: tip,
-          conclusion: 'failure',
-          createdAt: '2026-12-19T03:00:00Z',
-          updatedAt: '2026-12-19T03:05:00Z',
-        }),
-        ciRun({
-          id: 20,
-          headSha: newerGreen,
-          createdAt: '2026-12-19T02:00:00Z',
-          updatedAt: '2026-12-19T02:05:00Z',
-        }),
-        ciRun({ id: 10, headSha: olderGreen }),
-      ],
-      jobs: [
-        ciJob({
-          id: 301,
-          htmlUrl: 'https://github.com/acme/demo/actions/runs/30/job/301',
-        }),
-      ],
-      log: 'unit\tFAIL src/math.test.ts > adds',
-    });
-    const res = await probe(provider);
-    expect(res.action).toBe('fix');
-    expect(res.lastGreenSha).toBe(newerGreen);
+    const res = await probe(
+      makeProvider({
+        tipSha: tip,
+        runs: [
+          ciRun({
+            id: 30,
+            headSha: tip,
+            conclusion: 'failure',
+            createdAt: '2026-12-19T03:00:00Z',
+          }),
+          ciRun({
+            id: 20,
+            headSha: newerGreen,
+            createdAt: '2026-12-19T02:00:00Z',
+          }),
+          ciRun({ id: 10, headSha: olderGreen }),
+        ],
+        jobs: [ciJob({ id: 301 })],
+        log: 'unit\tFAIL src/math.test.ts > adds',
+      }),
+    );
+    expect(res).toMatchObject({ action: 'fix', lastGreenSha: newerGreen });
   });
 
   it('shows rerun_infra actionable when applyRerun is false', async () => {
     const tip = '111111111111111111111111';
-    const provider = makeProvider({
-      tipSha: tip,
-      runs: [ciRun({ id: 40, headSha: tip, conclusion: 'failure' })],
-      jobs: [ciJob({ id: 401 })],
-      log: 'unit\tError: No space left on device (ENOSPC)',
+    expect(
+      await probe(
+        makeProvider({
+          tipSha: tip,
+          runs: [ciRun({ id: 40, headSha: tip, conclusion: 'failure' })],
+          jobs: [ciJob({ id: 401 })],
+          log: 'unit\tError: No space left on device (ENOSPC)',
+        }),
+      ),
+    ).toMatchObject({
+      action: 'rerun_infra',
+      actionable: true,
+      rerunApplied: false,
     });
-    const res = await probe(provider);
-    expect(res.action).toBe('rerun_infra');
-    expect(res.actionable).toBe(true);
-    expect(res.rerunApplied).toBe(false);
   });
 
   it('refuses runCiLog when the run id is absent and records runRerunCi idempotently', async () => {
-    const provider = makeProvider({ runs: [] });
-    await expect(ciLog(999, provider)).rejects.toMatchObject({
+    await expect(ciLog(999, makeProvider({ runs: [] }))).rejects.toMatchObject({
       code: 'no_failed_job',
     });
-
     let reruns = 0;
+    const tip = '111111111111111111111111';
     const rerunProvider = makeProvider({
-      rerunFn: async () => {
-        reruns += 1;
-      },
+      tipSha: tip,
+      runs: [ciRun({ id: 55, headSha: tip, conclusion: 'failure' })],
+      rerunFn: async () => void (reruns += 1),
     });
-    const result = await ciRerun(55, rerunProvider);
-    expect(result).toEqual({ rerun: true, runId: 55, branch: 'main' });
-    expect(reruns).toBe(1);
-    const paths = autofixCiPaths(repoDir, 'main');
-    const state = readCiState(paths.statePath) as AutofixCiState;
-    expect(state.rerunRunIds).toEqual([55]);
-
+    expect(await ciRerun(55, rerunProvider)).toEqual({
+      rerun: true,
+      runId: 55,
+      branch: 'main',
+    });
+    expect(
+      (readCiState(autofixCiPaths(repoDir, 'main').statePath) as AutofixCiState)
+        .rerunRunIds,
+    ).toEqual([55]);
     await expect(ciRerun(55, rerunProvider)).rejects.toBeInstanceOf(
       AutofixCiRefusal,
     );
     expect(reruns).toBe(1);
 
-    const tip = '111111111111111111111111';
-    const logProvider = makeProvider({
-      tipSha: tip,
-      runs: [ciRun({ id: 56, headSha: tip, conclusion: 'failure' })],
-      jobs: [ciJob({ id: 561, htmlUrl: 'https://x/561' })],
-      log: 'unit\tFAIL src/math.test.ts > adds',
-    });
-    const logged = await ciLog(56, logProvider);
+    const logged = await ciLog(
+      56,
+      makeProvider({
+        tipSha: tip,
+        runs: [ciRun({ id: 56, headSha: tip, conclusion: 'failure' })],
+        jobs: [ciJob({ id: 561 })],
+        log: 'unit\tFAIL src/math.test.ts > adds',
+      }),
+    );
     expect(logged.jobs).toBe(1);
     expect(logged.sig12).toHaveLength(12);
     expect(readFileSync(logged.logPath, 'utf8')).toContain(
@@ -569,27 +542,24 @@ describe('autofix-ci probe funnel', () => {
   });
 
   it('honors pollIntervalMinutes for scheduled (respectPollInterval) probes unless forced', async () => {
+    const tip = '111111111111111111111111';
     const provider = makeProvider({
-      tipSha: '111111111111111111111111',
-      runs: [ciRun({ id: 10, headSha: '111111111111111111111111' })],
+      tipSha: tip,
+      runs: [ciRun({ id: 10, headSha: tip })],
     });
     setCiGuardSettings(repoDir, { enabled: true, pollIntervalMinutes: 60 });
-
-    const first = await probe(provider, { respectPollInterval: true });
-    expect(first.action).toBe('healthy');
-
-    const throttled = await probe(provider, { respectPollInterval: true });
-    expect(throttled.action).toBe('waiting');
-    expect(throttled.actionable).toBe(false);
-    expect(throttled.reason).toContain('pollIntervalMinutes');
-
-    const manual = await probe(provider);
-    expect(manual.action).toBe('healthy');
-
-    const forced = await probe(provider, {
-      respectPollInterval: true,
-      force: true,
+    expect((await probe(provider, { respectPollInterval: true })).action).toBe(
+      'healthy',
+    );
+    expect(await probe(provider, { respectPollInterval: true })).toMatchObject({
+      action: 'waiting',
+      actionable: false,
+      reason: expect.stringContaining('pollIntervalMinutes'),
     });
-    expect(forced.action).toBe('healthy');
+    expect((await probe(provider)).action).toBe('healthy');
+    expect(
+      (await probe(provider, { respectPollInterval: true, force: true }))
+        .action,
+    ).toBe('healthy');
   });
 });

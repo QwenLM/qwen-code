@@ -5,35 +5,20 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-
-const ghMocks = vi.hoisted(() => ({
-  ensureLocalAuth: vi.fn(),
-  setGhHost: vi.fn(),
-  gh: vi.fn(),
-  ghAsync: vi.fn(),
-  ghWithInput: vi.fn(),
-}));
-
-vi.mock('../review/lib/gh.js', () => ({
-  ...ghMocks,
-  isGhAuthError: () => false,
-  GH_NOT_AUTHENTICATED_MESSAGE: 'not authenticated',
-}));
-
-import { GitHubActionsCiProvider } from './provider.js';
+import { GitHubActionsCiProvider, type GhExecRunner } from './provider.js';
 
 const BASE = { host: 'github.com', owner: 'acme', repo: 'demo' };
+const execGh = vi.fn<GhExecRunner>();
 
 beforeEach(() => {
   vi.clearAllMocks();
 });
 
 describe('GitHubActionsCiProvider', () => {
-  it('lists run jobs with pagination and per_page=30 instead of a 100-job page', async () => {
-    ghMocks.ghAsync.mockImplementation(async (args: string[]) => {
-      if (args.some((arg) => arg.includes('per_page=100'))) {
-        throw new Error('HTTP 502 Bad Gateway');
-      }
+  it('lists run jobs with pagination, per_page=30, and per-call host isolation', async () => {
+    execGh.mockImplementation(async (args, opts) => {
+      expect(opts.host).toBe('ghe.corp');
+      expect(opts.retry).toBe(true);
       expect(args).toContain('--paginate');
       expect(args).toContain(
         'repos/acme/demo/actions/runs/42/jobs?per_page=30',
@@ -44,8 +29,9 @@ describe('GitHubActionsCiProvider', () => {
       ].join('\n');
     });
 
-    const jobs = await new GitHubActionsCiProvider().listRunJobs({
+    const jobs = await new GitHubActionsCiProvider(execGh).listRunJobs({
       ...BASE,
+      host: 'ghe.corp',
       runId: 42,
     });
 
@@ -54,32 +40,14 @@ describe('GitHubActionsCiProvider', () => {
     expect(jobs[0]!.steps[0]).toMatchObject({ name: 'test' });
   });
 
-  it('requests job logs with --allow-escape-sequences, strips ANSI, and clamps non-finite maxLines', async () => {
-    ghMocks.ghAsync.mockResolvedValue(
-      `\u001b[31mFAIL src/a.test.ts\u001b[0m\n${Array.from(
-        { length: 40 },
-        (_, i) => `line ${i}`,
-      ).join('\n')}`,
-    );
-
-    const log = await new GitHubActionsCiProvider().fetchJobLog({
-      ...BASE,
-      jobId: 5,
-      jobName: 'tests',
-      maxLines: Number.NaN,
-    });
-
-    expect(ghMocks.ghAsync).toHaveBeenCalledWith([
-      'api',
-      '--allow-escape-sequences',
-      'repos/acme/demo/actions/jobs/5/logs',
-    ]);
-    expect(log).not.toContain('\u001b');
-    expect(log).toContain('FAIL src/a.test.ts');
-  });
-
-  it('falls back to the bare logs API when --allow-escape-sequences is unsupported', async () => {
-    ghMocks.ghAsync
+  it('requests job logs with --allow-escape-sequences, strips ANSI, and falls back when unsupported', async () => {
+    execGh
+      .mockResolvedValueOnce(
+        `\u001b[31mFAIL src/a.test.ts\u001b[0m\n${Array.from(
+          { length: 40 },
+          (_, i) => `line ${i}`,
+        ).join('\n')}`,
+      )
       .mockRejectedValueOnce(
         Object.assign(new Error('failed'), {
           stderr: 'unknown flag: --allow-escape-sequences',
@@ -87,35 +55,60 @@ describe('GitHubActionsCiProvider', () => {
       )
       .mockResolvedValueOnce('ok line\n');
 
-    const log = await new GitHubActionsCiProvider().fetchJobLog({
+    const provider = new GitHubActionsCiProvider(execGh);
+    const log = await provider.fetchJobLog({
+      ...BASE,
+      jobId: 5,
+      jobName: 'tests',
+      maxLines: Number.NaN,
+    });
+    expect(log).not.toContain('\u001b');
+    expect(log).toContain('FAIL src/a.test.ts');
+
+    const fallback = await provider.fetchJobLog({
       ...BASE,
       jobId: 5,
       jobName: 'tests',
       maxLines: 50,
     });
-
-    expect(log).toContain('ok line');
-    expect(ghMocks.ghAsync).toHaveBeenNthCalledWith(2, [
-      'api',
-      'repos/acme/demo/actions/jobs/5/logs',
-    ]);
+    expect(fallback).toContain('ok line');
+    expect(execGh).toHaveBeenLastCalledWith(
+      ['api', 'repos/acme/demo/actions/jobs/5/logs'],
+      { host: 'github.com', retry: true },
+    );
   });
 
-  it('reruns failed jobs through a non-retrying POST request', async () => {
-    ghMocks.ghWithInput.mockReturnValue('');
+  it('paginates open PRs with authorAssociation, fetches single runs, and never retries rerun POST', async () => {
+    execGh
+      .mockResolvedValueOnce(
+        '{"number":12,"title":"fix","url":"https://x/12","isDraft":true,"headRefName":"autofix-ci/main-deadbeef-1234567","baseRefName":"main","headRefOid":"abc","body":"","authorLogin":"alice","authorAssociation":"MEMBER"}',
+      )
+      .mockResolvedValueOnce(
+        '{"id":77,"name":"CI","head_sha":"abcd1234","head_branch":"main","event":"push","status":"completed","conclusion":"failure","run_attempt":1,"html_url":"https://x/77","created_at":"2026-12-19T00:00:00Z","updated_at":"2026-12-19T00:01:00Z"}',
+      )
+      .mockResolvedValueOnce('');
 
-    await new GitHubActionsCiProvider().rerunFailedJobs({
-      ...BASE,
-      runId: 77,
+    const provider = new GitHubActionsCiProvider(execGh);
+    const prs = await provider.listOpenPrs({ ...BASE, baseBranch: 'main' });
+    expect(prs[0]).toMatchObject({
+      number: 12,
+      authorLogin: 'alice',
+      authorAssociation: 'MEMBER',
     });
+    expect(execGh.mock.calls[0]?.[0]).toContain('--paginate');
 
-    expect(ghMocks.ghWithInput).toHaveBeenCalledWith(
-      '',
-      'api',
-      '-X',
-      'POST',
-      'repos/acme/demo/actions/runs/77/rerun-failed-jobs',
+    const run = await provider.getWorkflowRun({ ...BASE, runId: 77 });
+    expect(run?.name).toBe('CI');
+
+    await provider.rerunFailedJobs({ ...BASE, runId: 77 });
+    expect(execGh).toHaveBeenLastCalledWith(
+      [
+        'api',
+        '-X',
+        'POST',
+        'repos/acme/demo/actions/runs/77/rerun-failed-jobs',
+      ],
+      { host: 'github.com', input: '', retry: false },
     );
-    expect(ghMocks.gh).not.toHaveBeenCalled();
   });
 });

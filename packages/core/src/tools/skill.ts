@@ -411,7 +411,7 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
             return null;
           return `Skill "${params.skill}" is disabled. Re-enable it via /skills or remove it from skills.disabled.`;
         }
-        if (!this.skillManager.isSkillActive(skill)) {
+        if (!this.skillManager.isSkillActive(skill, false, this.config)) {
           if (isBundledAutofixPr(skill)) {
             return autofixPrInactiveHint(this.config);
           }
@@ -913,7 +913,11 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
       this.skillManager,
       skill,
     );
-    if (blocked) {
+    const canRehydrateAutofixCi =
+      blocked === 'inactive' &&
+      skill.level === 'bundled' &&
+      skill.name === 'autofix-ci';
+    if (blocked && !canRehydrateAutofixCi) {
       logSkillNotRestored(skill, SKILL_RESTORE_BLOCK_REASONS[blocked]);
       return;
     }

@@ -103,6 +103,8 @@ export interface CiOpenPr {
   baseRefName: string;
   headRefOid: string;
   body: string;
+  authorLogin?: string;
+  authorAssociation?: string;
 }
 
 export interface CiFailureSummary {

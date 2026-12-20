@@ -625,12 +625,16 @@ export class SkillManager {
    * their `paths:` globs. The bundled `/autofix-pr` skill is eligible only
    * while this session holds a watch.
    */
-  isSkillActive(skill: SkillConfig, liveOnly?: boolean): boolean {
+  isSkillActive(
+    skill: SkillConfig,
+    liveOnly?: boolean,
+    callerConfig?: Config,
+  ): boolean {
     if (isBundledAutofixPr(skill)) {
       return this.hasAutofixPrWatch();
     }
     if (isBundledAutofixCi(skill)) {
-      const configWithCi = this.config as {
+      const configWithCi = (callerConfig ?? this.config) as {
         isAutofixCiSessionActive?: () => boolean;
       };
       return configWithCi.isAutofixCiSessionActive?.() === true;

@@ -15,6 +15,7 @@ import {
   formatAutofixCiMarker,
   isAutofixCiPr,
   isSafeCustomRegex,
+  isTrustedAutofixCiPr,
   matchGlobPath,
   parseAutofixCiMarker,
   prMatchesSignature,
@@ -161,73 +162,95 @@ describe('autofix-ci signature & guardrails', () => {
       expect(isAutofixCiPr(pr)).toBe(true);
       expect(extractSigFromPr(pr)).toBe('abcdef01');
       expect(prMatchesSignature(pr, 'abcdef012345')).toBe(true);
+      const markerWithWf = formatAutofixCiMarker({
+        branch: 'release---2026',
+        sig12: 'abcdef012345',
+        runId: 98765,
+        workflowName: 'CI --- Unit',
+      });
+      expect(parseAutofixCiMarker(markerWithWf)).toMatchObject({
+        branch: 'release---2026',
+        workflowName: 'CI --- Unit',
+      });
+      for (const assoc of ['NONE', undefined] as const) {
+        expect(
+          isTrustedAutofixCiPr({
+            number: 9,
+            headRefName: 'autofix-ci/main-abcdef01-1234567',
+            body: markerWithWf,
+            authorAssociation: assoc,
+          }),
+        ).toBe(false);
+      }
+      expect(
+        isAutofixCiPr({ headRefName: 'feat/human', body: markerWithWf }),
+      ).toBe(false);
     });
   });
 
   describe('glob & diff guardrails', () => {
     it('matches nested and single-segment globs in linear time', () => {
-      expect(
-        matchGlobPath('.github/workflows/ci.yml', '.github/workflows/**'),
-      ).toBe(true);
-      expect(
-        matchGlobPath(
-          '.github/workflows/nested/release.yml',
-          '.github/workflows/**',
-        ),
-      ).toBe(true);
-      expect(matchGlobPath('src/index.ts', '.github/workflows/**')).toBe(false);
-      expect(matchGlobPath('packages/a/foo.ts', 'packages/*/foo.ts')).toBe(
-        true,
-      );
+      for (const [p, g, expected] of [
+        ['.github/workflows/ci.yml', '.github/workflows/**', true],
+        ['.github/workflows/nested/release.yml', '.github/workflows/**', true],
+        ['src/index.ts', '.github/workflows/**', false],
+        ['packages/a/foo.ts', 'packages/*/foo.ts', true],
+        ['./.github/workflows/ci.yml', '.github/workflows/**', true],
+      ] as const) {
+        expect(matchGlobPath(p, g)).toBe(expected);
+      }
       const start = performance.now();
-      const longPath = `${'a/'.repeat(60)}target.ts`;
-      expect(matchGlobPath(longPath, '**/**/**/**/nope.ts')).toBe(false);
+      expect(
+        matchGlobPath(`${'a/'.repeat(60)}target.ts`, '**/**/**/**/nope.ts'),
+      ).toBe(false);
       expect(performance.now() - start).toBeLessThan(100);
     });
 
     it('rejects protected paths, file/line budget overflow, and newly added test skips', () => {
-      expect(
-        guardrails({
-          files: ['.github/workflows/ci.yml'],
-          additions: 2,
-          deletions: 1,
-          patch: '+run: true',
-        }),
-      ).toMatchObject({ ok: false, code: 'protected_path_touched' });
-
-      expect(
-        guardrails({
-          files: ['a.ts', 'b.ts', 'c.ts'],
-          additions: 10,
-          deletions: 5,
-          patch: '+const x = 1;',
-          maxChangedFiles: 2,
-        }),
-      ).toMatchObject({ ok: false, code: 'diff_budget_exceeded' });
-
-      expect(
-        guardrails({
-          files: ['a.ts'],
-          additions: 200,
-          deletions: 150,
-          patch: '+const x = 1;',
-        }),
-      ).toMatchObject({ ok: false, code: 'diff_budget_exceeded' });
-
+      for (const [input, code] of [
+        [
+          {
+            files: ['.github/workflows/ci.yml'],
+            additions: 2,
+            deletions: 1,
+            patch: '+run: true',
+          },
+          'protected_path_touched',
+        ],
+        [
+          { files: ['.GITHUB/WORKFLOWS/ci.yml'], patch: '+run: true' },
+          'protected_path_touched',
+        ],
+        [
+          {
+            files: ['a.ts', 'b.ts', 'c.ts'],
+            additions: 10,
+            deletions: 5,
+            patch: '+x',
+            maxChangedFiles: 2,
+          },
+          'diff_budget_exceeded',
+        ],
+        [
+          { files: ['a.ts'], additions: 200, deletions: 150, patch: '+x' },
+          'diff_budget_exceeded',
+        ],
+        [
+          {
+            files: ['src/foo.test.ts'],
+            deletions: 1,
+            patch: '@@ -1 +1 @@\n-it("w", () => {})\n+it.skip("w", () => {})',
+          },
+          'test_skip_detected',
+        ],
+      ] satisfies Array<[Parameters<typeof guardrails>[0], string]>) {
+        expect(guardrails(input)).toMatchObject({ ok: false, code });
+      }
       expect(
         guardrails({
           files: ['src/foo.test.ts'],
           deletions: 1,
-          patch:
-            '@@ -1 +1 @@\n-it("works", () => {})\n+it.skip("works", () => {})',
-        }),
-      ).toMatchObject({ ok: false, code: 'test_skip_detected' });
-
-      expect(
-        guardrails({
-          files: ['src/foo.test.ts'],
-          deletions: 1,
-          patch: '+it.skip("restored", () => {})',
+          patch: '+it.skip("r", () => {})',
           isRevert: true,
         }),
       ).toEqual({ ok: true });
@@ -241,33 +264,40 @@ describe('autofix-ci signature & guardrails', () => {
       ).toEqual([]);
     });
 
-    it('rejects catastrophic-backtracking custom regexes and normalizes leading ./ paths', () => {
-      expect(isSafeCustomRegex('(a+)+$')).toBe(false);
-      expect(isSafeCustomRegex('([a-z]+)*$')).toBe(false);
-      expect(isSafeCustomRegex('(a|aa)+$')).toBe(false);
-      expect(isSafeCustomRegex('.*.*.*.*.*x')).toBe(false);
-      expect(isSafeCustomRegex('a{1,500}')).toBe(false);
-      expect(isSafeCustomRegex('(foo)\\1')).toBe(false);
-      expect(isSafeCustomRegex('(?<=foo)bar')).toBe(false);
+    it('rejects catastrophic-backtracking custom regexes', () => {
+      for (const bad of [
+        '(a+)+$',
+        '([a-z]+)*$',
+        '(a|aa)+$',
+        '(a?a?)+b',
+        '.*.*.*XYZ',
+        '[\\s\\S]*[\\s\\S]*XYZ',
+        '.{0,}.{0,}x',
+        `${'a{0,9}'.repeat(12)}b`,
+        `${'(a|a)'.repeat(39)}b`,
+        `${'a?'.repeat(10)}a{10}`,
+        '(\\(\\(?)+X',
+        '[\\s\\S]+[\\s\\S]{0,99}X',
+        '..',
+        '.*',
+        '.+',
+        'a{1,500}',
+        '(foo)\\1',
+        '(?<=foo)bar',
+      ]) {
+        expect(isSafeCustomRegex(bad)).toBe(false);
+      }
       expect(isSafeCustomRegex('TRANSIENT_ERR_503')).toBe(true);
+      expect(isSafeCustomRegex('runner.*shutdown')).toBe(true);
 
       const start = performance.now();
-      const res = classifyInfraFailure(`${'a'.repeat(40_000)}!`, [
-        '(a+)+$',
-        '.*.*.*.*.*x',
-      ]);
-      expect(res.isInfra).toBe(false);
+      expect(
+        classifyInfraFailure(`${'a'.repeat(40_000)}!`, [
+          '(a+)+$',
+          '.*.*.*.*.*x',
+        ]).isInfra,
+      ).toBe(false);
       expect(performance.now() - start).toBeLessThan(100);
-
-      expect(
-        matchGlobPath('./.github/workflows/ci.yml', '.github/workflows/**'),
-      ).toBe(true);
-      expect(
-        guardrails({
-          files: ['.GITHUB/WORKFLOWS/ci.yml'],
-          patch: '+run: true',
-        }),
-      ).toMatchObject({ ok: false, code: 'protected_path_touched' });
     });
 
     it('reads the trailing authoritative marker even if earlier body text contains a forged marker', () => {
@@ -347,6 +377,10 @@ describe('autofix-ci signature & guardrails', () => {
         ],
         [
           '--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n+it.skip("works", () => {})',
+          ['js_ts_test_skip'],
+        ],
+        [
+          'diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1 +1,3 @@\n+++ spoof\n+* flaky */ it.skip.each([1])("x", () => {})\n+it("y", { skip: true }, () => {})',
           ['js_ts_test_skip'],
         ],
         ['--- a/src/lib.rs\n+++ b/src/lib.rs\n+#[ignore]', ['rust_ignore']],

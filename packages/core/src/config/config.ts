@@ -11561,6 +11561,7 @@ export class Config {
    */
   private canEnableAutofixHelperTool(): boolean {
     return !(
+      isDerivedConfig(this) ||
       this.sessionExecutionEngine === 'managed' ||
       this.getExecutionEnvironment() ||
       this.shellExecutionSandbox ||
@@ -11596,18 +11597,16 @@ export class Config {
   }
 
   isAutofixCiSessionActive(): boolean {
-    return this.autofixCiSessionActive;
+    return this.autofixCiSessionActive && this.canEnableAutofixHelperTool();
   }
 
   async enableAutofixCiTool(prompt?: string): Promise<void> {
     if (prompt !== undefined && !shouldAutoEnableAutofixCiTool(prompt)) return;
     if (!this.canEnableAutofixHelperTool()) return;
-    this.autofixCiSessionActive = true;
     const registry = this.getToolRegistry();
-    if (
-      !registry ||
-      registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)
-    ) {
+    if (!registry) return;
+    if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
+      this.autofixCiSessionActive = true;
       return;
     }
     await this.registerLazyTool(registry, ToolNames.AUTOFIX_CI, async () => {
@@ -11615,6 +11614,7 @@ export class Config {
       return new AutofixCiTool(this);
     });
     if (registry.getAllToolNames().includes(ToolNames.AUTOFIX_CI)) {
+      this.autofixCiSessionActive = true;
       await this.getLlmClient()?.setTools();
     }
   }

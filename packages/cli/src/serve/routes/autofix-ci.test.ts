@@ -200,17 +200,12 @@ describe('autofix-ci daemon routes', () => {
 
     const statusRes = await fetch(`${baseUrl}/autofix-ci/status`);
     expect(statusRes.status).toBe(200);
-    const statusJson = (await statusRes.json()) as {
-      available: boolean;
-      owner: string;
-      repo: string;
-      config: { enabled: boolean; mode: string };
-    };
-    expect(statusJson.available).toBe(true);
-    expect(statusJson.owner).toBe('acme');
-    expect(statusJson.repo).toBe('primary');
-    expect(statusJson.config.enabled).toBe(false);
-    expect(statusJson.config.mode).toBe('draft_pr');
+    expect(await statusRes.json()).toMatchObject({
+      available: true,
+      owner: 'acme',
+      repo: 'primary',
+      config: { enabled: false, mode: 'draft_pr' },
+    });
 
     const putRes = await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
       enabled: true,
@@ -218,23 +213,27 @@ describe('autofix-ci daemon routes', () => {
       pollIntervalMinutes: 15,
     });
     expect(putRes.status).toBe(200);
-    const updatedJson = (await putRes.json()) as {
-      config: { enabled: boolean; mode: string; pollIntervalMinutes: number };
-    };
-    expect(updatedJson.config.enabled).toBe(true);
-    expect(updatedJson.config.mode).toBe('draft_pr_and_watch');
-    expect(updatedJson.config.pollIntervalMinutes).toBe(15);
-
-    const rawSettings = JSON.parse(
-      readFileSync(join(primaryDir, '.qwen', 'settings.json'), 'utf8'),
-    ) as { theme: string; ciGuard: { enabled: boolean } };
-    expect(rawSettings.theme).toBe('dark');
-    expect(rawSettings.ciGuard.enabled).toBe(true);
-
-    const badPut = await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
-      protectedPaths: [],
+    expect(await putRes.json()).toMatchObject({
+      config: {
+        enabled: true,
+        mode: 'draft_pr_and_watch',
+        pollIntervalMinutes: 15,
+      },
     });
-    expect(badPut.status).toBe(400);
+
+    expect(
+      JSON.parse(
+        readFileSync(join(primaryDir, '.qwen', 'settings.json'), 'utf8'),
+      ),
+    ).toMatchObject({ theme: 'dark', ciGuard: { enabled: true } });
+
+    expect(
+      (
+        await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
+          protectedPaths: [],
+        })
+      ).status,
+    ).toBe(400);
 
     const probeRes = await jsonReq(`${baseUrl}/autofix-ci/probe`, 'POST', {
       branch: 'main',
@@ -274,11 +273,9 @@ describe('autofix-ci daemon routes', () => {
       },
     });
 
-    const linkedRuntime = runtime('ws-linked', linkedDir, true);
-    const untrustedPrimaryRuntime = runtime('ws-primary', primaryDir, false);
     const registry = makeRegistry([
-      entry('ws-linked', linkedDir, linkedRuntime),
-      entry('ws-primary', primaryDir, untrustedPrimaryRuntime),
+      entry('ws-linked', linkedDir, runtime('ws-linked', linkedDir, true)),
+      entry('ws-primary', primaryDir, runtime('ws-primary', primaryDir, false)),
     ]);
     const runProbeImpl = vi.fn(
       async (options: { cwd?: string; branch?: string }) =>
@@ -293,31 +290,21 @@ describe('autofix-ci daemon routes', () => {
     });
     const baseUrl = await start(app);
 
-    const primaryRes = await fetch(
-      `${baseUrl}/workspaces/ws-primary/autofix-ci/status`,
-    );
-    expect(primaryRes.status).toBe(403);
+    expect(
+      (await fetch(`${baseUrl}/workspaces/ws-primary/autofix-ci/status`))
+        .status,
+    ).toBe(403);
 
     const linkedRes = await fetch(
       `${baseUrl}/workspaces/ws-linked/autofix-ci/status`,
     );
     expect(linkedRes.status).toBe(200);
-    const linkedJson = (await linkedRes.json()) as {
-      owner: string;
-      repo: string;
-      branch: string;
-      config: {
-        enabled: boolean;
-        mode: string;
-        maxChangedFiles: number;
-      };
-    };
-    expect(linkedJson.owner).toBe('acme');
-    expect(linkedJson.repo).toBe('primary');
-    expect(linkedJson.branch).toBe('release');
-    expect(linkedJson.config.enabled).toBe(true);
-    expect(linkedJson.config.mode).toBe('draft_pr');
-    expect(linkedJson.config.maxChangedFiles).toBe(7);
+    expect(await linkedRes.json()).toMatchObject({
+      owner: 'acme',
+      repo: 'primary',
+      branch: 'release',
+      config: { enabled: true, mode: 'draft_pr', maxChangedFiles: 7 },
+    });
 
     const putRes = await jsonReq(
       `${baseUrl}/workspaces/ws-linked/autofix-ci/config`,
@@ -325,16 +312,16 @@ describe('autofix-ci daemon routes', () => {
       { mode: 'draft_pr_and_watch' },
     );
     expect(putRes.status).toBe(200);
-    const updatedJson = (await putRes.json()) as {
-      config: { mode: string; branch: string };
-    };
-    expect(updatedJson.config.mode).toBe('draft_pr_and_watch');
-    expect(updatedJson.config.branch).toBe('release');
-    const linkedSettings = JSON.parse(
-      readFileSync(join(linkedDir, '.qwen', 'settings.json'), 'utf8'),
-    ) as { ciGuard: { mode: string; branch: string } };
-    expect(linkedSettings.ciGuard.mode).toBe('draft_pr_and_watch');
-    expect(linkedSettings.ciGuard.branch).toBe('release');
+    expect(await putRes.json()).toMatchObject({
+      config: { mode: 'draft_pr_and_watch', branch: 'release' },
+    });
+    expect(
+      JSON.parse(
+        readFileSync(join(linkedDir, '.qwen', 'settings.json'), 'utf8'),
+      ),
+    ).toMatchObject({
+      ciGuard: { mode: 'draft_pr_and_watch', branch: 'release' },
+    });
     expect(readFileSync(primarySettingsPath, 'utf8')).toBe(primarySettingsRaw);
 
     const probeRes = await jsonReq(
@@ -353,10 +340,9 @@ describe('autofix-ci daemon routes', () => {
 
   it('enforces trust, draining, and workspace isolation on workspace-qualified routes without falling back to primary', async () => {
     const trustedRuntime = runtime('ws-sec', secondaryDir, true);
-    const untrustedRuntime = runtime('ws-untrusted', plainDir, false);
     const registry = makeRegistry([
       entry('ws-sec', secondaryDir, trustedRuntime),
-      entry('ws-untrusted', plainDir, untrustedRuntime),
+      entry('ws-untrusted', plainDir, runtime('ws-untrusted', plainDir, false)),
       entry('ws-draining', secondaryDir, trustedRuntime, 'draining'),
     ]);
 
@@ -371,9 +357,10 @@ describe('autofix-ci daemon routes', () => {
       `${baseUrl}/workspaces/ws-sec/autofix-ci/status`,
     );
     expect(secRes.status).toBe(200);
-    const secJson = (await secRes.json()) as { owner: string; repo: string };
-    expect(secJson.owner).toBe('acme');
-    expect(secJson.repo).toBe('secondary');
+    expect(await secRes.json()).toMatchObject({
+      owner: 'acme',
+      repo: 'secondary',
+    });
 
     for (const [ws, expected] of [
       ['ws-untrusted', 403],
@@ -524,5 +511,24 @@ describe('autofix-ci daemon routes', () => {
     });
     expect(symlinkPut.status).toBe(400);
     expect(readFileSync(targetFile, 'utf8')).toBe('{"keep":true}\n');
+
+    const subDir = join(primaryDir, 'packages', 'sub');
+    mkdirSync(subDir, { recursive: true });
+    const subApp = makeApp();
+    registerAutofixCiRoutes(subApp, {
+      boundWorkspace: subDir,
+      mutate: noopMutate,
+      isWorkspaceTrusted: () => true,
+    });
+    const subUrl = await start(subApp);
+    const subStatus = await (await fetch(`${subUrl}/autofix-ci/status`)).json();
+    expect(subStatus).toMatchObject({
+      available: false,
+      reason: 'workspace-not-repo-root',
+    });
+    expect(
+      (await jsonReq(`${subUrl}/autofix-ci/config`, 'PUT', { enabled: true }))
+        .status,
+    ).toBe(422);
   });
 });

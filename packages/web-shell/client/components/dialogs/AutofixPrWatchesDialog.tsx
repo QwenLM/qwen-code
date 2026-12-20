@@ -212,7 +212,15 @@ export function AutofixPrWatchesDialog({
     capabilities?.features?.includes('autofix_ci_guard') === true;
   const ciGuardWorkspace =
     lockedWorkspace ??
-    workspaces?.find((entry) => entry.cwd === defaultWorkspaceCwd);
+    (defaultWorkspaceCwd
+      ? workspaces?.find((entry) => entry.cwd === defaultWorkspaceCwd)
+      : workspaces?.find((entry) => entry.primary));
+  const ciGuardWorkspaceOperable =
+    workspaces === undefined && lockedWorkspace === undefined
+      ? true
+      : ciGuardWorkspace !== undefined &&
+        ciGuardWorkspace.kind !== 'live' &&
+        ciGuardWorkspace.trusted !== false;
   const ciGuardWorkspaceId = ciGuardWorkspace?.primary
     ? undefined
     : ciGuardWorkspace?.id;
@@ -1704,7 +1712,7 @@ export function AutofixPrWatchesDialog({
       )}
       <WatchDiagnosticsSummary snapshot={diagnostics.snapshot} />
       {controls}
-      {ciGuardAvailable && (
+      {ciGuardAvailable && ciGuardWorkspaceOperable && (
         <MainCiGuardSection
           enabledCapability={ciGuardAvailable}
           workspaceId={ciGuardWorkspaceId}

@@ -80,7 +80,7 @@ export function skillModelInvocationBlock(
 ): 'disabled' | 'inactive' | 'hidden' | undefined {
   if (!config.isSkillEnabled(getSkillSource(skill))) return 'disabled';
   if (skill.disableModelInvocation) return 'hidden';
-  if (!skillManager.isSkillActive(skill, liveOnly)) return 'inactive';
+  if (!skillManager.isSkillActive(skill, liveOnly, config)) return 'inactive';
   return undefined;
 }
 
@@ -157,6 +157,8 @@ export interface CollectedAvailableSkills {
 interface CachedCollect {
   promise: Promise<CollectedAvailableSkills>;
   ts: number;
+  config: Config;
+  autofixCiActive: boolean;
 }
 
 let collectCache = new WeakMap<SkillManager, CachedCollect>();
@@ -201,13 +203,41 @@ export async function collectAvailableSkillEntries(
   if (snapshot) {
     return collectAvailableSkillEntriesUncached(skillManager, config, snapshot);
   }
+  const readAutofixCiActive = () =>
+    (
+      config as { isAutofixCiSessionActive?: () => boolean }
+    ).isAutofixCiSessionActive?.() === true;
+  const autofixCiActive = readAutofixCiActive();
   const cached = collectCache.get(skillManager);
-  if (cached && Date.now() - cached.ts < COLLECT_CACHE_TTL_MS) {
+  if (
+    cached &&
+    cached.config === config &&
+    cached.autofixCiActive === autofixCiActive &&
+    Date.now() - cached.ts < COLLECT_CACHE_TTL_MS
+  ) {
     return cached.promise;
   }
 
-  const promise = collectAvailableSkillEntriesUncached(skillManager, config);
-  collectCache.set(skillManager, { promise, ts: Date.now() });
+  const promise = collectAvailableSkillEntriesUncached(
+    skillManager,
+    config,
+  ).then((result) => {
+    // Evict if session activation flipped while listSkills() was in flight so
+    // a stale key can never serve the opposite activation state.
+    if (readAutofixCiActive() !== autofixCiActive) {
+      const entry = collectCache.get(skillManager);
+      if (entry?.promise === promise) {
+        collectCache.delete(skillManager);
+      }
+    }
+    return result;
+  });
+  collectCache.set(skillManager, {
+    promise,
+    ts: Date.now(),
+    config,
+    autofixCiActive,
+  });
 
   // If the underlying scan fails, evict the cache so the next caller retries
   // instead of getting a cached rejection.
@@ -774,6 +804,22 @@ export async function applySkillSideEffects(
       `turn_skill_session_effects_unavailable: "${skill.name}" requires session-scoped hooks or allow rules and cannot run in this pinned turn`,
     );
   }
+  if (isBundledAutofixCi(skill)) {
+    try {
+      await config.enableAutofixCiTool?.();
+    } catch (error) {
+      throw new AutofixCiActivationError(error);
+    }
+    const configWithCi = config as {
+      isAutofixCiSessionActive?: () => boolean;
+    };
+    if (
+      typeof configWithCi.isAutofixCiSessionActive === 'function' &&
+      !configWithCi.isAutofixCiSessionActive()
+    ) {
+      return;
+    }
+  }
   applySkillAllowedTools(config.getPermissionManager(), skill.allowedTools, {
     trustGated: skill.level === 'project',
   });
@@ -790,13 +836,6 @@ export async function applySkillSideEffects(
       await config.enableAutofixPrTool();
     } catch (error) {
       throw new AutofixPrActivationError(error);
-    }
-  }
-  if (isBundledAutofixCi(skill)) {
-    try {
-      await config.enableAutofixCiTool?.();
-    } catch (error) {
-      throw new AutofixCiActivationError(error);
     }
   }
 }

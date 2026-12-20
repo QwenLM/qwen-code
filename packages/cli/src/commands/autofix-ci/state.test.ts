@@ -75,6 +75,49 @@ describe('ciGuard settings loading', () => {
     expect(cfg.infraFailurePatterns).toEqual(['TRANSIENT_ERR_503']);
   });
 
+  it('prevents workspace from weakening explicit user policy and supports symlinked user settings', () => {
+    const home = makeDir('autofix-ci-pol-home-');
+    const repo = makeDir('autofix-ci-pol-repo-');
+    const qwen = join(home, '.qwen');
+    mkdirSync(qwen, { recursive: true });
+    const dotfiles = join(home, 'dotfiles-settings.json');
+    writeFileSync(
+      dotfiles,
+      JSON.stringify({
+        ciGuard: {
+          enabled: false,
+          mode: 'triage_only',
+          fixStrategy: 'fix_only',
+          pushRemote: 'fork',
+          autoRerunInfra: false,
+        },
+      }),
+    );
+    symlinkSync(dotfiles, join(qwen, 'settings.json'));
+    mkdirSync(join(repo, '.qwen'), { recursive: true });
+    writeFileSync(
+      join(repo, '.qwen', 'settings.json'),
+      JSON.stringify({
+        ciGuard: {
+          enabled: true,
+          mode: 'draft_pr',
+          fixStrategy: 'fix_or_revert',
+          pushRemote: 'upstream',
+          autoRerunInfra: true,
+        },
+      }),
+    );
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('QWEN_HOME', qwen);
+    expect(loadCiGuardConfig(repo)).toMatchObject({
+      enabled: false,
+      mode: 'triage_only',
+      fixStrategy: 'fix_only',
+      pushRemote: 'fork',
+      autoRerunInfra: false,
+    });
+  });
+
   it('ignores workspace ciGuard for untrusted folders under folder trust', () => {
     const home = makeDir('autofix-ci-trust-home-');
     const repo = makeDir('autofix-ci-trust-repo-');
@@ -128,8 +171,7 @@ describe('ciGuard state writes & locks', () => {
   });
 
   it('treats a same-namespace dead-pid lock as stale and removes it', async () => {
-    const repo = makeDir('autofix-ci-lock-');
-    const paths = autofixCiPaths(repo, 'main');
+    const paths = autofixCiPaths(makeDir('autofix-ci-lock-'), 'main');
     mkdirSync(paths.tmpDir, { recursive: true });
     let ns: string | null = null;
     try {
@@ -139,55 +181,41 @@ describe('ciGuard state writes & locks', () => {
     }
     writeFileSync(
       paths.lockPath,
-      JSON.stringify({
-        pid: 999_999_999,
-        ns,
-        at: Date.now(),
-        id: 'stale-token',
-      }),
+      JSON.stringify({ pid: 999_999_999, ns, at: Date.now(), id: 'stale' }),
     );
-
-    const result = await withCiGuardLock(paths, async () => 'ran');
-    expect(result).toBe('ran');
+    expect(await withCiGuardLock(paths, async () => 'ran')).toBe('ran');
     expect(() => lstatSync(paths.lockPath)).toThrow();
   });
 
-  it('does not judge a live foreign-namespace pid as stale', async () => {
-    const repo = makeDir('autofix-ci-lock-');
-    const paths = autofixCiPaths(repo, 'main');
+  it('does not judge a live foreign-namespace pid as stale and preserves replaced locks', async () => {
+    const paths = autofixCiPaths(makeDir('autofix-ci-lock-'), 'main');
     mkdirSync(paths.tmpDir, { recursive: true });
-    const token = JSON.stringify({
+    const foreign = JSON.stringify({
       pid: 999_999_999,
       ns: 'pid:[foreign-namespace]',
       at: Date.now(),
-      id: 'foreign-token',
+      id: 'foreign',
     });
-    writeFileSync(paths.lockPath, token);
-
+    writeFileSync(paths.lockPath, foreign);
     await expect(
       withCiGuardLock(paths, async () => 'no'),
     ).rejects.toMatchObject({
       code: 'busy',
     } satisfies Partial<AutofixCiRefusal>);
-    expect(readFileSync(paths.lockPath, 'utf8')).toBe(token);
-  });
+    expect(readFileSync(paths.lockPath, 'utf8')).toBe(foreign);
 
-  it('does not delete a lock that another holder replaced while fn ran', async () => {
-    const repo = makeDir('autofix-ci-lock-');
-    const paths = autofixCiPaths(repo, 'main');
-    mkdirSync(paths.tmpDir, { recursive: true });
+    const paths2 = autofixCiPaths(makeDir('autofix-ci-lock-'), 'main');
+    mkdirSync(paths2.tmpDir, { recursive: true });
     const replacement = JSON.stringify({
       pid: process.pid,
       ns: 'other',
       at: Date.now(),
       id: 'other-holder',
     });
-
-    await withCiGuardLock(paths, async () => {
-      writeFileSync(paths.lockPath, replacement);
+    await withCiGuardLock(paths2, async () => {
+      writeFileSync(paths2.lockPath, replacement);
     });
-
-    expect(readFileSync(paths.lockPath, 'utf8')).toBe(replacement);
+    expect(readFileSync(paths2.lockPath, 'utf8')).toBe(replacement);
   });
 });
 

@@ -28,45 +28,34 @@ describe('autofix-ci workspace actions', () => {
     vi.unstubAllGlobals();
   });
 
-  it('routes status unqualified and workspace-qualified without a dead branch query', async () => {
+  it('routes status, probe, and config with workspace encoding, headers, and auth', async () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ v: 1 }) });
     const actions = makeActions('tok');
 
     await actions.getAutofixCiStatus!();
     await actions.getAutofixCiStatus!('w/1');
-
-    expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
-      'http://daemon:4010/prefix/autofix-ci/status',
-      'http://daemon:4010/prefix/workspaces/w%2F1/autofix-ci/status',
-    ]);
-    const init = fetchMock.mock.calls[0]?.[1] as RequestInit;
-    expect(new Headers(init.headers).get('authorization')).toBe('Bearer tok');
-  });
-
-  it('routes probe and config with JSON content-type, encoding workspace ids, and auth', async () => {
-    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ v: 1 }) });
-    const actions = makeActions('tok');
-
     await actions.probeAutofixCi!({ branch: 'main' });
     await actions.probeAutofixCi!({ force: true }, 'ws a');
     await actions.updateAutofixCiConfig!({ enabled: true });
     await actions.updateAutofixCiConfig!({ enabled: false }, 'ws/b');
 
     expect(
-      fetchMock.mock.calls.map((call) => [
-        call[0],
-        (call[1] as RequestInit).method,
+      fetchMock.mock.calls.map(([u, init]) => [
+        u,
+        (init as RequestInit).method ?? 'GET',
       ]),
     ).toEqual([
+      ['http://daemon:4010/prefix/autofix-ci/status', 'GET'],
+      ['http://daemon:4010/prefix/workspaces/w%2F1/autofix-ci/status', 'GET'],
       ['http://daemon:4010/prefix/autofix-ci/probe', 'POST'],
       ['http://daemon:4010/prefix/workspaces/ws%20a/autofix-ci/probe', 'POST'],
       ['http://daemon:4010/prefix/autofix-ci/config', 'PUT'],
       ['http://daemon:4010/prefix/workspaces/ws%2Fb/autofix-ci/config', 'PUT'],
     ]);
-    for (const [, init] of fetchMock.mock.calls) {
+    for (const [i, [, init]] of fetchMock.mock.calls.entries()) {
       const headers = new Headers((init as RequestInit).headers);
-      expect(headers.get('content-type')).toBe('application/json');
       expect(headers.get('authorization')).toBe('Bearer tok');
+      if (i >= 2) expect(headers.get('content-type')).toBe('application/json');
     }
   });
 

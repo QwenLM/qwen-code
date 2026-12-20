@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,7 +17,7 @@ import { AutofixCiRefusal, withCiRefusalHandler } from './refusal.js';
 import {
   evaluateDiffGuardrails,
   formatAutofixCiMarker,
-  isAutofixCiPr,
+  isTrustedAutofixCiPr,
   parseAutofixCiMarker,
   prMatchesSignature,
   stripAutofixCiMarkers,
@@ -28,6 +28,8 @@ import {
   assertValidRemoteName,
   autofixCiPaths,
   detectLocalDefaultBranch,
+  detectPersistedStateBranch,
+  isValidGitSha,
   listGitRemotes,
   loadCiGuardConfig,
   parseGitHubRemoteUrl,
@@ -46,6 +48,7 @@ import {
   findNewestTipRunForWorkflow,
   isSettledGreenRun,
   matchesWorkflowFilter,
+  resolveMissingDraftWorkflowNames,
   resolveTargetBranch,
   sortRunsNewestFirst,
 } from './probe.js';
@@ -58,6 +61,7 @@ import {
   type PrepareResult,
   type PublishResult,
   type ReconcileResult,
+  type RecordedAttempt,
 } from './types.js';
 
 function collectSuspectCommits(
@@ -65,10 +69,14 @@ function collectSuspectCommits(
   baseSha: string,
   lastGreenSha: string | null,
 ): Array<{ sha: string; subject: string }> {
-  const range =
-    lastGreenSha && lastGreenSha !== baseSha
-      ? `${lastGreenSha}..${baseSha}`
-      : `${baseSha}~5..${baseSha}`;
+  if (!isValidGitSha(baseSha)) return [];
+  const safeLastGreen =
+    lastGreenSha && isValidGitSha(lastGreenSha) && lastGreenSha !== baseSha
+      ? lastGreenSha
+      : null;
+  const range = safeLastGreen
+    ? `${safeLastGreen}..${baseSha}`
+    : `${baseSha}~5..${baseSha}`;
   const out = gitOpt(
     '-C',
     root,
@@ -76,6 +84,7 @@ function collectSuspectCommits(
     `--max-count=${CI_GUARD_LIMITS.maxSuspectCommits}`,
     '--format=%H%x09%s',
     range,
+    '--',
   );
   if (!out) {
     const single = gitOpt(
@@ -85,6 +94,7 @@ function collectSuspectCommits(
       '-1',
       '--format=%H%x09%s',
       baseSha,
+      '--',
     );
     if (!single) return [];
     const [sha, subject] = single.split('\t');
@@ -268,19 +278,41 @@ export async function runPrepare(options: {
         owner: repoInfo.owner,
         repo: repoInfo.repo,
         branch,
-        perPage: 30,
+        perPage: 40,
       }),
     ).filter((r) =>
       matchesWorkflowFilter(r.name, config.workflows, config.ignoreWorkflows),
     );
+    const isFailedRun = (r: { status: string; conclusion: string | null }) =>
+      r.status === 'completed' &&
+      (r.conclusion === 'failure' ||
+        r.conclusion === 'timed_out' ||
+        r.conclusion === 'startup_failure');
     const targetRunId = options.runId ?? state.lastProbe?.failure?.runId;
-    const run = targetRunId
-      ? runs.find((r) => r.id === targetRunId)
-      : runs.find(
-          (r) =>
-            r.status === 'completed' &&
-            (r.conclusion === 'failure' || r.conclusion === 'timed_out'),
-        );
+    let run = targetRunId
+      ? runs.find((r) => r.id === targetRunId && isFailedRun(r))
+      : runs.find(isFailedRun);
+    if (!run && targetRunId && provider.getWorkflowRun) {
+      const fetched = await provider.getWorkflowRun({
+        host: repoInfo.host,
+        owner: repoInfo.owner,
+        repo: repoInfo.repo,
+        runId: targetRunId,
+      });
+      if (
+        fetched &&
+        fetched.headBranch === branch &&
+        fetched.event === 'push' &&
+        isFailedRun(fetched) &&
+        matchesWorkflowFilter(
+          fetched.name,
+          config.workflows,
+          config.ignoreWorkflows,
+        )
+      ) {
+        run = fetched;
+      }
+    }
     if (!run) {
       throw new AutofixCiRefusal(
         'no_failed_job',
@@ -298,6 +330,12 @@ export async function runPrepare(options: {
     });
 
     const baseSha = run.headSha;
+    if (!isValidGitSha(baseSha)) {
+      throw new AutofixCiRefusal(
+        'no_failed_job',
+        `Failing run ${run.id} reported an invalid commit SHA "${baseSha}".`,
+      );
+    }
     // Ensure baseSha exists locally; fetch branch from remote if missing.
     if (gitOpt('-C', root, 'cat-file', '-e', `${baseSha}^{commit}`) === null) {
       try {
@@ -327,17 +365,18 @@ export async function runPrepare(options: {
       );
     }
 
-    // Drop a previous clean worktree for this branch; a dirty one is left for
-    // cleanup so uncommitted fix work is never destroyed silently.
+    // Drop a previous clean worktree for this branch; a dirty, unreadable, or
+    // untrusted one is left intact so uncommitted work is never destroyed and
+    // git never runs against a tampered gitdir.
     const previousPath = state.activeWorktree?.path;
     if (
       previousPath &&
       previousPath !== worktreePathForSignature(paths, summary.sig12)
     ) {
       const safePrevious = assertManagedWorktreePath(root, previousPath);
-      if (existsSync(safePrevious)) {
+      if (existsSync(safePrevious) && !untrustedGitfile(safePrevious, root)) {
         const dirty = gitOpt('-C', safePrevious, 'status', '--porcelain');
-        if (!dirty) {
+        if (dirty !== null && dirty.trim().length === 0) {
           removeWorktreeSafely(root, safePrevious);
         }
       }
@@ -345,11 +384,19 @@ export async function runPrepare(options: {
 
     const worktreePath = worktreePathForSignature(paths, summary.sig12);
     // Preserve unfinished work in a pre-existing destination for this same
-    // signature: only remove a clean tree and keep pruning the missing one.
+    // signature: validate gitfile trust before running git status, only remove
+    // a clean tree, and keep pruning missing registrations.
     const safeDestination = assertManagedWorktreePath(root, worktreePath);
     if (!existsSync(safeDestination)) {
       pruneRegisteredWorktrees(root);
     } else {
+      const existingGitfileProblem = untrustedGitfile(safeDestination, root);
+      if (existingGitfileProblem) {
+        throw new AutofixCiRefusal(
+          'worktree_untrusted',
+          existingGitfileProblem,
+        );
+      }
       const destinationStatus = gitOpt(
         '-C',
         safeDestination,
@@ -579,23 +626,76 @@ interface CommandRunOutcome {
   timedOut: boolean;
 }
 
+function recordOrUpdateAttempt(
+  state: AutofixCiState,
+  next: RecordedAttempt,
+): void {
+  if (next.status === 'published' || next.status === 'refused') {
+    for (let i = state.attempts.length - 1; i >= 0; i--) {
+      const entry = state.attempts[i]!;
+      if (
+        (entry.status === 'prepared' || entry.status === 'refused') &&
+        entry.sig12 === next.sig12 &&
+        entry.headSha === next.headSha &&
+        entry.runId === next.runId
+      ) {
+        state.attempts[i] = next;
+        return;
+      }
+    }
+  }
+  state.attempts.push(next);
+}
+
 function executeVerificationCommand(
   command: string,
   cwd: string,
-): CommandRunOutcome {
-  const result = spawnSync(command, {
-    cwd,
-    shell: true,
-    timeout: VERIFICATION_TIMEOUT_MS,
-    stdio: 'ignore',
+): Promise<CommandRunOutcome> {
+  return new Promise((resolve) => {
+    const useGroup = process.platform !== 'win32';
+    let settled = false;
+    let timedOut = false;
+    const child = spawn(command, {
+      cwd,
+      shell: true,
+      detached: useGroup,
+      stdio: 'ignore',
+    });
+    const finish = (outcome: CommandRunOutcome) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(outcome);
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try {
+        if (useGroup && child.pid) {
+          process.kill(-child.pid, 'SIGKILL');
+        } else {
+          child.kill('SIGKILL');
+        }
+      } catch {
+        // Process already exited.
+      }
+    }, VERIFICATION_TIMEOUT_MS);
+    child.on('error', (err) => {
+      finish({
+        status: null,
+        signal: null,
+        errorMessage: err.message,
+        timedOut,
+      });
+    });
+    child.on('close', (status, signal) => {
+      finish({
+        status,
+        signal,
+        errorMessage: null,
+        timedOut,
+      });
+    });
   });
-  const error = result.error as NodeJS.ErrnoException | undefined;
-  return {
-    status: result.status,
-    signal: result.signal,
-    errorMessage: error ? error.message : null,
-    timedOut: error?.code === 'ETIMEDOUT',
-  };
 }
 
 function describeCommandOutcome(outcome: CommandRunOutcome): string {
@@ -646,10 +746,14 @@ function changedPathsBetween(
     '-C',
     worktreePath,
     'diff',
+    '--no-color',
+    '--no-ext-diff',
+    '--no-textconv',
     '--name-only',
     '-z',
     '--no-renames',
     `${fromRev}..${toRev}`,
+    '--',
   );
   if (out === null) return null;
   return out
@@ -785,6 +889,12 @@ function validateRevertCandidate(
       reason: 'unable to enumerate changed paths for revert validation',
     };
   }
+  if (revertedPaths.length === 0) {
+    return {
+      ok: false,
+      reason: 'reverted commit has no changed files',
+    };
+  }
   if (
     candidatePaths.length !== revertedPaths.length ||
     candidatePaths.some((path, index) => path !== revertedPaths[index])
@@ -844,6 +954,7 @@ function buildDraftPrBody(input: {
     branch: input.branch,
     sig12: input.sig12,
     runId: input.runId,
+    workflowName: input.workflowName,
   });
   const sanitizedSummary = stripAutofixCiMarkers(input.summary).trim();
   return [
@@ -957,12 +1068,36 @@ export async function runPublish(options: {
       );
     }
 
+    if (
+      gitOpt(
+        '-C',
+        safeWorktreePath,
+        'merge-base',
+        '--is-ancestor',
+        active.baseSha,
+        'HEAD',
+      ) === null
+    ) {
+      throw new AutofixCiRefusal(
+        'no_commits',
+        `Worktree HEAD does not descend from prepared base ${active.baseSha.slice(0, 12)}; refusing diverged or amended history.`,
+      );
+    }
+
+    if (!isValidGitSha(active.baseSha)) {
+      throw new AutofixCiRefusal(
+        'worktree_untrusted',
+        'Persisted active worktree baseSha is not a valid commit SHA.',
+      );
+    }
+
     const commitCountRaw = git(
       '-C',
       safeWorktreePath,
       'rev-list',
       '--count',
       `${active.baseSha}..HEAD`,
+      '--',
     );
     const commitCount = Number.parseInt(commitCountRaw.trim(), 10) || 0;
     if (commitCount < 1) {
@@ -976,20 +1111,38 @@ export async function runPublish(options: {
     const numstat = git(
       '-C',
       safeWorktreePath,
+      '-c',
+      'core.quotePath=false',
       'diff',
+      '--no-color',
+      '--no-ext-diff',
+      '--no-textconv',
       '--numstat',
       '-z',
       '--no-renames',
       `${active.baseSha}..HEAD`,
+      '--',
     );
     const { files, additions, deletions } = parseNumstatZ(numstat);
+    if (files.length === 0) {
+      throw new AutofixCiRefusal(
+        'no_commits',
+        `Worktree HEAD has no file changes ahead of base ${active.baseSha.slice(0, 12)}.`,
+      );
+    }
     const patch = git(
       '-C',
       safeWorktreePath,
+      '-c',
+      'core.quotePath=false',
       'diff',
+      '--no-color',
+      '--no-ext-diff',
+      '--no-textconv',
       '--unified=0',
       '--no-renames',
       `${active.baseSha}..HEAD`,
+      '--',
     );
     const revertValidation =
       strategy === 'revert'
@@ -1006,7 +1159,7 @@ export async function runPublish(options: {
       isRevert: revertValidation?.ok === true,
     });
     if (!verdict.ok) {
-      state.attempts.push({
+      recordOrUpdateAttempt(state, {
         sig12: active.sig12,
         signatureKey: active.signatureKey,
         headSha: active.baseSha,
@@ -1019,11 +1172,18 @@ export async function runPublish(options: {
       throw new AutofixCiRefusal(verdict.code, verdict.message);
     }
     if (strategy === 'revert' && revertValidation?.ok !== true) {
-      throw new AutofixCiRefusal(
-        'invalid_revert',
-        `Strategy "revert" requires a clean single-commit inverse of an ancestor of base ${active.baseSha.slice(0, 12)}: ${revertValidation?.reason ?? 'revert validation failed'}`,
-        'triage_only',
-      );
+      const msg = `Strategy "revert" requires a clean single-commit inverse of an ancestor of base ${active.baseSha.slice(0, 12)}: ${revertValidation?.reason ?? 'revert validation failed'}`;
+      recordOrUpdateAttempt(state, {
+        sig12: active.sig12,
+        signatureKey: active.signatureKey,
+        headSha: active.baseSha,
+        runId: active.runId,
+        status: 'refused',
+        at: new Date(now()).toISOString(),
+        reason: msg,
+      });
+      writeCiState(paths.statePath, state);
+      throw new AutofixCiRefusal('invalid_revert', msg, 'triage_only');
     }
 
     const assertPublishRace = async (): Promise<void> => {
@@ -1040,7 +1200,7 @@ export async function runPublish(options: {
           owner: repoInfo.owner,
           repo: repoInfo.repo,
           branch,
-          perPage: 30,
+          perPage: 40,
         }),
         provider.listOpenPrs({
           host: repoInfo.host,
@@ -1081,8 +1241,13 @@ export async function runPublish(options: {
         );
       }
 
+      const persistedOpenNumbers = new Set(
+        state.openFixPrs.map((entry) => entry.number),
+      );
       const managedOpenPrs = openPrs.filter(
-        (pr) => pr.baseRefName === branch && isAutofixCiPr(pr),
+        (pr) =>
+          pr.baseRefName === branch &&
+          isTrustedAutofixCiPr(pr, persistedOpenNumbers),
       );
       const existingDup = managedOpenPrs.find((pr) =>
         prMatchesSignature(pr, active.sig12),
@@ -1153,7 +1318,7 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
-      const reproOutcome = executeVerificationCommand(
+      const reproOutcome = await executeVerificationCommand(
         options.reproCommand,
         verificationWorktreePath,
       );
@@ -1173,7 +1338,53 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
-      const verifyOutcome = executeVerificationCommand(
+      const assertCandidateClean = (phase: string): void => {
+        const postProblem = untrustedGitfile(safeWorktreePath, root);
+        if (postProblem) {
+          throw new AutofixCiRefusal('worktree_untrusted', postProblem);
+        }
+        const headAfter = gitOpt('-C', safeWorktreePath, 'rev-parse', 'HEAD');
+        if (headAfter !== candidateHead) {
+          throw new AutofixCiRefusal(
+            'verification_failed',
+            `Candidate HEAD changed during ${phase}; refusing to publish stale evidence.`,
+            'triage_only',
+          );
+        }
+        const statusAfter = gitOpt(
+          '-C',
+          safeWorktreePath,
+          'status',
+          '--porcelain',
+        );
+        if (statusAfter === null || statusAfter.trim().length > 0) {
+          throw new AutofixCiRefusal(
+            'verification_failed',
+            `Candidate worktree is not clean after ${phase}; commit or clean generated files before publishing.`,
+            'triage_only',
+          );
+        }
+      };
+      if (options.reproCommand.trim() !== options.verifyCommand.trim()) {
+        const reproAfter = await executeVerificationCommand(
+          options.reproCommand,
+          safeWorktreePath,
+        );
+        const reproFixed =
+          reproAfter.errorMessage === null &&
+          !reproAfter.timedOut &&
+          reproAfter.signal === null &&
+          reproAfter.status === 0;
+        if (!reproFixed) {
+          throw new AutofixCiRefusal(
+            'verification_failed',
+            `Fail-before reproduction command still fails in the candidate worktree: ${describeCommandOutcome(reproAfter)}.`,
+            'triage_only',
+          );
+        }
+        assertCandidateClean('post-fix reproduction check');
+      }
+      const verifyOutcome = await executeVerificationCommand(
         options.verifyCommand,
         safeWorktreePath,
       );
@@ -1189,27 +1400,24 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
-      const headAfter = gitOpt('-C', safeWorktreePath, 'rev-parse', 'HEAD');
-      if (headAfter !== candidateHead) {
-        throw new AutofixCiRefusal(
-          'verification_failed',
-          'Candidate HEAD changed during verification; refusing to publish stale evidence.',
-          'triage_only',
-        );
+      assertCandidateClean('verification commands');
+    } catch (err) {
+      if (
+        err instanceof AutofixCiRefusal &&
+        err.code === 'verification_failed'
+      ) {
+        recordOrUpdateAttempt(state, {
+          sig12: active.sig12,
+          signatureKey: active.signatureKey,
+          headSha: active.baseSha,
+          runId: active.runId,
+          status: 'refused',
+          at: new Date(now()).toISOString(),
+          reason: err.message,
+        });
+        writeCiState(paths.statePath, state);
       }
-      const statusAfter = gitOpt(
-        '-C',
-        safeWorktreePath,
-        'status',
-        '--porcelain',
-      );
-      if (statusAfter === null || statusAfter.trim().length > 0) {
-        throw new AutofixCiRefusal(
-          'verification_failed',
-          'Candidate worktree is not clean after verification commands ran; commit or clean generated files before publishing.',
-          'triage_only',
-        );
-      }
+      throw err;
     } finally {
       removeWorktreeSafely(root, verificationWorktreePath);
     }
@@ -1233,13 +1441,13 @@ export async function runPublish(options: {
     const branchName = `${AUTOFIX_CI_BRANCH_PREFIX}${paths.slug}-${active.sig12.slice(0, 8)}-${active.baseSha.slice(0, 7)}`;
 
     try {
-      git(
+      networkGit([
         '-C',
-        active.path,
+        safeWorktreePath,
         'push',
         remoteName,
-        `HEAD:refs/heads/${branchName}`,
-      );
+        `${candidateHead}:refs/heads/${branchName}`,
+      ]);
     } catch (err) {
       throw new AutofixCiRefusal(
         'push_failed',
@@ -1302,7 +1510,7 @@ export async function runPublish(options: {
       strategy,
       workflowName: active.workflowName,
     });
-    state.attempts.push({
+    recordOrUpdateAttempt(state, {
       sig12: active.sig12,
       signatureKey: active.signatureKey,
       headSha: active.baseSha,
@@ -1375,7 +1583,7 @@ export async function runReconcile(options: {
         owner: repoInfo.owner,
         repo: repoInfo.repo,
         branch,
-        perPage: 30,
+        perPage: 40,
       }),
     ).filter((r) =>
       matchesWorkflowFilter(r.name, config.workflows, config.ignoreWorkflows),
@@ -1391,11 +1599,27 @@ export async function runReconcile(options: {
     const skippedPrs: ReconcileResult['skippedPrs'] = [];
     const state = readCiStateForRepo(paths.statePath, repoInfo, branch);
     const persistedOpenFixPrs = state?.openFixPrs ?? [];
-
-    for (const pr of openPrs) {
-      if (pr.baseRefName !== branch) continue;
+    const persistedOpenNumbers = new Set(
+      persistedOpenFixPrs.map((entry) => entry.number),
+    );
+    const candidatePrs = openPrs.filter((pr) => {
+      if (pr.baseRefName !== branch) return false;
+      if (!isTrustedAutofixCiPr(pr, persistedOpenNumbers)) return false;
       const marker = parseAutofixCiMarker(pr.body);
-      if (!marker || marker.branch !== branch) continue;
+      return marker !== null && marker.branch === branch;
+    });
+    const workflowNamesByRunId = await resolveMissingDraftWorkflowNames({
+      prs: candidatePrs.filter((pr) => pr.isDraft),
+      openFixPrs: persistedOpenFixPrs,
+      runs,
+      provider,
+      host: repoInfo.host,
+      owner: repoInfo.owner,
+      repo: repoInfo.repo,
+    });
+
+    const blockedDrafts: string[] = [];
+    for (const pr of candidatePrs) {
       if (!pr.isDraft) {
         skippedPrs.push({
           number: pr.number,
@@ -1417,8 +1641,16 @@ export async function runReconcile(options: {
         openFixPrs: persistedOpenFixPrs,
         runs,
         tipSha,
+        workflowNamesByRunId,
+        workflowFilter: {
+          workflows: config.workflows,
+          ignoreWorkflows: config.ignoreWorkflows,
+        },
       });
       if (!recovery.ok) {
+        if (!recovery.excluded) {
+          blockedDrafts.push(`#${pr.number} (${recovery.reason})`);
+        }
         skippedPrs.push({
           number: pr.number,
           url: pr.url,
@@ -1440,12 +1672,91 @@ export async function runReconcile(options: {
       });
     }
 
-    if (state && closedPrs.length > 0) {
+    if (state) {
       const closedSet = new Set(closedPrs.map((p) => p.number));
-      state.openFixPrs = state.openFixPrs.filter(
-        (p) => !closedSet.has(p.number),
+      const stillOpenNumbers = new Set(
+        openPrs
+          .filter(
+            (pr) =>
+              pr.baseRefName === branch &&
+              !closedSet.has(pr.number) &&
+              isTrustedAutofixCiPr(pr, persistedOpenNumbers),
+          )
+          .map((pr) => pr.number),
       );
-      writeCiState(paths.statePath, state);
+      const nextOpenFixPrs = state.openFixPrs.filter((p) =>
+        stillOpenNumbers.has(p.number),
+      );
+      let stateChanged = nextOpenFixPrs.length !== state.openFixPrs.length;
+      state.openFixPrs = nextOpenFixPrs;
+
+      const tipByWorkflow = new Map<string, (typeof runs)[number]>();
+      for (const run of runs) {
+        if (run.headSha !== tipSha) continue;
+        if (!tipByWorkflow.has(run.name)) tipByWorkflow.set(run.name, run);
+      }
+      const tipEntries = [...tipByWorkflow.values()];
+      const tipAllGreen =
+        tipEntries.length > 0 && tipEntries.every(isSettledGreenRun);
+      const priorFailureWorkflow = state.lastProbe?.failure?.workflowName;
+      const priorFailureRecovered =
+        !priorFailureWorkflow ||
+        isSettledGreenRun(
+          findNewestTipRunForWorkflow(runs, tipSha, priorFailureWorkflow),
+        );
+      const activeWorktreeWorkflow = state.activeWorktree?.workflowName;
+      const activeWorktreeRecovered =
+        !activeWorktreeWorkflow ||
+        isSettledGreenRun(
+          findNewestTipRunForWorkflow(runs, tipSha, activeWorktreeWorkflow),
+        );
+      const hasUnverifiedBlocked =
+        config.closeStaleDraftOnGreen && blockedDrafts.length > 0;
+
+      if (
+        state.lastProbe &&
+        tipAllGreen &&
+        !hasUnverifiedBlocked &&
+        priorFailureRecovered &&
+        activeWorktreeRecovered &&
+        (state.lastProbe.action !== 'healthy' || closedPrs.length > 0)
+      ) {
+        state.lastProbe = {
+          action: 'healthy',
+          actionable: false,
+          host: repoInfo.host,
+          owner: repoInfo.owner,
+          repo: repoInfo.repo,
+          branch,
+          tipSha,
+          lastGreenSha: tipSha,
+          checkedAt: new Date().toISOString(),
+          reason:
+            closedPrs.length > 0
+              ? `Branch ${branch} is green at ${tipSha.slice(0, 12)} and stale autofix-ci draft PRs were reconciled.`
+              : `Branch ${branch} is green at ${tipSha.slice(0, 12)} with no stale autofix-ci draft PRs open.`,
+        };
+        stateChanged = true;
+      } else if (state.lastProbe?.action === 'reconcile') {
+        // Never leave stale `reconcile` ("ready to close") behind, and do not
+        // bump `checkedAt` or `lastGreenSha` when tipSha is unverified/unhealthy
+        // so the next scheduled probe inspects tipSha immediately.
+        state.lastProbe = {
+          ...state.lastProbe,
+          action: 'waiting',
+          actionable: false,
+          staleDraftPrs: undefined,
+          reason:
+            tipAllGreen && hasUnverifiedBlocked
+              ? `Branch ${branch} tip ${tipSha.slice(0, 12)} has green watched workflows, but draft PR(s) cannot be closed yet: ${blockedDrafts.join('; ')}.`
+              : `Reconcile finished; awaiting next probe for ${branch} tip ${tipSha.slice(0, 12)}.`,
+        };
+        stateChanged = true;
+      }
+
+      if (stateChanged) {
+        writeCiState(paths.statePath, state);
+      }
     }
 
     return { branch, tipSha, closedPrs, skippedPrs };
@@ -1465,35 +1776,46 @@ export async function runStatus(options: {
     host: options.host,
   });
   const config = loadCiGuardConfig(root, options.configOverrides);
-  const provider = new GitHubActionsCiProvider();
-  let rawBranch =
+  // Purely local read: never invoke remote gh API from periodic status polls.
+  const rawBranch =
     options.branch?.trim() ||
     config.branch.trim() ||
-    detectLocalDefaultBranch(root, repoInfo.remote);
-  if (!rawBranch) {
-    try {
-      rawBranch = await resolveTargetBranch(root, repoInfo, config, provider);
-    } catch {
-      rawBranch = 'main';
-    }
-  }
+    detectLocalDefaultBranch(root, repoInfo.remote) ||
+    detectPersistedStateBranch(root, repoInfo) ||
+    'main';
   const branch = assertValidGitRefName(rawBranch);
   const paths = autofixCiPaths(root, branch);
   const state = readCiStateForRepo(paths.statePath, repoInfo, branch);
   const lastProbe = state?.lastProbe ?? null;
   let health: CiGuardStatusResult['health'] = 'unknown';
-  if (state?.activeWorktree && existsSync(state.activeWorktree.path)) {
-    health = 'fixing';
-  } else if (lastProbe) {
-    if (lastProbe.action === 'healthy' || lastProbe.action === 'reconcile') {
-      health = 'healthy';
-    } else if (
-      lastProbe.action === 'waiting' ||
-      lastProbe.action === 'superseded'
-    ) {
-      health = 'waiting';
-    } else {
-      health = 'failing';
+  if (config.enabled) {
+    const activeWorktreeLive =
+      Boolean(state?.activeWorktree && existsSync(state.activeWorktree.path)) &&
+      !(
+        lastProbe &&
+        (lastProbe.action === 'healthy' || lastProbe.action === 'reconcile') &&
+        Date.parse(lastProbe.checkedAt) >=
+          Date.parse(state?.activeWorktree?.preparedAt ?? '')
+      );
+    if (activeWorktreeLive) {
+      health = 'fixing';
+    } else if (lastProbe) {
+      if (lastProbe.action === 'healthy' || lastProbe.action === 'reconcile') {
+        health = 'healthy';
+      } else if (
+        lastProbe.action === 'waiting' ||
+        lastProbe.action === 'superseded' ||
+        (lastProbe.action === 'rerun_infra' &&
+          (lastProbe.rerunApplied === true ||
+            Boolean(
+              lastProbe.failure &&
+                state?.rerunRunIds.includes(lastProbe.failure.runId),
+            )))
+      ) {
+        health = 'waiting';
+      } else {
+        health = 'failing';
+      }
     }
   }
   return {
@@ -1535,6 +1857,7 @@ export async function runCleanup(options: {
     options.branch?.trim() ||
       config.branch.trim() ||
       defaultLocalBranch ||
+      (repoInfo ? detectPersistedStateBranch(root, repoInfo) : null) ||
       'main',
   );
   const paths = autofixCiPaths(root, branch);
@@ -1716,12 +2039,14 @@ export const statusCommand: CommandModule<
 
 export const cleanupCommand: CommandModule<
   object,
-  { branch?: string; all?: boolean }
+  { repo?: string; host?: string; branch?: string; all?: boolean }
 > = {
   command: 'cleanup',
   describe: 'Remove prepared autofix-ci worktree and temporary artifacts',
   builder: (yargs) =>
     yargs
+      .option('repo', { type: 'string', describe: 'owner/repo override' })
+      .option('host', { type: 'string', describe: 'GitHub host override' })
       .option('branch', { type: 'string', describe: 'Target branch override' })
       .option('all', {
         type: 'boolean',
@@ -1730,6 +2055,8 @@ export const cleanupCommand: CommandModule<
       }),
   handler: withCiRefusalHandler(async (argv) => {
     const result = await runCleanup({
+      repo: argv.repo,
+      host: argv.host,
       branch: argv.branch,
       all: argv.all,
     });

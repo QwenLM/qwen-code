@@ -476,6 +476,7 @@ export function hostedPersonaServeFeatures(): ServeFeature[] {
  */
 const EXECUTION_SANDBOX_SUPPRESSED_FEATURES: ReadonlySet<ServeFeature> =
   new Set<ServeFeature>([
+    'autofix_ci_guard',
     'session_pr_actions',
     'session_pr_merge',
     'multi_workspace_session_rewind',

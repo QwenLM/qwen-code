@@ -70,6 +70,8 @@ export interface EventInboxEngineState {
   cardsInitialized: boolean;
   issuesInitialized: boolean;
   ciGuardInitialized: boolean;
+  ciGuardInitializedCwds?: readonly string[];
+  ciGuardScopeKey?: string;
   previousCards: Record<string, PreviousCardSnapshot>;
   runningSinceByEntity: Record<string, number>;
   liveCompletedByEntity: Record<string, LiveCompletedRecord>;
@@ -303,6 +305,12 @@ export interface ReconcileEventInboxInput {
   issuesLoaded?: boolean;
   /** True once the branch CI guard status fetch has settled at least once. */
   ciGuardLoaded?: boolean;
+  /** Identifies the daemon/capability scope so switching daemons drops stale alerts cleanly. */
+  ciGuardScopeKey?: string;
+  /** Currently watched workspace cwds; alerts for removed workspaces are dropped without auto-resolving. */
+  ciGuardTargetCwds?: readonly string[];
+  /** Workspaces whose status fetch actually succeeded in this scope (excludes failed initial polls). */
+  ciGuardLoadedCwds?: readonly string[];
 }
 
 export function reconcileEventInbox(
@@ -316,10 +324,25 @@ export function reconcileEventInbox(
     cardsLoaded = true,
     issuesLoaded = true,
     ciGuardLoaded,
+    ciGuardScopeKey,
+    ciGuardTargetCwds,
+    ciGuardLoadedCwds,
   }: ReconcileEventInboxInput,
 ): EventInboxEngineState {
   const guardAlerts = ciGuardAlerts ?? [];
   const guardLoaded = ciGuardLoaded ?? ciGuardAlerts !== undefined;
+  const guardScopeChanged =
+    ciGuardScopeKey !== undefined &&
+    prev.ciGuardScopeKey !== undefined &&
+    prev.ciGuardScopeKey !== ciGuardScopeKey;
+  const guardTargetSet =
+    ciGuardTargetCwds !== undefined ? new Set(ciGuardTargetCwds) : null;
+  const guardPrevInitialized = guardScopeChanged
+    ? false
+    : prev.ciGuardInitialized;
+  const guardPrevInitializedCwds = new Set<string>(
+    guardScopeChanged ? [] : (prev.ciGuardInitializedCwds ?? []),
+  );
   const nextPreviousCards: Record<string, PreviousCardSnapshot> = {};
   const nextRunningSince: Record<string, number> = {};
   const nextLiveCompleted: Record<string, LiveCompletedRecord> = {};
@@ -334,8 +357,10 @@ export function reconcileEventInbox(
     labelByWorkspaceSession.set(`${scope}\0${card.sessionId}`, card.label);
   }
 
-  const upsertEvent = (candidate: EventInboxItem) => {
-    const existing = prev.rawActiveById[candidate.id];
+  const upsertEvent = (candidate: EventInboxItem, ignorePrevious = false) => {
+    const existing = ignorePrevious
+      ? undefined
+      : prev.rawActiveById[candidate.id];
     if (existing) {
       const fingerprintChanged = existing.fingerprint !== candidate.fingerprint;
       nextRawActiveById[candidate.id] = {
@@ -622,25 +647,49 @@ export function reconcileEventInbox(
   }
 
   // 9. Branch CI guard alerts (main/default-branch CI failure or Draft fix PR).
-  for (const alert of guardAlerts) {
-    const entityKey = `ci-guard:${alert.workspaceCwd}:${alert.branch}`;
-    const id = makeEventInboxId(entityKey, 'main_ci_guard');
-    const edgeTriggered = prev.ciGuardInitialized && !prev.rawActiveById[id];
-    upsertEvent({
-      id,
-      entityKey,
-      kind: 'main_ci_guard',
-      severity: alert.severity ?? 'p1',
-      inInbox: true,
-      ackable: true,
-      fingerprint: `ci-guard:${alert.branch}:${alert.sig12 ?? alert.reason}:${alert.prNumber ?? ''}`,
-      occurredAt: edgeTriggered
-        ? now
-        : (prev.rawActiveById[id]?.occurredAt ?? now),
-      isLiveEdge: edgeTriggered,
-      occurrences: 1,
-      ciGuardAlert: alert,
-    });
+  if (!guardScopeChanged && !guardLoaded) {
+    for (const oldItem of Object.values(prev.rawActiveById)) {
+      if (
+        oldItem.kind === 'main_ci_guard' &&
+        (guardTargetSet === null ||
+          (oldItem.ciGuardAlert !== undefined &&
+            guardTargetSet.has(oldItem.ciGuardAlert.workspaceCwd)))
+      ) {
+        upsertEvent(oldItem);
+      }
+    }
+  } else {
+    for (const alert of guardAlerts) {
+      if (guardTargetSet !== null && !guardTargetSet.has(alert.workspaceCwd)) {
+        continue;
+      }
+      const entityKey = `ci-guard:${alert.workspaceCwd}:${alert.branch}`;
+      const id = makeEventInboxId(entityKey, 'main_ci_guard');
+      const prevExisting = guardScopeChanged
+        ? undefined
+        : prev.rawActiveById[id];
+      const cwdWasInitialized =
+        ciGuardTargetCwds !== undefined
+          ? guardPrevInitializedCwds.has(alert.workspaceCwd)
+          : guardPrevInitialized;
+      const edgeTriggered = cwdWasInitialized && !prevExisting;
+      upsertEvent(
+        {
+          id,
+          entityKey,
+          kind: 'main_ci_guard',
+          severity: alert.severity ?? 'p1',
+          inInbox: true,
+          ackable: true,
+          fingerprint: `ci-guard:${alert.branch}:${alert.sig12 ?? alert.reason}:${alert.prNumber ?? ''}`,
+          occurredAt: edgeTriggered ? now : (prevExisting?.occurredAt ?? now),
+          isLiveEdge: edgeTriggered,
+          occurrences: 1,
+          ciGuardAlert: alert,
+        },
+        guardScopeChanged,
+      );
+    }
   }
 
   // Auto-resolve actionable inbox events whose condition no longer holds.
@@ -650,7 +699,12 @@ export function reconcileEventInbox(
   for (const [id, oldItem] of Object.entries(prev.rawActiveById)) {
     const domainInitialized =
       oldItem.kind === 'main_ci_guard'
-        ? prev.ciGuardInitialized
+        ? guardLoaded &&
+          (ciGuardTargetCwds !== undefined
+            ? oldItem.ciGuardAlert !== undefined &&
+              guardTargetSet!.has(oldItem.ciGuardAlert.workspaceCwd) &&
+              guardPrevInitializedCwds.has(oldItem.ciGuardAlert.workspaceCwd)
+            : guardPrevInitialized)
         : oldItem.kind === 'daemon_issue'
           ? prev.issuesInitialized
           : prev.cardsInitialized;
@@ -696,11 +750,35 @@ export function reconcileEventInbox(
     .filter((item) => !isEventAcked(item, ackMap))
     .sort(compareEventInboxItems);
 
+  const nextGuardInitializedCwds = new Set<string>(
+    guardTargetSet !== null
+      ? [...guardPrevInitializedCwds].filter((cwd) => guardTargetSet.has(cwd))
+      : guardPrevInitializedCwds,
+  );
+  if (guardLoaded) {
+    const confirmedCwds = ciGuardLoadedCwds ?? ciGuardTargetCwds ?? [];
+    for (const cwd of confirmedCwds) {
+      if (guardTargetSet === null || guardTargetSet.has(cwd)) {
+        nextGuardInitializedCwds.add(cwd);
+      }
+    }
+    for (const alert of guardAlerts) {
+      if (guardTargetSet === null || guardTargetSet.has(alert.workspaceCwd)) {
+        nextGuardInitializedCwds.add(alert.workspaceCwd);
+      }
+    }
+  }
+
   return {
     cardsInitialized: prev.cardsInitialized || cardsLoaded || cards.length > 0,
     issuesInitialized:
       prev.issuesInitialized || issuesLoaded || daemonIssues.length > 0,
-    ciGuardInitialized: prev.ciGuardInitialized || guardLoaded,
+    ciGuardInitialized:
+      guardPrevInitialized ||
+      (guardLoaded &&
+        (ciGuardTargetCwds === undefined || ciGuardTargetCwds.length > 0)),
+    ciGuardInitializedCwds: [...nextGuardInitializedCwds],
+    ciGuardScopeKey: ciGuardScopeKey ?? prev.ciGuardScopeKey,
     previousCards: nextPreviousCards,
     runningSinceByEntity: nextRunningSince,
     liveCompletedByEntity: nextLiveCompleted,

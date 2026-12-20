@@ -27,7 +27,8 @@ const ADD = 'export const add = (a, b) => a + b;\n';
 const SUB = 'export const add = (a, b) => a - b;\n';
 const REPO = { repo: 'acme/demo', branch: 'main' } as const;
 const GITHUB_URL = 'https://github.com/acme/demo.git';
-const FAIL_CMD = 'node -e "process.exit(1)"';
+const CALC_CHECK =
+  "node -e \"process.exit(require('fs').readFileSync('calc.js','utf8').includes('a + b')?0:1)\"";
 const PASS_CMD = 'node -e "process.exit(0)"';
 
 function gitIn(cwd: string, ...args: string[]): string {
@@ -84,14 +85,7 @@ function makeProvider(
     getDefaultBranch: async () => 'main',
     getBranchTipSha: async () => brokenSha,
     listBranchRuns: async () => [
-      ciRun(
-        501,
-        brokenSha,
-        'completed',
-        'failure',
-        '2026-12-19T03:00:00Z',
-        '2026-12-19T03:05:00Z',
-      ),
+      ciRun(501, brokenSha, 'completed', 'failure', '2026-12-19T03:00:00Z'),
     ],
     listRunJobs: async () => [
       {
@@ -122,8 +116,8 @@ function makeProvider(
   };
 }
 
-function draftPr(number: number) {
-  return vi.fn(
+const draftPr = (number: number) =>
+  vi.fn(
     async (_input: {
       baseBranch?: string;
       headRef?: string;
@@ -133,30 +127,26 @@ function draftPr(number: number) {
       url: `https://github.com/acme/demo/pull/${number}`,
     }),
   );
-}
 
-function ciRun(
+const ciRun = (
   id: number,
   headSha: string,
   status: string,
   conclusion: string | null,
   createdAt = '2026-12-19T04:00:00Z',
-  updatedAt = createdAt,
-): CiWorkflowRun {
-  return {
-    id,
-    name: 'CI',
-    headBranch: 'main',
-    headSha,
-    event: 'push',
-    status,
-    conclusion,
-    runAttempt: 1,
-    htmlUrl: `https://github.com/acme/demo/actions/runs/${id}`,
-    createdAt,
-    updatedAt,
-  };
-}
+): CiWorkflowRun => ({
+  id,
+  name: 'CI',
+  headBranch: 'main',
+  headSha,
+  event: 'push',
+  status,
+  conclusion,
+  runAttempt: 1,
+  htmlUrl: `https://github.com/acme/demo/actions/runs/${id}`,
+  createdAt,
+  updatedAt: createdAt,
+});
 
 function prepare(repo: Repo, provider: CiGuardProvider) {
   return runPrepare({ cwd: repo.cloneDir, ...REPO, provider });
@@ -176,8 +166,8 @@ function publishFix(
   return runPublish({
     cwd: repo.cloneDir,
     ...REPO,
-    reproCommand: FAIL_CMD,
-    verifyCommand: PASS_CMD,
+    reproCommand: CALC_CHECK,
+    verifyCommand: CALC_CHECK,
     provider,
     ...overrides,
   });
@@ -271,32 +261,46 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(existsSync(prepared.worktreePath)).toBe(true);
   });
 
-  it('auto pushRemote picks the fork remote instead of canonical upstream', async () => {
+  it('auto pushRemote picks fork, prefers canonical over mirror/other-host, and refuses ambiguous forks', async () => {
     const forkBare = initBare(repo, 'fork.git');
     gitIn(repo.cloneDir, 'remote', 'rename', 'origin', 'upstream');
     pointRemote(repo, 'upstream', repo.bareDir, GITHUB_URL);
     addRemote(repo, 'origin', 'https://github.com/alice/demo.git', forkBare);
     await prepareFix(repo, makeProvider(repo.brokenSha));
-    const { createDraftPr, publish } = draftSetup(90);
-    const published = await publish();
-    expect(published.pushRemote).toBe('origin');
-    expect(createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
-      `alice:${published.branchName}`,
+    const r1 = draftSetup(90);
+    const p1 = await r1.publish();
+    expect(p1.pushRemote).toBe('origin');
+    expect(r1.createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
+      `alice:${p1.branchName}`,
     );
-  });
 
-  it('auto pushRemote prefers canonical remote over same-owner mirror', async () => {
+    gitIn(repo.cloneDir, 'remote', 'remove', 'origin');
+    gitIn(repo.cloneDir, 'remote', 'rename', 'upstream', 'origin');
     const mirrorBare = initBare(repo, 'mirror.git');
-    pointRemote(repo, 'origin', repo.bareDir, GITHUB_URL);
+    const otherBare = initBare(repo, 'other-host.git');
     addRemote(repo, 'backup', 'https://github.com/acme/mirror.git', mirrorBare);
-    await prepareFix(repo, makeProvider(repo.brokenSha));
-    const { createDraftPr, publish } = draftSetup(91);
-    const published = await publish();
-    expect(published.pushRemote).toBe('origin');
-    expectNoRefs(mirrorBare);
-    expect(createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
-      published.branchName,
+    addRemote(
+      repo,
+      'review',
+      'https://git.example.org/bob/demo.git',
+      otherBare,
     );
+    const r2 = draftSetup(91);
+    const p2 = await r2.publish();
+    expect(p2.pushRemote).toBe('origin');
+    expect(r2.createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(p2.branchName);
+    expectNoRefs(mirrorBare);
+    expectNoRefs(otherBare);
+
+    const forkOne = initBare(repo, 'fork-one.git');
+    const forkTwo = initBare(repo, 'fork-two.git');
+    addRemote(repo, 'fork-one', 'https://github.com/bob/demo.git', forkOne);
+    addRemote(repo, 'fork-two', 'https://github.com/carol/demo.git', forkTwo);
+    const r3 = draftSetup(93);
+    await expect(r3.publish()).rejects.toMatchObject({ code: 'push_failed' });
+    expect(r3.createDraftPr).not.toHaveBeenCalled();
+    expectNoRefs(forkOne);
+    expectNoRefs(forkTwo);
   });
 
   it('refuses publish on duplicate remote PR or max_open_prs_reached', async () => {
@@ -312,6 +316,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       baseRefName: 'main',
       headRefOid: 'abc',
       body: `body\n<!-- qwen-autofix-ci:v1 branch=main sig=${sig} run=501 -->`,
+      authorAssociation: 'COLLABORATOR',
     });
     await expect(
       publishFix(
@@ -367,67 +372,19 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     );
   });
 
-  it('auto pushRemote ignores a same-named repository on another host', async () => {
-    const otherBare = initBare(repo, 'other-host.git');
-    pointRemote(repo, 'origin', repo.bareDir, GITHUB_URL);
-    addRemote(
-      repo,
-      'review',
-      'https://git.example.org/bob/demo.git',
-      otherBare,
-    );
+  it('refuses publish before pushing when repro does not fail on base or verify fails on candidate', async () => {
     await prepareFix(repo, makeProvider(repo.brokenSha));
-    const { createDraftPr, publish } = draftSetup(92);
-    const published = await publish();
-    expect(published.pushRemote).toBe('origin');
-    expect(createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(
-      published.branchName,
-    );
-    expect(gitIn(repo.bareDir, 'branch', '--list')).toContain(
-      published.branchName,
-    );
-    expectNoRefs(otherBare);
-  });
-
-  it('auto pushRemote refuses ambiguous GitHub fork remotes before any push', async () => {
-    const forkOneBare = initBare(repo, 'fork-one.git');
-    const forkTwoBare = initBare(repo, 'fork-two.git');
-    pointRemote(repo, 'origin', repo.bareDir, GITHUB_URL);
-    addRemote(repo, 'fork-one', 'https://github.com/bob/demo.git', forkOneBare);
-    addRemote(
-      repo,
-      'fork-two',
-      'https://github.com/carol/demo.git',
-      forkTwoBare,
-    );
-    await prepareFix(repo, makeProvider(repo.brokenSha));
-    const { createDraftPr, publish } = draftSetup(93);
-    await expect(publish()).rejects.toMatchObject({ code: 'push_failed' });
-    expect(createDraftPr).not.toHaveBeenCalled();
-    expectNoAutofixBranches(repo);
-    expectNoRefs(forkOneBare);
-    expectNoRefs(forkTwoBare);
-  });
-
-  it('refuses publish before pushing when the pass-after verification command fails', async () => {
-    await prepareFix(repo, makeProvider(repo.brokenSha));
-    const { createDraftPr, publish } = draftSetup(94);
-    await expect(publish({ verifyCommand: 'false' })).rejects.toMatchObject({
-      code: 'verification_failed',
-      next: 'triage_only',
-    });
-    expect(createDraftPr).not.toHaveBeenCalled();
-    expectNoAutofixBranches(repo);
-  });
-
-  it('refuses publish when the fail-before repro command does not fail on the base', async () => {
-    await prepareFix(repo, makeProvider(repo.brokenSha));
-    const { createDraftPr, publish } = draftSetup(95);
-    await expect(publish({ reproCommand: PASS_CMD })).rejects.toMatchObject({
-      code: 'verification_failed',
-      next: 'triage_only',
-    });
-    expect(createDraftPr).not.toHaveBeenCalled();
+    for (const [n, overrides] of [
+      [94, { verifyCommand: 'false' }],
+      [95, { reproCommand: PASS_CMD }],
+    ] as const) {
+      const { createDraftPr, publish } = draftSetup(n);
+      await expect(publish(overrides)).rejects.toMatchObject({
+        code: 'verification_failed',
+        next: 'triage_only',
+      });
+      expect(createDraftPr).not.toHaveBeenCalled();
+    }
     expectNoAutofixBranches(repo);
   });
 
@@ -492,52 +449,53 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(createDraftPr).toHaveBeenCalledTimes(1);
   });
 
-  it('refuses publish as superseded when the branch tip moved with only the old failure exposed', async () => {
-    await prepareFix(repo, makeProvider(repo.brokenSha));
+  it('refuses publish when the moved tip is unrecovered, pending, or already green, or same tip is pending', async () => {
     const newTip = 'abcdef1234567890abcdef1234567890abcdef12';
-    const { createDraftPr, publish } = draftSetup(99, {
-      getBranchTipSha: async () => newTip,
-    });
-    await expect(publish()).rejects.toMatchObject({
-      code: 'superseded',
-      next: 'retry',
-    });
-    expect(createDraftPr).not.toHaveBeenCalled();
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    for (const [n, over, expected] of [
+      [
+        99,
+        { getBranchTipSha: async () => newTip },
+        { code: 'superseded', next: 'retry' },
+      ],
+      [
+        100,
+        {
+          getBranchTipSha: async () => newTip,
+          listBranchRuns: async () => [
+            oldFailure(),
+            ciRun(502, newTip, 'in_progress', null),
+          ],
+        },
+        { code: 'superseded', next: 'retry' },
+      ],
+      [
+        101,
+        {
+          getBranchTipSha: async () => newTip,
+          listBranchRuns: async () => [
+            oldFailure(),
+            ciRun(503, newTip, 'completed', 'success'),
+          ],
+        },
+        { code: 'already_green', next: 'reconcile' },
+      ],
+      [
+        102,
+        {
+          listBranchRuns: async () => [
+            oldFailure(),
+            ciRun(504, repo.brokenSha, 'queued', null),
+          ],
+        },
+        { code: 'superseded', next: 'retry' },
+      ],
+    ] as const) {
+      const { createDraftPr, publish } = draftSetup(n, over);
+      await expect(publish()).rejects.toMatchObject(expected);
+      expect(createDraftPr).not.toHaveBeenCalled();
+    }
     expectNoAutofixBranches(repo);
-  });
-
-  it('refuses publish as superseded when the moved tip only has a pending workflow run', async () => {
-    await prepareFix(repo, makeProvider(repo.brokenSha));
-    const newTip = 'abcdef1234567890abcdef1234567890abcdef12';
-    const { createDraftPr, publish } = draftSetup(100, {
-      getBranchTipSha: async () => newTip,
-      listBranchRuns: async () => [
-        oldFailure(),
-        ciRun(502, newTip, 'in_progress', null),
-      ],
-    });
-    await expect(publish()).rejects.toMatchObject({
-      code: 'superseded',
-      next: 'retry',
-    });
-    expect(createDraftPr).not.toHaveBeenCalled();
-  });
-
-  it('refuses publish as already_green when the moved tip recovered the workflow', async () => {
-    await prepareFix(repo, makeProvider(repo.brokenSha));
-    const newTip = 'abcdef1234567890abcdef1234567890abcdef12';
-    const { createDraftPr, publish } = draftSetup(101, {
-      getBranchTipSha: async () => newTip,
-      listBranchRuns: async () => [
-        oldFailure(),
-        ciRun(503, newTip, 'completed', 'success'),
-      ],
-    });
-    await expect(publish()).rejects.toMatchObject({
-      code: 'already_green',
-      next: 'reconcile',
-    });
-    expect(createDraftPr).not.toHaveBeenCalled();
   });
 
   it('accepts a genuine revert of a commit that added a file', async () => {
@@ -548,10 +506,47 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     const provider = makeProvider(addedSha);
     const prepared = await prepare(repo, provider);
     gitIn(prepared.worktreePath, 'revert', '--no-edit', addedSha);
+    const extraGone =
+      "node -e \"process.exit(require('fs').existsSync('extra.js')?1:0)\"";
     const published = await publishFix(repo, provider, {
       strategy: 'revert',
+      reproCommand: extraGone,
+      verifyCommand: extraGone,
     });
     expect(published.published).toBe(true);
+    const attempts = readCiState(
+      autofixCiPaths(repo.cloneDir, 'main').statePath,
+    )!.attempts;
+    expect(attempts).toHaveLength(1);
+    expect(attempts[0]?.status).toBe('published');
+  });
+
+  it('rejects decoupled repro, amended history, and empty commits before pushing', async () => {
+    const provider = makeProvider(repo.brokenSha);
+    const prepared = await prepareFix(repo, provider);
+    await expect(
+      publishFix(repo, provider, {
+        reproCommand: 'node -e "process.exit(1)"',
+        verifyCommand: PASS_CMD,
+      }),
+    ).rejects.toMatchObject({ code: 'verification_failed' });
+
+    gitIn(prepared.worktreePath, 'reset', '--hard', repo.brokenSha);
+    gitIn(prepared.worktreePath, 'commit', '--allow-empty', '-m', 'empty');
+    await expect(publishFix(repo, provider)).rejects.toMatchObject({
+      code: 'no_commits',
+    });
+
+    gitIn(prepared.worktreePath, 'reset', '--hard', repo.brokenSha);
+    writeFileSync(
+      join(prepared.worktreePath, 'calc.js'),
+      'export const add = (a, b) => a + b + 0;\n',
+    );
+    gitIn(prepared.worktreePath, 'add', 'calc.js');
+    gitIn(prepared.worktreePath, 'commit', '--amend', '--no-edit');
+    await expect(publishFix(repo, provider)).rejects.toMatchObject({
+      code: 'no_commits',
+    });
   });
 
   it('rechecks the branch tip after verification before pushing', async () => {
@@ -579,21 +574,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     await expect(publish({ strategy: 'revert' })).rejects.toMatchObject({
       code: 'invalid_revert',
       next: 'triage_only',
-    });
-    expect(createDraftPr).not.toHaveBeenCalled();
-  });
-
-  it('refuses publish as superseded when the newest run for the workflow is still pending on the same tip', async () => {
-    await prepareFix(repo, makeProvider(repo.brokenSha));
-    const { createDraftPr, publish } = draftSetup(102, {
-      listBranchRuns: async () => [
-        oldFailure(),
-        ciRun(504, repo.brokenSha, 'queued', null),
-      ],
-    });
-    await expect(publish()).rejects.toMatchObject({
-      code: 'superseded',
-      next: 'retry',
     });
     expect(createDraftPr).not.toHaveBeenCalled();
   });

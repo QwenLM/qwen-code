@@ -24,14 +24,24 @@ describe('bundled autofix-ci skill', () => {
     // skill body; SkillManager gates listing on session activation.
     expect(config.disableModelInvocation).toBeFalsy();
     expect(config.description.length).toBeGreaterThan(20);
-    // Read-only probe stays auto-allowed by the tool default; it is not
-    // pre-granted here because that would also override the deliberate ask
-    // default for probe(apply_rerun: true).
-    expect(config.allowedTools).not.toContain('autofix_ci(command:probe)');
-    expect(config.allowedTools).toContain('autofix_ci(command:prepare)');
-    expect(config.allowedTools).toContain('autofix_ci(command:publish)');
-    expect(config.allowedTools).toContain('autofix_ci(command:reconcile)');
-    expect(config.allowedTools).toContain('autofix_ci(command:cleanup)');
+    // Only read-only helpers are pre-granted; mutating helpers and cron_create
+    // stay governed by normal approval / gate confirmation (pre-granting bare
+    // cron_create would cause assertGateApproved to reject gated --watch tasks).
+    expect(config.allowedTools).toContain('autofix_ci(command:status)');
+    expect(config.allowedTools).toContain('autofix_ci(command:ci-log)');
+    expect(config.allowedTools).toContain('cron_list');
+    for (const restricted of [
+      'autofix_ci(command:probe)',
+      'autofix_ci(command:prepare)',
+      'autofix_ci(command:publish)',
+      'autofix_ci(command:rerun)',
+      'autofix_ci(command:reconcile)',
+      'autofix_ci(command:cleanup)',
+      'cron_create',
+      'cron_delete',
+    ]) {
+      expect(config.allowedTools).not.toContain(restricted);
+    }
     expect(config.body).toContain('Fail-before reproduction is mandatory');
     expect(config.body).toContain('Draft PR');
     expect(config.body).toContain('command:"status", branch: <name>');

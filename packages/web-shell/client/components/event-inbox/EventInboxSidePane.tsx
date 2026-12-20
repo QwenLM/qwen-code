@@ -289,14 +289,14 @@ export function EventInboxSidePane({
           <p className={styles.fallbackMessage}>{item.ciGuardAlert.reason}</p>
           <div className={styles.fallbackActions}>
             {prHref ? (
-              <Button type="button" size="sm" asChild>
+              <Button size="sm" asChild>
                 <a href={prHref} target="_blank" rel="noopener noreferrer">
                   Draft PR #{item.ciGuardAlert.prNumber ?? ''}
                 </a>
               </Button>
             ) : null}
             {runHref ? (
-              <Button type="button" size="sm" variant="outline" asChild>
+              <Button size="sm" variant="outline" asChild>
                 <a href={runHref} target="_blank" rel="noopener noreferrer">
                   CI Run
                 </a>

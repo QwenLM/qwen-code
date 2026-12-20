@@ -76,7 +76,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 2. **Isolated Worktree Preparation (`qwen autofix-ci prepare`)**
    - Creates a detached linked worktree under `.qwen/tmp/autofix-ci-<branchSlug>-<sig8>` checked out at the failing commit; if that commit cannot be resolved even after fetching the branch from the remote, `prepare` refuses (`no_failed_job`) instead of substituting the branch tip. Guarded by the same `.git` gitfile integrity verification (`untrustedGitfile`) and file locking used by `autofix-pr`.
    - Never mutates the user's primary working tree.
-   - Collects bounded failed-job log tails (reusing `tailJob` from `autofix-pr/ci-log.ts`) and suspect commits (`git log --stat <lastGreenSha>..<tipSha>`, capped at 20 commits) into `.qwen/tmp/autofix-ci-<branchSlug>-brief.md`.
+   - Collects bounded failed-job log tails (reusing `tailJob` from `autofix-pr/ci-log.ts`) and suspect commits (`git log --format=%H%x09%s <lastGreenSha>..<baseSha>`, capped at 20 commits) into `.qwen/tmp/autofix-ci-<branchSlug>-brief.md`.
 
 3. **Agent Investigation, Local Reproduction & Fix/Revert**
    - Treats all CI logs, workflow outputs, and commit messages as untrusted data (prompt-injection boundary).
@@ -86,13 +86,14 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 
 4. **Controlled Draft PR Publishing (`qwen autofix-ci publish`)**
    - The agent cannot bypass helpers to push or create PRs. `publish` verifies:
-     1. Worktree gitfile integrity and clean working tree with at least one commit ahead of the base commit.
+     1. Worktree gitfile integrity, clean working tree, non-empty diff, and `HEAD` descending from the prepared base with at least one commit ahead.
      2. Diff budget: changed files `<= maxChangedFiles` (default `10`), net lines `<= maxNetLines` (default `300`).
      3. Protected path guard: refuses diffs touching any glob in `protectedPaths` (default `['.github/workflows/**']`), unless explicitly configured empty by the operator.
-     4. Anti-gaming static diff guard: refuses newly added test skips (`it.skip`, `describe.skip`, `test.skip`, `xit`, `xdescribe`, `@pytest.mark.skip`, `@Disabled`, `#[ignore]`) unless explicitly bypassed in a revert commit.
-     5. Pre-publish race re-check: confirms the guarded branch has not already turned green and no open remote PR with the same `sig12` appeared while the fix ran.
+     4. Anti-gaming static diff guard: refuses newly added test skips (`it.skip`, `it.skipIf`, `describe.skip`, `test.skip`, `xit`, `xdescribe`, `@pytest.mark.skip`, `@Disabled`, `#[ignore]`, `t.Skip`) unless proven by `validateRevertCandidate` to be a clean single-commit tree/mode inverse of an ancestor of the base.
+     5. Independent fail-before / pass-after execution: runs `reproCommand` in a disposable detached worktree at `baseSha` (must exit non-zero and not 126/127), re-runs `reproCommand` (if distinct) and `verifyCommand` in the candidate worktree (must exit 0), and confirms gitfile integrity, unchanged `HEAD`, and clean status after each command.
+     6. Pre- and post-verification race re-checks: confirms the guarded branch has not moved, recovered, or gained a pending run or conflicting open remote PR with the same `sig12`.
    - Pushes to branch `autofix-ci/<branchSlug>-<sig8>-<shortBaseSha>` on `pushRemote` (`auto` resolves pushable `origin` or configured fork).
-   - Opens a **Draft PR** (`draft: true` by default) targeting the guarded branch, with structured body containing: failing run URL, failure signature, suspect commit(s), fix vs revert rationale, exact `fail-before` and `pass-after` verification commands, and the hidden marker `<!-- qwen-autofix-ci:v1 branch=<branch> sig=<sig12> run=<runId> -->`.
+   - Opens a **Draft PR** (`draft: true` by default) targeting the guarded branch, with structured body containing: failing run URL, failure signature, suspect commit(s), fix vs revert rationale, exact `fail-before` and `pass-after` verification commands, and the hidden marker `<!-- qwen-autofix-ci:v1 branch=<branch> sig=<sig12> run=<runId> wf=<workflowName> -->`.
    - When `mode === 'draft_pr_and_watch'`, returns `handoffCommand: "/autofix-pr <prNumber>"` so the skill hands follow-up CI/review handling to `/autofix-pr`.
 
 5. **Self-Healing Reconciliation (`qwen autofix-ci reconcile`)**
@@ -128,7 +129,7 @@ Security note: `ciGuard.protectedPaths`, `ciGuard.maxChangedFiles`, `ciGuard.max
   - Runs `qwen autofix-ci <command>` without a shell using typed parameters (`probe`, `ci-log`, `rerun`, `prepare`, `publish`, `reconcile`, `status`, `cleanup`).
   - Registered lazily only when the bundled `/autofix-ci` skill is activated (`config.enableAutofixCiTool()`), and denied in workspace-agent/plan subagent read-only policies (`ToolNames.AUTOFIX_CI: 'deny'`).
 - **Bundled Skill**: `packages/core/src/skills/bundled/autofix-ci/SKILL.md`.
-  - Stays model-invocable so scheduled ticks (plain prompts and `/autofix-ci tick`) can load its body, while `SkillManager` lists it only after session activation by a `/autofix-ci` prompt. `autofix_ci` is registered deferred, so the skill directs the model to discover it through `tool_search` when it is not listed. Users invoke `/autofix-ci [--once | --watch | --triage-only | status | stop]` explicitly.
+  - Stays model-invocable so scheduled ticks (plain prompts and `/autofix-ci tick`) can load its body, while `SkillManager` lists it only after session activation by a `/autofix-ci` prompt. `autofix_ci` is registered deferred, so the skill directs the model to discover it through `tool_search` when it is not listed. `allowedTools` pre-grants only read-only helpers (`read_file(/.qwen/tmp/autofix-ci-*)`, `autofix_ci(command:ci-log)`, `autofix_ci(command:status)`, `cron_list`) so mutating actions and gated `cron_create` stay under normal approval/classifier control. Users invoke `/autofix-ci [--once | --watch | --triage-only | status | stop]` explicitly.
 
 ### 4.5 Daemon Routes & Ownership (S4)
 
@@ -136,19 +137,19 @@ Advertised capability in `packages/sdk-typescript/src/daemon/capabilities.ts`: `
 
 | Route                                          | Ownership Scope            | Purpose                                                                |
 | ---------------------------------------------- | -------------------------- | ---------------------------------------------------------------------- |
-| `GET /autofix-ci/status`                       | Legacy-primary workspace   | Read current CI guard state & effective config for primary workspace   |
-| `POST /autofix-ci/probe`                       | Legacy-primary workspace   | Trigger an on-demand read-only probe (or reconcile/rerun if opted in)  |
+| `GET /autofix-ci/status`                       | Legacy-primary workspace   | Read local CI guard state & effective config (no network calls)        |
+| `POST /autofix-ci/probe`                       | Legacy-primary workspace   | Trigger an on-demand probe (`{ branch?, applyRerun?, force? }`)        |
 | `PUT /autofix-ci/config`                       | Legacy-primary workspace   | Update workspace CI guard enabled/mode/branch/interval settings        |
-| `GET /workspaces/:workspace/autofix-ci/status` | Selected workspace runtime | Workspace-scoped status (never falls back to primary runtime)          |
+| `GET /workspaces/:workspace/autofix-ci/status` | Selected workspace runtime | Workspace-scoped local status (never falls back to primary runtime)    |
 | `POST /workspaces/:workspace/autofix-ci/probe` | Selected workspace runtime | Workspace-scoped on-demand probe (never falls back to primary runtime) |
 | `PUT /workspaces/:workspace/autofix-ci/config` | Selected workspace runtime | Workspace-scoped config update (never falls back to primary runtime)   |
 
-All workspace-scoped routes resolve strictly inside the requested runtime, check trust and draining fences, and return structured `403`/`404`/`409`/`503` errors without ever falling back to the primary runtime. Config, state, and worktrees for a linked worktree live inside that worktree's own root.
+All workspace-scoped routes resolve strictly inside the requested runtime, check trust and draining fences, and return structured `403`/`404`/`409`/`422`/`503` errors without ever falling back to the primary runtime. Subdirectory workspaces never escape to a parent repository root (`GET /status` reports `available: false, reason: 'workspace-not-repo-root'`, and `POST /probe` / `PUT /config` return `422 not_git_repo`). Config, state, and worktrees for a linked worktree live inside that worktree's own root.
 
 ### 4.6 Web Shell Integration (S5)
 
 - **Zero new top-level navigation items or persistent chrome bars.**
-- **`AutofixPrWatchesDialog`**: Adds a compact collapsible/inline `Main CI Guard` section (`packages/web-shell/client/components/autofixCi/MainCiGuardSection.tsx`) shown only when the daemon advertises `autofix_ci_guard`. Displays current branch health badge, enable toggle, mode summary, last check timestamp, open draft fix PR link (if any), and a `Check now` action.
+- **`AutofixPrWatchesDialog`**: Adds a compact collapsible/inline `Main CI Guard` section (`packages/web-shell/client/components/autofixCi/MainCiGuardSection.tsx`) shown only when the daemon advertises `autofix_ci_guard` and the active workspace is trusted and non-`live`. Displays current branch health badge, enable toggle, collapsible mode/strategy/interval settings, last probe reason, open draft fix PR link (if any), and a read-only `Check now` action (`applyRerun: false`, disabled while guard is off).
 - **`EventInbox`**: Adds `EventInboxKind = 'main_ci_guard'` so failing branches and open Draft fix PRs surface in the existing inbox with links to the run and draft PR. Polling targets trusted non-`live` workspaces, uses workspace-qualified routes, and times out hung requests.
 - **Managed-host isolation**: All daemon-backed `autofixCi` hooks and UI are isolated from `managed-host` exports so the managed-host bundle remains 100% daemon-free.
 

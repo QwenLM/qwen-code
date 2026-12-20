@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { ShellExecutionService } from '../services/shellExecutionService.js';
 import {
@@ -12,6 +13,7 @@ import {
   buildAutofixCiArgs,
   type AutofixCiParams,
 } from './autofix-ci.js';
+import { ToolErrorType } from './tool-error.js';
 import { ToolNames } from './tool-names.js';
 
 const launchResult = (pid: number | undefined = 1, error?: Error) =>
@@ -45,10 +47,10 @@ describe('AutofixCiTool', () => {
     }
     expect(
       validate({
-        command: 'publish',
-        repro_cmd: 'npm test',
-        verify_cmd: 'npm test',
-        strategy: 'revert',
+        command: 'cleanup',
+        repo: 'acme/demo',
+        host: 'github.com',
+        branch: 'main',
       }),
     ).toBeNull();
   });
@@ -122,18 +124,11 @@ describe('AutofixCiTool', () => {
       repro_cmd: 'npm test',
       verify_cmd: 'npm test',
     });
-    expect(publishInv.requiresUserInteraction?.()).toBe(false);
+    expect(await publishInv.getDefaultPermission()).toBe('ask');
+    expect(publishInv.requiresUserInteraction?.()).toBe(true);
     expect(await publishInv.getConfirmationDetails(signal)).toMatchObject({
       hideAlwaysAllow: true,
-    });
-
-    const probeRerunInv = tool.build({
-      command: 'probe',
-      branch: 'main',
-      apply_rerun: true,
-    });
-    expect(await probeRerunInv.getConfirmationDetails(signal)).toMatchObject({
-      hideAlwaysAllow: true,
+      permissionRules: [],
     });
 
     const statusInv = tool.build({ command: 'status', branch: 'main' });
@@ -141,6 +136,7 @@ describe('AutofixCiTool', () => {
     expect(statusInv.requiresUserInteraction?.()).toBe(true);
     expect(await statusInv.getConfirmationDetails(signal)).toMatchObject({
       hideAlwaysAllow: true,
+      permissionRules: [],
     });
   });
 
@@ -205,22 +201,51 @@ describe('AutofixCiTool', () => {
 
     const pm = {
       hasRelevantRules: () => true,
-      evaluate: async () => 'deny',
+      evaluate: async (ctx: { toolName?: string; command?: string }) => {
+        if (ctx.toolName === ToolNames.AUTOFIX_CI) return 'allow';
+        return ctx.command?.includes('rm -rf') ? 'deny' : 'default';
+      },
       hasMatchingAskRule: () => false,
       hasMatchingAllowRule: async () => false,
     };
-    const deniedConfig = makeFakeConfig();
+    const deniedConfig = makeFakeConfig({
+      approvalMode: ApprovalMode.DEFAULT,
+    });
     (
       deniedConfig as unknown as { getPermissionManager: () => unknown }
     ).getPermissionManager = () => pm;
     const deniedTool = new AutofixCiTool(deniedConfig);
     const deniedInv = deniedTool.build({
-      command: 'prepare',
-      branch: 'main',
+      command: 'publish',
+      repro_cmd: 'rm -rf /tmp/x',
+      verify_cmd: 'npm test',
     });
     expect(await deniedInv.getDefaultPermission()).toBe('allow');
     const denied = await deniedInv.execute(new AbortController().signal);
-    expect(denied.error?.message).toContain('Permission rules deny');
+    expect(denied.error?.type).toBe(ToolErrorType.EXECUTION_DENIED);
+
+    expect(
+      deniedTool.toAutoClassifierInput({
+        command: 'publish',
+        repro_cmd: 'npm test',
+        verify_cmd: 'npm test',
+      }),
+    ).toMatchObject({ command: 'publish', repro_cmd: 'npm test' });
+    const unconfirmed = await deniedTool
+      .build({
+        command: 'publish',
+        repro_cmd: 'npm test',
+        verify_cmd: 'npm test',
+      })
+      .execute(new AbortController().signal);
+    expect(unconfirmed.error?.type).toBe(ToolErrorType.EXECUTION_DENIED);
+
+    const planConfig = makeFakeConfig({ approvalMode: ApprovalMode.PLAN });
+    const planTool = new AutofixCiTool(planConfig);
+    const planDenied = await planTool
+      .build({ command: 'prepare', branch: 'main' })
+      .execute(new AbortController().signal);
+    expect(planDenied.error?.type).toBe(ToolErrorType.EXECUTION_DENIED);
 
     vi.spyOn(ShellExecutionService, 'executeLaunch').mockImplementation(
       async (_launch, onOutput) => {

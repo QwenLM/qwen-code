@@ -12,6 +12,7 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   realpathSync,
@@ -40,6 +41,7 @@ import {
 import { v1ToV2Migration } from '@qwen-code/settings/config/migration/versions/v1-to-v2.js';
 import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
 import { AutofixCiRefusal } from './refusal.js';
+import { isSafeCustomRegex } from './signature.js';
 import {
   CI_GUARD_LIMITS,
   DEFAULT_CI_GUARD_CONFIG,
@@ -342,10 +344,29 @@ export function parseSettingsJsonObject(
   }
 }
 
-function readSettingsCiGuardBlock(
+function readOperatorCiGuardBlock(
   settingsPath: string,
 ): Record<string, unknown> | null {
-  const raw = readRegularTextFile(settingsPath);
+  const read = readTrustLayerRaw(settingsPath);
+  if (read.error || read.missing) return null;
+  const block = parseSettingsJsonObject(read.raw!)?.['ciGuard'];
+  if (!block || typeof block !== 'object' || Array.isArray(block)) {
+    return null;
+  }
+  return block as Record<string, unknown>;
+}
+
+function readWorkspaceCiGuardBlock(
+  root: string,
+): Record<string, unknown> | null {
+  const qwenDir = join(root, '.qwen');
+  try {
+    const st = lstatSync(qwenDir);
+    if (st.isSymbolicLink() || !st.isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  const raw = readRegularTextFile(join(qwenDir, 'settings.json'));
   if (raw === null) return null;
   const block = parseSettingsJsonObject(raw)?.['ciGuard'];
   if (!block || typeof block !== 'object' || Array.isArray(block)) {
@@ -434,36 +455,63 @@ function isWorkspaceCiGuardConfigTrusted(root: string): boolean {
   }
 }
 
+export function isOperatorCiGuardEnabledLockedOff(): boolean {
+  const qwenHome = expandQwenHome(process.env['QWEN_HOME']);
+  const defaultsBlock = readOperatorCiGuardBlock(getSystemDefaultsPath());
+  const userBlock = readOperatorCiGuardBlock(join(qwenHome, 'settings.json'));
+  const systemBlock = readOperatorCiGuardBlock(getSystemSettingsPath());
+  const merged = {
+    ...(defaultsBlock ?? {}),
+    ...(userBlock ?? {}),
+    ...(systemBlock ?? {}),
+  };
+  return merged['enabled'] === false;
+}
+
+const MODE_RANK: Record<CiGuardMode, number> = {
+  triage_only: 0,
+  draft_pr: 1,
+  draft_pr_and_watch: 2,
+};
+
 /**
- * Loads effective `ciGuard` configuration from user settings (`~/.qwen/settings.json`),
- * workspace settings (`<root>/.qwen/settings.json`), and explicit CLI/runtime overrides.
- * Applies hard safety clamps so untrusted workspace config cannot silently weaken core limits.
+ * Loads effective `ciGuard` configuration from system defaults, user settings
+ * (`~/.qwen/settings.json`), system settings, workspace settings
+ * (`<root>/.qwen/settings.json`), and explicit CLI/runtime overrides.
+ * Applies hard safety clamps so workspace config cannot weaken explicit
+ * operator limits or bypass folder trust.
  */
 export function loadCiGuardConfig(
   root: string,
   overrides: Partial<CiGuardConfig> = {},
 ): CiGuardConfig {
   const qwenHome = expandQwenHome(process.env['QWEN_HOME']);
-  const userBlock = readSettingsCiGuardBlock(join(qwenHome, 'settings.json'));
-  let workspaceBlock = readSettingsCiGuardBlock(
-    join(root, '.qwen', 'settings.json'),
-  );
+  const defaultsBlock = readOperatorCiGuardBlock(getSystemDefaultsPath());
+  const userBlock = readOperatorCiGuardBlock(join(qwenHome, 'settings.json'));
+  const systemBlock = readOperatorCiGuardBlock(getSystemSettingsPath());
+  const operatorBlock: Record<string, unknown> | null =
+    defaultsBlock || userBlock || systemBlock
+      ? {
+          ...(defaultsBlock ?? {}),
+          ...(userBlock ?? {}),
+          ...(systemBlock ?? {}),
+        }
+      : null;
+
+  let workspaceBlock = readWorkspaceCiGuardBlock(root);
   if (workspaceBlock !== null && !isWorkspaceCiGuardConfigTrusted(root)) {
     workspaceBlock = null;
   }
 
   const merged: Record<string, unknown> = {
-    ...(userBlock ?? {}),
+    ...(operatorBlock ?? {}),
     ...(workspaceBlock ?? {}),
     ...overrides,
   };
 
-  // Security: workspace config may tighten or append protectedPaths, never remove
-  // the user/default protected paths unless explicitly set at operator/user scope
-  // or via explicit CLI override.
   const userProtected =
-    userBlock && Array.isArray(userBlock['protectedPaths'])
-      ? stringList(userBlock['protectedPaths'], DEFAULT_PROTECTED_PATHS)
+    operatorBlock && Array.isArray(operatorBlock['protectedPaths'])
+      ? stringList(operatorBlock['protectedPaths'], DEFAULT_PROTECTED_PATHS)
       : [...DEFAULT_PROTECTED_PATHS];
   const workspaceProtected =
     workspaceBlock && Array.isArray(workspaceBlock['protectedPaths'])
@@ -474,9 +522,6 @@ export function loadCiGuardConfig(
       ? stringList(overrides.protectedPaths, [])
       : [...new Set([...userProtected, ...workspaceProtected])];
 
-  // Security: workspace config may tighten numeric safety limits (lower diff
-  // budgets/concurrency or slower poll interval), never weaken explicit limits
-  // configured at user scope unless overridden directly by CLI/runtime caller.
   const clampCeiling = (
     key: 'maxOpenFixPrs' | 'maxChangedFiles' | 'maxNetLines',
     fallback: number,
@@ -485,9 +530,9 @@ export function loadCiGuardConfig(
   ): number => {
     const effective = clampInt(merged[key], fallback, min, max);
     if (overrides[key] !== undefined) return effective;
-    const userRaw = userBlock?.[key];
-    if (typeof userRaw === 'number' && Number.isFinite(userRaw)) {
-      return Math.min(effective, clampInt(userRaw, fallback, min, max));
+    const opRaw = operatorBlock?.[key];
+    if (typeof opRaw === 'number' && Number.isFinite(opRaw)) {
+      return Math.min(effective, clampInt(opRaw, fallback, min, max));
     }
     return effective;
   };
@@ -499,12 +544,12 @@ export function loadCiGuardConfig(
       CI_GUARD_LIMITS.maxPollIntervalMinutes,
     );
     if (overrides.pollIntervalMinutes !== undefined) return effective;
-    const userRaw = userBlock?.['pollIntervalMinutes'];
-    if (typeof userRaw === 'number' && Number.isFinite(userRaw)) {
+    const opRaw = operatorBlock?.['pollIntervalMinutes'];
+    if (typeof opRaw === 'number' && Number.isFinite(opRaw)) {
       return Math.max(
         effective,
         clampInt(
-          userRaw,
+          opRaw,
           DEFAULT_CI_GUARD_CONFIG.pollIntervalMinutes,
           CI_GUARD_LIMITS.minPollIntervalMinutes,
           CI_GUARD_LIMITS.maxPollIntervalMinutes,
@@ -514,29 +559,135 @@ export function loadCiGuardConfig(
     return effective;
   })();
 
-  return {
-    enabled:
-      typeof merged['enabled'] === 'boolean'
-        ? merged['enabled']
-        : DEFAULT_CI_GUARD_CONFIG.enabled,
-    branch:
-      typeof merged['branch'] === 'string'
-        ? merged['branch'].trim()
-        : DEFAULT_CI_GUARD_CONFIG.branch,
-    workflows: stringList(
-      merged['workflows'],
-      DEFAULT_CI_GUARD_CONFIG.workflows,
-    ),
-    ignoreWorkflows: stringList(
-      merged['ignoreWorkflows'],
-      DEFAULT_CI_GUARD_CONFIG.ignoreWorkflows,
-    ),
-    pollIntervalMinutes: effectivePollInterval,
-    mode: parseMode(merged['mode'], DEFAULT_CI_GUARD_CONFIG.mode),
-    fixStrategy: parseFixStrategy(
+  const effectiveEnabled = (() => {
+    if (overrides.enabled !== undefined) return overrides.enabled;
+    if (operatorBlock?.['enabled'] === false) return false;
+    return typeof merged['enabled'] === 'boolean'
+      ? merged['enabled']
+      : DEFAULT_CI_GUARD_CONFIG.enabled;
+  })();
+
+  const effectiveMode = (() => {
+    const chosen = parseMode(merged['mode'], DEFAULT_CI_GUARD_CONFIG.mode);
+    if (overrides.mode !== undefined) return chosen;
+    const opRaw = operatorBlock?.['mode'];
+    if (
+      opRaw === 'triage_only' ||
+      opRaw === 'draft_pr' ||
+      opRaw === 'draft_pr_and_watch'
+    ) {
+      return MODE_RANK[chosen] <= MODE_RANK[opRaw] ? chosen : opRaw;
+    }
+    return chosen;
+  })();
+
+  const effectiveFixStrategy = (() => {
+    const chosen = parseFixStrategy(
       merged['fixStrategy'],
       DEFAULT_CI_GUARD_CONFIG.fixStrategy,
-    ),
+    );
+    if (overrides.fixStrategy !== undefined) return chosen;
+    const opRaw = operatorBlock?.['fixStrategy'];
+    if (opRaw === 'fix_only' || opRaw === 'revert_only') return opRaw;
+    return chosen;
+  })();
+
+  const effectiveWorkflows = (() => {
+    if (overrides.workflows !== undefined) {
+      return stringList(overrides.workflows, DEFAULT_CI_GUARD_CONFIG.workflows);
+    }
+    const opList = stringList(operatorBlock?.['workflows'], []);
+    const wsList = stringList(workspaceBlock?.['workflows'], []);
+    if (opList.length === 0) return wsList;
+    if (wsList.length === 0) return opList;
+    const opSet = new Set(opList.map((w) => w.toLowerCase()));
+    const narrowed = wsList.filter((w) => opSet.has(w.toLowerCase()));
+    return narrowed.length > 0 ? narrowed : opList;
+  })();
+
+  const effectiveIgnoreWorkflows = (() => {
+    if (overrides.ignoreWorkflows !== undefined) {
+      return stringList(
+        overrides.ignoreWorkflows,
+        DEFAULT_CI_GUARD_CONFIG.ignoreWorkflows,
+      );
+    }
+    return [
+      ...new Set([
+        ...stringList(operatorBlock?.['ignoreWorkflows'], []),
+        ...stringList(workspaceBlock?.['ignoreWorkflows'], []),
+      ]),
+    ];
+  })();
+
+  const effectiveAutoRerun = (() => {
+    if (overrides.autoRerunInfra !== undefined) return overrides.autoRerunInfra;
+    if (operatorBlock?.['autoRerunInfra'] === false) return false;
+    return typeof merged['autoRerunInfra'] === 'boolean'
+      ? merged['autoRerunInfra']
+      : DEFAULT_CI_GUARD_CONFIG.autoRerunInfra;
+  })();
+
+  const effectiveCloseStale = (() => {
+    if (overrides.closeStaleDraftOnGreen !== undefined) {
+      return overrides.closeStaleDraftOnGreen;
+    }
+    if (operatorBlock?.['closeStaleDraftOnGreen'] === false) return false;
+    return typeof merged['closeStaleDraftOnGreen'] === 'boolean'
+      ? merged['closeStaleDraftOnGreen']
+      : DEFAULT_CI_GUARD_CONFIG.closeStaleDraftOnGreen;
+  })();
+
+  const effectivePushRemote = (() => {
+    if (overrides.pushRemote !== undefined) {
+      return overrides.pushRemote.trim() || DEFAULT_CI_GUARD_CONFIG.pushRemote;
+    }
+    const opRemote =
+      typeof operatorBlock?.['pushRemote'] === 'string'
+        ? operatorBlock['pushRemote'].trim()
+        : '';
+    if (opRemote && opRemote !== 'auto') return opRemote;
+    return typeof merged['pushRemote'] === 'string' &&
+      merged['pushRemote'].trim()
+      ? merged['pushRemote'].trim()
+      : DEFAULT_CI_GUARD_CONFIG.pushRemote;
+  })();
+
+  const effectiveBranch = (() => {
+    if (overrides.branch !== undefined) return overrides.branch.trim();
+    const opBranch =
+      typeof operatorBlock?.['branch'] === 'string'
+        ? operatorBlock['branch'].trim()
+        : '';
+    if (opBranch) return opBranch;
+    return typeof merged['branch'] === 'string'
+      ? merged['branch'].trim()
+      : DEFAULT_CI_GUARD_CONFIG.branch;
+  })();
+
+  const effectiveInfraPatterns = (() => {
+    if (overrides.infraFailurePatterns !== undefined) {
+      return stringList(
+        overrides.infraFailurePatterns,
+        DEFAULT_CI_GUARD_CONFIG.infraFailurePatterns,
+      );
+    }
+    const opPatterns = stringList(operatorBlock?.['infraFailurePatterns'], []);
+    const wsPatterns = stringList(
+      workspaceBlock?.['infraFailurePatterns'],
+      [],
+    ).filter((p) => isSafeCustomRegex(p));
+    return [...new Set([...opPatterns, ...wsPatterns])];
+  })();
+
+  return {
+    enabled: effectiveEnabled,
+    branch: effectiveBranch,
+    workflows: effectiveWorkflows,
+    ignoreWorkflows: effectiveIgnoreWorkflows,
+    pollIntervalMinutes: effectivePollInterval,
+    mode: effectiveMode,
+    fixStrategy: effectiveFixStrategy,
     maxOpenFixPrs: clampCeiling(
       'maxOpenFixPrs',
       DEFAULT_CI_GUARD_CONFIG.maxOpenFixPrs,
@@ -556,23 +707,17 @@ export function loadCiGuardConfig(
       CI_GUARD_LIMITS.maxMaxNetLines,
     ),
     protectedPaths: effectiveProtected,
-    autoRerunInfra:
-      typeof merged['autoRerunInfra'] === 'boolean'
-        ? merged['autoRerunInfra']
-        : DEFAULT_CI_GUARD_CONFIG.autoRerunInfra,
-    infraFailurePatterns: stringList(
-      merged['infraFailurePatterns'],
-      DEFAULT_CI_GUARD_CONFIG.infraFailurePatterns,
-    ),
-    pushRemote:
-      typeof merged['pushRemote'] === 'string' && merged['pushRemote'].trim()
-        ? merged['pushRemote'].trim()
-        : DEFAULT_CI_GUARD_CONFIG.pushRemote,
-    closeStaleDraftOnGreen:
-      typeof merged['closeStaleDraftOnGreen'] === 'boolean'
-        ? merged['closeStaleDraftOnGreen']
-        : DEFAULT_CI_GUARD_CONFIG.closeStaleDraftOnGreen,
+    autoRerunInfra: effectiveAutoRerun,
+    infraFailurePatterns: effectiveInfraPatterns,
+    pushRemote: effectivePushRemote,
+    closeStaleDraftOnGreen: effectiveCloseStale,
   };
+}
+
+const GIT_SHA_HEX_RE = /^[0-9a-f]{4,40}$/i;
+
+export function isValidGitSha(value: unknown): value is string {
+  return typeof value === 'string' && GIT_SHA_HEX_RE.test(value);
 }
 
 export function readCiState(statePath: string): AutofixCiState | null {
@@ -588,6 +733,36 @@ export function readCiState(statePath: string): AutofixCiState | null {
   ) {
     return null;
   }
+  let lastProbe = obj['lastProbe'] as AutofixCiState['lastProbe'];
+  if (lastProbe && typeof lastProbe === 'object') {
+    const safeLastGreen = isValidGitSha(lastProbe.lastGreenSha)
+      ? lastProbe.lastGreenSha
+      : null;
+    const safeTip = isValidGitSha(lastProbe.tipSha) ? lastProbe.tipSha : '';
+    if (
+      safeLastGreen !== lastProbe.lastGreenSha ||
+      safeTip !== lastProbe.tipSha
+    ) {
+      lastProbe = {
+        ...lastProbe,
+        lastGreenSha: safeLastGreen,
+        tipSha: safeTip,
+      };
+    }
+  }
+  let activeWorktree = obj[
+    'activeWorktree'
+  ] as AutofixCiState['activeWorktree'];
+  if (activeWorktree && typeof activeWorktree === 'object') {
+    if (!isValidGitSha(activeWorktree.baseSha)) {
+      activeWorktree = undefined;
+    } else if (
+      activeWorktree.lastGreenSha !== null &&
+      !isValidGitSha(activeWorktree.lastGreenSha)
+    ) {
+      activeWorktree = { ...activeWorktree, lastGreenSha: null };
+    }
+  }
   return {
     version: 1,
     host: obj['host'],
@@ -595,8 +770,8 @@ export function readCiState(statePath: string): AutofixCiState | null {
     repo: obj['repo'],
     branch: obj['branch'],
     remote: typeof obj['remote'] === 'string' ? obj['remote'] : 'origin',
-    lastProbe: obj['lastProbe'] as AutofixCiState['lastProbe'],
-    activeWorktree: obj['activeWorktree'] as AutofixCiState['activeWorktree'],
+    lastProbe,
+    activeWorktree,
     rerunRunIds: Array.isArray(obj['rerunRunIds'])
       ? (obj['rerunRunIds'] as number[]).filter(
           (id) => typeof id === 'number' && Number.isSafeInteger(id),
@@ -627,6 +802,54 @@ export function readCiStateForRepo(
     return state;
   }
   return null;
+}
+
+/**
+ * Finds the most recently updated persisted branch state matching `identity`
+ * without touching the network or creating `.qwen/tmp`.
+ */
+export function detectPersistedStateBranch(
+  root: string,
+  identity: Pick<ResolvedGitHubRepo, 'host' | 'owner' | 'repo'>,
+): string | null {
+  let tmpDir: string;
+  try {
+    tmpDir = assertSafeQwenTmpAncestors(realpathSync.native(root));
+  } catch {
+    return null;
+  }
+  let entries: string[];
+  try {
+    entries = readdirSync(tmpDir);
+  } catch {
+    return null;
+  }
+  let bestBranch: string | null = null;
+  let bestTs = -1;
+  for (const name of entries) {
+    if (!name.startsWith('autofix-ci-') || !name.endsWith('-state.json')) {
+      continue;
+    }
+    const state = readCiState(join(tmpDir, name));
+    if (
+      !state ||
+      state.host !== identity.host ||
+      state.owner !== identity.owner ||
+      state.repo !== identity.repo ||
+      !state.branch
+    ) {
+      continue;
+    }
+    const ts = Math.max(
+      Date.parse(state.lastProbe?.checkedAt ?? '') || 0,
+      Date.parse(state.activeWorktree?.preparedAt ?? '') || 0,
+    );
+    if (ts >= bestTs) {
+      bestTs = ts;
+      bestBranch = state.branch;
+    }
+  }
+  return bestBranch;
 }
 
 export function writeCiState(statePath: string, state: AutofixCiState): void {
@@ -842,16 +1065,35 @@ export function resolveGitHubRepo(
       );
     }
     const [owner, repo] = opts.repo.split('/') as [string, string];
-    const host = opts.host
+    const requestedHost = opts.host
       ? normalizeGhHostForUrl(opts.host)
-      : (fromRemote?.host ?? 'github.com');
+      : undefined;
+    let exactRemote = matchedRemote;
+    let exactHost = fromRemote?.host;
+    for (const name of remoteCandidates) {
+      const url = gitOpt('-C', root, 'remote', 'get-url', name);
+      if (!url) continue;
+      const parsed = parseGitHubRemoteUrl(url);
+      if (
+        parsed &&
+        parsed.owner.toLowerCase() === owner.toLowerCase() &&
+        parsed.repo.toLowerCase() === repo.toLowerCase() &&
+        (!requestedHost ||
+          parsed.host.toLowerCase() === requestedHost.toLowerCase())
+      ) {
+        exactRemote = name;
+        exactHost = parsed.host;
+        break;
+      }
+    }
+    const host = requestedHost ?? exactHost ?? 'github.com';
     if (!HOSTNAME_RE.test(host)) {
       throw new AutofixCiRefusal(
         'invalid_config',
         `Invalid --host "${opts.host}"`,
       );
     }
-    return { host, owner, repo, remote: matchedRemote };
+    return { host, owner, repo, remote: exactRemote };
   }
 
   if (!fromRemote) {

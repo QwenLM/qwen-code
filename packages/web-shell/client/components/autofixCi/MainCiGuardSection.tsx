@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   DaemonAutofixCiConfigPatch,
   DaemonAutofixCiFixStrategy,
@@ -280,11 +280,32 @@ export function MainCiGuardSection({
   const [probing, setProbing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [intervalResetNonce, setIntervalResetNonce] = useState(0);
+  const requestEpochRef = useRef(0);
+  const probeEpochRef = useRef(0);
+  const saveEpochRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestEpochRef.current += 1;
+      probeEpochRef.current += 1;
+      saveEpochRef.current += 1;
+    };
+  }, []);
 
   const canQuery =
     enabledCapability && typeof actions.getAutofixCiStatus === 'function';
 
   useEffect(() => {
+    requestEpochRef.current += 1;
+    probeEpochRef.current += 1;
+    saveEpochRef.current += 1;
+    const epoch = requestEpochRef.current;
+    setProbing(false);
+    setSaving(false);
     if (!canQuery || !actions.getAutofixCiStatus) return;
     let cancelled = false;
     setStatus(null);
@@ -293,16 +314,16 @@ export function MainCiGuardSection({
     void actions
       .getAutofixCiStatus(workspaceId)
       .then((next) => {
-        if (!cancelled) setStatus(next);
+        if (!cancelled && epoch === requestEpochRef.current) setStatus(next);
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && epoch === requestEpochRef.current) {
           setLoadError(true);
           onError?.(err, copy.loadFailed);
         }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && epoch === requestEpochRef.current) setLoading(false);
       });
     return () => {
       cancelled = true;
@@ -313,30 +334,60 @@ export function MainCiGuardSection({
 
   const handlePatch = async (patch: DaemonAutofixCiConfigPatch) => {
     if (!actions.updateAutofixCiConfig || saving) return;
+    requestEpochRef.current += 1;
+    saveEpochRef.current += 1;
+    const epoch = requestEpochRef.current;
+    const saveEpoch = saveEpochRef.current;
     setSaving(true);
     try {
       const next = await actions.updateAutofixCiConfig(patch, workspaceId);
-      setStatus(next);
+      if (mountedRef.current && epoch === requestEpochRef.current) {
+        setStatus(next);
+        if (
+          patch.pollIntervalMinutes !== undefined &&
+          next.config.pollIntervalMinutes !== patch.pollIntervalMinutes
+        ) {
+          setIntervalResetNonce((n) => n + 1);
+        }
+      }
     } catch (err) {
-      onError?.(err, copy.saveFailed);
+      if (mountedRef.current && epoch === requestEpochRef.current) {
+        if (patch.pollIntervalMinutes !== undefined) {
+          setIntervalResetNonce((n) => n + 1);
+        }
+        onError?.(err, copy.saveFailed);
+      }
     } finally {
-      setSaving(false);
+      if (mountedRef.current && saveEpoch === saveEpochRef.current) {
+        setSaving(false);
+      }
     }
   };
 
   const handleProbe = async () => {
-    if (!actions.probeAutofixCi || probing) return;
+    if (!actions.probeAutofixCi || probing || saving || !status?.config.enabled)
+      return;
+    requestEpochRef.current += 1;
+    probeEpochRef.current += 1;
+    const epoch = requestEpochRef.current;
+    const probeEpoch = probeEpochRef.current;
     setProbing(true);
     try {
       const res = await actions.probeAutofixCi(
-        { branch: status?.branch || undefined, applyRerun: true },
+        { branch: status.branch || undefined, applyRerun: false },
         workspaceId,
       );
-      setStatus(res.status);
+      if (mountedRef.current && epoch === requestEpochRef.current) {
+        setStatus(res.status);
+      }
     } catch (err) {
-      onError?.(err, copy.probeFailed);
+      if (mountedRef.current && epoch === requestEpochRef.current) {
+        onError?.(err, copy.probeFailed);
+      }
     } finally {
-      setProbing(false);
+      if (mountedRef.current && probeEpoch === probeEpochRef.current) {
+        setProbing(false);
+      }
     }
   };
 
@@ -408,7 +459,7 @@ export function MainCiGuardSection({
               type="button"
               size="sm"
               variant="outline"
-              disabled={probing}
+              disabled={probing || saving || !status.config.enabled}
               data-testid="main-ci-guard-probe"
               className="h-7 px-2 text-xs"
               onClick={() => void handleProbe()}
@@ -482,7 +533,7 @@ export function MainCiGuardSection({
           <label className="flex items-center gap-1.5 text-muted-foreground">
             <span>{copy.intervalLabel}</span>
             <input
-              key={`${workspaceId ?? 'primary'}:${status.config.pollIntervalMinutes}`}
+              key={`${workspaceId ?? 'primary'}:${status.config.pollIntervalMinutes}:${intervalResetNonce}`}
               type="number"
               min={5}
               max={1440}

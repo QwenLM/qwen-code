@@ -5,15 +5,8 @@ argument-hint: '[--once] [--watch] [--triage-only] [--branch <name>] [--every <m
 allowedTools:
   - read_file(/.qwen/tmp/autofix-ci-*)
   - autofix_ci(command:ci-log)
-  - autofix_ci(command:rerun)
-  - autofix_ci(command:prepare)
-  - autofix_ci(command:publish)
-  - autofix_ci(command:reconcile)
   - autofix_ci(command:status)
-  - autofix_ci(command:cleanup)
-  - cron_create
   - cron_list
-  - cron_delete
 ---
 
 # /autofix-ci — Guard branch CI and submit controlled Draft fix PRs

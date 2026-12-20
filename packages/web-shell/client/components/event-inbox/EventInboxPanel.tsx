@@ -520,9 +520,11 @@ export function EventInboxPanel({
       return visibleWorkspaces
         .filter(
           (entry) =>
-            (entry.primary || entry.trusted) &&
+            entry.trusted &&
             entry.kind !== 'live' &&
-            entry.cwd,
+            entry.cwd &&
+            (includeOtherWorkspaces ||
+              (workspaceCwd ? entry.cwd === workspaceCwd : entry.primary)),
         )
         .map((entry) => ({
           id: entry.primary ? undefined : entry.id,
@@ -531,17 +533,25 @@ export function EventInboxPanel({
     }
     const fallbackCwd = workspaceCwd || primaryCwd;
     return fallbackCwd ? [{ cwd: fallbackCwd }] : [];
-  }, [primaryCwd, visibleWorkspaces, workspaceCwd]);
-  const { alerts: ciGuardAlerts, loaded: ciGuardLoaded } =
-    useCiGuardInboxAlerts({
-      enabled: ciGuardEnabled,
-      targets: ciGuardTargets,
-      baseUrl: workspace.baseUrl,
-      token: workspace.token,
-      restFetch: workspace.restFetch,
-    });
+  }, [includeOtherWorkspaces, primaryCwd, visibleWorkspaces, workspaceCwd]);
+  const {
+    alerts: ciGuardAlerts,
+    loaded: ciGuardLoaded,
+    loadedCwds: ciGuardLoadedCwds,
+    scopeKey: ciGuardScopeKey,
+  } = useCiGuardInboxAlerts({
+    enabled: ciGuardEnabled,
+    targets: ciGuardTargets,
+    baseUrl: workspace.baseUrl,
+    token: workspace.token,
+    restFetch: workspace.restFetch,
+  });
 
   const statusReportLoaded = statusReport !== undefined;
+  const ciGuardTargetCwds = useMemo(
+    () => (ciGuardEnabled ? ciGuardTargets.map((target) => target.cwd) : []),
+    [ciGuardEnabled, ciGuardTargets],
+  );
 
   useEffect(() => {
     setEngineState((prev) =>
@@ -554,6 +564,9 @@ export function EventInboxPanel({
         cardsLoaded: !loading,
         issuesLoaded: statusReportLoaded,
         ciGuardLoaded,
+        ciGuardLoadedCwds,
+        ciGuardScopeKey,
+        ciGuardTargetCwds,
       }),
     );
   }, [
@@ -561,6 +574,9 @@ export function EventInboxPanel({
     cards,
     ciGuardAlerts,
     ciGuardLoaded,
+    ciGuardLoadedCwds,
+    ciGuardScopeKey,
+    ciGuardTargetCwds,
     daemonIssues,
     loading,
     statusReportLoaded,
@@ -619,11 +635,14 @@ export function EventInboxPanel({
         cwds.add(card.workspaceCwd);
       }
     }
+    for (const alert of ciGuardAlerts) {
+      if (alert.workspaceCwd) cwds.add(alert.workspaceCwd);
+    }
     return {
       cwds: [...cwds],
       hasStandalone,
     };
-  }, [cards]);
+  }, [cards, ciGuardAlerts]);
 
   useEffect(() => {
     if (loading || workspaceFilter === ALL_WORKSPACES_FILTER) return;

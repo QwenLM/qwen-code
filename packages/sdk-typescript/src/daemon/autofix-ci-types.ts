@@ -136,7 +136,10 @@ export interface DaemonAutofixCiProbeSummary {
 export interface DaemonAutofixCiStatus {
   v: 1;
   available: boolean;
-  reason?: 'not-a-repository' | 'unconfigured-remote';
+  reason?:
+    | 'not-a-repository'
+    | 'unconfigured-remote'
+    | 'workspace-not-repo-root';
   host?: string;
   owner?: string;
   repo?: string;

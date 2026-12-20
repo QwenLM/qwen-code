@@ -12,6 +12,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Application, Request, RequestHandler, Response } from 'express';
@@ -31,6 +32,7 @@ import { AutofixCiRefusal } from '../../commands/autofix-ci/refusal.js';
 import { isSafeCustomRegex } from '../../commands/autofix-ci/signature.js';
 import { updateJsoncContent } from '@qwen-code/settings/utils/jsonc-editor.js';
 import {
+  isOperatorCiGuardEnabledLockedOff,
   isValidGitRefName,
   isValidRemoteName,
   loadCiGuardConfig,
@@ -157,6 +159,9 @@ function mapRefusalStatus(code: AutofixCiRefusal['code']): number {
     case 'superseded':
     case 'verification_failed':
     case 'invalid_revert':
+    case 'no_failed_job':
+    case 'worktree_dirty':
+    case 'worktree_untrusted':
       return 409;
     case 'not_git_repo':
     case 'settings_unreadable':
@@ -166,30 +171,57 @@ function mapRefusalStatus(code: AutofixCiRefusal['code']): number {
   }
 }
 
+function resolveRepoRootWithinWorkspace(workspaceCwd: string): {
+  kind: 'repo_root' | 'not_repo' | 'subdirectory' | 'missing';
+  root: string;
+} {
+  let realWorkspace: string;
+  try {
+    realWorkspace = realpathSync.native(workspaceCwd);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') {
+      return { kind: 'missing', root: workspaceCwd };
+    }
+    throw err;
+  }
+  try {
+    const gitRoot = resolveWorkspaceRoot(realWorkspace);
+    if (gitRoot !== realWorkspace) {
+      return { kind: 'subdirectory', root: realWorkspace };
+    }
+    return { kind: 'repo_root', root: gitRoot };
+  } catch (err) {
+    if (err instanceof AutofixCiRefusal && err.code === 'not_git_repo') {
+      return { kind: 'not_repo', root: realWorkspace };
+    }
+    throw err;
+  }
+}
+
 export async function readAutofixCiStatus(
   workspaceCwd: string,
   branchOverride?: string,
   assertGenerationOpen?: () => void,
 ): Promise<DaemonAutofixCiStatus> {
   assertGenerationOpen?.();
-  let workspaceRoot: string;
-  try {
-    workspaceRoot = resolveWorkspaceRoot(workspaceCwd);
-  } catch (err) {
-    if (err instanceof AutofixCiRefusal && err.code === 'not_git_repo') {
-      return {
-        v: 1,
-        available: false,
-        reason: 'not-a-repository',
-        health: 'unknown',
-        config: loadCiGuardConfig(workspaceCwd) as DaemonAutofixCiConfig,
-        lastProbe: null,
-        openFixPrs: [],
-        recentAttempts: [],
-      };
-    }
-    throw err;
+  const resolved = resolveRepoRootWithinWorkspace(workspaceCwd);
+  if (resolved.kind !== 'repo_root') {
+    return {
+      v: 1,
+      available: false,
+      reason:
+        resolved.kind === 'subdirectory'
+          ? 'workspace-not-repo-root'
+          : 'not-a-repository',
+      health: 'unknown',
+      config: loadCiGuardConfig(resolved.root) as DaemonAutofixCiConfig,
+      lastProbe: null,
+      openFixPrs: [],
+      recentAttempts: [],
+    };
   }
+  const workspaceRoot = resolved.root;
 
   try {
     const result = await runStatus({
@@ -421,6 +453,15 @@ async function handlePostProbe(
   }
   try {
     assertGenerationOpen?.();
+    const resolved = resolveRepoRootWithinWorkspace(workspaceCwd);
+    if (resolved.kind === 'subdirectory' || resolved.kind === 'missing') {
+      throw new AutofixCiRefusal(
+        'not_git_repo',
+        resolved.kind === 'missing'
+          ? `Workspace directory does not exist: ${workspaceCwd}`
+          : 'Workspace directory is a subdirectory of a Git repository; open the repository or worktree root to probe branch CI.',
+      );
+    }
     const probe = await runProbeImpl({
       cwd: workspaceCwd,
       branch: parsed.data.branch,
@@ -503,16 +544,27 @@ async function handlePutConfig(
   }
   try {
     assertGenerationOpen?.();
-    let targetRoot = workspaceCwd;
-    try {
-      targetRoot = resolveWorkspaceRoot(workspaceCwd);
-    } catch {
-      targetRoot = workspaceCwd;
+    const resolved = resolveRepoRootWithinWorkspace(workspaceCwd);
+    if (resolved.kind === 'subdirectory' || resolved.kind === 'missing') {
+      throw new AutofixCiRefusal(
+        'not_git_repo',
+        resolved.kind === 'missing'
+          ? `Workspace directory does not exist: ${workspaceCwd}`
+          : 'Workspace directory is a subdirectory of a Git repository; refusing to write settings outside the workspace root.',
+      );
     }
-    persistWorkspaceCiGuardPatch(targetRoot, parsed.data);
+    if (parsed.data.enabled === true && isOperatorCiGuardEnabledLockedOff()) {
+      res.status(409).json({
+        code: 'operator_policy_locked',
+        error:
+          'ciGuard.enabled is disabled in user or system settings and cannot be enabled at workspace scope.',
+      });
+      return;
+    }
+    persistWorkspaceCiGuardPatch(resolved.root, parsed.data);
     const status = await readAutofixCiStatus(
       workspaceCwd,
-      parsed.data.branch || undefined,
+      undefined,
       assertGenerationOpen,
     );
     res.status(200).json(status);

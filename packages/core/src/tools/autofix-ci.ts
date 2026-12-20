@@ -90,7 +90,7 @@ const ALLOWED_OPTIONS: Readonly<
   ],
   reconcile: ['repo', 'host', 'branch'],
   status: ['repo', 'host', 'branch'],
-  cleanup: ['branch', 'all'],
+  cleanup: ['repo', 'host', 'branch', 'all'],
 };
 
 const READ_ONLY_COMMANDS = new Set<AutofixCiCommand>([
@@ -152,6 +152,7 @@ class AutofixCiInvocation extends BaseToolInvocation<
   private shellChecked = false;
   private shellDenial: string | null = null;
   private shellAsks = false;
+  private confirmed = false;
 
   constructor(
     private readonly config: Config,
@@ -182,24 +183,36 @@ class AutofixCiInvocation extends BaseToolInvocation<
   }> {
     const pm = this.config.getPermissionManager?.();
     if (!pm) return { denial: null, asks: false };
-    const command = this.virtualShellCommand();
-    const ctx = buildPermissionCheckContext(
-      ToolNames.SHELL,
-      { command },
-      this.config.getTargetDir(),
-    );
-    const { finalPermission, pmForcedAsk } = await evaluatePermissionRules(
-      pm,
-      'ask',
-      ctx,
-    );
-    if (finalPermission === 'deny') {
-      return {
-        denial: `Permission rules deny \`${command}\` as a shell command.`,
-        asks: false,
-      };
+    const commandsToCheck = [this.virtualShellCommand()];
+    if (this.params.command === 'publish') {
+      if (this.params.repro_cmd?.trim()) {
+        commandsToCheck.push(this.params.repro_cmd.trim());
+      }
+      if (this.params.verify_cmd?.trim()) {
+        commandsToCheck.push(this.params.verify_cmd.trim());
+      }
     }
-    return { denial: null, asks: pmForcedAsk };
+    let asks = false;
+    for (const command of commandsToCheck) {
+      const ctx = buildPermissionCheckContext(
+        ToolNames.SHELL,
+        { command },
+        this.config.getTargetDir(),
+      );
+      const { finalPermission, pmForcedAsk } = await evaluatePermissionRules(
+        pm,
+        'ask',
+        ctx,
+      );
+      if (finalPermission === 'deny') {
+        return {
+          denial: `Permission rules deny \`${command}\` as a shell command.`,
+          asks: false,
+        };
+      }
+      if (pmForcedAsk) asks = true;
+    }
+    return { denial: null, asks };
   }
 
   private yolo(): boolean {
@@ -224,27 +237,65 @@ class AutofixCiInvocation extends BaseToolInvocation<
 
   override async getConfirmationDetails(): Promise<ToolCallConfirmationDetails> {
     const command = this.virtualShellCommand();
+    // Always omit persistent tool-wide rules so confirming a read-only helper
+    // cannot persist a blanket `AutofixCi` allow rule covering mutating calls.
     const details: ToolExecuteConfirmationDetails = {
       type: 'exec',
       title: `Confirm autofix-ci ${this.params.command}`,
       command,
       rootCommand: 'qwen',
-      hideAlwaysAllow:
-        this.shellAsks ||
-        !READ_ONLY_COMMANDS.has(this.params.command) ||
-        this.params.apply_rerun === true,
-      onConfirm: async (_outcome: ToolConfirmationOutcome) => {
-        // One-shot confirmation.
+      hideAlwaysAllow: true,
+      permissionRules: [],
+      onConfirm: async (outcome: ToolConfirmationOutcome) => {
+        if (String(outcome).startsWith('proceed_')) {
+          this.confirmed = true;
+        }
       },
     };
     return details;
   }
 
+  private async assertPublishCommandsApproved(): Promise<string | null> {
+    if (this.params.command !== 'publish' || this.confirmed || this.yolo()) {
+      return null;
+    }
+    const pm = this.config.getPermissionManager?.();
+    if (!pm) return null;
+    const cwd = this.config.getTargetDir();
+    const mode = this.config.getApprovalMode();
+    if (mode === ApprovalMode.AUTO) {
+      const toolDecision = await pm.evaluate(
+        buildPermissionCheckContext(
+          ToolNames.AUTOFIX_CI,
+          this.params as unknown as Record<string, unknown>,
+          cwd,
+        ),
+      );
+      if (toolDecision !== 'allow') return null;
+    }
+    const shellCommands = [
+      this.params.repro_cmd?.trim(),
+      this.params.verify_cmd?.trim(),
+    ].filter((cmd): cmd is string => Boolean(cmd));
+    for (const command of shellCommands) {
+      const decision = await pm.evaluate(
+        buildPermissionCheckContext(ToolNames.SHELL, { command }, cwd),
+      );
+      if (decision !== 'allow') {
+        return `Publish verification command \`${command}\` was not confirmed: a saved ${ToolNames.AUTOFIX_CI} rule does not cover arbitrary shell commands. Confirm this call or add an explicit shell allow rule for it.`;
+      }
+    }
+    return null;
+  }
+
   async execute(signal: AbortSignal): Promise<ToolResult> {
-    const refuse = (message: string): ToolResult => ({
+    const refuse = (
+      message: string,
+      type: ToolErrorType = ToolErrorType.EXECUTION_FAILED,
+    ): ToolResult => ({
       llmContent: message,
       returnDisplay: message,
-      error: { message, type: ToolErrorType.EXECUTION_FAILED },
+      error: { message, type },
     });
 
     if (!this.shellChecked) {
@@ -253,7 +304,22 @@ class AutofixCiInvocation extends BaseToolInvocation<
       this.shellDenial = shell.denial;
     }
     if (this.shellDenial) {
-      return refuse(this.shellDenial);
+      return refuse(this.shellDenial, ToolErrorType.EXECUTION_DENIED);
+    }
+
+    if (
+      this.params.command !== 'status' &&
+      this.config.getApprovalMode() === ApprovalMode.PLAN
+    ) {
+      return refuse(
+        `autofix-ci ${this.params.command} writes state or mutates git/GitHub: not allowed in plan mode.`,
+        ToolErrorType.EXECUTION_DENIED,
+      );
+    }
+
+    const publishBlock = await this.assertPublishCommandsApproved();
+    if (publishBlock) {
+      return refuse(publishBlock, ToolErrorType.EXECUTION_DENIED);
     }
 
     if (signal.aborted) {
@@ -485,5 +551,31 @@ export class AutofixCiTool extends BaseDeclarativeTool<
     params: AutofixCiParams,
   ): ToolInvocation<AutofixCiParams, ToolResult> {
     return new AutofixCiInvocation(this.config, params);
+  }
+
+  /**
+   * Forward command and verification shell commands to the AUTO-mode
+   * classifier so `publish`'s `repro_cmd`/`verify_cmd` and mutating helpers
+   * are scrutinized instead of projecting to the empty default sentinel.
+   */
+  override toAutoClassifierInput(
+    params: AutofixCiParams,
+  ): Record<string, unknown> {
+    return {
+      command: params.command,
+      ...(params.repo ? { repo: params.repo } : {}),
+      ...(params.host ? { host: params.host } : {}),
+      ...(params.branch ? { branch: params.branch } : {}),
+      ...(params.run_id !== undefined ? { run_id: params.run_id } : {}),
+      ...(params.apply_rerun !== undefined
+        ? { apply_rerun: params.apply_rerun }
+        : {}),
+      ...(params.force !== undefined ? { force: params.force } : {}),
+      ...(params.strategy ? { strategy: params.strategy } : {}),
+      ...(params.repro_cmd ? { repro_cmd: params.repro_cmd } : {}),
+      ...(params.verify_cmd ? { verify_cmd: params.verify_cmd } : {}),
+      ...(params.title ? { title: params.title } : {}),
+      ...(params.all !== undefined ? { all: params.all } : {}),
+    };
   }
 }
