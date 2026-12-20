@@ -146,6 +146,19 @@ export function parseVitestSummary(output) {
   };
 }
 
+function overlayRunCompleted(run) {
+  if (run.timedOut || run.code < 0) return false;
+  const { errors, failedFiles } = parseVitestSummary(run.output);
+  return (
+    errors === 0 &&
+    (run.code === 0 ||
+      (failedFiles > 0 &&
+        !/^Error: (?:Hook|Test) timed out in \d+ms\./m.test(
+          stripAnsi(run.output),
+        )))
+  );
+}
+
 function isTestPath(relPath) {
   return (
     TEST_FILE_RE.test(relPath) ||
@@ -1391,7 +1404,22 @@ export async function verifyCheckout(input) {
         'show',
         `${baseInfo.baseSha}:${relPath}`,
       ]);
-      // Missing base blob is a real divergence sentinel, not a skip.
+      // Only an absent tree entry represents a genuinely new file.
+      if (
+        baseBlob === null &&
+        tryGitRaw(checkout, [
+          '--literal-pathspecs',
+          'ls-tree',
+          '-z',
+          baseInfo.baseSha,
+          '--',
+          relPath,
+        ]) !== ''
+      ) {
+        return reply('blocked', {
+          evidence: `Unable to read base source ${relPath} at ${baseInfo.baseSha.slice(0, 8)}.`,
+        });
+      }
       substitutions[canon] = baseBlob;
     }
     for (const { bucket, testRelPaths, passed } of abCandidates) {
@@ -1436,17 +1464,7 @@ export async function verifyCheckout(input) {
           `A/B full retry ${bucket.pkgRel} exit=${baseRun.code} intercepted=${baseRun.intercepted.length} (${Date.now() - t1}ms)`,
         );
       }
-      const baseSummary = parseVitestSummary(baseRun.output);
-      if (
-        baseRun.timedOut ||
-        baseRun.code < 0 ||
-        baseSummary.errors > 0 ||
-        (baseRun.code !== 0 &&
-          (baseSummary.failedFiles === 0 ||
-            /^Error: (?:Hook|Test) timed out in \d+ms\./m.test(
-              stripAnsi(baseRun.output),
-            )))
-      ) {
+      if (!overlayRunCompleted(baseRun)) {
         return reply('blocked', {
           evidence: `A/B base overlay did not complete in ${bucket.pkgRel}.`,
         });
@@ -1523,6 +1541,11 @@ export async function verifyCheckout(input) {
       logStep(
         `mutation ${candidate.label} exit=${mutRun.code} intercepted=${mutRun.intercepted.length} (${Date.now() - t0}ms)`,
       );
+      if (!overlayRunCompleted(mutRun)) {
+        return reply('blocked', {
+          evidence: `Mutation overlay did not complete in ${bucket.pkgRel} (${candidate.label}).`,
+        });
+      }
       if (mutRun.intercepted.length === 0) continue;
       attempted += 1;
       if (mutRun.code !== 0) {

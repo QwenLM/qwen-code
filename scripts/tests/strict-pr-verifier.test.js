@@ -414,7 +414,9 @@ describe('strict-pr-verifier', () => {
       'rotates mutation candidates across packages within the shared budget',
       true,
     ],
-  ])('%s', async (_name, changeBehavior) => {
+    ['does not count a timed-out mutation as killed', true, 'timeout'],
+    ['blocks when an existing base blob cannot be read', false, 'missing-blob'],
+  ])('%s', async (_name, changeBehavior, fault) => {
     const dir = makeTempRepo();
     const producer = 'packages/a/src/guard.ts';
     const dependency = 'packages/b/src/flag.ts';
@@ -449,20 +451,36 @@ describe('strict-pr-verifier', () => {
         ...(changeBehavior
           ? {
               'packages/b/src/flag.test.ts':
-                "import { expect, it } from 'vitest';\nimport { newFlag } from './flag.js';\nit('rejects the flag', () => expect(newFlag()).toBe(false));\n",
+                fault === 'timeout'
+                  ? "import { afterEach, expect, it } from 'vitest';\nimport { newFlag } from './flag.js';\nit('returns a boolean', () => expect(typeof newFlag()).toBe('boolean'));\nafterEach(() => { if (newFlag()) return new Promise(() => {}); }, 50);\n"
+                  : "import { expect, it } from 'vitest';\nimport { newFlag } from './flag.js';\nit('rejects the flag', () => expect(newFlag()).toBe(false));\n",
             }
           : {}),
       },
       'rename both sides and optionally change the flag',
     );
 
+    if (fault === 'missing-blob') {
+      const blob = git(dir, ['rev-parse', `main:${dependency}`]);
+      rmSync(join(dir, '.git', 'objects', blob.slice(0, 2), blob.slice(2)));
+    }
     const result = await verifyCheckout({
       prKey: 'github.com/o/r#32',
       headSha: head,
       checkout: dir,
       baseRefName: 'main',
     });
-    if (changeBehavior) {
+    if (fault === 'missing-blob') {
+      expect(result.status, result.evidence).toBe('blocked');
+      expect(result.evidence).toContain(
+        `Unable to read base source ${dependency}`,
+      );
+    } else if (fault === 'timeout') {
+      expect(result.status, result.evidence).toBe('blocked');
+      expect(result.evidence).toContain(
+        'Mutation overlay did not complete in packages/b',
+      );
+    } else if (changeBehavior) {
       expect(result.status, result.evidence).toBe('passed');
       expect(result.mutation).toContain('killed 1/2 (flag.ts:2');
     } else {
