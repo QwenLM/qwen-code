@@ -1,0 +1,416 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  DaemonClient,
+  DaemonHttpError,
+  DaemonSessionClient,
+  type DaemonEvent,
+} from '../../src/daemon/index.js';
+import { RestSseTransport } from '../../src/daemon/transports.js';
+
+const encoder = new TextEncoder();
+
+interface ControlledBody {
+  body: ReadableStream<Uint8Array>;
+  push(text: string): void;
+  close(): void;
+  readonly cancelled: boolean;
+}
+
+function createControlledBody(): ControlledBody {
+  let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(ctrl) {
+      controller = ctrl;
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  return {
+    body,
+    push(text: string) {
+      controller.enqueue(encoder.encode(text));
+    },
+    close() {
+      controller.close();
+    },
+    get cancelled() {
+      return cancelled;
+    },
+  };
+}
+
+function sseResponse(
+  body: ReadableStream<Uint8Array>,
+  extraHeaders?: Record<string, string>,
+): Response {
+  return new Response(body, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream', ...extraHeaders },
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('P1: per-timeout multiplex isolation preserves workspace selector semantics', () => {
+  type OwnershipCase = 'primary-only' | 'both-workspaces' | 'secondary-only';
+
+  it.each<[OwnershipCase, number | undefined]>([
+    ['primary-only', undefined],
+    ['primary-only', 0],
+    ['primary-only', 60_000],
+    ['both-workspaces', undefined],
+    ['both-workspaces', 0],
+    ['both-workspaces', 60_000],
+    ['secondary-only', undefined],
+    ['secondary-only', 0],
+    ['secondary-only', 60_000],
+  ])(
+    'preserves workspace=/work/secondary ownership and error contract for %s with sseReadIdleTimeoutMs=%s',
+    async (ownership, timeoutOverride) => {
+      const ownersBySession = new Map<string, string[]>();
+      if (ownership === 'primary-only') {
+        ownersBySession.set('shared-id', ['/work/primary']);
+      } else if (ownership === 'both-workspaces') {
+        ownersBySession.set('shared-id', ['/work/primary', '/work/secondary']);
+      } else {
+        ownersBySession.set('shared-id', ['/work/secondary']);
+      }
+
+      const muxStreams = new Map<string, ControlledBody>();
+      const subscribedWorkspaces: string[] = [];
+      let legacySingleSessionCalls = 0;
+
+      // Mirror real serve route semantics:
+      // - POST /events/multiplex/:streamId/subscriptions resolves `workspace`
+      //   strictly against the selected runtime (sse-events-multiplex.ts:828-853).
+      // - GET /session/:id/events has NO workspace parameter and resolves by
+      //   sessionId alone, returning 500 ambiguous_session_owner when two
+      //   workspaces own the same ID (sse-events.ts:483-497).
+      const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/events/multiplex')) {
+          const id = `00000000-0000-4000-8000-0000000000${String(muxStreams.size + 1).padStart(2, '0')}`;
+          const body = createControlledBody();
+          muxStreams.set(id, body);
+          return sseResponse(body.body, {
+            'X-Qwen-Sse-Stream-Id': id,
+            'X-Qwen-Mux-Stream-Token': `tok-${muxStreams.size}`,
+          });
+        }
+        const postMatch = url.match(
+          /\/events\/multiplex\/([^/]+)\/subscriptions$/,
+        );
+        if (postMatch && init?.method === 'POST') {
+          const streamId = decodeURIComponent(postMatch[1]!);
+          const payload = JSON.parse(String(init.body)) as {
+            sessionId: string;
+            subscriptionId: string;
+            workspace?: string;
+          };
+          const owners = ownersBySession.get(payload.sessionId) ?? [];
+          if (!payload.workspace) {
+            if (owners.length === 0) {
+              return Response.json({ error: 'not found' }, { status: 404 });
+            }
+            if (owners.length > 1) {
+              return Response.json(
+                { code: 'ambiguous_session_owner' },
+                { status: 500 },
+              );
+            }
+            subscribedWorkspaces.push(owners[0]!);
+          } else {
+            if (!owners.includes(payload.workspace)) {
+              return Response.json(
+                { code: 'session_not_found' },
+                { status: 404 },
+              );
+            }
+            subscribedWorkspaces.push(payload.workspace);
+          }
+          const stream = muxStreams.get(streamId)!;
+          queueMicrotask(() => {
+            stream.push(
+              `event: mux_event\ndata: ${JSON.stringify({
+                v: 1,
+                type: 'mux_event',
+                subscriptionId: payload.subscriptionId,
+                event: {
+                  v: 1,
+                  id: 1,
+                  type: 'session_ready',
+                  ts: 1,
+                  sessionId: payload.sessionId,
+                  data: { workspace: payload.workspace },
+                },
+              })}\n\n`,
+            );
+          });
+          return Response.json({ ok: true, eventEpoch: 'ep-1' });
+        }
+        if (url.includes('/subscriptions/') && init?.method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+        const legacyMatch = url.match(/\/session\/([^/]+)\/events/);
+        if (legacyMatch) {
+          legacySingleSessionCalls += 1;
+          const sid = decodeURIComponent(legacyMatch[1]!);
+          const owners = ownersBySession.get(sid) ?? [];
+          if (owners.length === 0) {
+            return Response.json(
+              { code: 'session_not_found' },
+              { status: 404 },
+            );
+          }
+          if (owners.length > 1) {
+            return Response.json(
+              { code: 'ambiguous_session_owner' },
+              { status: 500 },
+            );
+          }
+          subscribedWorkspaces.push(owners[0]!);
+          const body = createControlledBody();
+          queueMicrotask(() => {
+            body.push(
+              `id: 1\ndata: ${JSON.stringify({
+                v: 1,
+                id: 1,
+                type: 'session_ready',
+                ts: 1,
+                sessionId: sid,
+                data: { workspace: owners[0] },
+              })}\n\n`,
+            );
+          });
+          return sseResponse(body.body);
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      const transport = new RestSseTransport(
+        'http://daemon.local',
+        'secret',
+        fetchFn,
+      );
+      transport.setMultiplexEnabled(true);
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon.local',
+        token: 'secret',
+        transport,
+      });
+      const session = new DaemonSessionClient({
+        client,
+        session: {
+          sessionId: 'shared-id',
+          workspaceCwd: '/work/secondary',
+        },
+      });
+
+      const ctrl = new AbortController();
+      const events: DaemonEvent[] = [];
+      let caught: unknown;
+      try {
+        for await (const ev of session.events({
+          signal: ctrl.signal,
+          ...(timeoutOverride !== undefined
+            ? { sseReadIdleTimeoutMs: timeoutOverride }
+            : {}),
+        })) {
+          events.push(ev);
+          ctrl.abort();
+        }
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(legacySingleSessionCalls).toBe(0);
+      if (ownership === 'primary-only') {
+        expect(caught).toBeInstanceOf(DaemonHttpError);
+        expect((caught as DaemonHttpError).status).toBe(404);
+        expect(subscribedWorkspaces).toEqual([]);
+      } else {
+        expect(caught).toBeUndefined();
+        expect(subscribedWorkspaces).toEqual(['/work/secondary']);
+        expect(events).toHaveLength(1);
+      }
+      client.dispose();
+    },
+  );
+});
+
+describe('P2: ordinary re-subscription on shared mux does not disrupt sibling sessions', () => {
+  it.each([0, 45_000, 60_000])(
+    'keeps sibling session A alive and receiving events when session B re-subscribes after 21s silence (transport timeout=%dms)',
+    async (transportTimeoutMs) => {
+      vi.useFakeTimers();
+
+      const muxGets: Array<{
+        id: string;
+        body: ControlledBody;
+        signal: AbortSignal | null | undefined;
+      }> = [];
+      const activeSubBySession = new Map<
+        string,
+        { streamId: string; subId: string }
+      >();
+      const seenConnectReasons: Array<{ sessionId: string; reason: unknown }> =
+        [];
+
+      const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/events/multiplex')) {
+          const id = `00000000-0000-4000-8000-00000000010${muxGets.length + 1}`;
+          const body = createControlledBody();
+          muxGets.push({ id, body, signal: init?.signal });
+          return sseResponse(body.body, {
+            'X-Qwen-Sse-Stream-Id': id,
+            'X-Qwen-Mux-Stream-Token': `tok-${muxGets.length}`,
+          });
+        }
+        const postMatch = url.match(
+          /\/events\/multiplex\/([^/]+)\/subscriptions$/,
+        );
+        if (postMatch && init?.method === 'POST') {
+          const streamId = decodeURIComponent(postMatch[1]!);
+          const payload = JSON.parse(String(init.body)) as {
+            sessionId: string;
+            subscriptionId: string;
+            connectReason?: unknown;
+          };
+          seenConnectReasons.push({
+            sessionId: payload.sessionId,
+            reason: payload.connectReason,
+          });
+          activeSubBySession.set(payload.sessionId, {
+            streamId,
+            subId: payload.subscriptionId,
+          });
+          return Response.json({ ok: true, eventEpoch: 'ep-1' });
+        }
+        if (url.includes('/subscriptions/') && init?.method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      const transport = new RestSseTransport(
+        'http://daemon.local',
+        'secret',
+        fetchFn,
+        { sseReadIdleTimeoutMs: transportTimeoutMs },
+      );
+      transport.setMultiplexEnabled(true);
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon.local',
+        token: 'secret',
+        transport,
+      });
+
+      const sessionA = new DaemonSessionClient({
+        client,
+        session: { sessionId: 'sess-a', workspaceCwd: '/work/primary' },
+      });
+      const sessionB = new DaemonSessionClient({
+        client,
+        session: { sessionId: 'sess-b', workspaceCwd: '/work/primary' },
+      });
+
+      const ctrlA = new AbortController();
+      const ctrlB1 = new AbortController();
+      let readyA!: () => void;
+      let readyB1!: () => void;
+      const readyAP = new Promise<void>((r) => (readyA = r));
+      const readyB1P = new Promise<void>((r) => (readyB1 = r));
+      const eventsA: number[] = [];
+      let errA: unknown;
+
+      const runA = (async () => {
+        for await (const ev of sessionA.events({
+          signal: ctrlA.signal,
+          onEventStreamReady: () => readyA(),
+        })) {
+          if (ev.id !== undefined) eventsA.push(ev.id);
+        }
+      })().catch((e) => {
+        errA = e;
+      });
+
+      const runB1 = (async () => {
+        for await (const _ of sessionB.events({
+          signal: ctrlB1.signal,
+          onEventStreamReady: () => readyB1(),
+        })) {
+          /* drain */
+        }
+      })();
+
+      await Promise.all([readyAP, readyB1P]);
+      expect(muxGets).toHaveLength(1);
+
+      // Cancel B, stay silent 21s (< 45s / 60s / disabled), then re-subscribe B
+      // normally (DaemonSessionClient automatically sets diagnostic connectReason='resume',
+      // with NO minStreamActivityAt).
+      ctrlB1.abort();
+      await runB1;
+      await vi.advanceTimersByTimeAsync(21_000);
+
+      const ctrlB2 = new AbortController();
+      let readyB2!: () => void;
+      const readyB2P = new Promise<void>((r) => (readyB2 = r));
+      const runB2 = (async () => {
+        for await (const _ of sessionB.events({
+          signal: ctrlB2.signal,
+          onEventStreamReady: () => readyB2(),
+        })) {
+          /* drain */
+        }
+      })();
+      await readyB2P;
+
+      // Confirm B indeed sent diagnostic connectReason='resume', yet GET #1 stayed alive.
+      expect(seenConnectReasons.at(-1)).toEqual({
+        sessionId: 'sess-b',
+        reason: 'resume',
+      });
+      expect(muxGets).toHaveLength(1);
+      expect(muxGets[0]!.signal?.aborted).toBe(false);
+      expect(errA).toBeUndefined();
+
+      // Session A must still receive the next event on original GET #1.
+      const subA = activeSubBySession.get('sess-a')!;
+      muxGets[0]!.body.push(
+        `event: mux_event\ndata: ${JSON.stringify({
+          v: 1,
+          type: 'mux_event',
+          subscriptionId: subA.subId,
+          event: {
+            v: 1,
+            id: 42,
+            type: 'turn_complete',
+            ts: 2,
+            sessionId: 'sess-a',
+            data: {},
+          },
+        })}\n\n`,
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(eventsA).toEqual([42]);
+
+      ctrlA.abort();
+      ctrlB2.abort();
+      await Promise.all([runA, runB2]);
+      expect(errA).toBeUndefined();
+      client.dispose();
+    },
+  );
+});

@@ -624,19 +624,35 @@ describe('Review regression: non-blocking cancel with Response.clone() and per-s
     async (order) => {
       vi.useFakeTimers();
       const singleStreams = new Map<string, ControlledBody>();
-      const muxStreams: ControlledBody[] = [];
+      const muxStreams = new Map<string, ControlledBody>();
+      const subBySession = new Map<
+        string,
+        { streamId: string; subId: string }
+      >();
 
       const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
         const url = String(input);
         if (url.endsWith('/events/multiplex')) {
+          const id = `00000000-0000-4000-8000-00000000000${muxStreams.size + 1}`;
           const body = createControlledBody();
-          muxStreams.push(body);
+          muxStreams.set(id, body);
           return sseResponse(body.body, {
-            'X-Qwen-Sse-Stream-Id': `00000000-0000-4000-8000-00000000000${muxStreams.length}`,
-            'X-Qwen-Mux-Stream-Token': `tok-${muxStreams.length}`,
+            'X-Qwen-Sse-Stream-Id': id,
+            'X-Qwen-Mux-Stream-Token': `tok-${muxStreams.size}`,
           });
         }
-        if (url.includes('/subscriptions') && init?.method === 'POST') {
+        const postMatch = url.match(
+          /\/events\/multiplex\/([^/]+)\/subscriptions$/,
+        );
+        if (postMatch && init?.method === 'POST') {
+          const payload = JSON.parse(String(init.body)) as {
+            sessionId: string;
+            subscriptionId: string;
+          };
+          subBySession.set(payload.sessionId, {
+            streamId: decodeURIComponent(postMatch[1]!),
+            subId: payload.subscriptionId,
+          });
           return Response.json({ ok: true, eventEpoch: 'epoch-1' });
         }
         if (url.includes('/subscriptions/') && init?.method === 'DELETE') {
@@ -704,11 +720,26 @@ describe('Review regression: non-blocking cancel with Response.clone() and per-s
       expect(shortErr).toBeInstanceOf(DaemonSseIdleTimeoutError);
       expect(zeroErr).toBeUndefined();
 
-      // The disabled-watchdog subscription is still alive and receives events.
-      const targetStream = singleStreams.get('sess-zero') ?? muxStreams[0];
-      expect(targetStream).toBeDefined();
-      targetStream!.push(
-        'id: 9\ndata: {"v":1,"id":9,"type":"turn_complete","ts":1,"sessionId":"sess-zero","data":{}}\n\n',
+      // Each timeout policy runs on its own multiplexed stream (no legacy fallback).
+      expect(singleStreams.size).toBe(0);
+      expect(muxStreams.size).toBe(2);
+      const zeroSub = subBySession.get('sess-zero')!;
+      const zeroStream = muxStreams.get(zeroSub.streamId)!;
+      expect(zeroStream.cancelled).toBe(false);
+      zeroStream.push(
+        `event: mux_event\ndata: ${JSON.stringify({
+          v: 1,
+          type: 'mux_event',
+          subscriptionId: zeroSub.subId,
+          event: {
+            v: 1,
+            id: 9,
+            type: 'turn_complete',
+            ts: 1,
+            sessionId: 'sess-zero',
+            data: {},
+          },
+        })}\n\n`,
       );
       await vi.advanceTimersByTimeAsync(0);
       ctrlZero.abort();

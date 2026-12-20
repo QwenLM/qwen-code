@@ -20,7 +20,6 @@ import {
 import type { DaemonEvent } from './types.js';
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
-const STALE_MUX_RESUME_MS = 20_000;
 const UNSUBSCRIBE_TIMEOUT_MS = 5_000;
 const UNSUBSCRIBE_BACKOFF_MS = [250, 1_000];
 const MAX_CONCURRENT_UNSUBSCRIBE_RETRIES = 4;
@@ -549,16 +548,17 @@ export function createRestSseMultiplexer(
     joinSignal: AbortSignal | undefined,
     timeoutMs: number | undefined,
     minStreamActivityAt: number | undefined,
-    isResume: boolean,
   ): Promise<MuxStream> => {
     clearIdle();
     if (stream && !stream.closed) {
-      const staleByCursor =
+      // Only replace a live shared stream when the caller explicitly demands
+      // fresher wire activity (e.g., foreground/online recovery). Diagnostic
+      // `sseConnectReason: 'resume'` on ordinary re-subscriptions must keep
+      // sharing the live stream and honor the configured read-idle timeout.
+      if (
         minStreamActivityAt !== undefined &&
-        stream.lastActivityAt < minStreamActivityAt;
-      const staleByResume =
-        isResume && Date.now() - stream.lastActivityAt > STALE_MUX_RESUME_MS;
-      if (staleByCursor || staleByResume) {
+        stream.lastActivityAt < minStreamActivityAt
+      ) {
         replaceStaleStream(stream);
       } else {
         stream.pendingPosts += 1;
@@ -633,7 +633,6 @@ export function createRestSseMultiplexer(
           joinSignal,
           opts.connectTimeoutMs,
           opts.minStreamActivityAt,
-          opts.sseConnectReason === 'resume',
         );
         if (s.cancelled) {
           s.pendingPosts -= 1;
