@@ -1195,8 +1195,9 @@ function writeShims(packageRoot, runtime, bunAot) {
   fs.mkdirSync(binDir, { recursive: true });
 
   if (bunAot) {
+    const aotShimPath = path.join(binDir, 'qwen');
     fs.writeFileSync(
-      path.join(binDir, 'qwen'),
+      aotShimPath,
       `#!/usr/bin/env sh
 set -eu
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
@@ -1214,8 +1215,8 @@ else
   exec "$ROOT/lib/qwen-aot" "$@"
 fi
 `,
-      { mode: 0o755 },
     );
+    fs.chmodSync(aotShimPath, 0o755);
     return;
   }
   const unixRuntime =
