@@ -302,6 +302,7 @@ export const ZH: Messages = {
   'footnotes.next': '下一条引用',
   'footnotes.citations': (v) => `${v?.count ?? 0} 个引用`,
   'daemon.connection.paused': '无法连接服务，自动刷新已暂停，正在尝试恢复。',
+  'daemon.connection.offline': '当前网络已离线，恢复连接后将自动重连。',
   'daemon.connection.authRequired':
     '服务认证失败，请检查凭证；自动刷新已暂停。',
   'daemon.connection.unavailable': '无法连接服务。',

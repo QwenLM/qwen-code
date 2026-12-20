@@ -11,7 +11,11 @@ import {
   DaemonTransportClosedError,
   type DaemonTransportSubscribeOptions,
 } from './DaemonTransport.js';
-import { parseNamedSseStream } from './sse.js';
+import {
+  DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+  normalizeSseReadIdleTimeoutMs,
+  parseNamedSseStream,
+} from './sse.js';
 import type { DaemonEvent } from './types.js';
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
@@ -29,6 +33,12 @@ export class SseMultiplexUnavailableError extends Error {}
 
 export interface RestSseMultiplexerOptions {
   idleCloseMs?: number;
+  /**
+   * Read-idle watchdog threshold in ms for the shared multiplexed SSE stream.
+   * Defaults to `DEFAULT_SSE_READ_IDLE_TIMEOUT_MS` (45,000ms). Pass `0` to
+   * disable.
+   */
+  sseReadIdleTimeoutMs?: number;
 }
 
 export interface RestSseMultiplexer {
@@ -47,6 +57,7 @@ interface MuxSub {
   readonly id: string;
   readonly maxQ: number;
   readonly buffer: DaemonEvent[];
+  readonly onActivity?: () => void;
   ended: boolean;
   error: unknown;
   waiter: (() => void) | undefined;
@@ -249,6 +260,10 @@ export function createRestSseMultiplexer(
   options?: RestSseMultiplexerOptions,
 ): RestSseMultiplexer {
   const idleMs = options?.idleCloseMs ?? DEFAULT_IDLE_CLOSE_MS;
+  const defaultReadIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+    options?.sseReadIdleTimeoutMs,
+    DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+  );
   let stream: MuxStream | undefined;
   let opening: Promise<MuxStream> | undefined;
   let openCtrl: AbortController | undefined;
@@ -399,7 +414,10 @@ export function createRestSseMultiplexer(
     }
   };
 
-  const connect = async (timeoutMs: number | undefined): Promise<MuxStream> => {
+  const connect = async (
+    timeoutMs: number | undefined,
+    readIdleTimeoutOverride: number | undefined,
+  ): Promise<MuxStream> => {
     const ctrl = new AbortController();
     openCtrl = ctrl;
     // Our own connect-phase deadline aborts ctrl too, so track it separately:
@@ -409,6 +427,11 @@ export function createRestSseMultiplexer(
     const timer = startConnectTimer(ctrl, timeoutMs, () => {
       connectTimedOut = true;
     });
+    const readIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+      readIdleTimeoutOverride,
+      defaultReadIdleTimeoutMs,
+    );
+    let boundStream: MuxStream | undefined;
     let res: Response;
     try {
       res = await fetchFn(`${baseUrl}${MUX_PATH}`, {
@@ -429,7 +452,19 @@ export function createRestSseMultiplexer(
       }
 
       const body = await assertEventStream(res, `GET ${MUX_PATH}`);
-      const iter = parseNamedSseStream(body, ctrl.signal);
+      const iter = parseNamedSseStream(body, ctrl.signal, {
+        readIdleTimeoutMs,
+        onActivity: () => {
+          if (!boundStream || boundStream.closed) return;
+          for (const sub of boundStream.subs.values()) {
+            try {
+              sub.onActivity?.();
+            } catch {
+              /* isolate subscriber callback errors from the shared mux stream */
+            }
+          }
+        },
+      });
       const hId = res.headers.get('x-qwen-sse-stream-id');
       let id =
         hId && SSE_STREAM_ID_RE.test(hId) ? hId.toLowerCase() : undefined;
@@ -472,6 +507,7 @@ export function createRestSseMultiplexer(
         pendingPosts: 0,
         closed: false,
       };
+      boundStream = s;
       stream = s;
       void pump(s, iter);
       scheduleIdle(s);
@@ -481,9 +517,11 @@ export function createRestSseMultiplexer(
       // daemon/intermediary cannot serve the mux endpoint right now; mark it
       // unavailable so the caller degrades instead of erroring every pane.
       if (connectTimedOut || (!ctrl.signal.aborted && e instanceof TypeError)) {
+        ctrl.abort();
         unavailable = true;
         throw new SseMultiplexUnavailableError();
       }
+      ctrl.abort();
       throw e;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -495,6 +533,7 @@ export function createRestSseMultiplexer(
     signal: AbortSignal | undefined,
     joinSignal: AbortSignal | undefined,
     timeoutMs: number | undefined,
+    readIdleTimeoutOverride: number | undefined,
   ): Promise<MuxStream> => {
     clearIdle();
     if (stream && !stream.closed) {
@@ -506,7 +545,7 @@ export function createRestSseMultiplexer(
     let acquired: MuxStream | undefined;
     try {
       if (!opening) {
-        const p = connect(timeoutMs);
+        const p = connect(timeoutMs, readIdleTimeoutOverride);
         opening = p;
         const clear = () => {
           if (opening === p) opening = undefined;
@@ -547,6 +586,7 @@ export function createRestSseMultiplexer(
           attempt ? joinSignal : opts.signal,
           joinSignal,
           opts.connectTimeoutMs,
+          opts.sseReadIdleTimeoutMs,
         );
         if (s.cancelled) {
           s.pendingPosts -= 1;
@@ -564,6 +604,7 @@ export function createRestSseMultiplexer(
           id: subId,
           maxQ,
           buffer: [],
+          onActivity: opts.onActivity,
           ended: false,
           error: undefined,
           waiter: undefined,

@@ -205,6 +205,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     ),
   'daemon.connection.paused':
     'تعذر الوصول إلى الخدمة. تم إيقاف التحديث التلقائي مؤقتًا أثناء إعادة الاتصال.',
+  'daemon.connection.offline':
+    'أنت غير متصل بالإنترنت حاليًا. ستُستأنف إعادة الاتصال تلقائيًا عند عودة الشبكة.',
   'daemon.connection.authRequired':
     'فشلت مصادقة الخدمة. تحقق من بيانات اعتمادك؛ التحديث التلقائي متوقف مؤقتًا.',
   'daemon.connection.unavailable': 'تعذر الوصول إلى الخدمة.',

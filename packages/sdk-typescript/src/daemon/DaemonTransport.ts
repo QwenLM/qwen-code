@@ -78,6 +78,19 @@ export interface DaemonTransportSubscribeOptions {
    * `0` or `undefined` = no connect timeout.
    */
   connectTimeoutMs?: number;
+  /**
+   * Read-idle watchdog threshold in ms for SSE streams. When zero bytes
+   * (including `: heartbeat` comments) arrive within this window, the
+   * transport cancels the stalled reader and throws
+   * `DaemonSseIdleTimeoutError`. Pass `0` to disable; omitted uses the
+   * transport default (`DEFAULT_SSE_READ_IDLE_TIMEOUT_MS`, 45s).
+   */
+  sseReadIdleTimeoutMs?: number;
+  /**
+   * Invoked whenever non-empty bytes arrive on the underlying event stream
+   * (including `: heartbeat` comments).
+   */
+  onActivity?: () => void;
 }
 
 /** Transport type discriminant. */

@@ -12,7 +12,11 @@ import type {
 } from './DaemonTransport.js';
 import { composeAbortSignals } from './acpTransportUtils.js';
 import { DaemonTransportClosedError } from './DaemonTransport.js';
-import { parseSseStream } from './sse.js';
+import {
+  DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+  normalizeSseReadIdleTimeoutMs,
+  parseSseStream,
+} from './sse.js';
 import {
   assertEventStream,
   createRestSseMultiplexer,
@@ -223,7 +227,18 @@ export class RestSseTransport implements DaemonTransport {
       // without interrupting an already healthy legacy stream.
       if (degradedFromMux) this.multiplexer?.resetAvailability();
       opts.onEventStreamReady?.();
-      yield* parseSseStream(sseBody, fetchSignal);
+      const defaultIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+        this.multiplexerOptions?.sseReadIdleTimeoutMs,
+        DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+      );
+      const readIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+        opts.sseReadIdleTimeoutMs,
+        defaultIdleTimeoutMs,
+      );
+      yield* parseSseStream(sseBody, fetchSignal, {
+        readIdleTimeoutMs,
+        onActivity: opts.onActivity,
+      });
     } finally {
       requestCtrl.abort();
       this.activeSseRequests.delete(requestCtrl);

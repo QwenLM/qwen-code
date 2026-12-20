@@ -306,6 +306,8 @@ const EN: Messages = {
     `${v?.count ?? 0} ${v?.count === 1 ? 'citation' : 'citations'}`,
   'daemon.connection.paused':
     'Cannot reach the service. Automatic refresh is paused while reconnecting.',
+  'daemon.connection.offline':
+    'You are currently offline. Connection will resume automatically once you are back online.',
   'daemon.connection.authRequired':
     'Service authentication failed. Check your credentials; automatic refresh is paused.',
   'daemon.connection.unavailable': 'Cannot reach the service.',

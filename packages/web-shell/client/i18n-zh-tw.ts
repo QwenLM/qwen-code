@@ -230,6 +230,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'footnotes.citations': (v) => `${v?.count ?? 0} 個引用`,
   'daemon.connection.paused':
     '無法連線服務，自動重新整理已暫停，正在嘗試恢復。',
+  'daemon.connection.offline': '目前網路已離線，恢復連線後將自動重連。',
   'daemon.connection.authRequired':
     '服務認證失敗，請檢查憑證；自動重新整理已暫停。',
   'daemon.connection.unavailable': '無法連線服務。',

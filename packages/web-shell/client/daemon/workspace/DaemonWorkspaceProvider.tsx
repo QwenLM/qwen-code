@@ -644,7 +644,9 @@ export function DaemonWorkspaceProvider({
       const snapshot = availability.getSnapshot();
       if (snapshot === 'unavailable' || snapshot === 'auth-required') {
         hiddenObserved = false;
-        void availability.check(true);
+        if (availability.getReason?.() !== 'offline') {
+          void availability.check(true);
+        }
         return;
       }
       const now = Date.now();
