@@ -29,7 +29,7 @@ function controlFor(
   managerServers: Record<string, unknown> | null = servers ?? null,
 ) {
   const config = {
-    getMcpClientManager: () =>
+    getSessionMcpManager: () =>
       managerServers === null
         ? undefined
         : {
@@ -127,10 +127,11 @@ describe('managed MCP controls', () => {
         disabled.add(name);
       }),
       restart: vi.fn(async () => {}),
+      restartServer: vi.fn(async () => {}),
     };
     const setDynamicMcpServers = vi.fn();
     const config = {
-      getMcpClientManager: () => manager,
+      getSessionMcpManager: () => manager,
       getManagedMcpServer: (name: string) =>
         name === 'enterprise_a' ? policy : undefined,
       getDynamicMcpServers: () => ({ keep: { command: 'keep' } }),
@@ -296,6 +297,31 @@ describe('managed MCP controls', () => {
       }),
     ).toMatchObject({ ok: false });
     expect(manager.disableMcpServer).not.toHaveBeenCalled();
+  });
+
+  it('toggles an ordinary server through the session manager', async () => {
+    const { control, manager } = fixture();
+    expect(
+      await control.handle('mcp_toggle', {
+        serverName: 'ordinary',
+        enabled: false,
+      }),
+    ).toEqual({ ok: true });
+    expect(manager.disableMcpServer).toHaveBeenCalledExactlyOnceWith(
+      'ordinary',
+    );
+    expect(
+      await control.handle('mcp_toggle', {
+        serverName: 'ordinary',
+        enabled: true,
+      }),
+    ).toEqual({ ok: true });
+    expect(manager.enableMcpServer).toHaveBeenCalledExactlyOnceWith(
+      'ordinary',
+    );
+    // Session enablement must go through the session manager's reload, not a
+    // bare restart that cannot restore a server skipped at initialization.
+    expect(manager.restartServer).not.toHaveBeenCalled();
   });
 
   it('rejects an entire reserved dynamic replacement before mutating or restarting', async () => {
@@ -578,8 +604,6 @@ const disk = vi.hoisted(() => ({
   pending: {} as Record<string, unknown>,
   error: undefined as Error | undefined,
 }));
-const plugins = vi.hoisted(() => ({ refresh: vi.fn(async () => ({})) }));
-
 vi.mock('../../config/config.js', () => ({
   refreshMcpServersFromDisk: (config: { servers: unknown }) => {
     if (disk.error) throw disk.error;
@@ -587,22 +611,21 @@ vi.mock('../../config/config.js', () => ({
     return { approved: disk.next, pending: disk.pending };
   },
 }));
-vi.mock('@qwen-code/core', async (importOriginal) => ({
-  ...(await importOriginal<Record<string, unknown>>()),
-  refreshActivePlugins: plugins.refresh,
-}));
 
 function setup(initial: Record<string, MCPServerConfig>) {
+  const entries: Record<string, MCPServerConfig> = {};
   const sessionMcp = {
     reloadMcpServers: vi.fn(async () => {}),
     restart: vi.fn(async () => {}),
+    getMcpServers: () => entries,
+    syncPluginsFromSnapshot: vi.fn(async () => {}),
   };
   const config = {
     servers: initial,
     getMcpServers() {
       return this.servers;
     },
-    getMcpClientManager: () => sessionMcp,
+    getSessionMcpManager: () => sessionMcp,
     reloadManagedMcpServers: vi.fn(async (options?: { beforeReload?: () => Promise<void>; serverNames?: string[] }) => {
       await options?.beforeReload?.();
       await sessionMcp.reloadMcpServers();
@@ -615,14 +638,13 @@ function setup(initial: Record<string, MCPServerConfig>) {
     config: config as unknown as Config,
     runLogger: { log: () => {}, warn: () => {} },
   });
-  return { module, sessionMcp, config };
+  return { module, sessionMcp, entries, config };
 }
 
 describe('mcp_reload', () => {
   beforeEach(() => {
     disk.pending = {};
     disk.error = undefined;
-    plugins.refresh.mockClear();
   });
 
   it('reports the diff and reloads without reconnecting everything', async () => {
@@ -653,7 +675,6 @@ describe('mcp_reload', () => {
     expect(config.reloadManagedMcpServers).toHaveBeenCalledTimes(1);
     expect(sessionMcp.reloadMcpServers).toHaveBeenCalledTimes(1);
     expect(sessionMcp.restart).not.toHaveBeenCalled();
-    expect(plugins.refresh).not.toHaveBeenCalled();
   });
 
   it('a scope-only difference is not reported as changed', async () => {
@@ -665,23 +686,20 @@ describe('mcp_reload', () => {
     expect(result).toMatchObject({ ok: true, response: { changed: [] } });
   });
 
-  it('reloads the session plugins when asked, before re-registering', async () => {
+  it('syncs plugin bindings from the snapshot before re-registering', async () => {
     const { module, sessionMcp } = setup({});
     disk.next = {};
     const order: string[] = [];
-    plugins.refresh.mockImplementationOnce(async () => {
+    sessionMcp.syncPluginsFromSnapshot.mockImplementationOnce(async () => {
       order.push('plugins');
-      return {};
     });
     sessionMcp.reloadMcpServers.mockImplementationOnce(async () => {
       order.push('mcp');
     });
 
-    await module.handle('mcp_reload', { plugins: true });
+    await module.handle('mcp_reload', {});
 
-    expect(plugins.refresh).toHaveBeenCalledWith(
-      expect.objectContaining({ reason: 'reload-command', emitToFeed: false }),
-    );
+    expect(sessionMcp.syncPluginsFromSnapshot).toHaveBeenCalledTimes(1);
     expect(order).toEqual(['plugins', 'mcp']);
   });
 
@@ -696,6 +714,63 @@ describe('mcp_reload', () => {
       error: 'Failed to reload MCP servers: settings.json is not valid JSON',
     });
     expect(sessionMcp.reloadMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('accepts a target that only enters the config through this reread', async () => {
+    const { module, sessionMcp } = setup({});
+    disk.next = { wechat: { command: 'node' } };
+
+    const result = await module.handle('mcp_reload', {
+      serverNames: ['wechat'],
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      response: { added: ['wechat'], removed: [], changed: [], pending: [] },
+    });
+    expect(sessionMcp.reloadMcpServers).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts a plugin target bound by the snapshot sync', async () => {
+    const { module, entries, sessionMcp } = setup({});
+    disk.next = {};
+    sessionMcp.syncPluginsFromSnapshot.mockImplementationOnce(async () => {
+      entries['wechat'] = { command: 'node' };
+    });
+
+    const result = await module.handle('mcp_reload', {
+      serverNames: ['wechat'],
+    });
+
+    expect(result).toMatchObject({ ok: true });
+  });
+
+  it('keeps a removed target known so the reload can report it', async () => {
+    const { module } = setup({ gone: { command: 'b' } });
+    disk.next = {};
+
+    const result = await module.handle('mcp_reload', {
+      serverNames: ['gone'],
+    });
+
+    expect(result).toEqual({
+      ok: true,
+      response: { added: [], removed: ['gone'], changed: [], pending: [] },
+    });
+  });
+
+  it('still rejects a target unknown before and after the reread', async () => {
+    const { module } = setup({});
+    disk.next = {};
+
+    const result = await module.handle('mcp_reload', {
+      serverNames: ['ghost'],
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: 'Failed to reload MCP servers: Unknown MCP server "ghost"',
+    });
   });
 
   it('works from the Config alone, before a control module exists', async () => {
@@ -742,7 +817,7 @@ describe('mcp_status', () => {
       getAuthorizationOutcome: () => undefined,
     };
     const config = {
-      getMcpClientManager: () => manager,
+      getSessionMcpManager: () => manager,
       getManagedMcpServer: () => undefined,
       getToolRegistry: () => undefined,
     } as unknown as Config;
@@ -872,6 +947,9 @@ describe('mcp_read_resource / mcp_call_tool', () => {
     const callTool = vi.fn(async () => ({
       content: [{ type: 'text', text: 'ok' }],
     }));
+    const subscribeResource = vi.fn(async () => {});
+    const unsubscribeResource = vi.fn(async () => {});
+    const deliverSdkMcpMessage = vi.fn((name: string) => name === 'sdk-srv');
     const manager = {
       isServerEnabled: () => true,
       canUseMcpServer: () => true,
@@ -885,16 +963,27 @@ describe('mcp_read_resource / mcp_call_tool', () => {
       readResource,
       listResources,
       callTool,
+      subscribeResource,
+      unsubscribeResource,
+      deliverSdkMcpMessage,
     };
     const control = createMcpControlModule({
       config: {
-        getMcpClientManager: () => manager,
+        getSessionMcpManager: () => manager,
         getManagedMcpServer: () => undefined,
-      getToolRegistry: () => undefined,
+        getToolRegistry: () => undefined,
       } as unknown as Config,
       runLogger: { log: () => {}, warn: () => {} },
     });
-    return { control, readResource, listResources, callTool };
+    return {
+      control,
+      readResource,
+      listResources,
+      callTool,
+      subscribeResource,
+      unsubscribeResource,
+      deliverSdkMcpMessage,
+    };
   }
 
   it('lists one page of resources and passes the cursor through', async () => {
@@ -971,6 +1060,83 @@ describe('mcp_read_resource / mcp_call_tool', () => {
       { signal: controller.signal },
     );
   });
+
+  it('forwards per-call _meta as a sibling of arguments and validates _meta is an object', async () => {
+    const { control, callTool } = appTools();
+
+    const withMeta = await control.handle('mcp_call_tool', {
+      serverName: 'srv',
+      toolName: 'show',
+      arguments: { a: 1 },
+      _meta: { 'qoder/resource': { path: '/workspace/src/index.ts' } },
+    });
+    expect(withMeta).toMatchObject({ ok: true });
+    expect(callTool).toHaveBeenCalledWith('srv', {
+      name: 'show',
+      arguments: { a: 1 },
+      _meta: { 'qoder/resource': { path: '/workspace/src/index.ts' } },
+    });
+
+    for (const invalidMeta of [null, ['array'], 'string', 42]) {
+      const rejected = await control.handle('mcp_call_tool', {
+        serverName: 'srv',
+        toolName: 'show',
+        arguments: { a: 1 },
+        _meta: invalidMeta,
+      });
+      expect(rejected).toEqual({
+        ok: false,
+        error: '`_meta` must be an object when provided',
+      });
+    }
+    expect(callTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('subscribes and unsubscribes resources with optional abort signal', async () => {
+    const { control, subscribeResource, unsubscribeResource } = appTools();
+    const controller = new AbortController();
+
+    const sub = await control.handle(
+      'mcp_subscribe_resource',
+      { serverName: 'srv', uri: 'ui://x' },
+      { signal: controller.signal },
+    );
+    expect(sub).toEqual({ ok: true, response: {} });
+    expect(subscribeResource).toHaveBeenCalledWith('srv', 'ui://x', {
+      signal: controller.signal,
+    });
+
+    const unsub = await control.handle('mcp_unsubscribe_resource', {
+      serverName: 'srv',
+      uri: 'ui://x',
+    });
+    expect(unsub).toEqual({ ok: true, response: {} });
+    expect(unsubscribeResource).toHaveBeenCalledWith('srv', 'ui://x');
+  });
+
+  it('routes inbound mcp_message notifications to the SDK MCP server transport', async () => {
+    const { control, deliverSdkMcpMessage } = appTools();
+    const message = {
+      jsonrpc: '2.0',
+      method: 'notifications/tools/list_changed',
+    };
+
+    const delivered = await control.handle('mcp_message', {
+      server_name: 'sdk-srv',
+      message,
+    });
+    expect(delivered).toEqual({ ok: true, response: {} });
+    expect(deliverSdkMcpMessage).toHaveBeenCalledWith('sdk-srv', message);
+
+    const missing = await control.handle('mcp_message', {
+      server_name: 'unknown',
+      message,
+    });
+    expect(missing).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Unknown or disconnected SDK MCP server'),
+    });
+  });
 });
 
 describe('mcp_cancel_authorization', () => {
@@ -993,7 +1159,7 @@ describe('mcp_cancel_authorization', () => {
       cancelAuthorization: vi.fn(cancelAuthorization),
     };
     const config = {
-      getMcpClientManager: () => manager,
+      getSessionMcpManager: () => manager,
       getManagedMcpServer: () => undefined,
       getToolRegistry: () => undefined,
     } as unknown as Config;
@@ -1055,7 +1221,7 @@ describe('mcp_authenticate with explicit endpoints (F-24)', () => {
       authUrl: 'https://auth.example.com/authorize',
     }));
     const config = {
-      getMcpClientManager: () => ({ authenticateWithHost }),
+      getSessionMcpManager: () => ({ authenticateWithHost }),
       isServerEnabled: () => true,
       canUseMcpServer: () => true,
       getServerStatus: () => MCPServerStatus.CONNECTED,

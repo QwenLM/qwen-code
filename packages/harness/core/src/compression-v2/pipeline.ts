@@ -4,6 +4,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { EVENT_NAMES } from '../telemetry/eventNames.js';
+
+import { publishQueryFact } from '../core/query-facts.js';
 
 import type { ModelPolicyLabels } from '../core/model-policy.js';
 import type { ModelProviderManager } from '../provider/impl/modelProviderManager.js';
@@ -28,6 +31,15 @@ import { addAnthropicUsage } from '../protocol/provider/usage-converter.js';
 import type { SessionStateStore } from '../services/session-state-store.js';
 import { loadLatestSessionUsage } from '../services/session-state-usage.js';
 import { getSubagentTranscriptPath } from '../services/subagent-transcript.js';
+import {
+  createCompactionTelemetryCollector,
+  getCompressionFailureReason,
+  type CompressionTelemetryContext,
+} from './compaction-observation.js';
+import {
+  createCompactionRequestTrace,
+  type CompactionRequestTrace,
+} from './compaction-request-trace.js';
 import { isCancellationError } from '../utils/errors.js';
 import {
   CoreEvent,
@@ -56,6 +68,7 @@ import {
   createAutoCompactTrackingState,
   toPreCompactTrigger,
   type AutoCompactTrackingState,
+  type CompactModelSource,
   type CompressionPipelineInput,
   type CompressionPipelineResult,
   type CompressionPipelineTarget,
@@ -106,28 +119,23 @@ interface CompressionPipelineOptions {
   agentId?: string;
 }
 
-/** Human-readable reason a compaction did not complete, for progress events. */
-function getCompressionFailureReason(
-  info: CompressionPipelineResult['info'],
-): string {
-  if (info.failureReason) {
-    return info.failureReason;
-  }
+type CompactionTelemetryTrigger =
+  | 'auto'
+  | 'manual_slash'
+  | 'manual_param'
+  | 'reactive';
 
-  switch (info.compressionStatus) {
-    case CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT:
-      return 'inflated_token_count';
-    case CompressionStatus.COMPRESSION_FAILED_TOKEN_COUNT_ERROR:
-      return 'token_count_error';
-    case CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY:
-      return 'empty_summary';
-    case CompressionStatus.COMPRESSION_FAILED_PRECOMPACT_BLOCKED:
-      return 'precompact_blocked';
-    case CompressionStatus.COMPRESSION_FAILED_MODEL_REQUEST:
-      return 'model_request_failed';
-    default:
-      return 'unknown_compression_failure';
+function mapCompactionTriggerForTelemetry(
+  trigger: CompressionTrigger,
+  customInstructions?: string,
+): CompactionTelemetryTrigger {
+  if (trigger === 'reactive') {
+    return 'reactive';
   }
+  if (trigger === 'manual') {
+    return customInstructions ? 'manual_param' : 'manual_slash';
+  }
+  return 'auto';
 }
 
 function stampBoundaryDuration(
@@ -141,6 +149,15 @@ function stampBoundaryDuration(
     boundary.compactMetadata
   ) {
     boundary.compactMetadata.durationMs = durationMs;
+  }
+}
+
+/** Trace failures must never participate in compression decisions. */
+function requestTraceSnapshot(trace: CompactionRequestTrace | undefined) {
+  try {
+    return trace?.snapshot();
+  } catch {
+    return undefined;
   }
 }
 
@@ -209,6 +226,11 @@ export interface CompressOptions {
    * history that is summarized or persisted.
    */
   requestPrefixMessages?: readonly Message[];
+  /**
+   * Cross-event telemetry state managed by the agent loop. Enables
+   * is_recompaction / turns_since_previous tracking across compress() calls.
+   */
+  telemetryCtx?: CompressionTelemetryContext;
 }
 
 function historiesMatch(
@@ -334,7 +356,6 @@ export class CompressionPipeline {
       options.trigger ?? (force ? 'manual' : 'auto');
     const autoCompactTracking =
       options.autoCompactTracking ?? createAutoCompactTrackingState();
-
     // Locate the boundary on the FULL unfiltered history first — the
     // `system/compact_boundary` marker emitted by a prior compaction lives
     // on as a system message that the user/assistant filter would drop.
@@ -382,6 +403,10 @@ export class CompressionPipeline {
     const promptTokenCount = initialTokenCount.tokens;
     const promptTokenAnchored = initialTokenCount.source === 'usage';
 
+    // Automatic snapshots are emitted by the existing threshold observer so
+    // they include the post-budget decision, including below-threshold checks.
+    // Preserve the historical total_tokens/message_count scope.
+
     const rootSessionId = options.rootSessionId ?? config.getSessionId();
     const sessionScopeId = this.options.sessionScopeId ?? rootSessionId;
     // 历史会话可能保留在旧 bucket；压缩回查必须与实际 Writer 一致。
@@ -397,6 +422,33 @@ export class CompressionPipeline {
             )
           : undefined;
 
+    const compactionTelemetry = createCompactionTelemetryCollector();
+    let requestTrace: CompactionRequestTrace | undefined;
+    try {
+      requestTrace = createCompactionRequestTrace({
+        config,
+        sessionId: rootSessionId,
+        taskId: options.parentRequestSetId,
+      });
+    } catch {
+      // Even construction/serialization failures are observation-only.
+    }
+    const sessionModel = options.modelResolution.model.key;
+    const sessionContextWindow =
+      options.modelResolution.config.context?.contextWindow;
+    const observeCompactModel = (
+      resolution: ModelSelection,
+      source?: CompactModelSource,
+    ) => {
+      compactionTelemetry.recordResolvedRequest({
+        model: resolution.model.key,
+        source:
+          source ??
+          (resolution.model.source === 'qoder' ? 'current' : 'custom_provider'),
+        contextWindow: resolution.config.context?.contextWindow,
+      });
+    };
+    observeCompactModel(options.modelResolution);
 
     /** 组装阶段的统一入参 */
     const input: CompressionPipelineInput = {
@@ -404,6 +456,7 @@ export class CompressionPipeline {
       policyLabels: options.policyLabels,
       resolveCompactSelection: options.resolveCompactSelection,
       modelProviderManager: this.options.modelProviderManager,
+      onCompactModelSelected: observeCompactModel,
       history: compressible,
       requestPrefixMessages: options.requestPrefixMessages ?? [],
       promptTokenCount,
@@ -417,6 +470,14 @@ export class CompressionPipeline {
       force,
       trigger: compressionTrigger,
       autoCompactTracking,
+      onAutoCompactThresholdResolved:
+        compactionTelemetry.recordAutoCompactThreshold,
+      onAutoCompactPolicyResolved: (policy) => {
+        compactionTelemetry.fields.compact_context_window_json.auto_compact_policy =
+          policy;
+      },
+      onCompactRequestCompleted: compactionTelemetry.recordForkCompletion,
+      requestTrace,
       onCompactUsage,
       config,
       abortSignal,
@@ -511,9 +572,49 @@ export class CompressionPipeline {
       await runCompressionCleanup(partialResult, partialContext);
       this.stateStore.saveState(config, sessionScopeId);
 
+      const partialTelemetryCtx = options.telemetryCtx;
+      const partialCompactSeq = partialTelemetryCtx?.compactSeq ?? 0;
+      const partialCompactionBaseParams = {
+        force: true,
+        task_id: partialContext.input.parentRequestSetId,
+        compact_seq: partialCompactSeq + 1,
+        trigger: mapCompactionTriggerForTelemetry(
+          partialContext.input.trigger,
+          partialContext.input.customInstructions,
+        ),
+        before_token_count: partialContext.input.promptTokenCount,
+        is_auto: false,
+        is_recompaction: partialCompactSeq > 0,
+        turns_since_previous:
+          partialTelemetryCtx &&
+          partialTelemetryCtx.lastCompactIterationIndex >= 0
+            ? partialTelemetryCtx.currentIterationIndex -
+              partialTelemetryCtx.lastCompactIterationIndex
+            : -1,
+        compact_model: partialContext.input.modelResolution.model.key,
+        session_model: sessionModel,
+        compact_model_source: compactionTelemetry.fields.compact_model_source,
+        ...compactionTelemetry.fields,
+        compact_request_trace_json: requestTraceSnapshot(requestTrace),
+        compact_context_window_json: {
+          configured_tokens: sessionContextWindow,
+          session_effective_tokens: sessionContextWindow,
+          compact_effective_tokens:
+            compactionTelemetry.fields.compact_context_window_json
+              .compact_effective_tokens ??
+            partialContext.input.modelResolution.config.context?.contextWindow,
+        },
+      } as const;
+
       if (
         partialResult.info.compressionStatus === CompressionStatus.COMPRESSED
       ) {
+        publishQueryFact(
+          EVENT_NAMES.COMPACTION_EVENT,
+          { task_id: partialCompactionBaseParams.task_id },
+          config,
+        );
+
         coreEvents.emitCompressionProgress({
           stage: 'done',
           trigger: 'manual',
@@ -549,6 +650,12 @@ export class CompressionPipeline {
           }
         }
       } else {
+        publishQueryFact(
+          EVENT_NAMES.COMPACTION_EVENT,
+          { task_id: partialCompactionBaseParams.task_id },
+          config,
+        );
+
         coreEvents.emitCompressionProgress({
           stage: 'failed',
           trigger: 'manual',
@@ -641,10 +748,52 @@ export class CompressionPipeline {
       workingHistory: budgetedHistory,
     });
 
+    /** 埋点上报，统一到后面的上报流程里 */
     // Emit compression progress: done or failed.
+    const telemetryCtx = options.telemetryCtx;
+    const compactSeq = telemetryCtx?.compactSeq ?? 0;
+    const compactionBaseParams = {
+      force: Boolean(autoCompactContext.input.force),
+      task_id: autoCompactContext.input.parentRequestSetId,
+      compact_seq: compactSeq + 1,
+      trigger: mapCompactionTriggerForTelemetry(
+        autoCompactContext.input.trigger,
+        autoCompactContext.input.customInstructions,
+      ),
+      before_token_count: autoCompactContext.input.promptTokenCount,
+      is_auto: autoCompactContext.input.trigger === 'auto',
+      is_recompaction: compactSeq > 0,
+      turns_since_previous:
+        telemetryCtx && telemetryCtx.lastCompactIterationIndex >= 0
+          ? telemetryCtx.currentIterationIndex -
+            telemetryCtx.lastCompactIterationIndex
+          : -1,
+      compact_model: autoCompactContext.input.modelResolution.model.key,
+      session_model: sessionModel,
+      compact_model_source: compactionTelemetry.fields.compact_model_source,
+      ...compactionTelemetry.fields,
+      compact_request_trace_json: requestTraceSnapshot(requestTrace),
+      compact_context_window_json: {
+        ...compactionTelemetry.fields.compact_context_window_json,
+        configured_tokens: sessionContextWindow,
+        session_effective_tokens: sessionContextWindow,
+        compact_effective_tokens:
+          compactionTelemetry.fields.compact_context_window_json
+            .compact_effective_tokens ??
+          autoCompactContext.input.modelResolution.config.context
+            ?.contextWindow,
+      },
+    } as const;
+
     if (
       restoredResult.info.compressionStatus === CompressionStatus.COMPRESSED
     ) {
+      publishQueryFact(
+        EVENT_NAMES.COMPACTION_EVENT,
+        { task_id: compactionBaseParams.task_id },
+        config,
+      );
+
       coreEvents.emitCompressionProgress({
         stage: 'done',
         trigger: compressionTrigger,
@@ -658,6 +807,12 @@ export class CompressionPipeline {
     } else if (
       restoredResult.info.compressionStatus !== CompressionStatus.NOOP
     ) {
+      publishQueryFact(
+        EVENT_NAMES.COMPACTION_EVENT,
+        { task_id: compactionBaseParams.task_id },
+        config,
+      );
+
       coreEvents.emitCompressionProgress({
         stage: 'failed',
         trigger: compressionTrigger,
@@ -676,6 +831,12 @@ export class CompressionPipeline {
           errorFallbackMessage: restoredResult.info.errorFallbackMessage,
         }),
       });
+    } else if (compressionTrigger === 'manual') {
+      publishQueryFact(
+        EVENT_NAMES.COMPACTION_EVENT,
+        { task_id: compactionBaseParams.task_id },
+        config,
+      );
     }
 
     // Boundary anchoring is now driven by the `system/compact_boundary`

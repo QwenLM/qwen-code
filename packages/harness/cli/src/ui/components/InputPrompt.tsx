@@ -54,16 +54,14 @@ import {
   useRegisterFallbackHandler,
 } from '../contexts/ActionHandlerRegistry.js';
 import { Command } from '../key/keyMatchers.js';
-import type {
-  CommandContext,
-  SlashCommand,
-  SlashCommandSource,
-} from '../commands/types.js';
+import type { CommandContext, SlashCommand } from '../commands/types.js';
 import {
   runLogger,
+  ExecutionLifecycleService,
   type Config,
   type PermissionMode,
   type PastedContent,
+  type SlashCommandSource,
   permissionModeColor,
   isVisionSupportedModel,
   findStandaloneUltracodeRanges,
@@ -590,7 +588,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     if (!nextActionSuggestions.isVisible) {
       return false;
     }
-    nextActionSuggestions.clear();
+    nextActionSuggestions.clear('dismissed', 'escape_key');
     return true;
   }, [nextActionSuggestions]);
 
@@ -1070,6 +1068,20 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
     activeShellId,
   ]);
 
+  // Rewind is the last idle Escape action, after overlays and background shells.
+  const handleIdleEscape = useCallback(() => {
+    if (
+      !hasSessionBinding &&
+      ExecutionLifecycleService.backgroundShellIdsForSession(
+        config.getSessionId(),
+      ).length > 0
+    ) {
+      return false;
+    }
+    handleEscPress();
+    return true;
+  }, [config, hasSessionBinding, handleEscPress]);
+
   /**
    * Queue the composer draft for the next turn (Tab, and send-now before it
    * interrupts). Paste placeholders are expanded and image attachments ride
@@ -1532,8 +1544,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
           return false;
         }
 
-        handleEscPress();
-        return true;
+        return handleIdleEscape();
       }
 
       // NOTE: CLEAR_SCREEN (ctrl+l) handling removed — context routing now maps
@@ -1968,7 +1979,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
           !key.ctrl &&
           !key.cmd
         ) {
-          nextActionSuggestions.clear();
+          nextActionSuggestions.clear('ignored', 'typed_other_input');
         }
       }
       return handled;
@@ -2004,7 +2015,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
       onFooterSuggestionsRelease,
       onHistoryDownOverflow,
       streamingState,
-      handleEscPress,
+      handleIdleEscape,
       registerPlainTabPress,
       resetPlainTabPress,
       shouldShowSuggestions,
@@ -2388,8 +2399,7 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
           return false;
         }
         // Double-press ESC → rewind (or clear buffer)
-        handleEscPress();
-        return true;
+        return handleIdleEscape();
       },
       'chat:workflowKeywordToggle': () => {
         if (!focus || !hasWorkflowKeyword) return false;

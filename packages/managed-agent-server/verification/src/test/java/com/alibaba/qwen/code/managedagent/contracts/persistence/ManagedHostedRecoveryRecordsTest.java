@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.contracts.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.Test;
@@ -50,6 +51,23 @@ class ManagedHostedRecoveryRecordsTest {
         ((ObjectNode) call.get("call")).put("name", tool);
         body.remove("runtime");
         assertThatThrownBy(validate).hasMessageContaining("exactly");
+    }
+
+    @Test
+    void rejectsHookResultsInMemoryOnlyContinuation() {
+        ObjectNode body = nativeContinuation("context_search")
+                .putNull("runtime").put("stage", "final").putNull("actionId");
+        ObjectNode call = (ObjectNode) body.path("calls").get(0);
+        call.putNull("actionId");
+        ObjectNode memoryCall = (ObjectNode) call.get("call");
+        memoryCall.remove("prompt_id");
+        memoryCall.putObject("args");
+        assertThatCode(() -> validateNativeContinuation(body)).doesNotThrowAnyException();
+
+        call.putArray("hookResults").addObject()
+                .put("event", "PreToolUse").put("resultDigest", "b".repeat(64));
+        assertThatThrownBy(() -> validateNativeContinuation(body))
+                .hasMessage("Memory continuation cannot name Runtime work.");
     }
 
     private ObjectNode cleanup() {
@@ -190,6 +208,31 @@ class ManagedHostedRecoveryRecordsTest {
         assertThatThrownBy(() -> validateNativeContinuation(body, definition)).hasMessageContaining("publication identity");
         call.remove("publicationId");
         assertThatThrownBy(() -> validateNativeContinuation(body, definition)).hasMessageContaining("publication identity");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"approval", "final"})
+    void validatesConfinedNativeShellWithoutPublicationIdentity(String stage) {
+        ObjectNode body = nativeContinuation("run_shell_command").put("stage", stage);
+        ObjectNode definition = json.createObjectNode()
+                .put("toolProfile", WorkspaceToolProfiles.CONFINED_SHELL)
+                .put("foregroundOnly", true);
+        ObjectNode call = (ObjectNode) body.path("calls").get(0);
+        assertThatCode(() -> validateNativeContinuation(body, definition)).doesNotThrowAnyException();
+
+        call.putNull("publicationId");
+        assertThatThrownBy(() -> validateNativeContinuation(body, definition))
+                .hasMessageContaining("publication identity");
+        call.remove("publicationId");
+
+        definition.put("captureBytes", 1024);
+        assertThatThrownBy(() -> validateNativeContinuation(body, definition))
+                .hasMessageContaining("confined Shell definition");
+        definition.remove("captureBytes");
+
+        definition.put("foregroundOnly", false);
+        assertThatThrownBy(() -> validateNativeContinuation(body, definition))
+                .hasMessageContaining("confined Shell definition");
     }
 
     @Test
@@ -448,6 +491,32 @@ class ManagedHostedRecoveryRecordsTest {
         assertThatThrownBy(() -> validateModel(currentExtra)).hasMessageContaining("exactly");
     }
 
+    @Test
+    void closesOverChunkedHookInputPartsThroughHookPlan() {
+        byte[] inputBytes = ("{\"tool_name\":\"skill\",\"tool_response\":{\"output\":\""
+                + "中文Skill正文".repeat(6_000) + "\"}}").getBytes(StandardCharsets.UTF_8);
+        var part1 = storedBytes("input-part-1", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 0, 60 * 1024));
+        var part2 = storedBytes("input-part-2", "managed-hook-input-part",
+                java.util.Arrays.copyOfRange(inputBytes, 60 * 1024, inputBytes.length));
+        ObjectNode manifestBody = json.createObjectNode();
+        manifestBody.putArray("parts").add(reference(part1)).add(reference(part2));
+        var manifest = stored("input-chunks", "managed-hook-input-chunks", manifestBody);
+        ObjectNode planBody = json.createObjectNode();
+        planBody.set("inputRef", reference(manifest));
+        var plan = stored("plan", "managed-hook-plan", planBody);
+        var resources = new java.util.HashMap<String, ManagedSessionStoreModels.StoredResource>();
+        resources.put("plan", plan);
+        resources.put("input-chunks", manifest);
+        resources.put("input-part-1", part1);
+        resources.put("input-part-2", part2);
+        assertThatCode(() -> ManagedHostedRecoveryRecords.reference(reference(plan), "managed-hook-plan",
+                "tenant", "workspace", "session", resources::get)).doesNotThrowAnyException();
+        resources.remove("input-part-2");
+        assertThatThrownBy(() -> ManagedHostedRecoveryRecords.reference(reference(plan), "managed-hook-plan",
+                "tenant", "workspace", "session", resources::get)).isInstanceOf(RuntimeException.class);
+    }
+
     private ObjectNode modelRequest() {
         ObjectNode body = json.createObjectNode().put("v", 1).put("promptId", "prompt")
                 .put("sourceBootId", "boot").put("sourceEventEpoch", "epoch").put("messageId", "message")
@@ -476,7 +545,10 @@ class ManagedHostedRecoveryRecordsTest {
     }
 
     private ManagedSessionStoreModels.StoredResource stored(String id, String kind, ObjectNode body) {
-        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        return storedBytes(id, kind, body.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    private ManagedSessionStoreModels.StoredResource storedBytes(String id, String kind, byte[] bytes) {
         return new ManagedSessionStoreModels.StoredResource(id, kind, 1, bytes.length, ToolPublicationContract.sha256(bytes), bytes);
     }
 

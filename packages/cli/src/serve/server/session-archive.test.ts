@@ -10,28 +10,43 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SessionWriterLease } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  SessionIdCaseConflictError,
-  SessionService,
-  SessionStorageEntryError,
-  SessionWriterConflictError,
-  SessionWriterLostError,
-  GitWorktreeService,
-  readWorktreeSnapshotMeta,
-  restoreWorktreeSnapshot,
-  type SessionWriterLease,
-  Storage,
   getCronFilePath,
-  getSessionWriterLockPath,
-  readSessionPrs,
   readCronTasks,
   updateCronTasks,
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  SessionIdCaseConflictError,
+  SessionStorageEntryError,
+} from '@qwen-code/qwen-code-core/services/session-errors.js';
+import {
+  readSessionPrs,
   writeSessionPrs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SessionWriterConflictError,
+  SessionWriterLostError,
+  getSessionWriterLockPath,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  readWorktreeSnapshotMeta,
+  restoreWorktreeSnapshot,
+  buildWorktreeSnapshotMeta,
+  captureWorktreeSnapshot,
+  selectWorktreeSnapshot,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import {
+  readWorktreeSessionStrict,
+  writeWorktreeSession,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   danglingInFlightPromptIds,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
   BridgeTimeoutError,
@@ -49,14 +64,15 @@ import {
   assertSessionRestorable,
   deleteDaemonSessionIfOrphan,
   deleteDaemonSessions,
+  moveDaemonSession,
   resolveSessionIdForRestore,
   SessionArchiveCoordinator,
   unarchiveDaemonSessions,
   DaemonDrainingError,
 } from './session-archive.js';
-import { Session } from '../../acp-integration/session/Session.js';
-import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { createScheduledTaskWithExistingSession } from '../routes/scheduled-tasks.js';
+import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import {
   makeRetainedSession,
   makeRetentionRepo,
@@ -72,13 +88,6 @@ import {
 import * as worktreeOwnership from './worktree-ownership-op.js';
 import { restoreWorktreeFromSessionSnapshot } from './session-worktree-restore.js';
 import { moveWorktreeSnapshotsWithSession } from './worktree-snapshot-pairs.js';
-import {
-  buildWorktreeSnapshotMeta,
-  captureWorktreeSnapshot,
-  readWorktreeSessionStrict,
-  selectWorktreeSnapshot,
-  writeWorktreeSession,
-} from '@qwen-code/qwen-code-core';
 
 describe('assertSessionLoadable', () => {
   let runtimeDir: string;
@@ -479,6 +488,199 @@ describe('SessionArchiveCoordinator', () => {
   });
 });
 
+it('refuses to move a session when an in-flight task binding commits after close starts', async () => {
+  const root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-session-move-task-')),
+  );
+  const runtimeDir = path.join(root, 'runtime');
+  const sourceCwd = path.join(root, 'source');
+  const targetCwd = path.join(root, 'target');
+  const sessionId = '550e8400-e29b-41d4-a716-446655440206';
+  const source = new SessionService(sourceCwd, { runtimeBaseDir: runtimeDir });
+  const target = new SessionService(targetCwd, { runtimeBaseDir: runtimeDir });
+  const rename = fs.promises.rename.bind(fs.promises);
+
+  let startPublish!: () => void;
+  const publishing = new Promise<void>((resolve) => {
+    startPublish = resolve;
+  });
+  let allowPublish!: () => void;
+  const canPublish = new Promise<void>((resolve) => {
+    allowPublish = resolve;
+  });
+  let startClose!: () => void;
+  const closing = new Promise<void>((resolve) => {
+    startClose = resolve;
+  });
+
+  try {
+    fs.mkdirSync(sourceCwd);
+    fs.mkdirSync(targetCwd);
+    writeSessionFile(sourceCwd, sessionId, 'active', sourceCwd, runtimeDir);
+
+    await Storage.runWithResolvedRuntimeBaseDir(runtimeDir, async () => {
+      const cronFile = getCronFilePath(sourceCwd);
+      const renameSpy = vi
+        .spyOn(fs.promises, 'rename')
+        .mockImplementation(async (from, to) => {
+          if (to === cronFile) {
+            startPublish();
+            await canPublish;
+          }
+          await rename(from, to);
+        });
+      syncBuiltinESMExports();
+
+      let live = true;
+      const bridge = {
+        closeSession: vi.fn(async () => {
+          live = false;
+          startClose();
+        }),
+        hasSessionAttachments: vi.fn().mockResolvedValue(false),
+        ensureDefaultSessionPersisted: vi.fn().mockResolvedValue(undefined),
+        getSessionSummary: () => {
+          if (!live) throw new SessionNotFoundError(sessionId);
+          return {
+            sessionId,
+            workspaceCwd: sourceCwd,
+            createdAt: '2024-01-01T00:00:00.000Z',
+            clientCount: 1,
+            hasActivePrompt: false,
+          };
+        },
+        spawnOrAttach: vi.fn(),
+        updateSessionMetadata: vi.fn(),
+      };
+      const binding = createScheduledTaskWithExistingSession(
+        { workspaceCwd: sourceCwd, runtimeBaseDir: runtimeDir, bridge },
+        { sessionId, cron: '0 9 * * *', prompt: 'p', recurring: true },
+        { source: 'rest' },
+      );
+
+      let moving: Promise<void> | undefined;
+      try {
+        await Promise.race([publishing, binding]);
+        expect(await readCronTasks(sourceCwd)).toEqual([]);
+        moving = moveDaemonSession({
+          sessionId,
+          source,
+          target,
+          bridge,
+          assertCanMutate: () => {},
+        });
+        await Promise.race([closing, moving]);
+        allowPublish();
+
+        const task = await binding;
+        await expect(moving).rejects.toMatchObject({
+          reason: 'scheduled_task',
+        });
+        await expect(source.getSessionLocation(sessionId)).resolves.toBe(
+          'active',
+        );
+        await expect(
+          target.getSessionLocation(sessionId),
+        ).resolves.toBeUndefined();
+        expect(await readCronTasks(sourceCwd)).toEqual([task]);
+      } finally {
+        allowPublish();
+        await Promise.allSettled([binding, moving]);
+        renameSpy.mockRestore();
+        syncBuiltinESMExports();
+      }
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each(['attachments', 'late attachments', 'worktree', 'managed'] as const)(
+  'preserves the source when %s prevent a move',
+  async (blocker) => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-session-move-preflight-')),
+    );
+    try {
+      const runtimeBaseDir = path.join(root, 'runtime');
+      const sourceCwd = path.join(root, 'source');
+      const targetCwd = path.join(root, 'target');
+      const sessionId = '550e8400-e29b-41d4-a716-446655440206';
+      fs.mkdirSync(sourceCwd);
+      fs.mkdirSync(targetCwd);
+      const source = new SessionService(sourceCwd, { runtimeBaseDir });
+      const target = new SessionService(targetCwd, { runtimeBaseDir });
+      writeSessionFile(
+        sourceCwd,
+        sessionId,
+        'active',
+        sourceCwd,
+        runtimeBaseDir,
+      );
+      if (blocker === 'worktree') {
+        fs.writeFileSync(source.getWorktreeSessionPath(sessionId), '{}');
+      }
+      if (blocker === 'managed') {
+        fs.appendFileSync(
+          source.getSessionTranscriptPath(sessionId),
+          `${JSON.stringify({
+            uuid: 'engine-record',
+            parentUuid: null,
+            sessionId,
+            cwd: sourceCwd,
+            type: 'system',
+            subtype: 'session_execution_engine',
+            systemPayload: { engine: 'managed' },
+          })}\n`,
+        );
+      }
+      const hasSessionAttachments = vi
+        .fn()
+        .mockResolvedValue(blocker === 'attachments');
+      const closeSession = vi.fn(async () => {
+        if (blocker === 'late attachments') {
+          hasSessionAttachments.mockResolvedValue(true);
+        }
+      });
+      const reason = blocker === 'late attachments' ? 'attachments' : blocker;
+
+      await expect(
+        Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
+          moveDaemonSession({
+            sessionId,
+            source,
+            target,
+            bridge: {
+              closeSession,
+              hasSessionAttachments,
+              getSessionSummary: () => ({
+                sessionId,
+                workspaceCwd: sourceCwd,
+                createdAt: '2024-01-01T00:00:00.000Z',
+                clientCount: 1,
+                hasActivePrompt: false,
+              }),
+            },
+            assertCanMutate: () => {},
+          }),
+        ),
+      ).rejects.toMatchObject({ reason });
+
+      expect(closeSession).toHaveBeenCalledTimes(
+        blocker === 'late attachments' ? 1 : 0,
+      );
+      await expect(source.getSessionLocation(sessionId)).resolves.toBe(
+        'active',
+      );
+      await expect(
+        target.getSessionLocation(sessionId),
+      ).resolves.toBeUndefined();
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
 describe('archiveDaemonSessions', () => {
   let runtimeDir: string;
   let workspaceDir: string;
@@ -719,7 +921,7 @@ describe('archiveDaemonSessions', () => {
     expect(byId['other']!.enabled).toBeUndefined(); // unrelated — untouched
   });
 
-  it('archives an idle live session whose scheduler lists an enabled bound durable task', async () => {
+  it('archives an idle session with an enabled bound durable task when idle is required', async () => {
     const sessionId = '550e8400-e29b-41d4-a716-446655440059';
     writeSessionFile(workspaceDir, sessionId, 'active');
     await updateCronTasks(workspaceDir, () => [
@@ -734,59 +936,7 @@ describe('archiveDaemonSessions', () => {
         sessionId,
       },
     ]);
-
-    const liveSessionLike = Object.create(Session.prototype) as Session;
-    Object.assign(liveSessionLike, {
-      sessionId,
-      disposed: false,
-      disposedActiveWorkHolds: [],
-      mcpAppCalls: new Map(),
-      cwdRestorePending: false,
-      historyMutationActive: false,
-      goalProcessing: false,
-      cronProcessing: false,
-      pendingCronChildren: 0,
-      cronAbortController: null,
-      cronCompletion: null,
-      cronQueue: [],
-      notificationQueue: [],
-      activeNotificationAcceptances: new Set(),
-      notificationCompletion: null,
-      currentAgentNotificationTaskId: null,
-      currentWorkflowNotificationTaskId: null,
-      currentShellNotificationActive: false,
-      config: {
-        getBackgroundTaskRegistry: () => ({
-          listUnfinalizedBackgroundAgentIds: () => [],
-        }),
-        getBackgroundShellRegistry: () => ({
-          hasRunningEntries: () => false,
-        }),
-        getWorkflowRunRegistry: () => ({
-          listStartingRunIds: () => [],
-          list: () => [],
-        }),
-        isCronEnabled: () => true,
-        getCronScheduler: () => ({
-          disabled: false,
-          list: () => [{ durable: true, boundSessionId: sessionId }],
-          hasGatesInFlight: () => false,
-        }),
-      },
-    });
-
-    const closeSession = vi.fn(
-      async (id: string, _ctx?: unknown, opts?: { requireIdle?: boolean }) => {
-        if (opts?.requireIdle) {
-          const holds = liveSessionLike.collectActiveWorkHolds({
-            includeScheduledTasks: true,
-          });
-          if (holds.length > 0) {
-            throw new SessionBusyError(id);
-          }
-        }
-      },
-    );
+    const closeSession = vi.fn().mockResolvedValue(undefined);
 
     const result = await archiveDaemonSessions({
       sessionIds: [sessionId],
@@ -798,6 +948,10 @@ describe('archiveDaemonSessions', () => {
 
     expect(result.errors).toEqual([]);
     expect(result.archived).toEqual([sessionId]);
+    expect(closeSession).toHaveBeenCalledWith(sessionId, undefined, {
+      requireAgentClose: true,
+      requireIdle: true,
+    });
     const tasks = await readCronTasks(workspaceDir);
     expect(tasks[0]?.enabled).toBe(false);
   });
@@ -1443,7 +1597,7 @@ describe('unarchiveDaemonSessions', () => {
       alreadyActive: [sessionId],
       errors: [],
     });
-    const records = readPromptLedgerRecords(activeLedger);
+    const records = await readPromptLedgerRecordsAsync(activeLedger);
     expect(records.map((record) => record.at)).toEqual([1, 2]);
     expect(danglingInFlightPromptIds(records)).toEqual([]);
     expect(fs.existsSync(archivedLedger)).toBe(false);
@@ -1815,6 +1969,130 @@ describe('deleteDaemonSessions', () => {
     expect(
       fs.existsSync(sessionPath(workspaceDir, sessionId, 'archived')),
     ).toBe(false);
+  });
+
+  it('keeps a busy session intact when delete requires idle', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440171';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const closeSession = vi
+      .fn()
+      .mockRejectedValue(new SessionBusyError(sessionId));
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [],
+      notFound: [],
+      errors: [{ sessionId, error: expect.stringContaining(sessionId) }],
+    });
+    expect(closeSession).toHaveBeenCalledWith(sessionId, undefined, {
+      forDeletion: true,
+      requireIdle: true,
+    });
+    expect(deleteSessionAttachments).not.toHaveBeenCalled();
+    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
+      true,
+    );
+  });
+
+  it('keeps a closing session intact instead of bypassing the delete idle guard', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440172';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const closingError = new SessionNotFoundError(
+      sessionId,
+      'The session is already closing',
+      'session_closing',
+    );
+    const closeSession = vi.fn().mockRejectedValue(closingError);
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [],
+      notFound: [],
+      errors: [{ sessionId, error: closingError.message }],
+    });
+    expect(deleteSessionAttachments).not.toHaveBeenCalled();
+    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
+      true,
+    );
+  });
+
+  it('deletes a reaped persisted session when delete requires idle', async () => {
+    const sessionId = '550e8400-e29b-41d4-a716-446655440173';
+    writeSessionFile(workspaceDir, sessionId, 'active');
+    const closeSession = vi
+      .fn()
+      .mockRejectedValue(new SessionNotFoundError(sessionId));
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [sessionId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [sessionId],
+      notFound: [],
+      errors: [],
+    });
+    expect(closeSession).toHaveBeenCalledWith(sessionId, undefined, {
+      forDeletion: true,
+      requireIdle: true,
+    });
+    expect(deleteSessionAttachments).toHaveBeenCalledWith(sessionId);
+    expect(fs.existsSync(sessionPath(workspaceDir, sessionId, 'active'))).toBe(
+      false,
+    );
+  });
+
+  it('deletes an idle session while preserving a busy sibling in the same requireIdle batch', async () => {
+    const idleId = '550e8400-e29b-41d4-a716-446655440174';
+    const busyId = '550e8400-e29b-41d4-a716-446655440175';
+    writeSessionFile(workspaceDir, idleId, 'active');
+    writeSessionFile(workspaceDir, busyId, 'active');
+    const closeSession = vi.fn().mockImplementation(async (id: string) => {
+      if (id === busyId) throw new SessionBusyError(busyId);
+    });
+    const deleteSessionAttachments = vi.fn().mockResolvedValue(undefined);
+
+    const result = await deleteDaemonSessions({
+      sessionIds: [idleId, busyId],
+      service: new SessionService(workspaceDir),
+      bridge: { closeSession, deleteSessionAttachments },
+      coordinator: new SessionArchiveCoordinator(),
+      requireIdle: true,
+    });
+
+    expect(result).toEqual({
+      removed: [idleId],
+      notFound: [],
+      errors: [{ sessionId: busyId, error: expect.stringContaining(busyId) }],
+    });
+    expect(deleteSessionAttachments).toHaveBeenCalledExactlyOnceWith(idleId);
+    expect(fs.existsSync(sessionPath(workspaceDir, idleId, 'active'))).toBe(
+      false,
+    );
+    expect(fs.existsSync(sessionPath(workspaceDir, busyId, 'active'))).toBe(
+      true,
+    );
   });
 
   it('removes a scheduled task bound to the deleted session', async () => {

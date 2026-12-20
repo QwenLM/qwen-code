@@ -6,10 +6,9 @@
 
 import { Command } from '@commander-js/extra-typings';
 import type { AppPlugin } from '@qwen-code/cli';
+import { FALLBACK_INSTALL } from './legacy-argv.js';
 
 type CommandDeclaration = Pick<AppPlugin, 'getTerminalCommands'>;
-
-const FALLBACK_INSTALL = 'npm i -g @qwen-code/qwen-code@latest';
 
 // 0.28 subcommands that scripts and hosted apps call directly. They are not
 // on the new kernel yet, so they explain that instead of failing as unknown.
@@ -32,7 +31,7 @@ function createUnsupportedCommand(name: string, description: string): Command {
     .helpOption(false)
     .action(() => {
       process.stderr.write(
-        `\`qwen ${name}\` is not supported in this version yet. To keep using it, install the 0.28 release: ${FALLBACK_INSTALL}\n`,
+        `\`qwen ${name}\` is not supported in this version yet. To keep using it, install the 0.x release: ${FALLBACK_INSTALL}\n`,
       );
       process.exitCode = 1;
     });

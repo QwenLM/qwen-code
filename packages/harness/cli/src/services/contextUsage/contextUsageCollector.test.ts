@@ -28,7 +28,7 @@ import type {
   ModelToolUseBlock,
   ModelStreamTool,
   UserMessage,
-  SessionStats,
+  SessionMetrics,
   SkillSource,
 } from '@qwen-code/core';
 import {
@@ -182,7 +182,7 @@ function duplicateReadMessages(path: string): Message[] {
   });
 }
 
-function sessionStats({
+function metrics({
   calls = 0,
   ok = 0,
   failed = 0,
@@ -194,7 +194,7 @@ function sessionStats({
   failed?: number;
   added?: number;
   removed?: number;
-} = {}): SessionStats {
+} = {}): SessionMetrics {
   return {
     models: {},
     tools: {
@@ -214,11 +214,11 @@ function sessionStats({
       totalLinesAdded: added,
       totalLinesRemoved: removed,
     },
-  } as SessionStats;
+  } as SessionMetrics;
 }
 
 function emptySessionInput(): ContextUsageSessionInput {
-  return { stats: sessionStats() };
+  return { metrics: metrics() };
 }
 
 afterEach(() => {
@@ -583,7 +583,7 @@ describe('collectContextUsage', () => {
     expect(categorizedTokens).toBeCloseTo(100_000, 8);
   });
 
-  it('re-estimates a resumed compacted history when fresh usage data is unavailable', async () => {
+  it('re-estimates a resumed compacted history when fresh telemetry is unavailable', async () => {
     const snapshot = await collectContextUsage({
       config: makeConfig(),
       messages: [
@@ -756,7 +756,7 @@ describe('collectContextUsage', () => {
     );
   });
 
-  it('keeps TUI category order and serializes skills, duplicates and session stats', async () => {
+  it('keeps TUI category order and serializes skills, duplicates and session metrics', async () => {
     const messages = [
       humanPromptMessage('one'),
       humanPromptMessage('two'),
@@ -779,7 +779,7 @@ describe('collectContextUsage', () => {
       cachedRenderedSystemPrompt: 'x'.repeat(400),
       cachedParentToolSchemas: [toolSchema('Read')],
       session: {
-        stats: sessionStats({ calls: 5, ok: 4, failed: 1, added: 9, removed: 2 }),
+        metrics: metrics({ calls: 5, ok: 4, failed: 1, added: 9, removed: 2 }),
       },
     });
 

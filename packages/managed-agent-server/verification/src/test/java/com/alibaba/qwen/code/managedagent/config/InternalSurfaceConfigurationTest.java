@@ -2,13 +2,27 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.config.InternalSurfaceConfiguration.RoutingFilter;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.catalina.connector.Connector;
+import org.apache.coyote.http11.AbstractHttp11Protocol;
+import org.apache.tomcat.util.net.SSLHostConfig;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.ssl.DefaultSslBundleRegistry;
+import org.springframework.boot.ssl.NoSuchSslBundleException;
+import org.springframework.boot.ssl.SslBundle;
+import org.springframework.boot.ssl.SslBundleKey;
+import org.springframework.boot.ssl.SslOptions;
+import org.springframework.boot.ssl.SslStoreBundle;
+import org.springframework.boot.web.embedded.tomcat.TomcatServletWebServerFactory;
+import org.springframework.boot.web.server.Ssl;
 import org.springframework.core.Ordered;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
+import java.security.KeyStore;
+
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class InternalSurfaceConfigurationTest {
     private static final int INTERNAL = 4183;
@@ -163,6 +177,175 @@ class InternalSurfaceConfigurationTest {
         } finally {
             logger.detachAppender(appender);
         }
+    }
+
+    @Test
+    void configuresTlsOnTheInternalConnectorWithoutCleartextWarnings()
+            throws Exception {
+        ch.qos.logback.classic.Logger logger =
+                (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory
+                        .getLogger(InternalSurfaceConfiguration.class);
+        ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+                new ch.qos.logback.core.read.ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            KeyStore keyStore = emptyStore();
+            KeyStore trustStore = emptyStore();
+            DefaultSslBundleRegistry registry = new DefaultSslBundleRegistry();
+            registry.registerBundle("internal", SslBundle.of(
+                    SslStoreBundle.of(keyStore, "store-pass", trustStore),
+                    SslBundleKey.of("key-pass", "server"),
+                    SslOptions.of(
+                            new String[] {
+                                "TLS_AES_256_GCM_SHA384",
+                                "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"
+                            },
+                            new String[] {"TLSv1.3", "TLSv1.2"})));
+
+            ManagedAgentProperties properties = properties(INTERNAL);
+            properties.getInternalServer().setAddress("10.0.0.8");
+            properties.getInternalServer().getSsl().setBundle("internal");
+            properties.getInternalServer().getSsl().setClientAuth("need");
+
+            TomcatServletWebServerFactory factory =
+                    new TomcatServletWebServerFactory();
+            Ssl publicSsl = new Ssl();
+            publicSsl.setEnabled(true);
+            factory.setSsl(publicSsl);
+
+            new InternalSurfaceConfiguration(properties, () -> registry)
+                    .customize(factory);
+
+            assertThat(appender.list).noneSatisfy(event -> assertThat(
+                    event.getFormattedMessage())
+                    .containsAnyOf("cleartext", "serves plaintext"));
+            assertThat(factory.getAdditionalTomcatConnectors()).hasSize(1);
+            Connector connector = factory.getAdditionalTomcatConnectors().get(0);
+            assertThat(connector.getScheme()).isEqualTo("https");
+            assertThat(connector.getSecure()).isTrue();
+            AbstractHttp11Protocol<?> protocol =
+                    (AbstractHttp11Protocol<?>) connector.getProtocolHandler();
+            assertThat(protocol.isSSLEnabled()).isTrue();
+            SSLHostConfig[] configs = protocol.findSslHostConfigs();
+            assertThat(configs).hasSize(1);
+            SSLHostConfig config = configs[0];
+            assertThat(config.getCertificateVerification())
+                    .isEqualTo(SSLHostConfig.CertificateVerification.REQUIRED);
+            assertThat(config.getProtocols())
+                    .containsExactlyInAnyOrder("TLSv1.3", "TLSv1.2");
+            assertThat(config.getCiphers())
+                    .isEqualTo("ECDHE-RSA-AES256-GCM-SHA384");
+            assertThat(config.getCipherSuites())
+                    .isEqualTo("TLS_AES_256_GCM_SHA384");
+            assertThat(config.getTruststore()).isSameAs(trustStore);
+            assertThat(config.getCertificates()).hasSize(1);
+            var certificate = config.getCertificates().iterator().next();
+            assertThat(certificate.getCertificateKeystore()).isSameAs(keyStore);
+            assertThat(certificate.getCertificateKeyAlias()).isEqualTo("server");
+        } finally {
+            logger.detachAppender(appender);
+        }
+    }
+
+    @Test
+    void reloadsInternalTlsBundleAndPreservesLiveConfigOnInvalidReload()
+            throws Exception {
+        KeyStore initialStore = emptyStore();
+        KeyStore updatedStore = emptyStore();
+        DefaultSslBundleRegistry registry = new DefaultSslBundleRegistry();
+        registry.registerBundle("internal", SslBundle.of(
+                SslStoreBundle.of(initialStore, "pass", null)));
+
+        ManagedAgentProperties properties = properties(INTERNAL);
+        properties.getInternalServer().getSsl().setBundle("internal");
+        TomcatServletWebServerFactory factory =
+                new TomcatServletWebServerFactory();
+        new InternalSurfaceConfiguration(properties, () -> registry)
+                .customize(factory);
+
+        AbstractHttp11Protocol<?> protocol = (AbstractHttp11Protocol<?>)
+                factory.getAdditionalTomcatConnectors().get(0)
+                        .getProtocolHandler();
+        assertThat(protocol.findSslHostConfigs()[0].getCertificates()
+                .iterator().next().getCertificateKeystore())
+                .isSameAs(initialStore);
+
+        registry.updateBundle("internal", SslBundle.of(
+                SslStoreBundle.of(updatedStore, "pass", null)));
+        assertThat(protocol.findSslHostConfigs()[0].getCertificates()
+                .iterator().next().getCertificateKeystore())
+                .isSameAs(updatedStore);
+
+        assertThatThrownBy(() -> registry.updateBundle("internal",
+                SslBundle.of(SslStoreBundle.NONE)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("keystore");
+        assertThat(protocol.findSslHostConfigs()[0].getCertificates()
+                .iterator().next().getCertificateKeystore())
+                .isSameAs(updatedStore);
+    }
+
+    @Test
+    void refusesMissingOrIncompleteInternalTlsBundles() throws Exception {
+        ManagedAgentProperties noProvider = properties(INTERNAL);
+        noProvider.getInternalServer().getSsl().setBundle("internal");
+        assertThatThrownBy(() -> new InternalSurfaceConfiguration(noProvider)
+                .customize(new TomcatServletWebServerFactory()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Spring SSL bundles");
+
+        DefaultSslBundleRegistry registry = new DefaultSslBundleRegistry();
+        assertThatThrownBy(() -> new InternalSurfaceConfiguration(
+                noProvider, () -> registry)
+                .customize(new TomcatServletWebServerFactory()))
+                .isInstanceOf(NoSuchSslBundleException.class);
+
+        registry.registerBundle("no-keystore", SslBundle.of(SslStoreBundle.NONE));
+        ManagedAgentProperties noKeystore = properties(INTERNAL);
+        noKeystore.getInternalServer().getSsl().setBundle("no-keystore");
+        assertThatThrownBy(() -> new InternalSurfaceConfiguration(
+                noKeystore, () -> registry)
+                .customize(new TomcatServletWebServerFactory()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("keystore");
+
+        registry.registerBundle("no-trust", SslBundle.of(
+                SslStoreBundle.of(emptyStore(), "pass", null)));
+        for (String clientAuth : new String[] {"want", "need"}) {
+            ManagedAgentProperties noTrust = properties(INTERNAL);
+            noTrust.getInternalServer().getSsl().setBundle("no-trust");
+            noTrust.getInternalServer().getSsl().setClientAuth(clientAuth);
+            assertThatThrownBy(() -> new InternalSurfaceConfiguration(
+                    noTrust, () -> registry)
+                    .customize(new TomcatServletWebServerFactory()))
+                    .as(clientAuth)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("truststore");
+        }
+
+        ManagedAgentProperties noPort = properties(0);
+        noPort.getInternalServer().getSsl().setBundle("no-trust");
+        assertThatThrownBy(() -> new InternalSurfaceConfiguration(
+                noPort, () -> registry)
+                .customize(new TomcatServletWebServerFactory()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("internal-server.port");
+
+        ManagedAgentProperties badClientAuth = properties(INTERNAL);
+        badClientAuth.getInternalServer().getSsl().setBundle("no-trust");
+        badClientAuth.getInternalServer().getSsl().setClientAuth("required");
+        assertThatThrownBy(() -> new InternalSurfaceConfiguration(
+                badClientAuth, () -> registry)
+                .customize(new TomcatServletWebServerFactory()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("none, want or need");
+    }
+
+    private static KeyStore emptyStore() throws Exception {
+        KeyStore store = KeyStore.getInstance("PKCS12");
+        store.load(null, null);
+        return store;
     }
 
     private static ManagedAgentProperties properties(int port) {

@@ -22,7 +22,7 @@ import { registerRestoredFileReads } from '../attachments/transcript-state.js';
  *   1. Replace runtime messages with newHistory (fixes drift bug).
  *   2. Keep the pre-compact transcript parent as the logical boundary parent.
  *   3+5. In parallel: await recordMessages(boundaryHead) AND finalizePostCompact().
- *   4. (No-op) UI stats are NOT updated here — the next API response provides the authoritative value.
+ *   4. (No-op) UI telemetry is NOT updated here — the next API response provides the authoritative value.
  *   6a. If hasPendingToolTail: enqueue attachments to ctx drain queues and
  *       return newHistory (attachments are injected inter-turn after tool_result).
  *   6b. If !hasPendingToolTail:
@@ -315,7 +315,7 @@ export async function applyPostCompact(
   }
   const { attachmentMessages, hasPendingToolTail } = finalizeResult.value;
 
-  // ── 4. UI stats — NOT updated here ──────────────────────────────────
+  // ── 4. UI telemetry — NOT updated here ──────────────────────────────────
   // The status bar update is handled by agent-loop.ts immediately after
   // compression completes, where systemPrompt and toolSchemas are available
   // to compute an accurate estimate (compressedMsgTokens + systemPrompt +

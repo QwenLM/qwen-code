@@ -26,12 +26,17 @@ import {
   getContentBlocks,
 } from './message-types.js';
 import { runLogger } from '../utils/runLogger.js';
+import type { ModelRequestObserver } from '../model-request/types.js';
+import {
+  observationMonotonicNow,
+  observationElapsedMs,
+} from '../model-request/observation.js';
 import type {
   CompactionFailureReason,
   CompressionPipelineResult,
   CompressionStageContext,
   PartialCompactOptions,
-  SummaryParseReason,
+  SummaryParseTelemetryReason,
 } from './types.js';
 import { toCompactMetadataTrigger } from './types.js';
 import {
@@ -60,7 +65,7 @@ import {
   type PtlRetryOptions,
 } from './ptl-retry.js';
 import { coreEvents } from '../utils/events.js';
-import { getForkCompletionBilling } from '../model-request/credit-usage.js';
+import { getForkCompletionBillingTelemetry } from '../model-request/credit-telemetry.js';
 import { getRequestCredits } from '../services/session-state-usage.js';
 import {
   isRecord,
@@ -84,6 +89,7 @@ import { stripInlineDataForCompaction } from './strip-inline-data.js';
 import { findEmptyAssistantCompletionError } from '../model-request/empty-assistant-completion.js';
 import { findModelInferenceError } from '../provider/modelInferenceError.js';
 import { QODER_PROVIDER_ID } from '../provider/modelProvider.js';
+import type { QoderListedModel } from '../qoder/models/qoder-model-fields.js';
 
 /** Node/undici socket-level codes that indicate a network failure. */
 const NETWORK_ERROR_CODES = new Set([
@@ -272,7 +278,7 @@ async function runCompactionRequest(
   execute: (signal: AbortSignal) => Promise<string | null>,
   logPrefix: string,
 ): Promise<
-  | { snapshot: string; summaryParseReason: SummaryParseReason }
+  | { snapshot: string; summaryParseReason: SummaryParseTelemetryReason }
   | CompressionPipelineResult
 > {
   const parentSignal = input.abortSignal;
@@ -323,6 +329,31 @@ async function runCompactionRequest(
   };
 }
 
+const GPT_MODEL_ID = /(?:^|\/)gpt-/i;
+
+function usesDirectGptResponses(
+  config: CompressionStageContext['input']['config'],
+  model: QoderListedModel,
+): boolean {
+  if (model.source === QODER_PROVIDER_ID) {
+    const connection = model.connection;
+    return (
+      connection?.format === 'openai-responses' &&
+      'connectionMode' in connection &&
+      connection.connectionMode === 'client_direct' &&
+      GPT_MODEL_ID.test(connection.model ?? '')
+    );
+  }
+
+  const descriptor = config
+    .getCustomProviderRegistry?.()
+    .getModelDescriptor(model.key);
+  return (
+    descriptor?.adapter === 'openai-responses' &&
+    GPT_MODEL_ID.test(descriptor.modelId)
+  );
+}
+
 /**
  * 构建可取消的摘要执行器；构建时不发送模型请求。
  * 执行器保留父提示词和工具 schema，限制工具执行，调用单轮 Fork 生成摘要。
@@ -358,9 +389,60 @@ function buildCompactionExecutor(
   );
 
   return async (signal) => {
+    let forkIndex = 0;
+    let pendingMediaRecovery: CompactionRequestFailureInfo | undefined;
+    let requestTrace: CompressionStageContext['input']['requestTrace'];
+    try {
+      requestTrace = input.requestTrace;
+    } catch {
+      // Optional observation access cannot change summary execution.
+    }
+    const recordRecovery = (data: () => Record<string, unknown>) => {
+      try {
+        if (!requestTrace) return;
+        const result = requestTrace.recordRecovery(data()) as unknown;
+        if (result instanceof Promise) void result.catch(() => {});
+      } catch {
+        // Recovery observations never own the recovery decision.
+      }
+    };
     const ptlOptions: PtlRetryOptions = {
       config: input.config,
       beforeTokenCount: originalTokenCount,
+      onRecovery: requestTrace
+        ? (observation) => {
+            recordRecovery(() => {
+              const failure = classifyCompactionRequestError(
+                observation.error,
+                input.modelResolution.model.source,
+              );
+              return {
+                recovery_type: 'ptl',
+                action: 'truncate_head',
+                outcome:
+                  failure.failureReason === 'cancelled'
+                    ? 'aborted'
+                    : observation.outcome,
+                will_retry: observation.outcome === 'ready',
+                stop_reason: observation.stopReason,
+                from_fork_index: forkIndex,
+                ...(observation.outcome === 'ready'
+                  ? { next_fork_index: forkIndex + 1 }
+                  : {}),
+                attempt: observation.attempt,
+                failure_reason: failure.failureReason,
+                error_code: failure.errorCode,
+                status_code: failure.providerStatus,
+                before_messages: observation.beforeMessages,
+                remaining_messages: observation.remainingMessages,
+                dropped_messages: observation.droppedMessages,
+                action_duration_ms: observation.actionDurationMs,
+                planned_delay_ms: 0,
+                delay_source: 'none',
+              };
+            });
+          }
+        : undefined,
     };
     /**
      * 请求步骤 2：每次尝试复用已解析的模型配置，组装请求前缀并运行单轮 Fork。
@@ -382,9 +464,44 @@ function buildCompactionExecutor(
         input.requestPrefixMessages,
         buildModelProjectionOptions(input.config, model.key, resolution),
       );
+      const mediaActionStartedAt =
+        requestTrace && pendingMediaRecovery
+          ? observationMonotonicNow()
+          : undefined;
       const forkContextMessages = stripInlineData
         ? stripInlineDataForCompaction(forkContext)
         : forkContext;
+      if (pendingMediaRecovery) {
+        const failure = pendingMediaRecovery;
+        recordRecovery(() => ({
+          recovery_type: 'media',
+          action: 'strip_inline_media',
+          outcome: 'ready',
+          will_retry: true,
+          from_fork_index: forkIndex,
+          next_fork_index: forkIndex + 1,
+          failure_reason: failure.failureReason,
+          error_code: failure.errorCode,
+          status_code: failure.providerStatus,
+          from_mode: 'inline_media',
+          to_mode: 'inline_media_removed',
+          action_duration_ms: observationElapsedMs(mediaActionStartedAt),
+          planned_delay_ms: 0,
+          delay_source: 'none',
+        }));
+        pendingMediaRecovery = undefined;
+      }
+      forkIndex++;
+      let onObservation: ModelRequestObserver | undefined;
+      try {
+        const fork = requestTrace?.beginFork();
+        if (fork) {
+          forkIndex = fork.index;
+          onObservation = fork.onObservation;
+        }
+      } catch {
+        // Tracing cannot prevent a summary request from being sent.
+      }
       const result = await runForkedAgent({
         config: input.config,
         compactSelection: resolution,
@@ -404,12 +521,15 @@ function buildCompactionExecutor(
         toolRegistry,
         toolExecutor: input.config.getToolExecutor(),
         executionDisabled: true,
-        toolChoice: 'none',
+        toolChoice: usesDirectGptResponses(input.config, model)
+          ? undefined
+          : 'none',
         parentRequestSetId: input.parentRequestSetId,
         parentBusinessInfo: input.parentBusinessInfo,
         workdirs: input.config.getWorkspaceContext?.().getDirectories() ?? [],
         sessionId: input.rootSessionId,
         sessionScopeId: input.sessionScopeId,
+        onObservation,
         onCompleted: (completion) => {
           input.onCompactRequestCompleted?.({
             ...completion,
@@ -423,7 +543,7 @@ function buildCompactionExecutor(
           const credits =
             charges.length > 0
               ? charges.reduce((total, value) => total + value, 0)
-              : getForkCompletionBilling(completion).credits;
+              : getForkCompletionBillingTelemetry(completion).credits;
           // Request-level metadata cannot describe a multi-request fork.
           const {
             credits: _credits,
@@ -462,8 +582,23 @@ function buildCompactionExecutor(
           failureReason !== 'media_too_large' &&
           failureReason !== 'prompt_too_long'
         ) {
+          recordRecovery(() => ({
+            recovery_type: 'media',
+            action: 'strip_inline_media',
+            outcome: failureReason === 'cancelled' ? 'aborted' : 'stopped',
+            will_retry: false,
+            stop_reason: 'non_recoverable_media_error',
+            from_fork_index: forkIndex,
+            failure_reason: failureReason,
+            error_code: failure.errorCode,
+            status_code: failure.providerStatus,
+            action_duration_ms: 0,
+            planned_delay_ms: 0,
+            delay_source: 'none',
+          }));
           throw error;
         }
+        pendingMediaRecovery = failure;
         runLogger.debug(
           `[CompressionV2] Compact request failed with ${failureReason}; retrying without inline media`,
         );

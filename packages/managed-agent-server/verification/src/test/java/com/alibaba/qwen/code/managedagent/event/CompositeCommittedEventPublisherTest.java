@@ -21,11 +21,30 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class CompositeCommittedEventPublisherTest {
+    private static final MaterializePassTrigger UNSTARTED =
+            new MaterializePassTrigger(new FakeTaskScheduler(0),
+                    Duration.ofMillis(100), Duration.ZERO);
+
+    @Test
+    void publishingWakesTheMaterializationPass() {
+        FakeTaskScheduler scheduler = new FakeTaskScheduler(10_000);
+        MaterializePassTrigger trigger = new MaterializePassTrigger(scheduler,
+                Duration.ofMillis(100), Duration.ZERO);
+        trigger.start(() -> false);
+        scheduler.runNext();
+        CompositeCommittedEventPublisher publisher =
+                new CompositeCommittedEventPublisher(new SessionEventHub(),
+                        trigger, List.of());
+
+        publisher.publish(List.of(event(1)));
+
+        assertThat(scheduler.nextAt()).isEqualTo(10_100L);
+    }
     @Test
     void defaultCompositionDeliversToTheHubVerbatim() throws Exception {
         SessionEventHub hub = new SessionEventHub();
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub, List.of());
+                new CompositeCommittedEventPublisher(hub, UNSTARTED, List.of());
         try (SessionEventHub.Subscription subscription = hub.subscribe(
                 "tenant", "session")) {
             publisher.publish(List.of(event(1), event(2)));
@@ -51,7 +70,7 @@ class CompositeCommittedEventPublisherTest {
         };
         EventTransport transport = events -> calls.add("transport");
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub,
+                new CompositeCommittedEventPublisher(hub, UNSTARTED,
                         List.of(transport));
 
         publisher.publish(List.of(event(1)));
@@ -69,7 +88,7 @@ class CompositeCommittedEventPublisherTest {
         EventTransport recording = events -> events.forEach(
                 event -> received.add(event.sequence()));
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub,
+                new CompositeCommittedEventPublisher(hub, UNSTARTED,
                         List.of(failing, recording));
 
         assertThatCode(() -> publisher.publish(List.of(event(1))))
@@ -84,7 +103,7 @@ class CompositeCommittedEventPublisherTest {
             throw new IllegalStateException("broker down");
         };
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub, List.of(failing));
+                new CompositeCommittedEventPublisher(hub, UNSTARTED, List.of(failing));
         try (SessionEventHub.Subscription subscription = hub.subscribe(
                 "tenant", "session")) {
             publisher.publish(List.of(event(1)));
@@ -109,7 +128,7 @@ class CompositeCommittedEventPublisherTest {
         AtomicBoolean transportCalled = new AtomicBoolean();
         EventTransport recording = events -> transportCalled.set(true);
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub,
+                new CompositeCommittedEventPublisher(hub, UNSTARTED,
                         List.of(recording));
 
         assertThatThrownBy(() -> publisher.publish(List.of(event(1))))
@@ -125,7 +144,7 @@ class CompositeCommittedEventPublisherTest {
             throw new AssertionError("not a RuntimeException");
         };
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub, List.of(failing));
+                new CompositeCommittedEventPublisher(hub, UNSTARTED, List.of(failing));
 
         assertThatThrownBy(() -> publisher.publish(List.of(event(1))))
                 .isInstanceOf(AssertionError.class);
@@ -137,7 +156,7 @@ class CompositeCommittedEventPublisherTest {
         AtomicBoolean transportCalled = new AtomicBoolean();
         EventTransport recording = events -> transportCalled.set(true);
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub,
+                new CompositeCommittedEventPublisher(hub, UNSTARTED,
                         List.of(recording));
 
         publisher.publish(List.of());
@@ -152,7 +171,7 @@ class CompositeCommittedEventPublisherTest {
         EventTransport first = events -> calls.add("first");
         EventTransport second = events -> calls.add("second");
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub,
+                new CompositeCommittedEventPublisher(hub, UNSTARTED,
                         List.of(first, second));
 
         publisher.publish(List.of(event(1)));
@@ -166,7 +185,7 @@ class CompositeCommittedEventPublisherTest {
         List<EventRecord> received = new CopyOnWriteArrayList<>();
         EventTransport recording = received::addAll;
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub,
+                new CompositeCommittedEventPublisher(hub, UNSTARTED,
                         List.of(recording));
 
         publisher.publish(List.of(event(1), event(2)));
@@ -182,7 +201,7 @@ class CompositeCommittedEventPublisherTest {
             throw new IllegalStateException("broker down");
         };
         CompositeCommittedEventPublisher publisher =
-                new CompositeCommittedEventPublisher(hub, List.of(failing));
+                new CompositeCommittedEventPublisher(hub, UNSTARTED, List.of(failing));
         ch.qos.logback.classic.Logger logger =
                 (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(
                         CompositeCommittedEventPublisher.class);
@@ -206,6 +225,7 @@ class CompositeCommittedEventPublisherTest {
         List<EventRecord> received = new CopyOnWriteArrayList<>();
         new ApplicationContextRunner()
                 .withBean(SessionEventHub.class)
+                .withBean(MaterializePassTrigger.class, () -> UNSTARTED)
                 .withBean(EventTransport.class, () -> received::addAll)
                 .withBean(CompositeCommittedEventPublisher.class)
                 .run(context -> {

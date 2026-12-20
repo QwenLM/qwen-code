@@ -42,6 +42,37 @@ describe('Qoder API error envelope', () => {
     },
   );
 
+  it.each([
+    '140',
+    '141',
+    '142',
+    '144',
+    '145',
+    '146',
+    '147',
+    'EXTERNAL_MODEL_PREPARATION_FAILED',
+    'EXTERNAL_MODEL_QUOTA_EXCEEDED',
+    'EXTERNAL_MODEL_USER_NOT_AVAILABLE',
+    'EXTERNAL_TOKEN_AUTH_FAILED',
+    'EXTERNAL_TOKEN_RATE_LIMITED',
+    'EXTERNAL_TOKEN_TIMEOUT',
+    'EXTERNAL_TOKEN_UNAVAILABLE',
+    'USER_PHONE_EMPTY',
+    'USER_PHONE_NOT_FOUND',
+    'USER_PHONE_QUERY_FAILED',
+  ])('finds business code %s under a Qoder error wrapper', (code) => {
+    for (const wrapperCode of [403, 'provider_error']) {
+      expect(
+        parseApiErrorBody(
+          JSON.stringify({
+            code: wrapperCode,
+            error: { code, message: 'Business rejection' },
+          }),
+        ),
+      ).toMatchObject({ code, message: 'Business rejection' });
+    }
+  });
+
   it('reads nested JSON messages without replacing the outer business meaning', () => {
     expect(
       parseApiErrorBody(

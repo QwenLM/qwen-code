@@ -311,7 +311,16 @@ test('does not fetch older history when the strip compensates near the top @smok
     userTextEvent('Now run the plan.', { id: 4 }),
     toolCallEvent('todo-0', 'todo_write', plan(0), { id: 5 }),
   ];
-  const scenario = createWebShellDaemonScenario({ sessionId, events: live });
+  const scenario = createWebShellDaemonScenario({
+    sessionId,
+    events: live,
+    transcriptPage: {
+      events: live,
+      hasMore: true,
+      nextCursor: 'sticky-plan-older',
+      older: { 'sticky-plan-older': { events: [], hasMore: false } },
+    },
+  });
   scenario.capabilities.features.push('session_transcript_pagination');
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),

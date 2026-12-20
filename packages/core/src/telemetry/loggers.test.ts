@@ -5,6 +5,7 @@
  */
 
 import { logs } from '@opentelemetry/api-logs';
+import { UsageHistory } from './usage-history.js';
 import { SemanticAttributes } from '@opentelemetry/semantic-conventions';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
@@ -28,9 +29,11 @@ import type {
 } from '../core/turn.js';
 import { EditTool } from '../tools/edit.js';
 import { OutputFormat } from '../output/types.js';
+import { runWithToolApiTiming, type ToolTimeRange } from './tool-duration.js';
 import { RECALL_SKIP_SELECTOR_ON_UNIQUE_STRONG_HIT_ENV } from '../memory/recall-experiment.js';
 import {
   EVENT_API_REQUEST,
+  EVENT_API_ERROR,
   EVENT_API_RESPONSE,
   EVENT_CLI_CONFIG,
   EVENT_FLASH_FALLBACK,
@@ -62,6 +65,7 @@ import {
   logStartSession,
   logSessionEnd,
   logUserPrompt,
+  logPromptSuggestion,
   logToolCall,
   logLoopDetected,
   logFlashFallback,
@@ -103,6 +107,7 @@ import {
   StartSessionEvent,
   ToolCallEvent,
   UserPromptEvent,
+  PromptSuggestionEvent,
   RipgrepFallbackEvent,
   RipgrepRuntimeRecoveryEvent,
   SkillLaunchEvent,
@@ -163,6 +168,22 @@ describe('loggers', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('exports generated counts and zero-duration measurements', () => {
+    logPromptSuggestion(
+      makeFakeConfig({ sessionId: 'test-session-id' }),
+      new PromptSuggestionEvent({
+        outcome: 'generated',
+        generation_ms: 0,
+        generated_count: 2,
+      }),
+    );
+    expect(mockLogger.emit.mock.lastCall?.[0].attributes).toMatchObject({
+      outcome: 'generated',
+      generation_ms: 0,
+      generated_count: 2,
+    });
   });
 
   const TS = '2025-01-01T00:00:00.000Z';
@@ -1011,6 +1032,7 @@ describe('loggers', () => {
       'forked_query',
       'speculation',
       'side-query:session-title',
+      'side-query:permission_classifier_stage1',
     ])(
       'should not record to chatRecordingService when prompt_id is %s',
       (promptId) => {
@@ -1021,6 +1043,67 @@ describe('loggers', () => {
 
     it('should record to chatRecordingService for normal prompt IDs', () => {
       expect(logResponse('user_query')).toHaveBeenCalled();
+    });
+
+    it('records classifier metrics under the owning tool without the response or error text', async () => {
+      const { record, config } = withRecording();
+      const owner = { prompt_id: 'turn-id', call_id: 'tool-id' };
+      const ranges: ToolTimeRange[] = [];
+      const response = new ApiResponseEvent(
+        'response-id',
+        'test-model',
+        50,
+        'side-query:permission_classifier_stage1',
+      );
+      response.response_text = 'private classifier response';
+      response.ttft_ms = 25;
+      response.generation_ms = 25;
+      const error = apiError(
+        'side-query:permission_classifier_main',
+        'private provider error',
+      );
+
+      await runWithToolApiTiming(
+        config.getSessionId(),
+        ranges,
+        owner,
+        async () => {
+          logApiResponse(config, response);
+          logApiError(config, error);
+          logApiResponse(
+            config,
+            new ApiResponseEvent(
+              'title',
+              'test-model',
+              10,
+              'side-query:session-title',
+            ),
+          );
+        },
+      );
+
+      expect(ranges).toHaveLength(2);
+      expect(record.mock.calls.map(([event]) => event)).toEqual([
+        expect.objectContaining({
+          ...owner,
+          'event.name': EVENT_API_RESPONSE,
+          permission_classifier: true,
+          model: 'test-model',
+          duration_ms: 50,
+        }),
+        expect.objectContaining({
+          ...owner,
+          'event.name': EVENT_API_ERROR,
+          permission_classifier: true,
+          model: 'test-model',
+          duration_ms: 100,
+          error_message: '',
+        }),
+      ]);
+      expect(record.mock.calls[0]?.[0]).not.toHaveProperty('response_text');
+      expect(record.mock.calls[0]?.[0]).not.toHaveProperty('generation_ms');
+      expect(response.response_text).toBe('private classifier response');
+      expect(error.error_message).toBe('private provider error');
     });
 
     it('uses the request session snapshot when provided', () => {
@@ -1479,6 +1562,32 @@ describe('loggers', () => {
         'test-session-id',
       );
     };
+
+    it('uses measured tool boundaries without logging commands or inventing a start', () => {
+      const config = recordingConfig();
+      const history = new UsageHistory(config, config.getSessionId());
+      history.beginTurn('p');
+      const event = rawEvent({
+        function_name: 'read_file',
+        prompt_id: 'p',
+        function_args: { command: 'secret-command' },
+        error: 'secret-error',
+        duration_ms: 25,
+      });
+      logToolCall(config, { ...event, started_at_ms: undefined });
+      logToolCall(config, { ...event, started_at_ms: 300 });
+      expect(history.snapshot().executionSpans).toEqual([
+        {
+          id: '1',
+          kind: 'tool',
+          startMs: 300,
+          endMs: 325,
+          turnId: 'p',
+          label: 'read_file',
+        },
+      ]);
+      expect(JSON.stringify(history.snapshot())).not.toContain('secret');
+    });
 
     it('normalizes an unclassified error before every consumer', () => {
       const recordUiTelemetryEvent = vi.fn();
@@ -2331,6 +2440,18 @@ describe('loggers', () => {
         retryDelayMs: 1500,
         subagentName,
       });
+
+    it('excludes internal retries from live history', () => {
+      const config = makeFakeConfig({ sessionId: 's' });
+      const history = new UsageHistory(config, 's');
+      logApiRetry(config, {
+        ...buildEvent(),
+        prompt_id: 'side-query:vision-bridge',
+      });
+      expect(history.snapshot().usageHistory.minutes).toEqual([]);
+      logApiRetry(config, buildEvent());
+      expect(history.snapshot().usageHistory.minutes[0].retry).toBe(1);
+    });
 
     it('fans out to all 3 sinks: QwenLogger, OTel log, and metric counter', () => {
       const mockConfig = makeFakeConfig({ sessionId: 'test-session-id' });

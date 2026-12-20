@@ -7,8 +7,8 @@
 
 import { withFileWriteFeedback } from './file-write-feedback.js';
 import { editContract } from '../codemode/contracts.js';
-
-
+import { fileMutationObservation } from './file-mutation-observation.js';
+import { mergeToolObservation } from '../tool-executor/tool-observation-runtime.js';
 import {
   FileWriteContentChangedError,
   withFileWriteLock,
@@ -533,6 +533,8 @@ interface CalculatedEdit {
   lineEndings: LineEndingType;
 }
 
+type EditValidationPhase = 'validation' | 'execution';
+
 // ────────────────────────────────────────────────────────────────────────────
 // Sync file reader for edit
 // ────────────────────────────────────────────────────────────────────────────
@@ -594,8 +596,29 @@ class EditToolInvocation
     return [{ path: this.resolvedPath }];
   }
 
-  private editErrorResult(error: NonNullable<CalculatedEdit['error']>, _editData?: CalculatedEdit): ToolResult {
+  private appendLifecycleTelemetry(
+    ctx: ToolUseContext | undefined,
+    phase: EditValidationPhase,
+    fields: Parameters<
+      NonNullable<ToolUseContext['lifecycleTelemetry']>['appendValidation']
+    >[0],
+  ): void {
+    if (phase === 'validation') {
+      ctx?.lifecycleTelemetry?.appendValidation(fields);
+    } else {
+      ctx?.lifecycleTelemetry?.appendExecution(fields);
+    }
+  }
+
+  private editErrorResult(error: NonNullable<CalculatedEdit['error']>, editData?: CalculatedEdit): ToolResult {
+    const matched = [ToolErrorType.EDIT_NO_OCCURRENCE_FOUND, ToolErrorType.EDIT_EXPECTED_OCCURRENCE_MISMATCH].includes(error.type);
     return {
+      data: { tool_observation_json: mergeToolObservation(undefined, {
+        file_mutation: { guard_reason: error.guardReason },
+        edit: { allow_multiple: this.params.replace_all === true,
+          ...(matched && editData && { match_count: editData.occurrences, applied_count: 0 }),
+          outcome: matched ? 'match_rejected' : 'precondition_failed' },
+      }) },
       llmContent: error.raw,
       returnDisplay: `Error: ${error.display}`,
       error: {
@@ -630,6 +653,7 @@ class EditToolInvocation
         this.params,
         ctx.fileReadState ?? this.config.fileReadState,
         ctx,
+        'validation',
       );
       return editData.error ? this.editErrorResult(editData.error, editData) : undefined;
     } catch (error) {
@@ -647,6 +671,7 @@ class EditToolInvocation
     params: EditToolParams,
     fileReadState: FileStateCache = this.config.fileReadState,
     ctx?: ToolUseContext,
+    telemetryPhase: EditValidationPhase = 'execution',
   ): Promise<CalculatedEdit> {
     const readPermission = await fileReadPermission(
       {
@@ -657,6 +682,10 @@ class EditToolInvocation
       this.resolvedPath,
     );
     if (readPermission.denied) {
+      this.appendLifecycleTelemetry(ctx, telemetryPhase, {
+        read_state_reason: 'permission_blocked',
+        recovered: false,
+      });
       throw new Error('Read permission denied for this file.');
     }
     // File size limit check before reading
@@ -786,25 +815,14 @@ class EditToolInvocation
         fileStateCache.get(this.resolvedPath),
         ctx?.resultConsumption,
       );
-      if (
-        (!lastRead || lastRead.isPartialView) &&
-        !readPermission.autoAllowed
-      ) {
-        return {
-          currentContent: originalFileContents,
-          newContent: originalFileContents,
-          occurrences: 0,
-          isNewFile: false,
-          error: {
-            display: `File has not been read yet. Read it first before editing.`,
-            raw: `File has not been read yet. Read it first before writing to it.`,
-            type: ToolErrorType.FILE_UNEXPECTEDLY_MODIFIED,
-            guardReason: 'read_required',
-          },
-          encoding,
-          lineEndings,
-        };
-      }
+      this.appendLifecycleTelemetry(ctx, telemetryPhase, {
+        read_state_reason: !lastRead
+          ? 'missing'
+          : !isFullFileRead(lastRead)
+            ? 'partial'
+            : 'recorded',
+        recovered: false,
+      });
 
       if (lastRead)
         try {
@@ -812,6 +830,9 @@ class EditToolInvocation
             fs.statSync(this.resolvedPath).mtimeMs,
           );
           if (lastWriteTime > lastRead.timestamp) {
+            this.appendLifecycleTelemetry(ctx, telemetryPhase, {
+              read_state_reason: 'stale',
+            });
             const isFullRead = isFullFileRead(lastRead);
             if (
               (!isFullRead ||
@@ -849,6 +870,9 @@ class EditToolInvocation
     const matchError = getEditMatchError(params, occurrences, replaceAll);
 
     if (matchError) {
+      this.appendLifecycleTelemetry(ctx, telemetryPhase, {
+        match_result: occurrences === 0 ? 'no_match' : 'ambiguous',
+      });
       return {
         currentContent: originalFileContents,
         newContent: originalFileContents,
@@ -954,6 +978,7 @@ class EditToolInvocation
     ctx?: ToolUseContext,
   ): Promise<ToolResult> {
     const fileReadState = ctx?.fileReadState ?? this.config.fileReadState;
+    const initialRead = fileReadState.get(this.resolvedPath);
     let editData: CalculatedEdit;
     try {
       editData = await this.calculateEdit(this.params, fileReadState, ctx);
@@ -1079,6 +1104,13 @@ class EditToolInvocation
       );
 
       if (writeError) return { ...this.editErrorResult(writeError, editData), returnDisplay: writeError.display };
+      ctx?.lifecycleTelemetry?.appendExecution({
+        recovered:
+          editData.staleRecovered === true ||
+          !initialRead ||
+          !isFullFileRead(initialRead),
+        match_result: 'matched',
+      });
       // Fire FileChanged hook (fire-and-forget, observability only)
       void this.config
         .getHookSystem()
@@ -1194,6 +1226,13 @@ class EditToolInvocation
           llmContent,
           returnDisplay: displayResult,
           toolUseResult,
+          data: { tool_observation_json: mergeToolObservation(undefined, {
+            file_mutation: fileMutationObservation(originalFile, editData.newContent, editData.isNewFile),
+            edit: { allow_multiple: toolUseResult.replaceAll,
+              match_count: editData.occurrences, applied_count: editData.occurrences,
+              outcome: editData.isNewFile ? 'created' : 'modified',
+              stale_recovered: editData.staleRecovered ?? false },
+          }) },
           fileWrite: {
             filePath: this.resolvedPath,
             workspacePath: this.config.getTargetDir(),

@@ -6,13 +6,12 @@
 
 // FG10a (issue #14165): the fault-injection driver for the workflow
 // child_run kind's digest-integrity gate. Each case boots its own packaged
-// Harness on the fixture's pinned port (the in-JVM Spring names it in
-// harness.base-url), drives the parent Session's `workflow` tool call
-// through a scripted model, and leaves the JDBC ground truth to the IT's
-// probe. FG10a tampers the pinned launch envelope between the record commit
-// and the relay's read — the relay is held to a 3600 s scan delay for the
-// letter, so the probe's tamper and its single relay scan are one
-// deterministic sequence.
+// Harness in pull-only mode against the store-fronting proxy, drives the
+// parent Session's `workflow` tool call through a scripted model, and leaves
+// the JDBC ground truth to the IT's probe. FG10a tampers the pinned launch
+// envelope between the record commit and the relay's read — the relay is held
+// to a 3600 s scan delay for the letter, so the probe's tamper and its single
+// relay scan are one deterministic sequence.
 
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
@@ -33,12 +32,9 @@ const config = JSON.parse(await readFile(configPath, 'utf8')) as {
   brokerUrl: string;
   statusGateUrl: string;
   storeProxyPort: number;
-  harnessPort: number;
   cases: Array<{
     name: string;
     sessionId: string;
-    workspaceId: string;
-    directory: string;
   }>;
   resultFile: string;
 };
@@ -131,6 +127,50 @@ const model = await startFakeOpenAIServer(async ({ body }) => {
 // does too when the case creates it against the proxy. The commit log is
 // the launch's store-side evidence.
 let storeProxyFailure: unknown;
+let harnessNegotiated = false;
+type InjectedReply = { status: number; body: string };
+const injectedWork: Array<{
+  requestId: string;
+  tenantId: string;
+  sessionId: string | null;
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body: string | null;
+}> = [];
+const injectedReplies = new Map<string, (reply: InjectedReply) => void>();
+
+function sendPullWork(
+  sessionId: string | null,
+  method: string,
+  reqPath: string,
+  headers: Record<string, string>,
+  body: string,
+): Promise<InjectedReply> {
+  const requestId = `fg10-${randomUUID()}`;
+  return new Promise<InjectedReply>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      injectedReplies.delete(requestId);
+      reject(
+        new Error(`Timed out waiting for pull reply to ${method} ${reqPath}`),
+      );
+    }, 30_000);
+    injectedReplies.set(requestId, (reply) => {
+      clearTimeout(timer);
+      resolve(reply);
+    });
+    injectedWork.push({
+      requestId,
+      tenantId: config.tenantId,
+      sessionId,
+      method,
+      path: reqPath,
+      headers,
+      body: Buffer.from(body, 'utf8').toString('base64'),
+    });
+  });
+}
+
 const storeProxy = createServer(async (req, res) => {
   try {
     const chunks: Buffer[] = [];
@@ -145,6 +185,43 @@ const storeProxy = createServer(async (req, res) => {
         parsed = undefined;
       }
     }
+    if (
+      req.method === 'POST' &&
+      url.pathname === '/internal/managed-harness-work/v1/poll' &&
+      harnessNegotiated &&
+      injectedWork.length > 0
+    ) {
+      const requests = injectedWork.splice(0, injectedWork.length);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ claims: [], requests }));
+      return;
+    }
+    if (
+      req.method === 'POST' &&
+      url.pathname.startsWith('/internal/managed-harness-work/v1/requests/') &&
+      url.pathname.endsWith(':reply')
+    ) {
+      const requestId = decodeURIComponent(
+        url.pathname.slice(
+          '/internal/managed-harness-work/v1/requests/'.length,
+          -':reply'.length,
+        ),
+      );
+      const resolver = injectedReplies.get(requestId);
+      if (resolver) {
+        injectedReplies.delete(requestId);
+        resolver({
+          status: Number(parsed?.['status'] ?? 500),
+          body:
+            typeof parsed?.['body'] === 'string'
+              ? Buffer.from(parsed['body'], 'base64').toString('utf8')
+              : '',
+        });
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+    }
     if (req.method === 'POST' && /:commit(?:-v2)?$/.test(url.pathname)) {
       const sessionMatch = /\/sessions\/([^/]+)\//.exec(url.pathname);
       const session = sessionMatch?.[1]
@@ -152,6 +229,18 @@ const storeProxy = createServer(async (req, res) => {
         : '';
       console.log(
         `FG10_STORE_PROXY commit session=${session} op=${String(parsed?.['operation'] ?? '')}`,
+      );
+    }
+    let outgoingBody = body;
+    if (
+      req.method === 'POST' &&
+      url.pathname === '/internal/managed-harness-work/v1/poll' &&
+      parsed &&
+      typeof parsed['waitMillis'] === 'number' &&
+      parsed['waitMillis'] > 250
+    ) {
+      outgoingBody = Buffer.from(
+        JSON.stringify({ ...parsed, waitMillis: 250 }),
       );
     }
     const headers: Record<string, string> = {};
@@ -162,10 +251,17 @@ const storeProxy = createServer(async (req, res) => {
     const upstream = await fetch(url, {
       method: req.method,
       headers,
-      ...(body.length ? { body } : {}),
+      ...(outgoingBody.length ? { body: outgoingBody } : {}),
       signal: AbortSignal.timeout(120_000),
     });
     const bytes = Buffer.from(await upstream.arrayBuffer());
+    if (
+      req.method === 'POST' &&
+      url.pathname === '/internal/managed-harness-work/v1/poll' &&
+      upstream.status === 200
+    ) {
+      harnessNegotiated = true;
+    }
     relayUpstream(res, upstream, bytes);
   } catch (cause) {
     storeProxyFailure = cause;
@@ -233,25 +329,37 @@ async function createSession(
   cli: HostedHarnessProcess,
   storeBaseUrl: string,
 ): Promise<{ clientId: string }> {
-  const created = await cli.request('/session', {
-    method: 'POST',
-    headers: { ...cli.headers(), 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const placement = await probe<{
+    workspaceId: string;
+    writerToken: string;
+    harnessPlacement: {
+      instanceId: string;
+      bootId: string;
+      placementEpoch: number;
+    };
+  }>(current.sessionId, 'parent-placement', { bootId: cli.bootId });
+  const created = await sendPullWork(
+    null,
+    'POST',
+    '/session',
+    { ...cli.headers(), 'Content-Type': 'application/json' },
+    JSON.stringify({
       sessionId: current.sessionId,
       sessionScope: 'thread',
       toolProfile: 'hosted-workspace-shell/1',
+      harnessPlacement: placement.harnessPlacement,
       managedSessionStore: {
         baseUrl: storeBaseUrl,
         tenantId: config.tenantId,
-        workspaceId: current.workspaceId,
+        workspaceId: placement.workspaceId,
         writerId: cli.bootId,
+        writerToken: placement.writerToken,
         leaseDurationMs: 60_000,
       },
     }),
-  });
-  const createdBody = await created.text();
-  assert.equal(created.status, 200, createdBody);
-  return { clientId: JSON.parse(createdBody)['clientId'] as string };
+  );
+  assert.equal(created.status, 200, created.body);
+  return { clientId: JSON.parse(created.body)['clientId'] as string };
 }
 
 async function submitPrompt(
@@ -260,29 +368,44 @@ async function submitPrompt(
   text: string,
 ): Promise<void> {
   const prompt = [{ type: 'text', text }];
-  const submitted = await cli.request(`/session/${current.sessionId}/prompt`, {
-    method: 'POST',
-    headers: { ...cli.headers(clientId), 'Content-Type': 'application/json' },
-    body: JSON.stringify({
+  const submitted = await sendPullWork(
+    current.sessionId,
+    'POST',
+    `/session/${current.sessionId}/prompt`,
+    { ...cli.headers(clientId), 'Content-Type': 'application/json' },
+    JSON.stringify({
       promptId: randomUUID(),
       prompt,
       payloadDigest: `sha256:${sha256(JSON.stringify(prompt))}`,
     }),
-  });
-  assert.equal(submitted.status, 202, await submitted.text());
+  );
+  assert.equal(submitted.status, 202, submitted.body);
 }
 
 async function bootHarness(): Promise<HostedHarnessProcess> {
+  harnessNegotiated = false;
   const cli = new HostedHarnessProcess();
   await cli.start(model.baseUrl, {
-    port: config.harnessPort,
     extraArgs: [
       '--managed-runtime-broker-url',
       config.brokerUrl,
       '--managed-runtime-broker-token',
       'hosted-tools-broker-token',
     ],
+    env: {
+      QWEN_HOSTED_HARNESS_INSTANCE_ID: 'harness-1',
+      QWEN_MANAGED_HARNESS_WORK_URL: storeProxyUrl,
+    },
   });
+  await waitUntil(async () => {
+    if (!harnessNegotiated) return false;
+    try {
+      const response = await fetch(`${config.storeUrl}/actuator/health`);
+      return response.ok;
+    } catch {
+      return false;
+    }
+  }, 30_000);
   return cli;
 }
 

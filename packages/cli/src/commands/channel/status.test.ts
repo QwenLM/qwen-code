@@ -31,11 +31,11 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
-vi.mock('./pidfile.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/pidfile.js', () => ({
   readServiceInfo: mockReadServiceInfo,
 }));
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mockWriteStdoutLine,
   writeStderrLine: mockWriteStderrLine,
 }));

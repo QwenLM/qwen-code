@@ -16,7 +16,10 @@ import {
   type ScriptResult,
 } from '../codemode/types.js';
 import { buildCodeModeResult } from '../codemode/result.js';
-import type { CodeModeCell } from '../codemode/cells.js';
+import {
+  commitDeliveredStore,
+  type CodeModeCell,
+} from '../codemode/cells.js';
 import type { CodeModeHost, CodeModeSummary } from '../codemode/host.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { runLogger } from '../utils/runLogger.js';
@@ -25,6 +28,11 @@ import { Kind, type ToolResult } from './tools.js';
 import type { ToolUseContext } from './tool-types.js';
 import type { Config } from '../config/config.js';
 import { CODE_MODE_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from './tool-names.js';
+import {
+  getCommandQueueRevision,
+  getMidTurnEligibleCommands,
+  subscribeToCommandQueue,
+} from '../services/messageQueueManager.js';
 
 interface CodeModeParams {
   code: string;
@@ -40,11 +48,11 @@ interface CodeModeWaitParams {
   max_output_tokens?: number;
 }
 
-const yieldTime = {
+const yieldTime = (range: string) => ({
   type: 'integer',
   minimum: 0,
-  description: `Milliseconds to wait before returning the current status; default ${SCRIPT_LIMITS.defaultYieldMs}, capped at ${SCRIPT_LIMITS.maxYieldMs}. Does not change the script's execution budget.`,
-};
+  description: `Milliseconds to wait before returning the current status; default ${SCRIPT_LIMITS.defaultYieldMs}, ${range}. Does not change the script's execution budget.`,
+});
 const maxOutputTokens = {
   type: 'integer',
   minimum: 1,
@@ -63,7 +71,7 @@ Raw JSON arguments: {"code":"return 'C:\\\\tmp'"}`,
     description:
       "A short, user-visible title for this call. Use the user's language and name the action and its target.",
   },
-  yield_time_ms: yieldTime,
+  yield_time_ms: yieldTime(`capped at ${SCRIPT_LIMITS.maxYieldMs}`),
   max_output_tokens: maxOutputTokens,
 } satisfies Record<keyof CodeModeParams, unknown>;
 
@@ -76,7 +84,9 @@ const CODE_MODE_WAIT_PARAMETER_PROPERTIES = {
     type: 'boolean',
     description: 'Stop the script and its child calls instead of waiting.',
   },
-  yield_time_ms: yieldTime,
+  yield_time_ms: yieldTime(
+    `clamped to ${SCRIPT_LIMITS.minWaitYieldMs}-${SCRIPT_LIMITS.maxYieldMs}`,
+  ),
   max_output_tokens: maxOutputTokens,
 } satisfies Record<keyof CodeModeWaitParams, unknown>;
 
@@ -106,39 +116,59 @@ const NO_CONTEXT =
 async function pollCell(
   ctx: ToolUseContext,
   cell: CodeModeCell,
+  { sessionId, agentId }: { sessionId: string; agentId?: string },
   params: { yield_time_ms?: number; max_output_tokens?: number },
-  cancel: boolean,
+  mode: 'exec' | 'wait' | 'cancel',
 ): Promise<ToolResult> {
-  const yieldMs = Math.min(
-    params.yield_time_ms ?? SCRIPT_LIMITS.defaultYieldMs,
-    SCRIPT_LIMITS.maxYieldMs,
+  const cancel = mode === 'cancel';
+  const yieldMs = Math.max(
+    mode === 'wait' ? SCRIPT_LIMITS.minWaitYieldMs : 0,
+    Math.min(
+      params.yield_time_ms ?? SCRIPT_LIMITS.defaultYieldMs,
+      SCRIPT_LIMITS.maxYieldMs,
+    ),
   );
   const slice = await cell.poll({
     yieldMs,
     signal: ctx.signal,
     onUpdate: ctx.updateOutput,
     cancel,
+    // Only prompts: while the cell runs the model could not act on a task
+    // notification, which stays queued for its next request.
+    input: {
+      hasInput: () =>
+        getCommandQueueRevision() > cell.inputRevision &&
+        getMidTurnEligibleCommands({
+          isSubagent: agentId !== undefined,
+          subagentAgentId: agentId,
+          sessionId,
+        }).some((command) => command.commandMode === 'prompt'),
+      subscribe: subscribeToCommandQueue,
+    },
   });
+  if (slice.waitReason === 'input')
+    cell.inputRevision = getCommandQueueRevision();
   cell.deliverHooks(ctx);
-  if (slice.completion) await cell.retire();
-  const result = await buildCodeModeResult(
-    ctx,
-    cell,
-    slice,
-    params.max_output_tokens,
-  );
-  // A zero-yield spin on a silent cell must still trip the doom-loop guard.
-  const progressed =
-    yieldMs >= SCRIPT_LIMITS.defaultYieldMs ||
-    slice.output.length > 0 ||
-    slice.images.length > 0;
-  if (!slice.completion && !cancel && progressed) result.repeatNeutral = true;
+  if (slice.completion) {
+    commitDeliveredStore(slice.completion);
+    await cell.retire();
+    // An interrupted call's content is replaced by a cancellation notice.
+    if (ctx.signal.aborted) cell.leaveReceipt('interrupt');
+  }
+  const result = await buildCodeModeResult(ctx, cell, slice, {
+    maxOutputTokens: params.max_output_tokens,
+    yieldMs,
+    cancelReason: cancel ? 'explicit' : 'interrupt',
+  });
+  // A running cell cannot be started twice or polled faster than the minimum
+  // wait, so only calls on a finished or missing cell count as repeats.
+  if (!slice.completion) result.repeatNeutral = true;
   return result;
 }
 
 /**
  * A failed close must not erase the call receipt: child side effects have landed
- * and the report's `changes:` list is how a retry knows which steps to skip.
+ * and the report's `write calls:` list is how a retry knows which steps to skip.
  */
 async function closeScope(
   host: CodeModeHost,
@@ -217,7 +247,12 @@ export const CodeModeTool = defineDeclarativeTool<
       agentId,
       ctx.queryLifecycle,
     );
-    cell.rootToolUseId = ctx.callId;
+    cell.origin = {
+      sessionId,
+      promptId: ctx.promptId,
+      callId: ctx.callId,
+      mode: ctx.agentLoopContext?.toolRegistry.getCodeModeExposure(),
+    };
     cell.start(async (running) => {
       const [
         { ScriptRuntime },
@@ -258,8 +293,11 @@ export const CodeModeTool = defineDeclarativeTool<
             ...host.describeTools(),
             signal: host.signal,
             timeoutMs: SCRIPT_LIMITS.cellTimeoutMs,
-            onOutput: (text) => running.output.push(text),
+            onOutput: (text) => running.print(text),
             onImage: (image) => running.images.push(image),
+            onUsage: (usage) => {
+              running.usage = usage;
+            },
           },
           host,
         );
@@ -279,7 +317,7 @@ export const CodeModeTool = defineDeclarativeTool<
         summary: await closeScope(host, result),
       };
     });
-    return pollCell(ctx, cell, params, false);
+    return pollCell(ctx, cell, identified, params, 'exec');
   },
 });
 
@@ -318,6 +356,12 @@ export const CodeModeWaitTool = defineDeclarativeTool<
           ? `Unknown CodeMode cell. This session/agent has cell ${cell.id}; pass that cell_id instead.`
           : 'Unknown CodeMode cell for this session/agent. Cells do not survive a completed query, session reset or process restart.',
       );
-    return pollCell(ctx, cell, params, params.cancel === true);
+    return pollCell(
+      ctx,
+      cell,
+      identified,
+      params,
+      params.cancel === true ? 'cancel' : 'wait',
+    );
   },
 });

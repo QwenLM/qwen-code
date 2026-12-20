@@ -65,6 +65,15 @@ async function migrateWorktree(
       }),
     );
     if (plan.topics.length === 0) {
+      if (plan.conflicts.length === 0 && plan.acknowledgeReconciled) {
+        await plan.acknowledgeReconciled();
+        const { refreshMemoryInstruction } = await import(
+          '@qwen-code/qwen-code-core/memory/refresh.js'
+        );
+        await refreshMemoryInstruction(config, {
+          logContext: 'worktree migration',
+        });
+      }
       return migrationMessage(
         [t('No project memory changes were proposed.'), ...conflicts].join(
           '\n',
@@ -73,9 +82,11 @@ async function migrateWorktree(
     }
 
     const preview = [
-      t('Source memory directory: {{path}}', {
-        path: sanitizeTerminalLine(plan.source),
-      }),
+      ...plan.sources.map((sourcePath) =>
+        t('Source memory directory: {{path}}', {
+          path: sanitizeTerminalLine(sourcePath),
+        }),
+      ),
       t('Target memory directory: {{path}}', {
         path: sanitizeTerminalLine(plan.target),
       }),

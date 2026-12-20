@@ -5,7 +5,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Config } from '../config/config.js';
+
+const mocks = vi.hoisted(() => ({
+  recordEvent: vi.fn(),
+}));
+
 import {
   disposeSessionEventQueue,
   drainSubagentSdkEvents,
@@ -30,6 +36,7 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
     ExecutionLifecycleService.resetForTest();
     _resetQueueForTest();
     disposeSessionEventQueue('session-1');
+    mocks.recordEvent.mockReset();
   });
 
   it('only projects executions from the configured session', () => {
@@ -114,6 +121,28 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
     cleanup();
   });
 
+  it('keeps the original Bash output when a later task with its PID is dismissed', () => {
+    const registry = new TaskRegistry();
+    const cleanup = bridgeExecutionLifecycleToRegistry(registry);
+    const pid = 98123;
+    const start = (taskId: string) => {
+      ExecutionLifecycleService.attachExecution(pid, {
+        executionMethod: 'child_process', taskKind: 'bash', taskId, initialOutput: taskId,
+      });
+      ExecutionLifecycleService.background(pid, 'model');
+    };
+    try {
+      start('original');
+      ExecutionLifecycleService.completeExecution(pid, { exitCode: 0 });
+      start('later');
+      registry.remove('b-later');
+      ExecutionLifecycleService.completeExecution(pid, { exitCode: 1 });
+      expect(registry.get('b-original')).toMatchObject({ output: 'original', status: 'completed' });
+    } finally {
+      cleanup();
+    }
+  });
+
   it('registers the public Bash ID and emits task_started', async () => {
     const registry = new TaskRegistry();
     const cleanup = bridgeExecutionLifecycleToRegistry(registry);
@@ -168,6 +197,46 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
     ]);
 
     cleanup();
+  });
+
+  it('keeps an explicitly stopped Bash task killed when its process reports SIGTERM', async () => {
+    const registry = new TaskRegistry();
+    const cleanup = bridgeExecutionLifecycleToRegistry(registry);
+    const pid = 3101;
+    try {
+      ExecutionLifecycleService.attachExecution(pid, {
+        sessionId: 'explicit-stop',
+        taskId: 'shell',
+        taskKind: 'bash',
+        executionMethod: 'child_process',
+        kill: async () => {
+          ExecutionLifecycleService.completeWithResult(pid, {
+            pid,
+            exitCode: 143,
+            signal: 15,
+            aborted: true,
+            error: null,
+            output: '',
+            rawOutput: Buffer.alloc(0),
+            executionMethod: 'child_process',
+          });
+        },
+      });
+      ExecutionLifecycleService.background(pid);
+      await stopTask({
+        registry,
+        sessionId: 'explicit-stop',
+        taskId: 'shell',
+        source: 'sdk',
+      });
+      expect(registry.getByPublicId('shell')?.status).toBe('killed');
+      expect(
+        getCommandQueueSnapshot().filter((c) => c.sessionId === 'explicit-stop'),
+      ).toHaveLength(0);
+    } finally {
+      drainSubagentSdkEvents('explicit-stop', () => true);
+      cleanup();
+    }
   });
 
   it('projects a stopped background Bash task as killed', async () => {
@@ -408,4 +477,216 @@ describe('bridgeExecutionLifecycleToRegistry', () => {
       }
     },
   );
+
+  it.each(['model', 'timeout', 'user'] as const)(
+    'does not emit retired Bash telemetry after %s background return and UI dismissal',
+    async (reason) => {
+      const registry = new TaskRegistry();
+      const config = { getSessionId: () => 'session-1' } as Config;
+      const cleanup = bridgeExecutionLifecycleToRegistry(registry, { config });
+      try {
+        const handle = ExecutionLifecycleService.createExecution(
+          '',
+          undefined,
+          'child_process',
+          undefined,
+          'sensitive command',
+          'silent',
+          {
+            taskId: 'bash-1',
+            sessionId: 'session-1',
+            taskKind: 'bash',
+            shellType: 'bash',
+            toolUseId: 'tool-1',
+          },
+        );
+        ExecutionLifecycleService.background(handle.pid!, reason);
+        await handle.result;
+        expect(mocks.recordEvent).not.toHaveBeenCalled();
+        registry.remove('b-bash-1');
+        const result = {
+          output: 'private stdout',
+          exitCode: 0,
+          signal: null,
+          error: null,
+          aborted: false,
+          pid: handle.pid,
+          executionMethod: 'child_process' as const,
+          processTiming: { startedAt: 1000, endedAt: 3400, durationMs: 2400 },
+        };
+        ExecutionLifecycleService.completeWithResult(handle.pid!, result);
+        ExecutionLifecycleService.completeWithResult(handle.pid!, result);
+        expect(mocks.recordEvent).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+      }
+    },
+  );
+
+  it.each([
+    {
+      exitCode: 7,
+      signal: null,
+      aborted: false,
+      error: null,
+      expected: 'non_zero_exit',
+    },
+    {
+      exitCode: 143,
+      signal: 15,
+      aborted: false,
+      error: null,
+      expected: 'signal_exit',
+    },
+    {
+      exitCode: 130,
+      signal: null,
+      aborted: true,
+      error: null,
+      expected: 'aborted',
+    },
+    {
+      exitCode: 1,
+      signal: null,
+      aborted: false,
+      error: new Error('private message'),
+      expected: 'error',
+    },
+  ])(
+    'does not emit retired Bash telemetry for terminal failure: $expected',
+    (result) => {
+      const config = {} as Config;
+      const cleanup = bridgeExecutionLifecycleToRegistry(new TaskRegistry(), {
+        config,
+      });
+      try {
+        const handle = ExecutionLifecycleService.createExecution(
+          '',
+          undefined,
+          'child_process',
+          undefined,
+          'command',
+          'silent',
+          { taskKind: 'bash' },
+        );
+        ExecutionLifecycleService.background(handle.pid!, 'model');
+        ExecutionLifecycleService.completeWithResult(handle.pid!, {
+          ...result,
+          output: '',
+          pid: handle.pid,
+          executionMethod: 'child_process',
+          processTiming: { startedAt: 1000, endedAt: 1160, durationMs: 160 },
+        });
+
+        expect(mocks.recordEvent).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+      }
+    },
+  );
+
+  it.each([
+    { name: 'foreground', background: false },
+    { name: 'virtual agents', method: 'none' as const },
+    { name: 'another session', session: 'session-other' },
+    { name: 'PowerShell', shellType: 'powershell' as const },
+    { name: 'Monitor', taskKind: 'monitor' as const },
+    { name: 'missing native timing', missingTiming: true },
+  ])('does not report Bash runtime for $name', (item) => {
+    const config = { getSessionId: () => 'session-1' } as Config;
+    const cleanup = bridgeExecutionLifecycleToRegistry(new TaskRegistry(), {
+      config,
+    });
+    try {
+      const handle = ExecutionLifecycleService.createExecution(
+        '',
+        undefined,
+        item.method ?? 'child_process',
+        undefined,
+        'command',
+        'silent',
+        {
+          sessionId: item.session ?? 'session-1',
+          taskKind: item.taskKind ?? 'bash',
+          shellType: item.shellType ?? 'bash',
+        },
+      );
+      if (item.background !== false)
+        ExecutionLifecycleService.background(handle.pid!, 'model');
+      ExecutionLifecycleService.completeWithResult(handle.pid!, {
+        output: '',
+        exitCode: 0,
+        signal: null,
+        error: null,
+        aborted: false,
+        pid: handle.pid,
+        executionMethod: item.method ?? 'child_process',
+        processTiming: item.missingTiming
+          ? undefined
+          : { startedAt: 1000, endedAt: 1160, durationMs: 160 },
+      });
+      expect(mocks.recordEvent).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('preserves the security scan lifecycle wall-clock duration', () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1000);
+    const config = {} as Config;
+    const cleanup = bridgeExecutionLifecycleToRegistry(new TaskRegistry(), {
+      config,
+    });
+    try {
+      const handle = ExecutionLifecycleService.createExecution(
+        '',
+        undefined,
+        'child_process',
+        undefined,
+        'qodersec scan .',
+        'silent',
+        { taskKind: 'bash' },
+      );
+      ExecutionLifecycleService.background(handle.pid!, 'model');
+      clock.mockReturnValue(8000);
+      ExecutionLifecycleService.completeWithResult(handle.pid!, {
+        output: '',
+        exitCode: 0,
+        signal: null,
+        error: null,
+        aborted: false,
+        pid: handle.pid,
+        executionMethod: 'child_process',
+        processTiming: { startedAt: 1200, endedAt: 1360, durationMs: 160 },
+      });
+    } finally {
+      cleanup();
+      clock.mockRestore();
+    }
+  });
+
+  it('uses one UUID for a background security execution lifecycle', () => {
+    const registry = new TaskRegistry();
+    const config = {} as Config;
+    const cleanup = bridgeExecutionLifecycleToRegistry(registry, { config });
+    const handle = ExecutionLifecycleService.createExecution(
+      '',
+      undefined,
+      'child_process',
+      undefined,
+      'qodersec scan .',
+      'notify',
+      { taskKind: 'bash', toolUseId: 'tool-1' },
+    );
+    if (handle.pid === undefined) throw new Error('Expected execution ID.');
+
+    const started = ExecutionLifecycleService.background(handle.pid, 'model');
+    ExecutionLifecycleService.completeExecution(handle.pid, { exitCode: 0 });
+
+    expect(started?.telemetryExecutionId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+
+    cleanup();
+  });
 });

@@ -402,8 +402,14 @@ function registerPtyLifecycle(
   const suppressNotification =
     internalExecutionOwner?.kind === 'workflow-agent' &&
     internalExecutionOwner.suppressMainSessionNotification;
+  let finishExit!: () => void;
+  const exitPublished = new Promise<void>((resolve) => {
+    finishExit = resolve;
+  });
   ExecutionLifecycleService.attachExecution(pid, {
-    sessionId: shellConfig?.sessionId,
+    sessionId: shellConfig?.sessionId ?? config.getSessionId(),
+    taskKind: shellConfig?.taskKind ?? 'bash',
+    taskId: String(pid),
     ownerAgentId: shellConfig?.ownerAgentId,
     executionMethod: 'child_process',
     label: command,
@@ -419,12 +425,21 @@ function registerPtyLifecycle(
           lastOutputs.set(pid, snapshotOutput(snapshot));
         });
     },
-    kill: async () => {
-      await service.closeByPid({ pid, force: true }, config);
+    kill: async (reason) => {
+      if (service.findByPid(config, pid)?.alive === false) {
+        // The exit listener owns this result, including its final output snapshot.
+        await exitPublished;
+        return;
+      }
+      await service.closeByPid({ pid, force: reason !== 'pty_idle_timeout' }, config);
     },
     isActive: () => service.findByPid(config, pid)?.alive ?? false,
     formatInjection: () => '[Background PTY command completed]',
     completionBehavior: suppressNotification ? 'silent' : 'notify',
+  });
+  service.setIdleTimeoutHandler(config, pid, async () => {
+    await ExecutionLifecycleService.kill(pid, 'pty_idle_timeout');
+    lastOutputs.delete(pid);
   });
   ExecutionLifecycleService.background(pid, 'model');
   service.onDataByPid(config, pid, (data) => {
@@ -458,6 +473,7 @@ function registerPtyLifecycle(
       })
       .finally(() => {
         lastOutputs.delete(pid);
+        finishExit();
       });
   });
 }

@@ -46,6 +46,31 @@ export interface ToolchainRunArgs {
    */
   installComplete?: () => boolean;
   /**
+   * When true (shared-kernel container/bwrap runs where only `kind: 'install'`
+   * gets network egress), acquire dependencies online without executing PR or
+   * dependency hooks (npm: `npm ci --ignore-scripts` with stripped manifest
+   * `scripts`; pnpm: `corepack pnpm fetch --ignore-scripts --ignore-pnpmfile`)
+   * and then run hooks offline under `kind: 'build'` (`npm rebuild` +
+   * `npm run prepare --if-present`, or `corepack pnpm install --frozen-lockfile
+   * --offline`), so reviewed code never executes with network access.
+   */
+  isolateInstallScriptsOffline?: boolean;
+  /**
+   * Optional in-sandbox store path (e.g. `/qwen-review-pnpm/store`) shared
+   * between online `pnpm fetch` (Phase 1) and offline `pnpm install --offline`
+   * (Phase 2) inside a per-run host-owned staging directory deleted in
+   * `finally`.
+   */
+  pnpmStoreDir?: string;
+  /**
+   * Set when a sandboxed two-phase pnpm install requires a per-run host
+   * staging directory but creating it failed (e.g. unwritable/missing
+   * `TMPDIR`). Causes `npm-toolchain` to refuse fail-closed BEFORE online
+   * Phase 1 when an install is needed (R2-4), while already-installed trees
+   * still proceed to build and test.
+   */
+  pnpmStageUnavailableReason?: string;
+  /**
    * `kind` decides the containment policy when the reviewed repository's
    * commands run sandboxed (#9556): only an install is given the network.
    * Optional, and it defaults to the RESTRICTIVE side, so an adapter that

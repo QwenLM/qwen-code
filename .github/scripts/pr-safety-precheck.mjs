@@ -69,6 +69,7 @@ const PROTECTED_FILE_NAMES = new Set([
   'copilot-instructions.md',
   'eslint.legacy-filenames.mjs',
   'eslint.legacy-core-barrel-imports.mjs',
+  '.oxlintrc.json',
 ]);
 // Mirror autoMode's settings variant glob, not just the default filename.
 const PROTECTED_SETTINGS_PATH = /(?:^|\/)\.qwen\/settings(?:\.[^/]+)?\.json$/;

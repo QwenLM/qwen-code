@@ -45,7 +45,10 @@ export function dismissTask(
     if (task.type === 'local_bash') {
       // The lifecycle owns the terminal transition. A failed stop must remain
       // visible and retryable instead of being dismissed as already killed.
-      void ExecutionLifecycleService.kill(task.executionId).catch(
+      const stopping = task.kind === 'monitor'
+        ? ExecutionLifecycleService.kill(task.executionId)
+        : ExecutionLifecycleService.stopShellForUser(task.executionId);
+      void stopping.catch(
         (error: unknown) => {
           addInfoMessage?.(`Could not stop task: ${String(error)}`);
         },

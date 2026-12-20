@@ -43,7 +43,9 @@ export interface UseNextActionSuggestionsReturn {
   /**
    * Undo the most recent accept: if the buffer still holds exactly the
    * accepted suggestion text, clear it so the suggestions become visible
-   * again. Returns true when a revert happened.
+   * again. Reports 'reverted' as this accept's terminal event and drops the
+   * index's resolution so a later re-accept reports anew. Returns true when
+   * a revert happened.
    */
   revertAccept: () => boolean;
   /**
@@ -62,7 +64,7 @@ export interface UseNextActionSuggestionsReturn {
    * match the accepted text.
    */
   resolveFailedSubmission: (restoredText: string | null) => void;
-  clear: () => void;
+  clear: (action?: 'dismissed' | 'ignored', reason?: string) => void;
   recordSubmission: (submittedText: string) => void;
 }
 
@@ -70,7 +72,9 @@ const MAX_SUGGESTIONS = 1;
 
 interface TrackedSuggestionSet {
   signature: string;
+
   items: NextActionSuggestion[];
+  /** Live accept vs already-resolved, per reported suggestion index. */
 }
 
 /**
@@ -84,7 +88,8 @@ interface TrackedSuggestionSet {
  *               buffer clear before onSubmit must not count as a user
  *               edit. A failed submit resolves back to armed, success to
  *               idle.
- * - pending:    the buffer deviated through a user edit, or a failed
+ * - pending:    the accept record is kept only for submission telemetry —
+ *               the buffer deviated through a user edit, or a failed
  *               submit restored non-accepted text / kept the user's own
  *               draft. Never re-armable.
  */
@@ -99,9 +104,7 @@ type AcceptState =
 const IDLE_ACCEPT_STATE: AcceptState = { phase: 'idle' };
 
 function getAcceptedItem(state: AcceptState): NextActionSuggestion | undefined {
-  return state.phase === 'idle'
-    ? undefined
-    : state.tracked.items[state.index];
+  return state.phase === 'idle' ? undefined : state.tracked.items[state.index];
 }
 
 type AcceptEvent =
@@ -173,13 +176,11 @@ const SECURITY_L3_RE =
   /(?:\bL3\b.{0,24}(?:review|scan|security|审查|扫描|安全)|(?:review|scan|security|审查|扫描|安全).{0,24}\bL3\b|deep\s+(?:review|scan)|深度(?:审查|扫描|检查))/iu;
 const SECURITY_PROJECT_FILE_RE =
   /(?:\bL4\b.{0,24}(?:scan|security|扫描|安全)|(?:scan|security|扫描|安全).{0,24}\bL4\b|project\s*\/\s*file\s+scan|(?:scan|security).{0,24}(?:whole|entire)\s+(?:repository|repo)|(?:whole|entire)\s+(?:repository|repo).{0,24}(?:scan|security)|(?:扫描|检查|安全).{0,8}(?:全|整个)(?:项目|仓库|代码库)|全(?:项目|仓库|代码库).{0,8}(?:扫描|检查|安全)|整个(?:项目|仓库|代码库).{0,8}(?:扫描|检查|安全)|(?:项目|仓库|代码库|文件|路径).{0,8}(?:扫描|检查))/iu;
-const SECURITY_CATEGORY_RE =
-  /(?:security|vulnerab|安全|漏洞)/iu;
+const SECURITY_CATEGORY_RE = /(?:security|vulnerab|安全|漏洞)/iu;
 
-export function classifyNextActionSuggestion(text: string): Pick<
-  NextActionSuggestion,
-  'category' | 'securityMode'
-> {
+export function classifyNextActionSuggestion(
+  text: string,
+): Pick<NextActionSuggestion, 'category' | 'securityMode'> {
   if (SECURITY_L2_RE.test(text)) {
     return { category: 'security_scan', securityMode: 'L2' };
   }
@@ -265,52 +266,74 @@ export function useNextActionSuggestions({
     dispatchAcceptEvent({ type: 'buffer_changed', text: buffer.text });
   }, [buffer.text, dispatchAcceptEvent]);
 
-  // Close a still-open accept record without a submission (set replaced,
-  // dismissed, another accept, or session end).
-  const abandonAcceptedSuggestion = useCallback(() => {
-    if (acceptStateRef.current.phase === 'idle') return;
-    dispatchAcceptEvent({ type: 'accept_abandoned' });
-  }, [dispatchAcceptEvent]);
+  // Close a still-open accept record without a submission (terminal
+  // 'abandoned'; the other terminals are 'submitted_after_accept' and
+  // 'reverted'). The index stays resolved so set-level dismiss/ignore
+  // skips it, but is no longer 'accepted' so a later re-accept reports
+  // anew and accepted/terminal counts stay balanced.
+  const resolveAcceptedSuggestion = useCallback(
+    (reason: string) => {
+      const state = acceptStateRef.current;
+      if (state.phase === 'idle') return;
+
+      dispatchAcceptEvent({ type: 'accept_abandoned' });
+    },
+    [dispatchAcceptEvent],
+  );
 
   useEffect(() => {
     const nextSignature = modelSuggestionSet?.signature;
     const tracked = trackedSetRef.current;
     if (tracked && nextSignature !== tracked.signature) {
-      abandonAcceptedSuggestion();
+      resolveAcceptedSuggestion('suggestion_replaced');
+
       trackedSetRef.current = null;
     }
 
-    if (!isVisible || !modelSuggestionSet) return;
+    if (!isVisible || !modelSuggestionSet || !modelSuggestions) return;
     if (trackedSetRef.current?.signature === modelSuggestionSet.signature) {
       return;
     }
 
-    trackedSetRef.current = {
+    const nextTracked = {
       signature: modelSuggestionSet.signature,
+
       items: modelSuggestionSet.items,
     };
+    trackedSetRef.current = nextTracked;
   }, [
     isVisible,
     modelSuggestionSet,
-    abandonAcceptedSuggestion,
+    modelSuggestions,
+
+    resolveAcceptedSuggestion,
   ]);
 
-  // An accept still open when the hook unmounts is discarded.
+  // An accept still open when the hook unmounts ends the funnel as
+  // abandoned (mirrors the session-end semantics from telemetry).
   useEffect(
     () => () => {
-      abandonAcceptedSuggestion();
+      resolveAcceptedSuggestion('session_ended');
     },
-    [abandonAcceptedSuggestion],
+    [resolveAcceptedSuggestion],
   );
 
-  const clear = useCallback(() => {
-    if (modelSuggestionSet) {
-      // clear() 的调用点都由 isVisible（空 buffer）守卫，与持有已接受文本的
-      // 'armed' 互斥，所以此处只需收尾仍开启的 accept 记录。
-      abandonAcceptedSuggestion();
-      setSuppressedSignature(modelSuggestionSet.signature);
-    }
-  }, [modelSuggestionSet, abandonAcceptedSuggestion]);
+  const clear = useCallback(
+    (
+      action: 'dismissed' | 'ignored' = 'dismissed',
+      reason = action === 'dismissed' ? 'explicit_dismissal' : 'not_selected',
+    ) => {
+      if (modelSuggestionSet) {
+        // No accept-state event beyond the abandon below: clear() call sites
+        // are guarded by isVisible (empty buffer), which is mutually
+        // exclusive with 'armed' (buffer holds the non-empty accepted text).
+        resolveAcceptedSuggestion(reason);
+
+        setSuppressedSignature(modelSuggestionSet.signature);
+      }
+    },
+    [modelSuggestionSet, resolveAcceptedSuggestion],
+  );
 
   const accept = useCallback(
     (index: number): boolean => {
@@ -322,17 +345,24 @@ export function useNextActionSuggestions({
         return false;
       }
       let tracked = trackedSetRef.current;
-      if (!tracked) {
+      if (!tracked && modelSuggestions) {
         tracked = {
           signature: modelSuggestionSet.signature,
+
           items: modelSuggestionSet.items,
         };
         trackedSetRef.current = tracked;
       }
-      // An earlier accept still open (e.g. edited into pending, then the
-      // buffer emptied) ends as abandoned before the new accept opens.
-      abandonAcceptedSuggestion();
-      dispatchAcceptEvent({ type: 'accepted', tracked, index });
+      if (tracked) {
+        // An earlier accept still open (e.g. edited into pending, then the
+        // buffer emptied) ends as abandoned before the new accept opens.
+        resolveAcceptedSuggestion('another_suggestion_accepted');
+        // Report 'accepted' unless this index is already accepted (e.g. the
+        // same suggestion re-accepted after a revert), so choosing a
+        // different suggestion after a revert still reports its acceptance.
+
+        dispatchAcceptEvent({ type: 'accepted', tracked, index });
+      }
       // No suppression on accept: visibility is gated by the non-empty
       // buffer, so deleting the inserted text brings the suggestions back.
       buffer.setText(suggestion.text);
@@ -343,7 +373,9 @@ export function useNextActionSuggestions({
       dispatchAcceptEvent,
       isVisible,
       modelSuggestionSet,
-      abandonAcceptedSuggestion,
+      modelSuggestions,
+
+      resolveAcceptedSuggestion,
     ],
   );
 
@@ -356,6 +388,12 @@ export function useNextActionSuggestions({
     if (!acceptedItem || buffer.text !== acceptedItem.text) {
       return false;
     }
+    // 'reverted' is this accept's terminal event — the others being
+    // 'submitted_after_accept' and 'accepted_abandoned' — so downstream
+    // counts adoptions by terminal, never by 'accepted' alone: the same
+    // index may legitimately report 'accepted' again after this revert,
+    // which is exactly what dropping the resolution below enables.
+
     dispatchAcceptEvent({ type: 'reverted' });
     buffer.setText('');
     return true;
@@ -373,9 +411,8 @@ export function useNextActionSuggestions({
   );
 
   const recordSubmission = useCallback(
-    (_submittedText: string) => {
-      dispatchAcceptEvent({ type: 'submission_recorded' });
-    },
+    (_submittedText: string) =>
+      dispatchAcceptEvent({ type: 'submission_recorded' }),
     [dispatchAcceptEvent],
   );
 

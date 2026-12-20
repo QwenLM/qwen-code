@@ -104,9 +104,12 @@ CI if daemon runtime code leaked back into the emitted managed-host bundle.
     `McpStatusMessage` and `TasksStatusMessage`.
   - `SystemMessage.tsx`: reads `useDaemonStatusCards()` without importing
     `McpStatusMessage` or `TasksStatusMessage`.
-  - Provided by `App.tsx`, `ChatPane.tsx`, and `WebShellTranscript.tsx`
-    (keeping headless `DaemonWorkspaceProvider` free of UI imports while
-    preserving offline transcript rendering).
+  - Provided by `App.tsx` and `ChatPane.tsx` (`DAEMON_STATUS_CARD_RENDERERS`),
+    and by `WebShellTranscript.tsx` (`TRANSCRIPT_STATUS_CARD_RENDERERS`, the
+    provider-free snapshot renderers added by
+    [transcript-status-snapshots](transcript-status-snapshots.md)) — keeping
+    headless `DaemonWorkspaceProvider` free of UI imports while preserving
+    offline transcript rendering.
 - **Shared workspace runtime context (−2 edges):**
   - `utils/workspace-context.ts`: neutral `WorkspaceRuntimeContext` and
     `useOptionalWorkspaceRuntime()` shared as `DaemonWorkspaceContext` inside

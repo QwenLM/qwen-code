@@ -51,16 +51,15 @@ import {
 } from '@qwen-code/core';
 import type { LoadedSettings } from './settings.js';
 import { type MergedSettings, saveModelChange } from './settings.js';
-import { resolvePath } from '../utils/resolvePath.js';
+import { resolveAdditionalDirectories } from '../utils/resolvePath.js';
 import { isWorkspaceTrusted } from './trustedFolders.js';
-import { McpServerEnablementManager } from './mcp/mcpServerEnablement.js';
 import {
   getProjectMcpServerNames,
   filterMcpServersByApproval,
-} from './mcp/projectMcpApproval.js';
+} from '@qwen-code/core';
 import { isExternalImportApprovedForProject } from './externalImportApproval.js';
-import type { ProjectMcpConfigValidator } from './mcp/projectMcpJson.js';
-import { loadProjectMcpJson } from './mcp/projectMcpJson.js';
+import type { ProjectMcpConfigValidator } from '@qwen-code/core';
+import { loadProjectMcpJson } from '@qwen-code/core';
 import { loadSessionPluginRuntime } from '@qwen-code/core/plugin-management';
 import { createSettingsContentValidator } from './settingsContentValidator.js';
 import {
@@ -73,9 +72,14 @@ import {
   resolveProxyFromSettings,
 } from '../utils/proxySettings.js';
 import { getHeadlessPermissionPromptMode } from '../utils/headlessPermissionPrompt.js';
+
 import { getTrimmedEnv } from './cliEnvironment.js';
 import { isMultiSessionHost } from '../startup/determineStartupMode.js';
 import { isPlanModeRequest } from '../session/permissionMode.js';
+import {
+  getSkillOverrideLayers,
+  resolveLoadSkillsFromAgentsDirectory,
+} from '../utils/skillSettingsContext.js';
 
 export const ENV_MCP_CONFIG = `${BRAND_ENV_PREFIX}MCP_CONFIG`;
 export const ENV_MCP_LAZY = `${BRAND_FIXED_ENV_PREFIX}MCP_LAZY`;
@@ -409,23 +413,6 @@ function resolveSettingsBackedMcpServers(
   };
 }
 
-function resolveLoadSkillsFromAgentsDirectory(loaded: LoadedSettings): boolean {
-  // Read explicit sources: the merged schema default cannot distinguish an
-  // SDK opt-in from omission. Both modes use the same source precedence.
-  const scopes = [
-    loaded.flag.settings,
-    loaded.isTrusted ? loaded.local.settings : undefined,
-    loaded.project.settings,
-    loaded.user.settings,
-  ];
-
-  for (const scope of scopes) {
-    const value = scope?.skills?.loadFromAgentsDirectory;
-    if (typeof value === 'boolean') return value;
-  }
-  return !isSDKMode();
-}
-
 export interface LoadCliConfigOptions {
   pluginManagerFactory?: import('@qwen-code/core').PluginManagerFactory;
   managedResourcesProvider?: import('@qwen-code/core').ManagedResourcesProvider;
@@ -469,7 +456,7 @@ export interface LoadCliConfigOptions {
   customProviderManager?: import('@qwen-code/core').CustomProviderManager;
   builtinPlugins?: import('@qwen-code/core').BuiltinPluginContributions;
   builtinPluginsInitialization?: Promise<unknown>;
-  /** 接收启动阶段记录，写入会话阶段日志。 */
+  /** Promotes existing startup steps into telemetry; session paths opt in. */
   startupPhaseObserver?: StartupPhaseObserver;
 }
 
@@ -721,6 +708,8 @@ export async function loadCliConfig(
   loadedSettings.attachSettingsService(settingsService, {
     bindFileSources: !useHostConfig,
   });
+  const readSkillOverrideLayers = () => getSkillOverrideLayers(loadedSettings);
+  const skillOverrideLayers = readSkillOverrideLayers();
   const settings = loadedSettings.merged;
   const {
     cwd = options.scope === 'host' ? homedir() : process.cwd(),
@@ -787,6 +776,7 @@ export async function loadCliConfig(
       proxy,
       model: argv.model ?? '',
       fakeResponses: argv.fakeResponses,
+      usageStatisticsEnabled: settings.privacy?.usageStatisticsEnabled,
       enableAgents: false,
       allowedAgentSources: ['user'],
       settingSources: ['user'],
@@ -838,18 +828,11 @@ export async function loadCliConfig(
     ...settings.context?.fileFiltering,
   };
 
-  // Resolve extra workspace directories from the supported trust inputs.
-  // resolvePath only expands ~/ and normalizes; anchor relative values to the
-  // session cwd so they can match the absolute paths tools resolve.
-  const resolveTrustDir = (dir: string): string => {
-    const expanded = resolvePath(dir);
-    return path.isAbsolute(expanded) ? expanded : path.resolve(cwd, expanded);
-  };
-  const includeDirectories = (argv.addDir || [])
-    .map(resolveTrustDir)
-    .concat(
-      (settings.permissions?.additionalDirectories || []).map(resolveTrustDir),
-    );
+  const includeDirectories = resolveAdditionalDirectories(
+    cwd,
+    argv.addDir,
+    settings.permissions?.additionalDirectories,
+  );
 
   const pluginsDone = startupStep('plugins_load');
   const sessionPlugins = await loadSessionPluginRuntime(loadedSettings, {
@@ -998,11 +981,6 @@ export async function loadCliConfig(
     argv.alternateBuffer !== undefined
       ? argv.alternateBuffer
       : (settings.ui?.useAlternateBuffer ?? false);
-
-  // Create MCP enablement manager and callbacks
-  const mcpEnablementManager = McpServerEnablementManager.getInstance();
-  const mcpEnablementCallbacks =
-    mcpEnablementManager.getEnablementCallbacks(loadedSettings);
 
   const mcpServerCommand = settings.mcp?.serverCommand;
   const mcpLazyLoadFromEnvironment = process.env[ENV_MCP_LAZY] === '1';
@@ -1192,7 +1170,6 @@ export async function loadCliConfig(
       : mcpLazyLoadFromSettings
         ? settings.mcp?.lazyLoad === true
         : true,
-    mcpEnablementCallbacks,
     allowedMcpServers: argv.allowedMcpServerNames ?? settings.mcp?.allowed,
     blockedMcpServers: argv.allowedMcpServerNames
       ? undefined
@@ -1210,11 +1187,11 @@ export async function loadCliConfig(
     permissionModeFlag: argv.permissionMode,
     allowedTools: allowedToolsCli,
     disallowedTools: disallowedToolsCli,
-    usageStatisticsEnabled: settings.privacy?.usageStatisticsEnabled,
     accessibility: {
       ...settings.ui?.accessibility,
       screenReader,
     },
+    usageStatisticsEnabled: settings.privacy?.usageStatisticsEnabled,
     fileFiltering,
     fileCheckpointing: settings.general?.fileCheckpointing?.enabled,
     proxy,
@@ -1264,9 +1241,9 @@ export async function loadCliConfig(
       resolveLoadSkillsFromAgentsDirectory(loadedSettings),
     disableBuiltinSkills: argv.disableBuiltinSkills,
     enableBuiltinSkills: argv.enableBuiltinSkills,
-    disabledSkills: settings.skills?.disabled,
+    skillOverrideLayers,
+    readSkillOverrideLayers,
     disableSkillShellExecution: settings.skills?.disableShellExecution,
-    skillVisibilityOverrides: settings.skillOverrides,
     skillListingMaxDescChars: settings.skillListingMaxDescChars,
     skillListingBudgetFraction: settings.skillListingBudgetFraction,
     dream: settings.dream,
@@ -1317,7 +1294,6 @@ export async function loadCliConfig(
     onReload: async () => {
       const refreshedSettings = loadedSettings;
       return {
-        disabledSkills: refreshedSettings.merged.skills.disabled,
         agents: refreshedSettings.merged.agents,
         // Hook definitions from each source, matching the shape used at
         // initial config construction in the TUI entry module. Use `?? {}` so that
@@ -1330,7 +1306,7 @@ export async function loadCliConfig(
         flagHooks: refreshedSettings.flag.settings.hooks ?? {},
       };
     },
-    onManualSettingsReload: () => loadedSettings.reload(),
+    onManualSettingsReload: loadedSettings.reload.bind(loadedSettings),
     isExternalImportApproved: () =>
       isExternalImportApprovedForProject(cwd, settings.security),
     customProviderSettings:
@@ -1379,7 +1355,7 @@ export async function loadCliConfig(
   if (isPlanModeRequest(startupModeRequest) && !isPlainHeadless) {
     if (config.isPlanEnabled()) {
       config.planStateManager.enter();
-      config.notifyPlanStateChanged();
+      config.notifyPlanStateChanged('startup_flag');
       runLogger.log('Started in plan mode (permission mode = default).');
     } else {
       runLogger.warn(

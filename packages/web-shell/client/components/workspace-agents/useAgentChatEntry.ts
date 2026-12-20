@@ -36,10 +36,11 @@ const ROSTER_TTL_MS = 5_000;
  * not; a token followed by `/` is a path, not a mention.
  */
 export function mentionTokens(text: string): string[] {
-  const pattern = /(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
+  const pattern =
+    /@session:(?:\\(?:\s@?|[\s\S])|[^\\@,\s;!?()[\]{}])+|(?<![A-Za-z0-9_.])@([\p{L}\p{N}][\p{L}\p{N}_-]{0,47})/gu;
   return [...text.matchAll(pattern)]
     .filter((match) => text[(match.index ?? 0) + match[0].length] !== '/')
-    .map((match) => match[1].toLowerCase());
+    .flatMap((match) => (match[1] ? [match[1].toLowerCase()] : []));
 }
 
 /**
@@ -164,6 +165,30 @@ export function recordedAgentMentionTexts(
   return texts;
 }
 
+/**
+ * Cached mention-text key for a raw transcript-store subscription. Mentions
+ * live on user blocks, so a streamed assistant delta (which clones only that
+ * assistant block) reuses the previous key instead of re-parsing every meta.
+ */
+export function createRecordedMentionTextsKeySelector(): (
+  blocks: readonly DaemonTranscriptBlock[],
+) => string {
+  let cachedUsers: readonly DaemonTranscriptBlock[] = [];
+  let cachedKey = '[]';
+  return (blocks) => {
+    const users = blocks.filter((block) => block.kind === 'user');
+    if (
+      users.length === cachedUsers.length &&
+      users.every((block, index) => block === cachedUsers[index])
+    ) {
+      return cachedKey;
+    }
+    cachedUsers = users;
+    cachedKey = JSON.stringify(recordedAgentMentionTexts(users));
+    return cachedKey;
+  };
+}
+
 function countMentionText(texts: readonly string[], text: string): number {
   const wanted = text.trim();
   return texts.reduce(
@@ -197,6 +222,7 @@ export function useAgentChatEntry({
   sessionApiFor,
   ensureSession,
   onSubmit,
+  onMentionAccepted,
   onError,
   onCreateAgent,
   sessionId,
@@ -224,6 +250,7 @@ export function useAgentChatEntry({
     AgentMentionSession | string | { paused: true } | undefined
   >;
   onSubmit: Submit;
+  onMentionAccepted?: (sessionId: string) => void;
   onError: (message: string) => void;
   /** Offered as the picker's last item: open the New agent page. */
   onCreateAgent?: () => void;
@@ -542,6 +569,7 @@ export function useAgentChatEntry({
             clientMessageId,
           });
           unsettledMention.current = undefined;
+          onMentionAccepted?.(targetSessionId);
           commit?.();
           // ...unless a main-model turn is running: the record waits for it
           // to settle, and the message is shown as pending until it lands.
@@ -584,6 +612,7 @@ export function useAgentChatEntry({
       token,
       client,
       onSubmit,
+      onMentionAccepted,
       listAgents,
       listSquads,
       t,

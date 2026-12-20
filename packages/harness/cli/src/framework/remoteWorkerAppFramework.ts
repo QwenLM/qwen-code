@@ -215,7 +215,7 @@ export class RemoteWorkerAppFramework extends AppFramework {
       create: async () => {
         const registry = new AppPluginRegistry(this.createAppPlugins(), {
           signal: this.signal,
-          mode: 'headless',
+          mode: 'remoteWorker',
           localSession: this.isLocalSession(),
           getLaunchSetting: (section) =>
             (

@@ -10,7 +10,7 @@ import type {
   AiTitleOrigin,
   AskPrompt,
   PermissionMode,
-  PermissionModeChangeContext,
+  PermissionModeChangeTelemetryContext,
   ReasoningEffortLevel,
   SerializableConfirmationDetails,
   ThoughtSummary,
@@ -110,6 +110,12 @@ export type SessionUpdate =
   | { type: 'delivery'; source: SessionMessageSource };
 
 /** Operations and observations for a conversation; this interface creates no executor. */
+/** setModel 选项：落盘范围与调用取消信号。 */
+export interface SessionSetModelOptions {
+  sessionOnly?: boolean;
+  signal?: AbortSignal;
+}
+
 export interface SessionHandle extends SessionPort {
   getState(): SessionState;
   observeUpdates(listener: (update: SessionUpdate) => void): () => void;
@@ -128,7 +134,7 @@ export interface SessionHandle extends SessionPort {
     effort?: ReasoningEffortLevel,
     contextWindow?: number,
     /** Native callers preserve Config's selection scope and save result. */
-    options?: { sessionOnly?: boolean },
+    options?: SessionSetModelOptions,
   ): Promise<boolean | void>;
   setContextWindow(contextWindow?: number): Promise<void>;
   applySettings(
@@ -138,7 +144,7 @@ export interface SessionHandle extends SessionPort {
   /** Native validation can throw synchronously so shortcuts can choose a fallback. */
   setPermissionMode(
     mode: PermissionMode,
-    context?: PermissionModeChangeContext,
+    context?: PermissionModeChangeTelemetryContext,
   ): Promise<void>;
   setTitle(title: string): Promise<void>;
   refreshModels(): Promise<SessionModelInfo[]>;

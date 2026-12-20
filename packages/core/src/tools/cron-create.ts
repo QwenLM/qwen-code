@@ -2,6 +2,7 @@
  * cron_create tool — creates a new cron job (in-session or durable).
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationOutcome,
@@ -315,7 +316,11 @@ class CronCreateInvocation extends BaseToolInvocation<
           : `Scheduled one-shot task ${job.id} (${job.cronExpr}). ${where}. ` +
             'It will fire once then auto-delete.') + gateNote;
 
-      return { llmContent, returnDisplay };
+      return {
+        ...codeModeFields(() => ({ id: job.id })),
+        llmContent,
+        returnDisplay,
+      };
     } catch (error) {
       const message = getErrorMessage(error);
       return {
@@ -331,6 +336,8 @@ export class CronCreateTool extends BaseDeclarativeTool<
   CronCreateParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature =
+    'id?: string; truncated?: boolean';
   static readonly Name = ToolNames.CRON_CREATE;
 
   constructor(private config: Config) {

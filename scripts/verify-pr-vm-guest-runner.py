@@ -10,7 +10,8 @@ Drives the 7-step guest contract end-to-end using `verify-pr-vm-guest-vsock.py`:
      `entropy.hex` from `manifest.entropyHex`.
   2. Mix host-supplied entropy into /dev/urandom (or configured urandom target)
      and require the write to succeed fail-closed.
-  3. Inspect guest isolation invariants (loopback-only NICs, no virtiofs/9p);
+  3. Inspect guest isolation invariants (no non-loopback NICs other than
+     inactive exact-ARPHRD kernel tunnel fallbacks, no virtiofs/9p);
      unreadable sysfs/procfs paths fail closed.
   4. Materialize an isolated git workspace from round.bundle and assert exact
      baseRefOid / headRefOid presence (or verify the bundle header when
@@ -50,6 +51,7 @@ DEFAULT_CID = 2
 DEFAULT_COLLECTOR_PORT = 52
 DEFAULT_INPUT_PORT = 53
 DEFAULT_MODEL_PORT = 54
+DEFAULT_DEP_PORT = 55
 # Linux AF_VSOCK uses 32-bit unsigned ports (excluding 0 and VMADDR_PORT_ANY 0xffffffff).
 MAX_VSOCK_PORT = 0xFFFFFFFE
 # Fits inside verify-pr-vm-collector's 45s default accept window with 15s
@@ -119,6 +121,55 @@ def inject_entropy(entropy_hex, urandom_path="/dev/urandom"):
     return {"bytes": len(raw), "written": written, "error": error_message}
 
 
+# Exact name -> ARPHRD mapping for built-in non-Ethernet L3 kernel tunnel
+# fallback devices (Linux include/uapi/linux/if_arp.h), including L3 GRE
+# fallbacks (`gre0` = ARPHRD_IPGRE 778, `ip6gre0` = ARPHRD_IP6GRE 823).
+# L2 Ethernet-typed GRETAP/ERSPAN devices (`gretap0`/`erspan0`, ARPHRD_ETHER=1)
+# and generic tun/tap/WireGuard interfaces (ARPHRD_NONE=65534) are excluded.
+KERNEL_TUNNEL_FALLBACK_ARPHRD = {
+    "sit0": 776,  # ARPHRD_SIT
+    "tunl0": 768,  # ARPHRD_TUNNEL
+    "ip6tnl0": 769,  # ARPHRD_TUNNEL6
+    "gre0": 778,  # ARPHRD_IPGRE
+    "ip6gre0": 823,  # ARPHRD_IP6GRE
+    "ip_vti0": 768,  # ARPHRD_TUNNEL
+    "ip6_vti0": 769,  # ARPHRD_TUNNEL6
+}
+
+
+def _is_inactive_kernel_tunnel_placeholder(sys_net_dir, iface):
+    """Returns True only for built-in non-Ethernet L3 kernel tunnel fallback
+    devices (e.g. sit0 on Linux 6.12 VZ kernels) that have no backing hardware
+    `device` entry (verified fail-closed via lstat), are administratively DOWN
+    (IFF_UP == 0), and match their exact expected ARPHRD type."""
+    expected_arphrd = KERNEL_TUNNEL_FALLBACK_ARPHRD.get(iface)
+    if expected_arphrd is None:
+        return False
+    iface_dir = os.path.join(sys_net_dir, iface)
+    try:
+        os.lstat(os.path.join(iface_dir, "device"))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    else:
+        return False
+    flags_path = os.path.join(iface_dir, "flags")
+    type_path = os.path.join(iface_dir, "type")
+    try:
+        with open(flags_path, "r", encoding="utf-8") as fp:
+            flags = int(fp.read().strip(), 16)
+        with open(type_path, "r", encoding="utf-8") as fp:
+            arp_type = int(fp.read().strip(), 10)
+    except (OSError, ValueError):
+        return False
+    if (flags & 0x1) != 0:
+        return False
+    if arp_type != expected_arphrd:
+        return False
+    return True
+
+
 def inspect_guest_isolation(sys_net_dir="/sys/class/net", proc_mounts="/proc/mounts"):
     net_inspected = False
     interfaces = []
@@ -128,7 +179,15 @@ def inspect_guest_isolation(sys_net_dir="/sys/class/net", proc_mounts="/proc/mou
             net_inspected = True
         except OSError:
             net_inspected = False
-    non_loopback = [iface for iface in interfaces if iface != "lo"]
+    ignored_tunnels = []
+    non_loopback = []
+    for iface in interfaces:
+        if iface == "lo":
+            continue
+        if _is_inactive_kernel_tunnel_placeholder(sys_net_dir, iface):
+            ignored_tunnels.append(iface)
+            continue
+        non_loopback.append(iface)
     no_nic = net_inspected and len(non_loopback) == 0
 
     mounts_inspected = False
@@ -148,6 +207,7 @@ def inspect_guest_isolation(sys_net_dir="/sys/class/net", proc_mounts="/proc/mou
         "mountsInspected": mounts_inspected,
         "interfaces": interfaces,
         "nonLoopbackInterfaces": non_loopback,
+        "ignoredInactiveKernelTunnels": ignored_tunnels,
         "noNic": no_nic,
         "sharedMounts": shared_mounts,
         "hasDirectoryShare": (not mounts_inspected) or len(shared_mounts) > 0,
@@ -309,10 +369,11 @@ def materialize_bundle(bundle_path, repo_dir, base_oid, head_oid):
         "LC_ALL": "C.UTF-8",
     }
 
-    def run_git(args):
+    def run_git(args, stdin_text=None):
         res = subprocess.run(
             ["git", "-C", str(repo_dir), *args],
             env=git_env,
+            input=stdin_text,
             text=True,
             capture_output=True,
             timeout=120,
@@ -325,6 +386,34 @@ def materialize_bundle(bundle_path, repo_dir, base_oid, head_oid):
 
     run_git(["init", "-q"])
     run_git(["bundle", "unbundle", str(bundle_path)])
+    all_objs = run_git(
+        ["cat-file", "--batch-all-objects", "--batch-check=%(objecttype) %(objectname)"]
+    )
+    commit_oids = {
+        parts[1]
+        for line in all_objs.splitlines()
+        for parts in [line.split()]
+        if len(parts) == 2 and parts[0] == "commit" and OID_RE.fullmatch(parts[1])
+    }
+    if commit_oids:
+        parent_lines = run_git(
+            ["log", "--no-walk=unsorted", "--stdin", "--format=%H %P"],
+            stdin_text="\n".join(sorted(commit_oids)) + "\n",
+        )
+        shallow_roots = []
+        for line in parent_lines.splitlines():
+            parts = line.split()
+            if not parts:
+                continue
+            oid, parents = parts[0], parts[1:]
+            if any(p not in commit_oids for p in parents):
+                shallow_roots.append(oid)
+        if shallow_roots:
+            shallow_path = repo_dir / ".git" / "shallow"
+            shallow_path.write_text(
+                "\n".join(sorted(set(shallow_roots))) + "\n", encoding="utf-8"
+            )
+            os.chmod(shallow_path, 0o644)
     resolved_base = run_git(["rev-parse", "--verify", f"{base_oid}^{{commit}}"])
     resolved_head = run_git(["rev-parse", "--verify", f"{head_oid}^{{commit}}"])
     if resolved_base != base_oid or resolved_head != head_oid:
@@ -369,6 +458,7 @@ def write_runtime_log(
     bridge_url,
     model_probe_status,
     checks,
+    dep_gateway_health=None,
 ):
     os.makedirs(artifacts_dir, mode=0o700, exist_ok=True)
     logs_dir = Path(artifacts_dir) / "logs"
@@ -388,6 +478,8 @@ def write_runtime_log(
         "entropy": entropy_status,
         "materialized": materialized,
         "hasModelProxy": manifest["modelProxy"] is not None,
+        "hasDepGateway": manifest.get("depGateway") is not None,
+        "depGatewayHealth": dep_gateway_health,
         "bridgeUrl": bridge_url,
         "modelProbeStatus": model_probe_status,
         "checks": checks,
@@ -569,7 +661,7 @@ def _validate_runtime_args(args):
         val = getattr(args, name)
         if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
             raise RuntimeError(f"invalid --{name.replace('_', '-')}: expected positive integer")
-    for name in ("collector_port", "input_port", "model_port"):
+    for name in ("collector_port", "input_port", "model_port", "dep_port"):
         val = getattr(args, name)
         if (
             not isinstance(val, int)
@@ -624,8 +716,11 @@ def run_guest_round(args):
     )
 
     workload_path = args.workload
-    if workload_path is None and os.path.isfile("/opt/qwen/workload.sh"):
-        workload_path = "/opt/qwen/workload.sh"
+    if workload_path is None:
+        if os.path.isfile("/opt/qwen/workload.sh"):
+            workload_path = "/opt/qwen/workload.sh"
+        elif os.path.isfile("/opt/qwen/guest-workload.py"):
+            workload_path = "/opt/qwen/guest-workload.py"
     # Anchor only relative paths containing a path separator to the launch
     # directory via os.path.join(os.getcwd(), ...) — avoiding both symlink
     # dereferencing (preserving $0) and lexical normpath collapsing of `..`
@@ -645,6 +740,9 @@ def run_guest_round(args):
     bridge_url = None
     model_health = None
     model_probe_status = None
+    dep_bridge_proc = None
+    dep_bridge_url = None
+    dep_gateway_health = None
     workload_rc = 0
     round_error = None
     # Never default upload_dir to artifacts_dir: a workload's directory only
@@ -720,6 +818,33 @@ def run_guest_round(args):
                 base_path = "/" + base_path
             bridge_url = f"http://{b_host}:{b_port}{base_path}"
 
+        # 5b. Start loopback dependency-gateway bridge when manifest.depGateway is present
+        dep_gw = manifest.get("depGateway")
+        if dep_gw is not None:
+            raw_dep_port = dep_gw.get("port")
+            if raw_dep_port is None:
+                negotiated_dep_port = args.dep_port
+            elif (
+                isinstance(raw_dep_port, int)
+                and not isinstance(raw_dep_port, bool)
+                and 1 <= raw_dep_port <= MAX_VSOCK_PORT
+            ):
+                negotiated_dep_port = raw_dep_port
+            else:
+                raise RuntimeError(
+                    f"invalid manifest.depGateway.port: expected 32-bit vsock port in 1..{MAX_VSOCK_PORT}"
+                )
+            dep_bridge_proc, d_host, d_port = start_model_bridge(
+                vsock_script,
+                cid=args.cid,
+                model_port=negotiated_dep_port,
+                unix_model=args.unix_dep,
+            )
+            dep_gateway_health = verify_model_proxy_health(
+                d_host, d_port, dep_gw["nonce"]
+            )
+            dep_bridge_url = f"http://{d_host}:{d_port}/t/{dep_gw['token']}"
+
         # 6. Run workload or built-in self-test
         if workload_path:
             write_runtime_log(
@@ -730,6 +855,7 @@ def run_guest_round(args):
                 materialized=materialized,
                 bridge_url=bridge_url,
                 model_probe_status=model_probe_status,
+                dep_gateway_health=dep_gateway_health,
                 checks=[
                     {"name": "entropy-injected", "ok": True},
                     {"name": "guest-no-nic", "ok": True},
@@ -753,16 +879,48 @@ def run_guest_round(args):
                 "QWEN_VERIFY_INPUTS_DIR": str(inputs_dir),
                 "QWEN_VERIFY_ARTIFACTS_DIR": str(artifacts_dir),
             }
+            if manifest.get("prNumber") is not None:
+                workload_env["QWEN_VERIFY_PR_NUMBER"] = str(manifest["prNumber"])
+            if args.skill_digest:
+                workload_env["QWEN_VERIFY_SKILL_DIGEST"] = args.skill_digest
+            derived_agent_timeout = (
+                args.workload_timeout - 60
+                if args.workload_timeout > 90
+                else max(5, int(args.workload_timeout * 0.8))
+            )
+            workload_env["QWEN_VERIFY_AGENT_TIMEOUT"] = str(derived_agent_timeout)
+            for opt_key in (
+                "QWEN_VERIFY_CLI_BIN",
+                "QWEN_VERIFY_AGENT_TIMEOUT",
+                "QWEN_VERIFY_AGENT_USER",
+                "QWEN_VERIFY_KEEP_ROOT",
+                "QWEN_VERIFY_MODEL",
+            ):
+                if os.environ.get(opt_key):
+                    workload_env[opt_key] = os.environ[opt_key]
             if os.environ.get("LD_LIBRARY_PATH"):
                 workload_env["LD_LIBRARY_PATH"] = os.environ["LD_LIBRARY_PATH"]
             if proxy is not None and bridge_url is not None:
                 workload_env["OPENAI_BASE_URL"] = bridge_url
                 workload_env["OPENAI_API_KEY"] = proxy["token"]
                 workload_env["QWEN_VERIFY_MODEL_NONCE"] = proxy["nonce"]
+                if proxy.get("model"):
+                    workload_env["OPENAI_MODEL"] = proxy["model"]
+            if dep_gw is not None and dep_bridge_url is not None:
+                workload_env["QWEN_VERIFY_DEP_GATEWAY_URL"] = dep_bridge_url
+                workload_env["QWEN_VERIFY_DEP_GATEWAY_ROUTES"] = ",".join(
+                    dep_gw.get("routes") or []
+                )
+                workload_env["QWEN_VERIFY_DEP_NONCE"] = dep_gw["nonce"]
             # Run workload in its own session so a timeout kills the entire
             # process group instead of leaving orphaned children writing to artifacts_dir.
+            workload_cmd = (
+                [sys.executable, workload_path]
+                if str(workload_path).endswith(".py")
+                else [workload_path]
+            )
             proc = subprocess.Popen(
-                [workload_path],
+                workload_cmd,
                 cwd=str(repo_dir),
                 env=workload_env,
                 start_new_session=True,
@@ -845,6 +1003,7 @@ def run_guest_round(args):
             )
         raise
     finally:
+        stop_process(dep_bridge_proc)
         stop_process(bridge_proc)
         # 7. Upload only harness-approved artifacts (in-memory demoted/self-test
         # bytes or a completed rc==0 workload directory). If building demoted
@@ -884,9 +1043,11 @@ def build_arg_parser():
     parser.add_argument("--collector-port", type=int, default=DEFAULT_COLLECTOR_PORT)
     parser.add_argument("--input-port", type=int, default=DEFAULT_INPUT_PORT)
     parser.add_argument("--model-port", type=int, default=DEFAULT_MODEL_PORT)
+    parser.add_argument("--dep-port", type=int, default=DEFAULT_DEP_PORT)
     parser.add_argument("--unix-collector", default=None)
     parser.add_argument("--unix-input", default=None)
     parser.add_argument("--unix-model", default=None)
+    parser.add_argument("--unix-dep", default=None)
     parser.add_argument("--vsock-script", default=None)
     parser.add_argument("--work-dir", default=None)
     parser.add_argument("--skip-materialize", action="store_true")
@@ -933,6 +1094,8 @@ def apply_cmdline_overrides(args):
         args.input_port = _parse_port("input_port", kv["input_port"])
     if "model_port" in kv:
         args.model_port = _parse_port("model_port", kv["model_port"])
+    if "dep_port" in kv:
+        args.dep_port = _parse_port("dep_port", kv["dep_port"])
     if "workload" in kv and args.workload is None:
         args.workload = kv["workload"]
     if "workload_timeout" in kv:

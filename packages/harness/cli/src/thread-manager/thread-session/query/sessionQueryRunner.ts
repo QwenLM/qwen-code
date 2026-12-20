@@ -20,6 +20,7 @@ import {
   bindSessionCreditsPersistence,
   buildModelProjectionOptions,
   buildStartupMemoryPrefix,
+  TaskCancellationScope,
   clearSystemContext,
   cloneUsage,
   addAnthropicUsage,
@@ -82,6 +83,8 @@ import {
   type AttachmentMessage,
   type AttachmentToolUseContext,
   type CacheSafeQuerySnapshot,
+  type CancelOrigin,
+  type CancelSource,
   type ChatCompressionInfo,
   type CommandMode,
   type CompressionPipeline,
@@ -174,6 +177,11 @@ export interface SessionRewindGuard {
   assertReady(): void;
 }
 
+export interface SessionCancelOptions {
+  source?: CancelSource;
+  origin?: CancelOrigin;
+}
+
 /** 一次提交的可选覆盖。 */
 export interface SessionSubmitOptions {
   /** 内部合成输入没有宿主用户消息，不发布其未落盘回执。 */
@@ -195,7 +203,7 @@ export interface SessionSubmitOptions {
   };
   /** 开启这一轮的 user 消息的来源标记。 */
   origin?: MessageOrigin;
-  /** 每轮请求标识，贯穿 hook、工具、统计与模型追踪。 */
+  /** 每轮请求标识，贯穿 hook、工具、遥测与模型追踪。 */
   promptId?: string;
   /** 外部中止信号，与会话内部控制器合并。 */
   signal?: AbortSignal;
@@ -276,6 +284,7 @@ export interface SessionQueryRunnerConfig {
   toolRegistryFactory: ToolRegistryFactory;
   /** 要不要把流式增量投成 SDKPartialAssistantMessage。默认关。 */
   includePartialMessages?: boolean;
+  emitReferenceContent?: boolean;
   /** 每轮构造 attachment 外部上下文的工厂。 */
   buildAttachmentExternalContext?: () => AttachmentExternalContext;
   /** 会话执行目录，同时记进 transcript 条目。默认 `Config.getWorkingDir()`。 */
@@ -370,9 +379,6 @@ function createSubmitHookCoordinator(
     fireAfter(promptId, prompt, response, options) {
       return hookCoordinator.fireAfter(promptId, prompt, response, options);
     },
-    drainPendingAsyncContext() {
-      return hookCoordinator.drainPendingAsyncContext();
-    },
     fireStopFailure(error, options, signal) {
       return hookCoordinator.fireStopFailure(error, options, signal);
     },
@@ -385,6 +391,11 @@ function createSubmitHookCoordinator(
 // ---------------------------------------------------------------------------
 // SessionQueryRunner
 // ---------------------------------------------------------------------------
+
+export type ContextUsageRequestWindowSnapshot = Pick<
+  CacheSafeQuerySnapshot,
+  'model' | 'contextWindow' | 'modelResolution' | 'contextWindowSelection'
+>;
 
 export class SessionQueryRunner {
   private readonly cwdContext: CwdContext;
@@ -404,11 +415,19 @@ export class SessionQueryRunner {
   private activeAbortController: AbortController | undefined;
   /** 本轮 prompt suggestion 的取消信号；新命令入队时取消，避免阻塞用户插话。 */
   private promptSuggestionController: AbortController | undefined;
+  private readonly cancelReporter: TaskCancellationScope;
   private readonly compressionAbortControllers = new Set<AbortController>();
 
   /** 最近一次渲染出的系统提示词，fork 子 agent 要拿它当父上下文。 */
   private lastPromptBuildResult: PromptBuildResult | undefined;
   private lastCacheSafeSnapshot: CacheSafeQuerySnapshot | null = null;
+  /**
+   * 最近一次有效请求的窗口绑定，仅用于用量统计。
+   * 工具/提示词刷新（如 mcp_context.refresh）会清空 `lastCacheSafeSnapshot` 以避免误复用缓存前缀，
+   * 但不改变当前会话的生效上下文窗口；仅在模型路由重置或恢复其他会话时失效。
+   */
+  private lastContextUsageRequestWindow: ContextUsageRequestWindowSnapshot | null =
+    null;
 
   /**
    * 运行时系统提示词覆盖。
@@ -444,7 +463,6 @@ export class SessionQueryRunner {
   private readonly repeatedToolCallAllowedKeys = new Set<string>();
   /** One event bus and query state store for every query of this session. */
   private readonly queryEventRuntime: QueryEventRuntime | undefined;
-  private unsubSkillChange: (() => void) | null = null;
   private unsubPlanStateChange: (() => void) | null = null;
   /**
    * 进程级共享的 host_action 完成关联存储；首次 staging 时惰性创建。
@@ -463,6 +481,7 @@ export class SessionQueryRunner {
         config.config.getHookSystem?.()?.onCwdChanged(oldCwd, newCwd),
     };
     config.config.getHookSystem?.()?.updateFileWatcherCwd(cwd);
+    this.cancelReporter = new TaskCancellationScope();
     this.lifecycleRunner = new QueryLifecycleRunner(
       config.lifecycleObservers ?? [],
       { timeoutMs: DEFAULT_LIFECYCLE_OBSERVER_TIMEOUT_MS, logger: runLogger },
@@ -479,14 +498,6 @@ export class SessionQueryRunner {
     );
     this.sessionStateStore = this.openSessionStateStore(this.sessionId);
     this.sessionCreditsReady = this.bindSessionCreditsStore();
-
-    // skill 文件变化时清掉「已发过的 skill 名」，下一轮的 attachment delta 才会重发清单。
-    this.unsubSkillChange = config.config.onSkillChange(
-      () => {
-        this.attachmentCtx.sentSkillNames.clear();
-      },
-      { replay: false },
-    );
 
     // fork 子 agent 通过这两个注册口够到父会话的历史、渲染好的系统提示词与工具 schema。
     config.config.registerForkContextAccessors({
@@ -584,22 +595,52 @@ export class SessionQueryRunner {
         requestSetId,
       },
     };
-    const requestPreparationTiming = new RequestPreparationTiming(userMessageSubmittedAtMs);
-    const stream = this.submitMessageImpl(
-      prompt,
-      tracedOptions,
-      requestSetId,
+    // 整轮计时只在提交边界创建一次；输入处理前 trigger 按入参形态给初值，
+    // 处理完再按实际 user 消息改写。
+    const requestPreparationTiming = new RequestPreparationTiming(
       userMessageSubmittedAtMs,
-      requestPreparationTiming,
     );
+    requestPreparationTiming.turn.setTrigger(
+      options?.isMeta || options?.commandMode === 'task-notification'
+        ? 'continuation'
+        : 'user_prompt',
+    );
+    requestPreparationTiming.turn.start({
+      config: this.runnerConfig.config,
+      sessionId: this.sessionId,
+      requestSetId,
+      promptId,
+      querySource: options?.querySource ?? 'sdk',
+    });
 
-    // 每个终态 result 出门前 stage host_action 完成关联；进程级共享 store 供
-    // 一次性 CLI fallback 读取。best-effort，不影响 result 帧。
-    for await (const message of bindCwdContext(this.cwdContext, stream)) {
-      if (message.type === 'result') {
-        await this.stageHostActionCorrelation(message, requestSetId);
+    try {
+      const stream = await (async () =>
+        this.submitMessageImpl(
+          prompt,
+          tracedOptions,
+          requestSetId,
+          userMessageSubmittedAtMs,
+          requestPreparationTiming,
+        ))();
+
+      // 每个终态 result 出门前 stage host_action 完成关联；进程级共享 store 供
+      // 一次性 CLI fallback 读取。best-effort，不影响 result 帧。
+      for await (const message of bindCwdContext(this.cwdContext, stream)) {
+        if (message.type === 'result') {
+          await this.stageHostActionCorrelation(message, requestSetId);
+        }
+        yield message;
       }
-      yield message;
+    } catch (error) {
+      requestPreparationTiming.turn.terminal(
+        options?.signal?.aborted ||
+          (error instanceof Error && error.name === 'AbortError')
+          ? 'abort'
+          : 'error',
+      );
+      throw error;
+    } finally {
+      requestPreparationTiming.turn.finish();
     }
   }
 
@@ -626,6 +667,8 @@ export class SessionQueryRunner {
         originClientType: identity.client_type,
         originProduct: identity.business_product,
         originCliVersion: await getVersion(),
+        usageStatisticsEnabled:
+          this.runnerConfig.config.getUsageStatisticsEnabled(),
       });
       await this.hostActionStore.commitCompletedResult(staged);
     } catch (error) {
@@ -643,7 +686,7 @@ export class SessionQueryRunner {
     userMessageSubmittedAtMs: number,
     requestPreparationTiming: RequestPreparationTiming,
   ): AsyncGenerator<SDKMessage> {
-    await this.sessionCreditsReady;
+    await requestPreparationTiming.waitForReady(() => this.sessionCreditsReady);
     const selectedModelKey =
       options.model ??
       this.runnerConfig.config.getModel?.() ??
@@ -680,7 +723,11 @@ export class SessionQueryRunner {
     // 安全：每次 async generator 调用都有自己的 AsyncResource。
     sessionIdContext.enterWith(this.sessionId);
     const cancellation = this.beginCancellationScope({
+      requestSetId,
+      promptId,
       externalSignal: options.signal,
+      externalAbortSource:
+        agentQuerySource === 'sdk' ? 'sdk_interrupt' : 'unknown',
     });
     const { signal, suggestionSignal } = cancellation;
     const resultOrigin = projectMessageOriginForSdk(deriveOrigin(options));
@@ -708,10 +755,11 @@ export class SessionQueryRunner {
 
       const toolRegistry = this.runnerConfig.toolRegistryFactory.create();
 
-      const rawExternalContext =
-        this.runnerConfig.buildAttachmentExternalContext?.();
-      const externalContext: AttachmentExternalContext | undefined =
-        rawExternalContext ? { ...rawExternalContext } : undefined;
+      const externalContext: AttachmentExternalContext = {
+        ...this.runnerConfig.buildAttachmentExternalContext?.(),
+        effectiveModel: selectedModelKey,
+        modelOverride: options.model,
+      };
       this.syncPlanFilePath();
 
       // Pass the caller's feature to the input hook as private metadata.
@@ -758,7 +806,6 @@ export class SessionQueryRunner {
             promptId,
             taskId: requestSetId,
             querySource: agentQuerySource,
-            onQuery: async () => {},
             onSlashCommand: this.runnerConfig.onSlashCommand
               ? (
                   input,
@@ -787,6 +834,7 @@ export class SessionQueryRunner {
       )
         ? 'user_prompt'
         : 'continuation';
+      requestPreparationTiming.turn.setTrigger(taskTrigger);
       const processedMessagesToProject = [...processed.messages];
       const processedEffort = parseReasoningEffortLevel(processed.effort);
       const processedResultText = processed.resultText;
@@ -922,8 +970,10 @@ export class SessionQueryRunner {
             queryEnd.setBusinessId(context.businessId);
           },
           onAgentLoopSettled: queryEnd.claim,
+          beforeQuery: processed.beforeQuery,
         });
 
+        requestPreparationTiming.turn.terminal(terminal.reason, terminal.error);
         await this.lifecycleRunner.notifyQueryEnd(
           terminal,
           this.buildLifecycleContext(promptId, requestSetId, effectiveModel),
@@ -949,6 +999,13 @@ export class SessionQueryRunner {
           usage: cloneUsage(),
           durationMs: 0,
         };
+        requestPreparationTiming.turn.terminal(
+          blockingMessage
+            ? 'blocked'
+            : processedResultIsError
+              ? 'error'
+              : 'no_query',
+        );
         queryEnd.claim();
       }
 
@@ -964,6 +1021,7 @@ export class SessionQueryRunner {
 
       yield* drainPendingTaskSystemEvents(this.sessionId);
       await this.flushSessionUsageState();
+      requestPreparationTiming.turn.resultReady();
       const terminalErrorMessage = terminalResultErrorMessage(terminal);
       if (terminal.reason === 'error') {
         yield buildResultError(
@@ -1116,6 +1174,7 @@ export class SessionQueryRunner {
     } catch (err: unknown) {
       const aborted =
         signal.aborted || (err instanceof Error && err.name === 'AbortError');
+      requestPreparationTiming.turn.terminal(aborted ? 'abort' : 'error');
       await queryEnd.fire(aborted ? 'abort' : 'error');
       const message = err instanceof Error ? err.message : String(err);
       runLogger.error('[session-runner] query failed', err);
@@ -1127,6 +1186,7 @@ export class SessionQueryRunner {
       );
 
       await this.flushSessionUsageState();
+      requestPreparationTiming.turn.resultReady();
       yield buildResultError(
         'error_during_execution',
         aborted
@@ -1175,7 +1235,7 @@ export class SessionQueryRunner {
     prompt: ModelStreamUserContent;
     promptId: string;
     preallocatedRequestSetId: string;
-    requestPreparationTiming?: RequestPreparationTiming;
+    requestPreparationTiming: RequestPreparationTiming;
     userMessageSubmittedAtMs?: number;
     model?: string;
     reasoningEffort?: SessionSubmitOptions['reasoningEffort'];
@@ -1201,6 +1261,7 @@ export class SessionQueryRunner {
     initialModelRequestId?: string;
     onBusinessContextReady?: (context: QueryBusinessContext) => void;
     onAgentLoopSettled?: () => void;
+    beforeQuery?: () => void;
   }): AsyncGenerator<SDKMessage, Terminal> {
     const {
       prompt,
@@ -1236,6 +1297,7 @@ export class SessionQueryRunner {
     );
 
     this.invalidateCacheSafeSnapshot();
+    params.beforeQuery?.();
     // Select reads session defaults; only per-request overrides are forwarded.
     const generator = query({
       querySelection:
@@ -1315,6 +1377,12 @@ export class SessionQueryRunner {
       extra: options?.extra,
       onCacheSafeSnapshot: (snapshot) => {
         this.lastCacheSafeSnapshot = snapshot;
+        this.lastContextUsageRequestWindow = {
+          model: snapshot.model,
+          contextWindow: snapshot.contextWindow,
+          modelResolution: snapshot.modelResolution,
+          contextWindowSelection: snapshot.contextWindowSelection,
+        };
       },
     });
 
@@ -1466,6 +1534,7 @@ export class SessionQueryRunner {
     },
   ): Promise<void> {
     this.invalidateCacheSafeSnapshot();
+    this.lastContextUsageRequestWindow = null;
     this.conversationRevision++;
     this.messages = [...savedMessages];
     this.rebuildMessageUuids();
@@ -1511,36 +1580,51 @@ export class SessionQueryRunner {
   }
 
   /**
-   * 一次提交的中止武装：新的提交控制器、以及把外部触发的 abort 接进来的桥。
-   * `end()` 负责把它们收掉，属于该次提交的 `finally`。
+   * 一次提交的中止武装：新的提交控制器、按 task id 记账的取消遥测作用域、以及把外部
+   * 触发的 abort 上报出去的桥。`end()` 负责把三样都收掉，属于该次提交的 `finally`。
    */
   private beginCancellationScope(params: {
+    requestSetId: string;
+    promptId: string;
     externalSignal?: AbortSignal;
+    externalAbortSource: CancelSource;
   }): {
     controller: AbortController;
     signal: AbortSignal;
     suggestionSignal: AbortSignal;
     end: () => void;
   } {
-    const { externalSignal } = params;
+    const { requestSetId, promptId, externalSignal } = params;
     const controller = new AbortController();
     this.activeAbortController = controller;
     const suggestionController = new AbortController();
     this.promptSuggestionController = suggestionController;
+    this.cancelReporter.arm(requestSetId, promptId, this.runnerConfig.config);
 
+    const onExternalAbort = () => {
+      this.cancelReporter.cancel({
+        source: params.externalAbortSource,
+        origin: 'programmatic',
+        expectedTaskId: requestSetId,
+      });
+    };
+    externalSignal?.addEventListener('abort', onExternalAbort, { once: true });
     const signal = this.combineSignals(controller.signal, externalSignal);
+    if (externalSignal?.aborted) onExternalAbort();
 
     return {
       controller,
       signal,
       suggestionSignal: suggestionController.signal,
       end: () => {
+        externalSignal?.removeEventListener('abort', onExternalAbort);
         if (this.activeAbortController === controller) {
           this.activeAbortController = undefined;
         }
         if (this.promptSuggestionController === suggestionController) {
           this.promptSuggestionController = undefined;
         }
+        this.cancelReporter.disarm(requestSetId);
       },
     };
   }
@@ -1550,7 +1634,8 @@ export class SessionQueryRunner {
     this.promptSuggestionController?.abort();
   }
 
-  abort(): void {
+  abort(options: SessionCancelOptions = {}): void {
+    this.cancelReporter.cancel(options);
     // 记录留在原处：`end()` 才负责收，而对已中止的控制器再 abort 是 no-op。
     this.activeAbortController?.abort();
     for (const controller of this.compressionAbortControllers) {
@@ -1643,6 +1728,7 @@ export class SessionQueryRunner {
     return executeConversationRewind({
       targetUuid,
       writer,
+      onOutcome: (outcome) => {},
       ...(writer
         ? {
             resolvePlan: (_state, resolvedTargetUuid) =>
@@ -1732,6 +1818,10 @@ export class SessionQueryRunner {
   // 运行时刷新
   // ===========================================================================
 
+  getLastContextUsageRequestWindow(): ContextUsageRequestWindowSnapshot | null {
+    return this.lastContextUsageRequestWindow;
+  }
+
   refreshRuntimeContext({
     refreshTools,
     refreshSystemPrompt,
@@ -1748,6 +1838,9 @@ export class SessionQueryRunner {
       invalidateRequestSnapshot
     ) {
       this.invalidateCacheSafeSnapshot();
+    }
+    if (resetModelRouting) {
+      this.lastContextUsageRequestWindow = null;
     }
   }
 
@@ -1850,9 +1943,7 @@ export class SessionQueryRunner {
   dispose(): void {
     clearSystemContext(this.sessionId);
     this.runnerConfig.promptAssembler?.clearCache();
-    this.abort();
-    this.unsubSkillChange?.();
-    this.unsubSkillChange = null;
+    this.abort({ source: 'session_shutdown', origin: 'programmatic' });
     this.unsubPlanStateChange?.();
     this.unsubPlanStateChange = null;
     this.runnerConfig.config.registerForkContextAccessors(undefined);
@@ -1871,6 +1962,7 @@ export class SessionQueryRunner {
     return {
       sessionId: this.sessionId,
       includePartialMessages: this.includePartialMessages,
+      emitReferenceContent: this.runnerConfig.emitReferenceContent,
     };
   }
 

@@ -106,7 +106,6 @@ function createRunnerConfig(): SessionQueryRunnerConfig {
   const hookCoordinator: HookCoordinatorAdapter = {
     fireBefore: vi.fn().mockResolvedValue(null),
     fireAfter: vi.fn().mockResolvedValue(null),
-    drainPendingAsyncContext: vi.fn().mockReturnValue(undefined),
     fireStopFailure: vi.fn().mockResolvedValue(undefined),
     dispose: vi.fn(),
   };

@@ -10,6 +10,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { BRAND_LEGACY_ENV_PREFIX } from '../config/brand.js';
 import { Storage } from '../config/storage.js';
+import type { HostActionEvent } from '../protocol/schemas/sdk-message.js';
 
 const SCHEMA_VERSION = 1 as const;
 const RESULT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -24,6 +25,7 @@ export interface CompletedResultCorrelationRecord {
   originClientType?: string;
   originProduct?: string;
   originCliVersion?: string;
+  usageStatisticsEnabled?: boolean;
   createdAt: string;
   expiresAt: string;
 }
@@ -32,6 +34,20 @@ export interface StagedCompletedResultRecord {
   record: CompletedResultCorrelationRecord;
   stagedPath: string;
   committedPath: string;
+}
+
+export interface HostActionReceiptRecord {
+  schemaVersion: 1;
+  actionEventUuid: string;
+  action: HostActionEvent['action'];
+  parentResultUuid: string;
+  sessionId: string;
+  requestSetId: string;
+  tracingEventUuid: string;
+  tracingStatus: 'pending' | 'reported' | 'failed';
+  /** Queue acceptance is not exporter confirmation or DW delivery. */
+  activeStatus?: 'pending' | 'queued' | 'dropped' | 'failed';
+  createdAt: string;
 }
 
 function safeKey(value: string): string {
@@ -89,6 +105,10 @@ export class HostActionStore {
     );
   }
 
+  private receiptPath(eventUuid: string): string {
+    return path.join(this.root, 'receipts', `${eventUuid}.json`);
+  }
+
   async stageCompletedResult(input: {
     resultUuid: string;
     sessionId: string;
@@ -96,6 +116,7 @@ export class HostActionStore {
     originClientType?: string;
     originProduct?: string;
     originCliVersion?: string;
+    usageStatisticsEnabled?: boolean;
   }): Promise<StagedCompletedResultRecord> {
     const now = new Date();
     const record: CompletedResultCorrelationRecord = {
@@ -146,5 +167,34 @@ export class HostActionStore {
       return undefined;
     }
     return record;
+  }
+
+  async claimReceipt(record: HostActionReceiptRecord): Promise<boolean> {
+    const receiptPath = this.receiptPath(record.actionEventUuid);
+    await ensurePrivateDirectory(path.dirname(receiptPath));
+    let handle: fs.FileHandle | undefined;
+    try {
+      handle = await fs.open(receiptPath, 'wx', 0o600);
+      await handle.writeFile(`${JSON.stringify(record)}\n`);
+      await handle.close();
+      return true;
+    } catch (error) {
+      await handle?.close().catch(() => undefined);
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+      throw error;
+    }
+  }
+
+  async updateReceipt(record: HostActionReceiptRecord): Promise<void> {
+    await writePrivateJson(this.receiptPath(record.actionEventUuid), record);
+  }
+
+  async getReceipt(
+    eventUuid: string,
+  ): Promise<HostActionReceiptRecord | undefined> {
+    const receipt = await readJson<HostActionReceiptRecord>(
+      this.receiptPath(eventUuid),
+    );
+    return receipt?.schemaVersion === SCHEMA_VERSION ? receipt : undefined;
   }
 }

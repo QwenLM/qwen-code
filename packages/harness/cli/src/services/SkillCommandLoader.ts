@@ -10,10 +10,13 @@ import {
   type Message,
   activateInlineSkill,
   executeForkedSkillDirect,
+  buildSkillTelemetryData,
   createUserMessage,
   pickQueryOverrides,
   isWorkflowSkill,
   SkillCallLifecycle,
+  bindResolvedSkillCommand,
+  waitForSkillActivationState,
 } from '@qwen-code/core';
 import { CommandKind, type SlashCommand } from '../ui/commands/types.js';
 import { type ICommandLoader } from './types.js';
@@ -60,6 +63,11 @@ export class SkillCommandLoader implements ICommandLoader {
           ? skill.arguments.map((a) => a.name)
           : undefined,
         action: async (context, args) => {
+          bindResolvedSkillCommand(
+            context.invocation?.raw,
+            skill.name,
+            skillManager.getSkill(skill.name),
+          );
           const call = new SkillCallLifecycle(
             this.config!,
             { skill: skill.name, args: args.trim() || undefined },
@@ -69,18 +77,21 @@ export class SkillCommandLoader implements ICommandLoader {
           try {
             // slash 激活不经过工具调度器，在实际注入内容的位置补齐激活 Hook。
             await call.pre();
+            await waitForSkillActivationState(
+              this.config!,
+              String(call.input['skill']),
+            );
             const trimmedArgs =
               (call.input['args'] as string | undefined) ?? '';
 
             const skillDef = skillManager.getSkill(String(call.input['skill']));
-            if (
-              !skillDef ||
-              skillDef.disabled ||
-              skillDef.userInvocable === false ||
-              isWorkflowSkill(skillDef)
-            )
+            if (!skillDef || isWorkflowSkill(skillDef))
               throw new Error('Requested skill is unavailable.');
-            if (skillDef?.context === 'fork') {
+            const activationContext = {
+              source: 'user' as const,
+              userRequestedSkill: skill.name,
+            };
+            if (skillDef.context === 'fork') {
               // TODO: CommandContext doesn't expose an AbortSignal; use a timeout
               // as a safety net. If the action signature gains a signal, compose it
               // with AbortSignal.any() so user cancellation stops the fork.
@@ -106,7 +117,13 @@ export class SkillCommandLoader implements ICommandLoader {
               this.config!,
               skillDef.name,
               trimmedArgs.length > 0 ? trimmedArgs : undefined,
-              { skipDisableModelInvocationCheck: true, isSlashCommand: true },
+              {
+                preparedSkill: skillDef,
+                deferCommit: true,
+                skipDisableModelInvocationCheck: true,
+                isSlashCommand: true,
+                activationContext,
+              },
             );
 
             if (!outcome.ok) {
@@ -134,21 +151,7 @@ export class SkillCommandLoader implements ICommandLoader {
               Date.now(),
             );
 
-            // Skill activation uses two messages:
-            // 1. Metadata (visible) — shows as `/skill-name` in UI, clear signal
-            //    that the skill was invoked. The model sees `<command-name>` as
-            //    a normal user message and knows the skill is already loaded.
-            // 2. Skill content (isMeta: true) — hidden, model reads and follows.
-            //
-            // qc2 previously bundled caveat + metadata + content into one isMeta
-            // message. The caveat "DO NOT respond to these messages" conflicted
-            // with the skill body's actionable instructions, causing the model
-            // to call the Skill tool again.
-            //
-            // Fix: inject the metadata message into history first (as a visible
-            // user message), then submit only the skill body to the query loop.
-            // Keeping these roles separate prevents the hidden instructions from
-            // obscuring the explicit invocation marker.
+            // Keep the visible command marker separate from the meta body.
             const messages = context.messages as Message[] | undefined;
             if (messages) {
               // Inject metadata as a visible user message into the conversation
@@ -163,6 +166,11 @@ export class SkillCommandLoader implements ICommandLoader {
               skillActivation: {
                 skillName: skillDef.name,
                 activationSource: 'slash_command' as const,
+                commit: outcome.result.commit,
+                telemetryData: {
+                  ...buildSkillTelemetryData(skillDef),
+                  ...outcome.result.dedupTelemetry,
+                },
               },
               ...pickQueryOverrides({
                 allowedTools: skillDef?.allowedTools,

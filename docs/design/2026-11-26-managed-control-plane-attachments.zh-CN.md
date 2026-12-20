@@ -28,5 +28,13 @@ Harness 和 prompt。待清理操作和缺失的结算证据继续约束下一�
 使用两个独立 Java 连接器或实例、同一个 Session store 和同一个 Harness。覆盖首个
 Turn 前的管理操作、无本地 attachment 节点上的取消和审批，以及两节点读取恢复状态。
 验证请求到达原 Session，原生操作指向原 Turn 或 Action，SQL 状态仍阻塞时不会准入新
-Turn。SSE 投递和 Runtime Broker 故障切换分别交付。恢复阻塞后的派发扫描仍需要原
-Harness 事件流的引用。消除该依赖需要为所有 Hosted profile 提供只读 attachment。
+Turn。SSE 投递和 Runtime Broker 故障切换分别交付。在纯拉取事件摄入（pull-only
+event ingest）下，`POST /session/:id/events/push` 也接受无本地缓存的控制面请求
+（省略 `X-Qwen-Client-Id`，仍受 holder 通道、`eventEpoch`、`turnId`/`promptId`
+与 `afterSequence` 围栏约束），使任意冷缓存副本在观察 `HARNESS_RECOVERY_BLOCKED`
+Turn 时都可以直接重启持有者的事件推送器，而无需加载或接管该 Session；非拉取模式下
+的传统流式观察（`observeStream`）仍需本地 attachment 引用。对存活的
+holder 通道，`HarnessPoolConnector.cleanup()` 会先快照本地 `attachments` 与
+`mcpManagementAttachments`，再通过 SQL `findActivePlacementEpochs` 批量校验，
+驱逐已释放、已关闭且无活跃 writer 租约、已迁移到其他持有者或 `placementEpoch`
+已过期的陈旧缓存条目，并在 `HostedHarnessClient` 中本地退役对应引用以取消其定时心跳。

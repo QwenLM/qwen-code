@@ -5,8 +5,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { Settings } from '../../config/settings.js';
-import { SettingScope } from '../../config/settings.js';
+import type { Settings } from '@qwen-code/settings/config/settings.js';
+import { SettingScope } from '@qwen-code/settings/config/settings.js';
 import type { LiveHostCoordinator } from './live-host-coordinator.js';
 import type {
   LiveHostInstaller,

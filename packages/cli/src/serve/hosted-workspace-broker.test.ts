@@ -13,22 +13,63 @@ import {
   HostedWorkspaceBrokerTransportError,
 } from './hosted-workspace-broker.js';
 import { hostedRuntimeSessionId } from './hosted-workspace-tool-turn.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
 } from './managed-workspace-activation.js';
 
-let server: Server;
+const servers: Server[] = [];
 afterEach(async () => {
-  server?.closeAllConnections();
-  if (server)
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections();
+    await server[Symbol.asyncDispose]();
+  }
 });
 const identity = {
   protocolVersion: 1,
   harnessSessionId: 'session',
   runtimeSessionId: 'turn',
 };
+
+it('acquires a tool session over remote HTTP only with the TLS opt-out', async ({
+  onTestFinished,
+}) => {
+  const options = { baseUrl: 'http://runtime-broker:4182', token: 'test' };
+  const key = {
+    tenantId: 'tenant',
+    workspaceId: 'workspace',
+    sessionId: 'session',
+  };
+  expect(() => new HostedWorkspaceBroker(options, key, 'turn')).toThrow(
+    'HTTPS',
+  );
+  const fetch = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json(runtimeResponse()));
+  onTestFinished(() => fetch.mockRestore());
+
+  const broker = new HostedWorkspaceBroker(
+    { ...options, requireTls: false },
+    key,
+    'turn',
+  );
+  await broker.acquire();
+
+  expect(broker.acquired).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const [url, init] = fetch.mock.calls[0]!;
+  expect(String(url)).toBe(
+    `${options.baseUrl}/internal/runtime-broker/v1/tool-sessions:acquire`,
+  );
+  expect(init).toMatchObject({
+    method: 'POST',
+    headers: { Authorization: 'Bearer test' },
+    redirect: 'error',
+  });
+});
 
 it('resolves and pins Harness capability once without acquiring or warming a Runtime', async () => {
   const requests: string[] = [];
@@ -243,7 +284,7 @@ async function fixture(
     body: Record<string, unknown>,
   ) => { code?: number; body?: unknown; drop?: boolean },
 ) {
-  server = createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     expect(req.headers.authorization).toBe('Bearer test');
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -261,6 +302,7 @@ async function fixture(
     res.end(JSON.stringify(response.body));
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  servers.push(server);
   const address = server.address();
   if (!address || typeof address === 'string')
     throw new Error('No fixture listener');
@@ -289,6 +331,46 @@ function runtimeResponse(provisionerKind?: unknown) {
     },
   };
 }
+
+it('pins a child prompt acquisition to the verified shared external process Runtime', async () => {
+  const requests: Array<Record<string, unknown>> = [];
+  let isolationClass = 'session';
+  const broker = await fixture((_path, body) => {
+    requests.push(body);
+    const response = runtimeResponse('external-workspace');
+    return {
+      body: {
+        ...response,
+        childPromptId: body['childPromptId'],
+        bindingId: body['expectedBindingId'],
+        generation: body['expectedGeneration'],
+        scope: {
+          ...response.scope,
+          capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+          isolationClass,
+        },
+      },
+    };
+  });
+  await broker.warm();
+  expect(broker.externalPackageProcessRuntime).toBe(false);
+  isolationClass = 'workspace';
+  await broker.warm();
+  expect(broker.externalPackageProcessRuntime).toBe(true);
+  await broker.recordChildDispatch('turn');
+  expect(requests.at(-1)).toMatchObject({
+    childPromptId: 'turn',
+    expectedBindingId: 'binding',
+    expectedGeneration: '7',
+  });
+  await broker.acquire();
+  expect(requests.at(-1)).toMatchObject({
+    runtimeSessionId: 'turn',
+    expectedBindingId: 'binding',
+    expectedGeneration: '7',
+  });
+  expect(requests.at(-1)).not.toHaveProperty('recoveryBindingId');
+});
 
 it.each(['local-process', 'ssh-process', 'external-workspace'])(
   'reads %s provider metadata through HTTP warm and recovery acquire without extending identity',
@@ -454,6 +536,42 @@ it('refuses the resident capability with Session isolation', async () => {
   }));
   await expect(broker.acquire()).rejects.toThrow('scope');
 });
+
+it.each([EXTERNAL_SHELL_CAPABILITY_DIGEST, PRIVATE_ROOT_CAPABILITY_DIGEST])(
+  'admits %s with Session isolation and refuses Workspace isolation',
+  async (capabilityDigest) => {
+    let isolationClass: 'session' | 'workspace' = 'session';
+    const broker = await fixture(() => ({
+      body: {
+        ...identity,
+        acquired: true,
+        scope: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          isolationClass,
+          capabilityDigest,
+        },
+      },
+    }));
+    await broker.acquire();
+    expect(broker.capabilityDigest).toBe(capabilityDigest);
+
+    isolationClass = 'workspace';
+    const workspaceIsolated = await fixture(() => ({
+      body: {
+        ...identity,
+        acquired: true,
+        scope: {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          isolationClass,
+          capabilityDigest,
+        },
+      },
+    }));
+    await expect(workspaceIsolated.acquire()).rejects.toThrow('scope');
+  },
+);
 
 it('preserves payload identity separately from the explicitly selected v3 input digest', async () => {
   const requests: Array<Record<string, unknown>> = [];
@@ -854,6 +972,57 @@ it.each(['runtime_idempotency_conflict', 'runtime_execution_conflict'])(
     expect(paths).toEqual([
       '/internal/runtime-broker/v1/executions/execution:start',
     ]);
+  },
+);
+
+it.each([
+  { window: undefined, settles: false },
+  { window: 360_000, settles: true },
+])(
+  'observes a late result according to the requested window ($window)',
+  async ({ window, settles }) => {
+    let now = 0;
+    let polls = 0;
+    const broker = await fixture((path) => {
+      const isPoll = !path.endsWith(':start');
+      if (isPoll) {
+        polls++;
+        now = 180_000;
+      }
+      return {
+        body: {
+          ...identity,
+          executionCallId: 'execution',
+          status:
+            polls < 2
+              ? { state: 'executing' }
+              : {
+                  state: 'settled',
+                  result: { executionStatus: 'success', responseParts: [] },
+                },
+        },
+      };
+    });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const result = broker.execute(
+        'execution',
+        '{}',
+        new AbortController().signal,
+        window,
+      );
+      if (settles) {
+        await expect(result).resolves.toMatchObject({
+          executionStatus: 'success',
+        });
+        expect(polls).toBe(2);
+      } else {
+        await expect(result).rejects.toThrow('observation window');
+        expect(polls).toBe(1);
+      }
+    } finally {
+      clock.mockRestore();
+    }
   },
 );
 
@@ -1350,27 +1519,6 @@ it('preserves a worker history refusal reason', async () => {
   });
 });
 
-it('reads Workspace context on its own tool-session route, through the result parser', async () => {
-  // The parser is the only gate between the Broker's reply and the system
-  // instruction: a name outside the closed list must not get through.
-  const paths: string[] = [];
-  let files: unknown = [{ name: 'QWEN.md', text: 'project rules' }];
-  const broker = await fixture((path) => {
-    paths.push(path);
-    return { body: { ...identity, result: { files } } };
-  });
-  await expect(broker.workspaceContext()).resolves.toEqual([
-    { name: 'QWEN.md', text: 'project rules' },
-  ]);
-  expect(paths[0]).toBe(
-    '/internal/runtime-broker/v1/tool-sessions/turn/control',
-  );
-  files = [{ name: '../etc/passwd', text: 'host' }];
-  await expect(broker.workspaceContext()).rejects.toThrow(
-    'Invalid Workspace context result.',
-  );
-});
-
 it('resolves a durable execution status for recovery reports', async () => {
   const broker = await fixture(() => ({
     body: {
@@ -1650,4 +1798,53 @@ it('refuses a replayable reservation the Broker answers mid-flight', async () =>
   await expect(
     broker.prepareReplayable('run:gate', 'sha256:digest'),
   ).rejects.toThrow(/neither fresh nor settled/);
+});
+
+it('records only the latest warm selection and lets a child dispatch pin outrank it', async () => {
+  const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
+  let generation = '7';
+  let withRuntime = true;
+  const broker = await fixture((path, body) => {
+    requests.push({ path, body });
+    const response = runtimeResponse('external-workspace');
+    const runtime = { ...response.runtime, generation };
+    return {
+      body: {
+        ...response,
+        ...(withRuntime ? { runtime } : { runtime: undefined }),
+        childPromptId: body['childPromptId'],
+        bindingId: 'binding',
+        generation,
+        scope: { ...response.scope, isolationClass: 'workspace' },
+      },
+    };
+  });
+  await broker.warm();
+  expect(broker.warmedRuntime).toEqual({
+    initialBindingId: 'binding',
+    initialGeneration: '7',
+  });
+  await broker.acquire(broker.warmedRuntime);
+  expect(requests.at(-1)?.body).toMatchObject({
+    expectedBindingId: 'binding',
+    expectedGeneration: '7',
+  });
+  expect(requests.at(-1)?.body).not.toHaveProperty('recoveryBindingId');
+
+  withRuntime = false;
+  await broker.warm();
+  expect(broker.runtime?.generation).toBe('7');
+  expect(broker.warmedRuntime).toBeUndefined();
+
+  withRuntime = true;
+  await broker.warm();
+  await broker.recordChildDispatch('turn');
+  generation = '8';
+  await broker.warm();
+  expect(broker.warmedRuntime?.initialGeneration).toBe('8');
+  await broker.acquire(broker.warmedRuntime);
+  expect(requests.at(-1)?.body).toMatchObject({ expectedGeneration: '7' });
+  await broker.acquire({ runtimeBindingId: 'binding', generation: '8' });
+  expect(requests.at(-1)?.body).toMatchObject({ recoveryGeneration: '8' });
+  expect(requests.at(-1)?.body).not.toHaveProperty('expectedBindingId');
 });

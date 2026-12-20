@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 import {
+  getProjectKey,
   realpathNearestExisting,
-  sanitizeCwd,
 } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   SessionNotFoundError,
@@ -47,6 +48,11 @@ export interface WorkspaceRuntime {
   readonly provenance?: WorkspaceRuntimeProvenance;
   /** Whether this runtime may be removed without restarting the daemon. */
   readonly removable?: boolean;
+  /**
+   * Membership in the daemon startup set: always the primary (including the
+   * implicit cwd primary), plus every `--workspace` secondary.
+   */
+  readonly startup?: boolean;
   /** Persistent registration ids that restore this runtime on daemon startup. */
   registrationIds?: string[];
   readonly env: WorkspaceRuntimeEnvMetadata;
@@ -56,6 +62,12 @@ export interface WorkspaceRuntime {
   readonly clientMcpSenderRegistry: ClientMcpSenderRegistry;
   readonly generationGuard?: WorkspaceGenerationGuard;
   readonly trustMaterialization?: string;
+  /**
+   * Resolves once startup background branch-worktree preparation recovery has
+   * settled for this workspace generation. Branch/worktree operations await
+   * this barrier before creating, restoring, or sweeping worktrees.
+   */
+  waitForBranchWorktreeRecovery?: () => Promise<void>;
   runtimeCoordinator?: WorkspaceRuntimeCoordinator;
 }
 
@@ -104,12 +116,17 @@ function sameRuntimeDirectory(left: string, right: string): boolean {
 }
 
 function workspaceMemoryKey(workspaceCwd: string): string {
-  const encoded = sanitizeCwd(workspaceCwd);
-  // A case-insensitive macOS volume can alias keys before either exists.
-  return process.platform === 'darwin' ? encoded.toLowerCase() : encoded;
+  // Must mirror the project-memory directory name (see `getProjectKey`). The
+  // key is case-sensitive except on win32, so two spellings of one directory
+  // on a case-insensitive macOS volume register as separate workspaces with
+  // separate memory roots. Folding case here would not make their hashes
+  // match, and folding it into the key itself would orphan every directory
+  // this version writes.
+  return getProjectKey(workspaceCwd);
 }
 
 export interface WorkspaceGenerationGuard {
+  readonly id?: string;
   readonly closed: boolean;
   assertOpen(): void;
   close(): void;
@@ -118,6 +135,7 @@ export interface WorkspaceGenerationGuard {
 export function createWorkspaceGenerationGuard(): WorkspaceGenerationGuard {
   let closed = false;
   return {
+    id: randomUUID(),
     get closed() {
       return closed;
     },
@@ -143,6 +161,7 @@ export interface WorkspaceEntry {
   displayName?: string;
   readonly primary: boolean;
   readonly removable: boolean;
+  readonly startup?: boolean;
   readonly internal: boolean;
   registrationIds: readonly string[];
   lastGenerationId: number;
@@ -179,6 +198,7 @@ export interface WorkspaceSessionOwnerIndex {
   remove(sessionId: string, workspaceCwd?: string): void;
   getWorkspaceCwds(sessionId: string): readonly string[];
   markWorkspaceUnavailable(workspaceCwd: string): void;
+  markWorkspaceAvailable(workspaceCwd: string): void;
   isWorkspaceUnavailable(workspaceCwd: string): boolean;
   removeWorkspace(workspaceCwd: string): void;
   handleBridgeSessionLifecycle(event: WorkspaceSessionLifecycleEvent): void;
@@ -187,6 +207,8 @@ export interface WorkspaceSessionOwnerIndex {
 export interface WorkspaceRegistry {
   readonly primary: WorkspaceRuntime;
   readonly primaryEntry: WorkspaceEntry;
+  /** Monotonic counter incremented on every workspace registration, state, or metadata mutation. */
+  readonly revision?: number;
   list(): readonly WorkspaceRuntime[];
   listEntries(): readonly WorkspaceEntry[];
   listAll(): readonly WorkspaceRuntime[];
@@ -266,6 +288,9 @@ export function createWorkspaceSessionOwnerIndex(): WorkspaceSessionOwnerIndex {
     markWorkspaceUnavailable: (workspaceCwd) => {
       unavailableWorkspaces.add(workspaceCwd);
     },
+    markWorkspaceAvailable: (workspaceCwd) => {
+      unavailableWorkspaces.delete(workspaceCwd);
+    },
     isWorkspaceUnavailable: (workspaceCwd) =>
       unavailableWorkspaces.has(workspaceCwd),
     removeWorkspace: (workspaceCwd) => {
@@ -283,6 +308,16 @@ export function createWorkspaceSessionOwnerIndex(): WorkspaceSessionOwnerIndex {
       }
     },
   };
+}
+
+export function getActiveWorkspaceRuntime(
+  entry: ReturnType<WorkspaceRegistry['listEntries']>[number],
+): WorkspaceRuntime | undefined {
+  return entry.state === 'active' &&
+    entry.current &&
+    !entry.current.guard.closed
+    ? entry.current.runtime
+    : undefined;
 }
 
 export function createWorkspaceRegistry(
@@ -315,6 +350,7 @@ export function createWorkspaceRegistry(
       : {}),
     primary: runtime.primary,
     removable: runtime.removable === true,
+    startup: runtime.startup === true,
     internal: isInternalWorkspaceRuntime(runtime),
     registrationIds: Object.freeze([...(runtime.registrationIds ?? [])]),
     lastGenerationId: generationId,
@@ -395,24 +431,29 @@ export function createWorkspaceRegistry(
     return runtime;
   };
   const sessionOwnerIndex = options.sessionOwnerIndex;
+  let revision = 0;
   const scanLiveOwners = (
     sessionId: string,
   ): WorkspaceSessionOwnerResolution => {
     const matches: WorkspaceRuntime[] = [];
+    let unavailable = false;
     for (const entry of entries) {
-      const runtime = activeRuntime(entry);
+      const runtime = entry.current?.runtime;
       if (!runtime) continue;
       try {
         runtime.bridge.getSessionSummary(sessionId);
-        matches.push(runtime);
+        sessionOwnerIndex?.register(sessionId, runtime.workspaceCwd);
+        if (entry.state !== 'active') {
+          unavailable = true;
+        } else {
+          matches.push(runtime);
+        }
       } catch (err) {
         if (err instanceof SessionNotFoundError) continue;
         throw err;
       }
     }
-    for (const match of matches) {
-      sessionOwnerIndex?.register(sessionId, match.workspaceCwd);
-    }
+    if (unavailable) return { kind: 'unavailable' };
     if (matches.length === 0) return { kind: 'not_found' };
     if (matches.length === 1) {
       return { kind: 'found', runtime: matches[0]! };
@@ -424,6 +465,9 @@ export function createWorkspaceRegistry(
       return requirePrimaryRuntime();
     },
     primaryEntry,
+    get revision() {
+      return revision;
+    },
     // Return a frozen snapshot: `runtimes` is mutable internally (see `add`),
     // but callers must not be able to push/splice into the registry's state.
     list: () =>
@@ -469,20 +513,18 @@ export function createWorkspaceRegistry(
         entry.configuredRevision = configuredRevision;
         entry.state = 'transitioning';
         entry.current?.guard.close();
-        if (!entry.internal) {
-          sessionOwnerIndex?.removeWorkspace(entry.workspaceCwd);
-        }
+        sessionOwnerIndex?.markWorkspaceUnavailable(entry.workspaceCwd);
         delete entry.applyError;
+        revision += 1;
         return true;
       }
       if (entry.state !== 'active' || !entry.current) return false;
       entry.configuredRevision = configuredRevision;
       entry.state = 'transitioning';
       entry.current.guard.close();
-      if (!entry.internal) {
-        sessionOwnerIndex?.removeWorkspace(entry.workspaceCwd);
-      }
+      sessionOwnerIndex?.markWorkspaceUnavailable(entry.workspaceCwd);
       delete entry.applyError;
+      revision += 1;
       return true;
     },
     activateReplacement: (entry, runtime, policyRevision) => {
@@ -513,12 +555,17 @@ export function createWorkspaceRegistry(
         runtime,
         guard: runtime.generationGuard ?? createWorkspaceGenerationGuard(),
       };
+      sessionOwnerIndex?.markWorkspaceAvailable(entry.workspaceCwd);
+      if (!entry.internal) {
+        sessionOwnerIndex?.removeWorkspace(entry.workspaceCwd);
+      }
       entry.lastGenerationId = generationId;
       entry.current = generation;
       entry.configuredRevision = policyRevision;
       entry.appliedRevision = policyRevision;
       entry.state = 'active';
       delete entry.applyError;
+      revision += 1;
       return generation;
     },
     advancePolicyRevision: (entry, policyRevision) => {
@@ -528,12 +575,18 @@ export function createWorkspaceRegistry(
         entry.current = { ...entry.current, policyRevision };
       }
       delete entry.applyError;
+      revision += 1;
     },
     blockReplacement: (entry, error) => {
       entry.current?.guard.close();
+      if (!entry.current && !entry.internal) {
+        sessionOwnerIndex?.markWorkspaceAvailable(entry.workspaceCwd);
+        sessionOwnerIndex?.removeWorkspace(entry.workspaceCwd);
+      }
       entry.state = 'blocked';
       entry.appliedRevision = null;
       entry.applyError = error;
+      revision += 1;
     },
     getByWorkspaceCwd: (workspaceCwd) => {
       const entry = byCwd.get(workspaceCwd);
@@ -558,6 +611,7 @@ export function createWorkspaceRegistry(
       entry.registrationIds = Object.freeze([
         ...(runtime.registrationIds ?? []),
       ]);
+      revision += 1;
       const current = entry.current?.runtime;
       if (!current || current === runtime) return;
       if (entry.displayName === undefined) {
@@ -590,28 +644,30 @@ export function createWorkspaceRegistry(
       byCwd.set(runtime.workspaceCwd, entry);
       byId.set(runtime.workspaceId, entry);
       entries.push(entry);
+      revision += 1;
     },
     beginDrain: (runtime) => {
       const entry = entryForRuntime(runtime);
       if (!entry || runtime.primary || entry.state !== 'active') return false;
       entry.state = 'draining';
+      sessionOwnerIndex?.markWorkspaceUnavailable(runtime.workspaceCwd);
+      revision += 1;
       return true;
     },
     cancelDrain: (runtime) => {
       const entry = entryForRuntime(runtime);
       if (entry?.state === 'draining' && entry.current?.guard.closed !== true) {
         entry.state = 'active';
+        sessionOwnerIndex?.markWorkspaceAvailable(runtime.workspaceCwd);
+        revision += 1;
       }
     },
     commitDrain: (runtime) => {
       const entry = entryForRuntime(runtime);
       if (!entry || runtime.primary || entry.state !== 'draining') return;
       entry.current?.guard.close();
-      if (entry.internal) {
-        sessionOwnerIndex?.markWorkspaceUnavailable(runtime.workspaceCwd);
-      } else {
-        sessionOwnerIndex?.removeWorkspace(runtime.workspaceCwd);
-      }
+      sessionOwnerIndex?.markWorkspaceUnavailable(runtime.workspaceCwd);
+      revision += 1;
     },
     completeDrain: (runtime) => {
       const entry = entryForRuntime(runtime);
@@ -623,27 +679,29 @@ export function createWorkspaceRegistry(
       const index = entries.indexOf(entry);
       if (index >= 0) entries.splice(index, 1);
       if (!entry.internal) {
+        sessionOwnerIndex?.markWorkspaceAvailable(runtime.workspaceCwd);
         sessionOwnerIndex?.removeWorkspace(runtime.workspaceCwd);
       }
+      revision += 1;
     },
     resolveLiveSessionOwner: (sessionId) => {
       const indexedCwds = sessionOwnerIndex?.getWorkspaceCwds(sessionId) ?? [];
       if (indexedCwds.length > 0) {
         const matches: WorkspaceRuntime[] = [];
-        let internalUnavailable = false;
+        let unavailable = false;
         for (const workspaceCwd of indexedCwds) {
           const entry = byCwd.get(workspaceCwd);
           const runtime = entry?.current?.runtime;
           if (!entry || !runtime || entry.state === 'removed') {
             if (sessionOwnerIndex?.isWorkspaceUnavailable(workspaceCwd)) {
-              internalUnavailable = true;
+              unavailable = true;
               continue;
             }
             sessionOwnerIndex?.remove(sessionId, workspaceCwd);
             continue;
           }
           if (entry.state !== 'active') {
-            internalUnavailable ||= entry.internal;
+            unavailable = true;
             continue;
           }
           try {
@@ -657,7 +715,7 @@ export function createWorkspaceRegistry(
             throw err;
           }
         }
-        if (internalUnavailable) return { kind: 'unavailable' };
+        if (unavailable) return { kind: 'unavailable' };
         if (matches.length === 1) {
           return { kind: 'found', runtime: matches[0]! };
         }

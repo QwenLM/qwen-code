@@ -43,7 +43,9 @@ describe('Shell read-state sources', () => {
     'cat file.txt | head',
     'cat file.txt > out',
     'cat $FILE',
-    'cat file.txt; echo other',
+    "cd . && sed -n '1,3p' file.txt && echo other && grep first file.txt",
+    "sed -n '1,3p' file.txt && grep first file.txt",
+    'cat file.txt && :',
     'sed -i x file.txt',
     'cat *.txt',
   ])('ignores unconfirmed reads: %s', async (command) => {
@@ -54,9 +56,60 @@ describe('Shell read-state sources', () => {
       cache,
       0,
       new AbortController().signal,
+      false,
+      'first\nsecond\nthird\n',
     );
     expect(cache.size).toBe(0);
   });
+  it('records the displayed range in a chained read', async () => {
+    const cache = createToolFileStateCache();
+    await recordShellFileReads(
+      "echo label && sed -n '2,3p' file.txt",
+      cwd,
+      cache,
+      0,
+      new AbortController().signal,
+      false,
+      'label\nsecond\nthird\n',
+    );
+    expect(cache.get(join(cwd, 'file.txt'))).toMatchObject({
+      content: 'second\nthird',
+      offset: 2,
+      limit: 2,
+    });
+  });
+  it('registers nl output with blank lines', async () => {
+    const cache = createToolFileStateCache();
+    const file = join(cwd, 'file.txt');
+    const content = 'first\n\nthird\n';
+    writeFileSync(file, content);
+    await recordShellFileReads(
+      'nl file.txt',
+      cwd,
+      cache,
+      0,
+      new AbortController().signal,
+      false,
+      '     1\tfirst\n      \t\n     2\tthird\n',
+    );
+    expect(cache.get(file)?.content).toBe(content);
+  });
+  it.each(['cat file.txt', 'cat file.txt && echo done'])(
+    'requires file contents in the visible output for %s',
+    async (command) => {
+      const cache = createToolFileStateCache();
+      await recordShellFileReads(
+        command,
+        cwd,
+        cache,
+        0,
+        new AbortController().signal,
+        false,
+        'unrelated output',
+      );
+      expect(cache.size).toBe(0);
+    },
+  );
   it('records actual ranges without claiming a full read', async () => {
     const cache = createToolFileStateCache();
     await recordShellFileReads(

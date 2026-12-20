@@ -35,6 +35,94 @@ describe('configurePATHWindows', () => {
     vi.mocked(isInBundledMode).mockReturnValue(false);
   });
 
+  it.each([
+    [
+      'C:\\Users\\中文用户\\.qoder\\bin\\qodercli\\',
+      'C:\\Users\\中文用户\\.qoder\\bin\\qodercli',
+    ],
+    [
+      'C:\\Users\\中文用户\\.qoder\\bin\\qodercli/',
+      'C:\\Users\\中文用户\\.qoder\\bin\\qodercli',
+    ],
+    [
+      'C:\\Users\\中文用户\\.qoder\\bin\\qodercli\\\\',
+      'C:\\Users\\中文用户\\.qoder\\bin\\qodercli',
+    ],
+    [
+      'c:/users/中文用户/.qoder/bin/qodercli/',
+      'C:\\Users\\中文用户\\.qoder\\bin\\qodercli',
+    ],
+    ['C:\\Tools\\qodercli', 'C:\\Tools\\qodercli\\'],
+    ['\\\\server\\share\\qodercli\\', '\\\\server\\share\\qodercli'],
+    ['C:\\', 'C:\\'],
+    ['\\\\server\\share\\', '\\\\server\\share'],
+  ])(
+    'keeps an equivalent existing directory unchanged: %s',
+    async (existing, installDir) => {
+      const initial = `C:\\Other;${existing}`;
+      execFileSyncMock.mockImplementation((_file, args) => {
+        const argv = args as string[];
+        if (argv[0] === 'export') {
+          writeFileSync(
+            argv[2],
+            Buffer.from(
+              '\ufeffWindows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Environment]\r\n"Path"=' +
+                JSON.stringify(initial) +
+                '\r\n\r\n',
+              'utf16le',
+            ),
+          );
+        }
+        return '';
+      });
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(await configurePATHWindows(installDir)).toMatchObject({
+          modified: false,
+          skipReason: 'runtime_path_exists',
+        });
+      }
+      expect(
+        execFileSyncMock.mock.calls.every(
+          ([, args]) => (args as string[])[0] === 'export',
+        ),
+      ).toBe(true);
+    },
+  );
+
+  it('does not confuse a drive-relative PATH entry with the drive root', async () => {
+    execFileSyncMock.mockImplementation((_file, args) => {
+      const argv = args as string[];
+      if (argv[0] === 'export') {
+        writeFileSync(
+          argv[2],
+          Buffer.from(
+            '\ufeffWindows Registry Editor Version 5.00\r\n\r\n[HKEY_CURRENT_USER\\Environment]\r\n"Path"="C:"\r\n\r\n',
+            'utf16le',
+          ),
+        );
+      }
+      return '';
+    });
+
+    expect((await configurePATHWindows('C:\\')).modified).toBe(true);
+    expect(execFileSyncMock).toHaveBeenCalledWith(
+      'reg.exe',
+      [
+        'add',
+        'HKCU\\Environment',
+        '/v',
+        'Path',
+        '/t',
+        'REG_SZ',
+        '/d',
+        'C:;C:\\',
+        '/f',
+      ],
+      expect.any(Object),
+    );
+  });
+
   it.each(['REG_SZ', 'REG_EXPAND_SZ'])(
     'preserves existing Unicode paths and %variables% for %s across repeated installs',
     async (type) => {

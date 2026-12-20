@@ -229,7 +229,6 @@ jobs:
     with:
       ref: '${{ needs.scope.outputs.sha }}'
       tier: '${{ needs.scope.outputs.tier }}'
-      coverage: '${{ needs.scope.outputs.coverage }}'
 
   # Approval runs have their own context so a background result cannot
   # replace the PR's fast gate. Keep no-op reviews distinct for deduplication.

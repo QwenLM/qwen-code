@@ -17,12 +17,12 @@ import {
   it,
   vi,
 } from 'vitest';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   getShellConfiguration,
-  GitWorktreeService,
   splitCommands,
-  ToolNames,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { ExternalToolGuardPrepareRequest } from '@qwen-code/acp-bridge/bridgeOptions';
 import { SHELL_EXECUTING_TOOL_NAMES } from '@qwen-code/acp-bridge/externalToolGuard';
 import {
@@ -1738,20 +1738,6 @@ it -C ${cmdPath(outsideRepo)} reset --hard`,
       ),
     ).resolves.toEqual({ allowed: true });
   });
-
-  // Without `export` (or `set -a`) the assignment stays shell-local and
-  // never reaches the git process — a bash scoping rule the `;`-shaped
-  // command only exercises on the bash lanes.
-  it.runIf(bashSemanticsLane)(
-    'keeps an unexported assignment shell-local on the bash lanes',
-    async () => {
-      const guard = createDaemonToolGuard();
-
-      await expect(
-        guard(request(`GIT_WORK_TREE=${outsideRepo}; echo done`)),
-      ).resolves.toEqual({ allowed: true });
-    },
-  );
 
   it.each([
     () => `builtin cd ${outsideRepo} && git reset --hard`,

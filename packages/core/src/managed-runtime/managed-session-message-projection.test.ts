@@ -25,6 +25,7 @@ import {
   ManagedSessionProjectionLimitError,
   projectManagedSessionTitleInfo,
   readManagedSessionRecords,
+  resolveManagedMessageBodyCacheBytes,
 } from './managed-session-message-projection.js';
 import { LocalManagedSessionResourceStore } from './managed-session-resources.js';
 import { ManagedSessionRecordSink } from './managed-session-record-sink.js';
@@ -1426,6 +1427,232 @@ describe('managed session message projection', () => {
 });
 
 describe('managed message body cache', () => {
+  it('projects cold inline history in bounded batches and reuses it in model projection', async () => {
+    const harness = await createHarness();
+    const readMessageBodies = vi.fn(
+      (refs: readonly ManagedSessionDurableRef[]) =>
+        Promise.all(refs.map((ref) => harness.store.read(ref))),
+    );
+    const projection = new ManagedSessionMessageProjection(
+      harness.authority,
+      {
+        publish: harness.store.publish.bind(harness.store),
+        read: harness.store.read.bind(harness.store),
+        readMessageBodies,
+      },
+      new ManagedMessageBodyCache(1024 * 1024),
+    );
+    const history = Array.from({ length: 35 }, (_, index) => ({
+      ...records[0]!,
+      uuid: `batch-${index}`,
+      parentUuid: index === 0 ? null : `batch-${index - 1}`,
+    }));
+    try {
+      for (const record of history) {
+        await projection.commit(
+          command('commitMessage', `commit-${record.uuid}`),
+          { record },
+          HOLDS,
+        );
+      }
+      await expect(projection.project()).resolves.toEqual(history);
+      expect(readMessageBodies.mock.calls.map(([refs]) => refs.length)).toEqual(
+        [32, 3],
+      );
+      await expect(projection.projectModelRecords()).resolves.toEqual(history);
+      expect(readMessageBodies).toHaveBeenCalledTimes(2);
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('preserves journal order across checkpoints and chunked messages when batching', async () => {
+    const harness = await createHarness();
+    const readMessageBodies = vi.fn(
+      (refs: readonly ManagedSessionDurableRef[]) =>
+        Promise.all(refs.map((ref) => harness.store.read(ref))),
+    );
+    const projection = new ManagedSessionMessageProjection(
+      harness.authority,
+      {
+        publish: harness.store.publish.bind(harness.store),
+        read: harness.store.read.bind(harness.store),
+        readMessageBodies,
+      },
+      new ManagedMessageBodyCache(4 * 1024 * 1024),
+    );
+    const inline = Array.from({ length: 6 }, (_, index) => ({
+      ...records[0]!,
+      uuid: `mixed-${index}`,
+      parentUuid: index === 0 ? null : `mixed-${index - 1}`,
+    }));
+    const chunked: ChatRecord = {
+      ...records[1]!,
+      uuid: 'mixed-chunked',
+      parentUuid: inline[4]!.uuid,
+      message: { role: 'model', parts: [{ text: '长回答'.repeat(40_000) }] },
+    };
+    const tail: ChatRecord = {
+      ...inline[5]!,
+      parentUuid: chunked.uuid,
+    };
+    try {
+      for (const record of inline.slice(0, 2)) {
+        await projection.commit(
+          command('commitMessage', `commit-${record.uuid}`),
+          { record },
+          HOLDS,
+        );
+      }
+      const stateCheckpoint = await harness.authority.commitCheckpoint(
+        command('commitCheckpoint', 'state-between-inline'),
+        { state: Buffer.from('Harness state'), boundary: null },
+        HOLDS,
+      );
+      await projection.commit(
+        command('commitMessage', `commit-${inline[2]!.uuid}`),
+        { record: inline[2]! },
+        HOLDS,
+      );
+      const branchRef = await harness.store.publish(
+        'managed-branch-checkpoint',
+        Buffer.from(JSON.stringify(branchRecord)),
+      );
+      await harness.authority.appendExecution(
+        {
+          ...command('commitBranchCheckpoint', `recorder:${branchRecord.uuid}`),
+          contentDigest: branchRef.digest,
+        },
+        [
+          historicalCheckpoint(
+            harness,
+            branchRef,
+            branchRecord.uuid,
+            stateCheckpoint.checkpoint.checkpointId,
+          ),
+        ],
+        HOLDS,
+      );
+      for (const record of [inline[3]!, inline[4]!, chunked, tail]) {
+        await projection.commit(
+          command('commitMessage', `commit-${record.uuid}`),
+          { record },
+          HOLDS,
+        );
+      }
+      await expect(projection.project()).resolves.toEqual([
+        inline[0],
+        inline[1],
+        inline[2],
+        branchRecord,
+        inline[3],
+        inline[4],
+        chunked,
+        tail,
+      ]);
+      expect(readMessageBodies.mock.calls.map(([refs]) => refs.length)).toEqual(
+        [3, 2, 1],
+      );
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it('rebuilds commit order when a batch projection partially hits the body cache', async () => {
+    const first = await createHarness();
+    const second = await createHarness();
+    const history = Array.from({ length: 5 }, (_, index) => ({
+      ...records[0]!,
+      uuid: `partial-${index}`,
+      parentUuid: index === 0 ? null : `partial-${index - 1}`,
+      message: { role: 'user', parts: [{ text: `msg-${index}` }] },
+    }));
+    const budget = history
+      .slice(0, 4)
+      .reduce(
+        (sum, record) =>
+          sum +
+          Buffer.byteLength(JSON.stringify(record)) +
+          MANAGED_MESSAGE_BODY_ENTRY_BYTES,
+        0,
+      );
+    const sharedCache = new ManagedMessageBodyCache(budget);
+    const readMessageBodies = vi.fn(
+      (refs: readonly ManagedSessionDurableRef[]) =>
+        Promise.all(refs.map((ref) => first.store.read(ref))),
+    );
+    const firstProjection = new ManagedSessionMessageProjection(
+      first.authority,
+      {
+        publish: first.store.publish.bind(first.store),
+        read: first.store.read.bind(first.store),
+        readMessageBodies,
+      },
+      sharedCache,
+    );
+    const secondProjection = new ManagedSessionMessageProjection(
+      second.authority,
+      second.store,
+      sharedCache,
+    );
+    try {
+      for (const record of history.slice(0, 4)) {
+        await firstProjection.commit(
+          command('commitMessage', `commit-${record.uuid}`),
+          { record },
+          HOLDS,
+        );
+      }
+      await expect(firstProjection.project()).resolves.toEqual(
+        history.slice(0, 4),
+      );
+      const firstRefs = readMessageBodies.mock.calls[0]![0];
+      expect(firstRefs).toHaveLength(4);
+
+      // Evict the oldest two entries of the first session while keeping the
+      // newer two cached, then append a fifth record so misses sit on both
+      // sides of cached hits.
+      for (const index of [0, 1]) {
+        const record: ChatRecord = {
+          ...history[index]!,
+          uuid: `evictor-${index}`,
+          parentUuid: index === 0 ? null : `evictor-${index - 1}`,
+        };
+        await secondProjection.commit(
+          command('commitMessage', `commit-evictor-${index}`),
+          { record },
+          HOLDS,
+        );
+      }
+      await secondProjection.project();
+      await firstProjection.commit(
+        command('commitMessage', `commit-${history[4]!.uuid}`),
+        { record: history[4]! },
+        HOLDS,
+      );
+
+      readMessageBodies.mockClear();
+      await expect(firstProjection.project()).resolves.toEqual(history);
+      expect(readMessageBodies).toHaveBeenCalledTimes(1);
+      const fifthRef = assertManagedSessionDurableRef(
+        first.authority
+          .eventsInSequenceRange(1, first.authority.committedSequence)
+          .at(-1)!.payload['contentRef'],
+        'fifth content',
+      );
+      expect(
+        readMessageBodies.mock.calls[0]![0].map((ref) => ref.resourceId),
+      ).toEqual([
+        firstRefs[0]!.resourceId,
+        firstRefs[1]!.resourceId,
+        fifthRef.resourceId,
+      ]);
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  });
+
   function messageReads(store: LocalManagedSessionResourceStore) {
     const read = vi.spyOn(store, 'read');
     return () =>
@@ -2083,5 +2310,19 @@ describe('managed message body cache', () => {
     expect(others[0].read).toHaveBeenCalledTimes(1);
     expect(big.read).toHaveBeenCalledTimes(5);
     expect(cache.bytes).toBe(300);
+  });
+});
+
+describe('managed message body cache configuration', () => {
+  it.each([
+    [undefined, 256],
+    ['512', 512],
+    ['64', 64],
+    ['0', 256],
+    ['-1', 256],
+    ['1.5', 256],
+    ['9007199254740991', 256],
+  ])('uses a %s environment value for a %i MiB budget', (value, mib) => {
+    expect(resolveManagedMessageBodyCacheBytes(value)).toBe(mib * 1024 * 1024);
   });
 });

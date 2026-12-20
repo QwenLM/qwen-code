@@ -61,6 +61,7 @@ function createSimulatedGoalManager(
 
   return {
     goalLoopStopHook: GoalManager.prototype.goalLoopStopHook,
+    checkin: { onStop: vi.fn() },
     refresh: vi.fn(),
     getGoal: vi.fn(() => goal),
     clearGoal: vi.fn(() => {

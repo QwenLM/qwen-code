@@ -66,7 +66,7 @@ threadManager.ts
 - `thread-session/host/`：宿主 Agent/MCP 注册、Hook 回调、权限询问与 elicitation。
 - `thread-session/turn/`：Hook、广播、压缩状态、推理就绪、后台收尾等生命周期协作者。
 - `thread-session/initialize/`：initialize 声明处理、运行快照、模型策略和 artifact 查询。
-- `thread-session/phase-log/`：本地会话阶段耗时与首输出记录。
+- `thread-session/telemetry/`：会话阶段耗时与首输出记录。
 - `support/protocolError.ts`：供会话使用的共享错误属性判断。
 
 ## 修改要求

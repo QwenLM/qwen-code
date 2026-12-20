@@ -4,10 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { sanitizeInputHistoryItem } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import {
   EXTENSION_ARCHIVE_UPLOAD_TIMEOUT_MS,
   DaemonClient,
   DaemonHttpError,
+  type DaemonStatusHealthReport,
+  type DaemonStatusReport,
+  type DaemonStatusReportDetail,
+  type DaemonStatusRequestOptions,
   type GoalControlRequest,
   type GoalSnapshotV2,
   type GoalStateResponse,
@@ -15,12 +21,16 @@ import {
 import { withActionTimeout } from '../timing.js';
 import { createDaemonRestRequest } from '../rest-request.js';
 import type {
+  DaemonAutofixPrWatchBatchEntry,
   DaemonAutofixPrWatchList,
+  DaemonPrWatchDiagnosticEntry,
+  DaemonPrWatchDiagnosticsSnapshot,
   DaemonChannelObservedContacts,
   DaemonDirectoryListing,
   DaemonFileStat,
   DaemonGoal,
   DaemonInputHistoryKind,
+  DaemonInputHistorySnapshot,
   DaemonScheduledTask,
   DaemonWorkspaceActions,
   DaemonWorkspaceDirectoryPickerResult,
@@ -28,6 +38,150 @@ import type {
 } from './types.js';
 
 const AGENT_GENERATE_TIMEOUT_MS = 330_000;
+const AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE = 100;
+const inFlightUsageDashboardByClient = new WeakMap<
+  DaemonClient,
+  Map<string, Promise<Awaited<ReturnType<DaemonClient['usageDashboard']>>>>
+>();
+
+function parseInputHistorySnapshot(
+  raw: unknown,
+  fallbackKind: DaemonInputHistoryKind,
+): DaemonInputHistorySnapshot {
+  const data =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const resolvedKind: DaemonInputHistoryKind =
+    data['kind'] === 'shell' ? 'shell' : fallbackKind;
+  const entries = Array.isArray(data['entries'])
+    ? data['entries'].filter((item): item is string => typeof item === 'string')
+    : [];
+  const rawItems = data['items'];
+  let items: InputHistoryItem[] | undefined;
+  if (Array.isArray(rawItems)) {
+    items = [];
+    for (const entry of rawItems) {
+      const sanitized = sanitizeInputHistoryItem(entry);
+      if (sanitized) items.push(sanitized);
+    }
+  }
+  return {
+    kind: resolvedKind,
+    entries,
+    ...(items !== undefined ? { items } : {}),
+    revision: typeof data['revision'] === 'string' ? data['revision'] : '',
+  };
+}
+
+function normalizeAutofixPrWatchList(raw: unknown): DaemonAutofixPrWatchList {
+  const data =
+    raw && typeof raw === 'object'
+      ? (raw as Partial<DaemonAutofixPrWatchList>)
+      : {};
+  return {
+    available: data.available === true,
+    ...(typeof data.root === 'string' ? { root: data.root } : {}),
+    ...(typeof data.now === 'string' ? { now: data.now } : {}),
+    watches: Array.isArray(data.watches) ? data.watches : [],
+    ...(Array.isArray(data.unreadable) ? { unreadable: data.unreadable } : {}),
+  };
+}
+
+function asNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? Math.floor(value)
+    : undefined;
+}
+
+function normalizePrWatchDiagnosticEntry(
+  raw: unknown,
+): DaemonPrWatchDiagnosticEntry | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  const key = typeof rec['key'] === 'string' ? rec['key'].trim() : '';
+  if (!key) return null;
+  const stateRaw = rec['state'];
+  const checksRaw = rec['checks'];
+  let evalOut: DaemonPrWatchDiagnosticEntry['eval'];
+  const evalRaw = rec['eval'];
+  if (evalRaw && typeof evalRaw === 'object' && !Array.isArray(evalRaw)) {
+    const e = evalRaw as Record<string, unknown>;
+    const awaiting =
+      e['awaitingBaseline'] === 'all' || e['awaitingBaseline'] === 'checks'
+        ? e['awaitingBaseline']
+        : undefined;
+    const checksPending =
+      typeof e['checksPending'] === 'boolean' ? e['checksPending'] : undefined;
+    const since =
+      e['checksAwaitedSince'] === null ||
+      typeof e['checksAwaitedSince'] === 'string'
+        ? (e['checksAwaitedSince'] as string | null)
+        : undefined;
+    const conflicting =
+      typeof e['conflicting'] === 'boolean' ? e['conflicting'] : undefined;
+    if (
+      awaiting !== undefined ||
+      checksPending !== undefined ||
+      since !== undefined ||
+      conflicting !== undefined
+    ) {
+      evalOut = {
+        ...(awaiting !== undefined ? { awaitingBaseline: awaiting } : {}),
+        ...(checksPending !== undefined ? { checksPending } : {}),
+        ...(since !== undefined ? { checksAwaitedSince: since } : {}),
+        ...(conflicting !== undefined ? { conflicting } : {}),
+      };
+    }
+  }
+  return {
+    key,
+    ...(typeof rec['observedAt'] === 'string'
+      ? { observedAt: rec['observedAt'] }
+      : {}),
+    ...(typeof rec['detailObservedAt'] === 'string'
+      ? { detailObservedAt: rec['detailObservedAt'] }
+      : {}),
+    ...(stateRaw === 'open' || stateRaw === 'merged' || stateRaw === 'closed'
+      ? { state: stateRaw }
+      : {}),
+    ...(checksRaw === 'passing' ||
+    checksRaw === 'failing' ||
+    checksRaw === 'pending' ||
+    checksRaw === 'none'
+      ? { checks: checksRaw }
+      : {}),
+    ...(evalOut ? { eval: evalOut } : {}),
+    ended: rec['ended'] === true,
+    pendingCount: asNonNegativeInt(rec['pendingCount']) ?? 0,
+    pendingKinds: Array.isArray(rec['pendingKinds'])
+      ? rec['pendingKinds'].filter(
+          (kind): kind is string => typeof kind === 'string',
+        )
+      : [],
+  };
+}
+
+function normalizePrWatchDiagnostics(
+  raw: unknown,
+): DaemonPrWatchDiagnosticsSnapshot {
+  const data =
+    raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const watches: DaemonPrWatchDiagnosticEntry[] = [];
+  if (Array.isArray(data['watches'])) {
+    for (const item of data['watches']) {
+      const entry = normalizePrWatchDiagnosticEntry(item);
+      if (entry) watches.push(entry);
+    }
+  }
+  return {
+    v: 1,
+    now: typeof data['now'] === 'string' ? data['now'] : '',
+    watches,
+    unreadableCount: asNonNegativeInt(data['unreadableCount']) ?? 0,
+    invalidCount: asNonNegativeInt(data['invalidCount']) ?? 0,
+    truncated: data['truncated'] === true,
+    ...(data['unavailable'] === true ? { unavailable: true as const } : {}),
+  };
+}
 
 function hasGoalSnapshot(value: unknown): value is DaemonGoal {
   if (!value || typeof value !== 'object') return false;
@@ -48,21 +202,29 @@ function hasGoalSnapshot(value: unknown): value is DaemonGoal {
 export interface CreateDaemonWorkspaceActionsArgs {
   getClient: () => DaemonClient | undefined;
   getWorkspaceCwd: () => string | undefined;
+  onSettingSaved?: (client: DaemonClient, key: string) => void;
   baseUrl: string;
   token?: string;
+  restFetch?: typeof globalThis.fetch;
 }
 
 export function createDaemonWorkspaceActions({
   getClient,
   getWorkspaceCwd,
+  onSettingSaved,
   baseUrl,
   token,
+  restFetch,
 }: CreateDaemonWorkspaceActionsArgs): DaemonWorkspaceActions {
   // Login cleanup must outlive disposal of the workspace transport.
   const subscriptionRequest = async <T>(
     run: (client: DaemonClient) => Promise<T>,
   ): Promise<T> => {
-    const client = new DaemonClient({ baseUrl, token });
+    const client = new DaemonClient({
+      baseUrl,
+      token,
+      ...(restFetch ? { fetch: restFetch } : {}),
+    });
     try {
       return await run(client);
     } finally {
@@ -75,6 +237,28 @@ export function createDaemonWorkspaceActions({
       token,
       getClient(),
     )(daemonRoutePath(url, baseUrl), init);
+
+  function loadDaemonStatus(
+    detail: 'health',
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusHealthReport>;
+  function loadDaemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport>;
+  async function loadDaemonStatus(
+    detail?: DaemonStatusReportDetail,
+    options?: DaemonStatusRequestOptions,
+  ): Promise<DaemonStatusReport | DaemonStatusHealthReport> {
+    const client = requireClient(getClient, 'Load daemon status failed');
+    return withActionTimeout(
+      options === undefined
+        ? client.daemonStatus(detail)
+        : client.daemonStatus(detail, options),
+      'Load daemon status timed out',
+    );
+  }
+
   return {
     async setUiLanguage(language, scope, workspaceCwd) {
       const client = requireClient(getClient, 'Change UI language failed');
@@ -606,20 +790,38 @@ export function createDaemonWorkspaceActions({
         : workspace.setMcpServerEnabled(name, enabled);
     },
 
-    async loadDaemonStatus(detail) {
-      const client = requireClient(getClient, 'Load daemon status failed');
+    loadDaemonStatus,
+
+    async loadDaemonModelHealth(options) {
+      const client = requireClient(getClient, 'Load model health failed');
       return withActionTimeout(
-        client.daemonStatus(detail),
-        'Load daemon status timed out',
+        client.daemonModelHealth(options),
+        'Load model health timed out',
       );
     },
 
     async loadUsageDashboard(opts) {
       const client = requireClient(getClient, 'Load usage dashboard failed');
-      return withActionTimeout(
-        client.usageDashboard(opts),
-        'Load usage dashboard timed out',
-      );
+      // Two clicks can straddle midnight in the daemon's time zone.
+      if (opts?.date === 'yesterday') return client.usageDashboard(opts);
+      const key = JSON.stringify([
+        opts?.range ?? 'today',
+        opts?.date,
+        opts?.heatmapDays,
+        !!opts?.refresh,
+      ]);
+      let byKey = inFlightUsageDashboardByClient.get(client);
+      if (!byKey) {
+        byKey = new Map();
+        inFlightUsageDashboardByClient.set(client, byKey);
+      }
+      const existing = byKey.get(key);
+      if (existing) return existing;
+      const pending = client.usageDashboard(opts).finally(() => {
+        if (byKey.get(key) === pending) byKey.delete(key);
+      });
+      byKey.set(key, pending);
+      return pending;
     },
 
     async loadSkillsStatus() {
@@ -717,10 +919,22 @@ export function createDaemonWorkspaceActions({
       },
     ) {
       const client = requireClient(getClient, 'Set setting failed');
-      return withActionTimeout(
+      const result = await withActionTimeout(
         client.setWorkspaceSetting(scope, key, value, options),
         'Set setting timed out',
       );
+      onSettingSaved?.(client, key);
+      return result;
+    },
+
+    async unsetWorkspaceSetting(scope: 'workspace' | 'user', key: string) {
+      const client = requireClient(getClient, 'Reset setting failed');
+      const result = await withActionTimeout(
+        client.unsetWorkspaceSetting(scope, key),
+        'Reset setting timed out',
+      );
+      onSettingSaved?.(client, key);
+      return result;
     },
 
     async loadMemoryStatus(options) {
@@ -914,6 +1128,37 @@ export function createDaemonWorkspaceActions({
       return Array.isArray(data.tasks) ? data.tasks : [];
     },
 
+    async changePrLifecycle(task, action, workspaceId) {
+      requireClient(getClient, 'PR automation unavailable');
+      const path = scheduledTasksPath(
+        workspaceId,
+        `/${encodeURIComponent(task.id)}/pr-lifecycle`,
+      );
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          method: 'POST',
+          headers: createDaemonJsonHeaders(token),
+          body: JSON.stringify({
+            sessionId: task.sessionId,
+            revision: task.lifecycle?.revision,
+            action,
+          }),
+        }),
+        'PR automation timed out',
+      );
+      if (!res.ok) {
+        const body = (await res
+          .clone()
+          .json()
+          .catch(() => undefined)) as unknown;
+        throw new DaemonHttpError(
+          res.status,
+          body,
+          await readDaemonError(res, `POST ${path}`),
+        );
+      }
+    },
+
     async createScheduledTask(req, workspaceId) {
       requireClient(getClient, 'Create scheduled task failed');
       const path = scheduledTasksPath(workspaceId);
@@ -1044,16 +1289,180 @@ export function createDaemonWorkspaceActions({
       if (!res.ok) {
         throw new Error(await readDaemonError(res, `GET ${path}`));
       }
-      const data = (await res.json()) as Partial<DaemonAutofixPrWatchList>;
+      return normalizeAutofixPrWatchList(await res.json());
+    },
+
+    async getPrWatchDiagnostics() {
+      requireClient(getClient, 'Load PR watch diagnostics failed');
+      const path = '/autofix-pr/watch-diagnostics';
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          headers: createDaemonHeaders(token),
+        }),
+        'Load PR watch diagnostics timed out',
+      );
+      if (res.status === 404) return null;
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `GET ${path}`));
+      }
+      return normalizePrWatchDiagnostics(await res.json());
+    },
+
+    async listPrLinks(cwd) {
+      const client = requireClient(getClient, 'Load PR links failed');
+      const path = `/workspaces/${encodeURIComponent(cwd)}/pr-links`;
+      const res = await withActionTimeout(
+        requestRest(createDaemonRequestUrl(baseUrl, path), {
+          headers: createDaemonHeaders(token),
+        }),
+        'Load PR links timed out',
+      );
+      if (!res.ok) throw new Error(`GET ${path} failed`);
+      const { links, partial } = (await res.json()) as Awaited<
+        ReturnType<NonNullable<DaemonWorkspaceActions['listPrLinks']>>
+      >;
+      if (!Array.isArray(links)) throw new Error('Invalid PR links response');
+      const journal = await withActionTimeout(
+        client.workspaceByCwd(cwd).workspaceChannelEvents(),
+        'Load channel events timed out',
+      ).catch(() => undefined);
       return {
-        available: data.available === true,
-        ...(typeof data.root === 'string' ? { root: data.root } : {}),
-        ...(typeof data.now === 'string' ? { now: data.now } : {}),
-        watches: Array.isArray(data.watches) ? data.watches : [],
-        ...(Array.isArray(data.unreadable)
-          ? { unreadable: data.unreadable }
-          : {}),
+        links,
+        partial: partial || !journal,
+        journal,
       };
+    },
+
+    async listAutofixPrWatchesBatch(workspaceIds) {
+      requireClient(getClient, 'List autofix-pr watches failed');
+      const uniqueIds = Array.from(
+        new Set(workspaceIds.filter((id) => id.length > 0)),
+      );
+      const out = new Map<string, DaemonAutofixPrWatchBatchEntry>();
+      if (uniqueIds.length === 0) return out;
+      const url = createDaemonRequestUrl(baseUrl, '/autofix-pr/watches');
+      const chunks: string[][] = [];
+      for (
+        let offset = 0;
+        offset < uniqueIds.length;
+        offset += AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE
+      ) {
+        chunks.push(
+          uniqueIds.slice(offset, offset + AUTOFIX_PR_WATCHES_BATCH_CHUNK_SIZE),
+        );
+      }
+
+      let anyChunkSucceeded = false;
+      let firstChunkError: Error | null = null;
+      for (const chunk of chunks) {
+        let rawPayload: unknown;
+        try {
+          const res = await withActionTimeout(
+            requestRest(url, {
+              method: 'POST',
+              headers: createDaemonJsonHeaders(token),
+              body: JSON.stringify({ workspaces: chunk }),
+            }),
+            'List autofix-pr watches timed out',
+          );
+          if (!res.ok) {
+            throw new Error(
+              await readDaemonError(res, 'POST /autofix-pr/watches'),
+            );
+          }
+          rawPayload = await res.json();
+        } catch (err) {
+          const error = err instanceof Error ? err : new Error(String(err));
+          firstChunkError ??= error;
+          if (chunks.length === 1) {
+            throw error;
+          }
+          for (const requestedId of chunk) {
+            out.set(requestedId, { ok: false, error: error.message });
+          }
+          continue;
+        }
+        anyChunkSucceeded = true;
+        const payload = (
+          rawPayload && typeof rawPayload === 'object' ? rawPayload : {}
+        ) as {
+          clones?: Record<string, unknown>;
+          workspaces?: Array<{
+            workspace?: unknown;
+            available?: unknown;
+            cloneKey?: unknown;
+            error?: { message?: unknown };
+          }>;
+        };
+        const chunkSet = new Set(chunk);
+        const normalizedClones = new Map<string, DaemonAutofixPrWatchList>();
+        if (
+          payload.clones &&
+          typeof payload.clones === 'object' &&
+          !Array.isArray(payload.clones)
+        ) {
+          for (const [cloneKey, rawList] of Object.entries(payload.clones)) {
+            normalizedClones.set(
+              cloneKey,
+              normalizeAutofixPrWatchList(rawList),
+            );
+          }
+        }
+        const members = Array.isArray(payload.workspaces)
+          ? payload.workspaces
+          : [];
+        for (const member of members) {
+          if (
+            typeof member?.workspace !== 'string' ||
+            !chunkSet.has(member.workspace)
+          ) {
+            continue;
+          }
+          if (member.error && typeof member.error === 'object') {
+            const msg =
+              typeof member.error.message === 'string' &&
+              member.error.message.length > 0
+                ? member.error.message
+                : 'Could not read the autofix-pr watches of this workspace';
+            out.set(member.workspace, { ok: false, error: msg });
+            continue;
+          }
+          if (
+            member.available === true &&
+            typeof member.cloneKey === 'string' &&
+            normalizedClones.has(member.cloneKey)
+          ) {
+            out.set(member.workspace, {
+              ok: true,
+              list: normalizedClones.get(member.cloneKey)!,
+            });
+            continue;
+          }
+          if (member.available === false) {
+            out.set(member.workspace, {
+              ok: true,
+              list: { available: false, watches: [] },
+            });
+            continue;
+          }
+          out.set(member.workspace, {
+            ok: false,
+            error: 'Malformed autofix-pr watches batch response',
+          });
+        }
+        for (const requestedId of chunk) {
+          if (!out.has(requestedId)) {
+            out.set(requestedId, {
+              ok: false,
+              error: 'Missing workspace in autofix-pr watches batch response',
+            });
+          }
+        }
+      }
+      if (!anyChunkSucceeded && firstChunkError) {
+        throw firstChunkError;
+      }
+      return out;
     },
 
     async loadInputHistory({ kind, limit, workspaceId, ifNoneMatch }) {
@@ -1079,42 +1488,74 @@ export function createDaemonWorkspaceActions({
       if (!res.ok) {
         throw new Error(await readDaemonError(res, `GET ${path}`));
       }
-      const data = (await res.json()) as {
-        kind?: unknown;
-        entries?: unknown;
-        revision?: unknown;
-      };
-      const resolvedKind: DaemonInputHistoryKind =
-        data.kind === 'shell' ? 'shell' : kind;
+      const data: unknown = await res.json();
       return {
         notModified: false,
-        kind: resolvedKind,
-        entries: Array.isArray(data.entries)
-          ? data.entries.filter(
-              (item): item is string => typeof item === 'string',
-            )
-          : [],
-        revision: typeof data.revision === 'string' ? data.revision : '',
+        ...parseInputHistorySnapshot(data, kind),
       };
     },
 
-    async recordInputHistory({ kind, entry, workspaceId }) {
+    async recordInputHistory({ kind, entry, workspaceId, recordUsage }) {
       requireClient(getClient, 'Record input history failed');
       const path = workspaceId
         ? `/workspaces/${encodeURIComponent(workspaceId)}/input-history`
         : '/workspace/input-history';
       const url = createDaemonRequestUrl(baseUrl, path);
+      const payload =
+        recordUsage === false
+          ? { kind, entry, recordUsage: false }
+          : { kind, entry };
       const res = await withActionTimeout(
         requestRest(url, {
           method: 'POST',
           headers: createDaemonJsonHeaders(token),
-          body: JSON.stringify({ kind, entry }),
+          body: JSON.stringify(payload),
         }),
         'Record input history timed out',
       );
       if (!res.ok) {
         throw new Error(await readDaemonError(res, `POST ${path}`));
       }
+    },
+
+    async setInputHistoryPinned({ entry, pinned, workspaceId }) {
+      requireClient(getClient, 'Update input history pin failed');
+      const path = workspaceId
+        ? `/workspaces/${encodeURIComponent(workspaceId)}/input-history`
+        : '/workspace/input-history';
+      const url = createDaemonRequestUrl(baseUrl, path);
+      const res = await withActionTimeout(
+        requestRest(url, {
+          method: 'PATCH',
+          headers: createDaemonJsonHeaders(token),
+          body: JSON.stringify({ kind: 'prompt', entry, pinned }),
+        }),
+        'Update input history pin timed out',
+      );
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `PATCH ${path}`));
+      }
+      return parseInputHistorySnapshot(await res.json(), 'prompt');
+    },
+
+    async deleteInputHistoryEntry({ entry, workspaceId }) {
+      requireClient(getClient, 'Delete input history entry failed');
+      const path = workspaceId
+        ? `/workspaces/${encodeURIComponent(workspaceId)}/input-history`
+        : '/workspace/input-history';
+      const url = createDaemonRequestUrl(baseUrl, path);
+      const res = await withActionTimeout(
+        requestRest(url, {
+          method: 'DELETE',
+          headers: createDaemonJsonHeaders(token),
+          body: JSON.stringify({ kind: 'prompt', entry }),
+        }),
+        'Delete input history entry timed out',
+      );
+      if (!res.ok) {
+        throw new Error(await readDaemonError(res, `DELETE ${path}`));
+      }
+      return parseInputHistorySnapshot(await res.json(), 'prompt');
     },
 
     // Goals. `GET /goals` is REST-only (like /scheduled-tasks) and not on the

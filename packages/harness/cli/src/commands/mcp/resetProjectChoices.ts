@@ -16,7 +16,7 @@ export function createResetProjectChoicesCommand(): Command {
     )
     .action(async () => {
       const { resetProjectMcpChoices } = await import(
-        '../../config/mcp/projectMcpApproval.js'
+        '@qwen-code/core'
       );
       const { exitCli } = await import('../../utils/exitCli.js');
       const settings = await resolveCommandSettings();

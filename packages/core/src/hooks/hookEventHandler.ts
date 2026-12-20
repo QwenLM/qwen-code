@@ -5,18 +5,32 @@
  */
 
 import { startHookLifecycle } from '../telemetry/hook-lifecycle.js';
+import {
+  isPortableHook,
+  portableHookApplies,
+} from '../extension/agent-plugins-v1/hooks.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import type { Config } from '../config/config.js';
 import type { HookPlanner, HookEventContext } from './hookPlanner.js';
 import { getHookMatcherTarget } from './hookPlanner.js';
 import type { HookRunner } from './hookRunner.js';
+import { getCircuitBreakerKey } from './hook-circuit-breaker.js';
+import { blockOnFailure, blocksOnFailure } from './hook-on-failure.js';
 import type { HookAggregator, AggregatedHookResult } from './hookAggregator.js';
-import type { SessionHooksManager } from './sessionHooksManager.js';
-import { HookEventName } from './types.js';
+import type {
+  SessionHookEntry,
+  SessionHooksManager,
+} from './sessionHooksManager.js';
+import { getSkillHookConfigKey } from './registerSkillHooks.js';
+import { hookRunsForIf } from './hook-if-condition.js';
+import { emitHookTerminalSequences } from './hook-terminal-sequence.js';
+import { getCustomSessionTitle } from './session-start-outputs.js';
+import { formatCommandHook, HookEventName, HookType } from './types.js';
 import type {
   HookConfig,
   HookInput,
   HookExecutionResult,
+  HookOutput,
   UserPromptSubmitInput,
   UserPromptSource,
   UserPromptExpansionInput,
@@ -67,12 +81,14 @@ import {
   HookPhase,
   isBlockingHookOutput,
   PermissionMode,
+  PermissionRequestHookOutput,
   PreToolUseHookOutput,
 } from './types.js';
 import {
   MessageBusType,
   type HookProgress,
   type HookProgressOutcome,
+  type RegisterHookTimeoutOutput,
 } from '../confirmation-bus/types.js';
 import { approvalModeToPermissionMode } from './permission-mode.js';
 import { randomUUID } from 'node:crypto';
@@ -169,7 +185,7 @@ function getHookDisplayName(config: HookConfig): string {
   }
   switch (config.type) {
     case 'command':
-      return config.command || 'command hook';
+      return config.command ? formatCommandHook(config) : 'command hook';
     case 'http':
       return config.url || 'http hook';
     case 'function':
@@ -213,6 +229,7 @@ function normalizeHookDisplayResponse(
  * Hook event bus that coordinates hook execution across the system
  */
 export class HookEventHandler {
+  private portableStartedSession?: string;
   private readonly config: Config;
   private readonly hookPlanner: HookPlanner;
   private readonly hookRunner: HookRunner;
@@ -343,6 +360,24 @@ export class HookEventHandler {
     );
   }
 
+  async firePortableSubagentPrompt(prompt: string, signal: AbortSignal) {
+    if (this.managedDispatcher) return undefined;
+    const event = HookEventName.UserPromptSubmit;
+    const input: UserPromptSubmitInput = {
+      ...this.createBaseInput(event),
+      prompt,
+    };
+    const result = await this.executeHooks(
+      event,
+      input,
+      { portableOnly: true },
+      signal,
+    );
+    return result.finalOutput
+      ? createHookOutput(event, result.finalOutput)
+      : undefined;
+  }
+
   /**
    * Fire an InstructionsLoaded event.
    * Called when instruction/context files are loaded during session startup or
@@ -468,6 +503,7 @@ export class HookEventHandler {
       source,
       model,
       agent_type: agentType,
+      session_title: getCustomSessionTitle(this.config),
     };
 
     // Pass source as context for matcher filtering
@@ -536,6 +572,7 @@ export class HookEventHandler {
     permissionMode: PermissionMode,
     signal?: AbortSignal,
     tool_call_id?: string,
+    registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<AggregatedHookResult> {
     const input: PreToolUseInput = {
       ...this.createBaseInput(HookEventName.PreToolUse),
@@ -554,6 +591,7 @@ export class HookEventHandler {
         toolName,
       },
       signal,
+      registerTimeoutOutput,
     );
   }
 
@@ -732,6 +770,7 @@ export class HookEventHandler {
     permissionMode: PermissionMode,
     permissionSuggestions?: PermissionSuggestion[],
     signal?: AbortSignal,
+    registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<AggregatedHookResult> {
     const input: PermissionRequestInput = {
       ...this.createBaseInput(HookEventName.PermissionRequest),
@@ -749,6 +788,7 @@ export class HookEventHandler {
         toolName,
       },
       signal,
+      registerTimeoutOutput,
     );
   }
 
@@ -924,7 +964,7 @@ export class HookEventHandler {
     return this.executeHooks(
       HookEventName.TodoCreated,
       input,
-      undefined,
+      { phase },
       signal,
     );
   }
@@ -966,8 +1006,9 @@ export class HookEventHandler {
   private async executeHooks(
     eventName: HookEventName,
     input: HookInput,
-    context?: HookEventContext,
+    context?: HookEventContext & { portableOnly?: boolean },
     signal?: AbortSignal,
+    registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<AggregatedHookResult> {
     if (this.managedDispatcher) {
       if (!this.managedDispatcher.hasHooksForEvent(eventName)) {
@@ -979,6 +1020,12 @@ export class HookEventHandler {
         ...(messages ? { messages: structuredClone(messages) } : {}),
       };
       return this.managedDispatcher.execute(eventName, managedInput, signal);
+    }
+    // Live gate for a hot `disableAllHooks` toggle: with hooks switched off
+    // no event runs, including events fired through the message bus. This is
+    // the user's switch, not a failure, so the result is an empty success.
+    if (this.config.getDisableAllHooks?.()) {
+      return { success: true, allOutputs: [], errors: [], totalDuration: 0 };
     }
     const failClosedResult: AggregatedHookResult = {
       success: false,
@@ -1050,11 +1097,153 @@ export class HookEventHandler {
       }
 
       // Merge hook configs from registry plan and session hooks
-      const registryHookConfigs = plan?.hookConfigs || [];
-      const sessionHookConfigs = sessionHooks.map((entry) => entry.config);
-      const allHookConfigs = [...registryHookConfigs, ...sessionHookConfigs];
+      const registryHookConfigs = plan?.hookConfigs ?? [];
+      const sessionHookConfigs: HookConfig[] = [];
+      const sessionHookEntries: SessionHookEntry[] = [];
+      const skillFailureModes =
+        eventName === HookEventName.TodoCreated &&
+        context?.phase === HookPhase.PostWrite
+          ? new Map<string, boolean>()
+          : undefined;
+      for (const entry of sessionHooks) {
+        const { config } = entry;
+        if (
+          skillFailureModes &&
+          entry.skillRoot !== undefined &&
+          (config.type === HookType.Command || config.type === HookType.Http)
+        ) {
+          const key = JSON.stringify([
+            entry.skillRoot,
+            entry.matcher,
+            entry.sequential,
+            getSkillHookConfigKey(config, eventName, HookPhase.PostWrite),
+          ]);
+          const blocksDuringValidation = blocksOnFailure(config, eventName);
+          const previousMode = skillFailureModes.get(key);
+          if (
+            previousMode !== undefined &&
+            previousMode !== blocksDuringValidation
+          ) {
+            continue;
+          }
+          skillFailureModes.set(key, blocksDuringValidation);
+        }
+        sessionHookConfigs.push(config);
+        sessionHookEntries.push(entry);
+      }
+      const candidates = [...registryHookConfigs, ...sessionHookConfigs];
+      const candidateGroupIds: Array<string | undefined> = candidates.map(
+        (_, index) => {
+          if (index < registryHookConfigs.length) {
+            if (plan?.sequentialGroupIds !== undefined) {
+              return plan.sequentialGroupIds[index];
+            }
+            return plan?.sequential ? '__plan__' : undefined;
+          }
+          const sessionEntry =
+            sessionHookEntries[index - registryHookConfigs.length];
+          return sessionEntry?.sequential === true ? '__session__' : undefined;
+        },
+      );
+      const breaker = this.hookRunner.getCircuitBreaker?.();
+      const shouldSkip = (config: HookConfig): boolean =>
+        (context?.portableOnly && !isPortableHook(config)) ||
+        (breaker?.isMuted(
+          getCircuitBreakerKey(config, eventName),
+          config,
+          eventName,
+        ) ??
+          false);
+      const skipped = candidates.map((config) => shouldSkip(config));
+      const hasIf = candidates.some((config) => 'if' in config && config.if);
+      const deferredIf: boolean[] = new Array(candidates.length).fill(false);
+      if (hasIf && eventName === HookEventName.PreToolUse) {
+        const seenActiveInGroup = new Set<string>();
+        for (const [index, config] of candidates.entries()) {
+          if (skipped[index] || isPortableHook(config)) continue;
+          const groupId = candidateGroupIds[index];
+          if (groupId !== undefined) {
+            if (
+              seenActiveInGroup.has(groupId) &&
+              'if' in config &&
+              Boolean(config.if)
+            ) {
+              deferredIf[index] = true;
+            }
+            seenActiveInGroup.add(groupId);
+          }
+        }
+      }
+      const conditionRuntime = {
+        getProjectRoot: () => this.config.getProjectRoot(),
+      };
+      const runsForIf = (config: HookConfig, hookInput: HookInput) =>
+        hookRunsForIf(config, eventName, hookInput, conditionRuntime);
+      const initialMatches: Array<boolean | undefined> = [];
+      const timeoutTracking = registerTimeoutOutput
+        ? this.trackHooksForTimeout(
+            eventName,
+            candidates,
+            signal,
+            registerTimeoutOutput,
+            initialMatches,
+          )
+        : undefined;
+      if (hasIf) {
+        await Promise.all(
+          candidates.map(async (config, index) => {
+            if (skipped[index]) {
+              initialMatches[index] = false;
+              return;
+            }
+            if (
+              !deferredIf[index] ||
+              (timeoutTracking && blocksOnFailure(config, eventName))
+            ) {
+              initialMatches[index] = await runsForIf(config, input);
+            }
+          }),
+        );
+      }
+      const selected: Array<{
+        config: HookConfig;
+        index: number;
+        groupId: string | undefined;
+        deferredIf: boolean;
+      }> = [];
+      const portable: typeof selected = [];
+      for (const [index, config] of candidates.entries()) {
+        if (
+          skipped[index] ||
+          (!deferredIf[index] && initialMatches[index] === false)
+        )
+          continue;
+        const entry = {
+          config,
+          index,
+          groupId: candidateGroupIds[index],
+          deferredIf: deferredIf[index],
+        };
+        if (isPortableHook(config)) {
+          if (!portableHookApplies(input)) continue;
+          if (
+            eventName === HookEventName.SessionStart &&
+            this.portableStartedSession === sessionId
+          )
+            continue;
+          portable.push(entry);
+        } else {
+          selected.push(entry);
+        }
+      }
+      const nativeCount = selected.length;
+      selected.push(...portable);
+      if (portable.length && eventName === HookEventName.SessionStart) {
+        this.portableStartedSession = sessionId;
+      }
+      const allHookConfigs = selected.map(({ config }) => config);
 
-      if (allHookConfigs.length === 0) {
+      if (allHookConfigs.length === 0 || (hasIf && signal?.aborted)) {
         return {
           success: true,
           allOutputs: [],
@@ -1062,11 +1251,6 @@ export class HookEventHandler {
           totalDuration: 0,
         };
       }
-
-      // Determine execution strategy: sequential if any hook requires it
-      const sequential =
-        (plan?.sequential ?? false) ||
-        sessionHooks.some((entry) => entry.sequential === true);
 
       // Build function hook context with messages from provider
       const messages = this.messagesProvider?.();
@@ -1093,6 +1277,8 @@ export class HookEventHandler {
         ReturnType<typeof startHookLifecycle>
       >();
       const onHookStart = (config: HookConfig, index: number) => {
+        const candidateIndex = selected[index].index;
+        timeoutTracking?.started.add(candidateIndex);
         const lifecycle = signal?.aborted
           ? undefined
           : startHookLifecycle(
@@ -1101,8 +1287,8 @@ export class HookEventHandler {
               eventName,
               config,
               index,
-              index < registryHookConfigs.length
-                ? (plan?.hookSources?.[index] ?? 'unknown')
+              candidateIndex < registryHookConfigs.length
+                ? (plan?.hookSources?.[candidateIndex] ?? 'unknown')
                 : 'session',
             );
         lifecycles.set(index, lifecycle);
@@ -1131,11 +1317,31 @@ export class HookEventHandler {
         result: HookExecutionResult,
         index: number,
       ) => {
+        timeoutTracking?.completed.set(selected[index].index, result);
         const hookName = this.getHookName(config);
         debugLogger.debug(
           `Hook ${hookName} ended for event ${eventName}: ${result.success ? 'success' : 'failed'}`,
         );
         const { outcome, blockedReason } = toProgressOutcome(eventName, result);
+        const sessionEntry =
+          sessionHookEntries[
+            selected[index].index - registryHookConfigs.length
+          ];
+        if (sessionEntry?.once && outcome === 'success' && sessionId) {
+          // A hook muted after selection reports success without a command
+          // exit code or an HTTP response.
+          const ran =
+            config.type === HookType.Command
+              ? result.exitCode === 0
+              : result.output !== undefined;
+          const denied =
+            eventName === HookEventName.PermissionRequest &&
+            typeof result.output?.hookSpecificOutput === 'object' &&
+            new PermissionRequestHookOutput(result.output).isPermissionDenied();
+          if (ran && !denied) {
+            this.sessionHooksManager.removeHook(sessionId, sessionEntry.hookId);
+          }
+        }
         const systemMessage = result.output?.systemMessage;
         const hookLifecycle = lifecycles.get(index)?.finish(result, outcome);
         this.publishHookProgress({
@@ -1165,26 +1371,151 @@ export class HookEventHandler {
         });
       };
 
-      // Execute hooks according to the merged strategy
-      const results = sequential
-        ? await this.hookRunner.executeHooksSequential(
-            allHookConfigs,
-            eventName,
-            input,
-            onHookStart,
-            onHookEnd,
-            signal,
-            functionContext,
-          )
-        : await this.hookRunner.executeHooksParallel(
-            allHookConfigs,
-            eventName,
-            input,
-            onHookStart,
-            onHookEnd,
-            signal,
-            functionContext,
+      // Native hooks may replace tool input or chain prompt context within
+      // their declaring sequential group. Portable handlers must all see the
+      // final tool input and the original prompt.
+      const results: HookExecutionResult[] = [];
+      if (nativeCount > 0) {
+        type NativeItem = {
+          config: HookConfig;
+          nativeIndex: number;
+          deferredIf: boolean;
+        };
+        const parallelItems: NativeItem[] = [];
+        const sequentialGroups = new Map<string, NativeItem[]>();
+        for (let nativeIndex = 0; nativeIndex < nativeCount; nativeIndex++) {
+          const item = selected[nativeIndex];
+          const nativeItem: NativeItem = {
+            config: item.config,
+            nativeIndex,
+            deferredIf: item.deferredIf,
+          };
+          if (item.groupId === undefined) {
+            parallelItems.push(nativeItem);
+          } else {
+            let group = sequentialGroups.get(item.groupId);
+            if (!group) {
+              group = [];
+              sequentialGroups.set(item.groupId, group);
+            }
+            group.push(nativeItem);
+          }
+        }
+
+        const orderedSlots: HookExecutionResult[][] = Array.from(
+          { length: nativeCount },
+          () => [],
+        );
+        const placeFallbackResults = (
+          groupItems: readonly NativeItem[],
+          groupResults: readonly HookExecutionResult[],
+        ) => {
+          for (let i = 0; i < groupResults.length; i++) {
+            const slotIndex =
+              groupItems[Math.min(i, groupItems.length - 1)].nativeIndex;
+            orderedSlots[slotIndex].push(groupResults[i]);
+          }
+        };
+
+        const units: Array<Promise<void>> = [];
+        if (parallelItems.length > 0) {
+          units.push(
+            this.hookRunner
+              .executeHooksParallel(
+                parallelItems.map((item) => item.config),
+                eventName,
+                input,
+                (config, localIndex) =>
+                  onHookStart(config, parallelItems[localIndex].nativeIndex),
+                (config, result, localIndex) =>
+                  onHookEnd(
+                    config,
+                    result,
+                    parallelItems[localIndex].nativeIndex,
+                  ),
+                signal,
+                functionContext,
+              )
+              .then((parallelResults) => {
+                placeFallbackResults(parallelItems, parallelResults);
+              }),
           );
+        }
+        for (const groupItems of sequentialGroups.values()) {
+          const deferredConfigs = new Set<HookConfig>(
+            groupItems
+              .filter((item) => item.deferredIf)
+              .map((item) => item.config),
+          );
+          const shouldRun =
+            deferredConfigs.size > 0
+              ? (config: HookConfig, hookInput: HookInput) =>
+                  deferredConfigs.has(config)
+                    ? runsForIf(config, hookInput)
+                    : true
+              : undefined;
+          const recorded = new Map<number, HookExecutionResult>();
+          units.push(
+            this.hookRunner
+              .executeHooksSequential(
+                groupItems.map((item) => item.config),
+                eventName,
+                input,
+                (config, localIndex) =>
+                  onHookStart(config, groupItems[localIndex].nativeIndex),
+                (config, result, localIndex) => {
+                  const nativeIndex = groupItems[localIndex].nativeIndex;
+                  recorded.set(nativeIndex, result);
+                  onHookEnd(config, result, nativeIndex);
+                },
+                signal,
+                functionContext,
+                shouldRun,
+              )
+              .then((groupResults) => {
+                if (recorded.size > 0) {
+                  for (const [nativeIndex, result] of recorded) {
+                    orderedSlots[nativeIndex].push(result);
+                  }
+                } else {
+                  placeFallbackResults(groupItems, groupResults);
+                }
+              }),
+          );
+        }
+
+        await Promise.all(units);
+        results.push(...orderedSlots.flat());
+      }
+      if (portable.length && !signal?.aborted) {
+        const replacement =
+          eventName === HookEventName.PreToolUse && results.length
+            ? new PreToolUseHookOutput(
+                this.hookAggregator.aggregateResults(
+                  results,
+                  eventName,
+                ).finalOutput,
+              ).getUpdatedInput()
+            : undefined;
+        results.push(
+          ...(await this.hookRunner.executeHooksParallel(
+            portable.map(({ config }) => config),
+            eventName,
+            replacement
+              ? ({ ...input, tool_input: replacement } as PreToolUseInput)
+              : input,
+            (config, index) => onHookStart(config, nativeCount + index),
+            (config, result, index) =>
+              onHookEnd(config, result, nativeCount + index),
+            signal,
+            functionContext,
+          )),
+        );
+      }
+
+      // Before aggregation: events such as StopFailure discard every other
+      // output field, but a hook's terminalSequence still reaches the user.
+      emitHookTerminalSequences(this.config, results);
 
       // Aggregate results
       const aggregated = this.hookAggregator.aggregateResults(
@@ -1210,6 +1541,64 @@ export class HookEventHandler {
       }
       return failClosedResult;
     }
+  }
+
+  private trackHooksForTimeout(
+    eventName: HookEventName,
+    configs: HookConfig[],
+    signal: AbortSignal | undefined,
+    registerTimeoutOutput: RegisterHookTimeoutOutput,
+    initialMatches: ReadonlyArray<boolean | undefined>,
+  ) {
+    const blockingHooks = configs.flatMap((config, index) =>
+      blocksOnFailure(config, eventName) ? [{ config, index }] : [],
+    );
+    if (blockingHooks.length === 0) return undefined;
+
+    const started = new Set<number>();
+    const completed = new Map<number, HookExecutionResult>();
+    registerTimeoutOutput((): HookOutput | undefined => {
+      if (signal?.aborted) return undefined;
+
+      for (const { index } of blockingHooks) {
+        const result = completed.get(index);
+        if (
+          !result?.output ||
+          (!result.success && result.outcome !== 'blocking')
+        ) {
+          continue;
+        }
+        const { hookSpecificOutput } = result.output;
+        const output =
+          typeof hookSpecificOutput === 'object'
+            ? result.output
+            : { ...result.output, hookSpecificOutput: undefined };
+        const denied =
+          eventName === HookEventName.PreToolUse
+            ? new PreToolUseHookOutput(output).isDenied()
+            : new PermissionRequestHookOutput(output).isPermissionDenied();
+        if (denied) return output;
+      }
+
+      // Queued hooks can block the original call that the timeout returns to.
+      // A running once hook has already claimed its key.
+      const pending = blockingHooks.find(
+        ({ config, index }) =>
+          !completed.has(index) &&
+          (started.has(index) ||
+            (initialMatches[index] !== false &&
+              !this.hookRunner.hasExecutedOnce(config, eventName))),
+      );
+      if (!pending) return undefined;
+      return blockOnFailure({
+        hookConfig: pending.config,
+        eventName,
+        success: false,
+        outcome: 'timeout',
+        duration: 0,
+      }).output;
+    });
+    return { started, completed };
   }
 
   /**

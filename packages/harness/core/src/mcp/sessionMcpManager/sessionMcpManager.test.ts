@@ -16,10 +16,12 @@ import type {
 } from '@modelcontextprotocol/sdk/types.js';
 import type { MCPServerConfig } from '../mcpServerConfig.js';
 import type { ManagedMcpResource } from '../../config/managedResources.js';
+import type { LoadedPlugin } from '../../plugins/types.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
 import type { DiscoveredMCPTool } from '../tools/mcp-tool.js';
 import { MCPServerStatus } from '../client/mcpClient.js';
 import { McpSettingsGate, type McpServerGate } from '../gate.js';
+import { runLogger } from '../../utils/runLogger.js';
 import { McpManager } from '../mcpManager.js';
 import type { McpClient } from '../client/mcpClient.js';
 import type { McpClientEvent } from '../client/types.js';
@@ -88,6 +90,8 @@ function createHarness(options: {
   ready?: Promise<void>;
   gate?: McpServerGate;
   interactive?: boolean;
+  plugins?: LoadedPlugin[];
+  pluginMcpEnabled?: boolean;
 } = {}) {
   const clients = new Map<string, FakeClient>();
   const clientWrappers = new WeakMap<FakeClient, McpClient>();
@@ -122,6 +126,8 @@ function createHarness(options: {
   const context: McpSessionContext = {
     getSessionId: () => 'sess-1',
     getMcpServers: () => options.servers ?? {},
+    getEnabledPlugins: () => options.plugins ?? [],
+    getPluginMcpServersEnabled: () => options.pluginMcpEnabled ?? true,
     getAllowedMcpServers: () => options.allowed ?? [],
     getBlockedMcpServers: () => options.excluded ?? [],
     getTargetDir: () => options.cwd ?? '/project',
@@ -334,7 +340,7 @@ describe('managed MCP generations and session ownership', () => {
       path: '/plugin',
       mcpServers: { docs: stdio() },
     };
-    await h.manager.startPlugin(plugin);
+    await h.manager.startPlugins([plugin]);
     const send = vi.fn();
     await h.manager.registerSdkMcpClients(['sdk'], send);
     h.setResources([
@@ -365,12 +371,14 @@ describe('managed MCP generations and session ownership', () => {
       if (source === 'sdk') {
         await h.manager.registerSdkMcpClients(['docs'], vi.fn());
       } else {
-        await h.manager.startPlugin({
-          id: 'plugin',
-          name: 'Plugin',
-          path: '/plugin',
-          mcpServers: { docs: stdio() },
-        });
+        await h.manager.startPlugins([
+          {
+            id: 'plugin',
+            name: 'Plugin',
+            path: '/plugin',
+            mcpServers: { docs: stdio() },
+          },
+        ]);
       }
       h.context.getBlockedMcpServers = () => ['docs'];
       h.setResources([]);
@@ -390,12 +398,14 @@ describe('managed MCP generations and session ownership', () => {
       h.manager.registerSdkMcpClients(['enterprise_123'], vi.fn()),
     ).rejects.toThrow('reserved');
     await expect(
-      h.manager.startPlugin({
-        id: 'p',
-        name: 'Plugin',
-        path: '/plugin',
-        mcpServers: { ordinary: stdio(), enterprise_123: stdio() },
-      }),
+      h.manager.startPlugins([
+        {
+          id: 'p',
+          name: 'Plugin',
+          path: '/plugin',
+          mcpServers: { ordinary: stdio(), enterprise_123: stdio() },
+        },
+      ]),
     ).rejects.toThrow('reserved');
     await expect(
       h.manager.maybeDiscoverMcpServer('enterprise_123', stdio()),
@@ -436,6 +446,41 @@ describe('SessionMcpManager registration and gate', () => {
     );
     expect(h.manager.getLastError('docs')).toContain('Request timed out');
     await h.manager.dispose();
+  });
+
+  it('skips a policy reconcile that leaves every gate decision unchanged', async () => {
+    let allowed = true;
+    const gate: McpServerGate = {
+      evaluate: () =>
+        allowed
+          ? { allowed: true }
+          : { allowed: false, reason: 'test', detail: 'blocked' },
+    };
+    const h = createHarness({
+      servers: { docs: stdio('project') },
+      gate,
+    });
+    const log = vi.spyOn(runLogger, 'log');
+    const reloadStarts = () =>
+      log.mock.calls.filter(([message]) =>
+        String(message).includes(
+          '[session-mcp] reload started session=sess-1',
+        ),
+      ).length;
+    try {
+      await h.manager.initialize();
+      expect(reloadStarts()).toBe(1);
+
+      await h.manager.reconcileMcpGate();
+      expect(reloadStarts()).toBe(1);
+
+      allowed = false;
+      await h.manager.reconcileMcpGate();
+      expect(reloadStarts()).toBe(2);
+    } finally {
+      log.mockRestore();
+      await h.manager.dispose();
+    }
   });
 
   it('marketplace metadata does not register an unchanged active server again', async () => {
@@ -542,15 +587,23 @@ describe('SessionMcpManager registration and gate', () => {
 
   it('initializes, starts and stops its session gate', async () => {
     let policyChanged: (() => void) | undefined;
+    let blockDocs = false;
     const gate = {
-      evaluate: vi.fn(() => ({ allowed: true as const })),
+      evaluate: vi.fn(({ serverName }: { serverName: string }) =>
+        blockDocs && serverName === 'docs'
+          ? { allowed: false as const, reason: 'test' }
+          : { allowed: true as const },
+      ),
       initialize: vi.fn(async () => {}),
       start: vi.fn((listener: () => void) => {
         policyChanged = listener;
       }),
       stop: vi.fn(),
     };
-    const h = createHarness({ gate, servers: { docs: stdio('project') } });
+    const h = createHarness({
+      gate,
+      servers: { docs: stdio('project'), other: stdio('project') },
+    });
 
     await h.manager.initialize();
     expect(gate.initialize).toHaveBeenCalledOnce();
@@ -558,9 +611,17 @@ describe('SessionMcpManager registration and gate', () => {
 
     const register = vi.mocked(h.mcpManager.registerMcpServers);
     const registrationCalls = register.mock.calls.length;
+    // A policy notification that changes a decision reloads the session.
+    blockDocs = true;
     policyChanged?.();
     await vi.waitFor(() =>
       expect(register.mock.calls.length).toBeGreaterThan(registrationCalls),
+    );
+    const reloads = register.mock.calls.length;
+    blockDocs = false;
+    policyChanged?.();
+    await vi.waitFor(() =>
+      expect(register.mock.calls.length).toBeGreaterThan(reloads),
     );
 
     await h.manager.dispose();
@@ -595,6 +656,7 @@ describe('SessionMcpManager registration and gate', () => {
       'sess-1',
       expect.any(Array),
       false,
+      expect.objectContaining({ isCurrent: expect.any(Function) }),
     );
   });
 
@@ -610,6 +672,7 @@ describe('SessionMcpManager registration and gate', () => {
       'sess-1',
       expect.any(Array),
       true,
+      expect.objectContaining({ isCurrent: expect.any(Function) }),
     );
   });
 
@@ -826,19 +889,34 @@ describe('SessionMcpManager registration and gate', () => {
     await h.manager.enableMcpServer('docs');
     expect(h.manager.canUseMcpServer('docs')).toBe(true);
   });
+
+  it('isolates ordinary session disables across managers', async () => {
+    const a = createHarness({ servers: { docs: stdio('project') } });
+    const b = createHarness({ servers: { docs: stdio('project') } });
+    await a.manager.initialize();
+    await b.manager.initialize();
+
+    await a.manager.disableMcpServer('docs');
+    expect(a.manager.isServerEnabled('docs')).toBe(false);
+    expect(a.manager.canUseMcpServer('docs')).toBe(false);
+    expect(b.manager.isServerEnabled('docs')).toBe(true);
+    expect(b.manager.canUseMcpServer('docs')).toBe(true);
+  });
 });
 
 describe('SessionMcpManager plugin servers', () => {
   it('post plugin context retains the loaded version', async () => {
     const h = createHarness();
     await h.manager.initialize();
-    await h.manager.startPlugin({
-      name: 'demo',
-      path: '/plugins/demo',
-      id: 'demo@market',
-      version: '1.2.3',
-      mcpServers: { srv: stdio() },
-    });
+    await h.manager.startPlugins([
+      {
+        name: 'demo',
+        path: '/plugins/demo',
+        id: 'demo@market',
+        version: '1.2.3',
+        mcpServers: { srv: stdio() },
+      },
+    ]);
     expect(
       h.manager.listMcpServers().find((server) => server.name === 'srv')?.config
         .plugin,
@@ -848,12 +926,14 @@ describe('SessionMcpManager plugin servers', () => {
     const h = createHarness();
     await h.manager.initialize();
 
-    await h.manager.startPlugin({
-      name: 'demo-plugin',
-      path: '/plugins/demo',
-      id: 'demo-plugin@flag',
-      mcpServers: { 'plugin-srv': stdio() },
-    });
+    await h.manager.startPlugins([
+      {
+        name: 'demo-plugin',
+        path: '/plugins/demo',
+        id: 'demo-plugin@flag',
+        mcpServers: { 'plugin-srv': stdio() },
+      },
+    ]);
 
     const view = h.manager
       .listMcpServers()
@@ -868,12 +948,14 @@ describe('SessionMcpManager plugin servers', () => {
   it('does not re-register preserved plugin servers on reload', async () => {
     const h = createHarness();
     await h.manager.initialize();
-    await h.manager.startPlugin({
-      name: 'demo-plugin',
-      path: '/plugins/demo',
-      id: 'demo-plugin@flag',
-      mcpServers: { 'plugin-srv': stdio() },
-    });
+    await h.manager.startPlugins([
+      {
+        name: 'demo-plugin',
+        path: '/plugins/demo',
+        id: 'demo-plugin@flag',
+        mcpServers: { 'plugin-srv': stdio() },
+      },
+    ]);
     vi.mocked(h.mcpManager.registerMcpServers).mockClear();
 
     await h.manager.reloadMcpServers();
@@ -1515,7 +1597,7 @@ it('a targeted refresh after account switch releases all old enterprise connecti
     setSkillEnabled: async () => {}, setMcpServerEnabled: async () => {},
   }, mcpServers: { search: { command: 'ordinary-search' } } });
   // Bind the real Config and session manager; only transport registration uses the harness.
-  Reflect.set(config, 'mcpClientManager', h.manager);
+  Reflect.set(config, 'sessionMcpManager', h.manager);
   h.context.getMcpServers = () => config.getMcpServers();
   h.context.getManagedMcpServer = (name) => config.getManagedMcpServer(name);
   h.context.getManagedMcpServers = () => config.getManagedMcpServers();
@@ -1659,4 +1741,85 @@ describe('host OAuth invalidation', () => {
       }
     },
   );
+});
+
+describe('plugin snapshot sync', () => {
+  const plugin = (
+    name: string,
+    mcpServers: Record<string, MCPServerConfig>,
+  ): LoadedPlugin =>
+    ({
+      name,
+      source: 'market',
+      path: `/${name}`,
+      mcpServers,
+      enabled: true,
+      manifest: { version: '1.0.0' },
+    }) as unknown as LoadedPlugin;
+
+  it('binds plugins from the snapshot without reloading the plugin source', async () => {
+    const h = createHarness({ plugins: [plugin('p', { docs: stdio() })] });
+    await h.manager.initialize();
+    vi.mocked(h.mcpManager.registerMcpServers).mockClear();
+
+    await h.manager.syncPluginsFromSnapshot();
+
+    expect(h.manager.serverNameToServerKey('docs')?.source).toMatch(
+      /^plugin:p@market~/,
+    );
+    expect(h.mcpManager.registerMcpServers).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not restart a plugin that is already active', async () => {
+    const h = createHarness({ plugins: [plugin('p', { docs: stdio() })] });
+    await h.manager.initialize();
+    await h.manager.syncPluginsFromSnapshot();
+    vi.mocked(h.mcpManager.registerMcpServers).mockClear();
+
+    await h.manager.syncPluginsFromSnapshot();
+
+    expect(h.mcpManager.registerMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('re-evaluates the gate for a known but blocked plugin', async () => {
+    const h = createHarness({
+      plugins: [plugin('p', { docs: stdio() })],
+      excluded: ['docs'],
+    });
+    await h.manager.initialize();
+    await h.manager.syncPluginsFromSnapshot();
+    expect(h.manager.canUseMcpServer('docs')).toBe(false);
+    vi.mocked(h.mcpManager.registerMcpServers).mockClear();
+
+    h.context.getBlockedMcpServers = () => [];
+    await h.manager.syncPluginsFromSnapshot();
+
+    expect(h.manager.canUseMcpServer('docs')).toBe(true);
+    expect(h.mcpManager.registerMcpServers).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves plugins unbound when plugin MCP is disabled for this session', async () => {
+    const h = createHarness({
+      plugins: [plugin('p', { docs: stdio() })],
+      pluginMcpEnabled: false,
+    });
+    await h.manager.initialize();
+
+    await h.manager.syncPluginsFromSnapshot();
+
+    expect(h.manager.serverNameToServerKey('docs')).toBeUndefined();
+    expect(h.mcpManager.registerMcpServers).not.toHaveBeenCalled();
+  });
+
+  it('stops a plugin the snapshot no longer enables', async () => {
+    const h = createHarness({ plugins: [plugin('p', { docs: stdio() })] });
+    await h.manager.initialize();
+    await h.manager.syncPluginsFromSnapshot();
+    h.context.getEnabledPlugins = () => [];
+
+    await h.manager.syncPluginsFromSnapshot();
+
+    expect(h.manager.serverNameToServerKey('docs')).toBeUndefined();
+    expect(h.mcpManager.unregisterMcpServers).toHaveBeenCalled();
+  });
 });

@@ -75,6 +75,10 @@ vi.mock('../contexts/UIStateContext.js', () => ({
   useUIState: () => mockUIState,
 }));
 
+vi.mock('../contexts/UIActionsContext.js', () => ({
+  useUIActions: () => ({ onSessionGateStateChange: vi.fn() }),
+}));
+
 vi.mock('../hooks/useFlickerDetector.js', () => ({
   useFlickerDetector: vi.fn(),
 }));

@@ -52,6 +52,7 @@ import { createAttachmentMessage } from '../attachments/factory.js';
 import { createAttachmentContext } from '../attachments/get-attachments.js';
 import { getCwd, runWithShellSession } from '../utils/Shell.js';
 import { getAgentListingDeltaAttachments } from '../attachments/generators/agent-generators.js';
+import { getCodeModeReceiptAttachments } from '../attachments/generators/system-generators.js';
 import type { HookCoordinatorAdapter } from '../core/hook-coordinator-types.js';
 import {
   attachSubagentMessageContext,
@@ -70,8 +71,8 @@ import type { ModelSelection } from '../provider/model/modelSelection.js';
 import type { RequestModelOverride } from '../provider/model/modelSelectContext.js';
 import { mergeModelConfig } from '../provider/model/modelConfig.js';
 
-
-import { getForkCompletionBilling } from '../model-request/credit-usage.js';
+import type { WorkflowTelemetryContext } from '../workflows/workflow-event.js';
+import { getForkCompletionBillingTelemetry } from '../model-request/credit-telemetry.js';
 import { modelConfigFromGeneration } from '../config/generation-config.js';
 import {
   generationOverridesFromDefinition,
@@ -435,12 +436,16 @@ export async function runSubagent(
             agentRegistry,
           }
         : undefined;
-    const initialInputAttachments = agentAttachmentExternalContext
-      ? getAgentListingDeltaAttachments(
-          attachmentCtx,
-          agentAttachmentExternalContext,
-        ).map((attachment) => createAttachmentMessage(attachment))
-      : undefined;
+    // A resumed agent learns here what its cancelled CodeMode scripts had done.
+    const initialInputAttachments = [
+      ...(agentAttachmentExternalContext
+        ? getAgentListingDeltaAttachments(
+            attachmentCtx,
+            agentAttachmentExternalContext,
+          )
+        : []),
+      ...getCodeModeReceiptAttachments(attachmentCtx, agentId),
+    ].map((attachment) => createAttachmentMessage(attachment));
     const { fileReadState } = attachmentCtx;
     restoreToolFileReadState(
       fileReadState,
@@ -485,7 +490,7 @@ export async function runSubagent(
         modelRequestResults.push(result);
       },
       onCacheSafeSnapshot: forkContext.setCacheSafeSnapshot,
-      isWorkflowAgent: isWorkflowAgentFromSchedulerContext(
+      workflowTelemetry: workflowTelemetryFromSchedulerContext(
         params.schedulerContext,
       ),
       querySource,
@@ -512,7 +517,7 @@ export async function runSubagent(
         (message) => attachSubagentMessageContext(message, messageContext),
       );
 
-    const credits = getForkCompletionBilling({
+    const credits = getForkCompletionBillingTelemetry({
       modelRequests,
       totalUsage,
     }).credits;
@@ -558,16 +563,30 @@ export async function runSubagent(
     return await wrappedRunCore();
   } finally {
     permission.releaseAutoClassifier(agentId);
-    context.config
-      .getSkillManager?.()
-      ?.clearInvokedSkillsForAgent?.(agentId);
+    context.config.getSkillManager?.()?.clearInvokedSkillsForAgent?.(agentId);
   }
 }
 
-function isWorkflowAgentFromSchedulerContext(
+function workflowTelemetryFromSchedulerContext(
   context: AgentLoopContext | undefined,
-): boolean {
-  return context?.internalExecutionOwner?.kind === 'workflow-agent';
+): WorkflowTelemetryContext | undefined {
+  const owner = context?.internalExecutionOwner;
+  if (
+    owner?.kind !== 'workflow-agent' ||
+    !owner.workflowRunId ||
+    !owner.workflowExecutionId ||
+    owner.workflowAgentIndex === undefined ||
+    owner.workflowAttempt === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    workflowRunId: owner.workflowRunId,
+    workflowExecutionId: owner.workflowExecutionId,
+    workflowAgentIndex: owner.workflowAgentIndex,
+    workflowPhaseIndex: owner.workflowPhaseIndex,
+    workflowAttempt: owner.workflowAttempt,
+  };
 }
 
 // ---------------------------------------------------------------------------

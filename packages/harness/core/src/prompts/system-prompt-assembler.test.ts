@@ -515,7 +515,7 @@ describe('SystemPromptAssembler', () => {
   });
 });
 
-describe('effective memory prompt metadata', () => {
+describe('effective memory prompt telemetry', () => {
   it.each(['full', 'lean', 'skill', 'custom'] as const)(
     'preserves %s metadata on initial render and cache hits',
     async (version) => {
