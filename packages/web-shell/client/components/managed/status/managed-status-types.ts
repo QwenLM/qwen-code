@@ -23,7 +23,11 @@ export type ManagedLogicalRuntimeState =
   | 'RECOVERY_BLOCKED'
   | 'LOST'
   | 'IDLE';
-export type ManagedStorageState = 'REGISTERED' | 'FENCE_ONLY' | 'RETIRING';
+export type ManagedStorageState =
+  | 'REGISTERED'
+  | 'FENCE_ONLY'
+  | 'RETIRING'
+  | 'UNREGISTERED';
 export type ManagedStatusUsageRange = 'today' | 'week' | 'month';
 export type ManagedStatusPerformanceWindow = '1h' | '6h' | '24h';
 export type ManagedStatusSessionFilter =
@@ -185,17 +189,17 @@ export interface ManagedStatusUsageResponse {
 }
 
 export interface ManagedStatusPerformanceKpis {
-  queueAndProvisionP95Ms: number | null;
-  ttftP95Ms: number | null;
+  queueAndProvisionAvgMs: number | null;
+  ttftAvgMs: number | null;
   effectiveOutputTokPerSec: number | null;
   retryRate: number | null;
 }
 
 export interface ManagedStatusLatencyPoint {
   timestamp: number;
-  runtimeProvisionMs: number;
-  claimWaitMs: number;
-  ttftMs: number;
+  runtimeProvisionMs: number | null;
+  claimWaitMs: number | null;
+  ttftMs: number | null;
 }
 
 export interface ManagedStatusFailureBreakdown {

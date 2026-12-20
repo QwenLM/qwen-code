@@ -259,7 +259,7 @@ public class ManagedOpsAuditStore implements ManagedOpsAuditPort {
             Supplier<Admission> insertAction) {
         Integer cap = lockActiveTenantThrottleCap(jdbc, tenantId);
         Admission admission = insertAction.get();
-        if (cap != null && !admission.replayed()) {
+        if (cap != null && !admission.replayed() && admission.turnId() != null) {
             Integer active = jdbc.queryForObject(
                     "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ?"
                             + " AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')",

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
@@ -139,6 +140,65 @@ public class ManagedUsageRollupStore implements ManagedUsageRollupRepository {
                     .thenComparing(RollupRow::modelKey));
         }
         return rows;
+    }
+
+    @Override
+    public List<PhaseTimingSample> queryTurnPhaseSamples(
+            String tenantId,
+            Collection<String> workspaceIds,
+            long fromMs,
+            long toMs,
+            String sourceKindFilter) {
+        requireNonBlank(tenantId, "tenantId");
+        if (fromMs < 0 || toMs <= fromMs) {
+            return List.of();
+        }
+        if (sourceKindFilter != null && !sourceKindFilter.isBlank()
+                && !"main".equals(sourceKindFilter) && !"sub_session".equals(sourceKindFilter)) {
+            return List.of();
+        }
+        List<String> workspaces = normalizeWorkspaces(workspaceIds);
+        if (workspaces.isEmpty()) {
+            return List.of();
+        }
+        List<PhaseTimingSample> samples = new ArrayList<>();
+        for (int start = 0; start < workspaces.size(); start += WORKSPACE_IN_CHUNK_SIZE) {
+            List<String> chunk = workspaces.subList(
+                    start, Math.min(workspaces.size(), start + WORKSPACE_IN_CHUNK_SIZE));
+            String marks = String.join(", ", Collections.nCopies(chunk.size(), "?"));
+            StringBuilder sql = new StringBuilder(256)
+                    .append("SELECT t.gmt_create, t.phase_timings_json FROM ma_turn t")
+                    .append(" JOIN ma_session s ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id")
+                    .append(" WHERE t.tenant_id = ? AND t.phase_timings_json IS NOT NULL")
+                    .append(" AND t.gmt_create >= ? AND t.gmt_create < ?")
+                    .append(" AND s.workspace_id IN (").append(marks).append(")");
+            List<Object> args = new ArrayList<>(chunk.size() + 3);
+            args.add(tenantId);
+            args.add(fromMs);
+            args.add(toMs);
+            args.addAll(chunk);
+            if ("main".equals(sourceKindFilter)) {
+                sql.append(" AND s.parent_session_id IS NULL");
+            } else if ("sub_session".equals(sourceKindFilter)) {
+                sql.append(" AND s.parent_session_id IS NOT NULL");
+            }
+            sql.append(" ORDER BY t.gmt_create ASC");
+            jdbc.query(sql.toString(), rs -> {
+                String raw = rs.getString("phase_timings_json");
+                TurnPhaseTimings parsed = raw == null ? null : TurnPhaseTimings.parseOrNull(raw);
+                if (parsed == null) {
+                    return;
+                }
+                Long provision = parsed.environmentProvisionMs();
+                Long claimWait = parsed.claimWaitMs();
+                if (provision != null || claimWait != null) {
+                    samples.add(new PhaseTimingSample(
+                            rs.getLong("gmt_create"), provision, claimWait));
+                }
+            }, args.toArray());
+        }
+        samples.sort(Comparator.comparingLong(PhaseTimingSample::occurredAtMs));
+        return samples;
     }
 
     @Override

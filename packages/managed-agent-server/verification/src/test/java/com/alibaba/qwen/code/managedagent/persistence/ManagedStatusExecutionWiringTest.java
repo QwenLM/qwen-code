@@ -385,6 +385,59 @@ class ManagedStatusExecutionWiringTest {
         assertThat(opsAuditPort.countActiveTurnsForTenant(tenantId)).isEqualTo(cap);
     }
 
+    @Test
+    void sessionCreationWithInitialInputEnforcesTenantThrottleAndPreservesReplayAndEmptyCreate() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tenantId = "tenant-sess-thr-" + suffix;
+        String actorId = "actor-sess-thr-" + suffix;
+        String wsId = "ws-sess-thr-" + suffix;
+        long now = Instant.now().toEpochMilli();
+        seedWorkspaceAndSession(tenantId, wsId, actorId, "seed-sess-" + suffix, now);
+
+        String firstKey = "idem-sess-first-" + suffix;
+        String firstDigest = "sha256:" + "a".repeat(64);
+        String inputDigest = "sha256:" + "b".repeat(64);
+        var first = agentStateStore.insertSessionCommand(
+                tenantId, actorId, "CREATE_SESSION", firstKey, firstDigest,
+                "qwen-code", null, "Throttle Seed Session",
+                List.of(Map.of("type", "text", "text", "hello")), inputDigest);
+        assertThat(first.turnId()).isNotNull();
+
+        opsAuditPort.recordTenantThrottle(new TenantThrottleCommand(
+                tenantId, 0, now + 600_000L, "zero cap", "idem-sess-thr-" + suffix,
+                "sha256:" + "c".repeat(64), "sre-test"));
+
+        var replayed = agentStateStore.insertSessionCommand(
+                tenantId, actorId, "CREATE_SESSION", firstKey, firstDigest,
+                "qwen-code", null, "Throttle Seed Session",
+                List.of(Map.of("type", "text", "text", "hello")), inputDigest);
+        assertThat(replayed.replayed()).isTrue();
+        assertThat(replayed.turnId()).isEqualTo(first.turnId());
+
+        assertThatThrownBy(() -> agentStateStore.insertSessionCommand(
+                tenantId, actorId, "CREATE_SESSION", "idem-sess-blocked-" + suffix,
+                "sha256:" + "d".repeat(64), "qwen-code", null, "Blocked Create Session",
+                List.of(Map.of("type", "text", "text", "blocked")), "sha256:" + "e".repeat(64)))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException ex = (ManagedAgentException) error;
+                    assertThat(ex.getStatus()).isEqualTo(429);
+                    assertThat(ex.getCode()).isEqualTo("tenant_throttled");
+                });
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session WHERE tenant_id = ? AND title = 'Blocked Create Session'",
+                Integer.class, tenantId)).isZero();
+
+        var empty = agentStateStore.insertSessionCommand(
+                tenantId, actorId, "CREATE_SESSION", "idem-sess-empty-" + suffix,
+                "sha256:" + "f".repeat(64), "qwen-code", null, "Allowed Empty Session",
+                List.of(), "sha256:" + "0".repeat(64));
+        assertThat(empty.turnId()).isNull();
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session WHERE tenant_id = ? AND title = 'Allowed Empty Session'",
+                Integer.class, tenantId)).isEqualTo(1);
+    }
+
     private void seedWorkspaceAndSession(
             String tenantId, String wsId, String actorId, String sessionId, long now) {
         String storageId = "st-" + wsId;

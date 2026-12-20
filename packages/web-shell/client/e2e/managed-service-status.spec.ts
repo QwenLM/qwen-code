@@ -673,8 +673,13 @@ test('READER role hides workspace mutations on other actors sessions', async ({
     0,
   );
 
-  // Own session with paused queue remains resumable by READER.
+  // Workspace sessions stay read-only for READER even when the caller owns them.
   const ownRow = dialog.locator('[data-managed-status-session="sess-own-2"]');
-  await expect(ownRow.getByRole('button', { name: '恢复队列' })).toBeVisible();
+  await expect(ownRow).toBeVisible();
+  await expect(ownRow.locator('input[type="checkbox"]')).toHaveCount(0);
+  await expect(ownRow.getByRole('button', { name: '恢复队列' })).toHaveCount(0);
+  await expect(ownRow.getByRole('button', { name: '取消 Turn' })).toHaveCount(
+    0,
+  );
   expect(errors).toEqual([]);
 });

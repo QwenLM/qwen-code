@@ -233,6 +233,19 @@ class ManagedStatusExecutionWiringMySqlIT {
         assertThat(visibleSessions).hasSize(1);
         assertThat(visibleSessions.getFirst().sessionId()).isEqualTo(boundSession);
         assertThat(visibleSessions.getFirst().retryCount()).isEqualTo(2);
+        jdbc.update("UPDATE ma_turn SET phase_timings_json = ?"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                "{\"claimWaitMs\":120,\"environmentProvisionMs\":480}", tenantId, boundSession);
+        var phaseSamples = rollupStore.queryTurnPhaseSamples(
+                tenantId, List.of(workspaceId), now - 3_600_000L, now + 3_600_000L, null);
+        assertThat(phaseSamples).hasSize(1);
+        assertThat(phaseSamples.getFirst().claimWaitMs()).isEqualTo(120L);
+        assertThat(phaseSamples.getFirst().runtimeProvisionMs()).isEqualTo(480L);
+        var visibleUsage = statusQueryStore.measureVisibleUsage(
+                tenantId, actorId, List.of(workspaceId));
+        assertThat(visibleUsage.workspaces()).isEqualTo(1L);
+        assertThat(visibleUsage.activeSessions()).isEqualTo(1L);
+        assertThat(visibleUsage.concurrentTurns()).isGreaterThanOrEqualTo(1L);
         var cluster = opsQueryStore.queryClusterStoreSummary();
         assertThat(cluster.activeTurns()).isGreaterThanOrEqualTo(cap);
         assertThat(cluster.drainingHarnesses()).isGreaterThanOrEqualTo(1L);

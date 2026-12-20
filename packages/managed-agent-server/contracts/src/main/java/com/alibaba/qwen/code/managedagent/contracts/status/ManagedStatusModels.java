@@ -61,6 +61,7 @@ public final class ManagedStatusModels {
             String displayName,
             String role,
             String storageKind,
+            String storageState,
             String runtimeState,
             int activeSessions,
             int runningTurns,
@@ -69,6 +70,7 @@ public final class ManagedStatusModels {
             int failedDeliveries,
             int failedSchedules,
             Long lastActiveAt,
+            Long lastHealthAt,
             String recoverySessionId,
             String recoveryTurnId) {
     }
@@ -167,6 +169,16 @@ public final class ManagedStatusModels {
             String deliveryId,
             String resentDeliveryId,
             String state,
+            boolean replayed) {
+    }
+
+    public record ChannelDeliveryBatchRetryResult(
+            String channelId,
+            String deliveryId,
+            String resentDeliveryId,
+            String state,
+            int acceptedCount,
+            int skippedCount,
             boolean replayed) {
     }
 }

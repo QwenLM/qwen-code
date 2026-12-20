@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.AsyncWorkloadSnapshot;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.PhaseTimingSample;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.RollupDelta;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.RollupRow;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
@@ -210,6 +211,14 @@ public class ManagedUsageRollupService implements DisposableBean {
         AsyncWorkloadSnapshot asyncWorkloads = scope.workspaceIds().isEmpty()
                 ? AsyncWorkloadSnapshot.EMPTY
                 : rollupRepository.countAsyncWorkloads(context.tenantId(), scope.workspaceIds());
+        List<PhaseTimingSample> phaseSamples = scope.workspaceIds().isEmpty() || modelFilter != null
+                ? List.of()
+                : rollupRepository.queryTurnPhaseSamples(
+                        context.tenantId(),
+                        scope.workspaceIds(),
+                        window.fromBucketHourMs(),
+                        window.toBucketHourMsExclusive(),
+                        sourceFilter);
 
         return ManagedUsageRollupAggregator.buildPerformanceResult(
                 PERFORMANCE_SCHEMA_VERSION,
@@ -220,7 +229,8 @@ public class ManagedUsageRollupService implements DisposableBean {
                 scope.scopeKind(),
                 scope.workspaceIds().size(),
                 asyncWorkloads,
-                rows);
+                rows,
+                phaseSamples);
     }
 
     public static String canonicalModelKey(String modelNameOrKey) {

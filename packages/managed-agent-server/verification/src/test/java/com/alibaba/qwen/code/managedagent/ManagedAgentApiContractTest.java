@@ -2085,6 +2085,24 @@ class ManagedAgentApiContractTest {
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
         exchange(drift, "deleteAcpConnection", 404, delete("/acp").header(TENANT, tenant)
                 .header("Acp-Connection-Id", "missing-connection").principal(actor(tenant)), null);
+        exchange(drift, "queryManagedStatusSummary", 200,
+                post(WEB_SHELL + "/status/summary").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "queryManagedStatusSessions", 200,
+                post(WEB_SHELL + "/status/sessions/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "queryManagedStatusIncidents", 200,
+                post(WEB_SHELL + "/status/incidents/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{}");
+        exchange(drift, "retryManagedStatusChannelDeliveries", 404,
+                post(WEB_SHELL + "/status/channel-deliveries/retry").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"channelId\":\"missing-channel\",\"deliveryId\":\"missing-delivery\",\"idempotencyKey\":\"contract-retry\"}");
+        exchange(drift, "queryManagedStatusUsage", 200,
+                post(WEB_SHELL + "/status/usage/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"range\":\"today\"}");
+        exchange(drift, "queryManagedStatusPerformance", 200,
+                post(WEB_SHELL + "/status/performance/query").header(TENANT, tenant).principal(actor(tenant)),
+                "{\"window\":\"1h\"}");
         assertThat(exercised).containsExactlyInAnyOrderElementsOf(
                 CONTRACT.operations().stream()
                         .filter(operation -> !"planned".equals(

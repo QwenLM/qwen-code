@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.AttentionCounts;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.AutomationStatusEntry;
+import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ChannelDeliveryBatchRetryResult;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ChannelDeliveryRetryResult;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ChannelStatusEntry;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ClientFilesStatusEntry;
@@ -27,11 +28,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -46,7 +43,6 @@ import java.util.Map;
 @RequestMapping("/api/agent/web-shell/v1/status")
 public class ManagedStatusController {
     private static final int MAX_BATCH_RETRY_DELIVERY_IDS = 50;
-    private static final int MAX_IDEMPOTENCY_KEY_LENGTH = 128;
     private final ManagedStatusService statusService;
 
     public ManagedStatusController(ManagedStatusService statusService) {
@@ -132,9 +128,8 @@ public class ManagedStatusController {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         if (request != null
                 && (request.deliveryId() == null || request.deliveryId().isBlank())) {
-            boolean explicitBatch = request.deliveryIds() != null;
-            List<String> targetIds;
-            if (explicitBatch) {
+            List<String> explicitIds = null;
+            if (request.deliveryIds() != null) {
                 if (request.deliveryIds().size() > MAX_BATCH_RETRY_DELIVERY_IDS) {
                     throw new ManagedAgentException(
                             400,
@@ -151,53 +146,24 @@ public class ManagedStatusController {
                     throw new ManagedAgentException(
                             400, "invalid_request", "deliveryIds must contain at least one non-blank delivery ID.");
                 }
-                targetIds = new ArrayList<>(deduped);
-            } else {
-                targetIds = statusService.listRetryableDeliveryIds(tenant, request.channelId());
+                explicitIds = new ArrayList<>(deduped);
             }
-            if (targetIds.isEmpty()) {
-                Map<String, Object> empty = new LinkedHashMap<>();
-                empty.put("channelId", request.channelId());
-                empty.put("acceptedCount", 0);
-                empty.put("skippedCount", 0);
-                empty.put("replayed", false);
-                return okNoStore(empty);
+            ChannelDeliveryBatchRetryResult result = statusService.retryChannelDeliveries(
+                    tenant, request.channelId(), explicitIds, request.idempotencyKey());
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("channelId", result.channelId());
+            if (result.deliveryId() != null) {
+                body.put("deliveryId", result.deliveryId());
             }
-            int accepted = 0;
-            int skipped = 0;
-            boolean allReplayed = true;
-            ChannelDeliveryRetryResult last = null;
-            int idx = 0;
-            for (String deliveryId : targetIds) {
-                String perItemKey = perItemRetryKey(
-                        request.idempotencyKey(), idx, targetIds.size());
-                idx++;
-                try {
-                    ChannelDeliveryRetryResult res = statusService.retryChannelDelivery(
-                            tenant, request.channelId(), deliveryId, perItemKey);
-                    last = res;
-                    accepted++;
-                    if (!res.replayed()) {
-                        allReplayed = false;
-                    }
-                } catch (ManagedAgentException ex) {
-                    if ("delivery_not_retryable".equals(ex.getCode())
-                            && (explicitBatch || targetIds.size() > 1)) {
-                        skipped++;
-                    } else {
-                        throw ex;
-                    }
-                }
+            if (result.resentDeliveryId() != null) {
+                body.put("resentDeliveryId", result.resentDeliveryId());
             }
-            Map<String, Object> body = last == null
-                    ? new LinkedHashMap<>()
-                    : projectRetryResult(last);
-            if (last == null && request.channelId() != null) {
-                body.put("channelId", request.channelId());
+            if (result.state() != null) {
+                body.put("state", result.state());
             }
-            body.put("acceptedCount", accepted);
-            body.put("skippedCount", skipped);
-            body.put("replayed", allReplayed && accepted > 0);
+            body.put("acceptedCount", result.acceptedCount());
+            body.put("skippedCount", result.skippedCount());
+            body.put("replayed", result.replayed());
             return okNoStore(body);
         }
         ChannelDeliveryRetryResult result = statusService.retryChannelDelivery(
@@ -215,24 +181,6 @@ public class ManagedStatusController {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
                 .body(body);
-    }
-
-    private static String perItemRetryKey(String baseKey, int index, int total) {
-        if (baseKey == null || total == 1) {
-            return baseKey;
-        }
-        String suffix = ":" + index;
-        if (baseKey.length() > MAX_IDEMPOTENCY_KEY_LENGTH
-                || baseKey.length() + suffix.length() <= MAX_IDEMPOTENCY_KEY_LENGTH) {
-            return baseKey + suffix;
-        }
-        try {
-            byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(baseKey.getBytes(StandardCharsets.UTF_8));
-            return "r:" + HexFormat.of().formatHex(digest) + suffix;
-        } catch (NoSuchAlgorithmException ex) {
-            throw new IllegalStateException("SHA-256 unavailable", ex);
-        }
     }
 
     private static Map<String, Object> projectSummary(StatusSummary summary) {
@@ -310,6 +258,7 @@ public class ManagedStatusController {
         map.put("displayName", entry.displayName());
         map.put("role", entry.role());
         map.put("storageKind", entry.storageKind());
+        map.put("storageState", entry.storageState());
         map.put("runtimeState", entry.runtimeState());
         map.put("activeSessions", entry.activeSessions());
         map.put("runningTurns", entry.runningTurns());
@@ -319,6 +268,9 @@ public class ManagedStatusController {
         map.put("failedSchedules", entry.failedSchedules());
         if (entry.lastActiveAt() != null) {
             map.put("lastActiveAt", entry.lastActiveAt());
+        }
+        if (entry.lastHealthAt() != null) {
+            map.put("lastHealthAt", entry.lastHealthAt());
         }
         if (entry.recoverySessionId() != null) {
             map.put("recoverySessionId", entry.recoverySessionId());

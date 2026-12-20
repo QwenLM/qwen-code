@@ -371,6 +371,37 @@ class ManagedUsageRollupTest {
     }
 
     @Test
+    void usesTurnPhaseTimingsForQueueProvisionAveragesAndKeepsMissingSamplesUnavailable() {
+        seedSession("tenant-a", "ws-1", "sess-phase-1");
+        seedSession("tenant-a", "ws-1", "sess-phase-2");
+        seedTurnPhase("tenant-a", "sess-phase-1", "turn-phase-1",
+                HOUR_12 + 5 * 60_000L, "{\"claimWaitMs\":300,\"environmentProvisionMs\":900}");
+        seedTurnPhase("tenant-a", "sess-phase-2", "turn-phase-2",
+                HOUR_12 + 20 * 60_000L, "{\"claimWaitMs\":100,\"environmentProvisionMs\":1500}");
+
+        PerformanceQueryResult perf = service.queryPerformance(
+                new TenantContext("tenant-a", "actor-1"),
+                new PerformanceQuery("ws-1", "24h", null, null, 0, null, null));
+        assertThat(perf.queueAndProvision().avgRuntimeProvisionMs()).isCloseTo(1200.0, within(1e-9));
+        assertThat(perf.queueAndProvision().runtimeProvisionSamples()).isEqualTo(2);
+        assertThat(perf.queueAndProvision().avgClaimWaitMs()).isCloseTo(200.0, within(1e-9));
+        assertThat(perf.queueAndProvision().claimWaitSamples()).isEqualTo(2);
+        assertThat(perf.hourlySeries()).hasSize(1);
+        assertThat(perf.hourlySeries().getFirst().avgRuntimeProvisionMs())
+                .isCloseTo(1200.0, within(1e-9));
+        assertThat(perf.hourlySeries().getFirst().avgClaimWaitMs())
+                .isCloseTo(200.0, within(1e-9));
+
+        PerformanceQueryResult empty = service.queryPerformance(
+                new TenantContext("tenant-a", "actor-1"),
+                new PerformanceQuery("ws-2", "24h", null, null, 0, null, null));
+        assertThat(empty.queueAndProvision().avgRuntimeProvisionMs()).isNull();
+        assertThat(empty.queueAndProvision().runtimeProvisionSamples()).isZero();
+        assertThat(empty.queueAndProvision().avgClaimWaitMs()).isNull();
+        assertThat(empty.queueAndProvision().claimWaitSamples()).isZero();
+    }
+
+    @Test
     void validatesTimeWindowAndFiltersAndGroupsDailySeriesWithUtcOffset() {
         long utc23 = Instant.parse("2026-12-18T23:00:00Z").toEpochMilli();
         service.recordSettledUsage(input(
@@ -472,6 +503,16 @@ class ManagedUsageRollupTest {
                 "ctx".getBytes(StandardCharsets.UTF_8),
                 "cfg".getBytes(StandardCharsets.UTF_8),
                 "pol".getBytes(StandardCharsets.UTF_8));
+    }
+
+    private void seedTurnPhase(
+            String tenantId, String sessionId, String turnId, long occurredAtMs, String phaseJson) {
+        jdbc.update(
+                "INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                        + " payload_digest, status, gmt_create, gmt_modified, phase_timings_json)"
+                        + " VALUES (?, ?, ?, ?, '[]', ?, 'COMPLETED', ?, ?, ?)",
+                tenantId, sessionId, turnId, "prompt-" + turnId,
+                "sha256:" + "1".repeat(64), occurredAtMs, occurredAtMs, phaseJson);
     }
 
     private void seedSideQuery(String tenantId, String sessionId, String queryId, String state) {

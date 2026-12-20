@@ -44,6 +44,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
         StringBuilder sql = new StringBuilder(
                 "SELECT w.workspace_id, w.display_name, w.state,"
                         + " COALESCE(s.storage_kind, 'UNREGISTERED') AS storage_kind,"
+                        + " COALESCE(s.registration_state, 'UNREGISTERED') AS storage_state,"
                         + " a.role"
                         + " FROM ma_workspace_access a"
                         + " JOIN ma_workspace w"
@@ -66,6 +67,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                         rs.getString("display_name"),
                         rs.getString("state"),
                         rs.getString("storage_kind"),
+                        rs.getString("storage_state"),
                         WorkspaceAccess.valueOf(rs.getString("role"))),
                 args.toArray());
     }
@@ -80,7 +82,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
         List<Object> args = new ArrayList<>();
         args.add(tenantId);
         args.addAll(workspaceIds);
-        String sql = "SELECT workspace_id, binding_state, last_active_at"
+        String sql = "SELECT workspace_id, binding_state, last_active_at, last_health_at"
                 + " FROM ma_runtime_binding"
                 + " WHERE tenant_id = ? AND workspace_id IN ("
                 + placeholders(workspaceIds.size()) + ")"
@@ -91,10 +93,12 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
             String state = rs.getString("binding_state");
             long lastActive = rs.getLong("last_active_at");
             Long lastActiveObj = rs.wasNull() ? null : lastActive;
+            long lastHealth = rs.getLong("last_health_at");
+            Long lastHealthObj = rs.wasNull() ? null : lastHealth;
             WorkspaceRuntimeRow existing = aggregated.get(workspaceId);
             if (existing == null) {
                 aggregated.put(workspaceId, new WorkspaceRuntimeRow(
-                        workspaceId, state, lastActiveObj));
+                        workspaceId, state, lastActiveObj, lastHealthObj));
             } else {
                 String preferred = bindingStatePriority(state)
                         > bindingStatePriority(existing.bindingState())
@@ -104,8 +108,13 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                         && (latestTs == null || lastActiveObj > latestTs)) {
                     latestTs = lastActiveObj;
                 }
+                Long latestHealth = existing.lastHealthAt();
+                if (lastHealthObj != null
+                        && (latestHealth == null || lastHealthObj > latestHealth)) {
+                    latestHealth = lastHealthObj;
+                }
                 aggregated.put(workspaceId, new WorkspaceRuntimeRow(
-                        workspaceId, preferred, latestTs));
+                        workspaceId, preferred, latestTs, latestHealth));
             }
         }, args.toArray());
         return aggregated;
@@ -182,34 +191,64 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
     }
 
     @Override
-    public TenantUsageSnapshot measureTenantUsage(String tenantId) {
+    public TenantUsageSnapshot measureVisibleUsage(
+            String tenantId, String actorId, Collection<String> workspaceIds) {
+        if (workspaceIds == null || workspaceIds.isEmpty()) {
+            return new TenantUsageSnapshot(0L, 0L, 0L, 0L);
+        }
+        String marks = placeholders(workspaceIds.size());
+        List<Object> sessionArgs = new ArrayList<>(workspaceIds);
+        sessionArgs.add(0, tenantId);
+        sessionArgs.add(actorId);
         long activeSessions = queryLong(
-                "SELECT COUNT(*) FROM ma_session"
-                        + " WHERE tenant_id = ? AND session_kind = 'PUBLIC'"
-                        + " AND status = 'ACTIVE' AND deleted_at IS NULL AND retired_at IS NULL",
-                tenantId);
+                "SELECT COUNT(*) FROM ma_session s"
+                        + " WHERE s.tenant_id = ? AND s.session_kind = 'PUBLIC'"
+                        + " AND s.status = 'ACTIVE' AND s.deleted_at IS NULL AND s.retired_at IS NULL"
+                        + " AND s.workspace_id IN (" + marks + ")"
+                        + " AND (s.owner_only = 0 OR s.owner_actor_key = ?)",
+                sessionArgs.toArray());
+        List<Object> turnArgs = new ArrayList<>(workspaceIds);
+        turnArgs.add(0, tenantId);
+        turnArgs.add(actorId);
         long concurrentTurns = queryLong(
-                "SELECT COUNT(*) FROM ma_turn"
-                        + " WHERE tenant_id = ? AND status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')",
-                tenantId);
+                "SELECT COUNT(*) FROM ma_turn t JOIN ma_session s"
+                        + " ON s.tenant_id = t.tenant_id AND s.session_id = t.session_id"
+                        + " WHERE t.tenant_id = ? AND t.status IN ('ACCEPTED', 'RUNNING', 'CANCELLING')"
+                        + " AND s.workspace_id IN (" + marks + ")"
+                        + " AND (s.owner_only = 0 OR s.owner_actor_key = ?)",
+                turnArgs.toArray());
+        List<Object> wsArgs = new ArrayList<>(workspaceIds);
+        wsArgs.add(0, tenantId);
         long workspaces = queryLong(
                 "SELECT COUNT(*) FROM ma_workspace"
-                        + " WHERE tenant_id = ? AND workspace_kind = 'ROOT' AND state <> 'REMOVED'",
-                tenantId);
+                        + " WHERE tenant_id = ? AND workspace_kind = 'ROOT' AND state <> 'REMOVED'"
+                        + " AND workspace_id IN (" + marks + ")",
+                wsArgs.toArray());
+        List<Object> captureArgs = new ArrayList<>(workspaceIds);
+        captureArgs.add(0, tenantId);
+        captureArgs.add(actorId);
         long captureBytes = queryLong(
-                "SELECT COALESCE(SUM(capture_used_bytes + producer_used_bytes"
-                        + " + admission_used_bytes), 0)"
-                        + " FROM ma_output_capture WHERE tenant_id = ? AND state <> 'NOT_STARTED'",
-                tenantId);
+                "SELECT COALESCE(SUM(c.capture_used_bytes + c.producer_used_bytes"
+                        + " + c.admission_used_bytes), 0)"
+                        + " FROM ma_output_capture c LEFT JOIN ma_session s"
+                        + " ON s.tenant_id = c.tenant_id AND s.session_id = c.session_id"
+                        + " WHERE c.tenant_id = ? AND c.state <> 'NOT_STARTED'"
+                        + " AND c.workspace_id IN (" + marks + ")"
+                        + " AND (s.session_id IS NULL OR s.owner_only = 0 OR s.owner_actor_key = ?)",
+                captureArgs.toArray());
+        List<Object> resourceArgs = new ArrayList<>(workspaceIds);
+        resourceArgs.add(0, tenantId);
+        resourceArgs.add(actorId);
         long resourceBytes = queryLong(
-                "SELECT COALESCE(SUM(byte_length), 0)"
-                        + " FROM ma_resource WHERE tenant_id = ? AND state <> 'DELETED'",
-                tenantId);
+                "SELECT COALESCE(SUM(r.byte_length), 0)"
+                        + " FROM ma_resource r LEFT JOIN ma_session s"
+                        + " ON s.tenant_id = r.tenant_id AND s.session_id = r.session_id"
+                        + " WHERE r.tenant_id = ? AND r.state <> 'DELETED'"
+                        + " AND r.workspace_id IN (" + marks + ")"
+                        + " AND (s.session_id IS NULL OR s.owner_only = 0 OR s.owner_actor_key = ?)",
+                resourceArgs.toArray());
         return new TenantUsageSnapshot(
-                activeSessions,
-                concurrentTurns,
-                workspaces,
-                captureBytes + resourceBytes);
+                activeSessions, concurrentTurns, workspaces, captureBytes + resourceBytes);
     }
 
     @Override
@@ -231,7 +270,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                 + "   ON s.tenant_id = d.tenant_id AND s.session_id = d.source_session_id"
                 + "   WHERE d.delivery_kind = 'CHANNEL' AND d.tenant_id = c.tenant_id"
                 + "   AND d.channel_id = c.channel_id"
-                + "   AND d.transport_state IN ('planned', 'sending')"
+                + "   AND d.transport_state IN ('planned', 'sending', 'partial')"
                 + "   AND (s.session_id IS NULL OR s.owner_only = 0 OR s.owner_actor_key = ?))"
                 + "   AS pending_deliveries,"
                 + " (SELECT COUNT(*) FROM ma_delivery d"
@@ -239,7 +278,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                 + "   ON s.tenant_id = d.tenant_id AND s.session_id = d.source_session_id"
                 + "   WHERE d.delivery_kind = 'CHANNEL' AND d.tenant_id = c.tenant_id"
                 + "   AND d.channel_id = c.channel_id"
-                + "   AND d.transport_state IN ('rejected', 'partial', 'unknown', 'failed')"
+                + "   AND d.transport_state IN ('rejected', 'unknown')"
                 + "   AND (s.session_id IS NULL OR s.owner_only = 0 OR s.owner_actor_key = ?))"
                 + "   AS failed_deliveries"
                 + " FROM ma_channel_instance c"
@@ -358,7 +397,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                 + " ON s.tenant_id = d.tenant_id AND s.session_id = d.source_session_id"
                 + " WHERE d.delivery_kind = 'CHANNEL' AND d.tenant_id = ?"
                 + " AND c.workspace_id IN (" + placeholders(workspaceIds.size()) + ")"
-                + " AND d.transport_state IN ('rejected', 'partial', 'unknown', 'failed')"
+                + " AND d.transport_state IN ('rejected', 'unknown')"
                 + " AND (s.session_id IS NULL OR s.owner_only = 0 OR s.owner_actor_key = ?)"
                 + " ORDER BY d.gmt_modified DESC, d.delivery_id ASC LIMIT ?";
         return jdbc.query(
@@ -474,7 +513,7 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
                         + " ON s.tenant_id = d.tenant_id AND s.session_id = d.source_session_id"
                         + " WHERE d.delivery_kind = 'CHANNEL' AND d.tenant_id = ?"
                         + " AND d.source_scope_id = ?"
-                        + " AND d.transport_state IN ('rejected', 'partial', 'unknown', 'failed')"
+                        + " AND d.transport_state IN ('rejected', 'unknown')"
                         + " AND (s.session_id IS NULL OR s.owner_only = 0 OR s.owner_actor_key = ?)"
                         + " ORDER BY d.gmt_modified DESC, d.delivery_id ASC"
                         + " LIMIT ?",

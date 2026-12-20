@@ -51,6 +51,7 @@ describe('managed-status-wire-adapter', () => {
           displayName: 'etl-pipelines',
           role: 'OPERATOR',
           storageKind: 'MANAGED',
+          storageState: 'FENCE_ONLY',
           runtimeState: 'DEGRADED',
           activeSessions: 2,
           runningTurns: 1,
@@ -142,6 +143,8 @@ describe('managed-status-wire-adapter', () => {
     expect(adapted.quotas.activeTurns).toEqual({ used: 28, limit: 32 });
     expect(adapted.attentionCounts.quotaPressured).toBe(1);
     expect(adapted.workspaces[0]?.runtimeState).toBe('RECOVERY_BLOCKED');
+    expect(adapted.workspaces[0]?.storageState).toBe('FENCE_ONLY');
+    expect(adapted.workspaces[0]?.lastHealthAt).toBeNull();
     expect(adapted.workspaces[0]?.queuedMessages).toBe(3);
     expect(adapted.workspaces[0]?.canRecheckRecovery).toBe(true);
     expect(adapted.workspaces[0]?.recoverySessionId).toBe('sess-rec-1');
@@ -313,10 +316,56 @@ describe('managed-status-wire-adapter', () => {
       },
       '6h',
     );
-    expect(perf.kpis.queueAndProvisionP95Ms).toBe(1650);
+    expect(perf.kpis.queueAndProvisionAvgMs).toBe(1650);
+    expect(perf.kpis.ttftAvgMs).toBe(920);
     expect(perf.kpis.effectiveOutputTokPerSec).toBe(61.5);
     expect(perf.primaryAttributionCode).toBe('upstream_rate_limited');
     expect(perf.latencySeries).toHaveLength(1);
+
+    const emptyPerf = adaptManagedStatusPerformance(
+      {
+        schemaVersion: '1',
+        range: '6h',
+        toMs: 1_766_100_000_000,
+        summary: {
+          avgTtftMs: null,
+          effectiveOutputTokensPerSec: null,
+          retryRate: null,
+        },
+        failures: {
+          rateLimit429: 0,
+          provider5xx: 0,
+          timeout: 0,
+          other: 0,
+          backoffRetries: 0,
+        },
+        queueAndProvision: {
+          avgRuntimeProvisionMs: null,
+          runtimeProvisionSamples: 0,
+          avgClaimWaitMs: null,
+          claimWaitSamples: 0,
+        },
+        asyncWorkloads: {
+          activeSideQueries: 0,
+          activeWorktrees: 0,
+          activeOutputCaptures: 0,
+        },
+        hourlySeries: [
+          {
+            bucketHourMs: 1_766_096_400_000,
+            avgRuntimeProvisionMs: null,
+            avgClaimWaitMs: null,
+            avgTtftMs: null,
+          },
+        ],
+      },
+      '6h',
+    );
+    expect(emptyPerf.kpis.queueAndProvisionAvgMs).toBeNull();
+    expect(emptyPerf.kpis.ttftAvgMs).toBeNull();
+    expect(emptyPerf.latencySeries[0]?.runtimeProvisionMs).toBeNull();
+    expect(emptyPerf.latencySeries[0]?.claimWaitMs).toBeNull();
+    expect(emptyPerf.latencySeries[0]?.ttftMs).toBeNull();
 
     const sessions = adaptManagedStatusSessions({
       items: [
@@ -349,12 +398,28 @@ describe('managed-status-wire-adapter', () => {
           ownedByCaller: false,
           updatedAt: 1_766_099_000_000,
         },
+        {
+          sessionId: 'sess-reader-own',
+          workspaceId: 'ws-docs',
+          role: 'READER',
+          title: 'Own docs job',
+          status: 'ACTIVE',
+          activeTurnId: 'turn-2',
+          activeTurnStatus: 'RUNNING',
+          queuedMessages: 0,
+          pendingApprovals: 0,
+          recoveryBlocked: false,
+          ownerOnly: false,
+          ownedByCaller: true,
+          updatedAt: 1_766_099_000_000,
+        },
       ],
       hasMore: false,
     });
     expect(sessions.items[0]?.canMutate).toBe(true);
     expect(sessions.items[0]?.retryCount).toBe(3);
     expect(sessions.items[1]?.canMutate).toBe(false);
+    expect(sessions.items[2]?.canMutate).toBe(false);
 
     const incidents = adaptManagedStatusIncidents({
       items: [

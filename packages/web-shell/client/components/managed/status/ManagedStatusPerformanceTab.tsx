@@ -75,7 +75,13 @@ function LatencyDecompositionSvg({
   locale: string;
   msg: ManagedStatusMessages;
 }) {
-  if (points.length === 0) {
+  const hasAnySample = points.some(
+    (p) =>
+      p.runtimeProvisionMs !== null ||
+      p.claimWaitMs !== null ||
+      p.ttftMs !== null,
+  );
+  if (points.length === 0 || !hasAnySample) {
     return <div className={styles.stateText}>{msg.perfNoData}</div>;
   }
 
@@ -90,9 +96,9 @@ function LatencyDecompositionSvg({
 
   const totals = points.map(
     (p) =>
-      Math.max(0, p.runtimeProvisionMs) +
-      Math.max(0, p.claimWaitMs) +
-      Math.max(0, p.ttftMs),
+      (p.runtimeProvisionMs === null ? 0 : Math.max(0, p.runtimeProvisionMs)) +
+      (p.claimWaitMs === null ? 0 : Math.max(0, p.claimWaitMs)) +
+      (p.ttftMs === null ? 0 : Math.max(0, p.ttftMs)),
   );
   const maxVal = Math.max(100, ...totals);
   const barStep = plotW / points.length;
@@ -138,9 +144,16 @@ function LatencyDecompositionSvg({
 
         {points.map((pt, idx) => {
           const x = padLeft + idx * barStep + (barStep - barW) / 2;
-          const pMs = Math.max(0, pt.runtimeProvisionMs);
-          const cMs = Math.max(0, pt.claimWaitMs);
-          const tMs = Math.max(0, pt.ttftMs);
+          const pRaw =
+            pt.runtimeProvisionMs === null
+              ? null
+              : Math.max(0, pt.runtimeProvisionMs);
+          const cRaw =
+            pt.claimWaitMs === null ? null : Math.max(0, pt.claimWaitMs);
+          const tRaw = pt.ttftMs === null ? null : Math.max(0, pt.ttftMs);
+          const pMs = pRaw ?? 0;
+          const cMs = cRaw ?? 0;
+          const tMs = tRaw ?? 0;
           const y1 = yPos(pMs);
           const h1 = padTop + plotH - y1;
           const y2 = yPos(pMs + cMs);
@@ -150,9 +163,9 @@ function LatencyDecompositionSvg({
           return (
             <g key={`${pt.timestamp}-${idx}`}>
               <title>
-                {`${formatStatusTime(pt.timestamp, locale)} · ${msg.perfSeriesProvision}: ${formatStatusDurationMs(pMs)} · ${msg.perfSeriesClaimWait}: ${formatStatusDurationMs(cMs)} · ${msg.perfSeriesTtft}: ${formatStatusDurationMs(tMs)}`}
+                {`${formatStatusTime(pt.timestamp, locale)} · ${msg.perfSeriesProvision}: ${formatStatusDurationMs(pRaw)} · ${msg.perfSeriesClaimWait}: ${formatStatusDurationMs(cRaw)} · ${msg.perfSeriesTtft}: ${formatStatusDurationMs(tRaw)}`}
               </title>
-              {h1 > 0 && (
+              {pRaw !== null && h1 > 0 && (
                 <rect
                   x={x}
                   y={y1}
@@ -161,7 +174,7 @@ function LatencyDecompositionSvg({
                   fill={SERIES_COLORS.provision}
                 />
               )}
-              {h2 > 0 && (
+              {cRaw !== null && h2 > 0 && (
                 <rect
                   x={x}
                   y={y2}
@@ -170,7 +183,7 @@ function LatencyDecompositionSvg({
                   fill={SERIES_COLORS.claimWait}
                 />
               )}
-              {h3 > 0 && (
+              {tRaw !== null && h3 > 0 && (
                 <rect
                   x={x}
                   y={y3}
@@ -316,15 +329,15 @@ export function ManagedStatusPerformanceTab({
           <div className={styles.kpiGrid} data-managed-perf-kpis>
             <div className={styles.kpiCard}>
               <div className={styles.kpiValue}>
-                {formatStatusDurationMs(data.kpis.queueAndProvisionP95Ms)}
+                {formatStatusDurationMs(data.kpis.queueAndProvisionAvgMs)}
               </div>
-              <div className={styles.kpiLabel}>{msg.perfQueueProvisionP95}</div>
+              <div className={styles.kpiLabel}>{msg.perfQueueProvisionAvg}</div>
             </div>
             <div className={styles.kpiCard}>
               <div className={styles.kpiValue}>
-                {formatStatusDurationMs(data.kpis.ttftP95Ms)}
+                {formatStatusDurationMs(data.kpis.ttftAvgMs)}
               </div>
-              <div className={styles.kpiLabel}>{msg.perfTtftP95}</div>
+              <div className={styles.kpiLabel}>{msg.perfTtftAvg}</div>
             </div>
             <div className={styles.kpiCard}>
               <div className={styles.kpiValue}>

@@ -11859,6 +11859,324 @@
           }
         }
       }
+    },
+    "/api/agent/web-shell/v1/status/summary": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusSummary",
+        "description": "Tenant-scoped Service Status summary for the caller authorized workspaces.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusSummaryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusSummaryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/sessions/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusSessions",
+        "description": "Tenant-scoped Session status query with owner-only and workspace access filtering.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusSessionsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusSessionsQueryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/incidents/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusIncidents",
+        "description": "Tenant-scoped status incident query.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusIncidentsPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusIncidentsQueryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/channel-deliveries/retry": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "retryManagedStatusChannelDeliveries",
+        "description": "Tenant-scoped bounded channel delivery retry with idempotency receipts.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusChannelRetryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusChannelRetryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/usage/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusUsage",
+        "description": "Tenant-scoped hourly usage rollup query with honest cache coverage.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusUsageQueryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusUsageQueryRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/status/performance/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "queryManagedStatusPerformance",
+        "description": "Tenant-scoped performance and recovery SLO query.",
+        "x-qwen-implementation-status": "implemented",
+        "responses": {
+          "200": {
+            "description": "Current tenant-scoped Service Status projection.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "no-store"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedStatusPerformanceQueryResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedStatusPerformanceQueryRequest"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -27078,6 +27396,1518 @@
           "expected_main_input_boundary": {
             "type": "integer",
             "minimum": 0
+          }
+        }
+      },
+      "ManagedStatusSummaryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          }
+        }
+      },
+      "ManagedStatusSessionsQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "filter": {
+            "type": "string",
+            "enum": ["all", "approval", "recovery", "retry", "queued"]
+          },
+          "state": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "ManagedStatusIncidentsQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "cursor": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "ManagedStatusChannelRetryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["channelId", "idempotencyKey"],
+        "properties": {
+          "channelId": {
+            "type": "string"
+          },
+          "deliveryId": {
+            "type": "string"
+          },
+          "deliveryIds": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "type": "string"
+            }
+          },
+          "idempotencyKey": {
+            "type": "string"
+          }
+        }
+      },
+      "ManagedStatusUsageQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          },
+          "fromMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "utcOffsetMinutes": {
+            "type": "integer"
+          },
+          "sourceKind": {
+            "type": "string"
+          },
+          "modelKey": {
+            "type": "string"
+          }
+        }
+      },
+      "ManagedStatusPerformanceQueryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspaceId": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          },
+          "window": {
+            "type": "string"
+          },
+          "fromMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "utcOffsetMinutes": {
+            "type": "integer"
+          },
+          "sourceKind": {
+            "type": "string"
+          },
+          "modelKey": {
+            "type": "string"
+          }
+        }
+      },
+      "ManagedStatusSummaryResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tenantId",
+          "actorId",
+          "generatedAt",
+          "controlPlane",
+          "quota",
+          "attention",
+          "sessions",
+          "workspaces",
+          "channels",
+          "automations",
+          "clientFiles"
+        ],
+        "properties": {
+          "tenantId": {
+            "type": "string"
+          },
+          "actorId": {
+            "type": "string"
+          },
+          "generatedAt": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "controlPlane": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["status", "serverVersion", "contractGeneration"],
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "serverVersion": {
+                "type": "string"
+              },
+              "contractGeneration": {
+                "type": ["integer", "null"]
+              }
+            }
+          },
+          "quota": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "activeSessions",
+              "concurrentTurns",
+              "workspaces",
+              "storageBytes"
+            ],
+            "properties": {
+              "activeSessions": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["used", "limit", "state"],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "limit": {
+                    "type": ["integer", "null"],
+                    "format": "int64"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              },
+              "concurrentTurns": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["used", "limit", "state"],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "limit": {
+                    "type": ["integer", "null"],
+                    "format": "int64"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              },
+              "workspaces": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["used", "limit", "state"],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "limit": {
+                    "type": ["integer", "null"],
+                    "format": "int64"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              },
+              "storageBytes": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["used", "limit", "state"],
+                "properties": {
+                  "used": {
+                    "type": "integer",
+                    "format": "int64"
+                  },
+                  "limit": {
+                    "type": ["integer", "null"],
+                    "format": "int64"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "attention": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "pendingApprovals",
+              "queuedMessages",
+              "recoveryBlocked",
+              "failedDeliveries",
+              "failedSchedules"
+            ],
+            "properties": {
+              "pendingApprovals": {
+                "type": "integer"
+              },
+              "queuedMessages": {
+                "type": "integer"
+              },
+              "recoveryBlocked": {
+                "type": "integer"
+              },
+              "failedDeliveries": {
+                "type": "integer"
+              },
+              "failedSchedules": {
+                "type": "integer"
+              }
+            }
+          },
+          "sessions": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "total",
+              "active",
+              "runningTurns",
+              "idle",
+              "attentionRequired"
+            ],
+            "properties": {
+              "total": {
+                "type": "integer"
+              },
+              "active": {
+                "type": "integer"
+              },
+              "runningTurns": {
+                "type": "integer"
+              },
+              "idle": {
+                "type": "integer"
+              },
+              "attentionRequired": {
+                "type": "integer"
+              }
+            }
+          },
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "workspaceId",
+                "displayName",
+                "role",
+                "storageKind",
+                "storageState",
+                "runtimeState",
+                "activeSessions",
+                "runningTurns",
+                "queuedMessages",
+                "pendingApprovals",
+                "failedDeliveries",
+                "failedSchedules"
+              ],
+              "properties": {
+                "workspaceId": {
+                  "type": "string"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "storageKind": {
+                  "type": "string"
+                },
+                "storageState": {
+                  "type": "string"
+                },
+                "runtimeState": {
+                  "type": "string"
+                },
+                "activeSessions": {
+                  "type": "integer"
+                },
+                "runningTurns": {
+                  "type": "integer"
+                },
+                "queuedMessages": {
+                  "type": "integer"
+                },
+                "pendingApprovals": {
+                  "type": "integer"
+                },
+                "failedDeliveries": {
+                  "type": "integer"
+                },
+                "failedSchedules": {
+                  "type": "integer"
+                },
+                "lastActiveAt": {
+                  "type": ["integer", "null"],
+                  "format": "int64"
+                },
+                "lastHealthAt": {
+                  "type": ["integer", "null"],
+                  "format": "int64"
+                },
+                "recoverySessionId": {
+                  "type": "string"
+                },
+                "recoveryTurnId": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "channelId",
+                "platform",
+                "workspaceId",
+                "state",
+                "pendingDeliveries",
+                "failedDeliveries",
+                "updatedAt"
+              ],
+              "properties": {
+                "channelId": {
+                  "type": "string"
+                },
+                "platform": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "pendingDeliveries": {
+                  "type": "integer"
+                },
+                "failedDeliveries": {
+                  "type": "integer"
+                },
+                "updatedAt": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "automations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "scheduleId",
+                "workspaceId",
+                "sessionId",
+                "state",
+                "enabled",
+                "lastOutcome",
+                "recentFailures",
+                "updatedAt"
+              ],
+              "properties": {
+                "scheduleId": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": ["string", "null"]
+                },
+                "state": {
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "lastOutcome": {
+                  "type": ["string", "null"]
+                },
+                "recentFailures": {
+                  "type": "integer"
+                },
+                "updatedAt": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "clientFiles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sessionId",
+                "workspaceId",
+                "connected",
+                "expiresAt"
+              ],
+              "properties": {
+                "sessionId": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "connected": {
+                  "type": "boolean"
+                },
+                "expiresAt": {
+                  "type": ["integer", "null"],
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        }
+      },
+      "ManagedStatusSessionsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "hasMore"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sessionId",
+                "workspaceId",
+                "role",
+                "status",
+                "retryCount",
+                "queuedMessages",
+                "queuePaused",
+                "pendingApprovals",
+                "recoveryBlocked",
+                "ownerOnly",
+                "ownedByCaller",
+                "updatedAt"
+              ],
+              "properties": {
+                "sessionId": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "role": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "activeTurnId": {
+                  "type": "string"
+                },
+                "activeTurnStatus": {
+                  "type": "string"
+                },
+                "retryCount": {
+                  "type": "integer"
+                },
+                "queuedMessages": {
+                  "type": "integer"
+                },
+                "queuePaused": {
+                  "type": "boolean"
+                },
+                "pendingApprovals": {
+                  "type": "integer"
+                },
+                "recoveryBlocked": {
+                  "type": "boolean"
+                },
+                "ownerOnly": {
+                  "type": "boolean"
+                },
+                "ownedByCaller": {
+                  "type": "boolean"
+                },
+                "lastActiveAt": {
+                  "type": ["integer", "null"],
+                  "format": "int64"
+                },
+                "updatedAt": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ManagedStatusIncidentsPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "hasMore"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "incidentId",
+                "kind",
+                "severity",
+                "state",
+                "summaryCode",
+                "retryable",
+                "occurredAt"
+              ],
+              "properties": {
+                "incidentId": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "severity": {
+                  "type": "string"
+                },
+                "workspaceId": {
+                  "type": "string"
+                },
+                "sessionId": {
+                  "type": "string"
+                },
+                "resourceId": {
+                  "type": "string"
+                },
+                "channelId": {
+                  "type": "string"
+                },
+                "deliveryId": {
+                  "type": "string"
+                },
+                "scheduleId": {
+                  "type": "string"
+                },
+                "state": {
+                  "type": "string"
+                },
+                "summaryCode": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                },
+                "occurredAt": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ManagedStatusChannelRetryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["channelId", "acceptedCount", "skippedCount", "replayed"],
+        "properties": {
+          "channelId": {
+            "type": "string"
+          },
+          "deliveryId": {
+            "type": "string"
+          },
+          "resentDeliveryId": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "acceptedCount": {
+            "type": "integer"
+          },
+          "skippedCount": {
+            "type": "integer"
+          },
+          "replayed": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ManagedStatusUsageQueryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "range",
+          "fromMs",
+          "toMs",
+          "utcOffsetMinutes",
+          "workspaceScope",
+          "authorizedWorkspaceCount",
+          "totals",
+          "models",
+          "bySource",
+          "byWorkspace",
+          "hourlySeries",
+          "dailySeries"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          },
+          "fromMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "utcOffsetMinutes": {
+            "type": "integer"
+          },
+          "workspaceScope": {
+            "type": "string"
+          },
+          "authorizedWorkspaceCount": {
+            "type": "integer"
+          },
+          "totals": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requestsTotal",
+              "requestsSuccess",
+              "requestsError",
+              "promptTokens",
+              "outputTokens",
+              "totalTokens",
+              "cachedTokens",
+              "cacheKnownPromptTokens",
+              "unknownCachePromptTokens",
+              "cacheKnownRequests",
+              "cacheHitUnknown",
+              "cacheHitRate"
+            ],
+            "properties": {
+              "requestsTotal": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "requestsSuccess": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "requestsError": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "promptTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "outputTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "totalTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cachedTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cacheKnownPromptTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "unknownCachePromptTokens": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cacheKnownRequests": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cacheHitUnknown": {
+                "type": "boolean"
+              },
+              "cacheHitRate": {
+                "type": ["number", "null"]
+              }
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "modelKey",
+                "modelDisplayName",
+                "requestsTotal",
+                "requestsSuccess",
+                "requestsError",
+                "promptTokens",
+                "outputTokens",
+                "totalTokens",
+                "cachedTokens",
+                "cacheKnownPromptTokens",
+                "unknownCachePromptTokens",
+                "cacheKnownRequests",
+                "cacheHitUnknown",
+                "cacheHitRate",
+                "tokenShare"
+              ],
+              "properties": {
+                "modelKey": {
+                  "type": "string"
+                },
+                "modelDisplayName": {
+                  "type": "string"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsSuccess": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cachedTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownPromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknownCachePromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownRequests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                },
+                "tokenShare": {
+                  "type": "number"
+                }
+              }
+            }
+          },
+          "bySource": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sourceKind",
+                "requestsTotal",
+                "requestsSuccess",
+                "requestsError",
+                "promptTokens",
+                "outputTokens",
+                "totalTokens",
+                "cachedTokens",
+                "cacheKnownPromptTokens",
+                "unknownCachePromptTokens",
+                "cacheKnownRequests",
+                "cacheHitUnknown",
+                "cacheHitRate"
+              ],
+              "properties": {
+                "sourceKind": {
+                  "type": "string"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsSuccess": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cachedTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownPromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknownCachePromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownRequests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          },
+          "byWorkspace": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "workspaceId",
+                "displayName",
+                "requestsTotal",
+                "requestsSuccess",
+                "requestsError",
+                "promptTokens",
+                "outputTokens",
+                "totalTokens",
+                "cachedTokens",
+                "cacheKnownPromptTokens",
+                "unknownCachePromptTokens",
+                "cacheKnownRequests",
+                "cacheHitUnknown",
+                "cacheHitRate"
+              ],
+              "properties": {
+                "workspaceId": {
+                  "type": "string"
+                },
+                "displayName": {
+                  "type": "string"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsSuccess": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cachedTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownPromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknownCachePromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownRequests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          },
+          "hourlySeries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bucketHourMs",
+                "requestsTotal",
+                "requestsError",
+                "promptTokens",
+                "outputTokens",
+                "totalTokens",
+                "cachedTokens",
+                "cacheKnownPromptTokens",
+                "unknownCachePromptTokens",
+                "cacheKnownRequests",
+                "cacheHitUnknown",
+                "cacheHitRate"
+              ],
+              "properties": {
+                "bucketHourMs": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cachedTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownPromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknownCachePromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownRequests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          },
+          "dailySeries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "date",
+                "requestsTotal",
+                "requestsError",
+                "promptTokens",
+                "outputTokens",
+                "totalTokens",
+                "cachedTokens",
+                "cacheKnownPromptTokens",
+                "unknownCachePromptTokens",
+                "cacheKnownRequests",
+                "cacheHitUnknown",
+                "cacheHitRate"
+              ],
+              "properties": {
+                "date": {
+                  "type": "string"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "promptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "outputTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "totalTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cachedTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownPromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "unknownCachePromptTokens": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheKnownRequests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          }
+        }
+      },
+      "ManagedStatusPerformanceQueryResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schemaVersion",
+          "range",
+          "fromMs",
+          "toMs",
+          "utcOffsetMinutes",
+          "workspaceScope",
+          "authorizedWorkspaceCount",
+          "summary",
+          "failures",
+          "queueAndProvision",
+          "asyncWorkloads",
+          "models",
+          "hourlySeries"
+        ],
+        "properties": {
+          "schemaVersion": {
+            "type": "string"
+          },
+          "range": {
+            "type": "string"
+          },
+          "fromMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "toMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "utcOffsetMinutes": {
+            "type": "integer"
+          },
+          "workspaceScope": {
+            "type": "string"
+          },
+          "authorizedWorkspaceCount": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "requestsTotal",
+              "requestsSuccess",
+              "requestsError",
+              "avgTtftMs",
+              "avgGenerationMs",
+              "effectiveOutputTokensPerSec",
+              "errorRate",
+              "retryRate",
+              "backoffRetries",
+              "cacheHitUnknown",
+              "cacheHitRate"
+            ],
+            "properties": {
+              "requestsTotal": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "requestsSuccess": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "requestsError": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "avgTtftMs": {
+                "type": ["number", "null"]
+              },
+              "avgGenerationMs": {
+                "type": ["number", "null"]
+              },
+              "effectiveOutputTokensPerSec": {
+                "type": ["number", "null"]
+              },
+              "errorRate": {
+                "type": ["number", "null"]
+              },
+              "retryRate": {
+                "type": ["number", "null"]
+              },
+              "backoffRetries": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "cacheHitUnknown": {
+                "type": "boolean"
+              },
+              "cacheHitRate": {
+                "type": ["number", "null"]
+              }
+            }
+          },
+          "failures": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "rateLimit429",
+              "provider5xx",
+              "timeout",
+              "other",
+              "backoffRetries"
+            ],
+            "properties": {
+              "rateLimit429": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "provider5xx": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "timeout": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "other": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "backoffRetries": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          "queueAndProvision": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "avgRuntimeProvisionMs",
+              "runtimeProvisionSamples",
+              "avgClaimWaitMs",
+              "claimWaitSamples"
+            ],
+            "properties": {
+              "avgRuntimeProvisionMs": {
+                "type": ["number", "null"]
+              },
+              "runtimeProvisionSamples": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "avgClaimWaitMs": {
+                "type": ["number", "null"]
+              },
+              "claimWaitSamples": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          "asyncWorkloads": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "activeSideQueries",
+              "activeWorktrees",
+              "activeOutputCaptures"
+            ],
+            "properties": {
+              "activeSideQueries": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "activeWorktrees": {
+                "type": "integer",
+                "format": "int64"
+              },
+              "activeOutputCaptures": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "modelKey",
+                "modelDisplayName",
+                "requestsTotal",
+                "requestsSuccess",
+                "requestsError",
+                "avgTtftMs",
+                "avgGenerationMs",
+                "effectiveOutputTokensPerSec",
+                "errorRate",
+                "retryRate",
+                "backoffRetries",
+                "failures",
+                "cacheHitUnknown",
+                "cacheHitRate"
+              ],
+              "properties": {
+                "modelKey": {
+                  "type": "string"
+                },
+                "modelDisplayName": {
+                  "type": "string"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsSuccess": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "avgTtftMs": {
+                  "type": ["number", "null"]
+                },
+                "avgGenerationMs": {
+                  "type": ["number", "null"]
+                },
+                "effectiveOutputTokensPerSec": {
+                  "type": ["number", "null"]
+                },
+                "errorRate": {
+                  "type": ["number", "null"]
+                },
+                "retryRate": {
+                  "type": ["number", "null"]
+                },
+                "backoffRetries": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "failures": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "rateLimit429",
+                    "provider5xx",
+                    "timeout",
+                    "other",
+                    "backoffRetries"
+                  ],
+                  "properties": {
+                    "rateLimit429": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "provider5xx": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "timeout": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "other": {
+                      "type": "integer",
+                      "format": "int64"
+                    },
+                    "backoffRetries": {
+                      "type": "integer",
+                      "format": "int64"
+                    }
+                  }
+                },
+                "cacheHitUnknown": {
+                  "type": "boolean"
+                },
+                "cacheHitRate": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
+          },
+          "hourlySeries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "bucketHourMs",
+                "requestsTotal",
+                "requestsError",
+                "avgTtftMs",
+                "avgGenerationMs",
+                "effectiveOutputTokensPerSec",
+                "errorRate",
+                "retryRate",
+                "backoffRetries",
+                "avgRuntimeProvisionMs",
+                "avgClaimWaitMs"
+              ],
+              "properties": {
+                "bucketHourMs": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsTotal": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "requestsError": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "avgTtftMs": {
+                  "type": ["number", "null"]
+                },
+                "avgGenerationMs": {
+                  "type": ["number", "null"]
+                },
+                "effectiveOutputTokensPerSec": {
+                  "type": ["number", "null"]
+                },
+                "errorRate": {
+                  "type": ["number", "null"]
+                },
+                "retryRate": {
+                  "type": ["number", "null"]
+                },
+                "backoffRetries": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "avgRuntimeProvisionMs": {
+                  "type": ["number", "null"]
+                },
+                "avgClaimWaitMs": {
+                  "type": ["number", "null"]
+                }
+              }
+            }
           }
         }
       }

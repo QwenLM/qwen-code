@@ -93,6 +93,7 @@ class ManagedStatusApiTest {
     private String deliveryDelivered;
     private String deliveryOwnerOnly;
     private String scheduleA;
+    private long now;
 
     @BeforeEach
     void setUp() {
@@ -116,7 +117,7 @@ class ManagedStatusApiTest {
         deliveryOwnerOnly = "del-priv-" + suffix;
         scheduleA = "sched-a-" + suffix;
 
-        long now = System.currentTimeMillis();
+        now = System.currentTimeMillis();
 
         insertWorkspace(tenantA, wsActive, "Active Workspace", "st-active-" + suffix, "LOCAL", now);
         insertWorkspace(tenantA, wsIdle, "Idle Workspace", "st-idle-" + suffix, "LOCAL", now - 1000);
@@ -132,6 +133,9 @@ class ManagedStatusApiTest {
 
         insertRuntimeBinding(tenantA, wsActive, "binding-secret-id-" + suffix, "READY",
                 "http://10.99.88.77:19999/runtime", "/home/secret-host-path/ws", now);
+        jdbc.update("UPDATE ma_runtime_binding SET last_health_at = ?"
+                        + " WHERE tenant_id = ? AND workspace_id = ?",
+                now - 250, tenantA, wsActive);
         insertRuntimeBinding(tenantA, wsIdle, "binding-idle-" + suffix, "RELEASED",
                 "http://10.99.88.77:19999/idle", "/home/secret-host-path/idle", now - 60_000);
 
@@ -148,7 +152,7 @@ class ManagedStatusApiTest {
         insertChannel(tenantA, wsActive, channelA, actorOwner, now);
         insertDelivery(tenantA, channelA, deliveryFailed, sessionShared, "rejected", now);
         insertDelivery(tenantA, channelA, deliveryDelivered, sessionShared, "delivered", now - 1000);
-        insertDelivery(tenantA, channelA, deliveryOwnerOnly, sessionOwnerOnly, "failed", now - 500);
+        insertDelivery(tenantA, channelA, deliveryOwnerOnly, sessionOwnerOnly, "rejected", now - 500);
 
         insertSchedule(tenantA, wsActive, scheduleA, sessionShared, actorOwner, now);
         insertScheduleOccurrence(tenantA, scheduleA, "occ-1-" + suffix, sessionShared, "failed", now - 100);
@@ -195,8 +199,11 @@ class ManagedStatusApiTest {
         assertThat(wsById.keySet()).containsExactlyInAnyOrder(wsActive, wsIdle);
         assertThat(wsById.get(wsActive).path("runtimeState").asText()).isEqualTo("READY");
         assertThat(wsById.get(wsActive).path("role").asText()).isEqualTo("READER");
+        assertThat(wsById.get(wsActive).path("storageState").asText()).isEqualTo("FENCE_ONLY");
+        assertThat(wsById.get(wsActive).path("lastHealthAt").asLong()).isEqualTo(now - 250);
         assertThat(wsById.get(wsActive).path("queuedMessages").asInt()).isEqualTo(1);
         assertThat(wsById.get(wsIdle).path("runtimeState").asText()).isEqualTo("IDLE");
+        assertThat(wsById.get(wsIdle).has("lastHealthAt")).isFalse();
 
         // Owner sees their own owner_only session and its pending approval/recovery block.
         MvcResult ownerResult = mvc.perform(post(BASE + "/summary")
@@ -222,6 +229,110 @@ class ManagedStatusApiTest {
         assertThat(idleRow.get("binding_state")).isEqualTo("RELEASED");
         assertThat(idleRow.get("last_health_at")).isNull();
         assertThat(idleRow.get("last_reconciled_at")).isNull();
+    }
+
+    @Test
+    void readerCannotCancelOrQueueOwnWorkspaceSessionThroughRealRoutes() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String readerSession = "sess-reader-own-" + suffix;
+        String readerTurn = "turn-reader-own-" + suffix;
+        insertSession(tenantA, wsActive, readerSession, "Reader Own Session",
+                actorReader, false, now);
+        jdbc.update("UPDATE ma_session SET context_config_ref = ?"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                ("sha256:" + org.apache.commons.codec.digest.DigestUtils.sha256Hex(
+                        "cfg\u0000pol".getBytes(StandardCharsets.UTF_8)))
+                        .getBytes(StandardCharsets.UTF_8),
+                tenantA, readerSession);
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind,"
+                        + " stream_id, last_sequence, replay_floor_sequence, gmt_modified)"
+                        + " VALUES (?, ?, 'SESSION', '', 0, 0, ?)",
+                tenantA, readerSession, now);
+        insertTurn(tenantA, readerSession, readerTurn, "RUNNING", now);
+
+        mvc.perform(post("/api/agent/web-shell/v1/turns/cancel")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorReader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"idempotencyKey\":\"idem-reader-cancel\","
+                                + "\"sessionId\":\"" + readerSession + "\","
+                                + "\"turnId\":\"" + readerTurn + "\"}"))
+                .andExpect(status().isForbidden());
+
+        mvc.perform(post("/api/agent/web-shell/v1/user-messages/command")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorReader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"sessionId\":\"" + readerSession + "\","
+                                + "\"idempotencyKey\":\"idem-reader-queue\","
+                                + "\"command\":{\"action\":\"resume\"}}"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void summaryReturnsZeroVisibleUsageWithoutLeakingHiddenWorkspaceActivity() throws Exception {
+        MvcResult noGrants = mvc.perform(post(BASE + "/summary")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, "actor-no-grants")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        String raw = noGrants.getResponse().getContentAsString(StandardCharsets.UTF_8);
+        assertNoPhysicalLeak(raw);
+        assertThat(raw).doesNotContain(wsActive);
+        assertThat(raw).doesNotContain(wsHidden);
+        JsonNode root = objectMapper.readTree(raw);
+        assertThat(root.path("workspaces")).isEmpty();
+        assertThat(root.path("sessions").path("total").asInt()).isZero();
+        assertThat(root.path("quota").path("activeSessions").path("used").asInt()).isZero();
+        assertThat(root.path("quota").path("concurrentTurns").path("used").asInt()).isZero();
+        assertThat(root.path("quota").path("workspaces").path("used").asInt()).isZero();
+        assertThat(root.path("quota").path("storageBytes").path("used").asInt()).isZero();
+    }
+
+    @Test
+    void partialDeliveryIsPendingAndNeitherFailedNorRetryable() throws Exception {
+        String partialId = "del-partial-" + UUID.randomUUID().toString().substring(0, 8);
+        insertDelivery(tenantA, channelA, partialId, sessionShared, "partial", now);
+
+        MvcResult summaryRes = mvc.perform(post(BASE + "/summary")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorReader)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode summary = objectMapper.readTree(
+                summaryRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(summary.path("attention").path("failedDeliveries").asInt()).isEqualTo(1);
+        JsonNode channelNode = summary.path("channels").get(0);
+        assertThat(channelNode.path("pendingDeliveries").asInt()).isEqualTo(1);
+        assertThat(channelNode.path("failedDeliveries").asInt()).isEqualTo(1);
+
+        MvcResult incidentsRes = mvc.perform(post(BASE + "/incidents/query")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"kind\":\"failed_delivery\",\"limit\":20}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode incidents = objectMapper.readTree(
+                incidentsRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(incidents.path("items")).hasSize(1);
+        assertThat(incidents.path("items").get(0).path("deliveryId").asText())
+                .isEqualTo(deliveryFailed);
+
+        MvcResult retryRes = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(retryBody(channelA, partialId, "idem-partial-1")))
+                .andExpect(status().isConflict())
+                .andReturn();
+        assertThat(objectMapper.readTree(
+                        retryRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("error").path("code").asText()).isEqualTo("delivery_not_retryable");
     }
 
     @Test
@@ -371,9 +482,9 @@ class ManagedStatusApiTest {
 
     @Test
     void quotaStatesAndCursorPaginationWorkDeterministically() throws Exception {
-        // activeSessions used=2 -> limit=2 => exhausted; workspaces used=3 -> limit=4 => ok (75%);
-        // concurrentTurns used=1 -> limit=1 => exhausted; test near_limit with workspaces limit=3 -> 100% / 4 -> 75%.
-        quotaStore.upsert(tenantA, 2, 10, 3, 100L);
+        // Owner sees 2 readable workspaces: used=2 -> limit=2 => exhausted.
+        // activeSessions used=2 -> limit=2 => exhausted; concurrentTurns used=1 -> limit=10 => ok.
+        quotaStore.upsert(tenantA, 2, 10, 2, 100L);
         MvcResult exhaustedRes = mvc.perform(post(BASE + "/summary")
                         .header(TenantContextFilter.HEADER, tenantA)
                         .header(ACTOR_HEADER, actorOwner)
@@ -493,6 +604,47 @@ class ManagedStatusApiTest {
         JsonNode allItems = objectMapper.readTree(
                 allFilter.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("items");
         assertThat(allItems.get(0).path("retryCount").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void autoDiscoveredBatchRetryReplaysFirstTargetSetWithoutNewFailures() throws Exception {
+        MvcResult first = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"idempotencyKey\":\"idem-auto-batch-1\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode firstNode = objectMapper.readTree(
+                first.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(firstNode.path("acceptedCount").asInt()).isEqualTo(1);
+        assertThat(firstNode.path("skippedCount").asInt()).isEqualTo(0);
+        assertThat(firstNode.path("replayed").asBoolean()).isFalse();
+        String firstResentId = firstNode.path("resentDeliveryId").asText();
+
+        String laterFailed = "del-later-" + UUID.randomUUID().toString().substring(0, 8);
+        insertDelivery(tenantA, channelA, laterFailed, sessionShared, "rejected", now + 100);
+
+        MvcResult replay = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"idempotencyKey\":\"idem-auto-batch-1\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode replayNode = objectMapper.readTree(
+                replay.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(replayNode.path("acceptedCount").asInt()).isEqualTo(1);
+        assertThat(replayNode.path("skippedCount").asInt()).isEqualTo(0);
+        assertThat(replayNode.path("replayed").asBoolean()).isTrue();
+        assertThat(replayNode.path("resentDeliveryId").asText()).isEqualTo(firstResentId);
+        Integer plannedForChannel = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND source_scope_id = ?"
+                        + " AND transport_state = 'planned'",
+                Integer.class, tenantA, channelA);
+        assertThat(plannedForChannel).isEqualTo(1);
     }
 
     @Test

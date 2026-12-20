@@ -105,8 +105,8 @@ export interface ManagedStatusMessages {
   readonly perfWindow1h: string;
   readonly perfWindow6h: string;
   readonly perfWindow24h: string;
-  readonly perfQueueProvisionP95: string;
-  readonly perfTtftP95: string;
+  readonly perfQueueProvisionAvg: string;
+  readonly perfTtftAvg: string;
   readonly perfEffectiveOutputSpeed: string;
   readonly perfRetryRate: string;
   readonly perfChartTitle: string;
@@ -280,8 +280,8 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfWindow1h: '1H',
     perfWindow6h: '6H',
     perfWindow24h: '24H',
-    perfQueueProvisionP95: 'Queue + Provision P95',
-    perfTtftP95: 'Model TTFT P95',
+    perfQueueProvisionAvg: 'Queue + Provision Avg',
+    perfTtftAvg: 'Model TTFT Avg',
     perfEffectiveOutputSpeed: 'Effective Output Speed',
     perfRetryRate: 'Backoff Retry Rate',
     perfChartTitle: 'Latency Decomposition',
@@ -450,8 +450,8 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfWindow1h: '1 小时',
     perfWindow6h: '6 小时',
     perfWindow24h: '24 小时',
-    perfQueueProvisionP95: '排队 + 冷启动 P95',
-    perfTtftP95: '模型 TTFT P95',
+    perfQueueProvisionAvg: '排队 + 冷启动均值',
+    perfTtftAvg: '模型 TTFT 均值',
     perfEffectiveOutputSpeed: '有效输出速度',
     perfRetryRate: '退避重试率',
     perfChartTitle: '耗时拆解趋势',
@@ -619,8 +619,8 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfWindow1h: '1 小時',
     perfWindow6h: '6 小時',
     perfWindow24h: '24 小時',
-    perfQueueProvisionP95: '排隊 + 冷啟動 P95',
-    perfTtftP95: '模型 TTFT P95',
+    perfQueueProvisionAvg: '排隊 + 冷啟動平均',
+    perfTtftAvg: '模型 TTFT 平均',
     perfEffectiveOutputSpeed: '有效輸出速度',
     perfRetryRate: '退避重試率',
     perfChartTitle: '耗時拆解趨勢',
@@ -790,8 +790,8 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfWindow1h: '1Ч',
     perfWindow6h: '6Ч',
     perfWindow24h: '24Ч',
-    perfQueueProvisionP95: 'Очередь + холодный старт P95',
-    perfTtftP95: 'TTFT модели P95',
+    perfQueueProvisionAvg: 'Очередь + холодный старт (сред.)',
+    perfTtftAvg: 'TTFT модели (сред.)',
     perfEffectiveOutputSpeed: 'Эффективная скорость вывода',
     perfRetryRate: 'Доля повторов с бэкоффом',
     perfChartTitle: 'Разложение задержки',
@@ -961,8 +961,8 @@ export const MANAGED_STATUS_MESSAGES: Record<
     perfWindow1h: '1س',
     perfWindow6h: '6س',
     perfWindow24h: '24س',
-    perfQueueProvisionP95: 'الانتظار + التشغيل البارد P95',
-    perfTtftP95: 'زمن أول رمز للنموذج P95',
+    perfQueueProvisionAvg: 'متوسط الانتظار + التشغيل البارد',
+    perfTtftAvg: 'متوسط زمن أول رمز للنموذج',
     perfEffectiveOutputSpeed: 'سرعة الإخراج الفعالة',
     perfRetryRate: 'معدل إعادة المحاولة',
     perfChartTitle: 'تفكيك زمن الاستجابة',

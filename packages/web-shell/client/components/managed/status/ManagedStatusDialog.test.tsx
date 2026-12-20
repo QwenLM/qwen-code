@@ -207,8 +207,8 @@ function makePerformance(): ManagedStatusPerformanceResponse {
     window: '1h',
     capturedAt: 1_766_100_000_000,
     kpis: {
-      queueAndProvisionP95Ms: 2400,
-      ttftP95Ms: 850,
+      queueAndProvisionAvgMs: 2400,
+      ttftAvgMs: 850,
       effectiveOutputTokPerSec: 64.5,
       retryRate: 0.042,
     },
@@ -637,32 +637,32 @@ describe('ManagedStatusDialog', () => {
       }),
     );
 
-    // READER own session with paused queue can resume queue.
+    // READER workspace sessions are read-only even when the caller owns them.
     const ownRow = host!.querySelector(
       '[data-managed-status-session="sess-reader-own"]',
     )!;
-    const resumeBtn = Array.from(ownRow.querySelectorAll('button')).find(
-      (b) => b.textContent === 'Resume queue',
-    )!;
-    await act(async () => resumeBtn.click());
-    expect(queueCommand).toHaveBeenCalledWith(
-      'sess-reader-own',
-      { action: 'resume' },
-      expect.objectContaining({ idempotencyKey: expect.any(String) }),
-    );
+    expect(ownRow.textContent).toContain('Read-only role');
+    expect(ownRow.querySelector('input[type="checkbox"]')).toBeNull();
+    for (const label of ['Resume queue', 'Pause queue', 'Cancel turn']) {
+      expect(
+        Array.from(ownRow.querySelectorAll('button')).find(
+          (b) => b.textContent === label,
+        ),
+      ).toBeUndefined();
+    }
+    expect(queueCommand).not.toHaveBeenCalled();
 
-    // Batch cancel selects both eligible sessions and requires inline confirmation.
+    // Batch cancel selects the only eligible session and requires inline confirmation.
     cancel.mockClear();
     const checkboxes = Array.from(
       host!.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'),
     );
-    expect(checkboxes).toHaveLength(2);
+    expect(checkboxes).toHaveLength(1);
     await act(async () => {
       checkboxes[0]!.click();
-      checkboxes[1]!.click();
     });
     const batchBtn = Array.from(host!.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Cancel selected (2)'),
+      b.textContent?.includes('Cancel selected (1)'),
     )!;
     await act(async () => batchBtn.click());
     expect(cancel).not.toHaveBeenCalled();
@@ -671,12 +671,79 @@ describe('ManagedStatusDialog', () => {
       host!.querySelectorAll('[data-batch-cancel-confirm] button'),
     ).find((b) => b.textContent === 'Confirm')!;
     await act(async () => batchConfirm.click());
-    expect(cancel).toHaveBeenCalledTimes(2);
+    expect(cancel).toHaveBeenCalledTimes(1);
 
     // Controlled incident feed displays errorCode + requestId + traceparent.
     const incident = host!.querySelector('[data-managed-status-incident]')!;
     expect(incident.textContent).toContain('channel_webhook_502');
     expect(incident.textContent).toContain('req-abc-123');
+  });
+
+  it('invalidates pending single and batch cancel confirmations when the active turn changes', async () => {
+    const { provider, status, cancel } = createMockProvider();
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-1"
+      />,
+    );
+    await act(async () =>
+      host!
+        .querySelector<HTMLButtonElement>(
+          '[data-managed-status-tab="diagnostics"]',
+        )!
+        .click(),
+    );
+
+    const refreshDiagnostics = async () => {
+      const refreshButtons = Array.from(
+        host!.querySelectorAll<HTMLButtonElement>('button'),
+      ).filter((b) => b.textContent === 'Refresh');
+      await act(async () => refreshButtons.at(-1)!.click());
+    };
+
+    const opRow = host!.querySelector(
+      '[data-managed-status-session="sess-op"]',
+    )!;
+    const cancelTrigger = Array.from(opRow.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Cancel turn',
+    )!;
+    await act(async () => cancelTrigger.click());
+    expect(opRow.querySelector('[data-session-cancel-confirm]')).not.toBeNull();
+
+    const changedSingle = makeSessions();
+    changedSingle.items[0]!.activeTurnId = 'turn-op-2';
+    status.querySessions.mockResolvedValue(changedSingle);
+    await refreshDiagnostics();
+
+    expect(host!.querySelector('[data-session-cancel-confirm]')).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
+
+    const changedBatch = makeSessions();
+    status.querySessions.mockResolvedValue(changedBatch);
+    await refreshDiagnostics();
+    const refreshedRow = host!.querySelector(
+      '[data-managed-status-session="sess-op"]',
+    )!;
+    const checkbox = refreshedRow.querySelector<HTMLInputElement>(
+      'input[type="checkbox"]',
+    )!;
+    await act(async () => checkbox.click());
+    const batchBtn = Array.from(host!.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('Cancel selected (1)'),
+    )!;
+    await act(async () => batchBtn.click());
+    expect(host!.querySelector('[data-batch-cancel-confirm]')).not.toBeNull();
+
+    const changedAgain = makeSessions();
+    changedAgain.items[0]!.activeTurnId = 'turn-op-3';
+    status.querySessions.mockResolvedValue(changedAgain);
+    await refreshDiagnostics();
+
+    expect(host!.querySelector('[data-batch-cancel-confirm]')).toBeNull();
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it('produces a strictly sanitized Support Bundle with zero physical topology fields', async () => {

@@ -90,8 +90,15 @@ function normalizeRuntimeState(value: unknown): ManagedLogicalRuntimeState {
 
 function normalizeStorageState(value: unknown): ManagedStorageState {
   const upper = asString(value).toUpperCase();
-  if (upper === 'FENCE_ONLY' || upper === 'RETIRING') return upper;
-  return 'REGISTERED';
+  if (
+    upper === 'REGISTERED' ||
+    upper === 'FENCE_ONLY' ||
+    upper === 'RETIRING' ||
+    upper === 'UNREGISTERED'
+  ) {
+    return upper;
+  }
+  return 'UNREGISTERED';
 }
 
 function normalizeChannelState(
@@ -148,7 +155,7 @@ export function adaptManagedStatusSummary(raw: unknown): ManagedStatusSummary {
         activeSessions: asNumber(w['activeSessions']),
         runningTurns: asNumber(w['runningTurns']),
         queuedMessages: asNumber(w['queuedMessages']),
-        lastHealthAt: asNullableNumber(w['lastActiveAt']),
+        lastHealthAt: asNullableNumber(w['lastHealthAt']),
         canRecheckRecovery: role === 'OWNER' || role === 'OPERATOR',
         recoverySessionId: asOptionalString(w['recoverySessionId']),
         recoveryTurnId: asOptionalString(w['recoveryTurnId']),
@@ -442,9 +449,9 @@ export function adaptManagedStatusPerformance(
       if (!h) return null;
       return {
         timestamp: asNumber(h['bucketHourMs']),
-        runtimeProvisionMs: asNumber(h['avgRuntimeProvisionMs']),
-        claimWaitMs: asNumber(h['avgClaimWaitMs']),
-        ttftMs: asNumber(h['avgTtftMs']),
+        runtimeProvisionMs: asNullableNumber(h['avgRuntimeProvisionMs']),
+        claimWaitMs: asNullableNumber(h['avgClaimWaitMs']),
+        ttftMs: asNullableNumber(h['avgTtftMs']),
       };
     })
     .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -470,8 +477,8 @@ export function adaptManagedStatusPerformance(
     window: requestedWindow,
     capturedAt: asNumber(obj['toMs'], Date.now()),
     kpis: {
-      queueAndProvisionP95Ms: queueAndProvisionMs,
-      ttftP95Ms: avgTtft,
+      queueAndProvisionAvgMs: queueAndProvisionMs,
+      ttftAvgMs: avgTtft,
       effectiveOutputTokPerSec: asNullableNumber(
         summary?.['effectiveOutputTokensPerSec'],
       ),
@@ -533,8 +540,8 @@ export function adaptManagedStatusSessions(
         role,
         isOwnSession: ownedByCaller,
         canMutate:
-          ownedByCaller ||
-          (!ownerOnly && (role === 'OWNER' || role === 'OPERATOR')),
+          (!ownerOnly || ownedByCaller) &&
+          (role === 'OWNER' || role === 'OPERATOR'),
         phase,
         activeTurnId: asOptionalString(s['activeTurnId']) ?? null,
         startedAt: asNumber(s['lastActiveAt'], asNumber(s['updatedAt'])),

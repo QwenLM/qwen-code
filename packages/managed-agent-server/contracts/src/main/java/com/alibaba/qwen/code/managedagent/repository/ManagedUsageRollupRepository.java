@@ -27,6 +27,21 @@ public interface ManagedUsageRollupRepository {
     AsyncWorkloadSnapshot countAsyncWorkloads(
             String tenantId, Collection<String> workspaceIds);
 
+    default List<PhaseTimingSample> queryTurnPhaseSamples(
+            String tenantId,
+            Collection<String> workspaceIds,
+            long fromMs,
+            long toMs,
+            String sourceKindFilter) {
+        return List.of();
+    }
+
+    record PhaseTimingSample(
+            long occurredAtMs,
+            Long runtimeProvisionMs,
+            Long claimWaitMs) {
+    }
+
     static long floorToHour(long timestampMs) {
         if (timestampMs < 0) {
             throw new IllegalArgumentException(

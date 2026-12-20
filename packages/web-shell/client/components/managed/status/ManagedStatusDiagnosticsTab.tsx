@@ -41,14 +41,13 @@ const FILTERS: readonly ManagedStatusSessionFilter[] = [
   'queued',
 ];
 
+interface CancelTarget {
+  sessionId: string;
+  turnId: string;
+}
+
 function canMutateSession(session: ManagedStatusSessionItem): boolean {
-  if (!session.canMutate) return false;
-  if (session.role === 'READER') {
-    // READER can never mutate another actor's session; only explicit own sessions
-    // explicitly authorized by the backend are eligible.
-    return session.isOwnSession === true;
-  }
-  return canOperateWorkspace(session.role);
+  return session.canMutate && canOperateWorkspace(session.role);
 }
 
 export function ManagedStatusDiagnosticsTab({
@@ -63,11 +62,13 @@ export function ManagedStatusDiagnosticsTab({
   const { language } = useI18n();
   const msg = useManagedStatusMessages();
   const [filter, setFilter] = useState<ManagedStatusSessionFilter>('all');
-  const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-  const [confirmSessionId, setConfirmSessionId] = useState<string | null>(null);
-  const [confirmBatch, setConfirmBatch] = useState(false);
+  const [selectedTargets, setSelectedTargets] = useState<
+    ReadonlyMap<string, string>
+  >(() => new Map());
+  const [confirmSingle, setConfirmSingle] = useState<CancelTarget | null>(null);
+  const [confirmBatchTargets, setConfirmBatchTargets] = useState<
+    readonly CancelTarget[] | null
+  >(null);
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [actionError, setActionError] = useState<string | null>(null);
 
@@ -88,22 +89,39 @@ export function ManagedStatusDiagnosticsTab({
 
   const sessionItems = useMemo(() => sessions?.items ?? [], [sessions]);
 
-  // Drop selections that disappeared from the live list or are no longer cancellable.
+  // Drop selections and confirmations whose session turn changed or vanished.
   useEffect(() => {
-    const eligible = new Set(
-      sessionItems
-        .filter((s) => canMutateSession(s) && Boolean(s.activeTurnId))
-        .map((s) => s.sessionId),
-    );
-    setSelectedIds((prev) => {
+    const liveTurnById = new Map<string, string>();
+    for (const session of sessionItems) {
+      if (canMutateSession(session) && session.activeTurnId) {
+        liveTurnById.set(session.sessionId, session.activeTurnId);
+      }
+    }
+    setSelectedTargets((prev) => {
       let changed = false;
-      const next = new Set<string>();
-      for (const id of prev) {
-        if (eligible.has(id)) next.add(id);
-        else changed = true;
+      const next = new Map<string, string>();
+      for (const [sessionId, turnId] of prev) {
+        if (liveTurnById.get(sessionId) === turnId) {
+          next.set(sessionId, turnId);
+        } else {
+          changed = true;
+        }
       }
       return changed ? next : prev;
     });
+    setConfirmSingle((prev) =>
+      prev !== null && liveTurnById.get(prev.sessionId) === prev.turnId
+        ? prev
+        : null,
+    );
+    setConfirmBatchTargets((prev) =>
+      prev !== null &&
+      prev.every(
+        (target) => liveTurnById.get(target.sessionId) === target.turnId,
+      )
+        ? prev
+        : null,
+    );
   }, [sessionItems]);
 
   const filterLabels: Record<ManagedStatusSessionFilter, string> = {
@@ -114,46 +132,58 @@ export function ManagedStatusDiagnosticsTab({
     queued: msg.diagFilterQueued,
   };
 
-  const toggleSelected = (sessionId: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(sessionId)) next.delete(sessionId);
-      else next.add(sessionId);
+  const toggleSelected = (session: ManagedStatusSessionItem) => {
+    if (!session.activeTurnId) return;
+    setSelectedTargets((prev) => {
+      const next = new Map(prev);
+      if (next.has(session.sessionId)) next.delete(session.sessionId);
+      else next.set(session.sessionId, session.activeTurnId!);
       return next;
     });
-    setConfirmBatch(false);
+    setConfirmBatchTargets(null);
   };
 
-  const runCancelSingle = async (session: ManagedStatusSessionItem) => {
-    if (!session.activeTurnId || !canMutateSession(session)) return;
-    setBusyIds((prev) => new Set(prev).add(session.sessionId));
+  const targetStillLive = (target: CancelTarget): boolean =>
+    sessionItems.some(
+      (session) =>
+        session.sessionId === target.sessionId &&
+        session.activeTurnId === target.turnId &&
+        canMutateSession(session),
+    );
+
+  const runCancelSingle = async (target: CancelTarget) => {
+    if (!targetStillLive(target)) {
+      setConfirmSingle(null);
+      return;
+    }
+    setBusyIds((prev) => new Set(prev).add(target.sessionId));
     setActionError(null);
     try {
-      await provider.cancel(session.sessionId, session.activeTurnId, {
+      await provider.cancel(target.sessionId, target.turnId, {
         clientId,
         idempotencyKey: managedRequestId(),
       });
-      setConfirmSessionId(null);
+      setConfirmSingle(null);
       await reload();
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyIds((prev) => {
         const next = new Set(prev);
-        next.delete(session.sessionId);
+        next.delete(target.sessionId);
         return next;
       });
     }
   };
 
   const runBatchCancel = async () => {
-    const targets = sessionItems.filter(
-      (s) =>
-        selectedIds.has(s.sessionId) &&
-        canMutateSession(s) &&
-        Boolean(s.activeTurnId),
-    );
-    if (targets.length === 0) return;
+    const snapshot = confirmBatchTargets;
+    if (!snapshot || snapshot.length === 0) return;
+    if (!snapshot.every(targetStillLive)) {
+      setConfirmBatchTargets(null);
+      return;
+    }
+    const targets = snapshot;
     setActionError(null);
     setBusyIds((prev) => {
       const next = new Set(prev);
@@ -162,8 +192,8 @@ export function ManagedStatusDiagnosticsTab({
     });
     try {
       const results = await Promise.allSettled(
-        targets.map((s) =>
-          provider.cancel(s.sessionId, s.activeTurnId!, {
+        targets.map((t) =>
+          provider.cancel(t.sessionId, t.turnId, {
             clientId,
             idempotencyKey: managedRequestId(),
           }),
@@ -176,8 +206,8 @@ export function ManagedStatusDiagnosticsTab({
           reason instanceof Error ? reason.message : String(reason),
         );
       }
-      setConfirmBatch(false);
-      setSelectedIds(new Set());
+      setConfirmBatchTargets(null);
+      setSelectedTargets(new Map());
       await reload();
     } finally {
       setBusyIds((prev) => {
@@ -216,12 +246,12 @@ export function ManagedStatusDiagnosticsTab({
         <div className={styles.toolbar}>
           <h4 className={styles.cardTitle}>{msg.diagSessionsTitle}</h4>
           <div className={styles.toolbarEnd}>
-            {selectedIds.size > 0 &&
-              (confirmBatch ? (
+            {selectedTargets.size > 0 &&
+              (confirmBatchTargets !== null ? (
                 <div className={styles.confirmGroup} data-batch-cancel-confirm>
                   <span>
                     {interpolateStatusMessage(msg.diagConfirmBatchCancel, {
-                      count: selectedIds.size,
+                      count: confirmBatchTargets.length,
                     })}
                   </span>
                   <Button
@@ -236,7 +266,7 @@ export function ManagedStatusDiagnosticsTab({
                     type="button"
                     variant="outline"
                     size="sm"
-                    onClick={() => setConfirmBatch(false)}
+                    onClick={() => setConfirmBatchTargets(null)}
                   >
                     {msg.diagConfirmNo}
                   </Button>
@@ -246,10 +276,17 @@ export function ManagedStatusDiagnosticsTab({
                   type="button"
                   variant="destructive"
                   size="sm"
-                  onClick={() => setConfirmBatch(true)}
+                  onClick={() =>
+                    setConfirmBatchTargets(
+                      Array.from(selectedTargets, ([sessionId, turnId]) => ({
+                        sessionId,
+                        turnId,
+                      })),
+                    )
+                  }
                 >
                   {interpolateStatusMessage(msg.diagBatchCancel, {
-                    count: selectedIds.size,
+                    count: selectedTargets.size,
                   })}
                 </Button>
               ))}
@@ -328,7 +365,9 @@ export function ManagedStatusDiagnosticsTab({
                 Boolean(provider.userMessages) &&
                 session.queuePaused === true;
               const isBusy = busyIds.has(session.sessionId);
-              const isConfirming = confirmSessionId === session.sessionId;
+              const isConfirming =
+                confirmSingle?.sessionId === session.sessionId &&
+                confirmSingle.turnId === session.activeTurnId;
               return (
                 <div
                   key={session.sessionId}
@@ -340,12 +379,12 @@ export function ManagedStatusDiagnosticsTab({
                       {cancellable && (
                         <input
                           type="checkbox"
-                          checked={selectedIds.has(session.sessionId)}
+                          checked={selectedTargets.has(session.sessionId)}
                           aria-label={interpolateStatusMessage(
                             msg.diagSelectSession,
                             { title: session.title },
                           )}
-                          onChange={() => toggleSelected(session.sessionId)}
+                          onChange={() => toggleSelected(session)}
                         />
                       )}
                       <strong>{session.title || session.sessionId}</strong>
@@ -392,7 +431,9 @@ export function ManagedStatusDiagnosticsTab({
                               variant="destructive"
                               size="sm"
                               disabled={isBusy}
-                              onClick={() => void runCancelSingle(session)}
+                              onClick={() =>
+                                void runCancelSingle(confirmSingle!)
+                              }
                             >
                               {msg.diagConfirmYes}
                             </Button>
@@ -400,7 +441,7 @@ export function ManagedStatusDiagnosticsTab({
                               type="button"
                               variant="outline"
                               size="sm"
-                              onClick={() => setConfirmSessionId(null)}
+                              onClick={() => setConfirmSingle(null)}
                             >
                               {msg.diagConfirmNo}
                             </Button>
@@ -412,7 +453,10 @@ export function ManagedStatusDiagnosticsTab({
                             size="sm"
                             disabled={isBusy}
                             onClick={() =>
-                              setConfirmSessionId(session.sessionId)
+                              setConfirmSingle({
+                                sessionId: session.sessionId,
+                                turnId: session.activeTurnId!,
+                              })
                             }
                           >
                             {msg.diagCancelTurn}

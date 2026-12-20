@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.AsyncWorkloadSnapshot;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.PhaseTimingSample;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.RollupRow;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.DailyUsagePoint;
 import com.alibaba.qwen.code.managedagent.session.ManagedUsageRollupModels.FailureBreakdown;
@@ -125,7 +126,8 @@ final class ManagedUsageRollupAggregator {
             String workspaceScope,
             int authorizedWorkspaceCount,
             AsyncWorkloadSnapshot asyncWorkloads,
-            List<RollupRow> rows) {
+            List<RollupRow> rows,
+            List<PhaseTimingSample> phaseSamples) {
         Accumulator totalAcc = new Accumulator();
         Map<String, ModelAccumulator> byModel = new LinkedHashMap<>();
         Map<Long, Accumulator> byHour = new LinkedHashMap<>();
@@ -134,6 +136,12 @@ final class ManagedUsageRollupAggregator {
             byModel.computeIfAbsent(row.modelKey(), ignored -> new ModelAccumulator(row.modelKey()))
                     .add(row);
             byHour.computeIfAbsent(row.bucketHourMs(), ignored -> new Accumulator()).add(row);
+        }
+        for (PhaseTimingSample sample : phaseSamples) {
+            totalAcc.addPhaseSample(sample);
+            long bucketHourMs = sample.occurredAtMs() - Math.floorMod(sample.occurredAtMs(), 3_600_000L);
+            byHour.computeIfAbsent(bucketHourMs, ignored -> new Accumulator())
+                    .addPhaseSample(sample);
         }
 
         List<ModelPerformanceEntry> models = byModel.values().stream()
@@ -329,6 +337,17 @@ final class ManagedUsageRollupAggregator {
             runtimeProvisionCount += row.runtimeProvisionCount();
             claimWaitMsSum += row.claimWaitMsSum();
             claimWaitCount += row.claimWaitCount();
+        }
+
+        private void addPhaseSample(PhaseTimingSample sample) {
+            if (sample.runtimeProvisionMs() != null) {
+                runtimeProvisionMsSum += sample.runtimeProvisionMs();
+                runtimeProvisionCount += 1L;
+            }
+            if (sample.claimWaitMs() != null) {
+                claimWaitMsSum += sample.claimWaitMs();
+                claimWaitCount += 1L;
+            }
         }
 
         private long totalTokens() {

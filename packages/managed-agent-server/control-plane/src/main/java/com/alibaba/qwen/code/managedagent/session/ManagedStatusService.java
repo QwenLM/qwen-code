@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.channel.ManagedChannelService;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ResendResponse;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.AttentionCounts;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.AutomationStatusEntry;
+import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ChannelDeliveryBatchRetryResult;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ChannelDeliveryRetryResult;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ChannelStatusEntry;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ClientFilesStatusEntry;
@@ -68,7 +69,7 @@ public class ManagedStatusService {
     private static final long FAILURE_WINDOW_MS = Duration.ofHours(24).toMillis();
     private static final double NEAR_LIMIT_RATIO = 0.80d;
     private static final Set<String> RETRYABLE_DELIVERY_STATES = Set.of(
-            "rejected", "partial", "unknown", "failed");
+            "rejected", "unknown");
     private static final Set<String> ACTIVE_TURN_STATES = Set.of(
             "ACCEPTED", "RUNNING", "CANCELLING");
     private static final Set<String> ALLOWED_SESSION_FILTERS = Set.of(
@@ -133,7 +134,8 @@ public class ManagedStatusService {
                 tenant.tenantId(), actorId, workspaceIds, now);
 
         TenantQuota quota = quotaStore.getOrDefault(tenant.tenantId());
-        TenantUsageSnapshot usage = queryStore.measureTenantUsage(tenant.tenantId());
+        TenantUsageSnapshot usage = queryStore.measureVisibleUsage(
+                tenant.tenantId(), actorId, workspaceIds);
         int effectiveTurnLimit = quota.maxConcurrentTurns();
         var audit = this.opsAuditPort;
         if (audit != null) {
@@ -264,6 +266,7 @@ public class ManagedStatusService {
                     ws.displayName(),
                     ws.role().name(),
                     ws.storageKind(),
+                    ws.storageState(),
                     runtimeState,
                     acc.activeSessions,
                     acc.runningTurns,
@@ -272,6 +275,7 @@ public class ManagedStatusService {
                     acc.failedDeliveries,
                     acc.failedSchedules,
                     lastActiveAt,
+                    rt == null ? null : rt.lastHealthAt(),
                     acc.recoverySessionId,
                     acc.recoveryTurnId));
         }
@@ -563,11 +567,104 @@ public class ManagedStatusService {
     public List<String> listRetryableDeliveryIds(TenantContext tenant, String channelId) {
         String actorId = requireActor(tenant);
         String cleanChannelId = requireNonBlank(channelId, "channelId");
-        ChannelTargetRow channel = queryStore.findChannelTarget(tenant.tenantId(), cleanChannelId)
+        requireChannelOperator(tenant.tenantId(), actorId, cleanChannelId);
+        return queryStore.listRetryableDeliveryIds(
+                tenant.tenantId(), actorId, cleanChannelId, DEFAULT_PAGE_LIMIT);
+    }
+
+    public ChannelDeliveryBatchRetryResult retryChannelDeliveries(
+            TenantContext tenant,
+            String channelId,
+            List<String> explicitDeliveryIds,
+            String idempotencyKey) {
+        String actorId = requireActor(tenant);
+        String cleanChannelId = requireNonBlank(channelId, "channelId");
+        String cleanIdempotencyKey = requireNonBlank(idempotencyKey, "idempotencyKey");
+        if (cleanIdempotencyKey.length() > MAX_IDEMPOTENCY_KEY_LENGTH) {
+            throw new ManagedAgentException(
+                    400, "invalid_request", "idempotencyKey exceeds maximum length.");
+        }
+        requireChannelOperator(tenant.tenantId(), actorId, cleanChannelId);
+        List<String> normalizedExplicit = explicitDeliveryIds == null
+                ? null : List.copyOf(explicitDeliveryIds);
+        String digestBasis = normalizedExplicit == null
+                ? "auto" : String.join("\u0000", normalizedExplicit);
+        String requestDigest = ManagedSchemaKeys.key(
+                "status-channel-batch-retry", tenant.tenantId(), cleanChannelId, digestBasis);
+        Optional<DeliveryRetryReceipt> existing = queryStore.findDeliveryRetryReceipt(
+                tenant.tenantId(), cleanChannelId, cleanIdempotencyKey);
+        if (existing.isPresent()) {
+            return replayBatchOrReject(existing.get(), requestDigest);
+        }
+        long now = clock.millis();
+        boolean reserved = queryStore.tryReserveDeliveryRetryReceipt(
+                tenant.tenantId(), actorId, cleanChannelId,
+                cleanIdempotencyKey, requestDigest, now);
+        if (!reserved) {
+            DeliveryRetryReceipt raced = queryStore.findDeliveryRetryReceipt(
+                            tenant.tenantId(), cleanChannelId, cleanIdempotencyKey)
+                    .orElseThrow(() -> new ManagedAgentException(
+                            409, "retry_in_progress", "Channel delivery retry is in progress."));
+            return replayBatchOrReject(raced, requestDigest);
+        }
+        try {
+            List<String> targetIds = normalizedExplicit != null
+                    ? normalizedExplicit
+                    : queryStore.listRetryableDeliveryIds(
+                            tenant.tenantId(), actorId, cleanChannelId, DEFAULT_PAGE_LIMIT);
+            int accepted = 0;
+            int skipped = 0;
+            boolean allReplayed = true;
+            ChannelDeliveryRetryResult last = null;
+            for (String deliveryId : targetIds) {
+                String subKey = batchDeliveryRetryKey(cleanIdempotencyKey, deliveryId);
+                try {
+                    ChannelDeliveryRetryResult result = retryChannelDelivery(
+                            tenant, cleanChannelId, deliveryId, subKey);
+                    last = result;
+                    accepted++;
+                    if (!result.replayed()) {
+                        allReplayed = false;
+                    }
+                } catch (ManagedAgentException ex) {
+                    if ("delivery_not_retryable".equals(ex.getCode())) {
+                        skipped++;
+                    } else {
+                        throw ex;
+                    }
+                }
+            }
+            ChannelDeliveryBatchRetryResult outcome = new ChannelDeliveryBatchRetryResult(
+                    cleanChannelId,
+                    last == null ? null : last.deliveryId(),
+                    last == null ? null : last.resentDeliveryId(),
+                    last == null ? null : last.state(),
+                    accepted,
+                    skipped,
+                    allReplayed && accepted > 0);
+            queryStore.completeDeliveryRetryReceipt(
+                    tenant.tenantId(), cleanChannelId, cleanIdempotencyKey,
+                    serializeBatchRetryResult(outcome, targetIds), clock.millis());
+            return outcome;
+        } catch (ManagedAgentException domainError) {
+            queryStore.deletePendingDeliveryRetryReceipt(
+                    tenant.tenantId(), cleanChannelId, cleanIdempotencyKey);
+            throw domainError;
+        } catch (RuntimeException unexpected) {
+            queryStore.deletePendingDeliveryRetryReceipt(
+                    tenant.tenantId(), cleanChannelId, cleanIdempotencyKey);
+            throw new ManagedAgentException(
+                    500, "delivery_retry_failed", "Failed to schedule channel delivery retry.");
+        }
+    }
+
+    private ChannelTargetRow requireChannelOperator(
+            String tenantId, String actorId, String cleanChannelId) {
+        ChannelTargetRow channel = queryStore.findChannelTarget(tenantId, cleanChannelId)
                 .orElseThrow(() -> new ManagedAgentException(
                         404, "channel_not_found", "The requested channel was not found."));
         List<ReadableWorkspaceRow> access = queryStore.listReadableWorkspaces(
-                tenant.tenantId(), actorId, channel.workspaceId());
+                tenantId, actorId, channel.workspaceId());
         if (access.isEmpty()) {
             throw new ManagedAgentException(
                     404, "channel_not_found", "The requested channel was not found.");
@@ -578,8 +675,54 @@ public class ManagedStatusService {
                     "workspace_operation_forbidden",
                     "Workspace OPERATOR or OWNER access is required to retry channel deliveries.");
         }
-        return queryStore.listRetryableDeliveryIds(
-                tenant.tenantId(), actorId, cleanChannelId, DEFAULT_PAGE_LIMIT);
+        return channel;
+    }
+
+    private static String batchDeliveryRetryKey(String baseKey, String deliveryId) {
+        return ManagedSchemaKeys.key("status-delivery-batch-item", baseKey, deliveryId);
+    }
+
+    private ChannelDeliveryBatchRetryResult replayBatchOrReject(
+            DeliveryRetryReceipt receipt, String requestDigest) {
+        if (!requestDigest.equals(receipt.requestDigest())) {
+            throw new ManagedAgentException(
+                    409,
+                    "idempotency_conflict",
+                    "The idempotencyKey was already used for a different delivery retry request.");
+        }
+        if (!"COMPLETED".equalsIgnoreCase(receipt.state()) || receipt.resultJson() == null) {
+            throw new ManagedAgentException(
+                    409,
+                    "retry_in_progress",
+                    "A delivery retry with this idempotencyKey is currently in progress.");
+        }
+        try {
+            BatchRetryStored stored = objectMapper.readValue(
+                    receipt.resultJson(), BatchRetryStored.class);
+            ChannelDeliveryBatchRetryResult result = stored.result();
+            return new ChannelDeliveryBatchRetryResult(
+                    result.channelId(), result.deliveryId(), result.resentDeliveryId(),
+                    result.state(), result.acceptedCount(), result.skippedCount(), true);
+        } catch (Exception parseError) {
+            throw new ManagedAgentException(
+                    500, "delivery_retry_failed", "Failed to read channel delivery retry receipt.");
+        }
+    }
+
+    private String serializeBatchRetryResult(
+            ChannelDeliveryBatchRetryResult result, List<String> targetDeliveryIds) {
+        try {
+            return objectMapper.writeValueAsString(
+                    new BatchRetryStored(result, List.copyOf(targetDeliveryIds)));
+        } catch (Exception error) {
+            throw new ManagedAgentException(
+                    500, "delivery_retry_failed", "Failed to persist channel delivery retry receipt.");
+        }
+    }
+
+    private record BatchRetryStored(
+            ChannelDeliveryBatchRetryResult result,
+            List<String> targetDeliveryIds) {
     }
 
     public ChannelDeliveryRetryResult retryChannelDelivery(
@@ -595,25 +738,7 @@ public class ManagedStatusService {
             throw new ManagedAgentException(
                     400, "invalid_request", "idempotencyKey exceeds maximum length.");
         }
-
-        ChannelTargetRow channel = queryStore.findChannelTarget(tenant.tenantId(), cleanChannelId)
-                .orElseThrow(() -> new ManagedAgentException(
-                        404, "channel_not_found", "The requested channel was not found."));
-
-        List<ReadableWorkspaceRow> access = queryStore.listReadableWorkspaces(
-                tenant.tenantId(), actorId, channel.workspaceId());
-        if (access.isEmpty()) {
-            throw new ManagedAgentException(
-                    404, "channel_not_found", "The requested channel was not found.");
-        }
-        WorkspaceAccess role = access.getFirst().role();
-        if (!role.atLeast(WorkspaceAccess.OPERATOR)) {
-            throw new ManagedAgentException(
-                    403,
-                    "workspace_operation_forbidden",
-                    "Workspace OPERATOR or OWNER access is required to retry channel deliveries.");
-        }
-
+        requireChannelOperator(tenant.tenantId(), actorId, cleanChannelId);
         ChannelDeliveryRow delivery = queryStore.findChannelDelivery(
                         tenant.tenantId(), cleanChannelId, cleanDeliveryId)
                 .orElseThrow(() -> new ManagedAgentException(

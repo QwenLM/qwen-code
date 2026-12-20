@@ -17,13 +17,15 @@ public interface StatusQueryStore {
             String displayName,
             String state,
             String storageKind,
+            String storageState,
             WorkspaceAccess role) {
     }
 
     record WorkspaceRuntimeRow(
             String workspaceId,
             String bindingState,
-            Long lastActiveAt) {
+            Long lastActiveAt,
+            Long lastHealthAt) {
     }
 
     record SessionRowData(
@@ -136,7 +138,8 @@ public interface StatusQueryStore {
             String actorId,
             Collection<String> workspaceIds);
 
-    TenantUsageSnapshot measureTenantUsage(String tenantId);
+    TenantUsageSnapshot measureVisibleUsage(
+            String tenantId, String actorId, Collection<String> workspaceIds);
 
     List<ChannelSummaryRow> listChannelSummaries(
             String tenantId,
