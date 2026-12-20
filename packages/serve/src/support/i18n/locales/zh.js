@@ -2986,9 +2986,9 @@ export default {
     '目标已用完轮次预算（{{count}} {{unit}}）。恢复目标以授权另一个轮次窗口，或将其清除。',
   'goal.reason.time_budget':
     '目标已用完活跃时间预算（{{count}} {{unit}}）。恢复目标以授权另一个时间窗口，或将其清除。',
-  'goal.reason.unit.token.one': '词元',
-  'goal.reason.unit.token.few': '词元',
-  'goal.reason.unit.token.many': '词元',
+  'goal.reason.unit.token.one': '个 token',
+  'goal.reason.unit.token.few': '个 token',
+  'goal.reason.unit.token.many': '个 token',
   'goal.reason.unit.turn.one': '轮',
   'goal.reason.unit.turn.few': '轮',
   'goal.reason.unit.turn.many': '轮',

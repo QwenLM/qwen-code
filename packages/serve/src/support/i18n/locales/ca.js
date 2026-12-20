@@ -2903,11 +2903,11 @@ export default {
   // Goal budget stop-reason
   // ============================================================================
   'goal.reason.token_budget':
-    "El Goal ha esgotat el seu pressupost autònom de crèdits de token ({{count}} {{unit}}). Repren el Goal per autoritzar una altra finestra de pressupost, o elimina'l.",
+    "L’objectiu ha esgotat el seu pressupost autònom de crèdits de token ({{count}} {{unit}}). Reprèn l’objectiu per autoritzar una altra finestra de pressupost, o elimina'l.",
   'goal.reason.turn_budget':
-    "El Goal ha esgotat el seu pressupost de torns ({{count}} {{unit}}). Repren el Goal per autoritzar una altra finestra de torns, o elimina'l.",
+    "L’objectiu ha esgotat el seu pressupost de torns ({{count}} {{unit}}). Reprèn l’objectiu per autoritzar una altra finestra de torns, o elimina'l.",
   'goal.reason.time_budget':
-    "El Goal ha esgotat el seu pressupost de temps actiu ({{count}} {{unit}}). Repren el Goal per autoritzar una altra finestra de temps, o elimina'l.",
+    "L’objectiu ha esgotat el seu pressupost de temps actiu ({{count}} {{unit}}). Reprèn l’objectiu per autoritzar una altra finestra de temps, o elimina'l.",
   'goal.reason.unit.token.one': 'crèdit de token',
   'goal.reason.unit.token.few': 'crèdits de token',
   'goal.reason.unit.token.many': 'crèdits de token',

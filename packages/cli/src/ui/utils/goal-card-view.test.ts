@@ -22,7 +22,7 @@ import {
 async function loadLocaleDict(code: string): Promise<TranslationDict> {
   const localePath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
-    '../../i18n/locales',
+    '../../../../serve/src/support/i18n/locales',
     `${code}.js`,
   );
   const module = await import(pathToFileURL(localePath).href);

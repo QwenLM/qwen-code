@@ -9,8 +9,8 @@ import {
   goalActiveTimeBudgetReason,
   goalTokenBudgetReason,
   goalTurnBudgetReason,
-} from '@qwen-code/qwen-code-core';
-import { getTranslator } from '../i18n';
+} from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
+import { getTranslator, loadLanguage } from '../i18n';
 import { composeGoalBudgetReason } from './goalBudgetReason';
 
 /** The RU grouping separator is NBSP, not a space. */
@@ -72,6 +72,16 @@ describe('composeGoalBudgetReason', () => {
         getTranslator('ru'),
       ),
     ).toBe(RU_SENTENCE(count, unit));
+  });
+
+  it.each([
+    [{ limitKind: 'turn_budget', turnBudget: 2 }, '(2 хода)'],
+    [{ limitKind: 'time_budget', activeTimeBudgetMs: 120_000 }, '(2 минуты)'],
+    [{ limitKind: 'time_budget', activeTimeBudgetMs: 2000 }, '(2 секунды)'],
+  ] as const)('uses the RU few form for %s', (goal, expected) => {
+    expect(composeGoalBudgetReason(goal, 'ru', getTranslator('ru'))).toContain(
+      expected,
+    );
   });
 
   it('groups the RU million with NBSP separators', () => {
@@ -145,6 +155,33 @@ describe('composeGoalBudgetReason', () => {
           { limitKind: 'time_budget' },
           'en',
           getTranslator('en'),
+        ),
+      ).toBeUndefined();
+    });
+
+    it('declines instead of mixing a localized unit with an English sentence', () => {
+      const t = getTranslator('ru');
+      const goal = { limitKind: 'turn_budget', turnBudget: 2 };
+      expect(
+        composeGoalBudgetReason(goal, 'ru', (key, vars, fallback) =>
+          key.startsWith('goal.reason.unit.')
+            ? t(key, vars)
+            : fallback === false
+              ? key
+              : 'English',
+        ),
+      ).toBeUndefined();
+    });
+
+    it('declines a real catalog missing both translations', async () => {
+      await loadLanguage('ar');
+      const t = getTranslator('ar');
+      expect(t('goal.reason.unit.turn.one')).toBe('turn');
+      expect(
+        composeGoalBudgetReason(
+          { limitKind: 'turn_budget', turnBudget: 1 },
+          'ar',
+          t,
         ),
       ).toBeUndefined();
     });

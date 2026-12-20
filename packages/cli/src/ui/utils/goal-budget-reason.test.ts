@@ -11,7 +11,7 @@ import {
   goalActiveTimeBudgetReason,
   goalTokenBudgetReason,
   goalTurnBudgetReason,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
 import {
   getTranslationModuleExport,
   isTranslationDict,
@@ -22,7 +22,7 @@ import { composeGoalBudgetReason, type GoalT } from './goal-budget-reason.js';
 async function loadLocaleDict(code: string): Promise<TranslationDict> {
   const localePath = path.join(
     path.dirname(fileURLToPath(import.meta.url)),
-    '../../i18n/locales',
+    '../../../../serve/src/support/i18n/locales',
     `${code}.js`,
   );
   const module = await import(pathToFileURL(localePath).href);
@@ -165,7 +165,15 @@ describe('composeGoalBudgetReason', () => {
     });
   });
 
-  describe('RU plural forms (token budget)', () => {
+  describe('RU plural forms', () => {
+    it.each([
+      [{ limitKind: 'turn_budget', turnBudget: 2 }, '(2 хода)'],
+      [{ limitKind: 'time_budget', activeTimeBudgetMs: 120_000 }, '(2 минуты)'],
+      [{ limitKind: 'time_budget', activeTimeBudgetMs: 2000 }, '(2 секунды)'],
+    ] as const)('uses the few form for %s', (goal, expected) => {
+      expect(composeGoalBudgetReason(goal, tRu, 'ru')).toContain(expected);
+    });
+
     it('picks the Russian plural form for each count', () => {
       const cases: Array<[number, string]> = [
         [1, '(1 токен)'],

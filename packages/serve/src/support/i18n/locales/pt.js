@@ -2362,11 +2362,11 @@ export default {
   // Goal budget stop-reason
   // ============================================================================
   'goal.reason.token_budget':
-    'O Goal esgotou o seu orçamento autônomo de créditos de token ({{count}} {{unit}}). Retome o Goal para autorizar outra janela de orçamento, ou remova-o.',
+    'O objetivo esgotou o seu orçamento autônomo de créditos de token ({{count}} {{unit}}). Retome o objetivo para autorizar outra janela de orçamento, ou remova-o.',
   'goal.reason.turn_budget':
-    'O Goal esgotou o seu orçamento de turnos do Goal ({{count}} {{unit}}). Retome o Goal para autorizar outra janela de turnos, ou remova-o.',
+    'O objetivo esgotou o seu orçamento de turnos ({{count}} {{unit}}). Retome o objetivo para autorizar outra janela de turnos, ou remova-o.',
   'goal.reason.time_budget':
-    'O Goal esgotou o seu orçamento de tempo ativo ({{count}} {{unit}}). Retome o Goal para autorizar outra janela de tempo, ou remova-o.',
+    'O objetivo esgotou o seu orçamento de tempo ativo ({{count}} {{unit}}). Retome o objetivo para autorizar outra janela de tempo, ou remova-o.',
   'goal.reason.unit.token.one': 'crédito de token',
   'goal.reason.unit.token.few': 'créditos de token',
   'goal.reason.unit.token.many': 'créditos de token',

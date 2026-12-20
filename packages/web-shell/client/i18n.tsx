@@ -6311,8 +6311,13 @@ export function languageLabel(language: WebShellLanguage): string {
 }
 
 function createTranslator(messages: Messages) {
-  return (key: string, vars?: Record<string, string | number>) => {
-    const message = messages[key] ?? EN[key] ?? key;
+  return (
+    key: string,
+    vars?: Record<string, string | number>,
+    fallbackToEnglish = true,
+  ) => {
+    const message =
+      messages[key] ?? (fallbackToEnglish ? EN[key] : undefined) ?? key;
     return typeof message === 'function' ? message(vars) : message;
   };
 }

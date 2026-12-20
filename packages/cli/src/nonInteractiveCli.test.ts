@@ -73,17 +73,7 @@ import {
   skipHeadlessLoopSentinel,
   TurnInterruptedError,
 } from './nonInteractiveCli.js';
-import {
-  composeGoalBudgetReason,
-  type GoalT,
-} from './ui/utils/goal-budget-reason.js';
-import {
-  getTranslationModuleExport,
-  isTranslationDict,
-  type TranslationDict,
-} from './i18n/translationDict.js';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { beforeAll, vi, type Mock, type MockInstance } from 'vitest';
+import { vi, type Mock, type MockInstance } from 'vitest';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -126,38 +116,6 @@ import {
   _resetExitLatchForTest,
 } from './utils/errors.js';
 import { expectWithinLatencyBudget } from './test-utils/latency-budget.js';
-
-/** The locale dict the formatGoalState budget-reason cases compose over. */
-async function loadGoalLocaleDict(code: string): Promise<TranslationDict> {
-  const localePath = path.join(
-    path.dirname(fileURLToPath(import.meta.url)),
-    'i18n/locales',
-    `${code}.js`,
-  );
-  const module = await import(pathToFileURL(localePath).href);
-  const dict = getTranslationModuleExport(module);
-  if (!isTranslationDict(dict)) {
-    throw new Error(`Invalid locale module: ${localePath}`);
-  }
-  return dict;
-}
-
-/** Mirror of `t`/`interpolate` in `i18n/index.ts` over a static dict. */
-function makeGoalT(dict: TranslationDict): GoalT {
-  return (key, params) => {
-    const translation = dict[key] ?? key;
-    if (Array.isArray(translation)) {
-      return key;
-    }
-    if (!params) {
-      return translation;
-    }
-    return translation.replace(
-      /\{\{(\w+)\}\}/g,
-      (match, name) => params[name] ?? match,
-    );
-  };
-}
 
 // Mock core modules
 const runVisionBridgeSpy = vi.hoisted(() => vi.fn());
@@ -14132,12 +14090,6 @@ describe('formatGoalState', () => {
     },
   });
 
-  let tEn: GoalT;
-
-  beforeAll(async () => {
-    tEn = makeGoalT(await loadGoalLocaleDict('en'));
-  });
-
   it('shows budgets on a stopped Goal in the usage order', () => {
     expect(
       formatGoalState(
@@ -14256,51 +14208,19 @@ describe('formatGoalState', () => {
     ).toBe('Goal cleared.');
   });
 
-  it('renders the composed budget stop reason when a composer is passed', () => {
-    const composed = composeGoalBudgetReason(
-      { limitKind: 'token_budget', tokenBudget: 30_000_000 },
-      tEn,
-      'en',
+  it('uses the localized budget reason and groups usage in the same locale', () => {
+    const snapshot = goalSnapshot({
+      status: 'usage_limited',
+      tokensUsed: 30_000_000,
+      tokenBudget: 30_000_000,
+      limitKind: 'token_budget',
+      lastReason: 'raw reason',
+    });
+    const output = formatGoalState(snapshot, 'status', () => 'Лимит', 'ru-RU');
+    expect(output).toContain(
+      'Usage: 30\u00a0000\u00a0000 of 30\u00a0000\u00a0000 tokens',
     );
-    expect(
-      formatGoalState(
-        goalSnapshot({
-          status: 'usage_limited',
-          tokensUsed: 30_000_000,
-          tokenBudget: 30_000_000,
-          limitKind: 'token_budget',
-          lastReason:
-            'The Goal spent its autonomous token budget (30,000,000 tokens). ' +
-            'Resume the Goal to authorize another budget window, or clear it.',
-        }),
-        'status',
-        (goal) => composeGoalBudgetReason(goal, tEn, 'en'),
-      ),
-    ).toBe(
-      `Goal usage limited: ship the release notes\n` +
-        `Usage: 30,000,000 of 30,000,000 tokens\n` +
-        `Reason: ${composed}`,
-    );
-  });
-
-  it('keeps the raw stop reason when no composer is passed', () => {
-    expect(
-      formatGoalState(
-        goalSnapshot({
-          status: 'usage_limited',
-          tokensUsed: 30_000_000,
-          tokenBudget: 30_000_000,
-          lastReason:
-            'The Goal spent its autonomous token budget (30,000,000 tokens). ' +
-            'Resume the Goal to authorize another budget window, or clear it.',
-        }),
-        'status',
-      ),
-    ).toBe(
-      'Goal usage limited: ship the release notes\n' +
-        'Usage: 30,000,000 of 30,000,000 tokens\n' +
-        'Reason: The Goal spent its autonomous token budget (30,000,000 tokens). ' +
-        'Resume the Goal to authorize another budget window, or clear it.',
-    );
+    expect(output).toContain('Reason: Лимит');
+    expect(formatGoalState(snapshot, 'status')).toContain('Reason: raw reason');
   });
 });

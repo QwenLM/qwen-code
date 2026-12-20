@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isGoalBudgetLimitKind } from '@qwen-code/qwen-code-core/goals/goal-protocol.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
 
 /**
@@ -73,6 +74,12 @@ function budgetFigure(
   return { n, base };
 }
 
+export function goalLocale(language: string): string {
+  return (
+    SUPPORTED_LANGUAGES.find((entry) => entry.code === language)?.id ?? 'en-US'
+  );
+}
+
 /**
  * Composes the localized Goal budget stop-reason from the record's
  * `limitKind` and budget figure, so the rendered phrase follows the
@@ -86,11 +93,7 @@ export function composeGoalBudgetReason(
   language: string,
 ): string | undefined {
   const kind = goal.limitKind;
-  if (
-    kind !== 'token_budget' &&
-    kind !== 'turn_budget' &&
-    kind !== 'time_budget'
-  ) {
+  if (!isGoalBudgetLimitKind(kind)) {
     return undefined;
   }
   const figure = budgetFigure(goal, kind);
@@ -98,8 +101,7 @@ export function composeGoalBudgetReason(
     return undefined;
   }
   const { n, base } = figure;
-  const localeId =
-    SUPPORTED_LANGUAGES.find((entry) => entry.code === language)?.id ?? 'en-US';
+  const localeId = goalLocale(language);
   const form = language === 'ru' ? ruForm(n) : n === 1 ? 'one' : 'many';
   const unitKey = `goal.reason.unit.${base}.${form}`;
   const unit = t(unitKey);

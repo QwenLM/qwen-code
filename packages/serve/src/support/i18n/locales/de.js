@@ -2380,11 +2380,11 @@ export default {
   // Goal budget stop-reason
   // ============================================================================
   'goal.reason.token_budget':
-    'Der Goal hat sein autonomes Token-Budget ({{count}} {{unit}}) aufgebraucht. Setze den Goal fort, um ein weiteres Budgetfenster freizugeben, oder lösche ihn.',
+    'Das Ziel hat sein autonomes Token-Budget ({{count}} {{unit}}) aufgebraucht. Setze das Ziel fort, um ein weiteres Budgetfenster freizugeben, oder lösche es.',
   'goal.reason.turn_budget':
-    'Der Goal hat sein Rund-Budget ({{count}} {{unit}}) aufgebraucht. Setze den Goal fort, um ein weiteres Rundfenster freizugeben, oder lösche ihn.',
+    'Das Ziel hat sein Rundenbudget ({{count}} {{unit}}) aufgebraucht. Setze das Ziel fort, um ein weiteres Rundenfenster freizugeben, oder lösche es.',
   'goal.reason.time_budget':
-    'Der Goal hat sein Aktivzeit-Budget ({{count}} {{unit}}) aufgebraucht. Setze den Goal fort, um ein weiteres Zeitfenster freizugeben, oder lösche ihn.',
+    'Das Ziel hat sein Aktivzeit-Budget ({{count}} {{unit}}) aufgebraucht. Setze das Ziel fort, um ein weiteres Zeitfenster freizugeben, oder lösche es.',
   'goal.reason.unit.token.one': 'Token',
   'goal.reason.unit.token.few': 'Token',
   'goal.reason.unit.token.many': 'Token',

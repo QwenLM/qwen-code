@@ -33,8 +33,9 @@ What is missing is a ceiling on either, and a stop when one is reached.
   budget is spent it grants exactly one wind-down hand-off turn -- marked on
   the record as `windDownTurnId` once delivered -- and then settles the Goal as
   `usage_limited` with `limitKind: 'token_budget'` via `stopForSpentBudget`.
-- Every surface renders a `usage_limited` Goal from its `status` and shows
-  `lastReason` as prose. No surface maps `limitKind` to display text.
+- CLI and Web Shell render localized budget stops from `limitKind` and the
+  corresponding budget figure. They fall back to `lastReason` when the
+  structured data or translation is missing.
 
 ## Goals and non-goals
 

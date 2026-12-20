@@ -23,6 +23,7 @@ export interface GoalBudgetFields {
 export type TFunc = (
   key: string,
   vars?: Record<string, string | number>,
+  fallbackToEnglish?: boolean,
 ) => string;
 
 type BudgetLimitKind = 'token_budget' | 'turn_budget' | 'time_budget';
@@ -115,15 +116,17 @@ export function composeGoalBudgetReason(
   const localeId = LOCALE_BY_LANGUAGE[language] ?? 'en-US';
   const form = language === 'ru' ? ruForm(n) : n === 1 ? 'one' : 'many';
   const unitKey = `goal.reason.unit.${base}.${form}`;
-  const unit = t(unitKey);
+  // Compose in one language or let the caller use the entire recorded reason.
+  const unit = t(unitKey, undefined, false);
   if (unit === unitKey) {
     return undefined;
   }
   const sentenceKey = `goal.reason.${kind}`;
-  const sentence = t(sentenceKey, {
-    count: n.toLocaleString(localeId),
-    unit,
-  });
+  const sentence = t(
+    sentenceKey,
+    { count: n.toLocaleString(localeId), unit },
+    false,
+  );
   if (sentence === sentenceKey) {
     return undefined;
   }

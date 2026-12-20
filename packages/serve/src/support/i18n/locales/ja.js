@@ -2234,11 +2234,11 @@ export default {
   // Goal budget stop-reason
   // ============================================================================
   'goal.reason.token_budget':
-    'Goal は自律的なトークン予算（{{count}} {{unit}}）を使い切りました。Goal を再開して別の予算ウィンドウを許可するか、削除してください。',
+    '目標は自律的なトークン予算（{{count}} {{unit}}）を使い切りました。目標を再開して別の予算ウィンドウを許可するか、削除してください。',
   'goal.reason.turn_budget':
-    'Goal は Goal ターン予算（{{count}} {{unit}}）を使い切りました。Goal を再開して別のターンウィンドウを許可するか、削除してください。',
+    '目標はターン予算（{{count}} {{unit}}）を使い切りました。目標を再開して別のターンウィンドウを許可するか、削除してください。',
   'goal.reason.time_budget':
-    'Goal はアクティブ時間予算（{{count}} {{unit}}）を使い切りました。Goal を再開して別の時間ウィンドウを許可するか、削除してください。',
+    '目標はアクティブ時間予算（{{count}} {{unit}}）を使い切りました。目標を再開して別の時間ウィンドウを許可するか、削除してください。',
   'goal.reason.unit.token.one': 'トークン',
   'goal.reason.unit.token.few': 'トークン',
   'goal.reason.unit.token.many': 'トークン',

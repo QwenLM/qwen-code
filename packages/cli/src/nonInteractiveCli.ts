@@ -48,7 +48,10 @@ import { formatDuration } from './ui/utils/formatters.js';
 import { waitForPendingMemoryTasks } from './nonInteractive/memory-tasks.js';
 import { cancelAndSettleWorkflowRuns } from './nonInteractive/workflow-shutdown.js';
 import { isSlashCommand } from './ui/utils/commandUtils.js';
-import { composeGoalBudgetReason } from './ui/utils/goal-budget-reason.js';
+import {
+  composeGoalBudgetReason,
+  goalLocale,
+} from './ui/utils/goal-budget-reason.js';
 import { sanitizeTerminalText } from './ui/utils/textUtils.js';
 import { isInlineModelOverrideAllowed } from './utils/acpModelUtils.js';
 import type { LoadedSettings } from './config/settings.js';
@@ -335,6 +338,7 @@ export function formatGoalState(
   budgetReason?: (
     goal: NonNullable<GoalSnapshotV2['goal']>,
   ) => string | undefined,
+  locale = 'en-US',
 ): string {
   const goal = snapshot.goal;
   if (!goal) {
@@ -358,11 +362,11 @@ export function formatGoalState(
     );
   }
   if (goal.tokensUsed > 0) {
-    const used = goal.tokensUsed.toLocaleString('en-US');
+    const used = goal.tokensUsed.toLocaleString(locale);
     usage.push(
       goal.tokenBudget === undefined
         ? `${used} tokens`
-        : `${used} of ${goal.tokenBudget.toLocaleString('en-US')} tokens`,
+        : `${used} of ${goal.tokenBudget.toLocaleString(locale)} tokens`,
     );
   }
   const lines = [summary];
@@ -1533,11 +1537,12 @@ export async function runNonInteractive(
               }
               emitGoalSnapshot(snapshot);
 
+              const language = getCurrentLanguage();
               const message = formatGoalState(
                 snapshot,
                 slashCommandResult.operation.kind,
-                (goal) =>
-                  composeGoalBudgetReason(goal, t, getCurrentLanguage()),
+                (goal) => composeGoalBudgetReason(goal, t, language),
+                goalLocale(language),
               );
               if (!shouldRunGoalWorker) {
                 await emitNonInteractiveFinalMessage({

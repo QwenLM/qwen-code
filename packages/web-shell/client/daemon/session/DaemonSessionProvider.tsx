@@ -7539,6 +7539,7 @@ function withGoalBudgetContext(
   status: Record<string, unknown>,
   goalState: unknown,
 ): Record<string, unknown> {
+  if (status['kind'] !== 'usage_limited') return status;
   // The card event carries the stop reason; the canonical state in the same
   // event carries the machine-readable half. Thread the budget fields so the
   // card can compose the reason in the client language instead of reusing
