@@ -213,6 +213,7 @@ qwen:
       isolation-class: '${QWEN_MANAGED_AGENT_RUNTIME_ISOLATION:session}'
       state-directory: '${QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY:}'
       durable-local-process: '${QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:true}'
+      local-warm-pool-size: '${QWEN_MANAGED_AGENT_RUNTIME_LOCAL_WARM_POOL_SIZE:0}'
       trusted-local-reboot-recovery: '${QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY:true}'
       operator-recovery-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_OPERATOR_RECOVERY_ENABLED:false}'
       verified-workspace-recovery-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED:false}'
