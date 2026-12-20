@@ -285,7 +285,19 @@ describe('strict-pr-verifier', () => {
     expect(survived.evidence).toContain('mutation survived');
   });
 
-  it('uses changed consumer tests for A/B without duplicating the producer mutation', async () => {
+  it.each([
+    {
+      name: 'uses changed consumer tests for A/B without duplicating the producer mutation',
+      consumerTestBody: 'expect(allowed(true)).toBe(true);',
+      status: 'passed',
+    },
+    {
+      name: 'does not count a base run with passing assertions and an unhandled error as A/B divergence',
+      consumerTestBody: `expect(allowed(false)).toBe(false);
+        if (!allowed(true)) void Promise.reject(new Error('fixture worker error'));`,
+      status: 'blocked',
+    },
+  ])('$name', async ({ consumerTestBody, status }) => {
     const dir = makeTempRepo();
     const config = "export default { test: { environment: 'node' } };\n";
     const producer = 'packages/producer/src/guard.ts';
@@ -318,7 +330,7 @@ describe('strict-pr-verifier', () => {
           'export function allowed(flag: boolean) {\n  return flag === true;\n}\n',
         [consumerTest]:
           consumerImports +
-          "it('accepts true', () => expect(allowed(true)).toBe(true));\n",
+          `it('checks guard', () => { ${consumerTestBody} });\n`,
       },
       'change producer behavior and assert it in the consumer',
     );
@@ -330,14 +342,63 @@ describe('strict-pr-verifier', () => {
       baseRefName: 'main',
     });
 
-    expect(result.status, result.evidence).toBe('passed');
-    expect(result.ab).toContain('base FAIL vs head PASS');
-    expect(result.ab).toContain(
-      '1 prod files substituted in packages/consumer',
-    );
-    expect(result.mutation).toContain('killed 1/1');
+    expect(result.status, result.evidence).toBe(status);
+    if (status === 'passed') {
+      expect(result.ab).toContain('base FAIL vs head PASS');
+      expect(result.ab).toContain(
+        '1 prod files substituted in packages/consumer',
+      );
+      expect(result.mutation).toContain('killed 1/1');
+    } else {
+      expect(result.evidence).toContain(
+        'A/B base overlay did not complete in packages/consumer',
+      );
+    }
     expect(git(dir, ['status', '--porcelain'])).toBe('');
   });
+
+  it.each([
+    ['with', '{"type":"module","scripts":{"build":"node build.js"}}', 'passed'],
+    ['without', '{"type":"module"}', 'inconclusive'],
+  ])(
+    'keeps the original no-owner path %s a build',
+    async (_label, pkgJson, status) => {
+      const dir = makeTempRepo();
+      commitFiles(
+        dir,
+        {
+          '.gitignore': 'node_modules\n',
+          'packages/producer/package.json': pkgJson,
+          'packages/producer/build.js':
+            "import { flag } from './src/guard.js';\nif (typeof flag !== 'boolean') throw new Error('not a boolean');\n",
+          'packages/producer/src/guard.js': 'export const flag = false;\n',
+          'packages/consumer/package.json': '{"type":"module"}',
+          'packages/consumer/vitest.config.ts': 'export default {};\n',
+        },
+        'base',
+      );
+      git(dir, ['checkout', '-b', 'no-owner-suite']);
+      const head = commitFiles(
+        dir,
+        {
+          'packages/producer/src/guard.js': 'export const flag = true;\n',
+          'packages/consumer/src/unrelated.test.ts':
+            "import { expect, it } from 'vitest';\nit('tests only the consumer', () => expect('ready').toHaveLength(5));\n",
+        },
+        'change producer and an unrelated consumer test',
+      );
+
+      const result = await verifyCheckout({
+        prKey: 'github.com/o/r#31',
+        headSha: head,
+        checkout: dir,
+        baseRefName: 'main',
+      });
+      expect(result.status, result.evidence).toBe(status);
+      if (status === 'passed')
+        expect(result.ab).toContain('verified via build');
+    },
+  );
 
   it('blocks when no base ref is available instead of guessing HEAD~1', async () => {
     const dir = makeTempRepo({ linkNodeModules: false });

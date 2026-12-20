@@ -126,10 +126,24 @@ export function isNonExecutableDocFile(relPath) {
 export function parseVitestSummary(output) {
   const plain = stripAnsi(output);
   const testLine = [...plain.matchAll(/^\s*Tests\s+(.+)$/gm)].at(-1)?.[1] ?? '';
+  const fileLine =
+    [...plain.matchAll(/^\s*Test Files\s+(.+)$/gm)].at(-1)?.[1] ?? '';
+  const errorLine = [
+    ...plain.matchAll(/^\s*Errors\s+(\d+)\s+errors?\s*$/gm),
+  ].at(-1);
   const passed = Number(testLine.match(/(\d+)\s+passed/)?.[1] ?? 0);
   const failed = Number(testLine.match(/(\d+)\s+failed/)?.[1] ?? 0);
   const skipped = Number(testLine.match(/(\d+)\s+skipped/)?.[1] ?? 0);
-  return { passed, failed, skipped, summaryLine: testLine.trim() };
+  const failedFiles = Number(fileLine.match(/(\d+)\s+failed/)?.[1] ?? 0);
+  const errors = Number(errorLine?.[1] ?? 0);
+  return {
+    passed,
+    failed,
+    skipped,
+    failedFiles,
+    errors,
+    summaryLine: testLine.trim(),
+  };
 }
 
 function isTestPath(relPath) {
@@ -1354,10 +1368,15 @@ export async function verifyCheckout(input) {
     ...mutationBuckets,
     ...executedBuckets.filter(({ bucket }) => bucket.prodFiles.size === 0),
   ];
+  const useProbeFallback =
+    mutationBuckets.length === 0 &&
+    (probes.length > 0 || builtPackages.length > 0);
   let abSummary = '';
   if (changedProdFiles.length === 0) {
     abSummary = `Test-only diff (${baseInfo.baseSha.slice(0, 8)}..${headSha.slice(0, 8)}): no production files changed`;
-  } else if (abCandidates.length > 0) {
+  } else if (useProbeFallback) {
+    abSummary = `No Vitest package paired with changed prod files; verified via ${probes.join(', ') || 'build'}`;
+  } else {
     let abDiverged = false;
     let abInterceptedAny = false;
     let abNonDivergentDesc = '';
@@ -1419,7 +1438,13 @@ export async function verifyCheckout(input) {
           `A/B full retry ${bucket.pkgRel} exit=${baseRun.code} intercepted=${baseRun.intercepted.length} (${Date.now() - t1}ms)`,
         );
       }
-      if (baseRun.timedOut || baseRun.code < 0) {
+      const baseSummary = parseVitestSummary(baseRun.output);
+      if (
+        baseRun.timedOut ||
+        baseRun.code < 0 ||
+        baseSummary.errors > 0 ||
+        (baseRun.code !== 0 && baseSummary.failedFiles === 0)
+      ) {
         return reply('blocked', {
           evidence: `A/B base overlay did not complete in ${bucket.pkgRel}.`,
         });
@@ -1445,15 +1470,13 @@ export async function verifyCheckout(input) {
         evidence: `Targeted tests did not load any changed production file via Vite transform; refusing to certify ${headSha.slice(0, 10)} as passed.`,
       });
     }
-  } else {
-    abSummary = `No Vitest package paired with changed prod files; verified via ${probes.join(', ') || 'build'}`;
   }
 
   // 6. Zero-mutation Load-Bearing Mutation Verification.
   let mutationSummary = '';
   if (changedProdFiles.length === 0) {
     mutationSummary = 'Test-only diff: no changed production branch to mutate';
-  } else if (abCandidates.length > 0) {
+  } else if (!useProbeFallback) {
     let attempted = 0;
     let probesRun = 0;
     let killed = 0;
