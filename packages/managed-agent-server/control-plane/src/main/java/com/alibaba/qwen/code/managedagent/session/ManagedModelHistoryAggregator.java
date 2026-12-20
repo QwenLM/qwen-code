@@ -37,7 +37,10 @@ final class ManagedModelHistoryAggregator {
         chronological.sort(Comparator.comparingLong((JsonNode item) -> item.path("at").asLong())
                 .thenComparing(item -> item.path("executionId").asText()));
 
-        boolean samplesTruncated = recentAttempts.truncated() || chronological.size() > MAX_RECENT_SAMPLES;
+        boolean missingProjectedAttempts = recordedTotalRequests > chronological.size();
+        boolean samplesTruncated = recentAttempts.truncated()
+                || chronological.size() > MAX_RECENT_SAMPLES
+                || missingProjectedAttempts;
         ArrayNode recentSamples = JSON.arrayNode();
         int sampleStart = Math.max(0, chronological.size() - MAX_RECENT_SAMPLES);
         for (int index = sampleStart; index < chronological.size(); index++) {
@@ -79,9 +82,6 @@ final class ManagedModelHistoryAggregator {
             }
             if (attempt.path("backoffRetryOrdinal").asLong() > 0) {
                 minute.retryCount++;
-            }
-            if ("compression".equals(source)) {
-                minute.compressionAttemptCount++;
             }
             if ("main".equals(source)) {
                 String modelKey = attempt.path("modelKey").asText();
@@ -128,7 +128,7 @@ final class ManagedModelHistoryAggregator {
             }
             long minuteStart = Math.floorDiv(timestamp, MINUTE_MS) * MINUTE_MS;
             MinuteAcc minute = minutes.computeIfAbsent(minuteStart, MinuteAcc::new);
-            minute.compactionRecordCount++;
+            minute.compressionCount++;
         }
 
         ArrayNode recentFailures = JSON.arrayNode();
@@ -146,7 +146,6 @@ final class ManagedModelHistoryAggregator {
         int minuteStartIndex = Math.max(0, minuteList.size() - MAX_HISTORY_MINUTES);
         for (int index = minuteStartIndex; index < minuteList.size(); index++) {
             MinuteAcc minute = minuteList.get(index);
-            int compressionCount = Math.max(minute.compressionAttemptCount, minute.compactionRecordCount);
             ObjectNode node = minuteArray.addObject()
                     .put("startMs", minute.startMs)
                     .put("requests", minute.requests)
@@ -155,10 +154,10 @@ final class ManagedModelHistoryAggregator {
                     .put("cacheInput", minute.cacheInput)
                     .put("cached", minute.cached)
                     .put("retry", minute.retryCount > 0)
-                    .put("compression", compressionCount > 0)
+                    .put("compression", minute.compressionCount > 0)
                     .put("modelChange", minute.modelChangeCount > 0)
                     .put("retryCount", minute.retryCount)
-                    .put("compressionCount", compressionCount)
+                    .put("compressionCount", minute.compressionCount)
                     .put("modelChangeCount", minute.modelChangeCount);
             if (minute.contextTokens == null) {
                 node.putNull("contextTokens");
@@ -167,7 +166,6 @@ final class ManagedModelHistoryAggregator {
             }
         }
 
-        boolean missingProjectedAttempts = recordedTotalRequests > chronological.size();
         boolean turnsAttributionComplete = !recentAttempts.truncated()
                 && !missingProjectedAttempts && !unattributedMainAttempts;
         List<TurnWindow> orderedTurns = new ArrayList<>(turns);
@@ -229,8 +227,7 @@ final class ManagedModelHistoryAggregator {
         long cached;
         Long contextTokens;
         int retryCount;
-        int compressionAttemptCount;
-        int compactionRecordCount;
+        int compressionCount;
         int modelChangeCount;
 
         MinuteAcc(long startMs) {

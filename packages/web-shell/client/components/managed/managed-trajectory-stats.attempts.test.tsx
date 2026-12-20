@@ -11,6 +11,10 @@ import {
 } from './managed-trajectory-stats';
 import { buildTrajectory } from '../../trajectory/buildTrajectory';
 import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindow';
+import {
+  applyTrajectorySummarySupplement,
+  summarizeTrajectory,
+} from '../../trajectory/summarizeTrajectory';
 
 const SESSION_ID = 'sess-attempts-edge';
 const MODEL_KEY = 'a'.repeat(64);
@@ -531,5 +535,202 @@ describe('managed-trajectory-stats edge coverage (R1-12..R1-14)', () => {
       cursor: 'older-1',
     });
     expect(listModelAttempts).toHaveBeenCalledTimes(4);
+  });
+
+  it('preserves historical input and cached totals in full-session summary after a v1->v2 upgrade', async () => {
+    // 2 legacy v1 requests (100->10, 200->20, cached 60 total) backfilled with
+    // inputTokens: null on v1->v2 upgrade, before and after a new v2 main request.
+    const old1 = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000061',
+      turnId: 'turn-1',
+      startedAt: 1_100,
+      at: 1_500,
+      inputTokens: null,
+      outputTokens: 10,
+      cachedTokens: null,
+      thoughtsTokens: null,
+      totalTokens: null,
+    });
+    const old2 = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000062',
+      turnId: 'turn-1',
+      startedAt: 1_600,
+      at: 2_000,
+      inputTokens: null,
+      outputTokens: 20,
+      cachedTokens: null,
+      thoughtsTokens: null,
+      totalTokens: null,
+    });
+    const newer = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000063',
+      turnId: 'turn-2',
+      startedAt: 3_100,
+      at: 3_500,
+      inputTokens: 300,
+      outputTokens: 30,
+      cachedTokens: 60,
+      thoughtsTokens: 0,
+      totalTokens: 330,
+    });
+    const makeBucket = (
+      requests: number,
+      prompt: number,
+      candidates: number,
+      cached: number,
+    ) => ({
+      requests: {
+        total: requests,
+        success: requests,
+        error: 0,
+        cancelled: 0,
+        interrupted: 0,
+      },
+      tokens: {
+        prompt,
+        candidates,
+        total: prompt + candidates,
+        cached,
+        thoughts: 0,
+      },
+      usageKnown: {
+        prompt: requests,
+        candidates: requests,
+        total: requests,
+        cached: requests,
+        thoughts: 0,
+      },
+      latencyMs: requests * 400,
+      timing: {
+        ttftCount: requests,
+        totalTtftMs: requests * 100,
+        generationCount: requests,
+        totalGenerationMs: requests * 300,
+        throughputOutputTokens: candidates,
+        totalTimedGenerationMs: requests * 300,
+        totalOutputSpeedTokens: candidates,
+        totalOutputSpeedDurationMs: requests * 400,
+      },
+      failures: { http: 0, transport: 0, timeout: 0, other: 0 },
+      backoffRetries: 0,
+    });
+    const makeUpgradedStats = (
+      mainBucket: ReturnType<typeof makeBucket>,
+    ): ManagedDiagnosticStats => ({
+      schemaVersion: 1,
+      sessionId: SESSION_ID,
+      readRevision: '50',
+      sourceSequence: '50',
+      availability: 'available',
+      coverageReasons: [],
+      statistics: {
+        version: 2,
+        snapshotRevision: 2,
+        observedAt: 4_000,
+        coverage: { gaps: [] },
+        totals: mainBucket,
+        sources: {
+          main: mainBucket,
+          hook: makeBucket(0, 0, 0, 0),
+          compression: makeBucket(0, 0, 0, 0),
+        },
+        models: [
+          {
+            key: MODEL_KEY,
+            name: 'qwen-test',
+            nameTruncated: false,
+            metrics: mainBucket,
+          },
+        ],
+        overflow: makeBucket(0, 0, 0, 0),
+        recent: [],
+        modelBreakdownOmitted: false,
+        samplesTruncated: false,
+      },
+    });
+
+    const runCase = async (
+      attempts: ManagedDiagnosticModelAttempt[],
+      stats: ManagedDiagnosticStats,
+    ) => {
+      const provider = {
+        storageKey: 'test-managed',
+        getTranscript: vi.fn().mockResolvedValue({
+          events: [
+            {
+              id: 1,
+              sessionId: SESSION_ID,
+              turnId: 'turn-1',
+              type: 'accepted',
+              at: 1_000,
+              data: { itemId: 'u-1', prompt: [{ type: 'text', text: 'One' }] },
+            },
+            {
+              id: 2,
+              sessionId: SESSION_ID,
+              turnId: 'turn-2',
+              type: 'accepted',
+              at: 3_000,
+              data: { itemId: 'u-2', prompt: [{ type: 'text', text: 'Two' }] },
+            },
+          ],
+          lastEventId: 2,
+          olderCursor: null,
+        }),
+        diagnostics: {
+          getStatistics: vi.fn().mockResolvedValue(stats),
+          listModelAttempts: vi.fn().mockResolvedValue(makePage(attempts)),
+        },
+      } as unknown as ManagedAgentProvider;
+      const client = createManagedTrajectoryTranscriptClient(provider, REQUEST);
+      const page = await client.getSessionTranscriptPage(SESSION_ID, {
+        limit: 100,
+      });
+      const trajectory = buildTrajectory(projectTrajectoryWindow(page.events));
+      const { supplement } = managedStatsSummarySupplement(stats, {
+        hasPersistedAttempts: true,
+      });
+      const fullSummary = applyTrajectorySummarySupplement(
+        summarizeTrajectory(trajectory),
+        supplement,
+        true,
+      );
+      const partialSummary = applyTrajectorySummarySupplement(
+        summarizeTrajectory(trajectory),
+        supplement,
+        false,
+      );
+      return { trajectory, fullSummary, partialSummary };
+    };
+
+    // Case A: upgraded via hook, no new v2 main request yet -> 300 -> 30, cached 60; rows keep missingUsage='input'.
+    const caseA = await runCase(
+      [old2, old1],
+      makeUpgradedStats(makeBucket(2, 300, 30, 60)),
+    );
+    expect(caseA.fullSummary.tokens).toMatchObject({
+      input: 300,
+      output: 30,
+      cached: 60,
+      inputReports: 2,
+      outputReports: 2,
+    });
+    const reqsA = caseA.trajectory.rows.filter((r) => r.kind === 'request');
+    expect(reqsA.every((r) => r.missingUsage === 'input')).toBe(true);
+    // Partial window must never import full-session totals.
+    expect(caseA.partialSummary.tokens?.inputReports).toBe(0);
+
+    // Case B: +1 new v2 main request (300 -> 30, cached 60) -> 600 -> 60, cached 120.
+    const caseB = await runCase(
+      [newer, old2, old1],
+      makeUpgradedStats(makeBucket(3, 600, 60, 120)),
+    );
+    expect(caseB.fullSummary.tokens).toMatchObject({
+      input: 600,
+      output: 60,
+      cached: 120,
+      inputReports: 3,
+      outputReports: 3,
+    });
   });
 });

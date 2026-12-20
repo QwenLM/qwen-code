@@ -25,6 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -258,6 +259,54 @@ class ManagedModelAttemptProjectionTest {
         assertThatThrownBy(() -> attempts.listRecentAttempts(TENANT, sessionId, 1_000L, 5))
                 .isInstanceOf(ManagedAgentException.class)
                 .hasMessageContaining("Missing committed MCP resource");
+    }
+
+    @Test
+    void projectsCompressionAttemptsFromSchemaVersion3HistoryMaintenanceWithoutSubsequentTurn() throws Exception {
+        String sessionId = "manual-compress-v3-" + UUID.randomUUID().toString().substring(0, 8);
+        var journal = open(TENANT, sessionId);
+        byte[] reqBytes = "{}".getBytes(StandardCharsets.UTF_8);
+        var reqResource = ManagedExtensionRecordStoreTest.hookResource("compress-req", "managed-message", reqBytes);
+
+        ObjectNode body = json.createObjectNode().put("schemaVersion", 3).put("kind", "context_compression")
+                .put("operationId", "op_manual_v3").put("expectedCompactionRevision", 0).put("historyCutSequence", 0)
+                .put("phase", "admitted").put("attempt", 0);
+        body.set("requestRef", ManagedExtensionRecordStoreTest.hookRef(reqResource));
+        for (String key : List.of("candidateRef", "outcome", "failureCode", "compactionRevision",
+                "modelStatsRef", "apiErrorDetail")) {
+            body.putNull(key);
+        }
+        ObjectNode run = body.putObject("run").put("state", "admitted");
+        for (String key : List.of("reason", "definition", "executionCallId", "effectId", "dispatchId",
+                "deliveryId", "execution", "runtime", "delivery")) {
+            run.putNull(key);
+        }
+        commit(journal, journal.requestDomain("v3-admit", "history_maintenance", body, List.of(reqResource), 1_000));
+
+        body.put("phase", "generating").put("attempt", 1);
+        run.put("state", "running");
+        commit(journal, journal.requestDomain("v3-gen", "history_maintenance", body, List.of(reqResource), 2_000));
+
+        // Settled noop with schemaVersion 3 and a non-null modelStatsRef containing 1 compression attempt.
+        ObjectNode statsBody = v2SnapshotBody(1, List.of(v2Sample(1, null, "compression")), 1);
+        byte[] statsBytes = ExtensionRecordJournal.bytes(statsBody);
+        String statsResId = ManagedModelDiagnostics.STATS_KIND + ":" + ExtensionRecordJournal.sha256(statsBytes);
+        var statsResource = new CommitResource(statsResId, ManagedModelDiagnostics.STATS_KIND, 1, statsBytes.length,
+                ExtensionRecordJournal.sha256(statsBytes), Base64.getEncoder().encodeToString(statsBytes));
+        body.put("phase", "settled").put("outcome", "noop");
+        body.set("modelStatsRef", ManagedExtensionRecordStoreTest.hookRef(statsResource));
+        run.put("state", "settled");
+        commit(journal, journal.requestDomain("v3-settle", "history_maintenance", body,
+                List.of(reqResource, statsResource), 3_000));
+
+        // Without any subsequent user turn, both the statistics snapshot and the compression attempt are projected.
+        var diagnostics = records.findModelDiagnostics(TENANT, sessionId);
+        assertThat(diagnostics.statistics()).isNotNull();
+        assertThat(diagnostics.statistics().at("/totals/requests/total").asInt()).isEqualTo(1);
+        long head = Long.parseLong(records.diagnosticCommittedSequence(TENANT, sessionId));
+        var projected = attempts.listAttempts(TENANT, sessionId, null, "compression", head, null, null, 10);
+        assertThat(projected.items()).hasSize(1);
+        assertThat(projected.items().get(0).get("source").textValue()).isEqualTo("compression");
     }
 
     private void insertHistoryMaintenance(String sessionId, String recordId, long createdAt,

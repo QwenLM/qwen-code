@@ -476,7 +476,7 @@ public class JdbcManagedExtensionRecordStore
             if ("history_maintenance".equals(domain)) {
                 JsonNode maintenance = readBody(resources.apply(payload.path("recordRef").path("resourceId").asText()));
                 ManagedHistoryMaintenanceRecords.requireRecord(maintenance);
-                if (maintenance.path("schemaVersion").asInt() == 2 && !maintenance.path("modelStatsRef").isNull()) {
+                if (maintenance.path("schemaVersion").asInt() >= 2 && !maintenance.path("modelStatsRef").isNull()) {
                     modelDiagnostics.projectModelStatistics(tenantId, workspaceId, sessionId, event,
                             maintenance.path("modelStatsRef"), resources, occurredAt);
                 }

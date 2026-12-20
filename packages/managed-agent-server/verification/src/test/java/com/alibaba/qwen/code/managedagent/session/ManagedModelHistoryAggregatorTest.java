@@ -103,12 +103,14 @@ class ManagedModelHistoryAggregatorTest {
         assertThat(minutes.get(0).path("retryCount").asInt()).isEqualTo(1);
         assertThat(minutes.get(0).path("modelChange").asBoolean()).isFalse();
         assertThat(minutes.get(0).path("compression").asBoolean()).isFalse();
-        // Minute 2: compression source + main switched MODEL_A -> MODEL_B.
-        assertThat(minutes.get(1).path("compression").asBoolean()).isTrue();
-        assertThat(minutes.get(1).path("compressionCount").asInt()).isEqualTo(1);
+        // Minute 2: compression LLM call counts as a request, while compression markers follow confirmed compactions;
+        // main switched MODEL_A -> MODEL_B.
+        assertThat(minutes.get(1).path("requests").asInt()).isEqualTo(2);
+        assertThat(minutes.get(1).path("compression").asBoolean()).isFalse();
+        assertThat(minutes.get(1).path("compressionCount").asInt()).isZero();
         assertThat(minutes.get(1).path("modelChange").asBoolean()).isTrue();
         assertThat(minutes.get(1).path("modelChangeCount").asInt()).isEqualTo(1);
-        // Minute 3: standalone compaction marker with zero attempts; null/negative timestamps ignored.
+        // Minute 3: confirmed compaction marker at settled_at; null/negative timestamps ignored.
         assertThat(minutes.get(2).path("requests").asInt()).isZero();
         assertThat(minutes.get(2).path("compression").asBoolean()).isTrue();
         assertThat(minutes.get(2).path("compressionCount").asInt()).isEqualTo(1);
@@ -170,6 +172,36 @@ class ManagedModelHistoryAggregatorTest {
                 List.of(min1 + 5_000L, min1 + 9_000L), 4L);
         assertThat(twoCompactions.usageHistory().path("minutes").get(0).path("compressionCount").asInt())
                 .isEqualTo(2);
+
+        // Cross-minute compression: model call ends at 59,990 ms, compaction settles at 60,010 ms.
+        // Only the settled minute gets compressionCount=1; retries on the call do not inflate it.
+        List<JsonNode> crossMinuteCalls = List.of(
+                attempt(1, 59_000L, 100, "compression", MODEL_A, "error", "http", 429, null, 0),
+                attempt(2, 59_990L, 100, "compression", MODEL_A, "success", null, null, null, 1));
+        var crossMinute = ManagedModelHistoryAggregator.aggregate(
+                new RecentAttempts(crossMinuteCalls, false), List.of(), false, List.of(60_010L), 2L);
+        var crossMinutes = crossMinute.usageHistory().path("minutes");
+        assertThat(crossMinutes).hasSize(2);
+        assertThat(crossMinutes.get(0).path("requests").asInt()).isEqualTo(2);
+        assertThat(crossMinutes.get(0).path("compression").asBoolean()).isFalse();
+        assertThat(crossMinutes.get(0).path("compressionCount").asInt()).isZero();
+        assertThat(crossMinutes.get(1).path("compression").asBoolean()).isTrue();
+        assertThat(crossMinutes.get(1).path("compressionCount").asInt()).isEqualTo(1);
+
+        // Missing projections (21 total requests, only 20 projected rows) must mark recentSamplesTruncated=true,
+        // while complete projections (21 total, 21 projected) stay false.
+        List<JsonNode> twenty = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            twenty.add(attempt(i, min1 + i * 100L, 50, "main", MODEL_A, "success", null, null, "turn-1", 0));
+        }
+        var missingOne = ManagedModelHistoryAggregator.aggregate(
+                new RecentAttempts(twenty, false), singleTurn, false, List.of(), 21L);
+        assertThat(missingOne.recentSamplesTruncated()).isTrue();
+        List<JsonNode> twentyOne = new ArrayList<>(twenty);
+        twentyOne.add(attempt(20, min1 + 2_000L, 50, "main", MODEL_A, "success", null, null, "turn-1", 0));
+        var complete21 = ManagedModelHistoryAggregator.aggregate(
+                new RecentAttempts(twentyOne, false), singleTurn, false, List.of(), 21L);
+        assertThat(complete21.recentSamplesTruncated()).isFalse();
     }
 
     private static ObjectNode attempt(int index, long at, long durationMs, String source, String modelKey,
