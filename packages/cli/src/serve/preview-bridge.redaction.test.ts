@@ -39,7 +39,7 @@ const SECRETS = [
 ];
 
 const NESTED_MARKUP = `
-  <div id="vault" data-sensitive aria-label="vault label" title="vault title">
+  <div id="vault" data-sensitive data-token="vault token" aria-label="vault label" title="vault title">
     <span id="card-field">card 4111 1111 1111 1111</span>
   </div>
   <input id="pw-field" type="password" aria-label="password label" value="prefilled-password" />
@@ -175,6 +175,7 @@ describe('preview bridge page script redaction', () => {
       const snippet = String(payload['outerHtmlSnippet']);
       expect(snippet).not.toContain('password label');
       expect(snippet).not.toContain('vault title');
+      expect(snippet).not.toContain('vault token');
     }
   });
 

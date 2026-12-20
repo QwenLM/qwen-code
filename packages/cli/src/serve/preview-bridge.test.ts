@@ -205,6 +205,7 @@ describe('injectPreviewBridgeScript and rewriteCspForPreviewBridge', () => {
     expect(html.indexOf('data-qwen-preview-bridge')).toBeLessThan(
       html.indexOf('</head>'),
     );
+    expect(html).toBe(Buffer.from(html).toString('ascii'));
     expect(scriptHash).toMatch(/^sha256-/);
 
     const rewritten = rewriteCspForPreviewBridge(
@@ -215,9 +216,9 @@ describe('injectPreviewBridgeScript and rewriteCspForPreviewBridge', () => {
     expect(rewritten).toContain(`script-src 'self' '${scriptHash}'`);
   });
 
-  it('installs capture ahead of application scripts but keeps leading metas first', () => {
+  it('installs capture ahead of application scripts but keeps charset before capture and meta CSP after it', () => {
     const { html } = injectPreviewBridgeScript(
-      '<!doctype html><html><head><meta name="viewport" content="width=device-width" /><meta charset="utf-8" /><script src="/app.js"></script></head><body></body></html>',
+      '<!doctype html><html><head><meta name="viewport" content="width=device-width" /><meta charset="utf-8" /><meta http-equiv="Content-Security-Policy" content="script-src &apos;self&apos;"><script src="/app.js"></script></head><body></body></html>',
       'http://127.0.0.1:49152',
       'nonce-123',
     );
@@ -228,6 +229,7 @@ describe('injectPreviewBridgeScript and rewriteCspForPreviewBridge', () => {
     // The bridge script is ~10 kB, and parsers ignore a charset meta pushed
     // past the first 1024 bytes.
     expect(html.indexOf('charset')).toBeLessThan(bridge);
+    expect(bridge).toBeLessThan(html.indexOf('Content-Security-Policy'));
   });
 
   it('authorizes the bridge hash in script-src-elem, which overrides script-src', () => {

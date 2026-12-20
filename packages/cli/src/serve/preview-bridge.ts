@@ -166,7 +166,7 @@ export function buildPreviewBridgeScript(
 
   const clip = (value, max) => {
     const str = String(value ?? '').trim();
-    return str.length > max ? str.slice(0, max - 1) + '…' : str;
+    return str.length > max ? str.slice(0, max - 1) + '\\u2026' : str;
   };
 
   const formatArg = (arg) => {
@@ -276,9 +276,10 @@ export function buildPreviewBridgeScript(
   const redactNode = (node) => {
     const type = (node.getAttribute('type') || '').toLowerCase();
     if (type !== 'password' && type !== 'hidden' && !node.hasAttribute('data-sensitive')) return;
-    if (node.hasAttribute('value')) node.setAttribute('value', REDACTED);
-    for (const attr of ['aria-label', 'title']) {
-      if (node.hasAttribute(attr)) node.setAttribute(attr, REDACTED);
+    for (const attr of node.getAttributeNames()) {
+      if (attr.startsWith('data-') || ['value', 'aria-label', 'title'].includes(attr)) {
+        node.setAttribute(attr, REDACTED);
+      }
     }
     // Unconditional: a marked container of ordinary inputs has empty
     // textContent, and those inputs keep their values unless the subtree goes.
@@ -440,9 +441,18 @@ export function injectPreviewBridgeScript(
     /<head\b[^>]*>(\s*<meta[^>]*>)*/i.exec(html) ??
     /(?=<\/head>)/i.exec(html) ??
     /<body\b[^>]*>/i.exec(html);
-  const offset = insertion
-    ? insertion.index + insertion[0].length
-    : html.length;
+  let offset = insertion ? insertion.index + insertion[0].length : html.length;
+  // A meta policy only applies to subsequent elements. Keep it intact for
+  // the app, and keep any charset declaration within the first 1024 bytes.
+  if (insertion) {
+    const leading = insertion[0];
+    const policy = leading.search(
+      /<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy\b/i,
+    );
+    if (policy >= 0 && !/charset\s*=/i.test(leading.slice(policy))) {
+      offset = insertion.index + policy;
+    }
+  }
   return { html: html.slice(0, offset) + tag + html.slice(offset), scriptHash };
 }
 
