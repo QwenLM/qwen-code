@@ -112,6 +112,14 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     expect(source['repositoryRelative']).toBe('.');
     expect(source['offset']).toBe('.');
     expect(source['branches']).toContain('main');
+    const localMainSource = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-source',
+      cwdRelative: '.',
+      baseRef: 'main',
+      preferRemoteRef: false,
+    });
+    expect(localMainSource['commit']).toBe(source['commit']);
 
     // Prepare 3 isolated worktrees concurrently on the same SSH repository
     const ids = ['wt_a', 'wt_b', 'wt_c'];
@@ -332,6 +340,7 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     git(seedClone, ['add', 'app.txt']);
     git(seedClone, ['commit', '-m', 'v1']);
     git(seedClone, ['push', '-u', 'origin', 'main']);
+    git(bareUpstream, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
     git(seedClone, ['checkout', '-b', 'release']);
     git(seedClone, ['push', '-u', 'origin', 'release']);
     git(seedClone, ['checkout', 'main']);
@@ -473,6 +482,68 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
         preferRemoteRef: true,
       }),
     ).rejects.toMatchObject({ code: 'worktree_base_ref_not_found' });
+
+    // 6. Renamed upstream default branch (main -> trunk) must refresh origin/HEAD
+    git(seedClone, ['checkout', '-b', 'trunk']);
+    await fs.writeFile(path.join(seedClone, 'app.txt'), 'v3-trunk\n', 'utf8');
+    git(seedClone, ['commit', '-am', 'trunk v3']);
+    git(seedClone, ['push', '-u', 'origin', 'trunk']);
+    const trunkV3 = git(seedClone, ['rev-parse', 'HEAD']);
+    git(bareUpstream, ['symbolic-ref', 'HEAD', 'refs/heads/trunk']);
+    git(seedClone, ['push', 'origin', ':main']);
+    const fetchedRenamed = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'mirror-fetch',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+      repoUrl: bareUpstream,
+    });
+    expect(fetchedRenamed['headCommit']).toBe(trunkV3);
+    const sourceRenamed = await executeSshBootstrap({
+      ...mirrorRequest,
+      operation: 'worktree-source',
+      preferRemoteRef: true,
+    });
+    expect(sourceRenamed['commit']).toBe(trunkV3);
+    const planTrunk = {
+      worktreeId: 'wt_trunk',
+      worktreeRoot: '.qwen-managed-worktrees/wt_trunk',
+      cwdRelative: '.qwen-managed-worktrees/wt_trunk',
+      repositoryRelative: sourceRenamed['repositoryRelative'],
+      sourceOffset: sourceRenamed['offset'],
+      commonDirectory: sourceRenamed['commonDirectory'],
+      commonIdentity: sourceRenamed['commonIdentity'],
+      baseCommit: trunkV3,
+      branch: 'worktree-managed-wt_trunk',
+    };
+    const preparedTrunk = await executeSshBootstrap({
+      ...mirrorRequest,
+      operation: 'worktree-prepare',
+      plan: planTrunk,
+    });
+    const trunkTarget = preparedTrunk['target'] as {
+      canonicalPath: string;
+    };
+    expect(
+      await fs.readFile(
+        path.join(trunkTarget.canonicalPath, 'app.txt'),
+        'utf8',
+      ),
+    ).toBe('v3-trunk\n');
+
+    // Deliberately dropping origin/HEAD rejects default-branch resolution
+    git(mirrorDir, ['symbolic-ref', '-d', 'refs/remotes/origin/HEAD']);
+    await expect(
+      executeSshBootstrap({
+        ...mirrorRequest,
+        operation: 'worktree-source',
+        preferRemoteRef: true,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_remote_default_unresolved' });
   });
 
   it('fetches other remote branches from an existing single-branch clone (P2)', async () => {
@@ -491,6 +562,7 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     git(seedClone, ['add', 'app.txt']);
     git(seedClone, ['commit', '-m', 'main v1']);
     git(seedClone, ['push', '-u', 'origin', 'main']);
+    git(bareUpstream, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
     git(seedClone, ['checkout', '-b', 'release']);
     await fs.writeFile(path.join(seedClone, 'app.txt'), 'release-v1\n', 'utf8');
     git(seedClone, ['commit', '-am', 'release v1']);

@@ -511,6 +511,16 @@ class SshConnectionManagerTest {
             assertFalse(failure.isRetryable());
             assertFalse(failure.getMessage().contains("secret"));
         }
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"),
+                (command, input, timeout) -> input.length == 0 ? success()
+                        : new HostCommandRunner.Result(0, JsonCodec.encode(Map.of("protocolVersion", 1, "ok", false,
+                                "error", Map.of("code", "worktree_base_ref_not_found", "message", "missing", "retryable", false)))))) {
+            RuntimeBrokerException failure = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, Map.of("operation", "worktree-source")));
+            assertEquals("worktree_base_ref_not_found", failure.getCode());
+            assertFalse(failure.isRetryable());
+            assertTrue(failure.getMessage().contains("could not be completed"));
+        }
     }
 
     @Test

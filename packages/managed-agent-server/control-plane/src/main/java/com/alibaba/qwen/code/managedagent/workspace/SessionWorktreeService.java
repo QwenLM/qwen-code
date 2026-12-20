@@ -158,6 +158,7 @@ public class SessionWorktreeService {
         String placementNodeId = null;
         int placementMaxSessions = 0;
         int placementMaxTurns = 0;
+        boolean mirrorSyncEnabled = false;
         if (placement != null && selection != null) {
             var placed = placement.placeForWorktree(tenant, actor, selection, request.baseRef());
             effective = placed.selection();
@@ -165,6 +166,7 @@ public class SessionWorktreeService {
             placementNodeId = placed.nodeId();
             placementMaxSessions = placed.maxSessions();
             placementMaxTurns = placed.maxTurns();
+            mirrorSyncEnabled = placed.mirrorSyncEnabled();
         }
         var source = store.source(tenant, actor, effective);
         try {
@@ -176,7 +178,7 @@ public class SessionWorktreeService {
                     throw SessionWorktreeOperations.error("worktree_unsupported",
                             "Session worktrees require a supported SSH Runtime.");
                 }
-                located = sshWorktrees().source(binding, request.baseRef(), poolWorkspaceId != null);
+                located = sshWorktrees().source(binding, request.baseRef(), mirrorSyncEnabled);
                 rootIdentity = source.rootIdentity();
             } else {
                 if (!localEnabled()) {

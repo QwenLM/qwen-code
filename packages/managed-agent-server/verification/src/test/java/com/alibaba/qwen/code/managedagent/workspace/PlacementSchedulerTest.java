@@ -283,6 +283,9 @@ class PlacementSchedulerTest {
         assertThat(placed.selection().workspaceId()).isEqualTo("ws-build-01");
         assertThat(placed.maxSessions()).isEqualTo(2);
         assertThat(placed.maxTurns()).isEqualTo(2);
+        assertThat(placed.mirrorSyncEnabled()).isTrue();
+        assertThat(connections.mirrorFetchRequests).isNotEmpty();
+        assertThat(connections.mirrorFetchRequests.getLast()).doesNotContainKey("baseRef");
         assertThat(connections.fetchCalls).isGreaterThan(callsBefore);
         assertThat(poolStore.find(TENANT, POOL_WS, "build-01").orElseThrow().mirrorState())
                 .isEqualTo(WorkspacePoolStore.MIRROR_READY);
@@ -314,6 +317,37 @@ class PlacementSchedulerTest {
                 .isEqualTo(build01Fetches);
         assertThat(poolStore.find(TENANT, POOL_WS, "build-01").orElseThrow().mirrorState())
                 .isEqualTo(WorkspacePoolStore.MIRROR_SYNC_FAILED);
+    }
+
+    @Test
+    void missingBranchDoesNotFailMirrorAndLocalMembersDisableRemoteDefaultResolution() {
+        scheduler.configureLimits(
+                PlacementScheduler.DEFAULT_MIN_FREE_MEM_BYTES,
+                PlacementScheduler.DEFAULT_MIN_FREE_DISK_BYTES,
+                PlacementScheduler.DEFAULT_PROBE_FRESHNESS_MS,
+                0L,
+                2,
+                2);
+        var placed = scheduler.placeForWorktree(
+                TENANT, ACTOR, new WorkspaceSelection(POOL_WS, "."), "missing-branch");
+        assertThat(placed.selection().workspaceId()).isEqualTo("ws-build-01");
+        assertThat(placed.mirrorSyncEnabled()).isTrue();
+        assertThat(connections.mirrorFetchRequests).isNotEmpty();
+        assertThat(connections.mirrorFetchRequests.getLast()).doesNotContainKey("baseRef");
+        assertThat(poolStore.find(TENANT, POOL_WS, "build-01").orElseThrow().mirrorState())
+                .isEqualTo(WorkspacePoolStore.MIRROR_READY);
+        assertThat(scheduler.resolveForWorktree(
+                TENANT, ACTOR, new WorkspaceSelection(POOL_WS, "."), "main").workspaceId())
+                .isEqualTo("ws-build-01");
+
+        sshService.updateNode(TENANT, ACTOR, new ComputeNodeRegistry.UpdateCommand(
+                "build-01", null, ComputeNodeStore.STATUS_DRAINING, null, null, null, null));
+        sshService.updateNode(TENANT, ACTOR, new ComputeNodeRegistry.UpdateCommand(
+                "build-02", null, ComputeNodeStore.STATUS_DRAINING, null, null, null, null));
+        var localPlaced = scheduler.placeForWorktree(
+                TENANT, ACTOR, new WorkspaceSelection(POOL_WS, "."), "main");
+        assertThat(localPlaced.selection().workspaceId()).isEqualTo("ws-local");
+        assertThat(localPlaced.mirrorSyncEnabled()).isFalse();
     }
 
     @Test
@@ -403,6 +437,7 @@ class PlacementSchedulerTest {
         final Map<String, RuntimeException> failingNodes = new ConcurrentHashMap<>();
         final List<String> ops = new ArrayList<>();
         final Map<String, Integer> fetchCallsByNode = new LinkedHashMap<>();
+        final List<Map<String, Object>> mirrorFetchRequests = new ArrayList<>();
         int fetchCalls;
         RuntimeException fetchFailure;
 
@@ -433,6 +468,7 @@ class PlacementSchedulerTest {
             if ("mirror-fetch".equals(op)) {
                 fetchCalls += 1;
                 fetchCallsByNode.merge(node.nodeId(), 1, Integer::sum);
+                mirrorFetchRequests.add(new LinkedHashMap<>(request));
                 return Map.of("fetched", true);
             }
             return Map.of();

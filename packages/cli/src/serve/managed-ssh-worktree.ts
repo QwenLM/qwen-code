@@ -350,6 +350,80 @@ function cleanBaseRef(baseRef: string): string {
     .replace(/^refs\/heads\//, '');
 }
 
+async function resolveOriginHeadCommit(repoTop: string): Promise<string> {
+  let originHead: string;
+  try {
+    originHead = await runGit(repoTop, [
+      'symbolic-ref',
+      '--quiet',
+      '--short',
+      'refs/remotes/origin/HEAD',
+    ]);
+  } catch {
+    throw new SshWorktreeError(
+      'worktree_remote_default_unresolved',
+      'Remote default branch could not be determined.',
+    );
+  }
+  if (!originHead.startsWith('origin/')) {
+    throw new SshWorktreeError(
+      'worktree_remote_default_unresolved',
+      'Remote default branch could not be determined.',
+    );
+  }
+  try {
+    return await runGit(repoTop, [
+      'rev-parse',
+      '--verify',
+      `${originHead}^{commit}`,
+    ]);
+  } catch {
+    throw new SshWorktreeError(
+      'worktree_remote_default_unresolved',
+      `Remote default branch is unavailable: ${originHead}`,
+    );
+  }
+}
+
+async function refreshRemoteDefaultBranch(repoTop: string): Promise<string> {
+  let output: string;
+  try {
+    output = await runGit(repoTop, ['ls-remote', '--symref', 'origin', 'HEAD']);
+  } catch {
+    throw new SshWorktreeError(
+      'worktree_remote_default_unresolved',
+      'Could not query the remote default branch.',
+    );
+  }
+  const match = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(output);
+  if (!match) {
+    throw new SshWorktreeError(
+      'worktree_remote_default_unresolved',
+      'Remote default branch could not be determined.',
+    );
+  }
+  const branch = match[1]!;
+  let commit: string;
+  try {
+    commit = await runGit(repoTop, [
+      'rev-parse',
+      '--verify',
+      `refs/remotes/origin/${branch}^{commit}`,
+    ]);
+  } catch {
+    throw new SshWorktreeError(
+      'worktree_remote_default_unresolved',
+      `Remote default branch was not fetched: ${branch}`,
+    );
+  }
+  await runGit(repoTop, [
+    'symbolic-ref',
+    'refs/remotes/origin/HEAD',
+    `refs/remotes/origin/${branch}`,
+  ]).catch(() => {});
+  return commit;
+}
+
 async function resolveSourceCommit(
   repoTop: string,
   baseRef: string | undefined,
@@ -362,42 +436,8 @@ async function resolveSourceCommit(
         '--verify',
         `refs/remotes/origin/${cleanBaseRef(baseRef)}^{commit}`,
       ]);
-    } else {
-      const originHead = await runGit(repoTop, [
-        'symbolic-ref',
-        '--quiet',
-        '--short',
-        'refs/remotes/origin/HEAD',
-      ]).catch(() => '');
-      if (originHead) {
-        try {
-          return await runGit(repoTop, [
-            'rev-parse',
-            '--verify',
-            `${originHead}^{commit}`,
-          ]);
-        } catch {
-          // Fall through to the local branch's remote-tracking ref.
-        }
-      }
-      const current = await runGit(repoTop, [
-        'symbolic-ref',
-        '--quiet',
-        '--short',
-        'HEAD',
-      ]).catch(() => '');
-      if (current) {
-        try {
-          return await runGit(repoTop, [
-            'rev-parse',
-            '--verify',
-            `refs/remotes/origin/${current}^{commit}`,
-          ]);
-        } catch {
-          // Fall through to HEAD.
-        }
-      }
     }
+    return resolveOriginHeadCommit(repoTop);
   }
   return runGit(repoTop, [
     'rev-parse',
@@ -502,6 +542,7 @@ export async function executeSshWorktreeOperation(
       'origin',
       '+refs/heads/*:refs/remotes/origin/*',
     ]);
+    const defaultHeadCommit = await refreshRemoteDefaultBranch(repoTop);
     if (cleanRef) {
       let headCommit: string;
       try {
@@ -518,12 +559,7 @@ export async function executeSshWorktreeOperation(
       }
       return { fetched: true, headCommit };
     }
-    const headCommit = await resolveSourceCommit(
-      repoTop,
-      undefined,
-      true,
-    ).catch(() => runGit(repoTop, ['rev-parse', 'HEAD']));
-    return { fetched: true, headCommit };
+    return { fetched: true, headCommit: defaultHeadCommit };
   }
 
   if (operation === 'worktree-current-branch') {
@@ -565,7 +601,13 @@ export async function executeSshWorktreeOperation(
     let commit: string;
     try {
       commit = await resolveSourceCommit(repoTop, baseRef, preferRemoteRef);
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof SshWorktreeError &&
+        error.code === 'worktree_remote_default_unresolved'
+      ) {
+        throw error;
+      }
       throw new SshWorktreeError(
         baseRef ? 'worktree_base_ref_not_found' : 'worktree_unborn_head',
         baseRef
@@ -739,6 +781,7 @@ export async function executeSshMirrorEnsure(
       'origin',
       '+refs/heads/*:refs/remotes/origin/*',
     ]);
+    await refreshRemoteDefaultBranch(mirrorPath);
   }
   const canonicalPath = await fs.realpath(mirrorPath);
   const headCommit = await runGit(canonicalPath, ['rev-parse', 'HEAD']);

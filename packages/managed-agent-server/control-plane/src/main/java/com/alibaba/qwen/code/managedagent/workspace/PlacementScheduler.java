@@ -66,7 +66,8 @@ public class PlacementScheduler {
             String poolWorkspaceId,
             String nodeId,
             int maxSessions,
-            int maxTurns) { }
+            int maxTurns,
+            boolean mirrorSyncEnabled) { }
 
     private final WorkspacePoolStore poolStore;
     private final ComputeNodeStore nodeStore;
@@ -233,18 +234,21 @@ public class PlacementScheduler {
             WorkspaceSelection selection,
             String baseRef) {
         if (selection == null) {
-            return new WorktreePlacement(null, null, null, 0, 0);
+            return new WorktreePlacement(null, null, null, 0, 0, false);
         }
-        refreshUnreadyMirrors(tenantId, actorId, selection.workspaceId(), baseRef);
+        refreshUnreadyMirrors(tenantId, actorId, selection.workspaceId());
         Optional<PlacementDecision> decision = select(tenantId, actorId, selection.workspaceId());
         if (decision.isEmpty()) {
-            return new WorktreePlacement(selection, null, null, 0, 0);
+            return new WorktreePlacement(selection, null, null, 0, 0, false);
         }
         PlacementDecision chosen = decision.get();
         Member member = poolStore.find(tenantId, selection.workspaceId(), chosen.selectedNodeId()).orElse(null);
         if (member != null) {
-            refreshMirrorIfStale(tenantId, actorId, member, baseRef);
+            refreshMirrorIfStale(tenantId, actorId, member);
         }
+        boolean mirrorSyncEnabled = member != null
+                && !WorkspacePoolStore.LOCAL_NODE_ID.equals(member.nodeId())
+                && member.repoUrl() != null && !member.repoUrl().isBlank();
         CandidateEvaluation selected = chosen.candidates().stream()
                 .filter(eval -> chosen.selectedNodeId().equals(eval.nodeId())
                         && chosen.selectedWorkspaceId().equals(eval.memberWorkspaceId()))
@@ -254,10 +258,11 @@ public class PlacementScheduler {
                 selection.workspaceId(),
                 chosen.selectedNodeId(),
                 selected == null ? 0 : selected.maxSessions(),
-                selected == null ? 0 : selected.maxConcurrentTurns());
+                selected == null ? 0 : selected.maxConcurrentTurns(),
+                mirrorSyncEnabled);
     }
 
-    private void refreshUnreadyMirrors(String tenantId, String actorId, String poolWorkspaceId, String baseRef) {
+    private void refreshUnreadyMirrors(String tenantId, String actorId, String poolWorkspaceId) {
         List<Member> members = poolStore.list(tenantId, poolWorkspaceId);
         for (Member member : members) {
             if (WorkspacePoolStore.MIRROR_READY.equals(member.mirrorState())) {
@@ -271,14 +276,14 @@ public class PlacementScheduler {
                 continue;
             }
             try {
-                refreshMirrorIfStale(tenantId, actorId, member, baseRef);
+                refreshMirrorIfStale(tenantId, actorId, member);
             } catch (ManagedAgentException ignored) {
                 // A failed refresh leaves that member ineligible; other members may still serve.
             }
         }
     }
 
-    void refreshMirrorIfStale(String tenantId, String actorId, Member member, String baseRef) {
+    void refreshMirrorIfStale(String tenantId, String actorId, Member member) {
         if (member.repoUrl() == null || member.repoUrl().isBlank()) {
             return;
         }
@@ -306,9 +311,6 @@ public class PlacementScheduler {
                 grant.storageId(), ".", "default", 1);
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("repoUrl", member.repoUrl());
-        if (baseRef != null && !baseRef.isBlank()) {
-            payload.put("baseRef", baseRef);
-        }
         try {
             service.bootstrapWorktree(binding, "mirror-fetch", payload);
             poolStore.recordFetch(tenantId, member.poolWorkspaceId(), member.nodeId(),

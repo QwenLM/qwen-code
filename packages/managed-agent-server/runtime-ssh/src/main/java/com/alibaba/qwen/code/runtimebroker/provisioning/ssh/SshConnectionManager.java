@@ -170,7 +170,8 @@ public final class SshConnectionManager implements SshConnections {
         }
         if (Boolean.FALSE.equals(envelope.get("ok")) && envelope.size() == 3
                 && envelope.get("error") instanceof Map<?, ?> error
-                && error.get("code") instanceof String code && code.matches("ssh_runtime_[a-z_]{1,80}")
+                && error.get("code") instanceof String code
+                && code.matches("(ssh_runtime|worktree|mirror)_[a-z0-9_]{1,80}")
                 && error.get("retryable") instanceof Boolean retryable) {
             throw new RuntimeBrokerException(retryable ? 503 : 409, code,
                     "Remote Runtime operation could not be completed.", retryable);
