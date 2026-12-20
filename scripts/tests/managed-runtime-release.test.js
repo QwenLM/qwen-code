@@ -618,6 +618,27 @@ describe('Managed runtime publication gates', () => {
     expect(javadocStep['continue-on-error']).toBeUndefined();
   });
 
+  it('runs ManagedSurfaceCaptureTest in the PR fast tier (sdk-java.yml) on both self-hosted and hosted runners', () => {
+    const sdkWorkflow = parse(
+      fs.readFileSync(
+        path.join(root, '.github/workflows/sdk-java.yml'),
+        'utf8',
+      ),
+    );
+    for (const stepName of [
+      'Run Java SDK tests (self-hosted)',
+      'Run Runtime Broker state tests',
+    ]) {
+      const testStep = sdkWorkflow.jobs.test.steps.find(
+        (s) => s.name === stepName,
+      );
+      expect(testStep, stepName).toBeDefined();
+      expect(testStep.run).toMatch(
+        /if \[ "\$\{TIER\}" = "fast" \]; then[\s\S]*?-pl verification -am -Dtest=[^\s]*ManagedSurfaceCaptureTest[\s\S]*?else/,
+      );
+    }
+  });
+
   it('ships a single executable JAR and keeps the Central release plugins', () => {
     const pom = fs.readFileSync(
       path.join(root, 'packages/managed-agent-server/pom.xml'),
@@ -796,4 +817,72 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
       expect(result.stderr).toContain('mismatch');
     },
   );
+
+  describe('public download verification', () => {
+    const verify = workflow.jobs.publish.steps.find(
+      (item) => item.name === 'Verify both public download channels',
+    ).run;
+
+    it('retries transient missing responses with linear backoff until the asset is visible', () => {
+      executable('sleep', 'printf "%s\\n" "$*" >> sleep-calls');
+      executable(
+        'node',
+        'count=0; [ -f node-calls ] && count=$(cat node-calls); count=$((count + 1)); echo "$count" > node-calls; if [ "$count" -le 2 ]; then echo missing; else echo present; fi',
+      );
+      const result = run(verify, {
+        CLI_VERSION: '0.25.4',
+        OSS_PUBLIC_BASE_URL: 'https://example.com',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(fs.readFileSync(path.join(temporary, 'sleep-calls'), 'utf8')).toBe(
+        '5\n10\n',
+      );
+      expect(fs.readFileSync(path.join(temporary, 'node-calls'), 'utf8')).toBe(
+        '6\n',
+      );
+      expect(result.stderr).toContain(
+        'https://github.com/QwenLM/qwen-code/releases/download/v0.25.4/qwen-managed-agent-server-0.25.4.jar',
+      );
+    });
+
+    it('aborts immediately without retrying when public verification exits non-zero', () => {
+      executable('sleep', 'printf "%s\\n" "$*" >> sleep-calls');
+      executable('node', 'echo "byte mismatch" >&2; exit 1');
+      const result = run(verify, {
+        CLI_VERSION: '0.25.4',
+        OSS_PUBLIC_BASE_URL: 'https://example.com',
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('byte mismatch');
+      expect(fs.existsSync(path.join(temporary, 'sleep-calls'))).toBe(false);
+    });
+
+    it('aborts immediately without retrying on unexpected stdout states', () => {
+      executable('sleep', 'printf "%s\\n" "$*" >> sleep-calls');
+      executable('node', 'echo unexpected');
+      const result = run(verify, {
+        CLI_VERSION: '0.25.4',
+        OSS_PUBLIC_BASE_URL: 'https://example.com',
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("expected 'present', got 'unexpected'.");
+      expect(fs.existsSync(path.join(temporary, 'sleep-calls'))).toBe(false);
+    });
+
+    it('fails with the URL and state when an asset remains missing after all attempts', () => {
+      executable('sleep', 'printf "%s\\n" "$*" >> sleep-calls');
+      executable('node', 'echo missing');
+      const result = run(verify, {
+        CLI_VERSION: '0.25.4',
+        OSS_PUBLIC_BASE_URL: 'https://example.com',
+      });
+      expect(result.status).not.toBe(0);
+      expect(fs.readFileSync(path.join(temporary, 'sleep-calls'), 'utf8')).toBe(
+        '5\n10\n15\n20\n25\n',
+      );
+      expect(result.stderr).toContain(
+        "Public download verification failed for https://github.com/QwenLM/qwen-code/releases/download/v0.25.4/qwen-managed-agent-server-0.25.4.jar: expected 'present', got 'missing'.",
+      );
+    });
+  });
 });

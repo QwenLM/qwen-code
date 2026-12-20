@@ -208,7 +208,7 @@ describe('Managed server first-use download', () => {
         : new Response('', { status: 404 }),
     );
     await expect(install()).rejects.toThrow(
-      /not published yet.*HTTP 403.*HTTP 404.*QWEN_MANAGED_LOCAL_RUNTIME_DIR.*npm run dev:managed-local/,
+      /not published yet.*HTTP 403.*HTTP 404.*Retry shortly or upgrade to a newer CLI release.*for source checkouts.*QWEN_MANAGED_LOCAL_RUNTIME_DIR.*npm run dev:managed-local/,
     );
   });
 
@@ -240,7 +240,7 @@ describe('Managed server first-use download', () => {
       throw new TypeError('connect ECONNREFUSED');
     });
     await expect(install()).rejects.toThrow(
-      /not found on one mirror and another failed with a network error.*npm run dev:managed-local/,
+      /not found on one mirror and another failed with a network error.*upgrade to a newer CLI release.*for source checkouts.*npm run dev:managed-local/,
     );
   });
 
@@ -292,7 +292,7 @@ describe('Managed server first-use download', () => {
         : response(String(url)),
     );
     await expect(install()).rejects.toThrow(
-      /downloaded artifacts failed verification.*Server checksum mismatch.*QWEN_MANAGED_LOCAL_RUNTIME_DIR/,
+      /downloaded artifacts failed verification.*Server checksum mismatch.*upgrade to a newer CLI release.*for source checkouts.*QWEN_MANAGED_LOCAL_RUNTIME_DIR/,
     );
   });
 

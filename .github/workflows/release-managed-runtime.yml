@@ -322,7 +322,25 @@ jobs:
           jar="qwen-managed-agent-server-${CLI_VERSION}.jar"
           for base in "https://github.com/QwenLM/qwen-code/releases/download/${RELEASE_TAG}" "${OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"; do
             for asset in "${jar}" "${jar}.sha256"; do
-              [[ "$(node .qwen/managed-release-tools/scripts/managed-runtime-release.js --check-url "${base}/${asset}" --file "dist/managed-runtime/${asset}")" == 'present' ]]
+              state=''
+              for attempt in 1 2 3 4 5 6; do
+                state=$(node .qwen/managed-release-tools/scripts/managed-runtime-release.js --check-url "${base}/${asset}" --file "dist/managed-runtime/${asset}") || exit 1
+                if [[ "${state}" == 'present' ]]; then
+                  break
+                fi
+                if [[ "${state}" != 'missing' ]]; then
+                  echo "Public download verification failed for ${base}/${asset}: expected 'present', got '${state}'." >&2
+                  exit 1
+                fi
+                echo "Waiting for ${base}/${asset} (got '${state}', attempt ${attempt}/6)..." >&2
+                if (( attempt < 6 )); then
+                  sleep "$((5 * attempt))"
+                fi
+              done
+              if [[ "${state}" != 'present' ]]; then
+                echo "Public download verification failed for ${base}/${asset}: expected 'present', got '${state}'." >&2
+                exit 1
+              fi
             done
           done
 
