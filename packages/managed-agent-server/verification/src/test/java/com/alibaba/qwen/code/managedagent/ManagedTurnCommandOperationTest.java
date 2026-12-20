@@ -66,13 +66,13 @@ class ManagedTurnCommandOperationTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:turn-command-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setUp() {
         dataSource = dataSource();
-        ManagedSchema.initialize(dataSource);
         jdbc = new ManagedSchemaJdbcTemplate(dataSource);
         clock = new Clock() {
             @Override

@@ -157,6 +157,50 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
         route: 'POST /autofix-pr/watches',
       });
     }
+    for (const path of [
+      '/autofix-pr/fleet',
+      '/AUTOFIX-PR/FLEET',
+      '/autofix-pr/fleet/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('GET', path))).toEqual({
+        route: 'GET /autofix-pr/fleet',
+      });
+    }
+    for (const path of [
+      '/autofix-pr/watch-diagnostics',
+      '/AUTOFIX-PR/WATCH-DIAGNOSTICS',
+      '/autofix-pr/watch-diagnostics/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('GET', path))).toEqual({
+        route: 'GET /autofix-pr/watch-diagnostics',
+      });
+    }
+    for (const path of [
+      '/autofix-pr/fleet/pause',
+      '/AUTOFIX-PR/FLEET/PAUSE',
+      '/autofix-pr/fleet/pause/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/pause',
+      });
+    }
+    for (const path of [
+      '/autofix-pr/fleet/resume',
+      '/autofix-pr/fleet/resume/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/resume',
+      });
+    }
+    for (const path of [
+      '/autofix-pr/fleet/audit',
+      '/AUTOFIX-PR/FLEET/AUDIT',
+      '/autofix-pr/fleet/audit/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('POST', path))).toEqual({
+        route: 'POST /autofix-pr/fleet/audit',
+      });
+    }
   });
 
   it('includes deferred runtime wait in the request span', () => {
@@ -557,6 +601,37 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       }),
       expect.any(Function),
     );
+  });
+
+  it('attributes workspace bookmark mutations to the target workspace and decoded session', () => {
+    for (const [method, route] of [
+      ['PUT', 'PUT /workspaces/:workspace/session/:id/bookmarks/:turnId'],
+      ['DELETE', 'DELETE /workspaces/:workspace/session/:id/bookmarks/:turnId'],
+    ] as const) {
+      const req = mockReq(
+        method,
+        '/workspaces/ws-secondary/session/session%2F1/bookmarks/turn-1',
+      );
+      expect(resolveDaemonTelemetryRoute(req)).toEqual({
+        route,
+        sessionId: 'session/1',
+      });
+
+      const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
+      const res = mockRes(200);
+      mw(req, res, vi.fn() as unknown as NextFunction);
+      res.emit('finish');
+
+      expect(coreMocks.withDaemonRequestSpan).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method,
+          route,
+          sessionId: 'session/1',
+          workspaceHash: 'hash:/workspace/secondary',
+        }),
+        expect.any(Function),
+      );
+    }
   });
 
   it('attributes Hook-page reads to a stable workspace route and decoded session', () => {
@@ -1323,20 +1398,20 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
 describe('legacy session telemetry route catalog', () => {
   // MCP App calls, attachment uploads, the batch live-state snapshot, Mod rows,
   // restart recovery snapshots, shell runtime, worktree, message group,
-  // streaming search, title suggestion, chapter titles, and Generated UI state
-  // and retirement routes resolve ownership in the handler, preserving two
-  // pre-resolved routes.
-  it('contains 103 unique routes with the audited 101/2 attribution split', () => {
+  // streaming search, title suggestion, chapter titles, turn bookmarks, and
+  // Generated UI state and retirement routes resolve ownership in the handler,
+  // preserving two pre-resolved routes.
+  it('contains 110 unique routes with the audited 108/2 attribution split', () => {
     const keys = legacySessionTelemetryRoutes.map(
       ({ method, path }) => `${method} ${path}`,
     );
-    expect(keys).toHaveLength(103);
-    expect(new Set(keys).size).toBe(103);
+    expect(keys).toHaveLength(110);
+    expect(new Set(keys).size).toBe(110);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'handler_resolved',
       ),
-    ).toHaveLength(101);
+    ).toHaveLength(108);
     expect(
       legacySessionTelemetryRoutes.filter(
         ({ attribution }) => attribution === 'pre_resolved',
@@ -1720,17 +1795,99 @@ describe('Hosted Harness telemetry routes', () => {
       'POST /side-queries/:id/cancel',
       undefined,
     ],
+    ['GET', '/daemon/cleanup', 'GET /daemon/cleanup', undefined],
+    ['POST', '/daemon/cleanup', 'POST /daemon/cleanup', undefined],
+    [
+      'GET',
+      '/daemon/storage/inventory',
+      'GET /daemon/storage/inventory',
+      undefined,
+    ],
     [
       'POST',
       '/internal/hosted-harness/v1/instance:drain',
       'POST /internal/hosted-harness/v1/instance:drain',
       undefined,
     ],
+    [
+      'PATCH',
+      '/workspace/hooks/state',
+      'PATCH /workspace/hooks/state',
+      undefined,
+    ],
+    [
+      'PATCH',
+      '/workspaces/ws/hooks/state',
+      'PATCH /workspace/hooks/state',
+      undefined,
+    ],
+    ['DELETE', '/workspace/hooks', 'DELETE /workspace/hooks', undefined],
+    ['DELETE', '/workspaces/ws/hooks', 'DELETE /workspace/hooks', undefined],
     ['DELETE', '/workspace/settings', 'DELETE /workspace/settings', undefined],
     [
       'DELETE',
       '/workspaces/secondary/settings',
       'DELETE /workspace/settings',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/prepare',
+      'POST /internal/hosted-harness/v1/managed-packages/prepare',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/inspect',
+      'POST /internal/hosted-harness/v1/managed-packages/inspect',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/preview',
+      'POST /internal/hosted-harness/v1/managed-packages/preview',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/linked/prepare',
+      'POST /internal/hosted-harness/v1/managed-packages/linked/prepare',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/linked/inspect',
+      'POST /internal/hosted-harness/v1/managed-packages/linked/inspect',
+      undefined,
+    ],
+    [
+      'POST',
+      '/internal/hosted-harness/v1/managed-packages/linked/preview',
+      'POST /internal/hosted-harness/v1/managed-packages/linked/preview',
+      undefined,
+    ],
+    [
+      'GET',
+      '/internal/hosted-harness/v1/managed-packages/prep-1/archive',
+      'GET /internal/hosted-harness/v1/managed-packages/:id/archive',
+      undefined,
+    ],
+    [
+      'DELETE',
+      '/internal/hosted-harness/v1/managed-packages/prep-1',
+      'DELETE /internal/hosted-harness/v1/managed-packages/:id',
+      undefined,
+    ],
+    [
+      'POST',
+      '/workspaces/ws-1/managed-packages/prepare',
+      'POST /workspaces/:workspace/managed-packages/prepare',
+      undefined,
+    ],
+    [
+      'GET',
+      '/workspaces/ws-1/managed-packages/prep-1/archive',
+      'GET /workspaces/:workspace/managed-packages/:id/archive',
       undefined,
     ],
   ])(

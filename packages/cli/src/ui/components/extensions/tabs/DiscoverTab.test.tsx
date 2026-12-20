@@ -35,11 +35,9 @@ vi.mock('../../shared/RadioButtonSelect.js', () => ({
   RadioButtonSelect: mockRadioButtonSelect,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return { ...actual, parseInstallSource: mockParseInstallSource };
-});
+vi.mock('@qwen-code/qwen-code-core/extension/marketplace.js', () => ({
+  parseInstallSource: mockParseInstallSource,
+}));
 
 interface SelectProps<T> {
   onSelect: (value: T) => void;

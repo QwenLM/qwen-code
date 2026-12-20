@@ -5,6 +5,7 @@
  */
 
 import { composeAbortSignals, isRecord } from './acpTransportUtils.js';
+import { discardResponseBody } from './client-utils.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import {
   DaemonTransportClosedError,
@@ -14,6 +15,11 @@ import { parseNamedSseStream } from './sse.js';
 import type { DaemonEvent } from './types.js';
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
+const UNSUBSCRIBE_TIMEOUT_MS = 5_000;
+const UNSUBSCRIBE_BACKOFF_MS = [250, 1_000];
+const MAX_CONCURRENT_UNSUBSCRIBE_RETRIES = 4;
+// Serve admits at most 64 logical subscriptions on one stream.
+const MAX_QUEUED_UNSUBSCRIBE_RETRIES = 64;
 const DEFAULT_MAX_QUEUED = 256;
 const SSE_STREAM_ID_RE = /^[a-z0-9-]{1,64}$/i;
 const MUX_PATH = '/events/multiplex';
@@ -51,6 +57,7 @@ interface MuxStream {
   readonly token: string;
   readonly ctrl: AbortController;
   readonly subs: Map<string, MuxSub>;
+  readonly retryUnsubscribe: ReturnType<typeof createUnsubscribeRetryQueue>;
   pendingPosts: number;
   closed: boolean;
   cancelled?: boolean;
@@ -82,6 +89,64 @@ function nextSubId(): string {
 
 function unref(t: ReturnType<typeof setTimeout>): void {
   (t as { unref?: () => void }).unref?.();
+}
+
+/** A burst of rejected DELETEs must not re-saturate the transport on retry. */
+function createUnsubscribeRetryQueue(signal: AbortSignal) {
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+  const ready: Array<() => Promise<void>> = [];
+  let active = 0;
+
+  signal.addEventListener(
+    'abort',
+    () => {
+      for (const timer of timers) clearTimeout(timer);
+      timers.clear();
+      ready.length = 0;
+    },
+    { once: true },
+  );
+
+  function drain() {
+    while (active < MAX_CONCURRENT_UNSUBSCRIBE_RETRIES && ready.length) {
+      const retry = ready.shift()!;
+      active++;
+      void retry().finally(() => {
+        active--;
+        drain();
+      });
+    }
+  }
+
+  return (delayMs: number, retry: () => Promise<void>) => {
+    if (
+      signal.aborted ||
+      timers.size + ready.length >= MAX_QUEUED_UNSUBSCRIBE_RETRIES
+    )
+      return;
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      ready.push(retry);
+      drain();
+    }, delayMs);
+    timers.add(timer);
+    unref(timer);
+  };
+}
+
+function unsubscribeRetryDelay(
+  res: Response,
+  backoffMs: number,
+): number | undefined {
+  if (![408, 429, 500, 502, 503, 504].includes(res.status)) return undefined;
+  const value = res.headers.get('retry-after')?.trim();
+  if (!value) return backoffMs;
+  const delay = /^\d+(?:\.\d+)?$/.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - Date.now();
+  // Skip a long server-directed wait instead of retrying before Retry-After.
+  if (delay > UNSUBSCRIBE_TIMEOUT_MS) return undefined;
+  return Number.isFinite(delay) ? Math.max(delay, backoffMs) : backoffMs;
 }
 
 export function startConnectTimer(
@@ -126,11 +191,7 @@ export async function assertEventStream(
 ): Promise<ReadableStream<Uint8Array>> {
   const ct = res.headers.get('content-type') ?? '';
   if (!ct.toLowerCase().includes('text/event-stream')) {
-    try {
-      await res.body?.cancel();
-    } catch {
-      /* ignore */
-    }
+    await discardResponseBody(res);
     throw new DaemonHttpError(
       res.status,
       ct,
@@ -212,15 +273,40 @@ export function createRestSseMultiplexer(
   /** Drop a local subscription and best-effort detach it server-side. */
   const drop = (s: MuxStream, subId: string) => {
     s.subs.delete(subId);
-    unsub(s, subId);
+    void unsub(s, subId);
   };
 
-  const unsub = (s: MuxStream, subId: string) => {
+  const unsub = async (s: MuxStream, subId: string, attempt = 0) => {
     if (s.closed) return;
-    void fetchFn(`${subBaseUrl(s)}/${encodeURIComponent(subId)}`, {
-      method: 'DELETE',
-      headers: authHeaders({ [MUX_TOKEN_HEADER]: s.token }),
-    }).catch(() => {});
+    // The first DELETE can race stream teardown. Only retries belong to the
+    // live stream, and none of the attempts inherit the caller's abort.
+    const ctrl = new AbortController();
+    const abortRetry = () => ctrl.abort();
+    if (attempt > 0)
+      s.ctrl.signal.addEventListener('abort', abortRetry, { once: true });
+    const timer = startConnectTimer(ctrl, UNSUBSCRIBE_TIMEOUT_MS);
+    let delay: number | undefined = UNSUBSCRIBE_BACKOFF_MS[attempt];
+    try {
+      const res = await fetchFn(
+        `${subBaseUrl(s)}/${encodeURIComponent(subId)}`,
+        {
+          method: 'DELETE',
+          headers: authHeaders({ [MUX_TOKEN_HEADER]: s.token }),
+          signal: ctrl.signal,
+        },
+      );
+      if (delay !== undefined) delay = unsubscribeRetryDelay(res, delay);
+      // A slow body cancellation must not permanently occupy a retry slot.
+      await raceAbort(discardResponseBody(res), ctrl.signal);
+    } catch (error) {
+      if (error instanceof DaemonTransportClosedError) return;
+    } finally {
+      clearTimeout(timer);
+      if (attempt > 0) s.ctrl.signal.removeEventListener('abort', abortRetry);
+    }
+    if (delay !== undefined) {
+      s.retryUnsubscribe(delay, () => unsub(s, subId, attempt + 1));
+    }
   };
 
   const closeStream = (cancelled = false) => {
@@ -231,7 +317,7 @@ export function createRestSseMultiplexer(
     stream = undefined;
     if (s && !s.closed) {
       if (s.pendingPosts > 0) {
-        for (const id of s.subs.keys()) unsub(s, id);
+        for (const id of s.subs.keys()) void unsub(s, id);
       }
       // Idle cleanup after source_complete must not suppress buffered events.
       s.cancelled = cancelled;
@@ -284,7 +370,7 @@ export function createRestSseMultiplexer(
             wakeSub(sub);
             continue;
           }
-          unsub(s, subId);
+          void unsub(s, subId);
           finishSub(sub, new Error('Session event queue overflow'));
         } else if (type !== 'mux_subscription_closed') {
           continue;
@@ -382,6 +468,7 @@ export function createRestSseMultiplexer(
         token: tok,
         ctrl,
         subs: new Map(),
+        retryUnsubscribe: createUnsubscribeRetryQueue(ctrl.signal),
         pendingPosts: 0,
         closed: false,
       };
@@ -524,6 +611,10 @@ export function createRestSseMultiplexer(
             drop(s, subId);
             if (s.cancelled) return;
             if (s.closed && attempt === 0 && !joinSignal.aborted) continue;
+            // A proxy can allow the stream GET but block the token-bearing POST.
+            if (!postSignal.aborted && e instanceof TypeError) {
+              throw new SseMultiplexUnavailableError();
+            }
             throw e;
           }
 
@@ -609,7 +700,7 @@ export function createRestSseMultiplexer(
       if (isIdle(s) && isPageHidden()) {
         closeStream();
       } else {
-        if (stillOpen) unsub(s, sub.id);
+        if (stillOpen) void unsub(s, sub.id);
         scheduleIdle(s);
       }
     }

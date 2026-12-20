@@ -264,6 +264,7 @@ export const MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS = Object.freeze([
   'dingtalk',
   'github',
   'wecom',
+  'feishu',
 ] as const);
 
 /**
@@ -692,11 +693,16 @@ export function boundedString(
   return value;
 }
 
+const PRINTABLE_ASCII = /^[\x20-\x7e]*$/;
+
 export function assertManagedSessionStableId(
   value: ManagedSessionJsonValue | undefined,
   label: string,
 ): string {
   const id = boundedString(value, label, MANAGED_SESSION_LIMITS.maxIdBytes);
+  // ASCII left after the control-character check is printable, and such text
+  // is valid UTF-8 already in NFC.
+  if (PRINTABLE_ASCII.test(id)) return id;
   if (Buffer.from(id, 'utf8').toString('utf8') !== id) {
     fail(`${label} must be valid UTF-8 text.`);
   }
@@ -2056,15 +2062,33 @@ export function managedSessionEventsDigest(
 }
 
 /**
- * `managedSessionEventsDigest` for events a journal reader decoded from record
- * text. They hold only values `JSON.parse` built, and the only objects they
- * share are interned session keys and subjects with nothing shared inside, so
- * the walk that bounds non-JSON values and shared expansion is skipped.
+ * `managedSessionEventsDigest` for events the record parser built, so the walk
+ * that bounds non-JSON values and shared expansion is skipped. Events a
+ * journal reader decoded hold only values `JSON.parse` built and share only
+ * interned session keys and subjects with nothing shared inside. The
+ * authority's own events were walked when it parsed them, and a commit checks
+ * their exact encoded size before digesting them.
  */
-export function decodedManagedSessionEventsDigest(
+export function parsedManagedSessionEventsDigest(
   events: readonly ManagedSessionEvent[],
 ): string {
   return eventsDigest(events, false);
+}
+
+/**
+ * `managedToolDigest` of a commit marker the record parser built. Both
+ * canonical forms sort its keys the same way and write its strings, safe
+ * integers and null alike. Its bounded fields keep it far below the commit
+ * marker size cap, so the tool form's checks have nothing to find.
+ */
+export function parsedManagedSessionCommitDigest(
+  marker: ManagedSessionCommitMarker,
+): string {
+  return createHash('sha256')
+    .update(
+      canonicalManagedSessionJson(marker as unknown as ManagedSessionJsonValue),
+    )
+    .digest('hex');
 }
 
 function eventsDigest(

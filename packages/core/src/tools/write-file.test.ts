@@ -442,8 +442,10 @@ describe('WriteFileTool', () => {
       process.env['QWEN_CODE_MEMORY_LOCAL'] = '1';
       clearAutoMemoryRootCache();
       try {
+        const validTopic =
+          '---\nname: Note\ndescription: Short note\ntype: feedback\n---\nBody\n';
         const permissionFor = (filePath: string) =>
-          build(filePath, 'c').getDefaultPermission();
+          build(filePath, validTopic).getDefaultPermission();
         expect(await permissionFor(p('.qwen', 'memory', 'user', 'x.md'))).toBe(
           'allow',
         );
@@ -472,7 +474,10 @@ describe('WriteFileTool', () => {
 
     it('blocks a secret added to team-memory content before execute', async () => {
       const filePath = p('.qwen', 'team-memory', 'feedback.md');
-      const invocation = build(filePath, 'clean content');
+      const invocation = build(
+        filePath,
+        '---\nname: Clean\ndescription: Clean\ntype: feedback\n---\nclean content',
+      );
       invocation.params.content = `token = ghp_${'a'.repeat(36)}`;
 
       const result = await invocation.execute(abortSignal);
@@ -744,7 +749,33 @@ describe('WriteFileTool', () => {
         path.join(tempDir, 'outside.html'),
         html('Outside'),
       );
-      expectNotRecorded(result, false);
+      expectNotRecorded(result, true);
+      expect(result.llmContent).toContain(
+        'not registered as a session artifact',
+      );
+      expect(result.llmContent).toContain('outside the current workspace');
+    });
+
+    it('keeps intentional external writes quiet', async () => {
+      const disabled = await run(
+        path.join(tempDir, 'disabled.html'),
+        html('Disabled'),
+      );
+      const intermediate = await writeArtifact(
+        path.join(tempDir, 'scratch.html'),
+        html('Scratch'),
+        { record_as_artifact: false },
+      );
+      const source = await writeArtifact(
+        path.join(tempDir, 'source.ts'),
+        'export const n = 1;',
+      );
+      for (const result of [disabled, intermediate, source]) {
+        expectNotRecorded(result, true);
+        expect(result.llmContent).not.toContain(
+          'not registered as a session artifact',
+        );
+      }
     });
 
     it('records workspace-root-relative path inside a worktree', async () => {

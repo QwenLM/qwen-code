@@ -24,12 +24,12 @@ import {
   LoopReason,
   LoopType,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
-import {
-  ToolConfirmationOutcome,
-  type Config,
-  type Logger,
-  type ServerLlmStreamEvent,
+import type {
+  Config,
+  Logger,
+  ServerLlmStreamEvent,
 } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   LivePromptOptions,
   OpenTuiSteeringSubmission,
@@ -2163,8 +2163,16 @@ describe('useOpenTuiLiveTurn submit paths', () => {
     };
     act(() => {
       restoreSteering([
-        { text: '  steer me  ', content: '  steer me  ' },
-        { text: 'then @b.ts', content: 'then @b.ts' },
+        {
+          text: '  steer me  ',
+          content: '  steer me  ',
+          submittedPrompt: '  steer me  ',
+        },
+        {
+          text: 'then @b.ts',
+          content: 'then @b.ts',
+          submittedPrompt: 'then @b.ts',
+        },
       ]);
     });
     expect(result.current.messageQueue).toEqual([
@@ -2185,6 +2193,24 @@ describe('useOpenTuiLiveTurn submit paths', () => {
       imagePaths: [],
       deferUntilIdle: false,
     });
+  });
+
+  it('omits submittedPrompt on idle and queued drains when provenance is unavailable', async () => {
+    const { result } = renderHook(() =>
+      useOpenTuiLiveTurn({ config: {} as Config }),
+    );
+    const unknown = { submittedPrompt: undefined, hasUnknownInput: true };
+    act(() => {
+      result.current.submit('recalled turn 1', undefined, unknown);
+      result.current.submit('recalled queued', undefined, unknown);
+    });
+    expect(
+      (live.turns[0].options as LivePromptOptions).submittedPrompt,
+    ).toBeUndefined();
+    await act(async () => live.waiters.shift()?.());
+    expect(
+      (live.turns[1].options as LivePromptOptions).submittedPrompt,
+    ).toBeUndefined();
   });
 
   it('drops the visible queue rows when the transcript resets', () => {

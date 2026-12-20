@@ -142,7 +142,6 @@ describe('toolbarDropdown', () => {
 
   it('enables the mobile controls row and keeps labels visible only when every narrow new-session gate holds', () => {
     const collapsed = {
-      mode: false,
       plan: false,
       workflow: false,
       model: false,
@@ -167,7 +166,6 @@ describe('toolbarDropdown', () => {
       mobileContextRowVisible: false,
       mobileBelowContextRowVisible: true,
       showMobileControlsRow: true,
-      showModeLabel: true,
       showPlanLabel: true,
       showWorkflowLabel: true,
       showModelLabel: true,
@@ -179,11 +177,10 @@ describe('toolbarDropdown', () => {
       resolveMobileComposerRows({
         ...base,
         modelLabelReady: false,
-        visibility: { mode: true, plan: true, workflow: true, model: true },
+        visibility: { plan: true, workflow: true, model: true },
       }),
     ).toMatchObject({
       showMobileControlsRow: true,
-      showModeLabel: true,
       showPlanLabel: true,
       showWorkflowLabel: true,
       showModelLabel: false,
@@ -192,7 +189,6 @@ describe('toolbarDropdown', () => {
     // Flipping any single gate disables the dedicated row and falls back to
     // the measured single-row toolbar visibility.
     const measured = {
-      mode: false,
       plan: true,
       workflow: false,
       model: true,
@@ -214,7 +210,6 @@ describe('toolbarDropdown', () => {
         }),
       ).toMatchObject({
         showMobileControlsRow: false,
-        showModeLabel: false,
         showPlanLabel: true,
         showWorkflowLabel: false,
         showModelLabel: true,
@@ -224,7 +219,6 @@ describe('toolbarDropdown', () => {
 
   it('suppresses mobile inline and below context rows when contextChipPlacement is external', () => {
     const visibility = {
-      mode: false,
       plan: false,
       workflow: false,
       model: false,

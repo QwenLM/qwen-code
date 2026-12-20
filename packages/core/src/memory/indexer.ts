@@ -24,10 +24,16 @@ import { resolveTrustedMemoryRoot } from './trusted-memory-filesystem.js';
 import {
   isImportedMemoryDocument,
   scanAutoMemoryIndexDocumentsFromRoot,
+  type AutoMemoryTopicFrontmatterIssue,
   type ScannedAutoMemoryDocument,
+  type SkippedAutoMemoryDocument,
 } from './scan.js';
-import type { AutoMemoryScope } from './types.js';
-import type { AutoMemoryMetadata } from './types.js';
+import {
+  AUTO_MEMORY_TREE_CATEGORIES,
+  AUTO_MEMORY_TYPES,
+  type AutoMemoryMetadata,
+  type AutoMemoryScope,
+} from './types.js';
 import {
   formatIndexEntry,
   INDEX_ALSO_OPEN,
@@ -40,7 +46,7 @@ import {
   MAX_INDEX_CHARS,
   MAX_INDEX_LINE_CHARS,
   MAX_INDEX_LINES,
-  trimIndexToBudgetDetailed,
+  trimIndexToBudgetWithIndices,
 } from './index-budget.js';
 import {
   markProjectMemoryIndexPendingLocked,
@@ -113,6 +119,9 @@ function sanitizeIndexField(value: string): string {
     // fenced "system" block or a clickable link inside the shared doc.
     .replace(/`/g, "'")
     .replace(/\]\(/g, '] (')
+    // Notices and the dropped-entry list wrap a field in double quotes, so a
+    // quote would close it early and forge entries out of one file's name.
+    .replace(/"/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
   return truncateIndexField(cleaned, MAX_INDEX_FIELD_CHARS);
@@ -233,25 +242,94 @@ function docIndexLine(
   });
 }
 
+// The path is the notice's only locator, so it gets the same window an index
+// entry's title does; fitSkippedNotice still bounds the notice as a whole.
+const MAX_SKIPPED_PATH_CHARS = MAX_INDEX_FIELD_CHARS;
+// Must not clip the longest category name the notice tells callers to reuse.
+const MAX_SKIPPED_TYPE_CHARS = Math.max(
+  ...AUTO_MEMORY_TREE_CATEGORIES.map((category) => category.length),
+);
+const MAX_WRITER_NOTICE_CHARS = 1024;
+
+function describeSkippedIssue(issue: AutoMemoryTopicFrontmatterIssue): string {
+  if (issue.kind === 'frontmatter-missing') return 'missing frontmatter';
+  if (issue.kind === 'frontmatter-malformed') return 'malformed frontmatter';
+  if (issue.kind === 'type-missing') return 'missing type';
+  const rawType = truncateIndexField(
+    sanitizeIndexField(issue.rawType),
+    MAX_SKIPPED_TYPE_CHARS,
+  );
+  return issue.isCategory
+    ? `invalid type "${rawType}" (category, not type)`
+    : `invalid type "${rawType}"`;
+}
+
+function describeSkippedInvalidFiles(
+  skipped: readonly SkippedAutoMemoryDocument[],
+  maxNamed = MAX_NAMED_DROPPED_ENTRIES,
+): string {
+  if (skipped.length === 0) return '';
+  const noun = skipped.length === 1 ? 'topic file' : 'topic files';
+  if (maxNamed <= 0) {
+    return ` Skipped ${skipped.length} ${noun} with invalid frontmatter. Valid types: ${AUTO_MEMORY_TYPES.join(', ')}.`;
+  }
+  const items = skipped
+    .slice(0, maxNamed)
+    .map((entry) => {
+      const displayPath = truncateIndexField(
+        sanitizeIndexField(entry.relativePath),
+        MAX_SKIPPED_PATH_CHARS,
+      );
+      return `"${displayPath}" (${describeSkippedIssue(entry.issue)})`;
+    })
+    .join(', ');
+  const rest = skipped.length - Math.min(skipped.length, maxNamed);
+  return ` Skipped ${skipped.length} ${noun} with invalid frontmatter: ${items}${
+    rest > 0 ? `, +${rest} more` : ''
+  }. Valid types: ${AUTO_MEMORY_TYPES.join(', ')}.`;
+}
+
+function fitSkippedNotice(
+  skipped: readonly SkippedAutoMemoryDocument[],
+  reservedNoticeChars: number,
+): string {
+  if (skipped.length === 0) return '';
+  for (const maxNamed of [MAX_NAMED_DROPPED_ENTRIES, 1, 0]) {
+    const candidate = describeSkippedInvalidFiles(skipped, maxNamed);
+    if (reservedNoticeChars + candidate.length <= MAX_WRITER_NOTICE_CHARS) {
+      return candidate;
+    }
+  }
+  const noun = skipped.length === 1 ? 'topic file' : 'topic files';
+  return ` Skipped ${skipped.length} ${noun} with invalid frontmatter.`;
+}
+
 /**
  * Assemble pre-built index lines into the final MEMORY.md body, enforcing the
  * line-count and character caps, and appending a notice when either cap trips
- * or the caller reports topic files omitted by the scan cap. Each entry is
- * exactly one line (descriptions are single-line).
+ * or the caller reports topic files omitted by the scan cap or skipped due to
+ * invalid frontmatter. Each entry is exactly one line (descriptions are
+ * single-line).
  */
-function assembleIndex(
+interface AssembledIndexResult {
+  content: string;
+  droppedIndices: readonly number[];
+}
+
+function assembleIndexDetailed(
   lines: string[],
   scanNotice = '',
   scanOmitted = 0,
   priorityPrefixLength = 0,
   includeNoticeInBudget = false,
-): string {
-  const { content, dropped } = trimIndexToBudgetDetailed(
+  skipped: readonly SkippedAutoMemoryDocument[] = [],
+): AssembledIndexResult {
+  const { content, dropped, droppedIndices } = trimIndexToBudgetWithIndices(
     lines,
     priorityPrefixLength,
   );
-  if (dropped.length === 0 && !scanNotice) {
-    return content;
+  if (dropped.length === 0 && !scanNotice && skipped.length === 0) {
+    return { content, droppedIndices };
   }
   const reasons: string[] = [];
   if (lines.length > MAX_INDEX_LINES) {
@@ -287,16 +365,33 @@ function assembleIndex(
       ? ' Merge topic files or remove obsolete ones to reduce the file count.'
       : '';
   const noticeStart =
-    reasons.length === 0 && scanOmitted > 0
+    reasons.length === 0 && (scanOmitted > 0 || skipped.length > 0)
       ? INDEX_SCAN_CAP_NOTICE_START
       : INDEX_TRUNCATION_NOTICE_START;
-  const suffix = `${scanNotice}${budgetLever}${scanLever}`;
   const prefix = `${noticeStart}${reason}`;
+  const reservedDropChars = includeNoticeInBudget
+    ? MAX_DROPPED_INDEX_DESCRIPTION_CHARS
+    : describeDroppedIndexEntries(dropped, lines.length).length;
+  const skippedNotice = fitSkippedNotice(
+    skipped,
+    prefix.length +
+      reservedDropChars +
+      scanNotice.length +
+      budgetLever.length +
+      scanLever.length,
+  );
+  const suffix = `${scanNotice}${skippedNotice}${budgetLever}${scanLever}`;
   const notice = (removed: readonly string[]) =>
     `${prefix}${describeDroppedIndexEntries(removed, lines.length)}${suffix}`;
-  if (!includeNoticeInBudget) return content + notice(dropped);
+  if (!includeNoticeInBudget) {
+    const formatted = notice(dropped);
+    return {
+      content: content ? content + formatted : formatted.trimStart(),
+      droppedIndices,
+    };
+  }
 
-  const bounded = trimIndexToBudgetDetailed(
+  const bounded = trimIndexToBudgetWithIndices(
     lines,
     priorityPrefixLength,
     MAX_INDEX_LINES - 2,
@@ -305,7 +400,31 @@ function assembleIndex(
       suffix.length -
       MAX_DROPPED_INDEX_DESCRIPTION_CHARS,
   );
-  return bounded.content + notice(bounded.dropped);
+  const formatted = notice(bounded.dropped);
+  return {
+    content: bounded.content
+      ? bounded.content + formatted
+      : formatted.trimStart(),
+    droppedIndices: bounded.droppedIndices,
+  };
+}
+
+function assembleIndex(
+  lines: string[],
+  scanNotice = '',
+  scanOmitted = 0,
+  priorityPrefixLength = 0,
+  includeNoticeInBudget = false,
+  skipped: readonly SkippedAutoMemoryDocument[] = [],
+): string {
+  return assembleIndexDetailed(
+    lines,
+    scanNotice,
+    scanOmitted,
+    priorityPrefixLength,
+    includeNoticeInBudget,
+    skipped,
+  ).content;
 }
 
 function describeScanOmissions(
@@ -321,6 +440,42 @@ function describeScanOmissions(
   )} Scan limit: ${docs.length} files.`;
 }
 
+export interface ManagedAutoMemoryIndexBuildResult {
+  content: string;
+  indexChars: number;
+  omittedPaths: string[];
+}
+
+export function buildManagedAutoMemoryIndexDetailed(
+  docs: ScannedAutoMemoryDocument[],
+  omitted: readonly ScannedAutoMemoryDocument[] = [],
+  includeNoticeInBudget = false,
+  skipped: readonly SkippedAutoMemoryDocument[] = [],
+): ManagedAutoMemoryIndexBuildResult {
+  const ordered = [...docs].sort(
+    (a, b) =>
+      Number(isImportedMemoryDocument(a)) - Number(isImportedMemoryDocument(b)),
+  );
+  const firstImported = ordered.findIndex(isImportedMemoryDocument);
+  const assembled = assembleIndexDetailed(
+    ordered.map((doc) => docIndexLine(doc)),
+    describeScanOmissions(ordered, omitted),
+    omitted.length,
+    firstImported < 0 ? 0 : firstImported,
+    includeNoticeInBudget,
+    skipped,
+  );
+  const omittedPaths = [
+    ...assembled.droppedIndices.map((index) => ordered[index]!.relativePath),
+    ...omitted.map((doc) => doc.relativePath),
+  ];
+  return {
+    content: assembled.content,
+    indexChars: assembled.content.length,
+    omittedPaths,
+  };
+}
+
 export function buildManagedAutoMemoryIndex(
   docs: ScannedAutoMemoryDocument[],
   _metadata?: Pick<
@@ -329,19 +484,14 @@ export function buildManagedAutoMemoryIndex(
   >,
   omitted: readonly ScannedAutoMemoryDocument[] = [],
   includeNoticeInBudget = false,
+  skipped: readonly SkippedAutoMemoryDocument[] = [],
 ): string {
-  const ordered = [...docs].sort(
-    (a, b) =>
-      Number(isImportedMemoryDocument(a)) - Number(isImportedMemoryDocument(b)),
-  );
-  const firstImported = ordered.findIndex(isImportedMemoryDocument);
-  return assembleIndex(
-    ordered.map((doc) => docIndexLine(doc)),
-    describeScanOmissions(ordered, omitted),
-    omitted.length,
-    firstImported < 0 ? 0 : firstImported,
+  return buildManagedAutoMemoryIndexDetailed(
+    docs,
+    omitted,
     includeNoticeInBudget,
-  );
+    skipped,
+  ).content;
 }
 
 /**
@@ -402,6 +552,7 @@ function groupTeamDocsByDescription(
 export function buildTeamAutoMemoryIndex(
   docs: ScannedAutoMemoryDocument[],
   omitted: readonly ScannedAutoMemoryDocument[] = [],
+  skipped: readonly SkippedAutoMemoryDocument[] = [],
 ): string {
   return assembleIndex(
     groupTeamDocsByDescription(docs).map(({ primary, others }) =>
@@ -409,6 +560,9 @@ export function buildTeamAutoMemoryIndex(
     ),
     describeScanOmissions(docs, omitted),
     omitted.length,
+    0,
+    false,
+    skipped,
   );
 }
 
@@ -437,13 +591,15 @@ export async function rebuildProjectMemoryIndexLocked(
       root,
       getMemoryRootTrustedAnchor(root, owner),
     );
-    const { docs, omitted } = await scanAutoMemoryIndexDocumentsFromRoot(
-      root,
-      'project',
-      false,
-      owner,
+    const { docs, omitted, skipped } =
+      await scanAutoMemoryIndexDocumentsFromRoot(root, 'project', false, owner);
+    content = buildManagedAutoMemoryIndex(
+      docs,
+      undefined,
+      omitted,
+      true,
+      skipped,
     );
-    content = buildManagedAutoMemoryIndex(docs, undefined, omitted, true);
     await atomicWriteFile(
       path.join(root, AUTO_MEMORY_INDEX_FILENAME),
       content,
@@ -490,14 +646,20 @@ export async function rebuildAutoMemoryIndexAtRoot(
 ): Promise<string> {
   if (!existsSync(root)) return '';
   await resolveTrustedMemoryRoot(root, getMemoryRootTrustedAnchor(root, owner));
-  // Preserve this compatibility entry point's mtime order, even for team roots.
-  const { docs, omitted } = await scanAutoMemoryIndexDocumentsFromRoot(
+  // Private roots rank by usage; team roots keep their scan order.
+  const { docs, omitted, skipped } = await scanAutoMemoryIndexDocumentsFromRoot(
     root,
     scope,
     false,
     owner,
   );
-  const content = buildManagedAutoMemoryIndex(docs, undefined, omitted);
+  const content = buildManagedAutoMemoryIndex(
+    docs,
+    undefined,
+    omitted,
+    false,
+    skipped,
+  );
   await atomicWriteFile(path.join(root, AUTO_MEMORY_INDEX_FILENAME), content, {
     encoding: 'utf-8',
     noFollow: true,
@@ -512,11 +674,17 @@ export async function rebuildAutoMemoryIndexAtRoot(
  */
 export async function rebuildUserAutoMemoryIndex(): Promise<string> {
   if (!existsSync(getUserAutoMemoryRoot())) return '';
-  const { docs, omitted } = await scanAutoMemoryIndexDocumentsFromRoot(
+  const { docs, omitted, skipped } = await scanAutoMemoryIndexDocumentsFromRoot(
     getUserAutoMemoryRoot(),
     'user',
   );
-  const content = buildManagedAutoMemoryIndex(docs, undefined, omitted);
+  const content = buildManagedAutoMemoryIndex(
+    docs,
+    undefined,
+    omitted,
+    false,
+    skipped,
+  );
   await atomicWriteFile(getUserAutoMemoryIndexPath(), content, {
     encoding: 'utf-8',
     noFollow: true,
@@ -588,7 +756,7 @@ export async function rebuildTeamAutoMemoryIndex(
         `may be redirecting it.`,
     );
   }
-  const { docs, omitted } = await scanAutoMemoryIndexDocumentsFromRoot(
+  const { docs, omitted, skipped } = await scanAutoMemoryIndexDocumentsFromRoot(
     teamRoot,
     'team',
   );
@@ -602,7 +770,7 @@ export async function rebuildTeamAutoMemoryIndex(
         ? 1
         : 0,
   );
-  const content = buildTeamAutoMemoryIndex(ordered, omitted);
+  const content = buildTeamAutoMemoryIndex(ordered, omitted, skipped);
   const indexPath = getTeamAutoMemoryIndexPath(projectRoot);
   // Skip a byte-identical rewrite: regenerating MEMORY.md every run would churn
   // its mtime and produce no-op commits that ping-pong between collaborators.

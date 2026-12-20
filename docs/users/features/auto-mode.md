@@ -1,7 +1,7 @@
 # Auto Mode
 
-Auto Mode uses an LLM classifier to evaluate each tool call and decide
-whether to auto-approve it. It sits between Auto-Edit (which only
+Auto Mode uses an LLM classifier to evaluate tool calls that require review
+and decide whether to auto-approve them. It sits between Auto-Edit (which only
 auto-approves file edits) and YOLO (which auto-approves everything).
 
 This page is the reference for configuring and troubleshooting Auto Mode.
@@ -10,27 +10,66 @@ For an introduction, see the
 
 ## How it works
 
-When you're in Auto Mode and the agent tries to run a tool, Qwen Code
-walks three layers in order:
+When you're in Auto Mode, Qwen Code checks tool permissions before invoking
+the classifier.
 
-1. **acceptEdits fast-path** — Edit / Write whose target path is inside
-   the workspace is auto-approved without invoking the classifier.
-   **Exception:** writes to Qwen Code's own self-modification surfaces
-   (`.qwen/settings*.json`, `QWEN.md`, `AGENTS.md`, `QWEN.local.md`,
-   configured context filenames, `.qwen/rules/`, `.qwen/commands/`,
-   `.qwen/agents/`, `.qwen/skills/`, `.qwen/hooks/`, `.mcp.json`) and
-   persistence surfaces (`.git/`, `.husky/`, `package.json`, `.npmrc`,
-   `Makefile`, `.github/workflows/`, etc.) route through the classifier
-   even when they are inside the workspace. Symlinks targeting protected
-   paths are resolved and rejected too. Shell commands that reach these
-   paths via `cd && bash -lc '...'` or other wrappers go through the
-   classifier as well.
-2. **Safe-tool allowlist** — Read-only and metadata-only built-in tools
-   (Read, Grep, Glob, LS, LSP, TodoWrite, AskUserQuestion, etc.) are
-   auto-approved without invoking the classifier.
-3. **LLM classifier** — Everything else (shell commands, web fetches,
-   sub-agent spawns, edits outside the workspace, MCP tools) is sent to
-   a two-stage classifier:
+1. **Non-shell fast path** — Built-in file reads and searches, selected
+   metadata tools, and ordinary in-workspace file and notebook edits can skip
+   the classifier.
+   - Edits/writes targeting outside the workspace (`external_write`) and shell
+     calls whose working directory is outside the workspace
+     (`external_directory`) fall back to manual approval.
+   - Third-party MCP tools (`mcp__*`) go through the classifier unless a
+     tool-level `permissions.allow` rule applies. In a trusted workspace,
+     tools from a server marked `trust: true` still go through the classifier
+     even with that rule.
+   - Pending sub-agent launches, web requests, task changes, media processing,
+     scheduling, skill invocations, and artifact publication go through the
+     classifier. Cross-workspace `create_sub_session` calls require review
+     even when an explicit allow rule applies.
+   - Writes targeting protected configuration, instruction, or persistence
+     surfaces (`AGENTS.md`, `QWEN.md`, `QWEN.local.md`, configured context
+     filenames, `package.json`, `Makefile`, `GNUmakefile`, `justfile`,
+     `.justfile`, `Taskfile.yml`, `Taskfile.yaml`, `.github/workflows/`,
+     `.git/`, `.husky/`, `.vscode/`, `.idea/`, `.mcp.json`, `.npmrc`,
+     `.gitconfig`, `.gitmodules`, `.ripgreprc`, shell rc/profile files, global
+     `~/.qwen/` / `QWEN_HOME` config and extensibility directories, and
+     project `.qwen/` configuration including `commands/`, `agents/`, and
+     `skills/`) route through the classifier. Runtime data in `worktrees/`,
+     `memory/`, `agent-memory/`, `agent-memory-local/`, `plans/`, `todo.md`,
+     and `projects/*/memory/` is exempt from the `.qwen/` directory-wide
+     check. Symlinks resolving to protected paths are caught too.
+2. **Shell risk screening & destructive guards** — Shell commands
+   (`run_shell_command` and `monitor`) keep deterministic pre-classifier guards
+   for destructive Git/IaC commands (`git reset --hard`, `git checkout -- .`,
+   `git clean -f`, `git stash drop`, `terraform`/`pulumi`/`cdk destroy`) and
+   `git commit --amend` on executable command heads (ignoring inert text in
+   quotes, comments, and data heredocs when the shell can be resolved).
+   Only commands recognized as read-only can skip the classifier.
+   Project scripts such as `npm test` go through review even when
+   `permissions.allow` matches. Every segment of a compound command,
+   including redirections on a heredoc header, contributes to the read-only
+   decision.
+   The following conditions can require review for an otherwise allowed call.
+   - Writes, redirections (including `$HOME`/`${HOME}`), `git config` writes,
+     heredocs/herestrings, or interpreter/archive commands targeting protected
+     or system-persistence paths (including via wrappers such as
+     `cd .qwen && bash -lc '...'`), or commands reading/exfiltrating well-known
+     user credentials (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.netrc`, etc.).
+   - Dangerous commands (for example `git push --force`, `git branch -D`,
+     `rm -r`/`-f`/`--recursive`/`--force`, `kubectl delete`, `curl | sh`,
+     or destructive SQL statements) or removals targeting critical/workspace
+     ancestor paths.
+   - Built-in high-risk command presets (`rm`, `dd`, `mkfs*`, `chmod`, `chown`,
+     `systemctl`, `shutdown`, `iptables`, `git reset`/`checkout`/`restore`/
+     `clean`/`rm`/`stash drop|clear`, `find -delete`, etc.), unless covered by
+     an explicit `permissions.allow` rule.
+   - Model-flagged risk (`risk: true` on `run_shell_command`), unless covered by
+     an explicit `permissions.allow` rule.
+   - A shell parse error, even with an explicit `permissions.allow` rule.
+   - `permissions.autoMode.classifyAllShell: true` is enabled.
+3. **LLM classifier** — Calls flagged by step 1 or 2 are evaluated by a
+   two-stage classifier:
    - **Stage 1 (fast)** — outputs `{ shouldBlock }` only. Around ~300ms.
      If `shouldBlock` is `false`, the action is allowed and the call
      proceeds.
@@ -54,11 +93,10 @@ policy block, and user cancellation stops the review.
 
 > [!tip]
 >
-> Shell commands that the permission system detects as read-only (e.g.
-> `ls`, `cat`, `git log`) are auto-approved before reaching the
-> classifier. Set `permissions.autoMode.classifyAllShell: true` to
-> override this and route all shell commands through the classifier —
-> see [Classify all shell commands](#classify-all-shell-commands) below.
+> Ordinary non-shell tools and recognized read-only shell calls can skip
+> the classifier. Use
+> [Classify all shell commands](#classify-all-shell-commands) to review
+> shell calls that would otherwise be approved.
 
 ## Hard rules still win
 
@@ -67,14 +105,9 @@ runs:
 
 - `permissions.deny` rules block the action with the rule's reason. The
   classifier never sees it.
-- `permissions.allow` rules with specific specifiers (e.g.
-  `Bash(git status)`, `Read(./docs/**)`) still auto-allow without the
-  classifier — **except** when the call resolves to a write at a
-  protected self-modification or persistence path (see the list under
-  "How it works"). In that case Auto Mode re-checks the call through
-  the classifier so an allow rule on `Bash(*)` cannot silently turn
-  into permission to rewrite Qwen Code settings, commands, hooks,
-  skills, or MCP servers.
+- `permissions.allow` can authorize ordinary tool calls. Shell calls still
+  need a read-only decision and must pass the risk checks. A matching allow
+  rule can waive the Shell risk flag or advisory presets.
 - `permissions.ask` rules force manual confirmation even in Auto Mode.
 
 ## Over-broad allow rules are stripped while in Auto Mode
@@ -164,11 +197,11 @@ de-duplicated.
 
 ### Classify all shell commands
 
-By default, read-only shell commands (`ls`, `cat`, `git status`, …) are
-auto-approved without invoking the classifier — the permission system
-detects them as safe at layer 3 and skips the classifier entirely. Set
-`classifyAllShell` to `true` to force **every** shell command through
-the classifier, including read-only ones:
+In-workspace commands that Qwen Code recognizes as read-only, such as a
+routine `git status`, can skip the classifier. Project scripts such as
+`npm test` still require review under an explicit allow rule.
+Set `classifyAllShell` to `true` to send shell commands that would otherwise
+be approved to the classifier.
 
 ```json
 {
@@ -182,17 +215,14 @@ the classifier, including read-only ones:
 
 This is useful for production or high-security environments where you
 want defense-in-depth: even seemingly harmless commands are reviewed by
-the classifier before execution. The trade-off is added latency (~300ms
-per read-only shell call) and reliance on classifier availability — if
-the classifier API is unreachable, read-only shell commands will also require
-manual approval.
+the classifier before execution. Each additional review can add about
+300 ms on the fast path. If the classifier API is unreachable, shell calls
+that require review fall back to manual approval.
 
 > [!note]
 >
 > `classifyAllShell` only affects shell commands (`run_shell_command` and
-> `monitor`). Built-in read-only tools (`read_file`, `grep_search`,
-> `glob`, `list_directory`, etc.) are unaffected and still use the
-> fast-path allowlist.
+> `monitor`). Non-shell calls follow the rules described above.
 
 ## Reading the decision
 
@@ -234,10 +264,10 @@ Auto Mode protects you from getting stuck:
   saved settings.
 
 - After **3 consecutive blocks** — classifier policy blocks and deterministic
-  destructive-command blocks both count — the call that reaches the third
-  block falls back to the standard manual-approval prompt. This catches the
-  case where the agent keeps trying minor variants of a forbidden command, or
-  keeps re-issuing a command the destructive guard refuses.
+  destructive-command blocks both count — the call that reaches the third block
+  falls back to the standard manual-approval prompt. This catches the case
+  where the agent keeps trying minor variants of a forbidden command, or keeps
+  re-issuing a command the destructive guard refuses.
 - After **2 consecutive unavailable** results (classifier API failures),
   later calls skip the known-broken classifier and go directly to manual
   approval. The first unavailable result already asks; the threshold avoids
@@ -282,10 +312,10 @@ approved fallback the consecutive counter resets.
 **The classifier sees sensitive data in my prompts**
 
 Tool inputs are projected through each tool's `toAutoClassifierInput`
-method before they reach the classifier. Long edit content, web fetch
-prompts, and sub-agent prompts are truncated. Tool results (file
-contents, web pages) are never sent to the classifier — only the user's
-text and assistant tool-use calls go through.
+method before they reach the classifier. Edit previews are bounded.
+`web_fetch` supplies its URL, and `agent` supplies its full prompt.
+The classifier receives user text and projected assistant tool-use calls.
+Tool results such as file contents and web pages stay outside that context.
 
 If a specific tool is exposing fields you'd rather redact, file an issue
 with the tool name; the projection is per-tool and is meant to be
@@ -294,30 +324,17 @@ tightened over time.
 ## Limitations
 
 - **Not offline-capable.** The classifier requires an LLM call.
-- **Adds latency on the slow path.** Allowlist + acceptEdits cover most
-  calls without latency, but a `run_shell_command` typically adds
-  ~300ms (fast classifier path) or ~3-5s (slow path with thinking
-  review).
+- **Adds latency when review is required.** Most non-shell calls and recognized
+  read-only shell commands skip the classifier. A reviewed call typically adds
+  about 300 ms on the fast path or 3–5 s when it needs thinking review.
 - **Not a substitute for `deny` rules.** The classifier is best-effort.
-  For commands you're sure should never run, put them in
-  `permissions.deny`.
+  For commands or tools you're sure should never run, put them in
+  `permissions.deny` (or `permissions.ask` to always require confirmation).
 - **MCP tools are judged on their arguments, not verified behaviour.**
-  Third-party MCP tools (`mcp__*`) are never on the fast-path allowlist;
-  every call goes to the classifier, including calls to a server marked
-  `trust: true` (server trust skips confirmation prompts in the other
-  modes, but it also covers tools the server adds later, so Auto Mode
-  still reviews them). The classifier gets the server name, the tool
-  name, the server's self-reported annotations (`readOnlyHint` /
-  `destructiveHint` / `idempotentHint` / `openWorldHint`) and a bounded
-  copy of the arguments. The classifier is told the annotations are
-  unverified. It cannot see what the server actually does with the call, so a
-  misleading tool name plus benign arguments can still pass. If you
-  trust a specific MCP tool, add
-  `permissions.allow: ["mcp__server__tool"]` so it bypasses the
-  classifier entirely; if you want the classifier to see only the tool
-  name (for example when it runs against a different provider than the
-  main model), set `permissions.autoMode.mcp.forwardArguments: false`
-  — most MCP calls are then conservatively blocked.
+  In a trusted workspace, Auto Mode still reviews calls to servers marked
+  `trust: true` because server trust also covers tools the server adds later.
+  With `permissions.autoMode.mcp.forwardArguments: false`, the classifier
+  sees only the tool name. Expect most MCP calls it reviews to be blocked.
 
 ## FAQ
 
@@ -331,43 +348,23 @@ it does not add tool results or full conversation contents.
 
 **Will my secrets / `.env` contents reach the classifier?**
 
-The classifier sees only what each tool's `toAutoClassifierInput`
-projection exposes:
+Eligible built-in tools such as `read_file`, ordinary workspace edits, and
+recognized read-only shell commands can skip the classifier. Calls routed to
+review expose the fields selected by that tool's `toAutoClassifierInput`
+projection.
 
-- `read_file` and other read-only tools: not invoked (they're on the
-  fast-path allowlist).
-- `edit` / `write_file`: file_path plus a 300-character preview of
-  old/new content. Full content is not forwarded.
-- `run_shell_command`: the full command (it has to — that's what the
-  classifier judges).
-- `web_fetch`: the URL only. The prompt field is not forwarded.
-- `agent`: subagent type plus the full prompt. The prompt is the
-  instruction the sub-agent will follow, so the classifier needs it
-  in full to detect attacks that would steer the sub-agent toward
-  destructive actions — same reason `run_shell_command` forwards the
-  full command.
+- `edit` / `write_file` (protected-path writes): `file_path` plus a
+  300-character preview of old/new content. Full content is not forwarded.
+- `run_shell_command`: the command and working directory (it has to — that's
+  what the classifier judges).
+- `web_fetch` sends the URL. `agent` sends its full prompt.
+- `mcp__*` tools: the server name, tool name, unverified annotations, and a
+  bounded copy of the arguments (controlled by
+  `permissions.autoMode.mcp.forwardArguments`).
+- Other tools routed to review can expose tool-specific fields.
 
 Tool results (the actual content returned by tools) are stripped from
 the classifier transcript entirely.
-
-MCP tools (`mcp__*`): the server name, the tool name, the server's
-annotations and the call arguments are forwarded. Each string (value
-or key) is cut at 2,000 characters, names at 200, the whole payload
-shares a 16,000 character budget measured on the pretty-printed form
-the classifier receives, and nesting / entry counts are capped; every
-cut is marked in place (`…[truncated N chars]` or `[omitted: …]`) and
-flagged with `arguments_truncated: true` / `name_truncated: true` so
-the classifier never mistakes an omission for an absence. Historical
-actions in the transcript are capped at 4,000 characters each and
-40,000 in total (newest kept first; older ones keep only their tool
-name). The arguments are what the agent is about to
-send to that server — the classifier's data-exfiltration and
-external-write rules can only be applied to them, and they were
-already produced by the main model, so forwarding them to a classifier
-on the same model configuration discloses nothing new. If your
-classifier runs against a different provider, set
-`permissions.autoMode.mcp.forwardArguments: false` to restore the
-name-only projection (expect most MCP calls to be blocked).
 
 **Can I disable the first-time information message?**
 

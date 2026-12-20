@@ -489,6 +489,9 @@ describe('Managed runtime publication gates', () => {
       '--check-url "${base}/${asset}"',
     );
     expect(step('Verify both public download channels').run).toContain(
+      '--wait-seconds 180',
+    );
+    expect(step('Verify both public download channels').run).toContain(
       'OSS_PUBLIC_BASE_URL',
     );
   });
@@ -564,6 +567,58 @@ describe('Managed runtime publication gates', () => {
         'continue-on-error'
       ],
     ).toBeUndefined();
+  });
+
+  it('passes Maven resolver 429/502/503/504 retry flags explicitly on every release mvn command and logs mvn --version', () => {
+    const retryFlags = workflow.jobs.release.env.MAVEN_RETRY_FLAGS;
+    expect(retryFlags).toContain('-Daether.connector.basic.threads=2');
+    expect(retryFlags).toContain(
+      '-Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504',
+    );
+    expect(retryFlags).toContain(
+      '-Daether.connector.http.retryHandler.count=8',
+    );
+    expect(retryFlags).toContain(
+      '-Daether.connector.http.retryHandler.interval=10000',
+    );
+    // Do not lower resolver's 300 s default intervalMax so long Retry-After headers are honored.
+    expect(retryFlags).not.toContain('retryHandler.intervalMax=');
+
+    const sdkStep = step('Verify and install the SDK from the same source').run;
+    const versionStep = step(
+      'Set the server artifact to the exact CLI version',
+    ).run;
+    const verifyStep = step(
+      'Verify the executable JAR and publication profile',
+    ).run;
+    expect(sdkStep).toContain('mvn --version');
+    for (const runBlock of [sdkStep, versionStep, verifyStep]) {
+      expect(runBlock).toMatch(/mvn [^\n]*\$\{MAVEN_RETRY_FLAGS\}/);
+    }
+  });
+
+  it('runs the central-release Javadoc gate in PR CI (sdk-java.yml) without disabling doclint', () => {
+    const sdkWorkflow = parse(
+      fs.readFileSync(
+        path.join(root, '.github/workflows/sdk-java.yml'),
+        'utf8',
+      ),
+    );
+    const javadocStep = sdkWorkflow.jobs.test.steps.find(
+      (s) => s.name === 'Verify Managed Agent Server Javadoc',
+    );
+    expect(javadocStep).toBeDefined();
+    expect(javadocStep.if).toBe(
+      "${{ matrix.os == 'ubuntu-latest' && matrix.java == '21' }}",
+    );
+    expect(javadocStep['working-directory']).toBe(
+      'packages/managed-agent-server',
+    );
+    expect(javadocStep.run).toContain('-Pcentral-release');
+    expect(javadocStep.run).not.toMatch(
+      /-D(?:maven\.javadoc\.(?:skip|failOnError|failOnWarnings)|doclint=|additionalJOption=)/,
+    );
+    expect(javadocStep['continue-on-error']).toBeUndefined();
   });
 
   it('ships a single executable JAR and keeps the Central release plugins', () => {
@@ -744,4 +799,53 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
       expect(result.stderr).toContain('mismatch');
     },
   );
+
+  it('verifies all four public URLs with --wait-seconds and reports non-present results clearly', () => {
+    const verify = workflow.jobs.publish.steps.find(
+      (item) => item.name === 'Verify both public download channels',
+    ).run;
+    const callsLog = path.join(temporary, 'verify-calls.log');
+    executable(
+      'node',
+      'printf "%s\\n" "$*" >> "$CALLS_LOG"; echo "${FAKE_STATE:-present}"',
+    );
+    const ok = run(verify, {
+      CLI_VERSION: '0.25.4',
+      OSS_PUBLIC_BASE_URL: 'https://oss.example.com',
+      CALLS_LOG: callsLog,
+    });
+    expect(ok.status, ok.stderr).toBe(0);
+    const calls = fs.readFileSync(callsLog, 'utf8').trim().split('\n');
+    expect(calls).toHaveLength(4);
+    for (const line of calls) {
+      expect(line).toContain('--wait-seconds 180');
+    }
+    expect(calls[0]).toContain(
+      'https://github.com/QwenLM/qwen-code/releases/download/v0.25.4/qwen-managed-agent-server-0.25.4.jar',
+    );
+    expect(calls[2]).toContain(
+      'https://oss.example.com/releases/qwen-code/v0.25.4/qwen-managed-agent-server-0.25.4.jar',
+    );
+
+    const bad = run(verify, {
+      CLI_VERSION: '0.25.4',
+      OSS_PUBLIC_BASE_URL: 'https://oss.example.com',
+      CALLS_LOG: callsLog,
+      FAKE_STATE: 'missing',
+    });
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toContain('qwen-managed-agent-server-0.25.4.jar');
+    expect(bad.stderr).toContain("got 'missing'");
+
+    executable('node', 'echo "HTTP 403" >&2; exit 1');
+    const failed = run(verify, {
+      CLI_VERSION: '0.25.4',
+      OSS_PUBLIC_BASE_URL: 'https://oss.example.com',
+    });
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr).toContain('HTTP 403');
+    expect(failed.stderr).toContain(
+      'Verification failed for https://github.com/QwenLM/qwen-code/releases/download/v0.25.4/qwen-managed-agent-server-0.25.4.jar.',
+    );
+  });
 });

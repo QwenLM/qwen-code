@@ -103,6 +103,8 @@ export interface RightPanelShellProps {
    */
   tabpanelAccessibility?: boolean;
   onClose: () => void;
+  /** Optional resize separator rendered at the panel's inline start edge. */
+  resizeHandle?: ReactNode;
   children?: ReactNode;
 }
 
@@ -143,6 +145,7 @@ export function RightPanelShell({
   onToggleFullscreen,
   tabpanelAccessibility = false,
   onClose,
+  resizeHandle,
   children,
 }: RightPanelShellProps) {
   const { language, t } = useI18n();
@@ -198,6 +201,7 @@ export function RightPanelShell({
       }
       aria-label={t('common.rightPanel')}
     >
+      {resizeHandle}
       <div className={styles.header}>
         {tabs.length > 0 && (
           <div

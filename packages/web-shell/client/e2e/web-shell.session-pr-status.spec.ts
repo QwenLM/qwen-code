@@ -5,6 +5,10 @@ import {
   installMockDaemon,
   replayCompleteEvent,
 } from './utils/mockDaemon';
+import {
+  closePrDetailsByMovingAway,
+  openPrDetailsByHover,
+} from './utils/prDetailsHover';
 
 const workspaceCwd = '/tmp/session-pr-header-desktop';
 
@@ -134,6 +138,9 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
   const statusRequestsBefore = statusRequestCount;
   const legacyCatalogBefore = legacyCatalogRequestCount;
   await collapseToggle.click();
+  // The pill lands under the cursor; move off it so no hover-open (and its
+  // refresh) is spent before the assertions below drive their own open.
+  await closePrDetailsByMovingAway(page);
 
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#200 +1');
@@ -149,13 +156,15 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
   expect(await summary.evaluate((element) => element.tagName)).toBe('BUTTON');
   expect(legacyCatalogRequestCount).toBe(legacyCatalogBefore);
 
+  // Move off the pill first so the next hover is a fresh open that refreshes.
+  await closePrDetailsByMovingAway(page);
   failStatusRequests = true;
   const failedRefresh = page.waitForResponse(
     (response) =>
       response.url().includes(`/session/${sessionId}/status`) &&
       response.status() === 503,
   );
-  await summary.click();
+  await openPrDetailsByHover(page, summary);
   await failedRefresh;
   await page.evaluate(
     () =>
@@ -194,8 +203,7 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
     contentType: 'image/png',
   });
 
-  await summary.click();
-  await expect(details).toHaveCount(0);
+  await closePrDetailsByMovingAway(page);
   const laterObservedAt = new Date(Date.now() + 60_000).toISOString();
   updatedStatusPrs = [
     prs[0]!,
@@ -213,8 +221,7 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
       },
     },
   ];
-  await summary.click();
-  await expect(details).toBeVisible();
+  await openPrDetailsByHover(page, summary);
   await expect.poll(() => statusRequestCount).toBe(statusRequestsBefore + 2);
   await expect(summary).toContainText('Ready to merge');
   await expect(details).toContainText('Ready to merge');
@@ -309,9 +316,7 @@ test('keeps each conversation on its own bindings when switching sessions @smoke
   await collapseToggle.click();
   await expect(summary).toContainText('#300');
   await expect(summary).not.toContainText('#200');
-  await summary.click();
-  const details = page.locator('[data-web-shell-session-details-content]');
-  await expect(details).toBeVisible();
+  const details = await openPrDetailsByHover(page, summary);
   await expect(details).toContainText('#300');
   await expect(details).not.toContainText('#200');
 });
@@ -396,4 +401,116 @@ test('mock status answers allocated and listed sessions with their own identity'
   expect(result.listedStatus.sessionId).toBe(listedId);
   expect(result.listedStatus.workspaceCwd).toBe(secondaryCwd);
   expect(result.listedStatus.displayName).toBe('Listed secondary');
+});
+
+test('offers on-demand PR refresh from the conversation header details @smoke', async ({
+  page,
+}, testInfo) => {
+  const observedAt = new Date().toISOString();
+  const pr: DaemonSessionPrInfo = {
+    number: 200,
+    url: 'https://github.com/example/repo/pull/200',
+    state: 'open',
+    activity: {
+      observedAt,
+      commentsObservedAt: observedAt,
+      headSha: 'b'.repeat(40),
+      mergeable: 'conflicting',
+      checks: 'failing',
+      failingChecks: ['CI / unit'],
+      reviewDecision: 'changes_requested',
+    },
+  };
+  const sessionId = 'session-pr-header-refresh';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId,
+    displayName: 'Header PR refresh',
+    sessions: [
+      {
+        sessionId,
+        displayName: 'Header PR refresh',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: observedAt,
+        prs: [pr],
+      },
+    ],
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+        'session_pr_refresh',
+      ],
+    },
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  let refreshCalls = 0;
+  await page.route(
+    `**/workspaces/*/session/${sessionId}/prs/200/refresh`,
+    async (route) => {
+      refreshCalls += 1;
+      expect(route.request().method()).toBe('POST');
+      const refreshedAt = new Date(Date.now() + 60_000).toISOString();
+      const refreshedPr: DaemonSessionPrInfo = {
+        ...pr,
+        activity: {
+          observedAt: refreshedAt,
+          commentsObservedAt: refreshedAt,
+          headSha: 'c'.repeat(40),
+          mergeable: 'mergeable',
+          mergeStateStatus: 'clean',
+          checks: 'passing',
+          reviewDecision: 'approved',
+        },
+      };
+      scenario.sessions[0]!.prs = [refreshedPr];
+      await route.fulfill({ json: { pr: refreshedPr } });
+    },
+  );
+  await page.goto(`/session/${sessionId}?lang=en`);
+  await daemon.sse.waitForConnection(sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  await expect(page.getByTestId('chat-context-header')).toContainText(
+    'Header PR refresh',
+  );
+
+  // The header pill only appears once the sidebar stops showing the badge.
+  await page.locator('[data-web-shell-sidebar-collapse]').click();
+  const summary = page.locator('[data-web-shell-session-pr-summary]');
+  await expect(summary).toBeVisible();
+  const details = await openPrDetailsByHover(page, summary);
+  await expect(details).toContainText('Merge conflict');
+
+  const refreshButton = details.locator(
+    '[data-web-shell-session-pr-refresh="https://github.com/example/repo/pull/200"]',
+  );
+  await expect(refreshButton).toBeVisible();
+  const refreshResponse = page.waitForResponse(
+    (response) =>
+      response.url().includes(`/session/${sessionId}/prs/200/refresh`) &&
+      response.status() === 200,
+  );
+  await refreshButton.click();
+  await refreshResponse;
+  expect(refreshCalls).toBe(1);
+  await expect(details).toContainText('Ready to merge');
+  await expect(details).not.toContainText('Merge conflict');
+  const screenshot = testInfo.outputPath('header-pr-refresh.png');
+  await page.screenshot({ path: screenshot });
+  await testInfo.attach('header-pr-refresh', {
+    path: screenshot,
+    contentType: 'image/png',
+  });
 });
