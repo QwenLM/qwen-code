@@ -405,14 +405,20 @@ export function registerSessionTranscriptRoutes(
     canCache?: (computeSignal: AbortSignal) => Promise<boolean>,
   ): Promise<{ serialized: string; cacheable: boolean }> => {
     if (material === undefined || etag === undefined) {
-      return { serialized: await compute(signal), cacheable: false };
+      signal.throwIfAborted();
+      const serialized = await compute(signal);
+      signal.throwIfAborted();
+      return { serialized, cacheable: false };
     }
     return transcriptSingleFlight.run(
       material,
       signal,
       async (computeSignal) => {
+        computeSignal.throwIfAborted();
         const serialized = await compute(computeSignal);
+        computeSignal.throwIfAborted();
         const cacheable = canCache ? await canCache(computeSignal) : true;
+        computeSignal.throwIfAborted();
         if (cacheable) {
           transcriptResponseCache.set(material, etag, serialized);
         }
@@ -488,6 +494,9 @@ export function registerSessionTranscriptRoutes(
         maxBytes: SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
       });
     } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw error;
       }
@@ -506,6 +515,7 @@ export function registerSessionTranscriptRoutes(
       }
       throw new SessionNotFoundError(sessionId);
     }
+    signal?.throwIfAborted();
     if (page.records.some((record) => record.sessionId !== sessionId)) {
       throw new SessionTranscriptSnapshotUnavailableError(sessionId);
     }
@@ -517,6 +527,7 @@ export function registerSessionTranscriptRoutes(
         !promptStateBeforeRead.activePrompt && !activePromptAfterRead,
       encodeCursor,
     });
+    signal?.throwIfAborted();
     assertRuntimeGenerationOpen?.();
     const cursorTooLarge =
       replay.nextCursor !== undefined &&
@@ -733,6 +744,7 @@ export function registerSessionTranscriptRoutes(
                 signal.throwIfAborted();
               }
               const readerCodec = await resolveReaderCodec(runtime);
+              signal.throwIfAborted();
               const encodeCursor = readerCodec
                 ? (state: SessionTranscriptCursorState) =>
                     readerCodec.encode(state)
@@ -883,6 +895,7 @@ export function registerSessionTranscriptRoutes(
                     getLivePromptState: getLivePromptStateForRead,
                     assertRuntimeGenerationOpen,
                   });
+                  computeSignal.throwIfAborted();
                   return serializeWorkspaceTranscriptResponse(
                     compactedReplayMode === 'summary'
                       ? {
@@ -981,6 +994,7 @@ export function registerSessionTranscriptRoutes(
             signal.throwIfAborted();
             const runtime = await resolveRuntime();
             if (!runtime) return undefined;
+            signal.throwIfAborted();
             const assertRuntimeGenerationOpen =
               captureRuntimeGenerationAssertion(runtime);
             assertRuntimeGenerationOpen?.();
@@ -1029,6 +1043,7 @@ export function registerSessionTranscriptRoutes(
                   ? readLiveSummaryState(runtime, sessionId)
                   : liveState;
               const readerCodec = await resolveReaderCodec(runtime);
+              signal.throwIfAborted();
               const reader = new SessionTranscriptReader(
                 runtime.workspaceCwd,
                 readerCodec,
@@ -1110,12 +1125,16 @@ export function registerSessionTranscriptRoutes(
                       ...(includeBookmarks ? { includeBookmarks: true } : {}),
                       signal: computeSignal,
                     });
+                    computeSignal.throwIfAborted();
                     assertRuntimeGenerationOpen?.();
                     return serializeWorkspaceTranscriptResponse(
                       page,
                       sessionId,
                     );
                   } catch (error) {
+                    if (computeSignal.aborted) {
+                      throw error;
+                    }
                     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
                       throw error;
                     }
