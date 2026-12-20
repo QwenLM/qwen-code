@@ -185,6 +185,10 @@ export function resolveModelConfig(
       'retryInitialDelayMs',
       'retryMaxDelayMs',
       'retryErrorCodes',
+      'streamReplayMaxRetries',
+      'streamContinuationMaxRetries',
+      'streamRetryInitialDelayMs',
+      'streamRetryMaxDelayMs',
     ] as const) {
       const value = settings?.generationConfig?.[field];
       if (value !== undefined) {

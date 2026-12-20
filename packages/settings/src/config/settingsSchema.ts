@@ -9,6 +9,7 @@ import {
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { AGENT_LOOP_EXPERIMENTAL_SETTINGS } from './settings-schema-agent-loop.js';
+import { STREAM_RETRY_GENERATION_CONFIG_SETTINGS } from './settings-schema-stream-retry.js';
 import {
   DISABLE_ALL_HOOKS_SETTING,
   DISABLED_HOOKS_SETTING,
@@ -2317,6 +2318,7 @@ const SETTINGS_SCHEMA = {
             parentKey: 'generationConfig',
             showInDialog: false,
           },
+          ...STREAM_RETRY_GENERATION_CONFIG_SETTINGS,
           enableCacheControl: {
             type: 'boolean',
             label: 'Enable Cache Control',

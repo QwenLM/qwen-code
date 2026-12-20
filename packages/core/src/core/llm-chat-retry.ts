@@ -28,6 +28,7 @@ import {
   DEFAULT_RETRY_OPTIONS,
   type RetryAttemptInfo,
 } from '../utils/retry.js';
+import { getRetryDelayMs } from '../utils/retryPolicy.js';
 import { getErrorStatus } from '../utils/errors.js';
 import { ResponsesHttpError } from '../utils/responses-http-error.js';
 import {
@@ -340,4 +341,93 @@ export function createActiveAttemptRoute(options: {
     },
   };
   return active;
+}
+
+/**
+ * The mid-stream retry budget a route gets when it sets none of the `stream*`
+ * keys of its generation config: replays and continuations of a stream that
+ * was cut while being read, as opposed to retries of a request that failed to
+ * establish (#7898).
+ */
+const DEFAULT_STREAM_RETRY_CONFIG = {
+  maxRetries: 2,
+  initialDelayMs: 1000,
+  /**
+   * Budget for *continuation* recovery after a mid-stream cut that already
+   * delivered output (issue #7832) — a socket-level failure, or a status-less
+   * upstream failure the provider traced with its own request id. This is a
+   * different mechanism from the `maxRetries` replay above and therefore has
+   * its own budget: a replay re-sends the request from scratch and is only
+   * legal before any chunk reached callers, while a continuation keeps the
+   * delivered output and asks the model to resume from it. A single long
+   * generation can be cut more than once by the same gateway idle timeout, so
+   * this is sized like `MAX_OUTPUT_RECOVERY_ATTEMPTS` in `llm-chat.ts` rather
+   * than like the replay budget.
+   */
+  maxContinuationRetries: 3,
+  /**
+   * Shared budget for replays and continuations after an inactivity timeout
+   * that hit while a tool call's arguments were still open. Providers that
+   * withhold arguments until they are complete go silent for exactly that
+   * stretch, so the same request tends to stall the same way again; one retry
+   * covers a transient cut without spending every budget on a repeat.
+   */
+  maxToolArgumentStallRetries: 1,
+  /** The largest a replay or continuation delay grows to. */
+  maxDelayMs: 30_000,
+};
+
+/** The jitter the establishment path applies to its own delays. */
+const STREAM_RETRY_JITTER_RATIO = 0.3;
+
+export interface StreamRetryConfig {
+  maxRetries: number;
+  maxContinuationRetries: number;
+  maxToolArgumentStallRetries: number;
+  initialDelayMs: number;
+  maxDelayMs: number;
+}
+
+/**
+ * The mid-stream budget of the route in use (#21400): what the model's
+ * provider entry or `model.generationConfig` sets, and the defaults above
+ * where neither does. The stall budget stays fixed: it is a guard against
+ * retrying the same stall over and over, not a budget to size.
+ */
+export function resolveStreamRetryConfig(
+  cgConfig: ContentGeneratorConfig | undefined,
+): StreamRetryConfig {
+  return {
+    maxRetries:
+      cgConfig?.streamReplayMaxRetries ??
+      DEFAULT_STREAM_RETRY_CONFIG.maxRetries,
+    maxContinuationRetries:
+      cgConfig?.streamContinuationMaxRetries ??
+      DEFAULT_STREAM_RETRY_CONFIG.maxContinuationRetries,
+    maxToolArgumentStallRetries:
+      DEFAULT_STREAM_RETRY_CONFIG.maxToolArgumentStallRetries,
+    initialDelayMs:
+      cgConfig?.streamRetryInitialDelayMs ??
+      DEFAULT_STREAM_RETRY_CONFIG.initialDelayMs,
+    maxDelayMs:
+      cgConfig?.streamRetryMaxDelayMs ?? DEFAULT_STREAM_RETRY_CONFIG.maxDelayMs,
+  };
+}
+
+/**
+ * The delay before the given replay or continuation (1-based): exponential
+ * from the initial delay, capped, with jitter — the policy the establishment
+ * path uses. With the default budgets the steps are 1 s and 2 s before a
+ * replay and 1 s, 2 s and 4 s before a continuation.
+ */
+export function streamRetryDelayMs(
+  config: StreamRetryConfig,
+  attempt: number,
+): number {
+  return getRetryDelayMs({
+    attempt,
+    initialDelayMs: config.initialDelayMs,
+    maxDelayMs: config.maxDelayMs,
+    jitterRatio: STREAM_RETRY_JITTER_RATIO,
+  });
 }

@@ -314,6 +314,10 @@ The `extra_body` field allows you to add custom parameters to the request body s
 - `"./custom-logs"` - Logs to `./custom-logs` relative to current directory
 - `"/tmp/openai-logs"` - Logs to absolute path `/tmp/openai-logs`
 
+**Mid-stream retry budget:**
+
+`model.generationConfig` also bounds how a stream that was cut while being read is recovered: `streamReplayMaxRetries` and `streamContinuationMaxRetries` (default `2` and `3`) limit the replays and the continuations, and `streamRetryInitialDelayMs` and `streamRetryMaxDelayMs` (default `1000` and `30000`) the wait before each of them, which doubles per attempt with jitter. A model's entry in `modelProviders` wins over these for that model. See [Model Providers](./model-providers.md).
+
 #### fastModel
 
 | Setting     | Type   | Description                                                                                                                                                                                                                                                      | Default |

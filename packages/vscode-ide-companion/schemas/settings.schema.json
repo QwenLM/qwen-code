@@ -1292,6 +1292,26 @@
               "type": "number",
               "minimum": 1
             },
+            "streamReplayMaxRetries": {
+              "description": "Maximum number of replays of a stream that a transport error cut before any content was delivered. Default: 2.",
+              "type": "number",
+              "minimum": 0
+            },
+            "streamContinuationMaxRetries": {
+              "description": "Maximum number of continuations of a stream that a transport error cut after content was delivered. Default: 3.",
+              "type": "number",
+              "minimum": 0
+            },
+            "streamRetryInitialDelayMs": {
+              "description": "Initial delay in milliseconds before a mid-stream replay or continuation; it doubles with each attempt. Default: 1000.",
+              "type": "number",
+              "minimum": 1
+            },
+            "streamRetryMaxDelayMs": {
+              "description": "Maximum delay in milliseconds before a mid-stream replay or continuation. Default: 30000.",
+              "type": "number",
+              "minimum": 1
+            },
             "enableCacheControl": {
               "description": "Enable provider prompt-cache controls.",
               "type": "boolean",

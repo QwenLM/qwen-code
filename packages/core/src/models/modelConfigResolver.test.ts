@@ -363,6 +363,40 @@ describe('modelConfigResolver', () => {
         expect(result.sources['retryMaxDelayMs'].kind).toBe('settings');
       });
 
+      it('resolves the mid-stream retry budget from settings, and the provider entry over it', () => {
+        const budget = {
+          streamReplayMaxRetries: 4,
+          streamContinuationMaxRetries: 0,
+          streamRetryInitialDelayMs: 500,
+          streamRetryMaxDelayMs: 5_000,
+        };
+        const fromSettings = resolve({
+          settings: { generationConfig: budget },
+        });
+
+        expect(fromSettings.config).toMatchObject(budget);
+        for (const field of Object.keys(budget)) {
+          expect(fromSettings.sources[field].kind).toBe('settings');
+        }
+
+        const providerBudget = {
+          streamReplayMaxRetries: 1,
+          streamContinuationMaxRetries: 6,
+          streamRetryInitialDelayMs: 2_000,
+          streamRetryMaxDelayMs: 60_000,
+        };
+        const fromProvider = resolve({
+          settings: { generationConfig: budget },
+          env: { MY_KEY: 'key' },
+          modelProvider: provider(providerBudget),
+        });
+
+        expect(fromProvider.config).toMatchObject(providerBudget);
+        for (const field of Object.keys(providerBudget)) {
+          expect(fromProvider.sources[field].kind).toBe('modelProviders');
+        }
+      });
+
       // [title, env value, settings timeout, expected timeout, kind, envKey]
       it.each<[string, string, number | undefined, number, string, string?]>([
         [

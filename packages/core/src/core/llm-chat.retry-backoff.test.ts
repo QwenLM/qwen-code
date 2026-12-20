@@ -11,9 +11,24 @@ import { AuthType } from './contentGenerator.js';
 import type { Config } from '../config/config.js';
 import { collect, modelChunk, streamOf } from '../test-utils/model-fixtures.js';
 
-const { mockRetryWithBackoff } = vi.hoisted(() => ({
+const { mockRetryWithBackoff, mockDebugLoggerWarn } = vi.hoisted(() => ({
   mockRetryWithBackoff: vi.fn(),
+  mockDebugLoggerWarn: vi.fn(),
 }));
+
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: () => ({
+      debug: vi.fn(),
+      info: vi.fn(),
+      warn: mockDebugLoggerWarn,
+      error: vi.fn(),
+    }),
+  };
+});
 
 vi.mock('../utils/retry.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../utils/retry.js')>();
@@ -366,5 +381,150 @@ describe('LlmChat retry backoff governance', () => {
     await expect(nextPromise).rejects.toThrow();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(generateContentStream).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('LlmChat mid-stream retry budget', () => {
+  // The canonical retryable UND_ERR_SOCKET cut.
+  const socketCut = () =>
+    Object.assign(new TypeError('terminated'), {
+      cause: Object.assign(new Error('other side closed'), {
+        code: 'UND_ERR_SOCKET',
+      }),
+    });
+
+  /** A stream that yields `chunks`, then dies from a socket cut. */
+  const cutAfter = (chunks: GenerateContentResponse[]) =>
+    (async function* () {
+      yield* chunks;
+      throw socketCut();
+    })() as AsyncGenerator<GenerateContentResponse>;
+
+  const scheduledDelays = (message: string) =>
+    mockDebugLoggerWarn.mock.calls
+      .filter(([logged]) => logged === message)
+      .map(([, fields]) => (fields as { retryDelayMs: number }).retryDelayMs);
+
+  const notTaken = () =>
+    mockDebugLoggerWarn.mock.calls.find(
+      ([logged]) => logged === 'Transport stream retry not taken',
+    )?.[1];
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockRetryWithBackoff.mockImplementation(async (apiCall) => apiCall());
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.resetAllMocks();
+    vi.useRealTimers();
+  });
+
+  it.each([
+    ['the built-in budget', undefined, 3],
+    ['a budget of zero', 0, 1],
+    ['a budget of one', 1, 2],
+    ['a budget of four', 4, 5],
+  ] as const)(
+    'replays a cut before any content within %s',
+    async (_label, streamReplayMaxRetries, calls) => {
+      const { chat, generateContentStream } = createHarness(
+        streamReplayMaxRetries === undefined ? {} : { streamReplayMaxRetries },
+      );
+      generateContentStream.mockImplementation(() =>
+        Promise.resolve(cutAfter([])),
+      );
+
+      const stream = await send(chat, `prompt-replay-budget-${calls}`);
+      // A replay is silent to the caller: it yields no RETRY event, so the
+      // request count and the diagnostics are the witnesses.
+      const { caughtError } = await collectWithTimerAdvance(stream, [60_000]);
+
+      expect((caughtError as Error).message).toContain('terminated');
+      expect(generateContentStream).toHaveBeenCalledTimes(calls);
+      // The diagnostics report the budget of the route, not a fixed number.
+      expect(notTaken()).toMatchObject({
+        attempts: calls - 1,
+        maxRetries: streamReplayMaxRetries ?? 2,
+      });
+    },
+  );
+
+  it.each([
+    ['the built-in budget', undefined, 4],
+    ['a budget of zero', 0, 1],
+    ['a budget of one', 1, 2],
+  ] as const)(
+    'continues a cut after delivered text within %s',
+    async (_label, streamContinuationMaxRetries, calls) => {
+      const { chat, generateContentStream } = createHarness(
+        streamContinuationMaxRetries === undefined
+          ? {}
+          : { streamContinuationMaxRetries },
+      );
+      let cut = 0;
+      generateContentStream.mockImplementation(() =>
+        Promise.resolve(
+          cutAfter([modelChunk([{ text: `fragment ${cut++} ` }])]),
+        ),
+      );
+
+      const stream = await send(chat, `prompt-continuation-budget-${calls}`);
+      const { events, caughtError } = await collectWithTimerAdvance(stream, [
+        60_000,
+      ]);
+
+      expect((caughtError as Error).message).toContain('terminated');
+      expect(generateContentStream).toHaveBeenCalledTimes(calls);
+      // Each continuation tells the caller to keep its text buffer.
+      expect(
+        events.filter(
+          (event) =>
+            event.type === StreamEventType.RETRY && event.isContinuation,
+        ),
+      ).toHaveLength(calls - 1);
+    },
+  );
+
+  it('spaces replays exponentially with jitter, capped by the route', async () => {
+    const { chat, generateContentStream } = createHarness({
+      streamRetryInitialDelayMs: 1_000,
+      streamRetryMaxDelayMs: 2_000,
+    });
+    generateContentStream.mockImplementation(() =>
+      Promise.resolve(cutAfter([])),
+    );
+    // A jitter of +15%: Math.random() at three quarters of its range.
+    vi.spyOn(Math, 'random').mockReturnValue(0.75);
+
+    const stream = await send(chat, 'prompt-replay-delays');
+    await collectWithTimerAdvance(stream, [10_000]);
+
+    expect(scheduledDelays('Transport stream retry scheduled')).toEqual([
+      1_150, 2_000,
+    ]);
+  });
+
+  it('spaces continuations exponentially with jitter, capped by the route', async () => {
+    const { chat, generateContentStream } = createHarness({
+      streamRetryInitialDelayMs: 1_000,
+      streamRetryMaxDelayMs: 2_000,
+      streamContinuationMaxRetries: 4,
+    });
+    let cut = 0;
+    generateContentStream.mockImplementation(() =>
+      Promise.resolve(cutAfter([modelChunk([{ text: `fragment ${cut++} ` }])])),
+    );
+    vi.spyOn(Math, 'random').mockReturnValue(0.75);
+
+    const stream = await send(chat, 'prompt-continuation-delays');
+    await collectWithTimerAdvance(stream, [20_000]);
+
+    // 1 s and 2 s, then the route's cap of 2 s for every later step.
+    expect(scheduledDelays('Transport stream continuation scheduled')).toEqual([
+      1_150, 2_000, 2_000, 2_000,
+    ]);
   });
 });

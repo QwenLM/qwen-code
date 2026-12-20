@@ -116,6 +116,14 @@ export type ContentGeneratorConfig = {
   maxRetries?: number; // Maximum retries for rate-limit errors
   retryInitialDelayMs?: number; // Initial delay for stream rate-limit retries
   retryMaxDelayMs?: number; // Maximum delay for stream rate-limit retries
+  // Mid-stream recovery of an established stream that was cut while being
+  // read (#21400): a replay re-sends the request, a continuation keeps the
+  // delivered output and asks the model to resume. Unset keeps the built-in
+  // budget: 2 replays, 3 continuations, a 1 s initial delay and a 30 s cap.
+  streamReplayMaxRetries?: number;
+  streamContinuationMaxRetries?: number;
+  streamRetryInitialDelayMs?: number;
+  streamRetryMaxDelayMs?: number;
   retryErrorCodes?: number[]; // Additional error codes that trigger rate-limit retry
   enableCacheControl?: boolean; // Enable provider prompt-cache controls
   /**
