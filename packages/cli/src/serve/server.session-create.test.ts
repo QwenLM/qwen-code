@@ -31,7 +31,7 @@ import {
   WorkspaceMismatchError,
   type BridgeSession,
 } from './acp-session-bridge.js';
-import { isValidSessionId } from '../config/config.js';
+import { isValidSessionId } from '@qwen-code/serve/support/config/config.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,

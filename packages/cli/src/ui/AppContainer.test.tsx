@@ -343,13 +343,16 @@ vi.mock('./hooks/useLogger.js');
 vi.mock('../services/prompt-stash.js');
 
 // Mock external utilities
-vi.mock('../utils/events.js');
+vi.mock('@qwen-code/serve/support/utils/events.js');
 vi.mock('./handleAutoUpdate.js');
 vi.mock('../utils/cleanup.js');
 
 const mockLoadHierarchicalMemory = vi.hoisted(() => vi.fn());
-vi.mock('../config/config.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../config/config.js')>();
+vi.mock('@qwen-code/serve/support/config/config.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/config/config.js')
+    >();
   return {
     ...actual,
     loadHierarchicalMemory: mockLoadHierarchicalMemory,

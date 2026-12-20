@@ -1140,7 +1140,7 @@ vi.mock(
     logUserFeedback: vi.fn(),
   }),
 );
-vi.mock('../../config/config.js', async () => {
+vi.mock('@qwen-code/serve/support/config/config.js', async () => {
   const { APPROVAL_MODES, ApprovalMode } = await import(
     '@qwen-code/qwen-code-core'
   );

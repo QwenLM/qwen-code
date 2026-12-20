@@ -10,7 +10,10 @@ import { parseDefinitionPin } from '@qwen-code/qwen-code-core/managed-runtime/ma
 import type { DefinitionPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import { WorkflowRunner } from '@qwen-code/qwen-code-core/agents/runtime/workflow-runner.js';
 import type { WorkflowRunOutcome } from '@qwen-code/qwen-code-core/agents/runtime/workflow-orchestrator.js';
-import { loadCliConfig, type CliArgs } from '../config/config.js';
+import {
+  loadCliConfig,
+  type CliArgs,
+} from '@qwen-code/serve/support/config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-approvals.js';

@@ -14,7 +14,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadCliConfig } from '../config/config.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
 import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   createHostedPromptHookRunner,
@@ -25,7 +25,7 @@ const state = vi.hoisted(() => ({ config: undefined as unknown }));
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({ merged: {} }),
 }));
-vi.mock('../config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn(async () => state.config),
 }));
 

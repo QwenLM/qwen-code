@@ -1015,9 +1015,9 @@ export async function main() {
     }
     // `--json-schema` accepts either an inline schema or `@<path>`. The
     // `@`-prefixed form is read from disk inside `resolveJsonSchemaArg`
-    // (`packages/cli/src/config/config.ts`), AFTER chdir, so a relative
-    // value would resolve against the worktree — fix the prefix path
-    // here.
+    // (`packages/serve/src/support/config/config.ts`), AFTER chdir, so a
+    // relative value would resolve against the worktree — fix the prefix
+    // path here.
     if (typeof argv.jsonSchema === 'string') {
       const trimmedSchema = argv.jsonSchema.trim();
       if (trimmedSchema.startsWith('@')) {

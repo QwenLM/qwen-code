@@ -9,7 +9,10 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ContentGenerator } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { PromptHookRunner } from '@qwen-code/qwen-code-core/hooks/promptHookRunner.js';
 import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
-import { loadCliConfig, type CliArgs } from '../config/config.js';
+import {
+  loadCliConfig,
+  type CliArgs,
+} from '@qwen-code/serve/support/config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';

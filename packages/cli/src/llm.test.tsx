@@ -199,7 +199,7 @@ vi.mock('./config/parse-arguments.js', () => ({
   parseArguments: vi.fn().mockResolvedValue({}),
 }));
 
-vi.mock('./config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn().mockResolvedValue({
     getSandbox: vi.fn(() => false),
     getQuestion: vi.fn(() => ''),
@@ -235,8 +235,11 @@ vi.mock('update-notifier', () => ({
   })),
 }));
 
-vi.mock('./utils/events.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./utils/events.js')>();
+vi.mock('@qwen-code/serve/support/utils/events.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/events.js')
+    >();
   return {
     ...actual,
     appEvents: {
@@ -4265,7 +4268,7 @@ describe('llm.tsx main function kitty protocol', () => {
     loadSettings: unknown,
   ) {
     vi.mocked(
-      loadCliConfig as (typeof import('./config/config.js'))['loadCliConfig'],
+      loadCliConfig as (typeof import('@qwen-code/serve/support/config/config.js'))['loadCliConfig'],
     ).mockResolvedValue({
       ...sessionRegistryConfigStub,
       isInteractive: () => true,
