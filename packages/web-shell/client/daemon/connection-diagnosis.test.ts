@@ -1,3 +1,9 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { diagnoseRemoteConnection } from './connection-diagnosis.js';
@@ -27,6 +33,22 @@ function hangingResponse(init?: RequestInit): Promise<Response> {
     }
     init?.signal?.addEventListener('abort', abort, { once: true });
   });
+}
+
+function stallingJsonResponse(status: number, init?: RequestInit): Response {
+  return {
+    status,
+    ok: status >= 200 && status < 300,
+    json: () =>
+      new Promise((_resolve, reject) => {
+        const abort = () => reject(new DOMException('Aborted', 'AbortError'));
+        if (init?.signal?.aborted) {
+          abort();
+          return;
+        }
+        init?.signal?.addEventListener('abort', abort, { once: true });
+      }),
+  } as Response;
 }
 
 it('classifies a readable cors_origin_denied response as origin-denied', async () => {
@@ -107,7 +129,7 @@ it('classifies when both probes fail as network-or-cert', async () => {
   expect((fetchMock.mock.calls[1][1] as RequestInit).mode).toBe('no-cors');
 });
 
-it('times out each probe step after five seconds', async () => {
+it('treats an internally timed-out simple probe as network-or-cert without descending', async () => {
   vi.useFakeTimers();
   const fetchMock = vi.fn((_url: string, init?: RequestInit) =>
     hangingResponse(init),
@@ -119,10 +141,46 @@ it('times out each probe step after five seconds', async () => {
   await vi.advanceTimersByTimeAsync(4_999);
   expect(fetchMock).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(1);
+  await expect(pending).resolves.toBe('network-or-cert');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it('times out the opaque probe step after five seconds', async () => {
+  vi.useFakeTimers();
+  const fetchMock = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    .mockImplementationOnce((_url: string, init?: RequestInit) =>
+      hangingResponse(init),
+    );
+  vi.stubGlobal('fetch', fetchMock);
+
+  const pending = diagnoseRemoteConnection('http://daemon.test');
+  let settled = false;
+  void pending.then(() => {
+    settled = true;
+  });
+  await vi.advanceTimersByTimeAsync(4_999);
   expect(fetchMock).toHaveBeenCalledTimes(2);
   expect((fetchMock.mock.calls[1][1] as RequestInit).mode).toBe('no-cors');
-  await vi.advanceTimersByTimeAsync(5_000);
+  expect(settled).toBe(false);
+  await vi.advanceTimersByTimeAsync(1);
   await expect(pending).resolves.toBe('network-or-cert');
+});
+
+it('classifies a readable 403 whose body times out as network-or-cert', async () => {
+  vi.useFakeTimers();
+  const fetchMock = vi.fn((_url: string, init?: RequestInit) =>
+    Promise.resolve(stallingJsonResponse(403, init)),
+  );
+  vi.stubGlobal('fetch', fetchMock);
+
+  const pending = diagnoseRemoteConnection('http://daemon.test');
+  await vi.advanceTimersByTimeAsync(4_999);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  await expect(pending).resolves.toBe('network-or-cert');
+  expect(fetchMock).toHaveBeenCalledTimes(1);
 });
 
 it('aborts the in-flight probe and does not start the opaque step', async () => {
