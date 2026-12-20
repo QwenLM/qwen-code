@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
@@ -115,7 +116,19 @@ describe('ZoomImageTool', () => {
       .png()
       .toFile(imagePath);
 
-    const result = await zoom(imagePath, { x1: 500, y1: 0, x2: 1000, y2: 500 });
+    const result = await runWithToolCallSource({ kind: 'code_mode' }, () =>
+      zoom(imagePath, { x1: 500, y1: 0, x2: 1000, y2: 500 }),
+    );
+    expect(result.codeModeData).toMatchObject({
+      fields: {
+        sourceWidth: 400,
+        sourceHeight: 400,
+        selectedWidth: 200,
+        selectedHeight: 200,
+        outputWidth: expect.any(Number),
+        outputHeight: expect.any(Number),
+      },
+    });
 
     expect(result.error).toBeUndefined();
     expect(result.llmContent).toEqual([

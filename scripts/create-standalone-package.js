@@ -15,11 +15,27 @@ import { createRequire } from 'node:module';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { copyManagedLocalRuntime } from './managed-local-package.js';
+import {
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from './release-packages.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const rootDir = path.resolve(__dirname, '..');
 const distDir = path.join(rootDir, 'dist');
+
+// Only execute the pinned @oven compiler tarballs on their native host.
+const AOT_INTEGRITY = new Map([
+  [
+    'linux-x64',
+    'D42dKQKqEJGGJ7ECSHkF8BV2M/nTP6ZJPr1p1ph3LHo79R4WPicLRDewd9O7yLRnExExNmr033YebWE8INHAPg==',
+  ],
+  [
+    'darwin-arm64',
+    '4TxAYZCfVYcbjWLSCJQHnSHy6MO+XcVeyntguKYiUZfuYsQAVb3M0urLb4e6GkUosL6r3hfbZUwvjKTiG3uNNQ==',
+  ],
+]);
 
 const TARGETS = new Map([
   [
@@ -139,11 +155,13 @@ const DIST_ALLOWED_ENTRY_PATTERNS = [
 ];
 // Emitted into dist/ by prepare-package.js for npm publishing only;
 // standalone archives must not copy them into lib/.
-const DIST_NPM_PACKAGE_ONLY_ENTRIES = new Set([
+const DIST_NPM_PACKAGE_ONLY_ENTRIES = new Set(['postinstall.js', 'patches']);
+// The delegated export renderer pair no longer ships. A dist/ left over from a
+// build that still emitted it is stale output, not an unexpected asset: skip it
+// so a dirty working tree does not abort the archive build.
+const DIST_RETIRED_ENTRIES = new Set([
   'export-transcript-document.js',
   'export-transcript-document.css',
-  'postinstall.js',
-  'patches',
 ]);
 const ROOT_REQUIRED_PATHS = ['README.md', 'LICENSE'];
 
@@ -186,6 +204,32 @@ async function main() {
     fail(`Node.js archive not found: ${nodeArchive}`);
   }
 
+  if (args.bunAot) {
+    if (
+      args.runtime !== 'bun' ||
+      args.managedServerJar ||
+      !AOT_INTEGRITY.has(target) ||
+      target !== process.platform + '-' + process.arch
+    ) {
+      fail(
+        '--bun-aot requires --runtime bun on native linux-x64 or darwin-arm64 without a managed server',
+      );
+    }
+    if (
+      process.platform === 'linux' &&
+      !process.report.getReport().header.glibcVersionRuntime
+    ) {
+      fail('The AOT preview requires glibc on Linux');
+    }
+    if (args.version && args.version !== readPackageVersion()) {
+      fail('The AOT version must match the checkout');
+    }
+    const hash = crypto.createHash('sha512');
+    await pipeline(fs.createReadStream(nodeArchive), hash);
+    if (hash.digest('base64') !== AOT_INTEGRITY.get(target)) {
+      fail('Expected the matching @oven Bun 1.5.0 npm tarball for --bun-aot');
+    }
+  }
   assertRequiredInputs();
 
   const version = args.version || readPackageVersion();
@@ -209,7 +253,7 @@ async function main() {
         'qwen-code-',
         'qwen-code-managed-local-',
       )
-    : standaloneArchiveName(target, args.runtime);
+    : standaloneArchiveName(target, args.runtime, args.bunAot);
   const outputPath = path.join(outDir, outputName);
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-standalone-'));
 
@@ -220,6 +264,7 @@ async function main() {
     fs.mkdirSync(runtimeExtractDir, { recursive: true });
 
     copyRuntimeAssets(packageRoot, outDir, args.runtime);
+    copyTargetVendorBinaries(packageRoot, target);
     copyNativeAddon(packageRoot, target);
     copyClipboardAddon(packageRoot, target, args.nativeModulesDir);
     // Node needs the PTY packages on every target; Bun uses them on POSIX.
@@ -239,7 +284,28 @@ async function main() {
       copyExtractedNode(runtimeExtractDir, nodeDir);
     }
     validateNodeRuntime(target, nodeDir);
-    writeShims(packageRoot, args.runtime);
+    if (args.bunAot) {
+      const lib = path.join(packageRoot, 'lib');
+      const executable = path.join(lib, 'qwen-aot');
+      const bun = path.join(packageRoot, 'bun', 'bin', 'bun');
+      run(
+        bun,
+        [
+          'compile',
+          '--no-script',
+          path.join(lib, 'cli.js'),
+          '--outfile',
+          executable,
+        ],
+        { cwd: tempRoot },
+      );
+      const actual = execFileSync(executable, ['--version'], {
+        cwd: tempRoot,
+        encoding: 'utf8',
+      }).trim();
+      if (actual !== version) fail('Compiled CLI version mismatch: ' + actual);
+    }
+    writeShims(packageRoot, args.runtime, args.bunAot);
     if (args.managedServerJar) {
       copyManagedLocalRuntime({
         destination: path.join(packageRoot, 'lib', 'managed-runtime'),
@@ -255,6 +321,7 @@ async function main() {
       target,
       nodeArchive: path.basename(nodeArchive),
       runtime: args.runtime,
+      ...(args.bunAot ? { flavor: 'bun-aot-preview' } : {}),
       ...(args.managedServerJar ? { managedLocal: true } : {}),
     });
 
@@ -287,12 +354,16 @@ function isMainModule() {
 // gated releases. build-standalone-release.js and
 // verify-installation-release.js derive their expected names from this
 // function, so the suffix stays consistent across the release pipeline.
-function standaloneArchiveName(target, runtime = 'node') {
+function standaloneArchiveName(target, runtime = 'node', bunAot = false) {
   const targetConfig = TARGETS.get(target);
   if (!targetConfig) {
     fail(`Unknown target: ${target}`);
   }
-  const flavorSuffix = runtime === 'bun' ? '-opentui-preview' : '';
+  const flavorSuffix = bunAot
+    ? '-bun-aot-preview'
+    : runtime === 'bun'
+      ? '-opentui-preview'
+      : '';
   return `qwen-code-${target}${flavorSuffix}.${targetConfig.outputExtension}`;
 }
 
@@ -321,6 +392,9 @@ function parseArgs(argv) {
       case '--target':
         args.target = readOptionValue(argv, index, arg);
         index += 1;
+        break;
+      case '--bun-aot':
+        args.bunAot = true;
         break;
       case '--runtime':
         args.runtime = readOptionValue(argv, index, arg);
@@ -385,7 +459,10 @@ Options:
                           Temporary OpenTUI preview: "bun" installs the Bun
                           binary at the bundled runtime path so the OpenTUI
                           renderer (needs bun:ffi) works standalone.
-  --node-archive PATH     Downloaded Node.js runtime archive.
+  --bun-aot               Compile on native Linux x64 or macOS arm64 with
+                          --runtime bun and the matching npm pack tarball
+                          for @oven/bun-{linux-x64,darwin-aarch64}@1.5.0.
+  --node-archive PATH     Downloaded runtime archive.
   --managed-server-jar PATH
                           Include the matching Managed server Spring Boot JAR.
   --managed-jre-home DIR  Complete extracted Java 21 runtime for TARGET, including
@@ -458,7 +535,8 @@ function copyRuntimeAssets(packageRoot, outDir, runtime) {
       entry === '.DS_Store' ||
       entry === 'node_modules' ||
       (entry === 'opentui-assets' && runtime !== 'bun') ||
-      DIST_NPM_PACKAGE_ONLY_ENTRIES.has(entry)
+      DIST_NPM_PACKAGE_ONLY_ENTRIES.has(entry) ||
+      DIST_RETIRED_ENTRIES.has(entry)
     ) {
       continue;
     }
@@ -484,6 +562,56 @@ function copyRuntimeAssets(packageRoot, outDir, runtime) {
     path.join(rootDir, 'package.json'),
     path.join(packageRoot, 'package.json'),
   );
+}
+
+// Standalone archives carry only this target's vendored native binaries under
+// lib/vendor/. npm prepare:package strips split tools from dist/vendor/ into
+// dist-native/<id>/vendor/, so copy from dist-native first (falling back to
+// packages/core/vendor/ in local runs) and prune any foreign-platform copies.
+function copyTargetVendorBinaries(packageRoot, target) {
+  const nativeId = TARGET_PREBUILD_DIR.get(target);
+  const spec = NATIVE_PLATFORM_SPECS.find((entry) => entry.id === nativeId);
+  if (!spec) {
+    return;
+  }
+
+  const stagedVendorDir = path.join(rootDir, 'dist-native', spec.id, 'vendor');
+  const coreVendorDir = path.join(rootDir, 'packages', 'core', 'vendor');
+  const vendorSourceDir = fs.existsSync(stagedVendorDir)
+    ? stagedVendorDir
+    : fs.existsSync(coreVendorDir)
+      ? coreVendorDir
+      : null;
+  if (!vendorSourceDir) {
+    return;
+  }
+
+  const libVendorDir = path.join(packageRoot, 'lib', 'vendor');
+  for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+    const leaf = binaryName(spec.os);
+    const srcBinary = path.join(vendorSourceDir, tool, spec.vendorDir, leaf);
+    fs.rmSync(path.join(libVendorDir, tool), { recursive: true, force: true });
+    if (!fs.existsSync(srcBinary)) {
+      if (spec.requiredTools.includes(tool)) {
+        fail(
+          `Required vendored binary missing for standalone target ${target}: ${srcBinary}`,
+        );
+      }
+      continue;
+    }
+    const destBinary = path.join(libVendorDir, tool, spec.vendorDir, leaf);
+    fs.mkdirSync(path.dirname(destBinary), { recursive: true });
+    fs.copyFileSync(srcBinary, destBinary);
+    if (spec.os !== 'win32' && process.platform !== 'win32') {
+      fs.chmodSync(destBinary, 0o755);
+    }
+    for (const extra of extraFiles) {
+      const srcExtra = path.join(vendorSourceDir, tool, extra);
+      if (fs.existsSync(srcExtra)) {
+        fs.copyFileSync(srcExtra, path.join(libVendorDir, tool, extra));
+      }
+    }
+  }
 }
 
 // Bundle the @qwen-code/audio-capture native addon (compiled JS + only this
@@ -1062,10 +1190,35 @@ function findFileRecursive(dir, fileName) {
   return undefined;
 }
 
-function writeShims(packageRoot, runtime) {
+function writeShims(packageRoot, runtime, bunAot) {
   const binDir = path.join(packageRoot, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
 
+  if (bunAot) {
+    const aotShimPath = path.join(binDir, 'qwen');
+    fs.writeFileSync(
+      aotShimPath,
+      `#!/usr/bin/env sh
+set -eu
+ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
+unset QWEN_CODE_LAUNCHER_PATH QWEN_CODE_MANAGED_NPM_PIN QWEN_CODE_MANAGED_NPM_ROOT QWEN_CODE_MANAGED_NPM_UPDATE QWEN_CODE_UPDATE_COMPLETE_EXIT_CODE
+export QWEN_CODE_CLI="$ROOT/bin/qwen"
+unset QWEN_CODE_STARTUP_VERSION
+if [ -t 0 ] && [ -t 1 ]; then
+  "$ROOT/lib/qwen-aot" "$@" || {
+    status=$?
+    [ "$status" -eq 79 ] || exit "$status"
+    export QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true
+    exec "$ROOT/bin/qwen" "$@"
+  }
+else
+  exec "$ROOT/lib/qwen-aot" "$@"
+fi
+`,
+    );
+    fs.chmodSync(aotShimPath, 0o755);
+    return;
+  }
   const unixRuntime =
     runtime === 'bun' ? '$ROOT/bun/bin/bun' : '$ROOT/node/bin/node';
   // The bun flavor is the OpenTUI preview: default the renderer to opentui so
@@ -1112,13 +1265,18 @@ function writeManifest(packageRoot, manifest) {
         target: manifest.target,
         runtime: manifest.runtime || 'node',
         nodeArchive: manifest.nodeArchive,
+        ...(manifest.flavor ? { flavor: manifest.flavor } : {}),
         ...(manifest.managedLocal ? { managedLocal: true } : {}),
         createdAt: new Date().toISOString(),
       },
       null,
       2,
     ) + '\n',
+    { mode: 0o644 },
   );
+  if (process.platform !== 'win32') {
+    fs.chmodSync(manifestPath, 0o644);
+  }
 }
 
 function createArchive(outputExtension, outputPath, cwd) {
@@ -1215,6 +1373,7 @@ export {
   TARGET_PREBUILD_DIR,
   TARGETS,
   standaloneArchiveName,
+  writeManifest,
   writeSha256Sums,
   // Exported so a test can hold the allowlist and the build's stamp together:
   // the packager aborts on any dist entry it does not know, and nothing else

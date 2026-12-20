@@ -36,11 +36,9 @@ public class ManagedLocalConfiguration {
             throw new IllegalStateException("Managed local does not expose an H2 Web console");
         }
         if (server.getAddress() == null || !server.getAddress().isLoopbackAddress()
-                || !BrokerSecurity.isLoopback(properties.getInternalServer().getAddress())
-                || !BrokerSecurity.isLoopback(properties.getRuntimeBroker().getHost())) {
+                || !BrokerSecurity.isLoopback(properties.getInternalServer().getAddress())) {
             throw new IllegalStateException("Managed local listeners must use loopback addresses");
         }
-        requireLoopbackUrl(properties.getHarness().getBaseUrl());
         requireLoopbackUrl(properties.getSessionStore().getBaseUrl());
         var broker = properties.getRuntimeBroker();
         if (!"signed".equals(properties.getAuth().getMode())
@@ -96,8 +94,13 @@ public class ManagedLocalConfiguration {
     }
 
     private static void requireLoopbackUrl(String value) {
-        URI uri = URI.create(value);
-        if (!"http".equals(uri.getScheme())
+        URI uri;
+        try {
+            uri = value == null ? null : URI.create(value);
+        } catch (IllegalArgumentException malformed) {
+            uri = null;
+        }
+        if (uri == null || !"http".equals(uri.getScheme())
                 || uri.getHost() == null
                 || !Set.of("127.0.0.1", "localhost", "[::1]").contains(uri.getHost())
                 || uri.getPort() < 1 || uri.getUserInfo() != null

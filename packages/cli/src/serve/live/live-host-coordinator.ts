@@ -6,7 +6,7 @@
 
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { WebSocket, type RawData } from 'ws';
-import { getErrorMessage } from '../../utils/errors.js';
+import { getErrorMessage } from '@qwen-code/serve/support/utils/get-error-message.js';
 import {
   LiveVisualCaptureStore,
   type LiveVisualCaptureSink,

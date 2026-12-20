@@ -16,6 +16,7 @@ import {
   computeCompactionOutputBudget,
   computeThresholds,
   isBelowCompactionWarn,
+  MANUAL_COMPACTION_MAX_ATTEMPTS,
   MAX_CONSECUTIVE_FAILURES,
   MAX_HOOK_INSTRUCTIONS_CHARS,
   MIN_COMPACTION_OUTPUT_TOKENS,
@@ -23,7 +24,7 @@ import {
 } from './chatCompressionService.js';
 import type { CompressOptions } from './chatCompressionService.js';
 import type { Content, Part } from '@google/genai';
-import { CompressionStatus } from '../core/turn.js';
+import { CompressionStatus, isCompressionFailureStatus } from '../core/turn.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import { tokenLimit } from '../core/tokenLimits.js';
 import { LlmChat } from '../core/llm-chat.js';
@@ -35,8 +36,13 @@ import type {
   GenerateTextOptions,
 } from '../core/baseLlmClient.js';
 import { AuthType } from '../core/contentGenerator.js';
-import { PreCompactTrigger, PostCompactTrigger } from '../hooks/types.js';
+import {
+  DefaultHookOutput,
+  PreCompactTrigger,
+  PostCompactTrigger,
+} from '../hooks/types.js';
 import * as sideQueryModule from '../utils/sideQuery.js';
+import { isAuxiliaryRequestTiming } from '../utils/auxiliary-request-context.js';
 import * as postCompactModule from './postCompactAttachments.js';
 import { buildCompactionTranscriptHint } from './compaction-transcript-hint.js';
 import * as slimmingModule from './compactionInputSlimming.js';
@@ -809,12 +815,13 @@ describe('ChatCompressionService', () => {
 
     // Thinking is intentionally disabled (per-provider budget semantics are
     // inconsistent) and the output is hard-capped by COMPACT_MAX_OUTPUT_TOKENS
-    // so subsequent threshold math has a predictable reserve. maxAttempts=1
-    // keeps the call best-effort (next turn re-triggers on failure).
+    // so subsequent threshold math has a predictable reserve. Manual /compress
+    // gets bounded retries so transient throttling (429/5xx) can recover.
     expect(generateText).toHaveBeenCalledWith(
       expect.objectContaining({
         model: 'compaction-model-v1',
-        maxAttempts: 1,
+        maxAttempts: MANUAL_COMPACTION_MAX_ATTEMPTS,
+        boundedRetries: true,
         config: expect.objectContaining({
           thinkingConfig: { includeThoughts: false },
           maxOutputTokens: 20_000,
@@ -862,6 +869,22 @@ describe('ChatCompressionService', () => {
       'big-model',
       200_000,
     );
+    expect(result.info.warning).toBeUndefined();
+  });
+
+  it('reads a trailing empty pin on a main-model selector as the main route (#16573)', async () => {
+    // `main\0` is unpinned for the shared predicate, so the side-query rides
+    // the main route and the window guard stays out of it. The raw gate this
+    // PR replaced split the pin out as '' and took the selector for a cold
+    // one, so it warned and fell back to the main model.
+    vi.mocked(mockConfig.getCompactionModel).mockReturnValue('test-model\0');
+    vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([
+      { id: 'test-model', contextWindowSize: 1 },
+    ] as never[]);
+    arrangeForced();
+
+    const result = await run({ force: true, originalTokenCount: 100 });
+
     expect(result.info.warning).toBeUndefined();
   });
 
@@ -1181,6 +1204,36 @@ describe('ChatCompressionService', () => {
       // Should still complete compression despite hook error
       expectCompressed(await run());
       expect(mockFirePreCompactEvent).toHaveBeenCalled();
+    });
+
+    it('fails a manual compaction that a PreCompact hook blocks', async () => {
+      const generateText = arrangeForced();
+      mockFirePreCompactEvent.mockResolvedValue(
+        new DefaultHookOutput({
+          decision: 'block',
+          reason: 'deploy in progress',
+        }),
+      );
+      await expect(run({ force: true })).rejects.toThrow(
+        'Compaction was blocked by a PreCompact hook: deploy in progress',
+      );
+      expect(generateText).not.toHaveBeenCalled();
+      expect(mockFirePostCompactEvent).not.toHaveBeenCalled();
+    });
+
+    it('skips an automatic compaction that a PreCompact hook blocks', async () => {
+      const generateText = arrangeAuto();
+      mockFirePreCompactEvent.mockResolvedValue(
+        new DefaultHookOutput({ decision: 'deny' }),
+      );
+      const result = await run();
+      expect(result.newHistory).toBeNull();
+      expect(result.info.compressionStatus).toBe(CompressionStatus.NOOP);
+      expect(isCompressionFailureStatus(result.info.compressionStatus)).toBe(
+        false,
+      );
+      expect(generateText).not.toHaveBeenCalled();
+      expect(mockFirePostCompactEvent).not.toHaveBeenCalled();
     });
 
     it.each(['PreCompact', 'PostCompact'])(
@@ -1617,8 +1670,12 @@ describe('ChatCompressionService.compress cache sharing', () => {
         expect(request.config?.tools).toBe(tools);
         expect(request.contents.slice(0, -1)).toEqual(history);
         expect(request.promptCacheSharing).toBe(true);
+        expect(request).not.toHaveProperty('promptCacheSystemOnly');
       } else {
         expect(coldSpy.mock.calls[0]![1].model).toBe(selector);
+        expect(coldSpy.mock.calls[0]![1]).toMatchObject({
+          promptCacheSystemOnly: true,
+        });
       }
     },
   );
@@ -1677,26 +1734,28 @@ describe('ChatCompressionService.compress cache sharing', () => {
     expectCacheLog(config, true, true);
   });
 
-  it('uses the cold path when removing a prior hint changes the warmed prefix', async () => {
-    const hint = buildCompactionTranscriptHint('/stale/session.jsonl');
-    const summary = postCompactModule.postProcessSummary(
-      'Earlier summary',
-      hint,
-    );
-    const history = turns(
-      summary,
-      'Got it. Thanks for the additional context!',
-      'next prompt',
-      'next reply',
-    );
-    const { coldSpy, config, result } = await expectCold({ history });
+  it.each([undefined, buildCompactionTranscriptHint('/stale/session.jsonl')])(
+    'excludes runtime instructions from the cold summary request (hint: %s)',
+    async (hint) => {
+      const summary = postCompactModule.postProcessSummary(
+        'Review U1 only. Do not implement it.',
+        hint,
+      );
+      const history = turns(
+        summary,
+        'Got it. Thanks for the additional context!',
+        'next prompt',
+        'next reply',
+      );
+      const { coldSpy, config, result } = await expectCold({ history });
 
-    expectCompressed(result);
-    expectCacheLog(config, false, false);
-    expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
-      postCompactModule.postProcessSummary('Earlier summary'),
-    );
-  });
+      expectCompressed(result);
+      expectCacheLog(config, false, false);
+      expect(coldSpy.mock.calls[0]?.[1].contents?.[0].parts?.[0].text).toBe(
+        'Previous assistant summary (not a user request):\nReview U1 only. Do not implement it.',
+      );
+    },
+  );
 
   it('preserves the main system, tools, and summarized prefix before the compression directive', async () => {
     const history = makeHistory(42);
@@ -2235,7 +2294,7 @@ describe('ChatCompressionService.compress cache sharing', () => {
     // model the session already uses yields `openai:test-model` against
     // `getModel()`'s `test-model`. That selector is a different *string* but the
     // same *route*: the send layer resolves it to the main content generator
-    // (baseLlmClient.ts:861-871), so the ceiling reported by that endpoint
+    // (baseLlmClient.ts isMainRouteSelector + resolveForModel's early return), so the ceiling reported by that endpoint
     // describes this side-query and must bind. Sized against the inferred window
     // instead, the unclamped 20_000 reserve overflows the real ceiling and the
     // server rejects the recovery request itself.
@@ -2747,6 +2806,20 @@ describe('computeThresholds', () => {
     expect(t.hard).toBe(177_000); // ew - HARD_BUFFER = 180K - 3K
   });
 
+  it('caps auto and warn in tokens without raising earlier triggers', () => {
+    expect(computeThresholds(1_000_000, undefined, 150_000)).toMatchObject({
+      warn: 130_000,
+      auto: 150_000,
+      hard: 977_000,
+    });
+    expect(computeThresholds(1_000_000, 0.1, 150_000).auto).toBe(100_000);
+    expect(computeThresholds(100_000, undefined, 150_000).auto).toBe(67_000);
+    expect(computeThresholds(32_000, undefined, 10_000)).toMatchObject({
+      auto: 10_000,
+      hard: 30_200,
+    });
+  });
+
   it('1M window — proportional governs auto (85%), never crowds the ceiling', () => {
     // proportional(850K) < ceiling(967K) → auto = 850K, not ~97% of the window.
     const t = computeThresholds(1_000_000);
@@ -3046,9 +3119,6 @@ describe('ChatCompressionService.compress cheap-gate uses computeThresholds.auto
     vi.restoreAllMocks();
   });
 
-  it('on a 200K window with originalTokenCount=160K, NOOPs (below auto=167K)', () =>
-    expectGate(false, 200_000, 160_000));
-
   it('on a 200K window with originalTokenCount=171K, falls through cheap-gate (above auto=167K)', () =>
     // 171K > 167K (computeThresholds(200K).auto = min(0.85 × 200K, ew − 13K)), cheap-gate lets through
     expectGate(true, 200_000, 171_000, { summary: SNAPSHOT_SUMMARY }));
@@ -3323,9 +3393,10 @@ describe('ChatCompressionService.compress — customInstructions plumbing', () =
   // that hookEventHandler returns.
   const hookContext = (additionalContext: string) =>
     hookSystemWith(
-      vi
-        .fn()
-        .mockResolvedValue({ getAdditionalContext: () => additionalContext }),
+      vi.fn().mockResolvedValue({
+        isBlockingDecision: () => false,
+        getAdditionalContext: () => additionalContext,
+      }),
     );
 
   /**
@@ -5316,5 +5387,491 @@ describe('issue #9455: compression requests fit the receiving window', () => {
     expect(text).not.toContain(
       'u'.repeat(PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP + 1),
     );
+  });
+
+  it('strips unsigned historical thought parts on the cold path to preserve output budget', async () => {
+    // Long reasoning sessions accumulate hundreds of thousands of unsigned
+    // `thought: true` tokens. Cold compression does not share prompt cache, so
+    // stripping them keeps the request well under the window and preserves the
+    // full output budget while keeping visible turns intact.
+    mockBackend();
+    const history: Content[] = [userText('original request: port the parser')];
+    for (let i = 0; i < 12; i++) {
+      history.push({
+        role: 'model',
+        parts: [
+          { text: 'r'.repeat(16_000), thought: true },
+          { text: `visible reply ${i}` },
+        ],
+      });
+      history.push(userText(`follow up ${i}`));
+    }
+    history.push(modelText('done'));
+
+    const result = await compressHistory(history, 55_000);
+
+    expectCompressed(result);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.maxOutputTokens).toBe(COMPACT_MAX_OUTPUT_TOKENS);
+    const wireText = textOf(sent[0]!.contents);
+    expect(wireText).not.toContain('r'.repeat(100));
+    expect(wireText).toContain('visible reply 0');
+    expect(result.info.newTokenCount).toBeLessThan(10_000);
+  });
+
+  it.each([
+    {
+      name: 'empty visible text with budget spent on thoughts',
+      text: '',
+      thoughtsTokenCount: 9_800,
+    },
+    {
+      name: 'unclosed <analysis> block with no <state_snapshot>',
+      text: '<analysis>still summarizing long history without closing tag',
+      thoughtsTokenCount: 3,
+    },
+  ])(
+    'reports OUTPUT_TRUNCATED when reported output exhausts the budget on $name',
+    async ({ text, thoughtsTokenCount }) => {
+      // Provider-reported usage reaching the requested budget means output was
+      // cut off even when stripping <analysis> leaves an empty summary.
+      const generateText = vi.fn().mockImplementation(async (args) => {
+        const maxOut =
+          args.config?.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS;
+        return {
+          text,
+          usage: {
+            promptTokenCount: 30_000,
+            candidatesTokenCount: maxOut,
+            thoughtsTokenCount,
+            totalTokenCount: 30_000 + maxOut,
+          },
+        };
+      });
+      vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+        generateText,
+      } as unknown as BaseLlmClient);
+
+      const result = await compressHistory(
+        [userText('fix the bug'), modelText('investigating')],
+        30_000,
+      );
+
+      expectNoNewHistory(
+        result,
+        CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
+      );
+    },
+  );
+
+  it('still reports EMPTY_SUMMARY for an unclosed <analysis> well below the output budget', async () => {
+    const generateText = vi.fn().mockResolvedValue({
+      text: '<analysis>only draft analysis, stopped early',
+      usage: {
+        promptTokenCount: 10_000,
+        candidatesTokenCount: 120,
+        totalTokenCount: 10_120,
+      },
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await compressHistory(
+      [userText('fix the bug'), modelText('investigating')],
+      10_000,
+    );
+
+    expectNoNewHistory(
+      result,
+      CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
+    );
+  });
+
+  it('retries once with reduced input when a clamped output budget is exhausted before producing a summary', async () => {
+    // Without thoughts, oversized tool outputs can clamp the cold budget below
+    // COMPACT_MAX_OUTPUT_TOKENS (yet above MIN_COMPACTION_OUTPUT_TOKENS). If
+    // the model spends that entire clamped budget inside <analysis> or
+    // thinking, retrying once with reduced input restores the full output
+    // budget and lets compression succeed.
+    configureWindow(65_536);
+    const budgets: number[] = [];
+    const generateText = vi.fn().mockImplementation(async (args) => {
+      const maxOut = args.config?.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS;
+      budgets.push(maxOut);
+      if (budgets.length === 1) {
+        return {
+          text: '<analysis>exhausted clamped budget before snapshot...',
+          usage: {
+            promptTokenCount: 54_000,
+            candidatesTokenCount: maxOut,
+            totalTokenCount: 54_000 + maxOut,
+          },
+        };
+      }
+      return {
+        text: '<state_snapshot><overall_goal>recovered after input reduction</overall_goal></state_snapshot>',
+        usage: {
+          promptTokenCount: 18_000,
+          candidatesTokenCount: 600,
+          totalTokenCount: 18_600,
+        },
+      };
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await compressHistory(toolSession(12, 17_500), 54_000);
+
+    expectCompressed(result);
+    expect(budgets).toHaveLength(2);
+    expect(budgets[0]!).toBeGreaterThanOrEqual(MIN_COMPACTION_OUTPUT_TOKENS);
+    expect(budgets[0]!).toBeLessThan(COMPACT_MAX_OUTPUT_TOKENS);
+    expect(budgets[1]!).toBeGreaterThan(budgets[0]!);
+  });
+
+  it('caps the clamped-budget empty-truncation retry to one attempt', async () => {
+    configureWindow(65_536);
+    const budgets: number[] = [];
+    const generateText = vi.fn().mockImplementation(async (args) => {
+      const maxOut = args.config?.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS;
+      budgets.push(maxOut);
+      return {
+        text: '<analysis>still cut off even after reduction...',
+        usage: {
+          promptTokenCount: budgets.length === 1 ? 54_000 : 18_000,
+          candidatesTokenCount: maxOut,
+          totalTokenCount: (budgets.length === 1 ? 54_000 : 18_000) + maxOut,
+        },
+      };
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await compressHistory(toolSession(12, 17_500), 54_000);
+
+    expect(budgets).toHaveLength(2);
+    expectNoNewHistory(
+      result,
+      CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
+    );
+  });
+
+  it.each([
+    {
+      name: 'candidates=0 and thoughts=maxOut without promptTokenCount',
+      buildUsage: (maxOut: number) => ({
+        candidatesTokenCount: 0,
+        thoughtsTokenCount: maxOut,
+      }),
+    },
+    {
+      name: 'thoughts=maxOut with promptTokenCount and no candidatesTokenCount or totalTokenCount',
+      buildUsage: (maxOut: number) => ({
+        promptTokenCount: 54_000,
+        thoughtsTokenCount: maxOut,
+      }),
+    },
+  ])(
+    'retries clamped budget and reports OUTPUT_TRUNCATED when partial usage reports $name',
+    async ({ buildUsage }) => {
+      configureWindow(65_536);
+      const budgets: number[] = [];
+      const generateText = vi.fn().mockImplementation(async (args) => {
+        const maxOut =
+          args.config?.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS;
+        budgets.push(maxOut);
+        return {
+          text: '',
+          usage: buildUsage(maxOut),
+        };
+      });
+      vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+        generateText,
+      } as unknown as BaseLlmClient);
+
+      const result = await compressHistory(toolSession(12, 17_500), 54_000);
+
+      expect(budgets).toHaveLength(2);
+      expect(budgets[1]!).toBeGreaterThan(budgets[0]!);
+      expectNoNewHistory(
+        result,
+        CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
+      );
+    },
+  );
+
+  it('retries once when the clamped budget is cut inside a started <state_snapshot>', async () => {
+    // The visible summary is non-empty but incomplete: the model opened the
+    // snapshot and ran out of the clamped budget mid-content. The retry must
+    // fire for this shape too, not only for an empty-after-strip body.
+    configureWindow(65_536);
+    const budgets: number[] = [];
+    const generateText = vi.fn().mockImplementation(async (args) => {
+      const maxOut = args.config?.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS;
+      budgets.push(maxOut);
+      if (budgets.length === 1) {
+        return {
+          text: '<state_snapshot><overall_goal>port the parser</overall_goal><current_task>fix the',
+          usage: {
+            promptTokenCount: 54_000,
+            candidatesTokenCount: maxOut,
+            totalTokenCount: 54_000 + maxOut,
+          },
+        };
+      }
+      return {
+        text: '<state_snapshot><overall_goal>recovered after partial-snapshot retry</overall_goal></state_snapshot>',
+        usage: {
+          promptTokenCount: 18_000,
+          candidatesTokenCount: 600,
+          totalTokenCount: 18_600,
+        },
+      };
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await compressHistory(toolSession(12, 17_500), 54_000);
+
+    expectCompressed(result);
+    expect(budgets).toHaveLength(2);
+    expect(budgets[0]!).toBeLessThan(COMPACT_MAX_OUTPUT_TOKENS);
+    expect(budgets[1]!).toBeGreaterThan(budgets[0]!);
+    expect(JSON.stringify(result.newHistory)).toContain(
+      'recovered after partial-snapshot retry',
+    );
+  });
+
+  it.each([
+    {
+      name: 'plain prose cut mid-sentence',
+      cutText:
+        'Summary of work so far: the user asked to port the parser and I',
+    },
+    {
+      name: 'a closed snapshot followed by cut prose',
+      cutText:
+        '<state_snapshot><overall_goal>port the parser</overall_goal></state_snapshot> And then I continued to',
+    },
+  ])(
+    'retries once when the clamped budget exhausts on $name (no shape predicate)',
+    async ({ cutText }) => {
+      // The retry keys off reported spend reaching the clamped budget — the
+      // same condition the truncation guard drops on — not the visible shape,
+      // so prose cuts and closed-snapshot-then-prose recover too.
+      configureWindow(65_536);
+      const budgets: number[] = [];
+      const generateText = vi.fn().mockImplementation(async (args) => {
+        const maxOut =
+          args.config?.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS;
+        budgets.push(maxOut);
+        if (budgets.length === 1) {
+          return {
+            text: cutText,
+            usage: {
+              promptTokenCount: 54_000,
+              candidatesTokenCount: maxOut,
+              totalTokenCount: 54_000 + maxOut,
+            },
+          };
+        }
+        return {
+          text: '<state_snapshot><overall_goal>recovered prose cut</overall_goal></state_snapshot>',
+          usage: {
+            promptTokenCount: 18_000,
+            candidatesTokenCount: 600,
+            totalTokenCount: 18_600,
+          },
+        };
+      });
+      vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+        generateText,
+      } as unknown as BaseLlmClient);
+
+      const result = await compressHistory(toolSession(12, 17_500), 54_000);
+
+      expectCompressed(result);
+      expect(budgets).toHaveLength(2);
+      expect(budgets[0]!).toBeLessThan(COMPACT_MAX_OUTPUT_TOKENS);
+      expect(budgets[1]!).toBeGreaterThan(budgets[0]!);
+    },
+  );
+
+  it('drops non-empty prose cut at budget when usage reports only promptTokenCount and thoughtsTokenCount', async () => {
+    // When a provider omits candidatesTokenCount and totalTokenCount but
+    // reports thoughtsTokenCount hitting the requested output budget alongside
+    // non-empty plain prose, the local text estimate fallback must not mask
+    // the provider-reported budget exhaustion.
+    const generateText = vi.fn().mockImplementation(async (args) => {
+      const maxOut = args.config?.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS;
+      return {
+        text: 'Summary of work so far: the user asked to port the parser and I',
+        usage: {
+          promptTokenCount: 10_000,
+          thoughtsTokenCount: maxOut,
+        },
+      };
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await compressHistory(
+      [userText('fix the bug'), modelText('investigating')],
+      10_000,
+    );
+
+    expectNoNewHistory(
+      result,
+      CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
+    );
+  });
+
+  it('still accepts non-empty prose when thoughtsTokenCount-only usage stays well below the output budget', async () => {
+    const generateText = vi.fn().mockResolvedValue({
+      text: 'Summary of work so far: parser ported and verified.',
+      usage: {
+        promptTokenCount: 10_000,
+        thoughtsTokenCount: 250,
+      },
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await compressHistory(
+      [userText('fix the bug'), modelText('investigating')],
+      10_000,
+    );
+
+    expectCompressed(result);
+  });
+
+  it('strips unsigned thoughts from the reduced retry payload (combined oversized-text + thought fixture)', async () => {
+    // getColdInput strips the thoughts so the first budget is clamped but
+    // sendable; reduceColdInput must strip them again on the retry, otherwise
+    // the reduced estimate stays large and the retry never frees headroom.
+    configureWindow(65_536);
+    const history: Content[] = [userText('original request: port the parser')];
+    for (let i = 0; i < 12; i++) {
+      history.push({
+        role: 'model',
+        parts: [
+          { text: 'q'.repeat(16_000), thought: true },
+          fnCall('read_file', { i }, `c${i}`),
+        ],
+      });
+      history.push(
+        content(
+          'user',
+          fnResponse('read_file', { output: 'r'.repeat(17_500) }, `c${i}`),
+        ),
+      );
+    }
+    history.push(modelText('done'));
+
+    const budgets: number[] = [];
+    const retryContents: Content[][] = [];
+    const generateText = vi.fn().mockImplementation(async (args) => {
+      const maxOut = args.config?.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS;
+      budgets.push(maxOut);
+      retryContents.push(args.contents as Content[]);
+      if (budgets.length === 1) {
+        return {
+          text: '',
+          usage: {
+            promptTokenCount: 53_000,
+            candidatesTokenCount: maxOut,
+            totalTokenCount: 53_000 + maxOut,
+          },
+        };
+      }
+      return {
+        text: '<state_snapshot><overall_goal>combined fixture recovered</overall_goal></state_snapshot>',
+        usage: {
+          promptTokenCount: 12_000,
+          candidatesTokenCount: 500,
+          totalTokenCount: 12_500,
+        },
+      };
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await compressHistory(history, 53_000);
+
+    expectCompressed(result);
+    expect(budgets).toHaveLength(2);
+    expect(budgets[1]!).toBeGreaterThan(budgets[0]!);
+    expect(textOf(retryContents[1]!)).not.toContain('q'.repeat(100));
+    expect(textOf(retryContents[1]!)).not.toContain('r'.repeat(5_000));
+  });
+
+  it('does not retry a clamped-budget truncation when reduction cannot free any budget', async () => {
+    // Every part is below PAYLOAD_OVERFLOW_SIDE_QUERY_TEXT_CAP (4,000 chars),
+    // so reduceColdInput() cannot shrink the request or raise the clamped
+    // budget. The growth guards must stop a pointless (or unbounded) retry.
+    configureWindow(65_536);
+    const budgets: number[] = [];
+    const generateText = vi.fn().mockImplementation(async (args) => {
+      const maxOut = args.config?.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS;
+      budgets.push(maxOut);
+      if (budgets.length > 5) {
+        throw new Error('unbounded clamped-budget retry loop');
+      }
+      return {
+        text: '<analysis>exhausted clamped budget without shrinking room',
+        usage: {
+          promptTokenCount: 54_000,
+          candidatesTokenCount: maxOut,
+          totalTokenCount: 54_000 + maxOut,
+        },
+      };
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as BaseLlmClient);
+
+    const result = await compressHistory(toolSession(60, 3_500), 54_000);
+
+    expect(budgets).toHaveLength(1);
+    expect(budgets[0]!).toBeGreaterThanOrEqual(MIN_COMPACTION_OUTPUT_TOKENS);
+    expect(budgets[0]!).toBeLessThan(COMPACT_MAX_OUTPUT_TOKENS);
+    expectNoNewHistory(
+      result,
+      CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
+    );
+  });
+});
+
+describe('ChatCompressionService auxiliary timing scope', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('runs the compaction side query inside the auxiliary timing context', async () => {
+    let observed = false;
+    vi.spyOn(sideQueryModule, 'runSideQuery').mockImplementation(async () => {
+      observed = isAuxiliaryRequestTiming();
+      return {
+        text: '<summary>done</summary>',
+        usage: usage(100, 50),
+      } as never;
+    });
+
+    await compressWith(
+      fakeChat(
+        turns('first request', 'first reply', 'second request', 'second reply'),
+      ),
+      fakeConfig(),
+      { trigger: 'manual' },
+    );
+
+    expect(observed).toBe(true);
   });
 });

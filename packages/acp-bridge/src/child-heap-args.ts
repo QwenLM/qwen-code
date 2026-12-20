@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+
 // NODE_OPTIONS uses Node's double-quote/escape rules, not shell tokenization.
 function parseNodeOptions(value: string): string[] {
   const args: string[] = [];
@@ -63,6 +65,11 @@ export function applyChildHeapLimit(
   childEnv: NodeJS.ProcessEnv,
   ceilingMb: number,
 ): string[] {
+  if (isCompiledBun()) {
+    throw new TypeError(
+      'Enforced ACP heap limits require the Node.js CLI. A compiled Bun executable cannot enforce V8 heap flags.',
+    );
+  }
   const args = withoutInheritedHeapOptions(execArgs);
   for (const key of Object.keys(childEnv)) {
     if (

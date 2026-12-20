@@ -185,8 +185,8 @@ export const MANAGED_SURFACE_DECISIONS: readonly ManagedSurfaceDecision[] = [
     issue: 16546,
     label: ['Hooks panel', 'Hooks 面板'],
     reason: [
-      'Managed exposes a backend Hooks catalog but has no sidebar provider slot or management panel.',
-      'Managed 提供后端 Hooks 目录，但没有侧栏 provider 槽位或管理面板。',
+      'Managed provides a read-only Session Hooks catalog in Session actions. Editing and management are unavailable.',
+      'Managed 在会话操作中提供只读 Hooks 目录，不支持编辑和管理。',
     ],
   },
   {

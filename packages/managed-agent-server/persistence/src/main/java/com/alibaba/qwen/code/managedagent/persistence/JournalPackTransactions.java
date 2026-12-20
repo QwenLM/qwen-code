@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -9,10 +10,14 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -21,6 +26,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 
@@ -50,18 +56,24 @@ public class JournalPackTransactions {
     private long orphanRoundEnd;
 
     public JournalPackTransactions(JdbcTemplate jdbc, ToolPublicationObjectStore objects) {
+        this(jdbc, objects, new DataSourceTransactionManager(jdbc.getDataSource()));
+    }
+
+    private JournalPackTransactions(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
+            PlatformTransactionManager manager) {
+        PlatformTransactionManager resolved = manager != null
+                ? manager : new DataSourceTransactionManager(jdbc.getDataSource());
         this.jdbc = jdbc;
         this.objects = objects;
-        DataSourceTransactionManager manager =
-                new DataSourceTransactionManager(jdbc.getDataSource());
-        this.transactions = new TransactionTemplate(manager);
+        this.transactions = new TransactionTemplate(resolved);
         this.transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public JournalPackTransactions(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
-            org.springframework.beans.factory.ObjectProvider<ToolPublicationObjectStore> objects) {
-        this(jdbc, objects.getIfAvailable());
+            ObjectProvider<ToolPublicationObjectStore> objects,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
+        this(jdbc, objects.getIfAvailable(), manager);
     }
 
     /** Commits the BUILDING catalog row on its own, before the object PUT. */
@@ -302,7 +314,8 @@ public class JournalPackTransactions {
 
     private Map<String, Object> lockPack(Map<String, Object> identity) {
         List<Map<String, Object>> packs = jdbc.queryForList(
-                "SELECT * FROM ma_journal_pack WHERE pack_id = ? AND tenant_id = ?"
+                "SELECT id, " + ManagedSchemaProjection.JOURNAL_PACK.columns()
+                        + " FROM ma_journal_pack WHERE pack_id = ? AND tenant_id = ?"
                         + " AND session_id = ? FOR UPDATE",
                 identity.get("pack_id"), identity.get("tenant_id"), identity.get("session_id"));
         return packs.isEmpty() ? null : packs.getFirst();
@@ -336,7 +349,7 @@ public class JournalPackTransactions {
             throw new IllegalStateException("Pack reconciliation read failed", error);
         }
         return length == expectedLength
-                && java.util.HexFormat.of().formatHex(digest.digest()).equals(pack.get("sha256"));
+                && HexFormat.of().formatHex(digest.digest()).equals(pack.get("sha256"));
     }
 
     private ToolPublicationObjectStore store() {

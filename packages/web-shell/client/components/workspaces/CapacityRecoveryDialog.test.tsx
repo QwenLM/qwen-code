@@ -35,6 +35,7 @@ const result: DaemonRuntimeStopResult = {
 async function mount(
   stop = vi.fn().mockResolvedValue(result),
   language: 'en' | 'zh-CN' = 'en',
+  onCancel?: () => void,
 ) {
   const workspace = {
     workspaceId: 'a',
@@ -71,7 +72,11 @@ async function mount(
   await act(async () => {
     root.render(
       <I18nProvider language={language}>
-        <CapacityRecoveryDialog intent={intent} onClose={onClose} />
+        <CapacityRecoveryDialog
+          intent={intent}
+          onClose={onClose}
+          onCancel={onCancel}
+        />
       </I18nProvider>,
     );
   });
@@ -116,6 +121,22 @@ describe('CapacityRecoveryDialog', () => {
     await click(button('cancel'));
     expect(h.stop).not.toHaveBeenCalled();
     expect(h.resume).not.toHaveBeenCalled();
+  });
+  it('routes cancellation to onCancel instead of onClose', async () => {
+    const onCancel = vi.fn();
+    const h = await mount(undefined, 'en', onCancel);
+    await click(button('cancel'));
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(h.onClose).not.toHaveBeenCalled();
+  });
+  it('keeps onClose for a successful continuation', async () => {
+    const onCancel = vi.fn();
+    const h = await mount(undefined, 'en', onCancel);
+    await choose();
+    await click(button('Stop these sessions and continue'));
+    expect(h.resume).toHaveBeenCalledOnce();
+    expect(h.onClose).toHaveBeenCalledOnce();
+    expect(onCancel).not.toHaveBeenCalled();
   });
   it('does not continue when the draft or owner changed while stopping', async () => {
     let resolve!: (value: DaemonRuntimeStopResult) => void;

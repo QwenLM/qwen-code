@@ -124,7 +124,7 @@ export function ManagedArtifactLibraryPage({
       }}
     >
       <DialogContent
-        className="max-h-[90vh] overflow-y-auto sm:max-w-3xl"
+        className="max-h-[calc(90vh_-_var(--web-shell-visual-viewport-inset-bottom,0px))] overflow-y-auto sm:max-w-3xl"
         aria-describedby="managed-artifact-library-description"
         showCloseButton={false}
       >

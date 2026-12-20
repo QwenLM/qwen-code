@@ -6,6 +6,7 @@ import {
   getCodeHighlighter,
   highlightToHtmlSync,
   isTooLargeToHighlight,
+  SYNTAX_COLOR_REPLACEMENTS,
   MAX_HIGHLIGHT_LINE_CHARS,
   MAX_HIGHLIGHT_TOTAL_CHARS,
 } from './codeHighlighter';
@@ -77,6 +78,39 @@ describe('codeHighlighter', () => {
 });
 
 describe('public highlightCode', () => {
+  it('uses graphite syntax colors only in light mode', async () => {
+    const request = { code: 'if (ready) return "ok";', language: 'ts' };
+    const light = await highlightCode({ ...request, theme: 'light' });
+    const dark = await highlightCode({ ...request, theme: 'dark' });
+    expect(light).toMatch(/color:#6545a5">if</i);
+    expect(light).toMatch(/color:#23734d">\s*"ok"</i);
+    expect(dark).toMatch(/color:#ff7b72">if</i);
+    expect(Object.keys(SYNTAX_COLOR_REPLACEMENTS)).toEqual([
+      'github-light-default',
+    ]);
+  });
+
+  it('isolates same-mode presets across cold and warm cache reads', async () => {
+    const request = {
+      code: 'if (ready) return "ok";',
+      language: 'ts',
+      theme: 'light' as const,
+    };
+    const classic = await highlightCode({
+      ...request,
+      presetId: 'classic-light',
+    });
+    const graphite = await highlightCode(request);
+    expect(classic).toMatch(/color:#cf222e">if</i);
+    expect(graphite).toMatch(/color:#6545a5">if</i);
+    expect(await highlightCode({ ...request, presetId: 'classic-light' })).toBe(
+      classic,
+    );
+    expect(await highlightCode({ ...request, presetId: 'ink-dark' })).toBe(
+      graphite,
+    );
+  });
+
   it('shares highlighted output and cache across both themes', async () => {
     const code = 'SELECT id FROM orders WHERE id = 1';
     const light = await highlightCode({

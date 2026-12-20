@@ -33,6 +33,32 @@ export function isAvailableCommandsEvent(event: {
   return commandUpdate(event) !== undefined;
 }
 
+function isCompactSkillDetailEntry(value: unknown): boolean {
+  const entry = asRecord(value);
+  return entry !== undefined && entry['body'] === undefined;
+}
+
+export function hasAvailableSkillDetailBodies(event: {
+  type: string;
+  data: unknown;
+}): boolean {
+  const command = commandUpdate(event);
+  if (!command) return false;
+  const meta = asRecord(command.update['_meta']);
+  if (!meta || !('availableSkillDetails' in meta)) return false;
+  const details = meta['availableSkillDetails'];
+  if (Array.isArray(details)) {
+    return details.some((entry) => !isCompactSkillDetailEntry(entry));
+  }
+  const record = asRecord(details);
+  if (record) {
+    return Object.values(record).some(
+      (entry) => !isCompactSkillDetailEntry(entry),
+    );
+  }
+  return details !== undefined && details !== null;
+}
+
 export function omitAvailableSkillDetails<
   T extends { type: string; data: unknown },
 >(event: T): T {
