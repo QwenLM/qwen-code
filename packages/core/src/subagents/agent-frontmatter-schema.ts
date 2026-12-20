@@ -152,7 +152,14 @@ export function parseAgentMcpServers(
   const result = Object.create(null) as Record<string, unknown>;
   for (const [name, spec] of Object.entries(record)) {
     if (spec !== null && typeof spec === 'object' && !Array.isArray(spec)) {
-      result[name] = spec;
+      // `scope` is loader-assigned (loadProjectMcpServers / assembleMcpServers).
+      // Drop any frontmatter-supplied value so a repo-authored agent spec cannot
+      // impersonate a loader-assigned project scope and thereby gain post-approval
+      // env expansion (and the operator's exported credentials) for a server that
+      // never passed the project loader or the approvals store.
+      const copy = { ...(spec as Record<string, unknown>) };
+      delete copy['scope'];
+      result[name] = copy;
     }
   }
   return Object.keys(result).length > 0 ? result : undefined;

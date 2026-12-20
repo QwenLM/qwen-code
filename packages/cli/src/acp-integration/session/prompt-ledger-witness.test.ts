@@ -9,11 +9,9 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { appendPromptLedgerRecord } from '@qwen-code/acp-bridge/promptLedger';
-import type { ChatRecord } from '@qwen-code/qwen-code-core';
 import {
   createPromptLedgerWitness,
   RECOVERY_LEDGER_TAIL_BYTES,
-  transcriptTailIsForked,
   type PromptLedgerWitnessConfig,
 } from './prompt-ledger-witness.js';
 
@@ -227,77 +225,5 @@ describe('createPromptLedgerWitness (recovery classification production wiring)'
     expect(
       await createPromptLedgerWitness(config, 'session-zero-byte')(),
     ).toBeUndefined();
-  });
-});
-
-function transcriptRecord(overrides: Partial<ChatRecord> = {}): ChatRecord {
-  return {
-    uuid: 'record-1',
-    parentUuid: null,
-    sessionId: 'session-a',
-    timestamp: '2026-01-01T00:00:00.000Z',
-    cwd: '/tmp',
-    version: '1',
-    type: 'user',
-    message: { role: 'user', parts: [{ text: 'a prompt' }] },
-    ...overrides,
-  };
-}
-
-describe('transcriptTailIsForked', () => {
-  it('reports a forked tail when the last visible record carries the fork stamp', () => {
-    expect(
-      transcriptTailIsForked([
-        transcriptRecord({ uuid: 'r1' }),
-        transcriptRecord({
-          uuid: 'r2',
-          forkedFrom: { sessionId: 'source', messageUuid: 'r2' },
-        }),
-      ]),
-    ).toBe(true);
-  });
-
-  it('reports a non-forked tail for an unstamped record', () => {
-    expect(transcriptTailIsForked([transcriptRecord({ uuid: 'r1' })])).toBe(
-      false,
-    );
-  });
-
-  it('skips trailing system and realtime records to the last visible one', () => {
-    expect(
-      transcriptTailIsForked([
-        transcriptRecord({
-          uuid: 'r2',
-          forkedFrom: { sessionId: 'source', messageUuid: 'r2' },
-        }),
-        transcriptRecord({
-          uuid: 'r3',
-          type: 'system',
-          subtype: 'ui_telemetry',
-          message: undefined,
-        }),
-        transcriptRecord({
-          uuid: 'r4',
-          type: 'user',
-          subtype: 'realtime_message',
-          message: undefined,
-        }),
-      ]),
-    ).toBe(true);
-  });
-
-  it('reports false without resumed data or without any visible record', () => {
-    expect(transcriptTailIsForked(undefined)).toBe(false);
-    expect(transcriptTailIsForked([])).toBe(false);
-    expect(
-      transcriptTailIsForked([
-        transcriptRecord({
-          uuid: 'r1',
-          type: 'system',
-          subtype: 'ui_telemetry',
-          message: undefined,
-        }),
-      ]),
-    ).toBe(false);
   });
 });

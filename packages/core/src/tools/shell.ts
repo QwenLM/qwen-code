@@ -27,10 +27,6 @@ import type {
 } from './tools.js';
 import type { PermissionDecision } from '../permissions/types.js';
 import {
-  getSessionCommitGeneration,
-  registerSessionCommit,
-} from '../permissions/destructive-commands.js';
-import {
   BaseDeclarativeTool,
   BaseToolInvocation,
   Kind,
@@ -42,25 +38,28 @@ import {
   getCurrentToolCallSource,
   shellReceipt,
 } from '../code-mode/tool-call-runtime.js';
-import {
-  CommitAttributionService,
-  type StagedFileInfo,
-} from '../services/commitAttribution.js';
+import type { StagedFileInfo } from '../services/commitAttribution.js';
 import { buildGitNotesCommand } from '../services/attributionTrailer.js';
 import { SshExecutionEnvironment } from '../services/ssh-execution-environment.js';
 import {
   commandRunsGhPrCreate,
   ghPrCreateInlineEnv,
-  upsertSessionPrs,
 } from '../services/session-pr-service.js';
 import {
   fetchAttributionRepoKeys,
   fetchCurrentBranchName,
   fetchCurrentBranchPullRequest,
-  repoKeyFromWebUrl,
   type AttributionRepoKeys,
   type BranchPullRequestSnapshot,
+  type HeadPullRequestsSnapshot,
 } from '../utils/github-prs.js';
+import {
+  bindGhPrCreateOutcomes,
+  extractGhPrCreateInvocations,
+  mayRunGhPrCreate,
+  snapshotGhPrCreateHeads,
+  type GhPrCreateInvocation,
+} from './shell-pr-binding.js';
 import { findGitRoot } from '../utils/gitUtils.js';
 import type {
   ShellAbortReason,
@@ -127,10 +126,6 @@ const DEFAULT_SHELL_OUTPUT_THRESHOLD = 30_000;
 // (long-run advisory, attribution warning). The reservation math and the
 // append loop share it so the two cannot drift.
 const APPENDED_METADATA_SEPARATOR = '\n\n';
-
-type GitHeadBeforeCommand =
-  | { sha: string; unborn: false }
-  | { sha: null; unborn: true };
 
 export const SHELL_RECORD_ARTIFACT_REMINDER =
   'If this command created or rewrote a deliverable file (csv, html, sql, py, md, json, notebook, image, pdf, or an office document), call record_artifact for each one. workspacePath is relative to the current execution directory, and title is required. Do not call it for files already recorded by write_file, edit, or notebook_edit.';
@@ -761,16 +756,13 @@ function programBasename(program: string): string {
  *   in this chain?" — used to refuse background mode.
  * - `attributableInCwd` is the stricter "is it safe to capture HEAD
  *   in our cwd and write a note to that repo?" — used by the actual
- *   trailer rewrite, the git-notes write, and session-commit
- *   registration (`trackSessionCommit`).
+ *   trailer rewrite and the git-notes write.
  *
  * Program recognition is loose (#12514): leading control-flow/noise
  * keywords are skipped and the program is matched on its basename (see
  * `skipCommitRecognitionNoise`), so `if …; then git commit; fi`,
  * `time git commit`, `! git commit` and `/usr/bin/git commit` all
- * resolve to the `git` invocation they execute. The amend guard
- * recognises those spellings, so every gate fed by this walk must too
- * — a commit the guard would block must be a commit that can register.
+ * resolve to the `git` invocation they execute.
  *
  * Walks segments in order so a `cd` AFTER an in-cwd commit doesn't
  * invalidate that commit's attribution; only a `cd` (or `git -C` /
@@ -1945,6 +1937,17 @@ async function resolveGhPrCreateDirectory(
           // directory the walk does not attribute; keep the fallback signal the
           // child-only-cd exemption above must not remove.
           if (subtreeHasCreateInMovingChild(node)) opaque = true;
+          // A create nested inside an assignment or compound statement whose
+          // subtree does not move this shell (`PR_URL=$(gh pr create …)`,
+          // `if PR_URL=$(gh pr create …); then …`) runs in `dir`.
+          if (
+            found === undefined &&
+            !opaque &&
+            subtreeRunsGhPrCreate(node) &&
+            !subtreeMayChangeDirectoryInThisShell(node)
+          ) {
+            found = dir;
+          }
           return dir;
         }
       }
@@ -2036,19 +2039,11 @@ function isAmendCommit(command: string, cwd: string): boolean {
  * covers the whole segment including any skipped keyword; the caller's
  * `-m` rewrite is scoped by regex and unaffected by the prefix.
  *
- * That is recognition alignment, NOT a universal "amend-exempt implies
- * trailer" invariant, and no edit to this function can make it one:
- * this walk reads the RAW command while registration reads
- * `stripShellWrapper(this.params.command)`, so a commit hidden inside a
- * `bash -c '…'` wrapper registers (and earns the exemption) while the
- * rewriter is deliberately a no-op — see the wrapper note in
- * `addCoAuthorToGitCommit`.
- *
  * Skipping the noise keywords also NARROWS one case, deliberately: a
  * `cd` spelled behind a keyword (`if …; then cd "$CI_DIR"; fi && git
  * commit`) now reaches the `cdTargetMayChangeRepo` latch and suppresses
  * recognition — the trailer here and, through the same shared helper,
- * `gitCommitContext`'s `attributableInCwd` (registration + git-notes) —
+ * `gitCommitContext`'s `attributableInCwd` (git-notes) —
  * where the pre-#12514 `tokens[0]`-only walk saw `then` and ignored the
  * `cd` entirely. That includes a branch that never executes.
  * `splitCommands` evaluates nothing, so a false
@@ -2059,7 +2054,7 @@ function isAmendCommit(command: string, cwd: string): boolean {
  * the conservative half of that trade-off, matching `cwdShifted`'s
  * stated intent ("better miss than corrupt unrelated repos"). Pinned by
  * the `if false; then cd …` row in
- * `shell.session-commit-tracking.test.ts`.
+ * `shell.commit-attribution.test.ts`.
  *
  * Used by `addCoAuthorToGitCommit` to scope the `-m` regex rewrite
  * so a later `git tag -m "..."` (different sub-command in the same
@@ -2873,6 +2868,7 @@ function hasTopLevelTrailingBackgroundOperator(command: string): boolean {
 
 export interface ShellToolParams {
   command: string;
+  risk?: boolean;
   is_background: boolean;
   timeout?: number;
   description?: string;
@@ -3223,11 +3219,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
       if (!userModifiedSedContent) {
         try {
-          CommitAttributionService.getInstance().recordEdit(
-            edit.filePath,
-            edit.originalContent,
-            edit.newContent,
-          );
+          this.config
+            .getCommitAttributionService?.()
+            .recordEdit(edit.filePath, edit.originalContent, edit.newContent);
         } catch (err) {
           debugLogger.warn(
             `commit attribution recordEdit failed for sed edit ${edit.filePath}: ${getErrorMessage(err)}`,
@@ -3619,21 +3613,15 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // chain (which would have failed an "any cd anywhere" gate).
     const commitCtx = gitCommitContext(strippedCommand, cwd);
     // Capture HEAD only when the commit will actually be attributed in our
-    // cwd: that's the only consumer (the `attributableInCwd` branch below
-    // feeds `preHead` into `attachCommitAttribution` and passes the full
-    // state to promoted-path registration). For non-attributable hasCommit
-    // cases (`cd /elsewhere && git commit`, `git -C /other commit`), no
-    // consumer reads HEAD and the ~10–50 ms execFileSync is dead work that
-    // just blocks the event loop before the user's real command spawns.
-    // Registration must never run against a failed probe —
-    // `head.sha !== preHead` would be trivially true and exempt whatever
-    // HEAD happens to be there (the fail-open #12463's regression row ②
-    // pins). An unborn HEAD is represented separately from that failure.
-    const headBeforeCommand: GitHeadBeforeCommand | null =
+    // cwd: that's the only consumer (`attachCommitAttribution` below). For
+    // non-attributable hasCommit cases (`cd /elsewhere && git commit`,
+    // `git -C /other commit`), no consumer reads HEAD and the ~10–50 ms
+    // execFileSync is dead work that just blocks the event loop before the
+    // user's real command spawns.
+    const preHead =
       !this.config.getShellExecutionSandbox?.() && commitCtx.attributableInCwd
         ? this.getGitHeadBeforeCommand(cwd)
         : null;
-    const preHead = headBeforeCommand?.sha ?? null;
 
     // Snapshot the attribution inputs BEFORE spawn so bindGhPrCreate can
     // tell a run that CREATED a PR from one that merely RESOLVED the
@@ -3648,6 +3636,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
     let preRunBranch: string | undefined;
     let preRunRepoKeys: AttributionRepoKeys | undefined;
     let preRunGhEnv: Readonly<Record<string, string | undefined>> | undefined;
+    let ghPrCreateInvocations: GhPrCreateInvocation[] = [];
+    let preRunHeadSnapshots = new Map<string, HeadPullRequestsSnapshot>();
     // Both attribution legs must ask gh about the SAME directory, and that
     // directory is where the create runs — not necessarily where the shell
     // started. `cd <worktree> && gh pr create` without the `directory` param
@@ -3656,8 +3646,12 @@ export class ShellToolInvocation extends BaseToolInvocation<
     let ghPrCreateDirectory: GhPrCreateDirectory = { kind: 'launch' };
     if (
       !this.config.getShellExecutionSandbox?.() &&
-      commandRunsGhPrCreate(commandToExecute)
+      mayRunGhPrCreate(commandToExecute)
     ) {
+      ghPrCreateInvocations =
+        await extractGhPrCreateInvocations(commandToExecute);
+    }
+    if (ghPrCreateInvocations.length > 0) {
       ghPrCreateDirectory = await resolveGhPrCreateDirectory(
         commandToExecute,
         cwd,
@@ -3715,6 +3709,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
         (ghPrCreateDirectory.kind === 'resolved'
           ? ghPrCreateDirectory.repository
           : undefined) ??
+        ghPrCreateInvocations.find(
+          (invocation) => invocation.repo !== undefined,
+        )?.repo ??
         // A real --repo flag overrides env for gh, so it must win here too.
         // GITHUB_REPOSITORY is an Actions context variable, not gh's repo
         // override; treating it as one would strand a local-repo create.
@@ -3736,6 +3733,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
           fetchAttributionRepoKeys(cwd, preRunGhEnv),
         ]);
       }
+      preRunHeadSnapshots = await snapshotGhPrCreateHeads(
+        attributionDir,
+        ghPrCreateInvocations,
+        preRunGhEnv,
+      );
     }
 
     let cumulativeOutput: string | AnsiOutput = '';
@@ -4123,18 +4125,12 @@ export class ShellToolInvocation extends BaseToolInvocation<
     // redirect (so /tasks shows live output) and a settle hook (so
     // natural exit transitions the entry to `completed`/`failed`).
     if (result.promoted) {
-      // `handlePromotedForeground` takes over the still-running child
-      // and this method returns before the registration block below —
-      // hand the pre-spawn preHead over so a commit landed by the
-      // promoted command can still register when the child settles
-      // (#12514).
       const promotedToolResult = await this.handlePromotedForeground(
         result,
         cwd,
         commandToExecute,
         promoteAbortController,
         promoteArtifacts,
-        headBeforeCommand,
       );
       return promotedToolResult;
     }
@@ -4147,13 +4143,14 @@ export class ShellToolInvocation extends BaseToolInvocation<
       getShellAbortReasonKind(combinedSignal.reason) === 'background';
     if ((!result.aborted || wasPromoteRefused) && result.exitCode === 0) {
       this.bindGhPrCreate(
-        commandToExecute,
         result.output,
         attributionDir,
         preRunPrSnapshot,
         preRunBranch,
         preRunRepoKeys,
         preRunGhEnv,
+        ghPrCreateInvocations,
+        preRunHeadSnapshots,
       );
     }
 
@@ -4229,14 +4226,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
       !this.config.getShellExecutionSandbox?.() &&
       commitCtx.attributableInCwd
     ) {
-      // Registration runs ahead of attribution:
-      // `attachCommitAttribution` returns early on the
-      // `gitCoAuthor.commit` toggle, but the registry must not depend on
-      // it, and an attribution failure must not cost the registration.
-      // Registration stays fail-closed: it still
-      // requires a `commit:` reflog verb plus HEAD movement against
-      // the captured preHead.
-      await this.trackSessionCommit(cwd, preHead);
       // `git commit --amend` rewrites HEAD in place, so the standard
       // parent-vs-postHead diff (`${postHead}~1..${postHead}`) would
       // span the entire amended commit (the amended commit's parent
@@ -4703,150 +4692,30 @@ export class ShellToolInvocation extends BaseToolInvocation<
    * writes none, so backfill does NOT recover that shape.
    */
   private bindGhPrCreate(
-    command: string,
     output: string,
     cwd: string,
     preRunPrSnapshot: BranchPullRequestSnapshot | undefined,
     preRunBranch: string | undefined,
     preRunRepoKeys: AttributionRepoKeys | undefined,
-    ghCreateEnv?: Readonly<Record<string, string | undefined>>,
+    ghCreateEnv: Readonly<Record<string, string | undefined>> | undefined,
+    invocations: readonly GhPrCreateInvocation[],
+    preRunHeadSnapshots: ReadonlyMap<string, HeadPullRequestsSnapshot>,
   ): void {
     if (this.config.getShellExecutionSandbox?.()) return;
     void (async () => {
       try {
-        if (!commandRunsGhPrCreate(command)) return;
-        // An ERRORED pre-run fetch proved nothing about the branch's prior
-        // PRs — decline instead of failing open, or a branch whose snapshot
-        // flaked would bind its existing PR as this session's creation.
-        if (preRunPrSnapshot?.status === 'error') {
-          debugLogger.debug(
-            'gh pr create not bound: pre-run PR snapshot unavailable',
-          );
-          return;
-        }
-        // The attribution directory the caller resolved: the launch
-        // directory (`directory` param, else target dir), or the directory
-        // the command's own static `cd` chain proved. gh resolves THAT
-        // repo's branch, and the pre-run snapshot was taken in the same
-        // directory, so the two legs compare like with like. A directory
-        // change the resolver could not prove falls back to the launch
-        // directory and is surfaced as a tool-result notice.
-        const created = await fetchCurrentBranchPullRequest(cwd, ghCreateEnv);
-        if (created.status !== 'pr' || created.state !== 'open') {
-          // Keep the facts distinct: `none` is gh's proved absence for this
-          // branch; `error` means gh could not answer at all; a merged/closed
-          // PR arrives as status `pr` with a non-open state. A paraphrase that
-          // names only one cause sends the operator hunting for a PR this gate
-          // already ruled on.
-          debugLogger.debug('gh pr create not bound: post-run gh resolution', {
-            status: created.status,
-            ...(created.status === 'pr' ? { state: created.state } : {}),
-          });
-          return;
-        }
-        // The run resolved the branch's EXISTING PR — nothing was created
-        // (a retry's view segment exits 0 and prints the existing URL).
-        // Binding would stamp this session as creator of a PR it did not
-        // create, at a fresh createdAt that falsifies the badge's
-        // binding-time order.
-        if (
-          preRunPrSnapshot?.status === 'pr' &&
-          created.number === preRunPrSnapshot.number
-        ) {
-          debugLogger.debug(
-            'gh pr create not bound: PR already existed before the run',
-            { number: created.number },
-          );
-          return;
-        }
-        // Repo identity lives in on-disk state an in-command
-        // `git remote set-url origin` / `gh repo set-default` retargets, so
-        // the resolved PR must belong to a repo gh already attributed to
-        // this checkout BEFORE the run (itself, or its fork parent — from
-        // a fork checkout gh resolves the parent for PR operations). An
-        // unresolvable pre-run identity fails closed like the errored
-        // snapshot arm.
-        const createdRepoKey = repoKeyFromWebUrl(created.url);
-        if (
-          createdRepoKey === undefined ||
-          preRunRepoKeys === undefined ||
-          (createdRepoKey !== preRunRepoKeys.resolved &&
-            createdRepoKey !== preRunRepoKeys.parent)
-        ) {
-          debugLogger.debug('gh pr create not bound: repo identity mismatch', {
-            created: createdRepoKey ?? 'unknown',
-            expected: preRunRepoKeys?.resolved ?? 'unknown',
-            parent: preRunRepoKeys?.parent ?? 'unknown',
-          });
-          return;
-        }
-        // Branch identity: a command that switched branches mid-run
-        // resolves the NEW branch's existing PR post-run (its `|| gh pr
-        // view` segment prints the URL and exits 0); only a PR whose head
-        // branch is the pre-run branch was created by this run. An
-        // uncaptured pre-run branch (detached HEAD, git failure) cannot
-        // prove stability — decline.
-        if (
-          preRunBranch === undefined ||
-          created.headRefName !== preRunBranch
-        ) {
-          debugLogger.debug('gh pr create not bound: branch mismatch', {
-            created: created.headRefName ?? 'unknown',
-            expected: preRunBranch ?? 'unknown',
-          });
-          return;
-        }
-        if (!output.includes(created.url)) {
-          debugLogger.debug(
-            'gh pr create not bound: URL absent from the command output',
-          );
-          return;
-        }
-        const sessionService = this.config.getSessionService();
-        // Re-resolve the session's archive location immediately before the
-        // locked mutation: an archive transition landing during the gh
-        // round-trip above must not strand the binding on a resurrected
-        // active sidecar.
-        let archiveState: 'active' | 'archived' = 'active';
-        try {
-          if (
-            (await sessionService.getSessionLocation(
-              this.config.getSessionId(),
-            )) === 'archived'
-          ) {
-            archiveState = 'archived';
-          }
-        } catch {
-          // Best-effort binding — keep the default active location.
-        }
-        const prPath = sessionService.getPrSessionPathForArchiveState(
-          this.config.getSessionId(),
-          archiveState,
-        );
-        // The same PR already bound stays untouched (position and
-        // createdAt): only a genuinely new binding persists and notifies.
-        // A same-number entry pointing at ANOTHER repo is another PR and
-        // is re-bound here (the created one must win that slot).
-        const createdPr = {
-          number: created.number,
-          url: created.url,
-          state: created.state,
-        };
-        const applied = await upsertSessionPrs(prPath, [
-          { ...createdPr, source: 'create' },
-        ]);
-        if (!applied.added.includes(created.number)) {
-          debugLogger.debug('gh pr create not bound: already bound', {
-            number: created.number,
-          });
-          return;
-        }
-        // The daemon never sees this write; the notification carries the
-        // catalog mark so live-state clients refetch it (~2s) instead of
-        // waiting for unrelated catalog churn.
-        this.config
-          .getSessionService()
-          .emitSessionPrBound(this.config.getSessionId(), createdPr);
+        await bindGhPrCreateOutcomes({
+          output,
+          cwd,
+          sessionId: this.config.getSessionId(),
+          sessionService: this.config.getSessionService(),
+          preRunPrSnapshot,
+          preRunBranch,
+          preRunRepoKeys,
+          ghCreateEnv,
+          invocations,
+          preRunHeadSnapshots,
+        });
       } catch (error) {
         // Best-effort binding; name the swallowed cause so silence reads as a
         // failure, not as "the gate never ran".
@@ -4873,12 +4742,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
    * `executeForeground`. The `promoteArtifacts` parameter carries the
    * pre-allocated buffer/stream slots that absorb the race between
    * service-side promote-time data flush and this finalizer running.
-   *
-   * `headBeforeCommand` is the HEAD state captured synchronously before
-   * spawn (null unless the command carried a commit recognisable as
-   * landing in our cwd, unsandboxed). A promoted command settles after
-   * `execute()` has returned, so the foreground registration block never
-   * runs for it — registration happens here, at settle (#12514).
    */
   private async handlePromotedForeground(
     result: ShellExecutionResult,
@@ -4886,7 +4749,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
     commandToExecute: string,
     abortController: AbortController,
     promoteArtifacts: PromoteArtifacts,
-    headBeforeCommand: GitHeadBeforeCommand | null,
   ): Promise<ToolResult> {
     // Mirror executeBackground's outputPath layout so /tasks-on-disk and
     // ReadFileTool's auto-allow rules treat foreground-promoted shells
@@ -5273,82 +5135,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         registry.fail(shellId, cls.failMsg as string, info.endTime);
       }
     };
-    // Session-commit registration for the promoted path (#12514 A.3).
-    // `execute()` returns the promote ToolResult without reaching the
-    // foreground registration block, so a commit landed by a promoted
-    // command would never earn the amend exemption. The pre-spawn HEAD
-    // state arrives from the caller, gated there on
-    // `attributableInCwd` (and non-sandboxed), so a null here means the
-    // command carried no commit recognisable as landing in our cwd —
-    // `cd /elsewhere && git commit` stays unregistered exactly as the
-    // foreground path leaves it. An unborn HEAD is a distinct value:
-    // `rev-parse --git-dir` succeeded but `HEAD` had no commit yet, so a
-    // root commit from this command is still attributable (#12514-D).
-    //
-    // Registration is settle-only by design: the commit can land at any
-    // point in the backgrounded child's life, and the only moment this
-    // path can observe "the child is done" is its settle. So for a child
-    // that is still running the exemption arrives later than the
-    // ToolResult that precedes it (pinned by the deferred-settle row in
-    // `shell.session-commit-tracking.test.ts`), and for a child that
-    // never settles (`npm run dev`, `tail -f`) it never arrives. Closing
-    // that needs a probe independent of the settle, which is a different
-    // mechanism than this PR's; the promote handoff probe alone would
-    // still miss a commit that lands after the user pressed Ctrl+B.
-    let promotedCommitRegistration: Promise<void> | null = null;
-    // Snapshot the registry generation at promote time. `Config.
-    // setApprovalMode` clears the session-commit registry on every real
-    // transition because exemptions must not carry across that boundary
-    // — but this registration fires when the child exits, arbitrarily
-    // later, so without the check a settle landing after such a
-    // transition writes the exemption straight back into the cleared
-    // registry.
-    const registrationGeneration = getSessionCommitGeneration();
-    const registerPromotedCommit = (): void => {
-      if (headBeforeCommand === null || promotedCommitRegistration !== null) {
-        return;
-      }
-      if (getSessionCommitGeneration() !== registrationGeneration) {
-        // Fail-closed: the registry this decision was made against no
-        // longer exists, so the exemption it would grant is stale. The
-        // agent's own commit stays amend-blocked until it commits again
-        // inside the current registry generation.
-        debugLogger.warn(
-          `promote: skipping session-commit registration in ${cwd}: the ` +
-            `session-commit registry was cleared (approval-mode transition or ` +
-            `session end) after this command was promoted, so the exemption ` +
-            `must not carry across that boundary.`,
-        );
-        return;
-      }
-      promotedCommitRegistration = this.trackSessionCommit(
-        cwd,
-        headBeforeCommand.sha,
-        // Lineage, not mere difference. This runs when the backgrounded
-        // child exits — arbitrarily later than the caller's pre-spawn
-        // capture — so a commit anybody else lands in this repository
-        // while the child runs is the newest `commit:` entry by then,
-        // and `head.sha !== preHead` alone would adopt it: the foreign
-        // commit would earn the amend exemption and the promoted one
-        // would lose its own. Requiring that entry to have moved HEAD
-        // *from* `preHead` rejects the foreign one unless this command's
-        // own commit landed first; a foreign commit landed straight on
-        // `preHead` still passes — the #12523 residue disclosed on
-        // `trackSessionCommit`'s `requirePredecessor`.
-        headBeforeCommand.unborn ? null : headBeforeCommand.sha,
-      ).catch((err: unknown) => {
-        // Registration must never break the settle path — a failure
-        // here costs the exemption (fail-closed), nothing more.
-        debugLogger.warn(
-          `promote: session-commit registration failed: ${getErrorMessage(err)}`,
-        );
-      });
-    };
     promoteArtifacts.onSettleWired = (info) => {
-      // The child has exited — if the promoted command landed a commit
-      // in our cwd, this is the moment to register it (the foreground
-      // path's equivalent runs after the foreground result resolves).
-      registerPromotedCommit();
       // Synchronous observation — the child has exited; classify now
       // so the model-facing copy can branch correctly even when the
       // registry transition is deferred behind the stream's flush.
@@ -5414,13 +5201,6 @@ export class ShellToolInvocation extends BaseToolInvocation<
       promoteArtifacts.onSettleWired(queued);
     }
     promoteReason?.onRegistered?.(shellId);
-    // When the settle was already queued (a fast-settling promoted
-    // command), the registration probe kicked off above is in flight —
-    // await it so the exemption is in place by the time the ToolResult
-    // is returned. For a still-running child this is null and costs
-    // nothing; the registration then completes via `onSettleWired`
-    // whenever the child exits.
-    await promotedCommitRegistration;
 
     // Build the model-facing status line based on whether the settle
     // was observed synchronously (i.e. the child has exited). Branch
@@ -5818,18 +5598,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
    * `attachCommitAttribution` would silently skip writing the attribution
    * note even though the commit succeeded.
    *
-   * A non-repository, missing git binary, or failed `--git-dir` probe
-   * returns `null`. A verified repository whose HEAD has no commit returns
-   * `{ sha: null, unborn: true }` instead: callers that need a SHA still
-   * see null, while session-commit registration can require an explicitly
-   * empty predecessor rather than conflating the unborn state with a
-   * failed probe.
+   * Returns `null` for an unborn branch, non-repository, or failed probe.
    *
    * Worst case is ~10–50 ms of event-loop block per commit-shaped shell
    * command; acceptable trade for correctness of the post-command HEAD
    * comparison.
    */
-  private getGitHeadBeforeCommand(cwd: string): GitHeadBeforeCommand | null {
+  private getGitHeadBeforeCommand(cwd: string): string | null {
     try {
       const stdout = childProcess.execFileSync(
         'git',
@@ -5842,196 +5617,10 @@ export class ShellToolInvocation extends BaseToolInvocation<
         },
       );
       const sha = String(stdout).trim();
-      if (sha.length > 0) return { sha, unborn: false };
-      return null;
-    } catch (error) {
-      if (
-        !(error instanceof Error) ||
-        !('status' in error) ||
-        error.status !== 128 ||
-        !('signal' in error) ||
-        error.signal !== null
-      ) {
-        return null;
-      }
-      // A failed HEAD lookup is either an unborn branch or no repository.
-    }
-    try {
-      childProcess.execFileSync('git', ['rev-parse', '--git-dir'], {
-        cwd,
-        timeout: 2000,
-        windowsHide: true,
-        stdio: ['ignore', 'ignore', 'ignore'],
-      });
-      return { sha: null, unborn: true };
+      return sha.length > 0 ? sha : null;
     } catch {
       return null;
     }
-  }
-
-  /**
-   * Record HEAD in the session registry (`permissions/destructive-commands.ts`)
-   * when a `git commit` put it there.
-   *
-   * The registry used to exempt a later `git commit --amend` from the AUTO
-   * destructive-command block. Since #13570 every amend asks for approval and
-   * nothing reads it for that decision, but the attribution it records is still
-   * what the Co-authored-by trailer and the git notes are written against, so a
-   * wrong registration is still a real defect. The registry stays a published
-   * export; removing it and this wiring is a separate change.
-   *
-   * The criterion is "the newest HEAD reflog entry is a `commit` verb, and
-   * HEAD moved". Exit code is too strict (`git commit -m x && npm test` can
-   * land the commit and then fail). HEAD movement alone is too loose, and
-   * fail-open: in `git pull && git commit -m x` with nothing staged, the pull
-   * fast-forwards onto somebody else's commit and the commit then exits
-   * non-zero — and because `gitCommitContext` does not treat
-   * `pull`/`checkout`/`merge` as cwd-shifting and the call site has no
-   * exit-code gate, that chain really does reach here. A movement-only test
-   * would register a human's SHA as the agent's own.
-   *
-   * Where the reflog cannot answer at all (`core.logAllRefUpdates` off, reflog
-   * expired, git missing) nothing registers, so that branch costs a missing
-   * attribution and never a wrong one.
-   *
-   * The reflog read does *not* establish that this command's own `git commit`
-   * created HEAD, and no local read can: `preHead` is taken before the spawn
-   * and the reflog after the whole command, so a commit another process lands
-   * in the same repository inside that window is the newest `commit:` entry
-   * and registers instead — attributing a foreign commit to the agent and
-   * costing it its own attribution, since the foreign entry is the newest one.
-   * Binding an entry to this child
-   * needs a signal not derivable from reflog shape, and the cheap candidate is
-   * unsound: a chain-level `GIT_REFLOG_ACTION` stamp rewrites the action of
-   * every reflog-writing git call in the single `/bin/bash -c` child, so a
-   * trailing `checkout` would write a `commit:` verb too. Per-invocation
-   * stamping means changing how the executor spawns. Tracked in #12523.
-   *
-   * No multi-commit guard, unlike {@link attachCommitAttribution}, which has
-   * to *partition* per-file contribution and so bails. In `commit a &&
-   * commit b` HEAD is `b`, created by this command, so registering it is
-   * sound and `a` stays unregistered.
-   *
-   * `requirePredecessor` is the promoted path's lineage guard and is
-   * deliberately not applied to the foreground one. There, the window
-   * between the pre-spawn capture and this reflog read is the command's
-   * own duration — the trade-off #12523 tracks and this docblock
-   * discloses. On a Ctrl+B promote the same window is the backgrounded
-   * child's whole (deliberately long) lifetime, so a commit anybody else
-   * lands in this repository meanwhile is not a narrow race but the
-   * expected shape, and difference-from-`preHead` alone would adopt it.
-   * Passing the captured `preHead` here requires the entry that created
-   * HEAD to have moved it *from* that SHA. For an unborn repository the
-   * expected predecessor is explicitly `null`, which lets the initial
-   * commit register without treating a failed probe as a valid empty
-   * history. That sentinel is not provenance: every root commit satisfies
-   * it, so a root commit somebody else lands during the promoted window is
-   * indistinguishable from this command's own and registers too (#12523).
-   * A born HEAD narrows that window but does not close it: a foreign commit
-   * landed directly on `preHead` while this command's own commit never
-   * landed has the same predecessor and registers too, the same #12523
-   * residue. Fail-closed once this command's own commit landed first: a
-   * foreign commit on top of it never earns an exemption, and a multi-commit
-   * promoted chain (`commit a && commit b`, whose newest entry descends
-   * from `a`) loses one it had earned rather than guessing. The foreground
-   * call site passes nothing and keeps the disclosed window unchanged.
-   */
-  private async trackSessionCommit(
-    cwd: string,
-    preHead: string | null,
-    requirePredecessor?: string | null,
-  ): Promise<void> {
-    const head = await this.getGitHeadOrigin(cwd);
-    if (
-      head !== null &&
-      requirePredecessor !== undefined &&
-      head.predecessor !== requirePredecessor
-    ) {
-      // Same visibility contract as the `head === null` branch below: say
-      // which side of the lineage check failed.
-      const predecessorLabel =
-        requirePredecessor === null
-          ? '(unborn)'
-          : requirePredecessor.slice(0, 12);
-      debugLogger.warn(
-        `Session commit not registered in ${cwd}: the newest HEAD reflog entry descends from ` +
-          `${head.predecessor ?? '(no predecessor)'}, not from the pre-spawn HEAD ` +
-          `${predecessorLabel}, so it was not created by this command.`,
-      );
-      return;
-    }
-    // Neither condition subsumes the other: `createdByCommit` rejects a HEAD
-    // something else relocated, and the `preHead` comparison rejects a commit
-    // that never moved HEAD (nothing staged), which would otherwise
-    // re-register the pre-existing HEAD.
-    if (head !== null && head.createdByCommit && head.sha !== preHead) {
-      registerSessionCommit(head.sha);
-    } else if (head === null) {
-      // Failing closed is the intent; failing closed *invisibly* is not.
-      // Nothing else separates "the reflog could not answer" (reflogs off,
-      // expired, probe timed out) from a genuine attribution failure. Same
-      // shape as the attribution refusal in `attachCommitAttribution`.
-      debugLogger.warn(
-        `Session commit not registered in ${cwd}: the HEAD reflog could not answer, so this commit is not attributed to the session.`,
-      );
-    }
-  }
-
-  /**
-   * Read HEAD, the reflog action that last moved it, and the SHA that
-   * entry moved it *from*, in one subprocess.
-   *
-   * `--no-show-signature` is required, not cosmetic: with
-   * `log.showSignature=true` git prints the signature verdict ahead of the
-   * formatted output, shifting both fields and making an agent's own signed
-   * commit look uncommitted. Inert when nothing is signed.
-   *
-   * `-2` rather than `-1` so the second entry's SHA is available as the
-   * newest entry's predecessor — the lineage input
-   * {@link trackSessionCommit} requires on the promoted path. It costs one
-   * extra reflog record inside the same 2 s budget.
-   *
-   * Returns `null` when git cannot answer (not a repo, no HEAD, reflog off or
-   * expired, git missing) so every caller fails closed. `predecessor` is
-   * `null` when the reflog holds a single entry (an initial commit, or one
-   * expired down to a single record).
-   */
-  private async getGitHeadOrigin(cwd: string): Promise<{
-    sha: string;
-    createdByCommit: boolean;
-    predecessor: string | null;
-  } | null> {
-    return new Promise((resolve) => {
-      const child = childProcess.execFile(
-        'git',
-        ['log', '-g', '-2', '--no-show-signature', '--format=%H%n%gs', 'HEAD'],
-        { cwd, timeout: 2000, windowsHide: true },
-        (error, stdout) => {
-          if (error) {
-            resolve(null);
-            return;
-          }
-          // One line per field, newest entry first: its SHA, its reflog
-          // subject, then the previous entry's SHA (whose subject is not
-          // read).
-          const [sha, subject, predecessor] = String(stdout).split('\n');
-          if (!sha || !subject) {
-            resolve(null);
-            return;
-          }
-          // Reflog verbs are not localised by git. `\b` admits `commit:`,
-          // `commit (initial|amend|merge):` and excludes every other verb.
-          resolve({
-            sha: sha.trim(),
-            createdByCommit: /^commit\b/.test(subject),
-            predecessor: predecessor?.trim() || null,
-          });
-        },
-      );
-      // Suppress unhandled-error events from the child stream (e.g. ENOENT
-      // when git is missing); the callback still receives the error.
-      child.on('error', () => {});
-    });
   }
 
   /**
@@ -6068,9 +5657,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     const postHead = await this.getGitHead(cwd);
     const commitCreated = postHead !== null && postHead !== preHead;
-    const attributionService = CommitAttributionService.getInstance();
+    const attributionService = this.config.getCommitAttributionService?.();
 
-    if (!commitCreated) {
+    if (!commitCreated || !attributionService) {
       // HEAD didn't move in this cwd. Possible causes:
       //   1. Commit failed (hook rejected, nothing staged, etc.)
       //   2. User did `git commit && git reset HEAD~1` — HEAD reverted
@@ -6087,7 +5676,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // Refuse to attribute when a single shell command produced more
     // than one commit (e.g. `git commit -m a && git commit -m b`).
-    // Our singleton has no way to partition the per-file AI
+    // The attribution tracker has no way to partition the per-file AI
     // contribution across the individual commits, so attaching the
     // combined note to HEAD would mis-attribute earlier commits'
     // changes to the last one. Snapshot prompt counters and bail.
@@ -6880,8 +6469,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       return command;
     }
 
-    const attributionService = CommitAttributionService.getInstance();
-    const shots = attributionService.getPromptsSinceLastCommit();
+    const attributionService = this.config.getCommitAttributionService?.();
+    const shots = attributionService?.getPromptsSinceLastCommit() ?? 0;
     const generator = gitCoAuthorSettings.name ?? 'Qwen-Coder';
 
     const attribution =
@@ -7151,6 +6740,11 @@ export class ShellTool extends BaseDeclarativeTool<
           command: {
             type: 'string',
             description: getCommandDescription(shellConfiguration),
+          },
+          risk: {
+            type: 'boolean',
+            description:
+              'Set true if the full command, including its arguments and any nested shell commands, could cause data loss or significant system changes. In Auto mode, true requests additional review. Set false for routine commands. Permission rules apply to either value.',
           },
           is_background: {
             type: 'boolean',

@@ -115,7 +115,8 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
                 nodes: prs.slice(start, end).map((p) => ({
                   number: p.number,
                   headRefOid: p.headRefOid,
-                  changedFiles: p.changedFiles ?? p.files.length,
+                  changedFiles:
+                    p.changedFiles ?? (p.files === null ? 0 : p.files.length),
                   commits: {
                     nodes: [
                       {
@@ -126,7 +127,7 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
                       },
                     ],
                   },
-                  files: filePage(p.files),
+                  files: p.files === null ? null : filePage(p.files),
                 })),
               },
             },
@@ -136,6 +137,14 @@ function fakeGh(prs, { failPost = [], graphqlError } = {}) {
       // GraphQL rejects a string where the query declares Int!.
       expect(f.number.typed).toBe(true);
       const target = prs.find((p) => p.number === Number(f.number.value));
+      if (
+        target.filesNullFrom !== undefined &&
+        Number(f.cursor.value) >= target.filesNullFrom
+      ) {
+        return JSON.stringify({
+          data: { repository: { pullRequest: { files: null } } },
+        });
+      }
       return JSON.stringify({
         data: {
           repository: {
@@ -370,6 +379,26 @@ describe('check-flyway-open-prs', () => {
     });
     // A collision among the files it did list is already certain.
     expect(byPr[10002].state).toBe('failure');
+  });
+
+  it('reports a PR whose files connection goes unreadable instead of crashing', async () => {
+    const { byPr, lines } = await check([
+      pr(10001, ['a.md'], { files: null }),
+      pr(10002, ['a.md', 'b.md', 'c.md'], {
+        changedFiles: 10253,
+        filesNullFrom: 2,
+      }),
+      pr(10003, [sql('V53__listed.sql')]),
+    ]);
+    for (const number of [10001, 10002]) {
+      expect(byPr[number]).toMatchObject({
+        state: 'error',
+        description:
+          'Could not list every changed file, so not checked against main',
+      });
+    }
+    expect(byPr[10003].state).toBe('failure');
+    expect(lines.join('\n')).not.toContain('Read 100 extra file pages');
   });
 
   it('stops reading file lists after a run-wide page budget and reports the rest as not checked', async () => {

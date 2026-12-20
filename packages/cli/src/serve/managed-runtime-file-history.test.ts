@@ -195,6 +195,47 @@ it.each(posix ? ['content', 'mode', 'delete'] : ['content', 'delete'])(
   },
 );
 
+it.each(posix ? ['content', 'mode'] : ['content'])(
+  're-samples an externally changed tracked file omitted from a new prompt (%s)',
+  async (change) => {
+    const a = path.join(workspace, 'a');
+    const b = path.join(workspace, 'b');
+    await writeFile(a, 'old a');
+    await writeFile(b, 'old b');
+    if (posix) await chmod(b, 0o600);
+    await history.prepare('prompt', ['a', 'b']);
+    await history.execute('a', () => writeFile(a, 'tracked a'));
+    await history.execute('b', () => writeFile(b, 'tracked b'));
+    if (change === 'content') await writeFile(b, 'external b');
+    if (change === 'mode') await chmod(b, 0o700);
+    await expect(history.prepare('prompt', ['b'])).rejects.toThrow(
+      'outside tracked mutations',
+    );
+    history = new ManagedRuntimeFileHistory(owner, workspace, history.state());
+    await history.prepare('next-prompt', ['a']);
+    await history.execute('a', () => writeFile(a, 'after a'));
+    expect(await history.rewind('next-prompt')).toMatchObject({
+      conflict: false,
+      filesChanged: ['a'],
+      filesFailed: [],
+    });
+    expect(await readFile(a, 'utf8')).toBe('tracked a');
+    expect(await readFile(b, 'utf8')).toBe(
+      change === 'content' ? 'external b' : 'tracked b',
+    );
+    if (posix)
+      expect((await stat(b)).mode & 0o777).toBe(
+        change === 'mode' ? 0o700 : 0o600,
+      );
+    expect(await history.rewind('prompt')).toMatchObject({
+      conflict: false,
+      filesFailed: [],
+    });
+    expect(await readFile(b, 'utf8')).toBe('old b');
+    if (posix) expect((await stat(b)).mode & 0o777).toBe(0o600);
+  },
+);
+
 it.each(['prompt', 'next-prompt'])(
   'restores the complete history after a mixed-path verification failure in %s',
   async (promptId) => {
@@ -285,10 +326,13 @@ it('does not accept drift if any backup or verification fails', async () => {
   );
   expect(history.state().files).toEqual(expected);
   expect((await history.rewind('prompt')).conflict).toBe(true);
-  vi.spyOn(fsPromises, 'copyFile').mockImplementation(async () => {
+  const copy = vi.spyOn(fsPromises, 'copyFile').mockImplementation(async () => {
     throw new Error('disk full');
   });
-  await expect(history.prepare('third-prompt', ['a'])).rejects.toThrow();
+  await expect(history.prepare('third-prompt', ['a'])).rejects.toThrow(
+    'backup failed',
+  );
+  expect(copy).toHaveBeenCalled();
   expect(history.state().files).toEqual(expected);
 });
 
@@ -432,7 +476,7 @@ it('keeps backup validation retryable after a transient stat failure', async () 
   expect(await readFile(file, 'utf8')).toBe('before');
 });
 
-it.each(['symlink', 'directory', 'read error'])(
+it.each(['symlink', 'directory', 'read error', 'mid-read change'])(
   'reports %s drift as an undo conflict without touching other files',
   async (drift) => {
     const file = path.join(workspace, 'a');
@@ -442,6 +486,7 @@ it.each(['symlink', 'directory', 'read error'])(
     await history.prepare('prompt', ['a', 'b']);
     await history.execute('a', () => writeFile(file, 'new a'));
     await history.execute('b', () => writeFile(other, 'new b'));
+    let lstatCalls = 0;
     if (drift === 'read error') {
       const lstat = fsPromises.lstat;
       vi.spyOn(fsPromises, 'lstat').mockImplementation((...args) => {
@@ -450,6 +495,19 @@ it.each(['symlink', 'directory', 'read error'])(
             Object.assign(new Error('denied'), { code: 'EACCES' }),
           );
         return lstat(...args);
+      });
+    } else if (drift === 'mid-read change') {
+      const lstat = fsPromises.lstat;
+      vi.spyOn(fsPromises, 'lstat').mockImplementation(async (...args) => {
+        const info = await lstat(...args);
+        if (args[0] === file && ++lstatCalls === 3) {
+          return Object.assign(
+            Object.create(Object.getPrototypeOf(info)),
+            info,
+            { mtimeMs: Number(info.mtimeMs) + 1000 },
+          );
+        }
+        return info;
       });
     } else {
       await rm(file);
@@ -461,16 +519,47 @@ it.each(['symlink', 'directory', 'read error'])(
       filesChanged: [],
       filesFailed: [],
     });
+    if (drift === 'mid-read change') expect(lstatCalls).toBe(3);
     expect(await readFile(other, 'utf8')).toBe('new b');
   },
 );
 
+it('rejects a mid-read file change during preparation without updating state', async () => {
+  const file = path.join(workspace, 'a');
+  await writeFile(file, 'before');
+  const before = history.state();
+  const lstat = fsPromises.lstat;
+  let calls = 0;
+  vi.spyOn(fsPromises, 'lstat').mockImplementation(async (...args) => {
+    const info = await lstat(...args);
+    if (args[0] === file && ++calls === 3) {
+      return Object.assign(Object.create(Object.getPrototypeOf(info)), info, {
+        size: Number(info.size) + 1,
+      });
+    }
+    return info;
+  });
+  await expect(history.prepare('prompt', ['a'])).rejects.toThrow(
+    'Hosted file changed while reading history.',
+  );
+  expect(history.state()).toEqual(before);
+});
+
 it('rejects symlinks, traversal, foreign owners and mutation without preparation', async () => {
   await writeFile(path.join(root, 'outside'), 'decoy');
+  await mkdir(path.join(root, 'outside-dir'));
+  await mkdir(path.join(workspace, 'nested'));
   await symlink(path.join(root, 'outside'), path.join(workspace, 'link'));
+  await symlink(
+    path.join(root, 'outside-dir'),
+    path.join(workspace, 'nested', 'link'),
+  );
   await expect(history.prepare('prompt', ['link'])).rejects.toThrow(
     'ordinary Workspace',
   );
+  await expect(
+    history.prepare('prompt', ['nested/link/escaped']),
+  ).rejects.toThrow('ordinary Workspace');
   await expect(history.prepare('prompt', ['../outside'])).rejects.toThrow();
   expect(() =>
     parseHostedFileHistoryState(history.state(), randomUUID()),
@@ -479,6 +568,32 @@ it('rejects symlinks, traversal, foreign owners and mutation without preparation
     'prepared backup',
   );
   expect(await readFile(path.join(root, 'outside'), 'utf8')).toBe('decoy');
+});
+
+it('refuses a 101st prompt snapshot while allowing preparation within the 100th prompt', async () => {
+  const snapshots = Array.from({ length: 100 }, (_, index) => ({
+    promptId: `prompt-${index + 1}`,
+    timestamp: '2026-09-30T00:00:00.000Z',
+    trackedFileBackups: {
+      a: {
+        backupFileName: null,
+        version: 1,
+        backupTime: '2026-09-30T00:00:00.000Z',
+      },
+    },
+  }));
+  history = new ManagedRuntimeFileHistory(owner, workspace, {
+    ownerSessionId: owner,
+    snapshots,
+    files: { a: null },
+  });
+  await history.prepare('prompt-100', ['b']);
+  const atLimit = history.state();
+  expect(atLimit.snapshots).toHaveLength(100);
+  await expect(history.prepare('prompt-101', ['c'])).rejects.toThrow(
+    '100 snapshot limit',
+  );
+  expect(history.state()).toEqual(atLimit);
 });
 
 it('rejects a relative file path that resolves outside the workspace', async () => {

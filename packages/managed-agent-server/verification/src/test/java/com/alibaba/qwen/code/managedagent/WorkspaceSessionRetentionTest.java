@@ -291,7 +291,7 @@ class WorkspaceSessionRetentionTest {
             return claim.operationId();
         });
         assertThat(store.findOperation(tenant, session, id).orElseThrow().state()).isEqualTo("RECOVERY_BLOCKED");
-        assertThat(store.findDeliverableOperations(Long.MAX_VALUE, 100)).noneMatch(target -> id.equals(target.operationId()));
+        assertThat(store.findDeliverableOperations(100)).noneMatch(target -> id.equals(target.operationId()));
         assertThat(store.claimOperation(tenant, session, id, "early-worker", Duration.ofMinutes(1))).isEmpty();
         jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE tenant_id = ? AND operation_id = ?", tenant, id);
         lifecycle.recoverOperations();

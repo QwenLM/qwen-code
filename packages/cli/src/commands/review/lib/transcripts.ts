@@ -39,7 +39,7 @@
 
 import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
-import { sanitizeFilenameComponent } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
+import { sanitizeFilenameComponent } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { join } from 'node:path';
 import { priorSessionEntries } from './run-ledger.js';
 

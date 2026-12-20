@@ -22,20 +22,16 @@ import {
   mockToolRegistry,
   mockConfirmingTool,
   firstSentMessage,
+  countChatPushes,
+  reportLastPromptTokens,
   textParts,
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
   setTestSession,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 import { Session } from './Session.js';
-
-import type {
-  PromptLedgerRecord,
-  PromptLedgerTerminalRecord,
-} from '@qwen-code/acp-bridge/promptLedger';
 
 import {
   getStartupContextLength,
@@ -425,7 +421,6 @@ describe('Session', () => {
     it.each(['retry', 'continue'] as const)(
       'preserves the stripped prompt identity when resending through %s',
       async (mode) => {
-        pinLegacyLoop();
         const promptId = 'test-session-id########7';
         const orphan: Content = {
           role: 'user',
@@ -433,9 +428,9 @@ describe('Session', () => {
         };
         markApiHistoryPrompt(orphan, promptId);
         vi.mocked(mockChat.getHistory).mockReturnValue([orphan]);
-        vi.mocked(mockChat.stripOrphanedUserEntriesFromHistory).mockReturnValue(
-          [orphan],
-        );
+        vi.mocked(
+          mockChat.stripOrphanedUserEntriesFromHistory,
+        ).mockReturnValueOnce([orphan]);
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValue(createEmptyStream());
@@ -456,7 +451,14 @@ describe('Session', () => {
           expect.any(Object),
           expect.any(String),
           undefined,
-          { isSessionTurn: true, retractToolCallsOnRetry: true, promptId },
+          // Both re-enter the turn, so the model-availability ledger treats
+          // the request as an explicit retry.
+          {
+            isSessionTurn: true,
+            retractToolCallsOnRetry: true,
+            promptId,
+            isExplicitRetry: true,
+          },
         );
         expect(
           mockChatRecordingService.recordUserMessage,
@@ -465,7 +467,6 @@ describe('Session', () => {
     );
 
     it('preserves the orphaned turn when a continuation send fails (no data loss)', async () => {
-      pinLegacyLoop();
       // An interrupted prompt: an orphaned user turn the model never answered.
       const promptId = 'test-session-id########7';
       const orphan: Content = {
@@ -474,17 +475,13 @@ describe('Session', () => {
       };
       markApiHistoryPrompt(orphan, promptId);
       vi.mocked(mockChat.getHistory).mockReturnValue([orphan]);
-      vi.mocked(mockChat.stripOrphanedUserEntriesFromHistory).mockReturnValue([
-        orphan,
-      ]);
-      // Force the continuation send to fail NON-cancelled (session token limit)
-      // so it hits the `!responseStream` branch — the data-loss window.
+      vi.mocked(
+        mockChat.stripOrphanedUserEntriesFromHistory,
+      ).mockReturnValueOnce([orphan]);
+      // Force the continuation send to fail NON-cancelled (session token
+      // limit): the request never reaches history — the data-loss window.
       mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-      mockLlmClient.tryCompressChat.mockResolvedValue({
-        originalTokenCount: 999,
-        newTokenCount: 999,
-        compressionStatus: core.CompressionStatus.NOOP,
-      });
+      reportLastPromptTokens(999);
 
       const continueRequest = {
         prompt: [],
@@ -519,8 +516,12 @@ describe('Session', () => {
         .mockReturnValue([{ role: 'user', parts: [{ text: 'unanswered' }] }]);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([{ role: 'user', parts: [{ text: 'unanswered' }] }]);
-      // No token limit, so we reach the send; the send then throws.
+        .mockReturnValueOnce([
+          { role: 'user', parts: [{ text: 'unanswered' }] },
+        ]);
+      // No token limit, so we reach the send; the send then throws before
+      // its request reaches history.
+      Object.assign(mockChat, { getUserContentPushCount: vi.fn(() => 0) });
       mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(0);
       mockChat.sendMessageStream = vi
         .fn()
@@ -547,36 +548,36 @@ describe('Session', () => {
       );
     });
 
+    // The request stays in preparation, short of history, until the cancel.
+    function holdRequestUntilCancel(): void {
+      Object.assign(mockChat, { getUserContentPushCount: vi.fn(() => 0) });
+      mockChat.sendMessageStream = vi.fn().mockImplementation(
+        (_model: string, request: { config: { abortSignal: AbortSignal } }) =>
+          new Promise((_resolve, reject) => {
+            request.config.abortSignal.addEventListener('abort', () =>
+              reject(new DOMException('aborted', 'AbortError')),
+            );
+          }),
+      );
+    }
+
     it('keeps a fresh turn rewindable when it is cancelled before the send', async () => {
-      pinLegacyLoop();
       // A fresh turn's mark used to be delegated to the send
       // (llm-chat.ts markApiHistoryPrompt), so a cancellation arriving
       // before the send left the pushed history entry unmarked — the turn
       // stayed unrewindable for the rest of the session (R1-3).
-      let releaseCompression!: () => void;
-      const compressionGate = new Promise<void>((resolve) => {
-        releaseCompression = resolve;
-      });
-      mockLlmClient.tryCompressChat.mockImplementation(async () => {
-        await compressionGate;
-        return {
-          originalTokenCount: 1,
-          newTokenCount: 1,
-          compressionStatus: core.CompressionStatus.NOOP,
-        };
-      });
+      holdRequestUntilCancel();
 
       const prompt = session.prompt({
         sessionId: 'test-session-id',
         prompt: [{ type: 'text', text: 'hello' }],
       });
       await vi.waitFor(() =>
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalled(),
+        expect(mockChat.sendMessageStream).toHaveBeenCalled(),
       );
-      // Cancel while the turn is still in pre-send compression: the send is
-      // never reached, so the send-path mark never runs either.
+      // Cancel while the request is still in preparation: it never reaches
+      // history, so the send-path mark never runs either.
       await session.cancelPendingPrompt();
-      releaseCompression();
       await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
 
       expect(mockChat.addHistory).toHaveBeenCalled();
@@ -610,7 +611,6 @@ describe('Session', () => {
     });
 
     it("keeps a continued turn's stripped identity when cancelled before the send", async () => {
-      pinLegacyLoop();
       // A retry/continuation reuses the identity of the entries it stripped.
       // The pre-send cancel path used to re-stamp that entry with the
       // transport id — the previous turn's mark — which duplicated an earlier
@@ -626,20 +626,9 @@ describe('Session', () => {
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue([previous]);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([orphan]);
+        .mockReturnValueOnce([orphan]);
 
-      let releaseCompression!: () => void;
-      const compressionGate = new Promise<void>((resolve) => {
-        releaseCompression = resolve;
-      });
-      mockLlmClient.tryCompressChat.mockImplementation(async () => {
-        await compressionGate;
-        return {
-          originalTokenCount: 1,
-          newTokenCount: 1,
-          compressionStatus: core.CompressionStatus.NOOP,
-        };
-      });
+      holdRequestUntilCancel();
 
       const prompt = session.prompt({
         prompt: [],
@@ -647,10 +636,9 @@ describe('Session', () => {
         _meta: { 'qwen.daemon.continueLastTurn': true },
       } as unknown as Parameters<typeof session.prompt>[0]);
       await vi.waitFor(() =>
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalled(),
+        expect(mockChat.sendMessageStream).toHaveBeenCalled(),
       );
       await session.cancelPendingPrompt();
-      releaseCompression();
       await expect(prompt).resolves.toEqual({ stopReason: 'cancelled' });
 
       const pushed = vi.mocked(mockChat.addHistory).mock.calls.at(-1)![0];
@@ -658,7 +646,6 @@ describe('Session', () => {
     });
 
     it('does not lend a live prompt id to a retry that stripped nothing', async () => {
-      pinLegacyLoop();
       // A retry whose history tail is a model entry strips nothing, so it has
       // no identity of its own to reuse. Lending the last live id would stamp
       // a second entry with the previous turn's mark, and the unique-match
@@ -673,7 +660,7 @@ describe('Session', () => {
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue(history);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([]);
+        .mockReturnValueOnce([]);
       mockChat.sendMessageStream = vi.fn().mockResolvedValue(
         createStreamWithChunks([
           {
@@ -697,11 +684,11 @@ describe('Session', () => {
       expect(sendOptions).toEqual({
         isSessionTurn: true,
         retractToolCallsOnRetry: true,
+        isExplicitRetry: true,
       });
     });
 
     it('does not re-lend an id that is still live after a retry strips only a continuation', async () => {
-      pinLegacyLoop();
       // A fresh turn cancelled between tool laps pushes a continuation
       // stamped with the turn's own id. A retry then strips that trailing
       // continuation only: the prompt entry carrying the same id survives,
@@ -724,7 +711,7 @@ describe('Session', () => {
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue([promptEntry]);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([continuation]);
+        .mockReturnValueOnce([continuation]);
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -741,11 +728,11 @@ describe('Session', () => {
       expect(sendOptions).toEqual({
         isSessionTurn: true,
         retractToolCallsOnRetry: true,
+        isExplicitRetry: true,
       });
     });
 
     it('re-lends the newest stripped id when a retry strips two orphans', async () => {
-      pinLegacyLoop();
       // Two turns cancelled before their send leave an orphan run that the
       // strip hands back in history order, so the first dead id belongs to an
       // older turn. The recorder keys the retried turn by its newest id;
@@ -762,7 +749,7 @@ describe('Session', () => {
       vi.mocked(mockChat.getHistoryShallow).mockReturnValue([settled]);
       mockChat.stripOrphanedUserEntriesFromHistory = vi
         .fn()
-        .mockReturnValue([older, newer]);
+        .mockReturnValueOnce([older, newer]);
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -780,11 +767,11 @@ describe('Session', () => {
         isSessionTurn: true,
         retractToolCallsOnRetry: true,
         promptId: 'test-session-id########7',
+        isExplicitRetry: true,
       });
     });
 
     it('associates a recording-disabled fresh prompt with its admitted daemon identity', async () => {
-      pinLegacyLoop();
       vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(undefined);
       const snapshots: core.FileHistorySnapshot[] = [];
       vi.mocked(mockFileHistoryService.getSnapshots).mockImplementation(
@@ -799,18 +786,7 @@ describe('Session', () => {
           });
         },
       );
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      mockLlmClient.tryCompressChat.mockImplementation(async () => {
-        await gate;
-        return {
-          originalTokenCount: 1,
-          newTokenCount: 1,
-          compressionStatus: core.CompressionStatus.NOOP,
-        };
-      });
+      holdRequestUntilCancel();
       const pending = session.prompt(
         {
           sessionId: 'test-session-id',
@@ -819,10 +795,9 @@ describe('Session', () => {
         { version: 1, sessionId: 'test-session-id', promptId: 'daemon-fresh' },
       );
       await vi.waitFor(() =>
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalled(),
+        expect(mockChat.sendMessageStream).toHaveBeenCalled(),
       );
       await session.cancelPendingPrompt();
-      release();
       await expect(pending).resolves.toMatchObject({ stopReason: 'cancelled' });
       const snapshot = snapshots.at(-1)!;
       expect(snapshot.promptId).toMatch(/^test-session-id########\d+$/);
@@ -1087,514 +1062,6 @@ describe('Session', () => {
         interruption: 'interrupted_prompt',
       });
     });
-
-    describe('settled closed tool-result tail (recovery banner false positive)', () => {
-      // A turn that settles `end_turn` on a final tool call (e.g.
-      // `todo_write`) leaves the history tail as a `user`
-      // `functionResponse` with no trailing model text. The tail
-      // classifier cannot tell that from a crash after the tool run, so it
-      // reads it as an interrupted tool-result submission — the only
-      // witness that the turn settled is the prompt terminal ledger.
-      const closedToolTail: Content[] = [
-        { role: 'user', parts: [{ text: 'pin the turn prompt' }] },
-        { role: 'model', parts: [{ text: 'working on it' }] },
-        {
-          role: 'model',
-          parts: [
-            { thought: true, text: 'Desktop is still running, pn=1.' },
-            {
-              functionCall: {
-                id: 'call-settled-1',
-                name: 'todo_write',
-                args: { todos: [] },
-              },
-            },
-          ],
-        },
-        {
-          role: 'user',
-          parts: [
-            {
-              functionResponse: {
-                id: 'call-settled-1',
-                name: 'todo_write',
-                response: { output: { error: false } },
-              },
-            },
-          ],
-        },
-      ];
-
-      const completedTerminal = (
-        overrides: Partial<PromptLedgerTerminalRecord> = {},
-      ): PromptLedgerRecord => ({
-        v: 1,
-        promptId: 'prompt-1',
-        terminal: 'completed',
-        stopReason: 'end_turn',
-        at: 1,
-        ...overrides,
-      });
-
-      function createSessionWithLedger(
-        records?: () => readonly PromptLedgerRecord[] | undefined,
-        history: typeof closedToolTail = closedToolTail,
-        inheritedTail = false,
-      ): void {
-        session.dispose();
-        vi.mocked(mockChat.getHistory).mockReturnValue(history);
-        setTestSession(
-          new Session(
-            'test-session-id',
-            mockConfig,
-            mockClient,
-            mockSettings,
-            undefined,
-            undefined,
-            [],
-            () => false,
-            undefined,
-            [],
-            undefined,
-            records === undefined ? undefined : async () => records(),
-            inheritedTail,
-          ),
-        );
-      }
-
-      it('reports clean for a turn that settled end_turn on a closed tool pair', async () => {
-        // The bounded tail window normally holds the WHOLE admission pair —
-        // the `in_flight` record and its terminal (multi-record is the
-        // normal shape, not the edge case) — so the guard must read the
-        // NEWEST record, and must not treat the same prompt's superseded
-        // `in_flight` line as a dangling admission.
-        createSessionWithLedger(() => [
-          { v: 1, promptId: 'prompt-1', state: 'in_flight', at: 1 },
-          completedTerminal(),
-        ]);
-
-        // The conservative synchronous classification is unchanged...
-        expect(session.getRecoveryStatus()).toEqual({
-          kind: 'interrupted_prompt',
-          canContinue: true,
-        });
-        // ...and the ledger-backed client view certifies the tail.
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'clean',
-          canContinue: false,
-        });
-        expect(await session.continueLastTurn()).toEqual({
-          accepted: false,
-          interruption: 'none',
-        });
-      });
-
-      it('keeps the banner when a terminal record sits beside a still in_flight admission', async () => {
-        // A queued prompt legitimately has no terminal yet (`in_flight` is
-        // written at admission, before dispatch): the tail may belong to
-        // ITS turn, so the newest prompt's terminal cannot certify it.
-        // File order: prompt-1 admitted, prompt-2 admitted (queued),
-        // prompt-1 settled last — the newest record is a terminal, so only
-        // the dangling-admission veto keeps the banner here.
-        createSessionWithLedger(() => [
-          { v: 1, promptId: 'prompt-1', state: 'in_flight', at: 1 },
-          { v: 1, promptId: 'prompt-2', state: 'in_flight', at: 2 },
-          completedTerminal(),
-        ]);
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'interrupted_prompt',
-          canContinue: true,
-        });
-      });
-
-      it('keeps the banner when the tail mixes a closed tool result with prompt text', async () => {
-        createSessionWithLedger(
-          () => [
-            { v: 1, promptId: 'prompt-1', state: 'in_flight', at: 1 },
-            completedTerminal(),
-          ],
-          [
-            { role: 'user', parts: [{ text: 'pin the turn prompt' }] },
-            { role: 'model', parts: [{ text: 'working on it' }] },
-            {
-              role: 'model',
-              parts: [
-                {
-                  functionCall: {
-                    id: 'call-mixed-1',
-                    name: 'todo_write',
-                    args: { todos: [] },
-                  },
-                },
-              ],
-            },
-            {
-              role: 'user',
-              parts: [
-                {
-                  functionResponse: {
-                    id: 'call-mixed-1',
-                    name: 'todo_write',
-                    response: { output: { error: false } },
-                  },
-                },
-                { text: 'and while you are at it, the real question' },
-              ],
-            },
-          ],
-        );
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'interrupted_prompt',
-          canContinue: true,
-        });
-      });
-
-      it('keeps the banner when the tail answers a tool call that is not in the history', async () => {
-        createSessionWithLedger(
-          () => [
-            { v: 1, promptId: 'prompt-1', state: 'in_flight', at: 1 },
-            completedTerminal(),
-          ],
-          [
-            { role: 'user', parts: [{ text: 'do the thing' }] },
-            { role: 'model', parts: [{ text: 'ok' }] },
-            {
-              role: 'user',
-              parts: [
-                {
-                  functionResponse: {
-                    id: 'call-ghost',
-                    name: 'todo_write',
-                    response: { output: { error: false } },
-                  },
-                },
-              ],
-            },
-          ],
-        );
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'interrupted_prompt',
-          canContinue: true,
-        });
-      });
-
-      it('keeps the banner when the ledger has no witness', async () => {
-        const witnesses: Array<
-          (() => readonly PromptLedgerRecord[] | undefined) | undefined
-        > = [
-          undefined,
-          () => undefined,
-          () => {
-            throw new Error('I/O error');
-          },
-          () => [{ v: 1, promptId: 'prompt-1', state: 'in_flight', at: 2 }],
-          () => [completedTerminal({ terminal: 'cancelled' })],
-          () => [completedTerminal({ terminal: 'error' })],
-          () => [completedTerminal({ stopReason: 'max_tokens' })],
-          // A completed terminal without a stop reason is ambiguous: the
-          // turn ended, but not necessarily end_turn.
-          () => [completedTerminal({ stopReason: undefined })],
-        ];
-        for (const witness of witnesses) {
-          createSessionWithLedger(witness);
-          expect(await session.getRecoveryStatusForClient()).toEqual({
-            kind: 'interrupted_prompt',
-            canContinue: true,
-          });
-        }
-      });
-
-      it('keeps the banner when the tail carries a real prompt, not tool results', async () => {
-        createSessionWithLedger(
-          () => [completedTerminal()],
-          [{ role: 'user', parts: [{ text: 'unanswered prompt' }] }],
-        );
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'interrupted_prompt',
-          canContinue: true,
-        });
-      });
-
-      it('leaves a genuinely interrupted tool turn classified', async () => {
-        createSessionWithLedger(
-          () => [completedTerminal()],
-          [
-            { role: 'user', parts: [{ text: 'do the thing' }] },
-            {
-              role: 'model',
-              parts: [
-                {
-                  functionCall: {
-                    id: 'call-dangling',
-                    name: 'run_shell_command',
-                    args: { command: 'ls' },
-                  },
-                },
-              ],
-            },
-          ],
-        );
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'interrupted_turn',
-          canContinue: true,
-        });
-      });
-
-      // While a turn is running, the tail after a tool batch is the same
-      // `user[functionResponse]` shape a genuinely interrupted turn leaves
-      // behind, and the classifier cannot tell them apart. `kind` must not
-      // report `interrupted_prompt` for an active turn: the web shell renders
-      // the recovery banner from `kind`, not `canContinue`, so an in-flight
-      // turn would pin the spurious "interrupted before the response
-      // completed" banner the moment a client fetches its context.
-      function withPendingPrompt(controller: AbortController | null): void {
-        (
-          session as unknown as { pendingPrompt: AbortController | null }
-        ).pendingPrompt = controller;
-      }
-
-      it('reports clean, not interrupted_prompt, while a turn is in flight', async () => {
-        createSessionWithLedger(() => [completedTerminal()]);
-        withPendingPrompt(new AbortController());
-
-        expect(session.getRecoveryStatus()).toEqual({
-          kind: 'clean',
-          canContinue: false,
-        });
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'clean',
-          canContinue: false,
-        });
-        expect(await session.continueLastTurn()).toEqual({
-          accepted: false,
-          interruption: 'none',
-        });
-      });
-
-      it('masks the interrupted_turn kind for a dangling tool call while a turn is in flight', async () => {
-        // A healthy tool run keeps `pendingPrompt` set while the history
-        // tail is the still-running model functionCall: the active-turn
-        // gate must mask `interrupted_turn` like `interrupted_prompt`, or
-        // a client polling the context would report an interruption on
-        // every poll. The ledger clear cannot rescue the shape — it only
-        // runs when `status.canContinue` is true, which an active turn
-        // already negates.
-        createSessionWithLedger(undefined, [
-          { role: 'user', parts: [{ text: 'do the thing' }] },
-          {
-            role: 'model',
-            parts: [
-              {
-                functionCall: {
-                  id: 'call-inflight',
-                  name: 'run_shell_command',
-                  args: { command: 'ls' },
-                },
-              },
-            ],
-          },
-        ]);
-        withPendingPrompt(new AbortController());
-
-        expect(session.getRecoveryStatus()).toEqual({
-          kind: 'clean',
-          canContinue: false,
-        });
-      });
-
-      it('keeps the settled-tail certification once the turn settles', async () => {
-        createSessionWithLedger(() => [completedTerminal()]);
-        withPendingPrompt(null);
-
-        expect(session.getRecoveryStatus()).toEqual({
-          kind: 'interrupted_prompt',
-          canContinue: true,
-        });
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'clean',
-          canContinue: false,
-        });
-      });
-
-      // A side task forked mid-turn copies the source's in-flight tail into
-      // a fresh session that never admitted a prompt — its ledger file is
-      // missing, not populated. The tail is still being answered in the
-      // source session, so it must not be reported as an interruption of the
-      // fork (whose "Continue execution" would duplicate the in-flight
-      // request). The conservative synchronous classification is unchanged.
-      it('reports clean for a tool-result tail inherited from a forked source (empty ledger)', async () => {
-        createSessionWithLedger(() => [], closedToolTail, true);
-
-        expect(session.getRecoveryStatus()).toEqual({
-          kind: 'interrupted_prompt',
-          canContinue: true,
-        });
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'clean',
-          canContinue: false,
-        });
-        expect(await session.continueLastTurn()).toEqual({
-          accepted: false,
-          interruption: 'none',
-        });
-      });
-
-      it('reports clean for an inherited tail that carries a real prompt (empty ledger)', async () => {
-        // An empty ledger proves no prompt was ever admitted in THIS
-        // session, whatever shape the inherited tail has — a "Continue
-        // execution" here would duplicate the source session's in-flight
-        // request, so the affordance is removed.
-        createSessionWithLedger(
-          () => [],
-          [{ role: 'user', parts: [{ text: 'unanswered prompt' }] }],
-          true,
-        );
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'clean',
-          canContinue: false,
-        });
-      });
-
-      it('reports clean for an inherited dangling tool call (interrupted_turn, empty ledger)', async () => {
-        createSessionWithLedger(
-          () => [],
-          [
-            { role: 'user', parts: [{ text: 'do the thing' }] },
-            {
-              role: 'model',
-              parts: [
-                {
-                  functionCall: {
-                    id: 'call-inherited',
-                    name: 'run_shell_command',
-                    args: { command: 'ls' },
-                  },
-                },
-              ],
-            },
-          ],
-          true,
-        );
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'clean',
-          canContinue: false,
-        });
-      });
-
-      it('keeps the banner for a non-forked session with an empty ledger', async () => {
-        // Only the serve sink writes a ledger, so a missing file also
-        // happens for a session that ran without a sink (TUI/headless
-        // loaded through the daemon), for a first append that failed
-        // before creating the file, and for sessions that predate the
-        // ledger. Without a `forkedFrom` stamp on the tail record the
-        // empty ledger is no evidence that no prompt was admitted: the
-        // interrupted tail is genuine and the banner stays.
-        createSessionWithLedger(
-          () => [],
-          [{ role: 'user', parts: [{ text: 'unanswered prompt' }] }],
-        );
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'interrupted_prompt',
-          canContinue: true,
-        });
-
-        createSessionWithLedger(
-          () => [],
-          [
-            { role: 'user', parts: [{ text: 'do the thing' }] },
-            {
-              role: 'model',
-              parts: [
-                {
-                  functionCall: {
-                    id: 'call-nonforked',
-                    name: 'run_shell_command',
-                    args: { command: 'ls' },
-                  },
-                },
-              ],
-            },
-          ],
-        );
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'interrupted_turn',
-          canContinue: true,
-        });
-      });
-
-      it('keeps the banner for a dangling tool call with any ledger record', async () => {
-        const danglingHistory: Content[] = [
-          { role: 'user', parts: [{ text: 'do the thing' }] },
-          {
-            role: 'model',
-            parts: [
-              {
-                functionCall: {
-                  id: 'call-dangling-2',
-                  name: 'run_shell_command',
-                  args: { command: 'ls' },
-                },
-              },
-            ],
-          },
-        ];
-        const ledgers: Array<readonly PromptLedgerRecord[]> = [
-          [{ v: 1, promptId: 'prompt-1', state: 'in_flight', at: 2 }],
-          [completedTerminal()],
-        ];
-        for (const records of ledgers) {
-          createSessionWithLedger(() => records, danglingHistory);
-          expect(await session.getRecoveryStatusForClient()).toEqual({
-            kind: 'interrupted_turn',
-            canContinue: true,
-          });
-        }
-      });
-
-      it('keeps the banner for a dangling tool call when the witness reports no evidence', async () => {
-        // Runtimes without a ledger sink (non-serve, the Conversations
-        // runtime) read `undefined`, not `[]` — the absence of a ledger
-        // file proves nothing there, so the inherited-case clear must not
-        // fire and the dangling call stays classified.
-        createSessionWithLedger(undefined, [
-          { role: 'user', parts: [{ text: 'do the thing' }] },
-          {
-            role: 'model',
-            parts: [
-              {
-                functionCall: {
-                  id: 'call-dangling-3',
-                  name: 'run_shell_command',
-                  args: { command: 'ls' },
-                },
-              },
-            ],
-          },
-        ]);
-        expect(await session.getRecoveryStatusForClient()).toEqual({
-          kind: 'interrupted_turn',
-          canContinue: true,
-        });
-      });
-
-      it('keeps the degraded_history kind while a turn is in flight', async () => {
-        // The active-turn kind gate must not mask kinds the banner renders
-        // while `canContinue` is false: `degraded_history` is a real,
-        // non-transient condition and stays visible for a running turn.
-        createSessionWithLedger();
-        withPendingPrompt(new AbortController());
-        Object.assign(mockConfig, {
-          getSessionRestoreRuntime: vi.fn().mockReturnValue({
-            historyGaps: [{ childUuid: 'child', missingParentUuid: 'missing' }],
-          }),
-        });
-
-        expect(session.getRecoveryStatus()).toEqual({
-          kind: 'degraded_history',
-          canContinue: false,
-        });
-      });
-    });
   });
 
   describe('restoreAskUserQuestion prompt', () => {
@@ -1733,7 +1200,6 @@ describe('Session', () => {
     });
 
     it('on the shared loop, asks with its own executor and sends the answer as a Retry', async () => {
-      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       const execute = vi.fn().mockResolvedValue({
         llmContent: 'User answers:\nQuestion: Polling',
@@ -1791,7 +1257,6 @@ describe('Session', () => {
       let send: ReturnType<typeof vi.fn>;
 
       beforeEach(() => {
-        mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
         mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(
@@ -1981,264 +1446,249 @@ describe('Session', () => {
       );
     });
 
-    describe.each([
-      [false, false],
-      [true, false],
-      [true, true],
-    ])('unified loop: %s, event bus: %s', (unified, eventBus) => {
-      it.each([
-        ['live interrupt', false, 'qwen:prompt-interrupted', true, false],
-        ['restored interrupt', true, 'qwen:prompt-interrupted', true, false],
-        ['live shutdown', false, 'qwen:session-dispose', true, false],
-        ['live user stop', false, 'qwen:user-cancel', true, true],
-        ['restored user stop', true, 'qwen:user-cancel', true, true],
-        ['disabled restore', false, 'qwen:prompt-interrupted', false, true],
-        [
-          'live session closed before abort',
-          false,
-          undefined,
-          true,
-          false,
-          false,
-          undefined,
-          'session_closed',
-        ],
-        [
-          'restored session closed before abort',
-          true,
-          undefined,
-          true,
-          false,
-          false,
-          undefined,
-          'session_closed',
-        ],
-        [
-          'disabled restore session close',
-          false,
-          undefined,
-          false,
-          true,
-          false,
-          undefined,
-          'session_closed',
-        ],
-        [
-          'explicit close before abort',
-          false,
-          undefined,
-          true,
-          true,
-          false,
-          undefined,
-          'agent_cancelled',
-        ],
-        [
-          'restored explicit close before abort',
-          true,
-          undefined,
-          true,
-          true,
-          false,
-          undefined,
-          'agent_cancelled',
-        ],
-        [
-          'closed mixed batch',
-          false,
-          undefined,
-          true,
-          true,
-          false,
-          ['ask_user_question', 'read_file'],
-          'session_closed',
-        ],
-        [
-          'closed sibling questions',
-          false,
-          undefined,
-          true,
-          false,
-          false,
-          ['ask_user_question', 'ask_user_question'],
-          'session_closed',
-        ],
-        [
-          'interrupt then user stop',
-          false,
-          'qwen:prompt-interrupted',
-          true,
-          true,
-          true,
-        ],
-        [
-          'non-question tool',
-          false,
-          'qwen:prompt-interrupted',
-          true,
-          true,
-          false,
-          ['read_file'],
-        ],
-        [
-          'mixed tool batch',
-          false,
-          'qwen:prompt-interrupted',
-          true,
-          true,
-          false,
-          ['ask_user_question', 'read_file'],
-        ],
-        [
-          'question sibling batch',
-          false,
-          'qwen:prompt-interrupted',
-          true,
-          false,
-          false,
-          ['ask_user_question', 'ask_user_question'],
-        ],
-      ])(
-        '%s preserves the expected tool results',
-        async (
-          _name,
-          restored,
-          reason,
-          enabled,
-          recordsDecline,
-          escalate = false,
-          toolNames = ['ask_user_question'],
-          permissionCancelReason?: string,
-        ) => {
-          const admission = new AbortController();
-          const functionCalls = toolNames.map((name, index) => ({
-            id: index === 0 ? 'call-auq' : `call-auq-${index}`,
-            name,
-            args: auqArgs,
-          }));
-          if (!unified) pinLegacyLoop();
-          mockConfig.isEventBusAgentLoopEnabled = vi
-            .fn()
-            .mockReturnValue(eventBus);
-          const send = vi.fn().mockImplementationOnce(async function* () {
-            for (const functionCall of functionCalls) {
-              yield {
-                type: core.LlmEventType.ToolCallRequest,
-                value: {
-                  callId: functionCall.id,
-                  name: functionCall.name,
-                  args: functionCall.args,
-                  isClientInitiated: false,
-                  prompt_id: 'test-session-id########1',
-                },
-                functionCall,
-              };
-            }
+    it.each([
+      ['live interrupt', false, 'qwen:prompt-interrupted', true, false],
+      ['restored interrupt', true, 'qwen:prompt-interrupted', true, false],
+      ['live shutdown', false, 'qwen:session-dispose', true, false],
+      ['live user stop', false, 'qwen:user-cancel', true, true],
+      ['restored user stop', true, 'qwen:user-cancel', true, true],
+      ['disabled restore', false, 'qwen:prompt-interrupted', false, true],
+      [
+        'live session closed before abort',
+        false,
+        undefined,
+        true,
+        false,
+        false,
+        undefined,
+        'session_closed',
+      ],
+      [
+        'restored session closed before abort',
+        true,
+        undefined,
+        true,
+        false,
+        false,
+        undefined,
+        'session_closed',
+      ],
+      [
+        'disabled restore session close',
+        false,
+        undefined,
+        false,
+        true,
+        false,
+        undefined,
+        'session_closed',
+      ],
+      [
+        'explicit close before abort',
+        false,
+        undefined,
+        true,
+        true,
+        false,
+        undefined,
+        'agent_cancelled',
+      ],
+      [
+        'restored explicit close before abort',
+        true,
+        undefined,
+        true,
+        true,
+        false,
+        undefined,
+        'agent_cancelled',
+      ],
+      [
+        'closed mixed batch',
+        false,
+        undefined,
+        true,
+        true,
+        false,
+        ['ask_user_question', 'read_file'],
+        'session_closed',
+      ],
+      [
+        'closed sibling questions',
+        false,
+        undefined,
+        true,
+        false,
+        false,
+        ['ask_user_question', 'ask_user_question'],
+        'session_closed',
+      ],
+      [
+        'interrupt then user stop',
+        false,
+        'qwen:prompt-interrupted',
+        true,
+        true,
+        true,
+      ],
+      [
+        'non-question tool',
+        false,
+        'qwen:prompt-interrupted',
+        true,
+        true,
+        false,
+        ['read_file'],
+      ],
+      [
+        'mixed tool batch',
+        false,
+        'qwen:prompt-interrupted',
+        true,
+        true,
+        false,
+        ['ask_user_question', 'read_file'],
+      ],
+      [
+        'question sibling batch',
+        false,
+        'qwen:prompt-interrupted',
+        true,
+        false,
+        false,
+        ['ask_user_question', 'ask_user_question'],
+      ],
+    ])(
+      '%s preserves the expected tool results',
+      async (
+        _name,
+        restored,
+        reason,
+        enabled,
+        recordsDecline,
+        escalate = false,
+        toolNames = ['ask_user_question'],
+        permissionCancelReason?: string,
+      ) => {
+        const admission = new AbortController();
+        const functionCalls = toolNames.map((name, index) => ({
+          id: index === 0 ? 'call-auq' : `call-auq-${index}`,
+          name,
+          args: auqArgs,
+        }));
+        const send = vi.fn().mockImplementationOnce(async function* () {
+          for (const functionCall of functionCalls) {
             yield {
-              type: core.LlmEventType.Finished,
-              value: { reason: FinishReason.STOP },
-            };
-          });
-          send.mockImplementation(() => createEmptyStream());
-          if (unified) {
-            mockConfig.getMessageBus = vi.fn().mockReturnValue(undefined);
-            mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
-            mockConfig.isInteractive = vi.fn().mockReturnValue(false);
-            mockConfig.getExperimentalZedIntegration = vi
-              .fn()
-              .mockReturnValue(true);
-            mockConfig.getTruncateToolOutputThreshold = vi
-              .fn()
-              .mockReturnValue(Number.POSITIVE_INFINITY);
-            mockConfig.getConditionalRulesRegistry = vi
-              .fn()
-              .mockReturnValue(undefined);
-            mockConfig.getSkillManager = vi.fn().mockReturnValue(null);
-            Object.assign(mockLlmClient, {
-              sendMessageStream: send,
-              admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
-            });
-            const actual = await vi.importActual<
-              typeof import('./acp-tool-batch.js')
-            >('./acp-tool-batch.js');
-            runAcpToolBatchSpy.mockImplementation(actual.runAcpToolBatch);
-          }
-          vi.mocked(mockConfig.getRestoreAskUserQuestion).mockReturnValue(
-            enabled,
-          );
-          mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
-          const execute = vi.fn().mockResolvedValue({
-            llmContent: 'Polling',
-            returnDisplay: 'answered',
-          });
-          mockToolRegistry.getTool.mockImplementation((name: string) =>
-            mockConfirmingTool(name, execute),
-          );
-          vi.mocked(mockClient.requestPermission).mockImplementationOnce(
-            async () => {
-              if (escalate && reason !== undefined) {
-                session.cancelPromptAdmission(admission, reason);
-                session.cancelPromptAdmission(admission, 'qwen:user-cancel');
-              } else if (reason !== undefined) {
-                await session.cancelPendingPrompt(reason);
-              }
-              return {
-                outcome: { outcome: 'cancelled' },
-                ...(permissionCancelReason
-                  ? {
-                      _meta: {
-                        'qwen.daemon.permissionCancelReason':
-                          permissionCancelReason,
-                      },
-                    }
-                  : {}),
-              };
-            },
-          );
-          mockChat.sendMessageStream = vi.fn().mockResolvedValueOnce(
-            createStreamWithChunks([
-              {
-                type: core.StreamEventType.CHUNK,
-                value: {
-                  functionCalls,
-                },
+              type: core.LlmEventType.ToolCallRequest,
+              value: {
+                callId: functionCall.id,
+                name: functionCall.name,
+                args: functionCall.args,
+                isClientInitiated: false,
+                prompt_id: 'test-session-id########1',
               },
-            ]),
-          );
-
-          await session.prompt(
-            {
-              sessionId: 'test-session-id',
-              prompt: restored ? [] : [{ type: 'text', text: 'pick one' }],
-              ...(restored
-                ? { _meta: { 'qwen.daemon.restoreAskUserQuestion': true } }
+              functionCall,
+            };
+          }
+          yield {
+            type: core.LlmEventType.Finished,
+            value: { reason: FinishReason.STOP },
+          };
+        });
+        send.mockImplementation(() => createEmptyStream());
+        mockConfig.getMessageBus = vi.fn().mockReturnValue(undefined);
+        mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+        mockConfig.isInteractive = vi.fn().mockReturnValue(false);
+        mockConfig.getExperimentalZedIntegration = vi
+          .fn()
+          .mockReturnValue(true);
+        mockConfig.getTruncateToolOutputThreshold = vi
+          .fn()
+          .mockReturnValue(Number.POSITIVE_INFINITY);
+        mockConfig.getConditionalRulesRegistry = vi
+          .fn()
+          .mockReturnValue(undefined);
+        mockConfig.getSkillManager = vi.fn().mockReturnValue(null);
+        Object.assign(mockLlmClient, {
+          sendMessageStream: send,
+          admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
+        });
+        const actual = await vi.importActual<
+          typeof import('./acp-tool-batch.js')
+        >('./acp-tool-batch.js');
+        runAcpToolBatchSpy.mockImplementation(actual.runAcpToolBatch);
+        vi.mocked(mockConfig.getRestoreAskUserQuestion).mockReturnValue(
+          enabled,
+        );
+        mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
+        const execute = vi.fn().mockResolvedValue({
+          llmContent: 'Polling',
+          returnDisplay: 'answered',
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          mockConfirmingTool(name, execute),
+        );
+        vi.mocked(mockClient.requestPermission).mockImplementationOnce(
+          async () => {
+            if (escalate && reason !== undefined) {
+              session.cancelPromptAdmission(admission, reason);
+              session.cancelPromptAdmission(admission, 'qwen:user-cancel');
+            } else if (reason !== undefined) {
+              await session.cancelPendingPrompt(reason);
+            }
+            return {
+              outcome: { outcome: 'cancelled' },
+              ...(permissionCancelReason
+                ? {
+                    _meta: {
+                      'qwen.daemon.permissionCancelReason':
+                        permissionCancelReason,
+                    },
+                  }
                 : {}),
+            };
+          },
+        );
+        mockChat.sendMessageStream = vi.fn().mockResolvedValueOnce(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls,
+              },
             },
-            undefined,
-            admission.signal,
-          );
+          ]),
+        );
 
-          expect(execute).not.toHaveBeenCalled();
-          expect(mockClient.requestPermission).toHaveBeenCalledOnce();
-          const recordedIds =
-            mockChatRecordingService.recordToolResult.mock.calls.flatMap(
-              (call) =>
-                (call[0] as Part[]).flatMap(
-                  (part) => part.functionResponse?.id ?? [],
-                ),
-            );
-          expect(recordedIds).toEqual(
-            recordsDecline ? functionCalls.map((call) => call.id) : [],
-          );
-          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(
-            restored || unified ? 0 : 1,
-          );
-          expect(send).toHaveBeenCalledTimes(unified && !restored ? 1 : 0);
-        },
-      );
-    });
+        await session.prompt(
+          {
+            sessionId: 'test-session-id',
+            prompt: restored ? [] : [{ type: 'text', text: 'pick one' }],
+            ...(restored
+              ? { _meta: { 'qwen.daemon.restoreAskUserQuestion': true } }
+              : {}),
+          },
+          undefined,
+          admission.signal,
+        );
 
-    describe.each([false, true])('legacy restored question: %s', (restored) => {
+        expect(execute).not.toHaveBeenCalled();
+        expect(mockClient.requestPermission).toHaveBeenCalledOnce();
+        const recordedIds =
+          mockChatRecordingService.recordToolResult.mock.calls.flatMap((call) =>
+            (call[0] as Part[]).flatMap(
+              (part) => part.functionResponse?.id ?? [],
+            ),
+          );
+        expect(recordedIds).toEqual(
+          recordsDecline ? functionCalls.map((call) => call.id) : [],
+        );
+        expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledTimes(restored ? 0 : 1);
+      },
+    );
+
+    describe.each([false, true])('restored question: %s', (restored) => {
       it.each([
         ['direct decline control', undefined, false, true],
         ['direct decline then interrupt', undefined, true, true],
@@ -2291,7 +1741,6 @@ describe('Session', () => {
           cancellation: 'stop' | 'escalate' | undefined = undefined,
         ) => {
           const admission = new AbortController();
-          pinLegacyLoop();
           const functionCalls = Array.from(
             { length: questionCount },
             (_, i) => ({
@@ -2370,11 +1819,15 @@ describe('Session', () => {
           );
           try {
             await emitting;
-            expect(onConfirm).toHaveBeenCalledOnce();
-            expect(onConfirm).toHaveBeenCalledWith(
-              core.ToolConfirmationOutcome.Cancel,
-              expect.anything(),
-            );
+            // A live question's batch stops on the decline before the tool's
+            // own confirmation runs; a restored one still runs it.
+            if (restored) {
+              expect(onConfirm).toHaveBeenCalledOnce();
+              expect(onConfirm).toHaveBeenCalledWith(
+                core.ToolConfirmationOutcome.Cancel,
+                expect.anything(),
+              );
+            }
             if (cancellation === 'stop') {
               await session.cancelPendingPrompt('qwen:user-cancel');
             } else if (cancellation === 'escalate') {
@@ -2461,7 +1914,7 @@ describe('Session', () => {
     });
 
     it('carries a pending worktree notice on the post-answer model message', async () => {
-      pinLegacyLoop();
+      countChatPushes();
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       mockToolRegistry.getTool.mockReturnValue(
         mockConfirmingTool(
@@ -2553,8 +2006,12 @@ describe('Session', () => {
       ).toBe(true);
     });
 
-    it('does not take the active-todo reminder on the restore turn', async () => {
-      pinLegacyLoop();
+    it('delivers the active-todo reminder its restore turn takes', async () => {
+      countChatPushes();
+      const reminder = 'ACTIVE TODO REMINDER';
+      vi.mocked(mockConfig.takeActiveTodoReminder).mockReturnValueOnce(
+        reminder,
+      );
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       mockToolRegistry.getTool.mockReturnValue(
         mockConfirmingTool(
@@ -2586,14 +2043,11 @@ describe('Session', () => {
         _meta: { 'qwen.daemon.restoreAskUserQuestion': true },
       } as unknown as Parameters<typeof session.prompt>[0]);
 
-      // The forced take (second arg `true`) burns the reminder and resets its
-      // refresh counter; the restore turn discards `parts`, so it must never
-      // force-take. The post-answer message may still pick the reminder up
-      // via the non-forced take in #buildNextMessageAfterToolRun.
-      expect(mockConfig.takeActiveTodoReminder).not.toHaveBeenCalledWith(
-        expect.anything(),
-        true,
-      );
+      // A restore re-enters the interrupted turn as a retry, which takes the
+      // reminder: it goes out with the answer instead of being dropped.
+      expect(
+        textParts(firstSentMessage()).filter((text) => text === reminder),
+      ).toHaveLength(1);
     });
 
     it('keeps the worktree notice and emits conversation_finished on cancel', async () => {
@@ -2766,16 +2220,14 @@ describe('Session', () => {
           outcome: { outcome: 'selected', optionId: 'proceed_once' },
           answers: { '0': 'Polling' },
         } as const,
-        reject: false,
       },
       {
         label: 'rejects after the abort',
         permissionResult: new Error('permission transport closed'),
-        reject: true,
       },
     ])(
       'does not persist a restored ask_user_question whose permission wait is aborted ($label)',
-      async ({ permissionResult, reject }) => {
+      async ({ permissionResult }) => {
         mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool('ask_user_question', vi.fn()),
@@ -2783,7 +2235,7 @@ describe('Session', () => {
         vi.mocked(mockClient.requestPermission).mockImplementation(async () => {
           // Lifecycle interruption carries no permissionCancelReason meta.
           await session.cancelPendingPrompt('qwen:prompt-interrupted');
-          if (reject) throw permissionResult;
+          if (permissionResult instanceof Error) throw permissionResult;
           return permissionResult;
         });
 
@@ -2843,7 +2295,7 @@ describe('Session', () => {
     });
 
     it('carries a pending recovered-agents notice on the post-answer message', async () => {
-      pinLegacyLoop();
+      countChatPushes();
       mockChat.getHistory = vi.fn().mockReturnValue(danglingAuqHistory());
       mockToolRegistry.getTool.mockReturnValue(
         mockConfirmingTool(
@@ -3022,7 +2474,6 @@ describe('Session', () => {
     it.each([undefined, ApprovalMode.YOLO])(
       'consumes a missing or stale DAC policy (%s) as a tool error and keeps Plan',
       async (expectedPlanExecutionMode) => {
-        pinLegacyLoop();
         vi.mocked(mockClient.requestPermission).mockImplementationOnce(
           async () => {
             policy = ApprovalMode.AUTO_EDIT;
@@ -3616,7 +3067,6 @@ describe('Session', () => {
     }
 
     it('sends the active style reminder with every ACP prompt', async () => {
-      pinLegacyLoop();
       armStyle('Concise');
 
       await session.prompt({
@@ -3624,11 +3074,15 @@ describe('Session', () => {
         prompt: [{ type: 'text', text: 'hi' }],
       });
 
-      expect(textParts(firstSentMessage())).toContainEqual(
+      expect(
+        textParts(firstSentMessage()).filter((text) =>
+          text.includes('output style is active'),
+        ),
+      ).toEqual([
         expect.stringMatching(
           /^<system-reminder>\nConcise output style is active\. Be concise:.*\n<\/system-reminder>$/s,
         ),
-      );
+      ]);
     });
 
     it('sends nothing when no style is active', async () => {
@@ -3931,6 +3385,32 @@ describe('Session', () => {
   });
 
   describe('rewindToTurn', () => {
+    it('rewinds an input rejection without a recorded transcript', () => {
+      const history: Content[] = [
+        { role: 'user', parts: [{ text: 'A' }] },
+        { role: 'model', parts: [{ text: 'answer' }] },
+      ];
+      identifyPrompts(history, [0]);
+      vi.mocked(mockFileHistoryService.getSnapshots).mockReturnValue(
+        ['p1', 'p2'].map((promptId) => ({
+          promptId,
+          timestamp: new Date(),
+          trackedFileBackups: {},
+        })),
+      );
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(undefined);
+      vi.mocked(mockChat.getHistoryShallow).mockReturnValue(history);
+      Object.assign(mockChat, {
+        getRejectedPromptCutPoint: (id: string) =>
+          id === 'p2' ? 2 : undefined,
+      });
+      expect(session.getRewindCutPoint('p2')).toBe(2);
+      expect(
+        session.rewindToTurn(1, { rewindFiles: false }).apiTruncateIndex,
+      ).toBe(2);
+      expect(mockChat.truncateHistory).toHaveBeenCalledWith(2);
+    });
+
     it('uses the recorded boundary rather than an extra retry snapshot index', () => {
       const history: Content[] = [
         { role: 'user', parts: [{ text: 'retry A' }] },

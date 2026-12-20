@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SessionRecoveryPlan } from '@qwen-code/qwen-code-core';
 import { statSync } from 'node:fs';
 import {
+  danglingInFlightPromptIds,
+  isPromptLedgerTerminalRecord,
   readPromptLedgerRecordsAsync,
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
-import type { ChatRecord } from '@qwen-code/qwen-code-core';
 
 /**
  * Trailing bytes of the session's prompt terminal ledger read on the
@@ -96,25 +98,72 @@ export function createPromptLedgerWitness(
   };
 }
 
+export type PromptLedgerWitness = ReturnType<typeof createPromptLedgerWitness>;
+
 /**
- * Whether the last VISIBLE record of a resumed transcript carries the
- * `forkedFrom` stamp that `SessionService.forkSession` puts on every
- * record it copies — positive proof the classified tail was inherited
- * from the forked source session rather than admitted in this one. A
- * prompt admitted after the fork writes an unstamped record, so the stamp
- * on the tail record only survives while the forked tail is still the
- * tail. Without resumed data (a fresh session) or without any visible
- * record the answer is `false`: the empty-ledger case must not be treated
- * as inherited on anything short of positive fork evidence.
+ * A turn may legitimately settle end_turn on
+ * a closed tool pair (a final `todo_write` with no trailing model
+ * text); the tail classifier reads that `user` `functionResponse` as
+ * an interrupted tool-result submission, and the ledger is the only
+ * witness that the turn settled. A tail carrying a real prompt text is
+ * a genuine interrupted prompt and keeps the banner.
+ *
+ * Accepted residual: self-driven turns (notification / cron / goal)
+ * write no `in_flight` record — the ledger records control-plane prompt
+ * admissions only — so a self-driven turn that crashed on a closed tool
+ * pair is indistinguishable from the settled case (its newest record is
+ * an earlier prompt's terminal) and is cleared too. A clear reports
+ * `kind: 'clean'`, `canContinue: false`, which hides the whole recovery
+ * banner; a pending user prompt carries text (or a dangling call) and
+ * keeps its banner.
  */
-export function transcriptTailIsForked(
-  messages: readonly ChatRecord[] | undefined,
-): boolean {
-  if (!messages) return false;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const record = messages[i];
-    if (!record?.message || record.subtype === 'realtime_message') continue;
-    return record.forkedFrom !== undefined;
+export async function isLedgerClearedInterruptedTail(
+  witness: PromptLedgerWitness | undefined,
+  plan: SessionRecoveryPlan,
+): Promise<boolean> {
+  if (plan.kind !== 'interrupted_prompt') return false;
+  if (witness === undefined) return false;
+  let records: readonly PromptLedgerRecord[] | undefined;
+  try {
+    records = await witness();
+  } catch {
+    return false;
   }
-  return false;
+  if (records === undefined) return false;
+  // A prompt admitted in this session that never settled: the dangling
+  // tail may belong to ITS turn, and a terminal written by an EARLIER
+  // prompt cannot certify it — any dangling `in_flight` record vetoes.
+  // (`in_flight` is written at admission, before dispatch, so a
+  // later-admitted prompt legitimately has no terminal yet.)
+  if (danglingInFlightPromptIds(records).length > 0) return false;
+  if (!isClosedToolResultTail(plan)) return false;
+  const newest = records.at(-1);
+  return (
+    newest !== undefined &&
+    isPromptLedgerTerminalRecord(newest) &&
+    newest.terminal === 'completed' &&
+    newest.stopReason === 'end_turn'
+  );
+}
+
+/**
+ * Whether the trailing user run of an `interrupted_prompt` plan is a pure
+ * closed tool-result submission: every part is a `functionResponse` whose
+ * `functionCall` exists in the history. A tail carrying any other part (a
+ * real prompt text) is not one.
+ */
+function isClosedToolResultTail(plan: SessionRecoveryPlan): boolean {
+  const parts = plan.continuation?.parts;
+  if (!parts || parts.length === 0) return false;
+  const callIds = new Set<string>();
+  for (const entry of plan.originalApiHistory) {
+    for (const part of entry.parts ?? []) {
+      const id = part.functionCall?.id;
+      if (id) callIds.add(id);
+    }
+  }
+  return parts.every((part) => {
+    const id = part.functionResponse?.id;
+    return id !== undefined && callIds.has(id);
+  });
 }
