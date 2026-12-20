@@ -862,4 +862,99 @@ describe('createInboxActionExecutor', () => {
     ]);
     expect(poolDeps.dispatchPrompt).toHaveBeenCalledTimes(1);
   });
+
+  it('persists execution source and suppresses autopilot after undo across restarts until manually re-archived', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-exec-src-'));
+    dirs.push(dir);
+    const auditFilePath = join(dir, 'audit.json');
+    const { deps } = mkDeps({ auditFilePath });
+    const ex1 = mk(deps);
+    expect(() =>
+      reg(ex1, c('bad-src', 's1', { source: 'bot' as never })),
+    ).toThrow(InboxExecutionError);
+
+    reg(
+      ex1,
+      c('auto-1', 's1', {
+        eventId: 'evt-1',
+        eventVersion: 'v1',
+        source: 'autopilot',
+      }),
+    );
+    const [r1] = await run(ex1, ['auto-1']);
+    expect(r1).toMatchObject({ status: 'succeeded', source: 'autopilot' });
+    expect(
+      ex1.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's1',
+        eventId: 'evt-1',
+        eventVersion: 'v1',
+      }),
+    ).toBe(false);
+
+    // Undo sets anti-bounce suppression for both (evt-1, v1) and session s1
+    const undone = await ex1.undo(r1.executionId);
+    expect(undone).toMatchObject({ status: 'undone', source: 'autopilot' });
+    expect(
+      ex1.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's1',
+        eventId: 'evt-1',
+        eventVersion: 'v1',
+      }),
+    ).toBe(true);
+    expect(
+      ex1.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's1',
+        eventId: 'evt-new',
+        eventVersion: 'v2',
+      }),
+    ).toBe(true);
+
+    // Restart executor from 0600 persisted audit file: suppression survives restart
+    const ex2 = mk(deps);
+    expect(ex2.listAudit()[0]).toMatchObject({
+      executionId: r1.executionId,
+      status: 'undone',
+      source: 'autopilot',
+    });
+    expect(
+      ex2.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's1',
+        eventId: 'evt-1',
+        eventVersion: 'v1',
+      }),
+    ).toBe(true);
+
+    // Manual archive still works and clears session-level suppression for future new events,
+    // while keeping the previously undone (evt-1, v1) suppressed
+    reg(
+      ex2,
+      c('man-1', 's1', {
+        eventId: 'evt-2',
+        eventVersion: 'v2',
+        source: 'manual',
+      }),
+    );
+    const [rMan] = await run(ex2, ['man-1']);
+    expect(rMan).toMatchObject({ status: 'succeeded', source: 'manual' });
+    expect(
+      ex2.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's1',
+        eventId: 'evt-3',
+        eventVersion: 'v3',
+      }),
+    ).toBe(false);
+    expect(
+      ex2.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's1',
+        eventId: 'evt-1',
+        eventVersion: 'v1',
+      }),
+    ).toBe(true);
+  });
 });

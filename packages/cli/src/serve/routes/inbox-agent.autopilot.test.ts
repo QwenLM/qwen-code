@@ -1,0 +1,230 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import express from 'express';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { tagListener } from '../local-control/listener-identity.js';
+import type { InboxEvent } from '../inbox/events.js';
+import { computePrEventId } from '../inbox/runtime-adapter.js';
+import * as fx from '../inbox/inbox-fixtures.test-helper.js';
+import { registerInboxAgentRoutes } from './inbox-agent.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+
+const { gh, mkRt, mkSum } = fx;
+
+describe('Inbox Agent Autopilot HTTP routes', () => {
+  const closers: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (closers.length > 0) {
+      await closers.pop()!();
+    }
+  });
+
+  async function start(opts?: {
+    enabled?: boolean;
+    persistEnabled?: (enabled: boolean) => Promise<void>;
+    withAutopilot?: boolean;
+    events?: InboxEvent[];
+    rt?: WorkspaceRuntime;
+  }) {
+    const u = gh(901);
+    const evId = computePrEventId('ws-1', 's-merged', u);
+    const rt =
+      opts?.rt ??
+      mkRt({
+        workspaceId: 'ws-1',
+        workspaceCwd: '/ws/1',
+        primary: true,
+        sessions: [
+          mkSum({
+            sessionId: 's-merged',
+            workspaceCwd: '/ws/1',
+            prs: [
+              {
+                number: 901,
+                url: u,
+                state: 'merged',
+                source: 'create',
+                activity: {
+                  observedAt: '2026-12-20T00:00:00Z',
+                  mergeable: 'mergeable',
+                },
+              },
+            ],
+          }),
+        ],
+      });
+    const events: InboxEvent[] = opts?.events ?? [
+      {
+        id: evId,
+        version: 'v1',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'ws-1',
+        sessionId: 's-merged',
+        summary: 'PR #901 merged',
+        occurredAt: 100_000,
+      },
+    ];
+    const archiveSession = vi.fn(async () => ({ ok: true as const }));
+    const unarchiveSession = vi.fn(async () => ({ ok: true as const }));
+    let configEnabled = opts?.enabled ?? false;
+    const app = express();
+    app.use(express.json());
+    const handle = registerInboxAgentRoutes(app, {
+      runtimeToken: 'tok',
+      strictGate: (_req, _res, next) => next(),
+      events: () => events,
+      config: () => ({
+        env: { K: 'sec' },
+        modelProviders: {
+          openai: [
+            {
+              id: 'gpt-4o-mini',
+              name: 'GPT-4o mini',
+              envKey: 'K',
+              baseUrl: 'https://api.example/v1',
+            },
+          ],
+        },
+      }),
+      registry: {
+        list: () => [rt],
+        getByWorkspaceId: (id) => (id === 'ws-1' ? rt : undefined),
+      },
+      executorDeps: {
+        now: () => 500_000,
+        getTrustedRuntime: (id) => (id === 'ws-1' ? rt : undefined),
+        isEventVersionCurrent: (id, ver) =>
+          events.some((e) => e.id === id && e.version === ver),
+        isSessionIdle: async () => true,
+        hasActivePrWatch: async () => false,
+        archiveSession,
+        unarchiveSession,
+        dispatchPrompt: async () => ({ ok: true }),
+      },
+      inspectorOptions: {
+        collectPrWatches: async () => new Map(),
+        readSidecarPrs: async () => undefined,
+      },
+      ...(opts?.withAutopilot === false
+        ? {}
+        : {
+            autopilot: {
+              getConfig: () => ({
+                enabled: configEnabled,
+                intervalMs: 60_000,
+                settleMs: 120_000,
+                maxActionsPerTick: 10,
+              }),
+              ...(opts?.persistEnabled
+                ? {
+                    persistEnabled: async (next) => {
+                      await opts.persistEnabled!(next);
+                      configEnabled = next;
+                    },
+                  }
+                : {}),
+              now: () => 500_000,
+            },
+          }),
+    });
+    const server = app.listen(0, '127.0.0.1');
+    tagListener(server, { kind: 'primary' });
+    await new Promise<void>((r) => server.once('listening', r));
+    closers.push(async () => {
+      await handle.stop();
+      await new Promise<void>((r) => server.close(() => r()));
+    });
+    const port = (server.address() as { port: number }).port;
+    const req = (
+      method: string,
+      suffix: string,
+      body?: unknown,
+      token: string | null = 'tok',
+    ) =>
+      fetch(`http://127.0.0.1:${port}/daemon/inbox/agent${suffix}`, {
+        method,
+        headers: {
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+      });
+    return { req, handle, archiveSession, unarchiveSession };
+  }
+
+  it('enforces primary credential, strict body validation, fail-closed 503/500, and end-to-end toggle + auto-archive + undo anti-bounce', async () => {
+    // 503 when autopilot is not mounted
+    const noAuto = await start({ withAutopilot: false });
+    expect(
+      (await noAuto.req('PATCH', '/autopilot', { enabled: true })).status,
+    ).toBe(503);
+    const getNoAuto = await (await noAuto.req('GET', '')).json();
+    expect(getNoAuto.autopilot).toBeUndefined();
+
+    // 503 when persistEnabled is unavailable
+    const noPersist = await start({ persistEnabled: undefined });
+    expect(
+      (await noPersist.req('PATCH', '/autopilot', { enabled: true })).status,
+    ).toBe(503);
+
+    // Full path with persistence
+    const persist = vi
+      .fn<(enabled: boolean) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('EACCES'))
+      .mockResolvedValue(undefined);
+    const { req, handle, archiveSession } = await start({
+      enabled: false,
+      persistEnabled: persist,
+    });
+
+    // 403 without primary token
+    expect(
+      (await req('PATCH', '/autopilot', { enabled: true }, null)).status,
+    ).toBe(403);
+    // 400 on invalid / extra fields
+    for (const bad of [{}, { enabled: 'true' }, { enabled: true, extra: 1 }]) {
+      expect((await req('PATCH', '/autopilot', bad)).status).toBe(400);
+    }
+
+    // 500 on persistence failure keeps enabled=false
+    expect((await req('PATCH', '/autopilot', { enabled: true })).status).toBe(
+      500,
+    );
+    expect((await (await req('GET', '')).json()).autopilot.enabled).toBe(false);
+
+    // 200 on toggle true persists and enables autopilot
+    const onRes = await req('PATCH', '/autopilot', { enabled: true });
+    expect(onRes.status).toBe(200);
+    expect((await onRes.json()).autopilot.enabled).toBe(true);
+    expect(persist).toHaveBeenLastCalledWith(true);
+
+    // Run one background tick -> archives s-merged with source='autopilot'
+    const tickRes = await handle.autopilot!.runTick();
+    expect(tickRes).toHaveLength(1);
+    expect(tickRes[0]).toMatchObject({
+      status: 'succeeded',
+      source: 'autopilot',
+      sessionId: 's-merged',
+    });
+    const stateAfter = await (await req('GET', '')).json();
+    expect(stateAfter.autopilot.autoArchivedCount).toBe(1);
+    expect(stateAfter.audit[0]).toMatchObject({
+      source: 'autopilot',
+      status: 'succeeded',
+      canUndo: true,
+    });
+
+    // Undo via HTTP prevents re-archiving on subsequent tick
+    const undoRes = await req('POST', '/undo', {
+      executionId: tickRes[0]!.executionId,
+    });
+    expect(undoRes.status).toBe(200);
+    expect((await handle.autopilot!.runTick()).length).toBe(0);
+    expect(archiveSession).toHaveBeenCalledTimes(1);
+  });
+});

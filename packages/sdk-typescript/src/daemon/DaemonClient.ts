@@ -1770,6 +1770,15 @@ export class DaemonClient {
     );
   }
 
+  setInboxAutopilot(
+    request: { enabled: boolean },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxAutopilotResult> {
+    return this.jsonRequest(
+      ...InboxAgent.setInboxAutopilotRequest(request, signal),
+    );
+  }
+
   /** Read the daemon cleanup controller status and supported categories. */
   async getDaemonCleanupStatus(
     signal?: AbortSignal,

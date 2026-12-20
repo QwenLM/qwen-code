@@ -75,6 +75,14 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.agent.undoFailed': 'Undo failed. Try again.',
   'eventInbox.agent.groupsTitle': (v) => `Groups (${v?.['count'] ?? 0})`,
   'eventInbox.agent.showMore': (v) => `Show ${v?.['count'] ?? 0} more`,
+  'eventInbox.agent.autopilotOn': 'Autopilot: On',
+  'eventInbox.agent.autopilotOff': 'Autopilot: Off',
+  'eventInbox.agent.autopilotHint':
+    'Automatically archive settled merged-PR sessions without calling a model. Undoable at any time.',
+  'eventInbox.agent.autopilotCount': (v) =>
+    `${v?.['count'] ?? 0} auto-archived`,
+  'eventInbox.agent.autopilotFailed': 'Failed to update autopilot.',
+  'eventInbox.agent.autopilotBadge': 'Auto',
   'eventInbox.subtitle':
     'State-transition triage queue with in-place session handling',
   'eventInbox.tab.inbox': 'Inbox',
@@ -239,6 +247,13 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.agent.undoFailed': '撤销失败，请重试。',
   'eventInbox.agent.groupsTitle': (v) => `事件分组 (${v?.['count'] ?? 0})`,
   'eventInbox.agent.showMore': (v) => `再显示 ${v?.['count'] ?? 0} 项`,
+  'eventInbox.agent.autopilotOn': '自动归档：开',
+  'eventInbox.agent.autopilotOff': '自动归档：关',
+  'eventInbox.agent.autopilotHint':
+    '后台自动归档已静置的已合并 PR 空闲会话（不调用模型），可随时一键撤销。',
+  'eventInbox.agent.autopilotCount': (v) => `已自动归档 ${v?.['count'] ?? 0}`,
+  'eventInbox.agent.autopilotFailed': '切换自动归档失败。',
+  'eventInbox.agent.autopilotBadge': '自动',
   'eventInbox.subtitle': '按状态跃迁聚合的待办队列，右侧直接处理会话',
   'eventInbox.tab.inbox': '待处理',
   'eventInbox.tab.all': '全部动态',
@@ -402,6 +417,13 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.agent.undoFailed': '復原失敗，請重試。',
   'eventInbox.agent.groupsTitle': (v) => `事件分組 (${v?.['count'] ?? 0})`,
   'eventInbox.agent.showMore': (v) => `再顯示 ${v?.['count'] ?? 0} 項`,
+  'eventInbox.agent.autopilotOn': '自動封存：開',
+  'eventInbox.agent.autopilotOff': '自動封存：關',
+  'eventInbox.agent.autopilotHint':
+    '背景自動封存已靜置的已合併 PR 閒置工作階段（不呼叫模型），可隨時一鍵復原。',
+  'eventInbox.agent.autopilotCount': (v) => `已自動封存 ${v?.['count'] ?? 0}`,
+  'eventInbox.agent.autopilotFailed': '切換自動封存失敗。',
+  'eventInbox.agent.autopilotBadge': '自動',
   'eventInbox.subtitle': '依狀態變化彙整的待辦佇列，右側直接處理工作階段',
   'eventInbox.tab.inbox': '待處理',
   'eventInbox.tab.all': '全部動態',
@@ -570,6 +592,13 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.agent.undoFailed': 'Не удалось отменить. Повторите попытку.',
   'eventInbox.agent.groupsTitle': (v) => `Группы (${v?.['count'] ?? 0})`,
   'eventInbox.agent.showMore': (v) => `Показать ещё ${v?.['count'] ?? 0}`,
+  'eventInbox.agent.autopilotOn': 'Автоархив: вкл.',
+  'eventInbox.agent.autopilotOff': 'Автоархив: выкл.',
+  'eventInbox.agent.autopilotHint':
+    'Автоматически архивирует завершённые сеансы объединённых PR без вызова модели. Можно отменить.',
+  'eventInbox.agent.autopilotCount': (v) => `Автоархив: ${v?.['count'] ?? 0}`,
+  'eventInbox.agent.autopilotFailed': 'Не удалось переключить автоархив.',
+  'eventInbox.agent.autopilotBadge': 'Авто',
   'eventInbox.subtitle':
     'Очередь переходов состояний с обработкой сессии справа',
   'eventInbox.tab.inbox': 'Входящие',
@@ -753,6 +782,14 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.agent.undoFailed': 'فشل التراجع. حاول مجدداً.',
   'eventInbox.agent.groupsTitle': (v) => `المجموعات (${v?.['count'] ?? 0})`,
   'eventInbox.agent.showMore': (v) => `عرض ${v?.['count'] ?? 0} إضافية`,
+  'eventInbox.agent.autopilotOn': 'الأرشفة التلقائية: مفعّلة',
+  'eventInbox.agent.autopilotOff': 'الأرشفة التلقائية: متوقفة',
+  'eventInbox.agent.autopilotHint':
+    'أرشفة الجلسات الخاملة لطلبات السحب المدمجة تلقائياً دون استدعاء نموذج مع إمكانية التراجع.',
+  'eventInbox.agent.autopilotCount': (v) =>
+    `أُرشف تلقائياً: ${v?.['count'] ?? 0}`,
+  'eventInbox.agent.autopilotFailed': 'تعذّر تحديث الأرشفة التلقائية.',
+  'eventInbox.agent.autopilotBadge': 'تلقائي',
   'eventInbox.subtitle':
     'قائمة فرز لتغيّرات الحالة مع معالجة الجلسة مباشرة في اللوحة الجانبية',
   'eventInbox.tab.inbox': 'الوارد',

@@ -12,6 +12,7 @@ import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open
 import { z } from 'zod';
 
 export type InboxExecutableActionKind = 'archive_session' | 'dispatch_playbook';
+export type InboxExecutionSource = 'manual' | 'autopilot';
 
 export interface InboxActionCandidate {
   actionId: string;
@@ -26,6 +27,8 @@ export interface InboxActionCandidate {
   promptText?: string;
   /** Optional PR watch key (from `prWatchKey`) for PR-scoped watch collision checks. */
   watchKey?: string;
+  /** Execution provenance; omitted defaults to manual. */
+  source?: InboxExecutionSource;
   title: string;
   reason: string;
   issuedAt: number;
@@ -53,6 +56,7 @@ export interface InboxAuditEntry {
   executedAt: number;
   undoneAt?: number;
   canUndo: boolean;
+  source?: InboxExecutionSource;
 }
 
 export interface InboxExecutorDeps<TRuntime = unknown> {
@@ -132,6 +136,12 @@ export interface InboxActionExecutor {
   execute(request: InboxExecuteRequest): Promise<InboxAuditEntry[]>;
   undo(executionId: string): Promise<InboxAuditEntry>;
   listAudit(): InboxAuditEntry[];
+  isAutopilotSuppressed(target: {
+    workspaceId: string;
+    sessionId: string;
+    eventId: string;
+    eventVersion: string;
+  }): boolean;
 }
 
 export class InboxExecutionError extends Error {
@@ -185,6 +195,7 @@ const auditEntrySchema = z
     executedAt: z.number().finite().nonnegative(),
     undoneAt: z.number().finite().nonnegative().optional(),
     canUndo: z.boolean(),
+    source: z.enum(['manual', 'autopilot']).optional(),
   })
   .refine(
     (entry) =>
@@ -281,7 +292,11 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
     (candidate.playbookId !== undefined &&
       (typeof candidate.playbookId !== 'string' ||
         candidate.playbookId.length > MAX_ID_LENGTH)) ||
-    (candidate.watchKey !== undefined && !isValidId(candidate.watchKey, true))
+    (candidate.watchKey !== undefined &&
+      !isValidId(candidate.watchKey, true)) ||
+    (candidate.source !== undefined &&
+      candidate.source !== 'manual' &&
+      candidate.source !== 'autopilot')
   ) {
     throw new InboxExecutionError('Invalid action candidate metadata', 400);
   }
@@ -319,6 +334,7 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
     ...(candidate.playbookId !== undefined
       ? { playbookId: candidate.playbookId }
       : {}),
+    ...(candidate.source !== undefined ? { source: candidate.source } : {}),
     title:
       sanitizeSingleLine(candidate.title, MAX_TITLE_LENGTH) || candidate.kind,
     reason: sanitizeSingleLine(candidate.reason, MAX_REASON_LENGTH),
@@ -443,6 +459,7 @@ function makeAuditEntry(
     ...(detail !== undefined ? { detail } : {}),
     executedAt,
     canUndo: candidate.kind === 'archive_session' && status === 'succeeded',
+    ...(candidate.source !== undefined ? { source: candidate.source } : {}),
   };
 }
 
@@ -567,6 +584,9 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         detail: 'Action expired or already executed',
         executedAt: checkedAt,
         canUndo: false,
+        ...(candidate?.source !== undefined
+          ? { source: candidate.source }
+          : {}),
       });
     }
 
@@ -851,6 +871,37 @@ export function createInboxActionExecutor<TRuntime = unknown>(
 
     listAudit(): InboxAuditEntry[] {
       return auditEntries.map((entry) => ({ ...entry }));
+    },
+
+    isAutopilotSuppressed(target: {
+      workspaceId: string;
+      sessionId: string;
+      eventId: string;
+      eventVersion: string;
+    }): boolean {
+      let sawLatestForSession = false;
+      for (const entry of auditEntries) {
+        if (entry.kind !== 'archive_session') continue;
+        if (
+          entry.status === 'undone' &&
+          entry.eventId === target.eventId &&
+          entry.eventVersion === target.eventVersion
+        ) {
+          return true;
+        }
+        if (
+          !sawLatestForSession &&
+          entry.workspaceId === target.workspaceId &&
+          entry.sessionId === target.sessionId &&
+          (entry.status === 'succeeded' || entry.status === 'undone')
+        ) {
+          sawLatestForSession = true;
+          if (entry.status === 'undone') {
+            return true;
+          }
+        }
+      }
+      return false;
     },
   };
 }

@@ -8,6 +8,11 @@ import { createHash } from 'node:crypto';
 import type { Application, RequestHandler } from 'express';
 import { z } from 'zod';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import {
+  createInboxAutopilot,
+  type InboxAutopilotConfig,
+  type InboxAutopilotHandle,
+} from '../inbox/autopilot.js';
 import { dedupeInboxEvents } from '../inbox/cluster.js';
 import { createInboxConversation } from '../inbox/conversation.js';
 import {
@@ -44,7 +49,23 @@ export interface InboxAgentDeps {
   registry: Pick<WorkspaceRegistry, 'list' | 'getByWorkspaceId'>;
   executorDeps?: InboxExecutorDeps<WorkspaceRuntime>;
   inspectorOptions?: InboxRuntimeInspectorOptions;
+  autopilot?: {
+    getConfig: () => Partial<InboxAutopilotConfig> | undefined;
+    persistEnabled?: (enabled: boolean) => Promise<void>;
+    isClosing?: () => boolean;
+    now?: () => number;
+    onLog?: (message: string) => void;
+  };
 }
+
+export interface InboxAgentRoutesHandle {
+  stop: () => Promise<void>;
+  autopilot?: InboxAutopilotHandle;
+}
+
+const autopilotBody = z.strictObject({
+  enabled: z.boolean(),
+});
 
 const analyzeBody = z.strictObject({
   modelServiceId: z.string().min(1).max(256),
@@ -106,7 +127,7 @@ function createFailClosedExecutorDeps(
 export function registerInboxAgentRoutes(
   app: Application,
   deps: InboxAgentDeps,
-): void {
+): InboxAgentRoutesHandle {
   const authorized = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
   const primary: RequestHandler = (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -116,6 +137,28 @@ export function registerInboxAgentRoutes(
   const executor = createInboxActionExecutor(
     deps.executorDeps ?? createFailClosedExecutorDeps(deps.events),
   );
+  const autopilot = deps.autopilot
+    ? createInboxAutopilot({
+        ...deps.autopilot,
+        now: deps.autopilot.now ?? deps.executorDeps?.now,
+        events: deps.events,
+        trustedWorkspaceIds: () =>
+          new Set(
+            deps.registry
+              .list()
+              .filter((r) => r.trusted)
+              .map((r) => r.workspaceId),
+          ),
+        createInspector: (tickEvents) =>
+          createInboxRuntimeInspector(
+            deps.registry,
+            () => tickEvents as readonly InboxEvent[],
+            deps.inspectorOptions,
+          ),
+        executor,
+      })
+    : undefined;
+  autopilot?.start();
   let history:
     | {
         modelServiceId: string;
@@ -151,6 +194,7 @@ export function registerInboxAgentRoutes(
         messages: history?.messages ?? [],
         ...(defaultModelId ? { defaultModelId } : {}),
         ...(audit.length > 0 ? { audit } : {}),
+        ...(autopilot ? { autopilot: autopilot.status() } : {}),
       });
     } catch {
       history = undefined;
@@ -408,4 +452,40 @@ export function registerInboxAgentRoutes(
       }
     },
   );
+
+  app.patch(
+    '/daemon/inbox/agent/autopilot',
+    deps.strictGate,
+    primary,
+    async (req, res) => {
+      const parsed = autopilotBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid inbox autopilot request' });
+        return;
+      }
+      if (!autopilot) {
+        res.status(503).json({ error: 'Inbox autopilot unavailable' });
+        return;
+      }
+      try {
+        const nextStatus = await autopilot.setEnabled(parsed.data.enabled);
+        res.status(200).json({ autopilot: nextStatus });
+      } catch (err) {
+        if (err instanceof InboxExecutionError) {
+          res.status(err.status).json({ error: err.message });
+          return;
+        }
+        res
+          .status(500)
+          .json({ error: 'Failed to update inbox autopilot setting' });
+      }
+    },
+  );
+
+  return {
+    stop: async () => {
+      await autopilot?.stop();
+    },
+    ...(autopilot ? { autopilot } : {}),
+  };
 }

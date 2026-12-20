@@ -309,6 +309,8 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   // A repository must not raise daemon autofix concurrency, enable the central
   // driver, or opt into automated worktree detach / branch cleanup.
   { section: 'serve', key: 'autofixPr' },
+  // A repository must not opt the daemon into background session archiving.
+  { section: 'serve', key: 'inboxAutopilot' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;

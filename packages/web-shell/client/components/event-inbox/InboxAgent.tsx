@@ -15,6 +15,7 @@ import {
   type DaemonInboxAnalysis,
   type DaemonInboxAuditEntry,
   type DaemonInboxAuditStatus,
+  type DaemonInboxAutopilotStatus,
   type DaemonInboxEvent,
   type DaemonInboxProposedAction,
   type DaemonTranscriptBlock,
@@ -27,6 +28,7 @@ import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
+import { InboxAutopilotControl } from './InboxAutopilotControl';
 
 function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   return (
@@ -149,14 +151,22 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
           : prev,
       );
     },
+    setAutopilot(autopilot: DaemonInboxAutopilotStatus) {
+      setState((prev) =>
+        prev && prev.client === client && prev.scope === scope
+          ? { ...prev, data: { ...prev.data, autopilot } }
+          : prev,
+      );
+    },
   };
 }
 
 type InboxAgentInitial = Omit<
   NonNullable<ReturnType<typeof useInboxAgent>>,
-  'mergeAudit'
+  'mergeAudit' | 'setAutopilot'
 > & {
   mergeAudit?: (entries: readonly DaemonInboxAuditEntry[]) => void;
+  setAutopilot?: (autopilot: DaemonInboxAutopilotStatus) => void;
 };
 
 const DEFAULT_VISIBLE_ACTIONS = 20;
@@ -508,7 +518,7 @@ export function InboxAgent({
       <div
         className={`${narrow && inspecting ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col gap-3 p-3`}
       >
-        <header className="flex items-center gap-2">
+        <header className="flex flex-wrap items-center gap-2">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -519,6 +529,11 @@ export function InboxAgent({
             <ArrowLeftIcon size={16} />
           </Button>
           <strong>{t('eventInbox.agent.title')}</strong>
+          <InboxAutopilotControl
+            client={client}
+            initialStatus={initial.autopilot}
+            onUpdated={initial.setAutopilot}
+          />
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">
           <div
@@ -974,6 +989,14 @@ export function InboxAgent({
                       >
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium">{entry.title}</span>
+                          {entry.source === 'autopilot' && (
+                            <Badge
+                              variant="outline"
+                              data-testid={`inbox-audit-source-${entry.executionId}`}
+                            >
+                              {t('eventInbox.agent.autopilotBadge')}
+                            </Badge>
+                          )}
                           <Badge
                             variant={auditStatusBadgeVariant(entry.status)}
                             data-testid={`inbox-audit-status-${entry.executionId}`}
