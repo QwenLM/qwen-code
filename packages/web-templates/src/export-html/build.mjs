@@ -860,6 +860,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // bef8ee562efc row plus this PR measures 2,180,494 injected JS bytes on
 // Node 26.12.1 (component CSS 2,019,701), +369 over the 2,180,125 row above.
 // Re-track with the same 713 / 1,713 margins.
+// Merging main eb07c978600f (Inbox Copilot multi-batch planning, same-session
+// PR merging and collapsible UI #21343; PR-decision test deflake #21500) onto
+// the a7d7e77e7f3d row plus this PR keeps 2,180,494 injected JS bytes on
+// Node 26.12.1 (component CSS 2,019,701), +0 over the 2,180,494 row above.
+// Re-track with the same 713 / 1,713 margins.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_180_494;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
