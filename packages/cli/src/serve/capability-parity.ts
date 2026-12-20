@@ -871,6 +871,20 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'PR_WATCH_BINDING_LIST',
   'PR_WATCH_BINDING_RETIRE',
   'PR_WATCH_INJECT',
+  // Internal operator fleet-ops API and embedded console on the isolated
+  // internal listener (operator credential required), never a client
+  // capability.
+  'MANAGED_OPS_STATUS',
+  'OPS_CLUSTER_SUMMARY',
+  'OPS_HARNESS_DRAIN',
+  'OPS_HARNESS_FLEET',
+  'OPS_QUEUES_SUMMARY',
+  'OPS_RECOVERY_INBOX',
+  'OPS_TENANTS_TOP',
+  'OPS_TENANT_THROTTLE',
+  'OPS_UI_INDEX',
+  'OPS_UI_SCRIPT',
+  'OPS_UI_STYLES',
 ]);
 
 /**
@@ -888,6 +902,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
  * Personal MemoryStore create/list differs from Workspace memory-file CRUD.
  * Workspace and user instructions are stored records pinned per Session, not
  * the daemon's QWEN.md files.
+ * The `STATUS_*` labels expose the tenant-scoped Managed Service Status
+ * surface (summary, sessions, incidents, channel-delivery retry, usage, and
+ * performance) rather than the single-host daemon status document.
  */
 export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'CLIENT_FILES_REGISTER',
@@ -919,6 +936,12 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'SIDE_QUERY_CONTEXT',
   'SIDE_QUERY_GET',
   'SIDE_QUERY_LIST',
+  'STATUS_CHANNEL_DELIVERIES_RETRY',
+  'STATUS_INCIDENTS_QUERY',
+  'STATUS_PERFORMANCE_QUERY',
+  'STATUS_SESSIONS_QUERY',
+  'STATUS_SUMMARY',
+  'STATUS_USAGE_QUERY',
   'USER_INSTRUCTIONS_GET',
   'USER_INSTRUCTIONS_SET',
   'WORKSPACE_INSTRUCTIONS_GET',
