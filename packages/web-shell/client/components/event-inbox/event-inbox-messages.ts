@@ -82,6 +82,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.agent.autopilotCount': (v) =>
     `${v?.['count'] ?? 0} auto-archived`,
   'eventInbox.agent.autopilotFailed': 'Failed to update autopilot.',
+  'eventInbox.agent.autopilotOverridden':
+    'Preference saved, but currently restricted by higher-priority settings.',
   'eventInbox.agent.autopilotBadge': 'Auto',
   'eventInbox.subtitle':
     'State-transition triage queue with in-place session handling',
@@ -253,6 +255,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
     '后台自动归档已静置的已合并 PR 空闲会话（不调用模型），可随时一键撤销。',
   'eventInbox.agent.autopilotCount': (v) => `已自动归档 ${v?.['count'] ?? 0}`,
   'eventInbox.agent.autopilotFailed': '切换自动归档失败。',
+  'eventInbox.agent.autopilotOverridden':
+    '偏好已保存，但当前受更高优先级设置限制。',
   'eventInbox.agent.autopilotBadge': '自动',
   'eventInbox.subtitle': '按状态跃迁聚合的待办队列，右侧直接处理会话',
   'eventInbox.tab.inbox': '待处理',
@@ -423,6 +427,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '背景自動封存已靜置的已合併 PR 閒置工作階段（不呼叫模型），可隨時一鍵復原。',
   'eventInbox.agent.autopilotCount': (v) => `已自動封存 ${v?.['count'] ?? 0}`,
   'eventInbox.agent.autopilotFailed': '切換自動封存失敗。',
+  'eventInbox.agent.autopilotOverridden':
+    '偏好已儲存，但目前受更高優先級設定限制。',
   'eventInbox.agent.autopilotBadge': '自動',
   'eventInbox.subtitle': '依狀態變化彙整的待辦佇列，右側直接處理工作階段',
   'eventInbox.tab.inbox': '待處理',
@@ -598,6 +604,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
     'Автоматически архивирует завершённые сеансы объединённых PR без вызова модели. Можно отменить.',
   'eventInbox.agent.autopilotCount': (v) => `Автоархив: ${v?.['count'] ?? 0}`,
   'eventInbox.agent.autopilotFailed': 'Не удалось переключить автоархив.',
+  'eventInbox.agent.autopilotOverridden':
+    'Настройка сохранена, но ограничена параметрами более высокого приоритета.',
   'eventInbox.agent.autopilotBadge': 'Авто',
   'eventInbox.subtitle':
     'Очередь переходов состояний с обработкой сессии справа',
@@ -789,6 +797,8 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.agent.autopilotCount': (v) =>
     `أُرشف تلقائياً: ${v?.['count'] ?? 0}`,
   'eventInbox.agent.autopilotFailed': 'تعذّر تحديث الأرشفة التلقائية.',
+  'eventInbox.agent.autopilotOverridden':
+    'تم حفظ التفضيل، لكنه مقيّد حالياً بإعدادات ذات أولوية أعلى.',
   'eventInbox.agent.autopilotBadge': 'تلقائي',
   'eventInbox.subtitle':
     'قائمة فرز لتغيّرات الحالة مع معالجة الجلسة مباشرة في اللوحة الجانبية',

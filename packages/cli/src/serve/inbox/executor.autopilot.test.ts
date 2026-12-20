@@ -4,12 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createInboxActionExecutor,
   type InboxActionCandidate,
   type InboxExecutorDeps,
 } from './executor.js';
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  while (tempDirs.length) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
 
 type Rt = { workspaceId: string };
 const ok = async () => ({ ok: true as const });
@@ -113,11 +123,6 @@ describe('createInboxActionExecutor autopilot guards', () => {
     const audit = ex.listAudit();
     expect(audit.length).toBeLessThanOrEqual(4);
     expect(
-      audit.some(
-        (e) => e.executionId === okEntry.executionId && e.status === 'undone',
-      ),
-    ).toBe(true);
-    expect(
       ex.isAutopilotSuppressed({
         workspaceId: 'ws-1',
         sessionId: 'sess-ok',
@@ -125,5 +130,59 @@ describe('createInboxActionExecutor autopilot guards', () => {
         eventVersion: 'ver-1',
       }),
     ).toBe(true);
+  });
+
+  it('keeps the newest archive undoable when audit history is full of undone entries', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-cap-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    for (const source of ['autopilot', 'manual'] as const) {
+      const deps = mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 4,
+        maxSuppressionEntries: 4,
+      });
+      const ex = createInboxActionExecutor(deps);
+      for (let i = 0; i < 4; i++) {
+        ex.registerCandidates([
+          c(`u-${i}`, `sess-u-${i}`, { source, eventId: `evt-u-${i}` }),
+        ]);
+        const [e] = await ex.execute({
+          actionIds: [`u-${i}`],
+          confirmed: true,
+        });
+        await ex.undo(e.executionId);
+      }
+      ex.registerCandidates([
+        c('new-1', 'sess-new', { source, eventId: 'evt-new' }),
+      ]);
+      const [newEntry] = await ex.execute({
+        actionIds: ['new-1'],
+        confirmed: true,
+      });
+      expect(newEntry.status).toBe('succeeded');
+      expect(newEntry.canUndo).toBe(true);
+      expect(
+        ex.listAudit().some((e) => e.executionId === newEntry.executionId),
+      ).toBe(true);
+      const undone = await ex.undo(newEntry.executionId);
+      expect(undone.status).toBe('undone');
+      const restored = createInboxActionExecutor(
+        mkDeps({
+          auditFilePath: fp,
+          maxAuditEntries: 4,
+          maxSuppressionEntries: 4,
+        }),
+      );
+      expect(
+        restored.isAutopilotSuppressed({
+          workspaceId: 'ws-1',
+          sessionId: 'sess-new',
+          eventId: 'evt-new',
+          eventVersion: 'ver-1',
+        }),
+      ).toBe(true);
+      fs.rmSync(fp, { force: true });
+    }
   });
 });

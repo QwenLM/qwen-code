@@ -124,22 +124,29 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
    * executing an autopilot candidate. Must re-read current event and session
    * evidence; false or thrown failures skip the target fail-closed.
    */
-  revalidateAutopilotCandidate?: (target: {
-    workspaceId: string;
-    sessionId: string;
-    eventId: string;
-    eventVersion: string;
-  }) => Promise<boolean>;
+  revalidateAutopilotCandidate?: (
+    target: {
+      workspaceId: string;
+      sessionId: string;
+      eventId: string;
+      eventVersion: string;
+    },
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
   now?: () => number;
   candidateTtlMs?: number;
   maxCandidates?: number;
   maxAuditEntries?: number;
+  /** Separate cap for undo anti-bounce tombstones, independent of audit history. */
+  maxSuppressionEntries?: number;
 }
 
 export interface InboxExecuteRequest {
   actionIds: readonly string[];
   confirmed: boolean;
   modelServiceId?: string;
+  /** Optional cancellation signal (e.g. autopilot disabled mid-tick). */
+  signal?: AbortSignal;
 }
 
 export interface InboxActionExecutor {
@@ -177,6 +184,7 @@ type StoredCandidate =
 const DEFAULT_CANDIDATE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_CANDIDATES = 500;
 const DEFAULT_MAX_AUDIT_ENTRIES = 200;
+const DEFAULT_MAX_SUPPRESSION_ENTRIES = 200;
 const MAX_BATCH_ACTIONS = 100;
 const MAX_ID_LENGTH = 256;
 const MAX_TITLE_LENGTH = 200;
@@ -222,6 +230,7 @@ const auditEntrySchema = z
 const auditSnapshotSchema = z.strictObject({
   version: z.literal(1),
   entries: z.array(auditEntrySchema),
+  suppressions: z.array(auditEntrySchema).optional(),
 });
 
 function isValidId(value: unknown, disallowNul = false): value is string {
@@ -397,7 +406,12 @@ function computeIdempotencyKey(candidate: StoredCandidate): string {
 function restoreAudit(
   filePath: string,
   maxAuditEntries: number,
-): InboxAuditEntry[] {
+  maxSuppressionEntries: number,
+): { entries: InboxAuditEntry[]; suppressions: InboxAuditEntry[] } {
+  const empty = {
+    entries: [] as InboxAuditEntry[],
+    suppressions: [] as InboxAuditEntry[],
+  };
   let fd: number | undefined;
   try {
     fd = openSyncNoFollow(filePath, { nonBlocking: true });
@@ -409,7 +423,7 @@ function restoreAudit(
       (process.platform !== 'win32' &&
         (Boolean(stat.mode & 0o077) || stat.uid !== process.getuid?.()))
     ) {
-      return [];
+      return empty;
     }
     const bytes = Buffer.alloc(stat.size);
     let offset = 0;
@@ -418,11 +432,11 @@ function restoreAudit(
       if (n === 0) break;
       offset += n;
     }
-    if (offset !== stat.size) return [];
+    if (offset !== stat.size) return empty;
     const parsed = auditSnapshotSchema.safeParse(
       JSON.parse(bytes.toString('utf8')),
     );
-    if (!parsed.success) return [];
+    if (!parsed.success) return empty;
     const seen = new Set<string>();
     const seenArchiveTargets = new Set<string>();
     const restored: InboxAuditEntry[] = [];
@@ -443,9 +457,20 @@ function restoreAudit(
       restored.push(entry);
       if (restored.length >= maxAuditEntries) break;
     }
-    return restored;
+    const suppressionSource =
+      parsed.data.suppressions ??
+      parsed.data.entries.filter((entry) => entry.status === 'undone');
+    const seenSuppression = new Set<string>();
+    const suppressions: InboxAuditEntry[] = [];
+    for (const entry of suppressionSource) {
+      if (seenSuppression.has(entry.executionId)) continue;
+      seenSuppression.add(entry.executionId);
+      suppressions.push({ ...entry, canUndo: false });
+      if (suppressions.length >= maxSuppressionEntries) break;
+    }
+    return { entries: restored, suppressions };
   } catch {
-    return [];
+    return empty;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -496,14 +521,25 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     deps.maxAuditEntries >= 1
       ? Math.floor(deps.maxAuditEntries)
       : DEFAULT_MAX_AUDIT_ENTRIES;
+  const maxSuppressionEntries =
+    typeof deps.maxSuppressionEntries === 'number' &&
+    Number.isFinite(deps.maxSuppressionEntries) &&
+    deps.maxSuppressionEntries >= 1
+      ? Math.floor(deps.maxSuppressionEntries)
+      : DEFAULT_MAX_SUPPRESSION_ENTRIES;
   const auditFilePath = deps.auditFilePath;
 
   const candidateMap = new Map<string, StoredCandidate>();
   const inFlightTargets = new Set<string>();
   const inFlightUndos = new Set<string>();
-  const auditEntries: InboxAuditEntry[] = auditFilePath
-    ? restoreAudit(auditFilePath, maxAuditEntries)
-    : [];
+  const restoredAudit = auditFilePath
+    ? restoreAudit(auditFilePath, maxAuditEntries, maxSuppressionEntries)
+    : {
+        entries: [] as InboxAuditEntry[],
+        suppressions: [] as InboxAuditEntry[],
+      };
+  const auditEntries: InboxAuditEntry[] = restoredAudit.entries;
+  const suppressionEntries: InboxAuditEntry[] = restoredAudit.suppressions;
 
   function persistAudit(): void {
     if (!auditFilePath) return;
@@ -511,11 +547,22 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       mkdirSync(dirname(auditFilePath), { recursive: true, mode: 0o700 });
       atomicWriteFileSync(
         auditFilePath,
-        JSON.stringify({ version: 1, entries: auditEntries }),
+        JSON.stringify({
+          version: 1,
+          entries: auditEntries,
+          suppressions: suppressionEntries,
+        }),
         { mode: 0o600, forceMode: true, noFollow: true },
       );
     } catch {
       // Persistence failures must not lose in-memory audit results or abort sibling actions.
+    }
+  }
+
+  function recordSuppression(entry: InboxAuditEntry): void {
+    suppressionEntries.unshift({ ...entry, canUndo: false });
+    if (suppressionEntries.length > maxSuppressionEntries) {
+      suppressionEntries.length = maxSuppressionEntries;
     }
   }
 
@@ -533,16 +580,8 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       }
     }
     auditEntries.unshift(entry);
-    while (auditEntries.length > maxAuditEntries) {
-      let dropIndex = -1;
-      for (let i = auditEntries.length - 1; i >= 0; i--) {
-        if (auditEntries[i].status !== 'undone') {
-          dropIndex = i;
-          break;
-        }
-      }
-      if (dropIndex === -1) dropIndex = auditEntries.length - 1;
-      auditEntries.splice(dropIndex, 1);
+    if (auditEntries.length > maxAuditEntries) {
+      auditEntries.length = maxAuditEntries;
     }
     persistAudit();
     return { ...entry };
@@ -586,8 +625,11 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     eventId: string;
     eventVersion: string;
   }): boolean {
+    const combined = [...auditEntries, ...suppressionEntries].sort(
+      (a, b) => b.executedAt - a.executedAt,
+    );
     let sawLatestForSession = false;
-    for (const entry of auditEntries) {
+    for (const entry of combined) {
       if (entry.kind !== 'archive_session') continue;
       if (
         entry.status === 'undone' &&
@@ -614,6 +656,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   async function executeOne(
     actionId: string,
     modelServiceId?: string,
+    signal?: AbortSignal,
   ): Promise<InboxAuditEntry> {
     const candidate = candidateMap.get(actionId);
     if (candidate) {
@@ -642,6 +685,10 @@ export function createInboxActionExecutor<TRuntime = unknown>(
 
     const finish = (status: InboxAuditStatus, detail?: string) =>
       recordAudit(makeAuditEntry(candidate, status, now(), detail));
+
+    if (signal?.aborted) {
+      return finish('skipped_stale', 'Execution cancelled');
+    }
 
     const targetKey = makeTargetKey(candidate.workspaceId, candidate.sessionId);
     if (inFlightTargets.has(targetKey)) {
@@ -782,21 +829,30 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         let stillEligible = false;
         try {
           stillEligible =
-            (await deps.revalidateAutopilotCandidate({
-              workspaceId: candidate.workspaceId,
-              sessionId: candidate.sessionId,
-              eventId: candidate.eventId,
-              eventVersion: candidate.eventVersion,
-            })) === true;
+            (await deps.revalidateAutopilotCandidate(
+              {
+                workspaceId: candidate.workspaceId,
+                sessionId: candidate.sessionId,
+                eventId: candidate.eventId,
+                eventVersion: candidate.eventVersion,
+              },
+              signal,
+            )) === true;
         } catch {
           stillEligible = false;
         }
-        if (!stillEligible) {
+        if (!stillEligible || signal?.aborted) {
           return finish(
             'skipped_stale',
-            'Target session is no longer eligible for auto-archive',
+            signal?.aborted
+              ? 'Execution cancelled'
+              : 'Target session is no longer eligible for auto-archive',
           );
         }
+      }
+
+      if (signal?.aborted) {
+        return finish('skipped_stale', 'Execution cancelled');
       }
 
       const fallbackError =
@@ -848,6 +904,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       actionIds,
       confirmed,
       modelServiceId,
+      signal,
     }: InboxExecuteRequest): Promise<InboxAuditEntry[]> {
       if (confirmed !== true) {
         throw new InboxExecutionError(
@@ -879,7 +936,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       }
       return Promise.all(
         uniqueActionIds.map((actionId) =>
-          executeOne(actionId, normalizedModelServiceId),
+          executeOne(actionId, normalizedModelServiceId, signal),
         ),
       );
     },
@@ -950,6 +1007,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         entry.status = 'undone';
         entry.canUndo = false;
         entry.undoneAt = now();
+        recordSuppression(entry);
         persistAudit();
         return { ...entry };
       } finally {

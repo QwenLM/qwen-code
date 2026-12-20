@@ -653,9 +653,16 @@ describe('createInboxActionExecutor', () => {
     await run(after, ['a4']);
     eq(
       after.listAudit().map((e) => e.actionId),
-      ['a4', 'a3', 'a1'],
+      ['a4', 'a3', 'a2'],
     );
-    eq(after.listAudit()[2].status, 'undone');
+    expect(
+      after.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's1',
+        eventId: e1.eventId,
+        eventVersion: e1.eventVersion,
+      }),
+    ).toBe(true);
     const bad = {
       version: 1,
       entries: [

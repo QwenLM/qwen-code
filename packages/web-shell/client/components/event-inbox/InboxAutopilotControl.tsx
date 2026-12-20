@@ -52,7 +52,7 @@ export function InboxAutopilotControl({
     activeIds: activeAutoArchiveIds(audit),
   }));
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<false | 'failed' | 'overridden'>(false);
   const savingRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -109,9 +109,13 @@ export function InboxAutopilotControl({
         });
         onUpdated?.(response.autopilot);
       }
-    } catch {
+    } catch (err) {
       if (!controller.signal.aborted) {
-        setError(true);
+        setError(
+          (err as { status?: number } | null)?.status === 409
+            ? 'overridden'
+            : 'failed',
+        );
       }
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
@@ -156,7 +160,9 @@ export function InboxAutopilotControl({
           className="text-xs text-destructive"
           data-testid="inbox-autopilot-error"
         >
-          {t('eventInbox.agent.autopilotFailed')}
+          {error === 'overridden'
+            ? t('eventInbox.agent.autopilotOverridden')
+            : t('eventInbox.agent.autopilotFailed')}
         </span>
       )}
     </div>

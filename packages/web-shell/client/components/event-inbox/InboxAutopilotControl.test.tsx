@@ -285,8 +285,185 @@ describe('InboxAgent Autopilot UI', () => {
     expect(
       await screen.findByTestId('inbox-audit-entry-ex-bg-new'),
     ).toBeTruthy();
-    expect(screen.getByTestId('inbox-autopilot-count').textContent).toBe(
-      '1 auto-archived',
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-autopilot-count').textContent).toBe(
+        '1 auto-archived',
+      ),
+    );
+  });
+
+  it('refresh preserves the local conversation while updating autopilot and audit', async () => {
+    let resolveRefresh!: (v: unknown) => void;
+    const getInboxAgent = vi
+      .fn()
+      .mockResolvedValueOnce({
+        models: [{ id: 'm1', label: 'M1' }],
+        messages: [{ role: 'assistant', text: 'Server earlier' }],
+        audit: [],
+        autopilot: mkAutopilot({ enabled: false, autoArchivedCount: 0 }),
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveRefresh = r;
+          }),
+      );
+    const client = {
+      getInboxAgent,
+      analyzeInbox: vi.fn(),
+      executeInboxActions: vi.fn(),
+      undoInboxAction: vi.fn(),
+    } as unknown as DaemonClient;
+    function Harness() {
+      const agent = useInboxAgent(client, 'scope-1');
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() =>
+              agent?.append([{ role: 'assistant', text: 'Local follow-up' }])
+            }
+          >
+            Append
+          </button>
+          <button type="button" onClick={() => void agent?.refresh()}>
+            Refresh
+          </button>
+          <span data-testid="msgs">
+            {(agent?.messages ?? []).map((m) => m.text).join('|')}
+          </span>
+          <span data-testid="ap-count">
+            {agent?.autopilot?.autoArchivedCount ?? 'none'}
+          </span>
+        </div>
+      );
+    }
+    render(wrap(<Harness />));
+    await waitFor(() =>
+      expect(screen.getByTestId('msgs').textContent).toContain(
+        'Server earlier',
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Append' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('msgs').textContent).toContain(
+        'Local follow-up',
+      ),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    resolveRefresh({
+      models: [{ id: 'm1', label: 'M1' }],
+      messages: [{ role: 'assistant', text: 'Server earlier' }],
+      audit: [mkAudit()],
+      autopilot: mkAutopilot({ enabled: true, autoArchivedCount: 5 }),
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('ap-count').textContent).toBe('5'),
+    );
+    expect(screen.getByTestId('msgs').textContent).toContain('Local follow-up');
+  });
+
+  it('discards a stale refresh response after the workspace scope changes', async () => {
+    let resolveOld!: (v: unknown) => void;
+    const getInboxAgent = vi
+      .fn()
+      .mockResolvedValueOnce({
+        models: [],
+        messages: [],
+        audit: [],
+        autopilot: mkAutopilot({ enabled: true }),
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveOld = r;
+          }),
+      )
+      .mockResolvedValueOnce({
+        models: [],
+        messages: [],
+        audit: [],
+        autopilot: mkAutopilot({ enabled: false }),
+      });
+    const client = {
+      getInboxAgent,
+      analyzeInbox: vi.fn(),
+      executeInboxActions: vi.fn(),
+      undoInboxAction: vi.fn(),
+    } as unknown as DaemonClient;
+    function Harness() {
+      const [scope, setScope] = useState('A');
+      const agent = useInboxAgent(client, scope);
+      return (
+        <div>
+          <button type="button" onClick={() => setScope('B')}>
+            Switch
+          </button>
+          <button type="button" onClick={() => void agent?.refresh()}>
+            Refresh
+          </button>
+          <span data-testid="enabled">
+            {agent ? String(agent.autopilot?.enabled) : 'none'}
+          </span>
+        </div>
+      );
+    }
+    render(wrap(<Harness />));
+    await waitFor(() =>
+      expect(screen.getByTestId('enabled').textContent).toBe('true'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('enabled').textContent).toBe('false'),
+    );
+    resolveOld({
+      models: [],
+      messages: [],
+      audit: [],
+      autopilot: mkAutopilot({ enabled: true }),
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByTestId('enabled').textContent).toBe('false');
+  });
+
+  it('shows the overridden hint when the toggle is rejected with 409', async () => {
+    const setInboxAutopilot = vi
+      .fn()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('conflict'), { status: 409 }),
+      );
+    const client = {
+      setInboxAutopilot,
+      analyzeInbox: vi.fn(),
+      executeInboxActions: vi.fn(),
+      undoInboxAction: vi.fn(),
+    } as unknown as DaemonClient;
+    render(
+      wrap(
+        <InboxAgent
+          client={client}
+          narrow={false}
+          onClose={vi.fn()}
+          initial={{
+            models: [{ id: 'm1', label: 'M1' }],
+            messages: [],
+            defaultModelId: 'm1',
+            audit: [],
+            autopilot: mkAutopilot({ enabled: false }),
+            append: vi.fn(),
+            replace: vi.fn(),
+            mergeAudit: vi.fn(),
+            setAutopilot: vi.fn(),
+          }}
+        />,
+      ),
+    );
+    fireEvent.click(screen.getByTestId('inbox-autopilot-toggle'));
+    await waitFor(() =>
+      expect(screen.getByTestId('inbox-autopilot-error').textContent).toContain(
+        'restricted by higher-priority',
+      ),
     );
   });
 });

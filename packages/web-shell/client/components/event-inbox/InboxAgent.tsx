@@ -98,6 +98,12 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
     client: DaemonClient;
     data: DaemonInboxAgentState;
   }>();
+  const latestRef = useRef({ client, scope });
+  latestRef.current = { client, scope };
+  const refreshGenRef = useRef(0);
+  const invalidateRefresh = () => {
+    refreshGenRef.current += 1;
+  };
   useEffect(() => {
     const controller = new AbortController();
     void client
@@ -116,6 +122,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
   return {
     ...state.data,
     append(messages: DaemonInboxAgentState['messages']) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? {
@@ -129,6 +136,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       );
     },
     replace(messages: DaemonInboxAgentState['messages']) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? {
@@ -139,6 +147,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       );
     },
     mergeAudit(entries: readonly DaemonInboxAuditEntry[]) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? {
@@ -152,6 +161,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       );
     },
     applyUndo(entry: DaemonInboxAuditEntry) {
+      invalidateRefresh();
       setState((prev) => {
         if (!prev || prev.client !== client || prev.scope !== scope) {
           return prev;
@@ -187,19 +197,33 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       });
     },
     async refresh(): Promise<void> {
+      const gen = ++refreshGenRef.current;
+      const requestClient = client;
+      const requestScope = scope;
       try {
         const data = await client.getInboxAgent?.();
         if (!data) return;
+        if (
+          gen !== refreshGenRef.current ||
+          latestRef.current.client !== requestClient ||
+          latestRef.current.scope !== requestScope
+        ) {
+          return;
+        }
         setState((prev) =>
-          prev && prev.client === client && prev.scope === scope
-            ? { ...prev, data }
-            : { scope, client, data },
+          prev && prev.client === requestClient && prev.scope === requestScope
+            ? {
+                ...prev,
+                data: { ...data, messages: prev.data.messages },
+              }
+            : prev,
         );
       } catch {
         // Keep last known state when refresh fails.
       }
     },
     setAutopilot(autopilot: DaemonInboxAutopilotStatus) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? { ...prev, data: { ...prev.data, autopilot } }

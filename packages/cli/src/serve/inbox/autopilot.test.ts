@@ -948,4 +948,69 @@ describe('createInboxAutopilot', () => {
       expect(archiveSession.mock.calls[0]![1]).toBe('s-b');
     }
   });
+
+  it('does not archive when autopilot is disabled during the lock-time revalidation', async () => {
+    const started = deferred<void>();
+    const gate = deferred<void>();
+    const ev = mkEvent({
+      id: 'dis-1',
+      kind: 'pr_merged_cleanup',
+      workspaceId: 'w1',
+      sessionId: 's-dis',
+      occurredAt: 100_000,
+    });
+    const archiveSession = vi.fn(async () => ({ ok: true as const }));
+    const { autopilot } = setup({
+      events: [ev],
+      archiveSession,
+      persistEnabled: async () => {},
+      revalidateAutopilotCandidate: async () => {
+        started.resolve();
+        await gate.promise;
+        return true;
+      },
+    });
+    const tick = autopilot.runTick();
+    await started.promise;
+    await autopilot.setEnabled(false);
+    gate.resolve();
+    const results = await tick;
+    expect(archiveSession).not.toHaveBeenCalled();
+    expect(results[0]?.status).toBe('skipped_stale');
+  });
+
+  it('lets a healthy session run when two targets keep failing', async () => {
+    let nowMs = 500_000;
+    const events = ['s-a', 's-b', 's-c'].map((sessionId, i) =>
+      mkEvent({
+        id: `pf-${i}`,
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'w1',
+        sessionId,
+        occurredAt: 100_000,
+      }),
+    );
+    const archiveSession = vi.fn(async (_rt: unknown, sessionId: string) =>
+      sessionId === 's-c'
+        ? { ok: true as const }
+        : { ok: false as const, reason: 'locked' },
+    );
+    const { autopilot } = setup({
+      config: { enabled: true, intervalMs: 60_000, maxActionsPerTick: 1 },
+      events,
+      archiveSession,
+      now: () => nowMs,
+    });
+    let healthyRan = false;
+    for (let i = 0; i < 12; i++) {
+      const results = await autopilot.runTick();
+      if (
+        results.some((r) => r.sessionId === 's-c' && r.status === 'succeeded')
+      ) {
+        healthyRan = true;
+      }
+      nowMs += 60_000;
+    }
+    expect(healthyRan).toBe(true);
+  });
 });

@@ -148,14 +148,18 @@ export function createInboxAutopilotTargetValidator(deps: {
   inspect: InboxAutopilotInspector;
   now: () => number;
   settleMs: () => number;
-}): (target: {
-  workspaceId: string;
-  sessionId: string;
-  eventId: string;
-  eventVersion: string;
-}) => Promise<boolean> {
-  return async (target) => {
+}): (
+  target: {
+    workspaceId: string;
+    sessionId: string;
+    eventId: string;
+    eventVersion: string;
+  },
+  signal?: AbortSignal,
+) => Promise<boolean> {
+  return async (target, signal) => {
     try {
+      if (signal?.aborted) return false;
       if (!deps.trustedWorkspaceIds().has(target.workspaceId)) return false;
       const settleMs = deps.settleMs();
       const checkFreshEvents = () => {
@@ -184,9 +188,9 @@ export function createInboxAutopilotTargetValidator(deps: {
       const evidence = await deps.inspect({
         workspaceId: target.workspaceId,
         sessionId: target.sessionId,
-        signal: new AbortController().signal,
+        signal: signal ?? new AbortController().signal,
       });
-      if (!evidence) return false;
+      if (!evidence || signal?.aborted) return false;
       const postMatched = checkFreshEvents();
       if (!postMatched) return false;
       const clustered = clusterInboxEvents(
@@ -252,9 +256,9 @@ export function createInboxAutopilot(
     return resolveInboxAutopilotConfig(readRawConfig());
   }
 
-  function pruneFailureBackoffs(currentTime: number): void {
-    for (const [key, entry] of failureBackoff) {
-      if (currentTime >= entry.retryAfter) {
+  function pruneInvalidBackoffs(presentTargets: ReadonlySet<string>): void {
+    for (const key of failureBackoff.keys()) {
+      if (!presentTargets.has(key)) {
         failureBackoff.delete(key);
       }
     }
@@ -322,7 +326,6 @@ export function createInboxAutopilot(
     const tickNow = now();
     lastError = undefined;
     try {
-      pruneFailureBackoffs(tickNow);
       const trusted = deps.trustedWorkspaceIds();
       const events = dedupeInboxEvents(deps.events());
       const blockedTargets = collectAutopilotBlockedTargets(
@@ -331,6 +334,15 @@ export function createInboxAutopilot(
         cfg.settleMs,
       );
 
+      const presentTargets = new Set<string>();
+      for (const event of events) {
+        if (event.kind !== 'pr_merged_cleanup') continue;
+        if (!event.workspaceId || !event.sessionId) continue;
+        if (!trusted.has(event.workspaceId)) continue;
+        presentTargets.add(`${event.workspaceId}\0${event.sessionId}`);
+      }
+      pruneInvalidBackoffs(presentTargets);
+
       const eventsByTarget = new Map<string, TriageEvent[]>();
       for (const event of events) {
         if (event.kind !== 'pr_merged_cleanup') continue;
@@ -338,7 +350,8 @@ export function createInboxAutopilot(
         if (!trusted.has(event.workspaceId)) continue;
         const targetKey = `${event.workspaceId}\0${event.sessionId}`;
         if (blockedTargets.has(targetKey)) continue;
-        if (failureBackoff.has(targetKey)) continue;
+        const backoff = failureBackoff.get(targetKey);
+        if (backoff && tickNow < backoff.retryAfter) continue;
         if (
           deps.executor.isAutopilotSuppressed({
             workspaceId: event.workspaceId,
@@ -448,8 +461,9 @@ export function createInboxAutopilot(
       const results = await deps.executor.execute({
         actionIds: candidates.map((c) => c.actionId),
         confirmed: true,
+        signal: controller.signal,
       });
-      recordTickOutcomes(candidates, results, tickNow, cfg);
+      recordTickOutcomes(candidates, results, now(), cfg);
       const succeeded = results.filter((r) => r.status === 'succeeded').length;
       if (succeeded > 0) {
         deps.onLog?.(
@@ -566,8 +580,8 @@ export function createInboxAutopilot(
         if (!readable || fresh.enabled !== enabled) {
           throw new InboxExecutionError(
             enabled
-              ? 'Inbox autopilot setting did not take effect (overridden by higher-priority settings or write rejected)'
-              : 'Inbox autopilot disable did not take effect (still enforced by higher-priority settings or write rejected)',
+              ? 'Inbox autopilot preference was saved, but it is currently restricted by higher-priority settings and did not take effect'
+              : 'Inbox autopilot disable preference was saved, but higher-priority settings still enforce it and it did not take effect',
             409,
           );
         }
