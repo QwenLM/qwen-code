@@ -674,6 +674,12 @@ export function RecentSessions({
     let hasCompletedInitialLoad = false;
     const workspaceEntriesCache = new Map<string, RecentSessionEntry[]>();
     let standaloneEntriesCache: RecentSessionEntry[] = [];
+    // A rejected fetch empties the cache for the list's own error state. That
+    // empty array must never be reported as a real standalone result, and the
+    // invalidity outlives the load: a later targeted reload skips the
+    // standalone fetch, so it would otherwise report the emptied cache and
+    // overwrite the other attention source until the next full poll.
+    let standaloneCacheInvalid = false;
     const cwds: string[] = JSON.parse(workspaceKey);
     const catalogStore = getSessionCatalogStore(client);
     const isLiveStateHealthy = () =>
@@ -820,11 +826,6 @@ export function RecentSessions({
         const shouldFetchStandalone = includeStandalone && !targeted;
 
         let anyFailed = false;
-        // A rejected fetch empties the cache for the list's own error state,
-        // but that empty array must not be reported as a real standalone
-        // result: it would overwrite the other attention source's healthy
-        // report instead of falling back to it.
-        let standaloneFetchRejected = false;
         if (useBatch) {
           const [batchResult, standaloneResult] = await Promise.all([
             cwdsToFetch.length > 0
@@ -867,10 +868,11 @@ export function RecentSessions({
             }
           }
           if (standaloneResult?.status === 'fulfilled') {
+            standaloneCacheInvalid = false;
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
-            standaloneFetchRejected = true;
+            standaloneCacheInvalid = true;
             standaloneEntriesCache = [];
           }
         } else {
@@ -899,10 +901,11 @@ export function RecentSessions({
             }
           }
           if (standaloneResult?.status === 'fulfilled') {
+            standaloneCacheInvalid = false;
             standaloneEntriesCache = standaloneResult.value;
           } else if (standaloneResult?.status === 'rejected') {
             anyFailed = true;
-            standaloneFetchRejected = true;
+            standaloneCacheInvalid = true;
             standaloneEntriesCache = [];
           }
         }
@@ -923,7 +926,7 @@ export function RecentSessions({
         setFailed(anyFailed);
         setLoading(false);
         onStandaloneSessionsChangeRef.current?.(
-          includeStandalone && !standaloneFetchRejected
+          includeStandalone && !standaloneCacheInvalid
             ? standaloneEntriesCache.map((entry) => entry.session)
             : null,
         );

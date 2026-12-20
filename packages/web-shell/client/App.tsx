@@ -68,6 +68,7 @@ import {
   resolveSettingsCrossLinkGates,
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
+import { useSettingsModelActions } from './hooks/use-settings-model-actions';
 import { useSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
@@ -231,6 +232,9 @@ import { useRecentSession } from './hooks/useRecentSession';
 import { TurnOutlineSlot } from './components/TurnOutline';
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
+import { useMessageSenderContextValue } from './messageSenderContext';
+import { MessageSenderProviderHost } from './MessageSenderProviderHost';
+import { createSenderNavigationGate } from './senderNavigation';
 import { TurnCallsProvider } from './turnCallsContext';
 import {
   useModelConfigurations,
@@ -282,6 +286,7 @@ import {
 import {
   loadSessionCatalogOnce,
   peekKnownSessionDisplayName,
+  peekSessionCatalogSummary,
   rememberSessionDisplayName,
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
@@ -592,6 +597,7 @@ import {
 import { ScheduledTasksDialog } from './components/dialogs/ScheduledTasksDialog';
 import { GoalsDialog } from './components/dialogs/GoalsDialog';
 import { AutofixPrWatchesDialog } from './components/dialogs/AutofixPrWatchesDialog';
+import * as prPanel from './components/pr-panel/use-pr-panel-integration';
 import {
   AutofixPrContext,
   type AutofixPrContextValue,
@@ -644,6 +650,7 @@ import {
 } from './components/messages/SettingsMessage';
 import { SecondaryWorkspaceSettingsBridge } from './settings/SecondaryWorkspaceSettingsBridge';
 import {
+  buildFallbackModelOptions,
   buildModelDialogCatalogs,
   matchAuxSlashModelCommand,
   readCurrentModelSettings,
@@ -838,10 +845,7 @@ import {
 import { decideEscapeIntent } from './utils/escapeIntent';
 import type { SkillInfo } from './completions/slashCompletion';
 import { collectSystemInfo } from './utils/systemInfo';
-import {
-  encodeVisionModelForSetting,
-  extractBareModelId,
-} from './utils/modelEncoding';
+import { encodeVisionModelForSetting } from './utils/modelEncoding';
 import { appendOrDeferLocalUserMessage } from './utils/localCommandQueue';
 import { useQueuedPrompts } from './hooks/useQueuedPrompts';
 import {
@@ -2203,6 +2207,7 @@ type PersistedArtifactPanelTab =
       Extract<ArtifactPanelTab, { kind: 'change_overview' }>,
       'id' | 'kind' | 'title' | 'workspaceCwd' | 'workspaceId' | 'sessionId'
     >
+  | prPanel.PrPanelTabData
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'token_usage' }>,
       'id' | 'kind' | 'title' | 'sessionId' | 'closeWithPane'
@@ -2560,6 +2565,8 @@ function parsePersistedArtifactPanelTab(
           : {}),
         sessionId: tab['sessionId'],
       } as PersistedArtifactPanelTab;
+    case 'pr':
+      return prPanel.parsePersistedPrTab(tab, common);
     case 'token_usage':
     case 'context_usage':
       if (typeof tab['sessionId'] !== 'string') return;
@@ -2767,6 +2774,8 @@ function serializeArtifactPanelTabs(
             sessionId: tab.sessionId,
           },
         ];
+      case 'pr':
+        return [prPanel.serializePersistedPrTab(tab)];
       case 'pending': {
         const common = {
           id,
@@ -7102,6 +7111,23 @@ export function App({
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
   );
+  const senderHostProps = {
+    currentSessionSummary,
+    sessionId: connection.sessionId,
+    workspaceCwd: connection.workspaceCwd,
+    client: workspace.client,
+    peekSenderTitle: peekSessionCatalogSummary,
+    openSessionPanel,
+    canOpenSender: createSenderNavigationGate(
+      currentSessionSummary,
+      workspaces,
+      workspace,
+      connection,
+      lockedWorkspaceCwd,
+    ),
+  };
+  const senderHostOpener =
+    useMessageSenderContextValue(senderHostProps).onOpenSession;
   const openImagePanel = useCallback(
     (src: string, alt?: string, source?: ImageTabSource) => {
       const resolvedSource =
@@ -8677,6 +8703,12 @@ export function App({
                   // tab saved without a session picks up the live one via the
                   // session-id reconciliation effect.
                   return tab;
+                case 'pr':
+                  return prPanel.restorePrPanelTab(
+                    tab,
+                    workspaceCapabilitiesRef.current?.features,
+                    managedModeRef.current,
+                  );
               }
             },
           ),
@@ -16672,23 +16704,31 @@ export function App({
     providers: connection.providers ?? providersState.data,
     loadDaemonModelHealth: workspace?.actions?.loadDaemonModelHealth,
   });
-  // Model management adds/deletes in the session workspace, so it keeps the
-  // session catalog above. Only a workspace-scope pick may follow the Settings
-  // selection: a user-scope write is global, so its catalog must stay the
-  // session's or it would offer a model the session can never resolve.
   const scopedCatalogActive =
     modelSettingWorkspaceCwd !== undefined && modelSettingScope === 'workspace';
-  const settingsCatalogEnabled = providersEnabled && scopedCatalogActive;
+  const settingsCatalogWorkspaceCwd =
+    secondarySettingsWorkspaceCwd ?? modelSettingWorkspaceCwd;
+  const settingsCatalogEnabled =
+    projectFeaturesAvailable &&
+    settingsCatalogWorkspaceCwd !== undefined &&
+    (activePanel === 'settings' || (providersEnabled && scopedCatalogActive));
   const settingsCatalogProviders = useProviders({
     autoLoad: settingsCatalogEnabled,
     enabled: settingsCatalogEnabled,
-    workspaceCwd: modelSettingWorkspaceCwd,
+    workspaceCwd: settingsCatalogWorkspaceCwd,
   });
   const pickerProvidersState = scopedCatalogActive
     ? settingsCatalogProviders
     : providersState;
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
+  const secondaryModelConfigurations = useModelConfigurations(
+    projectFeaturesAvailable &&
+      activePanel === 'settings' &&
+      secondarySettingsWorkspaceCwd !== undefined,
+    secondarySettingsWorkspaceCwd,
+  );
   const reloadModelConfigurations = modelConfigurations.reload;
+  const [modelCatalogVersion, setModelCatalogVersion] = useState(0);
   const imageModelConfigurations = useImageModelConfigurations(
     projectFeaturesAvailable && modelDialogMode === 'image',
     scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
@@ -17047,6 +17087,7 @@ export function App({
     currentVoiceModel,
     currentVisionModel,
     currentFastModel,
+    fastUserScopeSet,
     currentCompactionModel,
     compactionUserScopeSet,
     currentAdvisorModel,
@@ -17102,6 +17143,7 @@ export function App({
         compactionCanUseMain:
           modelSettingScope === 'user' || !compactionUserScopeSet,
         useMainLabel: t('model.useMain'),
+        disabledLabel: t('model.disabled'),
         roleModelsReady,
         providers: providersState.providers,
         providersReady: !providersState.loading && !providersState.error,
@@ -17216,32 +17258,20 @@ export function App({
     reportError,
     t,
   });
-  // Fallback candidates are the selectable (non-runtime) models, keyed by their
-  // base id — the same value shape the modelFallbacks setting stores.
-  const fallbackModelOptions = useMemo(() => {
-    // modelFallbacks stores bare ids and the dialog keys rows by baseId, so
-    // dedupe here — multiple endpoints can expose the same base model id.
-    const seen = new Set<string>();
-    const options: Array<{ baseId: string; label: string }> = [];
-    // Pinned rows are placeholders for a value the catalog no longer offers;
-    // they are not selectable candidates and their id may carry an aux
-    // selector's `\0<baseUrl>` suffix, which modelFallbacks must never store.
-    const source = scopedCatalogActive
-      ? scopedWorkspaceCatalog
-      : (connection.models ?? [])
-          .filter(isVisibleComposerModel)
-          .filter((m) => !m.isRuntime);
-    for (const m of source) {
-      const baseId = m.baseModelId ?? extractBareModelId(m.id);
-      if (seen.has(baseId)) continue;
-      seen.add(baseId);
-      options.push({
-        baseId,
-        label: getModelDisplayName(m.label || m.baseModelId || m.id),
-      });
-    }
-    return options;
-  }, [connection.models, scopedCatalogActive, scopedWorkspaceCatalog]);
+  // Fallback candidates are selectable (non-runtime) models deduped by base id,
+  // carrying a provider/host summary so multi-route entries stay disambiguated.
+  const fallbackModelOptions = useMemo(
+    () =>
+      buildFallbackModelOptions(
+        scopedCatalogActive
+          ? scopedWorkspaceCatalog
+          : (connection.models ?? [])
+              .filter(isVisibleComposerModel)
+              .filter((m) => !m.isRuntime),
+        getModelDisplayName,
+      ),
+    [connection.models, scopedCatalogActive, scopedWorkspaceCatalog],
+  );
 
   // Settings-resolved values are reported to the host through refs, keyed on
   // the setting value itself — an inline host handler must not re-fire the
@@ -24694,6 +24724,22 @@ export function App({
     },
     [expandMobileComposerIfCollapsed],
   );
+  const prPanelIntegration = prPanel.usePrPanelIntegration({
+    managedMode,
+    activeWorkspaceCwd,
+    activeSessionId: connection.sessionId,
+    artifactPanelOpenRef,
+    useFloatingArtifactPanel,
+    getDefaultPanelWidth: getDefaultReviewPanelWidth,
+    setArtifactPanelTabs,
+    setActiveArtifactPanelTabId,
+    setArtifactPanelWidth,
+    setArtifactPanelOpen,
+    setArtifactPanelFullscreen,
+    closeArtifactPanel,
+    onReturnToEditor: handleReturnToEditor,
+    getComposerText: () => editorRef.current?.getText() ?? '',
+  });
   const handleCancelComposerTask = useCancelComposerTask(
     sessionActions,
     setBackgroundTasksRefreshTrigger,
@@ -25583,80 +25629,40 @@ export function App({
     [setPendingReasoningIntent],
   );
 
-  const handleDeleteModel = useCallback(
-    (target: { authType: string; modelId: string; baseUrl?: string }) => {
-      if (!modelManagementRef.current.allowDelete) return;
-      const owner = sessionOwnerGuard.capture();
-      const modelActionToken = ++modelActionTokenRef.current;
-      setModelActionBusy(true);
-      workspaceActions
-        .deleteModel(target)
-        .then((result) => {
-          if (owner.isCurrent() && result?.runtimeSync?.status === 'failed') {
-            store.dispatch([
-              {
-                type: 'status',
-                promptId: `local-command:${randomUUID()}`,
-                text: t('settings.models.runtimeSyncFailed'),
-              },
-            ]);
-          }
-          // A scrubbed fallback requires a restart — surface it like the
-          // settings panel does.
-          if (owner.isCurrent() && result?.requiresRestart) {
-            store.dispatch([
-              {
-                type: 'status',
-                promptId: `local-command:${randomUUID()}`,
-                text: t('settings.requiresRestart'),
-              },
-            ]);
-          }
-          // A transient reload failure shouldn't surface as "delete failed" —
-          // the model was already removed. Just log it. Reload settings too so a
-          // cleared active model / scrubbed fallback isn't shown stale.
-          void reloadModelConfigurations().catch((error: unknown) =>
-            console.warn(
-              '[web-shell] failed to reload model configurations',
-              error,
-            ),
-          );
-          reloadProviders().catch((err: unknown) => {
-            console.warn(
-              '[web-shell] failed to reload providers after delete',
-              err,
-            );
-          });
-          reloadWorkspaceSettings().catch((err: unknown) => {
-            console.warn(
-              '[web-shell] failed to reload settings after delete',
-              err,
-            );
-          });
-        })
-        .catch((error: unknown) => {
-          if (!owner.isCurrent()) return;
-          reportError(error, t('settings.models.deleteFailed'));
-        })
-        .finally(() => {
-          if (modelActionTokenRef.current === modelActionToken) {
-            setModelActionBusy(false);
-          }
-        });
-    },
-    // Depend on the stable `reload` fn, not the whole providersState object,
-    // which useProviders returns fresh each render (would defeat the memo).
-    [
-      workspaceActions,
-      reloadProviders,
-      reloadModelConfigurations,
-      reloadWorkspaceSettings,
-      reportError,
-      sessionOwnerGuard,
-      store,
-      t,
-    ],
+  const bumpModelCatalogVersion = useCallback(
+    () => setModelCatalogVersion((v) => v + 1),
+    [],
   );
+  const dispatchStatusMessage = useCallback(
+    (msg: { type: 'status'; promptId: string; text: string }) => {
+      store.dispatch([msg]);
+    },
+    [store],
+  );
+  const {
+    reloadModelManagementCatalogs,
+    handleDeleteModel,
+    handleModelConfigurationUpdate,
+    handleTestModelConnection,
+  } = useSettingsModelActions({
+    client: workspace.client,
+    deletePrimaryModel: workspaceActions.deleteModel,
+    modelManagementRef,
+    modelActionTokenRef,
+    secondarySettingsWorkspaceCwdRef,
+    secondarySettingsReloadRef,
+    setModelActionBusy,
+    bumpCatalogVersion: bumpModelCatalogVersion,
+    reloadModelConfigurations,
+    reloadProviders,
+    reloadWorkspaceSettings,
+    reloadSecondaryModelConfigurations: secondaryModelConfigurations.reload,
+    reloadSecondaryProviders: settingsCatalogProviders.reload,
+    sessionOwnerGuard,
+    dispatchStatus: dispatchStatusMessage,
+    reportError,
+    t,
+  });
 
   const handleCloseAuthDialog = useCallback(() => {
     setShowAuthDialog(false);
@@ -25664,18 +25670,8 @@ export function App({
       items.filter((item) => item.message !== t('auth.required')),
     );
     if (!projectFeaturesAvailable) return;
-    void reloadModelConfigurations().catch((error: unknown) =>
-      console.warn('[web-shell] failed to reload model configurations', error),
-    );
-    // Refresh visible Settings after provider installation; hidden Settings
-    // reloads when opened.
-    reloadProviders().catch((err: unknown) => {
-      console.warn(
-        '[web-shell] failed to reload providers after auth dialog close',
-        err,
-      );
-    });
-  }, [reloadProviders, reloadModelConfigurations, projectFeaturesAvailable, t]);
+    void reloadModelManagementCatalogs(false, true);
+  }, [reloadModelManagementCatalogs, projectFeaturesAvailable, t]);
 
   const writeScopedModelSetting = useCallback(
     (
@@ -25768,12 +25764,16 @@ export function App({
           pickerModels.some((m) => m.id === modelId && m.disabled))
       )
         return;
+      const invokedFromSettings = settingsDialogKeyRef.current === settingKey;
       if (
+        invokedFromSettings ||
         !workspaceContextActive ||
-        (modelSettingWorkspaceCwd && modelSettingScope === 'workspace')
+        (modelSettingWorkspaceCwd && modelSettingScope === 'workspace') ||
+        (kind === 'fast' && modelId === '')
       ) {
+        const owner = sessionOwnerGuard.capture();
         const write =
-          kind === 'compaction' && modelId === ''
+          modelId === ''
             ? unsetModelSettingForTarget({
                 client: workspace.client,
                 scope: modelSettingScope,
@@ -25783,17 +25783,35 @@ export function App({
               })
             : writeScopedModelSetting(settingKey, modelId);
         void write
-          .then(() => {
-            void reloadAfterModelWrite().catch((error: unknown) => {
+          .then((result) => {
+            if (owner.isCurrent() && result?.requiresRestart) {
+              store.dispatch([
+                {
+                  type: 'status',
+                  promptId: `local-command:${randomUUID()}`,
+                  text: t('settings.requiresRestart'),
+                },
+              ]);
+            }
+            const reloads: Array<Promise<unknown>> = [reloadAfterModelWrite()];
+            if (kind === 'fast') {
+              reloads.push(
+                (scopedCatalogActive
+                  ? settingsCatalogProviders.reload
+                  : reloadProviders)(),
+              );
+            }
+            void Promise.all(reloads).catch((error: unknown) => {
               console.warn(
-                `[web-shell] failed to reload settings after ${label} save`,
+                `[web-shell] failed to reload after ${label} save`,
                 error,
               );
             });
           })
-          .catch((error: unknown) =>
-            reportError(error, `Failed to switch ${label}`),
-          );
+          .catch((error: unknown) => {
+            if (owner.isCurrent())
+              reportError(error, `Failed to switch ${label}`);
+          });
         return;
       }
       if (
@@ -25841,12 +25859,16 @@ export function App({
       sendPrompt,
       streamingState,
       reportError,
+      reloadProviders,
       reloadWorkspaceSettings,
       reloadAfterModelWrite,
       modelSettingScope,
       modelSettingWorkspaceCwd,
       scopedCatalogActive,
       sessionOwnerGuard,
+      settingsCatalogProviders.reload,
+      store,
+      t,
       isGoalGateBlocked,
       projectFeaturesAvailable,
       unsetWorkspaceSetting,
@@ -25954,31 +25976,24 @@ export function App({
       });
   };
 
-  const handleModelContextWindowUpdate = async (
-    key: string,
-    size: number | null,
-  ) => {
-    const token = ++modelActionTokenRef.current;
-    setModelActionBusy(true);
-    try {
-      const result = await workspace.client.updateModelContextWindow(key, size);
-      await Promise.allSettled([
-        reloadModelConfigurations(),
-        reloadProviders(),
-      ]);
-      return result;
-    } finally {
-      if (modelActionTokenRef.current === token) setModelActionBusy(false);
-    }
-  };
   const settingsModelProps = useSettingsModelManagementProps({
-    enabled: projectFeaturesAvailable && activePanel === 'settings',
-    secondaryWorkspaceCwd: secondarySettingsWorkspaceCwd,
+    enabled: projectFeaturesAvailable,
     policy: modelManagementPolicy,
-    providersState,
-    modelConfigurations,
+    providersState: secondarySettingsWorkspaceCwd
+      ? settingsCatalogProviders
+      : providersState,
+    modelConfigurations: secondarySettingsWorkspaceCwd
+      ? secondaryModelConfigurations
+      : modelConfigurations,
     connection,
-    onUpdateContextWindow: handleModelContextWindowUpdate,
+    isSecondaryWorkspace: Boolean(secondarySettingsWorkspaceCwd),
+    secondaryWorkspaceCwdRef: secondarySettingsWorkspaceCwdRef,
+    sessionWriteBlocked,
+    t,
+    catalogVersion: modelCatalogVersion,
+    bumpCatalogVersion: bumpModelCatalogVersion,
+    onUpdateConfiguration: handleModelConfigurationUpdate,
+    onTestConnection: handleTestModelConnection,
     currentModel,
     busy: modelActionBusy,
     onSelectModel: handleModelSelect,
@@ -26015,10 +26030,16 @@ export function App({
         ]
       : [],
   };
+  const fastCanUseMain = modelSettingScope === 'user' || !fastUserScopeSet;
+  const modelDialogDefaultLabel: Partial<Record<ModelDialogMode, string>> = {
+    fast: fastCanUseMain ? t('model.useMain') : undefined,
+    vision: t('model.autoVision'),
+    voice: t('model.disabled'),
+  };
   const modelDialogCurrent: Partial<Record<ModelDialogMode, string>> = {
-    voice: currentVoiceModel,
-    vision: currentVisionModel,
-    fast: currentFastModel,
+    voice: currentVoiceModel ?? '',
+    vision: currentVisionModel ?? '',
+    fast: currentFastModel ?? (fastCanUseMain ? '' : undefined),
     compaction: currentCompactionModel ?? '',
     advisor:
       typeof currentAdvisorModel === 'string'
@@ -27932,7 +27953,12 @@ export function App({
               isDesktopShell() ? <DesktopConversationsSection /> : undefined
             }
             modelPreferencesWorkspaceCwd={modelPreferencesWorkspaceCwd}
-            modelManagementSectionProps={settingsModelProps}
+            modelManagementSectionProps={
+              settingsModelProps && {
+                ...settingsModelProps,
+                workspaceSettings: panelSettingsState.settings,
+              }
+            }
             onSubDialog={(key, scope) =>
               dispatchSettingsSubDialog(key, scope, {
                 presentation: settingsPresentation,
@@ -28271,6 +28297,7 @@ export function App({
               split panes, subagent detail, drawer) — no toggle remains. */}
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
+          <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
@@ -28403,6 +28430,7 @@ export function App({
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
                 }
+                defaultOptionLabel={modelDialogDefaultLabel[modelDialogMode]}
                 currentModelId={modelDialogCurrent[modelDialogMode]}
                 onSelect={(modelId) => {
                   if (modelDialogMode) {
@@ -30334,6 +30362,7 @@ export function App({
                         workspaceCwd={lockedWorkspaceCwd}
                         onExit={handleSplitExit}
                         onOpenSessionInChat={handleOpenSessionFromSplit}
+                        onOpenSession={senderHostOpener}
                         toolbarActions={
                           showMobileAccess ? (
                             <LocalControlQrButton
@@ -30737,7 +30766,11 @@ export function App({
                                   });
                                 }}
                               >
-                                {messageListWithWorkflowDetails}
+                                <MessageSenderProviderHost
+                                  {...senderHostProps}
+                                >
+                                  {messageListWithWorkflowDetails}
+                                </MessageSenderProviderHost>
                               </SubagentDetailsProvider>
                             );
                             const messageList = (
@@ -31958,6 +31991,7 @@ export function App({
         </UsageNavigation.Provider>
         </ModelHealthEnabledContext.Provider>
         </WorkspaceRuntimeContext.Provider>
+        </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>
         </WebShellPortalRootContext.Provider>
