@@ -192,6 +192,66 @@ describe('useManagedStatusSummary polling discipline', () => {
     expect(getSummary).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps in-flight deduplication intact when an aborted prior scope request settles late', async () => {
+    vi.useFakeTimers();
+    let rejectFirst!: (reason?: unknown) => void;
+    let resolveSecond!: (value: ManagedStatusSummary) => void;
+    let callCount = 0;
+    const getSummary = vi.fn(() => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise<ManagedStatusSummary>((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise<ManagedStatusSummary>((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const statusProvider = { getSummary } as unknown as ManagedStatusProvider;
+
+    function Harness({ workspaceId }: { workspaceId: string }) {
+      useManagedStatusSummary({
+        statusProvider,
+        clientId: 'client-1',
+        workspaceId,
+        enabled: true,
+        suspended: false,
+      });
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(<Harness workspaceId="ws-1" />);
+    });
+    expect(getSummary).toHaveBeenCalledTimes(1);
+
+    // Switching workspace aborts request 1 and starts request 2.
+    await act(async () => {
+      root!.render(<Harness workspaceId="ws-2" />);
+    });
+    expect(getSummary).toHaveBeenCalledTimes(2);
+
+    // Late rejection of aborted request 1 must not clear request 2's inFlight guard.
+    await act(async () => {
+      rejectFirst(new DOMException('Aborted', 'AbortError'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MANAGED_STATUS_SUMMARY_POLL_MS * 2);
+    });
+    expect(getSummary).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveSecond(makeSummary());
+      await Promise.resolve();
+    });
+  });
+
   it('marks unsupported and stops polling cleanly when server responds 404', async () => {
     vi.useFakeTimers();
     const getSummary = vi.fn(async () => {

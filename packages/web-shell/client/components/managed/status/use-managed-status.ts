@@ -135,8 +135,8 @@ export function useManagedStatusSummary({
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
+          inFlightRef.current = false;
         }
-        inFlightRef.current = false;
         if (epoch === epochRef.current) {
           setLoading(false);
         }
@@ -249,8 +249,10 @@ export function useManagedStatusUsage({
       }
       setError(toError(err));
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      inFlightRef.current = false;
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        inFlightRef.current = false;
+      }
       if (epoch === epochRef.current) setLoading(false);
     }
   }, [active, clientId, heatmapDays, range, statusProvider, workspaceId]);
@@ -321,8 +323,10 @@ export function useManagedStatusPerformance({
       }
       setError(toError(err));
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      inFlightRef.current = false;
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        inFlightRef.current = false;
+      }
       if (epoch === epochRef.current) setLoading(false);
     }
   }, [active, clientId, statusProvider, window, workspaceId]);
@@ -409,8 +413,10 @@ export function useManagedStatusDiagnostics({
       }
       setError(toError(err));
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      inFlightRef.current = false;
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        inFlightRef.current = false;
+      }
       if (epoch === epochRef.current) setLoading(false);
     }
   }, [active, clientId, filter, statusProvider, workspaceId]);

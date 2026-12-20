@@ -464,6 +464,76 @@ class ManagedStatusApiTest {
         assertThat(retryJson.path("replayed").asBoolean()).isFalse();
     }
 
+    @Test
+    void batchChannelDeliveryRetrySkipsNonRetryableDeliveriesAndPreservesChannelId() throws Exception {
+        // Mixed batch: 1 retryable failed delivery + 1 already delivered -> acceptedCount=1, skippedCount=1.
+        MvcResult mixedRes = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"deliveryIds\":[\"" + deliveryFailed + "\",\"" + deliveryDelivered
+                                + "\"],\"idempotencyKey\":\"idem-batch-mixed-1\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode mixed = objectMapper.readTree(
+                mixedRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(mixed.path("channelId").asText()).isEqualTo(channelA);
+        assertThat(mixed.path("acceptedCount").asInt()).isEqualTo(1);
+        assertThat(mixed.path("skippedCount").asInt()).isEqualTo(1);
+        assertThat(mixed.path("replayed").asBoolean()).isFalse();
+
+        // All-skipped explicit batch (deduplicated) -> acceptedCount=0, skippedCount=1, channelId preserved.
+        MvcResult allSkippedRes = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"deliveryIds\":[\"" + deliveryDelivered + "\",\"" + deliveryDelivered
+                                + "\"],\"idempotencyKey\":\"idem-batch-skip-all-1\"}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode allSkipped = objectMapper.readTree(
+                allSkippedRes.getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(allSkipped.path("channelId").asText()).isEqualTo(channelA);
+        assertThat(allSkipped.path("acceptedCount").asInt()).isEqualTo(0);
+        assertThat(allSkipped.path("skippedCount").asInt()).isEqualTo(1);
+        assertThat(allSkipped.path("replayed").asBoolean()).isFalse();
+
+        // Empty or blank-only explicit deliveryIds returns 400 rather than falling back to channel-wide retry.
+        MvcResult emptyRes = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"deliveryIds\":[\"  \"],\"idempotencyKey\":\"idem-batch-empty-1\"}"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        assertThat(objectMapper.readTree(emptyRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("error").path("code").asText()).isEqualTo("invalid_request");
+
+        // Oversized batch (>50 IDs) is rejected with 400.
+        StringBuilder oversized = new StringBuilder("[");
+        for (int i = 0; i < 51; i++) {
+            if (i > 0) {
+                oversized.append(',');
+            }
+            oversized.append("\"del-").append(i).append('"');
+        }
+        oversized.append(']');
+        MvcResult oversizedRes = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                        .header(TenantContextFilter.HEADER, tenantA)
+                        .header(ACTOR_HEADER, actorOperator)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"channelId\":\"" + channelA
+                                + "\",\"deliveryIds\":" + oversized
+                                + ",\"idempotencyKey\":\"idem-batch-oversized-1\"}"))
+                .andExpect(status().isBadRequest())
+                .andReturn();
+        assertThat(objectMapper.readTree(oversizedRes.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("error").path("code").asText()).isEqualTo("invalid_request");
+    }
+
     private static String retryBody(String channelId, String deliveryId, String idempotencyKey) {
         return "{\"channelId\":\"" + channelId
                 + "\",\"deliveryId\":\"" + deliveryId

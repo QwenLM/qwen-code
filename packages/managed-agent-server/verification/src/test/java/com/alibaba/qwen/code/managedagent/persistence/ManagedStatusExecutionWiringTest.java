@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.HarnessDrainCommand;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantThrottleCommand;
+import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -22,8 +23,16 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -63,6 +72,9 @@ class ManagedStatusExecutionWiringTest {
 
     @Autowired
     private ManagedAgentService managedAgentService;
+
+    @Autowired
+    private AgentStateStore agentStateStore;
 
     @Autowired
     private ManagedStatusService managedStatusService;
@@ -280,6 +292,97 @@ class ManagedStatusExecutionWiringTest {
                 "sha256:" + "4".repeat(64), "sre-test"));
         var lifted = managedStatusService.summary(new TenantContext(tenantId, actorId), wsId);
         assertThat(lifted.quota().concurrentTurns().limit()).isGreaterThan(1L);
+    }
+
+    @Test
+    void concurrentSubmitTurnsNeverExceedActiveTenantThrottleCap() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tenantId = "tenant-conc-" + suffix;
+        String actorId = "actor-conc-" + suffix;
+        long now = Instant.now().toEpochMilli();
+        int cap = 2;
+        int workers = 6;
+
+        List<String> sessions = new ArrayList<>();
+        for (int i = 0; i < workers; i++) {
+            String sid = "sess-conc-" + i + "-" + suffix;
+            sessions.add(sid);
+            jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, title, status,"
+                            + " harness_boot_id, gmt_create, gmt_modified, creator_actor_key,"
+                            + " owner_actor_key, owner_only, session_kind)"
+                            + " VALUES (?, ?, 'qwen-code', 'Concurrent Target', 'ACTIVE', 'boot-wire', ?, ?, ?, ?, 0, 'PUBLIC')",
+                    tenantId, sid, now, now, actorId, actorId);
+            jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id,"
+                            + " last_sequence, replay_floor_sequence, gmt_modified)"
+                            + " VALUES (?, ?, 'SESSION', '', 0, 0, ?)",
+                    tenantId, sid, now);
+        }
+
+        opsAuditPort.recordTenantThrottle(new TenantThrottleCommand(
+                tenantId, cap, now + 600_000L, "concurrent cap test", "idem-conc-thr-" + suffix,
+                "sha256:" + "9".repeat(64), "sre-test"));
+
+        CountDownLatch ready = new CountDownLatch(workers);
+        CountDownLatch go = new CountDownLatch(1);
+        AtomicInteger admitted = new AtomicInteger();
+        AtomicInteger throttled = new AtomicInteger();
+        List<String> admittedKeys = java.util.Collections.synchronizedList(new ArrayList<>());
+        List<String> admittedSessions = java.util.Collections.synchronizedList(new ArrayList<>());
+        ExecutorService pool = Executors.newFixedThreadPool(workers);
+        try {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < workers; i++) {
+                final int idx = i;
+                final String sid = sessions.get(i);
+                final String key = "idem-conc-turn-" + idx + "-" + suffix;
+                final String digest = "sha256:" + String.format("%064d", idx + 1);
+                futures.add(pool.submit(() -> {
+                    ready.countDown();
+                    try {
+                        assertThat(go.await(5, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new RuntimeException(interrupted);
+                    }
+                    try {
+                        agentStateStore.insertTurnCommand(
+                                tenantId, "SUBMIT_TURN", key, digest, sid,
+                                List.of(Map.of("type", "text", "text", "msg-" + idx)),
+                                digest, actorId);
+                        admitted.incrementAndGet();
+                        admittedKeys.add(key);
+                        admittedSessions.add(sid);
+                    } catch (ManagedAgentException ex) {
+                        assertThat(ex.getStatus()).isEqualTo(429);
+                        assertThat(ex.getCode()).isEqualTo("tenant_throttled");
+                        throttled.incrementAndGet();
+                    }
+                }));
+            }
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+            for (Future<?> f : futures) {
+                f.get(15, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(admitted.get()).isEqualTo(cap);
+        assertThat(throttled.get()).isEqualTo(workers - cap);
+        assertThat(opsAuditPort.countActiveTurnsForTenant(tenantId)).isEqualTo(cap);
+
+        // Idempotent replay of an already-admitted key still succeeds while tenant is saturated.
+        String replayKey = admittedKeys.getFirst();
+        String replaySession = admittedSessions.getFirst();
+        int idx = Integer.parseInt(replayKey.split("-")[3]);
+        String replayDigest = "sha256:" + String.format("%064d", idx + 1);
+        var replayed = agentStateStore.insertTurnCommand(
+                tenantId, "SUBMIT_TURN", replayKey, replayDigest, replaySession,
+                List.of(Map.of("type", "text", "text", "msg-" + idx)),
+                replayDigest, actorId);
+        assertThat(replayed.replayed()).isTrue();
+        assertThat(opsAuditPort.countActiveTurnsForTenant(tenantId)).isEqualTo(cap);
     }
 
     private void seedWorkspaceAndSession(

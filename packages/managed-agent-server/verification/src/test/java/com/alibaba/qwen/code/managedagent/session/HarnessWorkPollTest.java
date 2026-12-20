@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.PackagePreparationLinks;
+import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsAuditPort;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
@@ -586,6 +587,37 @@ class HarnessWorkPollTest {
         assertThat(work.poll("test-token", poll(0, 0)).get(5, TimeUnit.SECONDS).claims())
                 .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("held");
         verify(placements, never()).findClaimCandidates(anyInt());
+    }
+
+    @Test
+    void operatorDrainOverrideStopsNewClaimOffersWhileKeepingHeldReoffers() throws Exception {
+        ManagedOpsAuditPort audit = mock(ManagedOpsAuditPort.class);
+        work.configureOpsAuditPort(audit);
+        var held = claim("held-drain", 4);
+        var fresh = placement("fresh-after-resume", 2);
+        when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(List.of(held));
+        when(harness.claimLoad("t", "held-drain", held.placement()))
+                .thenReturn(Map.of("sessionId", "held-drain"));
+
+        // Operator marks pod-b draining while harness itself still reports capacity and acceptsWorkPullClaims=true.
+        when(audit.isHarnessDraining("pod-b")).thenReturn(true);
+        var drainingReply = work.poll("test-token", poll(2, 0)).get(5, TimeUnit.SECONDS);
+        assertThat(drainingReply.claims())
+                .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("held-drain");
+        verify(placements, never()).findClaimCandidates(anyInt());
+
+        // Lifting operator drain resumes new claim admission.
+        when(audit.isHarnessDraining("pod-b")).thenReturn(false);
+        when(placements.findReservedClaims("pod-b", "boot-b", 100)).thenReturn(List.of());
+        when(placements.findClaimCandidates(100)).thenReturn(List.of(new Candidate(fresh, true)));
+        when(placements.claim("t", "fresh-after-resume", fresh, "pod-b", "boot-b"))
+                .thenReturn(claim("fresh-after-resume", 3));
+        when(harness.claimLoad("t", "fresh-after-resume", claim("fresh-after-resume", 3).placement()))
+                .thenReturn(Map.of("sessionId", "fresh-after-resume"));
+
+        var resumedReply = work.poll("test-token", poll(2, 0)).get(5, TimeUnit.SECONDS);
+        assertThat(resumedReply.claims())
+                .extracting(HarnessWorkPoll.ClaimOffer::sessionId).containsExactly("fresh-after-resume");
     }
 
     @Test

@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.S
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.SessionStatusRow;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.StatusSummary;
 import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.WorkspaceStatusEntry;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ManagedStatusService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -26,7 +27,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -38,6 +41,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/agent/web-shell/v1/status")
 public class ManagedStatusController {
+    private static final int MAX_BATCH_RETRY_DELIVERY_IDS = 50;
     private final ManagedStatusService statusService;
 
     public ManagedStatusController(ManagedStatusService statusService) {
@@ -123,9 +127,29 @@ public class ManagedStatusController {
         response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         if (request != null
                 && (request.deliveryId() == null || request.deliveryId().isBlank())) {
-            List<String> targetIds = request.deliveryIds() != null && !request.deliveryIds().isEmpty()
-                    ? request.deliveryIds()
-                    : statusService.listRetryableDeliveryIds(tenant, request.channelId());
+            boolean explicitBatch = request.deliveryIds() != null;
+            List<String> targetIds;
+            if (explicitBatch) {
+                if (request.deliveryIds().size() > MAX_BATCH_RETRY_DELIVERY_IDS) {
+                    throw new ManagedAgentException(
+                            400,
+                            "invalid_request",
+                            "deliveryIds exceeds maximum batch size of " + MAX_BATCH_RETRY_DELIVERY_IDS + ".");
+                }
+                LinkedHashSet<String> deduped = new LinkedHashSet<>();
+                for (String rawId : request.deliveryIds()) {
+                    if (rawId != null && !rawId.isBlank()) {
+                        deduped.add(rawId.trim());
+                    }
+                }
+                if (deduped.isEmpty()) {
+                    throw new ManagedAgentException(
+                            400, "invalid_request", "deliveryIds must contain at least one non-blank delivery ID.");
+                }
+                targetIds = new ArrayList<>(deduped);
+            } else {
+                targetIds = statusService.listRetryableDeliveryIds(tenant, request.channelId());
+            }
             if (targetIds.isEmpty()) {
                 Map<String, Object> empty = new LinkedHashMap<>();
                 empty.put("channelId", request.channelId());
@@ -154,8 +178,9 @@ public class ManagedStatusController {
                     if (!res.replayed()) {
                         allReplayed = false;
                     }
-                } catch (com.alibaba.qwen.code.managedagent.exception.ManagedAgentException ex) {
-                    if ("delivery_not_retryable".equals(ex.getCode()) && targetIds.size() > 1) {
+                } catch (ManagedAgentException ex) {
+                    if ("delivery_not_retryable".equals(ex.getCode())
+                            && (explicitBatch || targetIds.size() > 1)) {
                         skipped++;
                     } else {
                         throw ex;
@@ -165,6 +190,9 @@ public class ManagedStatusController {
             Map<String, Object> body = last == null
                     ? new LinkedHashMap<>()
                     : projectRetryResult(last);
+            if (last == null && request.channelId() != null) {
+                body.put("channelId", request.channelId());
+            }
             body.put("acceptedCount", accepted);
             body.put("skippedCount", skipped);
             body.put("replayed", allReplayed && accepted > 0);

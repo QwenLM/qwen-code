@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.OpsAudi
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantThrottleCommand;
 import com.alibaba.qwen.code.managedagent.contracts.ops.ManagedOpsModels.TenantThrottleResult;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.Admission;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -22,6 +23,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Persists audited platform operator mutations into {@code ma_ops_audit_log} and the
@@ -245,6 +247,65 @@ public class ManagedOpsAuditStore implements ManagedOpsAuditPort {
         return count == null ? 0 : count;
     }
 
+    /**
+     * Serializes fresh Turn admission for a throttled tenant inside the caller's
+     * active transaction by locking the tenant's throttle row before any plain SELECT
+     * creates an InnoDB ReadView, then enforcing {@code active <= cap} after insert so
+     * replays remain unaffected and over-cap admissions roll back cleanly.
+     */
+    static Admission admitTurnUnderTenantThrottle(
+            JdbcTemplate jdbc,
+            String tenantId,
+            Supplier<Admission> insertAction) {
+        Integer cap = lockActiveTenantThrottleCap(jdbc, tenantId);
+        Admission admission = insertAction.get();
+        if (cap != null && !admission.replayed()) {
+            Integer active = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ?"
+                            + " AND status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')",
+                    Integer.class,
+                    tenantId);
+            if (active != null && active > cap) {
+                throw new ManagedAgentException(
+                        429,
+                        "tenant_throttled",
+                        "Tenant active Turn admission is temporarily throttled by platform operations.");
+            }
+        }
+        return admission;
+    }
+
+    private static Integer lockActiveTenantThrottleCap(JdbcTemplate jdbc, String tenantId) {
+        if (tenantId == null || tenantId.isBlank()) {
+            return null;
+        }
+        List<ThrottleLockRow> rows = jdbc.query(
+                "SELECT max_active_turns, expires_at, " + NOW + " AS db_now"
+                        + " FROM ma_ops_tenant_throttle"
+                        + " WHERE tenant_id = ? FOR UPDATE",
+                (rs, idx) -> {
+                    Object maxRaw = rs.getObject("max_active_turns");
+                    Object expRaw = rs.getObject("expires_at");
+                    Object nowRaw = rs.getObject("db_now");
+                    return new ThrottleLockRow(
+                            maxRaw == null ? null : ((Number) maxRaw).intValue(),
+                            expRaw == null ? null : ((Number) expRaw).longValue(),
+                            nowRaw == null ? System.currentTimeMillis() : ((Number) nowRaw).longValue());
+                },
+                tenantId);
+        if (rows.isEmpty()) {
+            return null;
+        }
+        ThrottleLockRow row = rows.getFirst();
+        if (row.maxActiveTurns() == null) {
+            return null;
+        }
+        if (row.expiresAt() != null && row.expiresAt() <= row.dbNow()) {
+            return null;
+        }
+        return row.maxActiveTurns();
+    }
+
     private Optional<StoredAudit> findAuditByIdempotency(String actionKind, String targetScope,
             String targetId, String idempotencyKey) {
         return jdbc.query(
@@ -314,5 +375,8 @@ public class ManagedOpsAuditStore implements ManagedOpsAuditPort {
     }
 
     private record StoredAudit(String auditId, String requestDigest, String resultJson) {
+    }
+
+    private record ThrottleLockRow(Integer maxActiveTurns, Long expiresAt, long dbNow) {
     }
 }

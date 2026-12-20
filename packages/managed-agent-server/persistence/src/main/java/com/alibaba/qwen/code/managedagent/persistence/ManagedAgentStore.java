@@ -61,6 +61,7 @@ import java.util.Optional;
 @Repository
 @Qualifier("managedAgentTransactionManager")
 public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentStateStore {
+    private final JdbcTemplate jdbc;
     private final AgentEventJournal eventJournal;
     private final AgentMessageProjection messageProjection;
     private final AgentSessionPolicies sessionPolicies;
@@ -140,6 +141,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
                 assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows(),
                 assembly.turnPhaseTimings(), assembly.sessionPolicies(), assembly.lifecycleOperations(),
                 assembly.executionOperations());
+        this.jdbc = assembly.jdbc();
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
         this.sessionPolicies = assembly.sessionPolicies();
@@ -287,8 +289,10 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public Admission insertTurnCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest, String sessionId,
             List<Map<String, Object>> input, String payloadDigest) {
-        return sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input,
-                payloadDigest, null);
+        return ManagedOpsAuditStore.admitTurnUnderTenantThrottle(
+                jdbc, tenantId,
+                () -> sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId,
+                        input, payloadDigest, null));
     }
 
     @Transactional
@@ -296,7 +300,10 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String idempotencyKey, String requestDigest, String sessionId,
             List<Map<String, Object>> input, String payloadDigest,
             String actorId) {
-        return sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId, input, payloadDigest, actorId);
+        return ManagedOpsAuditStore.admitTurnUnderTenantThrottle(
+                jdbc, tenantId,
+                () -> sessionCommands.insertTurnCommand(tenantId, operation, idempotencyKey, requestDigest, sessionId,
+                        input, payloadDigest, actorId));
     }
 
     @Transactional
