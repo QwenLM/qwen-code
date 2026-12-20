@@ -26,7 +26,7 @@ import {
 
 type JsonObject = Record<string, unknown>;
 
-/** The system prompt of the suite's subagent. */
+/** Text only the suite's subagent carries, which tells its requests apart. */
 const SUBAGENT_MARKER = 'EFFORT_SUBAGENT_PROMPT';
 
 const fromSubagent = (messages: JsonObject[]) =>
