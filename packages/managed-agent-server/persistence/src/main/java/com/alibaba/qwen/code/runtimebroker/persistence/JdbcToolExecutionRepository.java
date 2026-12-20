@@ -890,8 +890,20 @@ public final class JdbcToolExecutionRepository
     }
 
     @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsBySession(
+            String tenantId, String harnessSessionId) {
+        return phaseTimings.listPhaseDiagnosticsBySession(tenantId, harnessSessionId);
+    }
+
+    @Override
     public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
             String harnessSessionId, Collection<String> toolCallIds) {
         return phaseTimings.listPhaseDiagnosticsByToolCalls(harnessSessionId, toolCallIds);
+    }
+
+    @Override
+    public List<ToolExecutionPhaseDiagnostics> listPhaseDiagnosticsByToolCalls(
+            String tenantId, String harnessSessionId, Collection<String> toolCallIds) {
+        return phaseTimings.listPhaseDiagnosticsByToolCalls(tenantId, harnessSessionId, toolCallIds);
     }
 }
