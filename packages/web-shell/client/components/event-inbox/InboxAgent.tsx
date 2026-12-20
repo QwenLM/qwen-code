@@ -105,6 +105,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
     refreshGenRef.current += 1;
   };
   useEffect(() => {
+    invalidateRefresh();
     const controller = new AbortController();
     void client
       .getInboxAgent?.(controller.signal)

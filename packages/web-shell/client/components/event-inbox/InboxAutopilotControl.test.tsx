@@ -466,4 +466,69 @@ describe('InboxAgent Autopilot UI', () => {
       ),
     );
   });
+
+  it('discards a stale refresh after the scope returns to a previous value (A→A+B→A)', async () => {
+    let resolveOld!: (v: unknown) => void;
+    const state = (enabled: boolean, count: number) => ({
+      models: [],
+      messages: [],
+      audit: [],
+      autopilot: mkAutopilot({ enabled, autoArchivedCount: count }),
+    });
+    const getInboxAgent = vi
+      .fn()
+      .mockResolvedValueOnce(state(false, 3))
+      .mockImplementationOnce(
+        () =>
+          new Promise((r) => {
+            resolveOld = r;
+          }),
+      )
+      .mockResolvedValueOnce(state(false, 0))
+      .mockResolvedValueOnce(state(false, 3));
+    const client = {
+      getInboxAgent,
+      analyzeInbox: vi.fn(),
+      executeInboxActions: vi.fn(),
+      undoInboxAction: vi.fn(),
+    } as unknown as DaemonClient;
+    function Harness() {
+      const [scope, setScope] = useState('A');
+      const agent = useInboxAgent(client, scope);
+      return (
+        <div>
+          <button type="button" onClick={() => setScope('A+B')}>
+            SwitchB
+          </button>
+          <button type="button" onClick={() => setScope('A')}>
+            SwitchA
+          </button>
+          <button type="button" onClick={() => void agent?.refresh()}>
+            Refresh
+          </button>
+          <span data-testid="state">
+            {agent
+              ? `${agent.autopilot?.enabled}|${agent.autopilot?.autoArchivedCount}`
+              : 'none'}
+          </span>
+        </div>
+      );
+    }
+    render(wrap(<Harness />));
+    await waitFor(() =>
+      expect(screen.getByTestId('state').textContent).toBe('false|3'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    fireEvent.click(screen.getByRole('button', { name: 'SwitchB' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('state').textContent).toBe('false|0'),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'SwitchA' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('state').textContent).toBe('false|3'),
+    );
+    resolveOld(state(true, 1));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(screen.getByTestId('state').textContent).toBe('false|3');
+  });
 });
