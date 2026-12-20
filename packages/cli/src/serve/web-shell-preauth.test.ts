@@ -4,6 +4,9 @@ import { isPreAuthWebShellRequest } from './web-shell-preauth.js';
 
 describe('PWA pre-auth classification', () => {
   it.each([
+    '/index.html',
+    '/index.html/',
+    '/INDEX.HTML',
     '/manifest.webmanifest',
     '/manifest.webmanifest/',
     '/MANIFEST.WEBMANIFEST',
