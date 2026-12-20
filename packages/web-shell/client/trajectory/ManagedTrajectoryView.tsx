@@ -25,6 +25,7 @@ import {
 } from '../components/messages/tools/ToolDetailsContext';
 import { useI18n } from '../i18n';
 import { TrajectoryPanel } from '../components/artifacts/TrajectoryPanel';
+import type { TraceUrlBuilder } from '../components/artifacts/tool-phase-detail';
 import { createTrajectoryPageLoader } from './transcriptPageLoader';
 import type { TrajectoryNavigation } from './trajectory-links';
 import type { ManagedTrajectoryNavigation } from './use-managed-trajectory-navigation';
@@ -49,6 +50,8 @@ export interface ManagedTrajectoryViewProps {
   active?: boolean;
   /** Bidirectional chat <-> trajectory navigation bridge for this session. */
   navigation?: ManagedTrajectoryNavigation;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }
 
 export function ManagedTrajectoryView({
@@ -58,6 +61,7 @@ export function ManagedTrajectoryView({
   session,
   active = true,
   navigation,
+  buildTraceUrl,
 }: ManagedTrajectoryViewProps) {
   const capabilities = useMemo(
     () =>
@@ -92,6 +96,11 @@ export function ManagedTrajectoryView({
     },
     [],
   );
+  const turnTimingsEnabled =
+    (session
+      ? session.capabilities.diagnostics === true
+      : provider.diagnostics !== undefined) &&
+    typeof provider.diagnostics?.listTurnTimings === 'function';
   const client = useMemo(
     () =>
       createManagedTrajectoryTranscriptClient(
@@ -100,6 +109,7 @@ export function ManagedTrajectoryView({
         {
           toolTiming: capabilities.toolTiming,
           modelStats: capabilities.modelStats,
+          turnTimings: turnTimingsEnabled,
           onStatsRead: handleStatsRead,
         },
       ),
@@ -108,6 +118,7 @@ export function ManagedTrajectoryView({
       clientId,
       capabilities.toolTiming,
       capabilities.modelStats,
+      turnTimingsEnabled,
       handleStatsRead,
     ],
   );
@@ -122,6 +133,8 @@ export function ManagedTrajectoryView({
   toolTimingRef.current = capabilities.toolTiming;
   const modelStatsRef = useRef(capabilities.modelStats);
   modelStatsRef.current = capabilities.modelStats;
+  const turnTimingsRef = useRef(turnTimingsEnabled);
+  turnTimingsRef.current = turnTimingsEnabled;
   const [prevActive, setPrevActive] = useState(active);
   if (active !== prevActive) {
     setPrevActive(active);
@@ -175,6 +188,7 @@ export function ManagedTrajectoryView({
           {
             toolTiming: toolTimingRef.current,
             modelStats: modelStatsRef.current,
+            turnTimings: turnTimingsRef.current,
             onStatsRead: handleStatsRead,
           },
         );
@@ -307,6 +321,7 @@ export function ManagedTrajectoryView({
             }
             requestRecordsAvailable={statsSummary.requestRecordsAvailable}
             summarySupplement={statsSummary.supplement}
+            buildTraceUrl={buildTraceUrl}
           />
         </TrajectoryLiveContext.Provider>
       </ToolDetailsContext.Provider>

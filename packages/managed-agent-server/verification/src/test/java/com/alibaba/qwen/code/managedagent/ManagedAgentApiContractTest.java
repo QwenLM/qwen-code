@@ -400,6 +400,8 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellDiagnosticTraceRequest")),
                     entry(ApiModels.WebShellModelAttemptsQueryRequest.class,
                             List.of("WebShellModelAttemptsQueryRequest")),
+                    entry(ApiModels.WebShellTurnTimingsQueryRequest.class,
+                            List.of("WebShellTurnTimingsQueryRequest")),
                     entry(ApiModels.WebShellComponentTimingPhase.class,
                             List.of("WebShellComponentTimingPhase")),
                     entry(ApiModels.WebShellComponentTimingGroup.class,
@@ -2114,7 +2116,8 @@ class ManagedAgentApiContractTest {
                 {"context-usage", "session-context-usage", "ContextUsage"},
                 {"stats", "session-stats", "ModelStatistics"},
                 {"resources", "session-resources", "Resources"},
-                {"agent-trace", "session-agent-trace", "AgentTrace"}
+                {"agent-trace", "session-agent-trace", "AgentTrace"},
+                {"turn-timings", "session-turn-timings", "TurnTimings"}
         };
         for (String[] route : routes) {
             String path = "/v1/agents/sessions/{id}/" + route[0];
@@ -2134,13 +2137,24 @@ class ManagedAgentApiContractTest {
             exchange(drift, webOperation, 401, post(webPath).header(TENANT, tenant), body);
             exchange(drift, webOperation, 400,
                     post(webPath).header(TENANT, tenant).principal(principal), "{}");
-            if ("AgentTrace".equals(route[2])) {
+            if ("AgentTrace".equals(route[2]) || "TurnTimings".equals(route[2])) {
                 for (String extra : List.of("\"unexpected\":true", "\"limit\":0", "\"limit\":101",
                         "\"cursor\":\"" + "a".repeat(257) + "\"")) {
                     exchange(drift, webOperation, 400,
                             post(webPath).header(TENANT, tenant).principal(principal),
                             body.substring(0, body.length() - 1) + "," + extra + "}");
                 }
+            }
+            if ("TurnTimings".equals(route[2])) {
+                exchange(drift, operation, 200,
+                        get(path, session).header(TENANT, tenant).principal(principal)
+                                .param("turn_id", "turn-missing"), null);
+                exchange(drift, webOperation, 200,
+                        post(webPath).header(TENANT, tenant).principal(principal),
+                        "{\"sessionId\":\"" + session + "\",\"turnIds\":[\"turn-missing\"]}");
+                exchange(drift, webOperation, 400,
+                        post(webPath).header(TENANT, tenant).principal(principal),
+                        "{\"sessionId\":\"" + session + "\",\"turnIds\":[\"\"]}");
             }
         }
         String attemptsPath = "/v1/agents/sessions/{id}/model-attempts";

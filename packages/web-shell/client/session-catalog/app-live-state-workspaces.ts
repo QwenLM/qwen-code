@@ -32,7 +32,8 @@ export interface ResolveAppLiveStateWorkspaceCwdsInput {
  * Without the sidebar, it covers the active session, mounted split panes, and
  * the session overview's displayed set. With the sidebar enabled, it fills
  * only the overview workspaces not currently covered by another live-state
- * owner (such as a filtered or custom-content sidebar), using retain-count
+ * owner (such as a filtered or custom-content sidebar), plus the trusted Live
+ * connection workspaces that the sidebar poller excludes, using retain-count
  * subtraction so ownership handoffs stay duplicate-free and oscillation-free.
  */
 export function resolveAppLiveStateWorkspaceCwds({
@@ -77,7 +78,20 @@ export function resolveAppLiveStateWorkspaceCwds({
     }
   }
   if (sidebarEnabled) {
-    if (overviewTargets.size === 0) return [];
+    const liveConnectionCwds =
+      connectionSessionId && connectionSessionContextKind === 'live'
+        ? trustedLiveWorkspaces
+            .filter(
+              (entry) =>
+                entry.kind === 'live' &&
+                entry.trusted &&
+                isAbsolutePath(entry.cwd),
+            )
+            .map((entry) => entry.cwd)
+        : [];
+    if (overviewTargets.size === 0 && liveConnectionCwds.length === 0) {
+      return [];
+    }
     const candidates =
       workspaces.length > 0
         ? workspaces
@@ -94,7 +108,7 @@ export function resolveAppLiveStateWorkspaceCwds({
             overviewTargets.has(connectionWorkspaceCwd)
           ? [connectionWorkspaceCwd]
           : [];
-    return candidates.filter(
+    return [...new Set([...candidates, ...liveConnectionCwds])].filter(
       (cwd) =>
         getLiveStateUserCount(cwd) <= (selfRetainedCwds?.has(cwd) ? 1 : 0),
     );

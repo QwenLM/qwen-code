@@ -261,6 +261,11 @@ import {
   sessionPromptTimeSidecarPath,
 } from './session-prompt-time-sidecar.js';
 import {
+  moveSessionFollowupSidecar,
+  removeSessionFollowupSidecar,
+  sessionFollowupSidecarPath,
+} from './session-followup-sidecar.js';
+import {
   moveSessionBookmarksForSession,
   reconcileSessionBookmarksSidecar,
   removeSessionBookmarksSidecar,
@@ -2314,6 +2319,9 @@ export class SessionService {
       sessionTelemetrySidecarPath(droppedDir, sessionId),
     );
     removeSessionCwdSidecar(sessionCwdSidecarPath(droppedDir, sessionId));
+    removeSessionFollowupSidecar(
+      sessionFollowupSidecarPath(droppedDir, sessionId),
+    );
     reconcileSessionBookmarksSidecar(
       this.getChatsDirForState(keptState),
       this.getChatsDirForState(droppedState),
@@ -2516,6 +2524,12 @@ export class SessionService {
         sessionCwdSidecarPath(srcChatsDir, sessionId),
         sessionCwdSidecarPath(dstChatsDir, sessionId),
         action === 'move' ? to.getProjectRoot() : undefined,
+      ),
+    );
+    moveOptionalSidecar('followup sidecar', () =>
+      moveSessionFollowupSidecar(
+        sessionFollowupSidecarPath(srcChatsDir, sessionId),
+        sessionFollowupSidecarPath(dstChatsDir, sessionId),
       ),
     );
     moveOptionalSidecar('bookmarks sidecar', () =>
@@ -5396,6 +5410,9 @@ export class SessionService {
     );
     removeSidecar((d) =>
       removeSessionCwdSidecar(sessionCwdSidecarPath(d, sessionId)),
+    );
+    removeSidecar((d) =>
+      removeSessionFollowupSidecar(sessionFollowupSidecarPath(d, sessionId)),
     );
     removeSidecar((d) =>
       removeSessionBookmarksSidecar(sessionBookmarksSidecarPath(d, sessionId)),

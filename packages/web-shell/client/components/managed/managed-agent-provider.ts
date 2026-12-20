@@ -140,6 +140,21 @@ export type ManagedDiagnosticResources =
   components['schemas']['ManagedDiagnosticResources'];
 export type ManagedDiagnosticAgentTrace =
   components['schemas']['ManagedDiagnosticAgentTrace'];
+export type ManagedTurnPhaseTimings =
+  components['schemas']['ManagedTurnPhaseTimings'];
+export type ManagedToolPhaseTimings =
+  components['schemas']['ManagedToolPhaseTimings'];
+export type ManagedDiagnosticTurnTimingItem =
+  components['schemas']['ManagedDiagnosticTurnTimingItem'];
+export type ManagedDiagnosticTurnTimingsPage =
+  components['schemas']['ManagedDiagnosticTurnTimingsPage'];
+export type ManagedDiagnosticToolActivity =
+  components['schemas']['ManagedActivityInvocation'];
+export type ManagedDiagnosticTurnTimingsQuery = ManagedAgentRequestOptions & {
+  turnIds?: readonly string[];
+  cursor?: string;
+  limit?: number;
+};
 
 /**
  * Thrown by a {@link ManagedDiagnosticsProvider} when a diagnostic envelope's
@@ -170,6 +185,10 @@ export interface ManagedDiagnosticsProvider {
       limit?: number;
     },
   ): Promise<ManagedDiagnosticModelAttemptsPage>;
+  listTurnTimings?(
+    sessionId: string,
+    options?: ManagedDiagnosticTurnTimingsQuery,
+  ): Promise<ManagedDiagnosticTurnTimingsPage>;
   getContextUsage(
     sessionId: string,
     options: ManagedAgentRequestOptions,
