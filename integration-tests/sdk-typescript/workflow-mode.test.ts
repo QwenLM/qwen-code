@@ -12,7 +12,7 @@ import {
   startFakeOpenAIServer,
   type FakeOpenAIServer,
 } from '../fake-openai-server.js';
-import { fakeServerHostOptions } from '../test-helper.js';
+import { fakeServerHostOptions, sharedLoopRoundCount } from '../test-helper.js';
 import {
   SDKTestHelper,
   createResultWaiter,
@@ -35,10 +35,7 @@ function currentText(body: Record<string, unknown>, marker: string): string {
     .join('\n');
 }
 
-describe.each([
-  { loop: 'legacy', shared: false },
-  { loop: 'shared', shared: true },
-])('DW04: native SDK session Workflow mode ($loop)', ({ shared }) => {
+describe('DW04: native SDK session Workflow mode', () => {
   let helper: SDKTestHelper;
   let server: FakeOpenAIServer;
   let cwd: string;
@@ -52,7 +49,6 @@ describe.each([
       JSON.stringify({
         security: { auth: { selectedType: 'openai' } },
         tools: { workflowsEnabled: true },
-        experimental: { unifiedAgentLoop: shared },
         memory: {
           enableManagedAutoMemory: false,
           enableManagedAutoDream: false,
@@ -86,7 +82,7 @@ describe.each([
       QWEN_CODE_SYSTEM_SETTINGS_PATH: join(cwd, 'system.json'),
       QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(cwd, 'system.json'),
       QWEN_CODE_DISABLE_WORKFLOWS: '0',
-      QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '0',
+      QWEN_DEBUG_LOG_FILE: '1',
       QWEN_CODE_DISABLE_CRON: '1',
       OPENAI_API_KEY: 'fake-key',
       OPENAI_BASE_URL: server.baseUrl,
@@ -168,6 +164,7 @@ describe.each([
         (text) => !text.includes("The user's message includes the"),
       ),
     ).toBe(true);
+    expect(sharedLoopRoundCount(join(home, 'runtime'))).toBeGreaterThan(0);
   }, 120_000);
 
   it('honors explicit initial false over saved on and preserves it on the next resume', async () => {

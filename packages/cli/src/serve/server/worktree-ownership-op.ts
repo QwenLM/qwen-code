@@ -26,14 +26,19 @@
  * others. The daemon-side containment checks compare these paths with
  * `fs.realpathSync` of the worktree roots and must keep the same rule. The
  * restore derives the key in `ownershipLockKeyForWorktree`
- * (`routes/session.ts`) and later compares it with the `realTarget` its
+ * (`server/session-restore.ts`) and later compares it with the `realTarget` its
  * validation resolves; the orphan cleanup uses `canonicalPath`
  * (`worktree-orphan-cleanup.ts`); both fall back to the raw path when it does
  * not resolve. The reset route locks the `realTarget` from
- * `resolveWorktreeOwnershipTarget` (`routes/session.ts`), which refuses an
+ * `resolveWorktreeOwnershipTarget`
+ * (`routes/session/worktree-ownership-routes.ts`), which refuses an
  * unresolvable checkout, so it only ever locks a resolved path.
  */
 const worktreeOwnershipOpTails = new Map<string, Promise<void>>();
+
+export function listActiveWorktreeOwnershipRoots(): string[] {
+  return [...worktreeOwnershipOpTails.keys()];
+}
 
 export async function acquireWorktreeOwnershipOp(
   worktreeKey: string,

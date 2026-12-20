@@ -6,17 +6,37 @@
 
 import { stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { Application } from 'express';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import type { Application, Request, Response } from 'express';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import {
+  formatDroppedSessionPrSnapshots,
+  isSessionPrRole,
   readSessionPrsDetailed,
+  removeSessionPr,
   SESSION_PR_LIST_LIMIT,
+  SESSION_PR_URL_MAX_LENGTH,
+  toSessionPrInfo,
+  upsertSessionPr,
+  type DroppedSessionPrSnapshot,
+  type SessionPr,
+  type SessionPrRole,
+  type SessionPrUnbindTarget,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import type { DaemonLogger } from '../daemon-logger.js';
+import { collectActivePrWatches, prWatchKey } from './session-pr-watches.js';
+import {
+  resolveTrustedRuntime,
+  sendWorkspaceRuntimeUnavailable,
+} from '../workspace-route-runtime.js';
+import { readVerifyLinks, safePrLink } from './pr-links.js';
+import { applyReadHeaders } from './workspace-file-read.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { InvalidSessionMetadataError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
-import { isHiddenCatalogSource } from '../../runtime/agent-session-source.js';
+import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import { safeBody } from '../server/request-helpers.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type {
   WorkspaceRegistry,
@@ -48,6 +68,13 @@ export interface SessionPrBindingEntry {
   url: string;
   state?: 'open' | 'merged' | 'closed';
   role?: 'review' | 'verify' | 'fix';
+  activity?: SessionPr['activity'];
+  /**
+   * Whether the session holds an active watch on this PR, derived at scan
+   * time. Absent when watch detection failed for the workspace (fail-open:
+   * the channel treats unknown as eligible).
+   */
+  watching?: boolean;
 }
 
 export interface SessionPrBindingSummary {
@@ -61,28 +88,91 @@ export interface SessionPrBindingSummary {
 export interface SessionPrBindingsRouteDeps {
   workspaceRegistry: WorkspaceRegistry;
   sendBridgeError: SendBridgeError;
+  daemonLog?: DaemonLogger;
+}
+
+const MAX_WARNED_DROPPED_SESSIONS = 4096;
+const warnedDroppedByLogger = new WeakMap<DaemonLogger, Map<string, string>>();
+const MAX_WARNED_WATCH_UNAVAILABLE_WORKSPACES = 4096;
+const warnedWatchUnavailableWorkspaces = new Set<string>();
+
+function warnWatchDetectionUnavailableOnce(workspaceCwd: string): void {
+  if (warnedWatchUnavailableWorkspaces.has(workspaceCwd)) return;
+  if (
+    warnedWatchUnavailableWorkspaces.size >=
+    MAX_WARNED_WATCH_UNAVAILABLE_WORKSPACES
+  ) {
+    const oldest = warnedWatchUnavailableWorkspaces.values().next().value;
+    if (oldest !== undefined) warnedWatchUnavailableWorkspaces.delete(oldest);
+  }
+  warnedWatchUnavailableWorkspaces.add(workspaceCwd);
+  process.stderr.write(
+    `[serve] PR bindings scan: watch detection unavailable in workspace ${workspaceCwd}, entries carry no watching flag (fail-open)\n`,
+  );
+}
+
+export function resetWatchDetectionUnavailableWarningsForTesting(): void {
+  warnedWatchUnavailableWorkspaces.clear();
+}
+
+/**
+ * Emit a structured `daemonLog.warn` once per session per dropped-field shape,
+ * so an unchanged sidecar (e.g. a foreign merged binding this PR keeps on
+ * disk, or a source/activity-only drop) does not repeat identical WARN lines
+ * across status polls, bindings scans and 5-minute refresh sweeps.
+ *
+ * A clean read re-arms the session: the next corruption warns again, and a
+ * different dropped shape warns immediately because it is new information.
+ * Scoped per logger via `WeakMap` and bounded so a long-running daemon cannot
+ * grow this map without limit.
+ */
+export function warnDroppedSessionPrSnapshots(
+  daemonLog: DaemonLogger | undefined,
+  sessionId: string,
+  droppedSnapshots: readonly DroppedSessionPrSnapshot[] | undefined,
+  /**
+   * Dedupe identity of the file that was read, `${archiveState}:${sessionId}`.
+   * A session owns two sidecars and the sweep reads both, so keying on the
+   * session alone lets a clean half re-arm the corrupt half every sweep; every
+   * reader of the same file must pass the same identity or each surface warns
+   * once for it.
+   */
+  dedupeKey: string = `active:${sessionId}`,
+  /**
+   * Which half was read. A session owns two sidecars, so without this the two
+   * lines are byte-identical and the operator cannot tell which file to open.
+   * Only the archived half is labelled; active keeps the original record shape.
+   */
+  archiveState?: 'active' | 'archived',
+): void {
+  if (!daemonLog) return;
+  if (!droppedSnapshots?.length) {
+    warnedDroppedByLogger.get(daemonLog)?.delete(dedupeKey);
+    return;
+  }
+  const dropped = formatDroppedSessionPrSnapshots(droppedSnapshots);
+  let seen = warnedDroppedByLogger.get(daemonLog);
+  if (!seen) {
+    seen = new Map<string, string>();
+    warnedDroppedByLogger.set(daemonLog, seen);
+  }
+  if (seen.get(dedupeKey) === dropped) return;
+  if (seen.size >= MAX_WARNED_DROPPED_SESSIONS && !seen.has(dedupeKey)) {
+    const oldest = seen.keys().next().value;
+    if (oldest !== undefined) seen.delete(oldest);
+  }
+  seen.set(dedupeKey, dropped);
+  daemonLog.warn('session PR sidecar dropped malformed field', {
+    sessionId,
+    dropped,
+    ...(archiveState === 'archived' ? { archiveState } : {}),
+  });
 }
 
 function validTimestamp(value: string | undefined): string | undefined {
   return value !== undefined && !Number.isNaN(Date.parse(value))
     ? value
     : undefined;
-}
-
-function projectPrs(
-  prs: ReadonlyArray<{
-    number: number;
-    url: string;
-    state?: 'open' | 'merged' | 'closed';
-    role?: 'review' | 'verify' | 'fix';
-  }>,
-): SessionPrBindingEntry[] {
-  return prs.map((pr) => ({
-    number: pr.number,
-    url: pr.url,
-    ...(pr.state !== undefined ? { state: pr.state } : {}),
-    ...(pr.role !== undefined ? { role: pr.role } : {}),
-  }));
 }
 
 type Attribution =
@@ -166,7 +256,17 @@ async function resolveAttribution(
 export async function scanWorkspaceBindings(
   runtime: WorkspaceRuntime,
   out: SessionPrBindingSummary[],
+  daemonLog?: DaemonLogger,
+  view: 'delivery' | 'links' = 'delivery',
 ): Promise<boolean> {
+  const projectPrs = (prs: readonly SessionPrBindingEntry[]) =>
+    prs.map((pr) => ({
+      number: pr.number,
+      url: pr.url,
+      ...(pr.state !== undefined ? { state: pr.state } : {}),
+      ...(pr.role !== undefined ? { role: pr.role } : {}),
+      ...(view === 'links' && pr.activity ? { activity: pr.activity } : {}),
+    }));
   const sessionService = createWorkspaceRuntimeSessionService(runtime);
   const sessionIds = sessionService.listSessionIdsWithPrSidecar('active');
   // The live list is the only source for a binding that has not reached a
@@ -241,6 +341,12 @@ export async function scanWorkspaceBindings(
         });
         continue;
       }
+      warnDroppedSessionPrSnapshots(
+        daemonLog,
+        sessionId,
+        sidecar.droppedSnapshots,
+        `active:${sessionId}`,
+      );
       if (sidecar.prs.length === 0) {
         // Tombstone: "scanned, no bindings" (an observed unbind) must stay
         // distinguishable from "not enumerated" for callers that retain
@@ -335,6 +441,33 @@ export async function scanWorkspaceBindings(
       });
     }
   }
+  if (view === 'links') {
+    out.push(...rows.values());
+    return liveReadFailed || failures.length > 0;
+  }
+  // Watch detection is a per-workspace scan of the artifacts the watch
+  // flows write (autofix-pr state files, verify-pr --watch cron tasks). A
+  // failure leaves `watching` absent — unknown, not false — so the channel
+  // keeps delivering as before the gate existed; it does not make the
+  // snapshot partial, whose retention semantics are about binding absence.
+  if (rows.size === 0) {
+    warnedWatchUnavailableWorkspaces.delete(runtime.workspaceCwd);
+  } else {
+    const watches = await collectActivePrWatches(runtime.workspaceCwd);
+    if (watches === undefined) {
+      warnWatchDetectionUnavailableOnce(runtime.workspaceCwd);
+    } else {
+      warnedWatchUnavailableWorkspaces.delete(runtime.workspaceCwd);
+      for (const row of rows.values()) {
+        const sessionWatches = watches.get(row.sessionId);
+        for (const pr of row.prs) {
+          const key = prWatchKey(pr.url, pr.number);
+          if (key === undefined) continue;
+          pr.watching = sessionWatches?.has(key) ?? false;
+        }
+      }
+    }
+  }
   out.push(...rows.values());
   if (failures.length > 0) {
     // One line per workspace scan, not one per failing session per poll:
@@ -347,10 +480,89 @@ export async function scanWorkspaceBindings(
   return liveReadFailed || failures.length > 0;
 }
 
+/**
+ * Hydrate persisted PR bindings into a live bridge entry for
+ * `GET /session/:id/status`. Returns `true` when the sidecar is unreadable
+ * (`invalid` or unexpected I/O error) so callers can set `prsUnreadable`, and
+ * emits a structured `daemonLog.warn` whenever malformed non-routing fields
+ * (`state` / `source` / `activity` / `issues`) were dropped on read —
+ * observable in the daemon log even when `QWEN_DEBUG_LOG_FILE` is unset.
+ */
+export async function hydrateSessionPrsForStatus(
+  sidecarPath: string,
+  sessionId: string,
+  bridge: {
+    seedSessionPrs?: (sessionId: string, prs: SessionPr[]) => void;
+    reconcileSessionPrs?: (sessionId: string, prs: SessionPr[]) => void;
+  },
+  daemonLog?: DaemonLogger,
+): Promise<boolean> {
+  try {
+    const sidecar = await readSessionPrsDetailed(sidecarPath);
+    if (sidecar.status === 'ok') {
+      if (bridge.reconcileSessionPrs) {
+        bridge.reconcileSessionPrs(sessionId, sidecar.prs);
+      } else if (sidecar.prs.length > 0) {
+        bridge.seedSessionPrs?.(sessionId, sidecar.prs);
+      }
+      warnDroppedSessionPrSnapshots(
+        daemonLog,
+        sessionId,
+        sidecar.droppedSnapshots,
+        `active:${sessionId}`,
+      );
+      return false;
+    }
+    return sidecar.status === 'invalid';
+  } catch {
+    return true;
+  }
+}
+
 export function registerSessionPrBindingsRoutes(
   app: Application,
   deps: SessionPrBindingsRouteDeps,
 ): void {
+  app.get('/workspaces/:workspace/pr-links', async (req, res) => {
+    applyReadHeaders(res);
+    const runtime = resolveTrustedRuntime(deps.workspaceRegistry, req, res);
+    if (!runtime) return;
+    const bindings: SessionPrBindingSummary[] = [];
+    const [partial, verify] = await Promise.all([
+      scanWorkspaceBindings(runtime, bindings, deps.daemonLog, 'links').catch(
+        () => true,
+      ),
+      readVerifyLinks(runtime).catch(() => ({ links: [], partial: true })),
+    ]);
+    try {
+      const entry = deps.workspaceRegistry.getEntryByWorkspaceId(
+        runtime.workspaceId,
+      );
+      if (
+        entry?.state !== 'active' ||
+        entry.current?.runtime !== runtime ||
+        entry.current.guard.closed
+      ) {
+        sendWorkspaceRuntimeUnavailable(res);
+        return;
+      }
+      const links = [...verify.links];
+      let incomplete = partial || verify.partial;
+      for (const { sessionId, prs } of bindings) {
+        for (const pr of prs) {
+          const link = safePrLink(sessionId, pr);
+          if (link) links.push(link);
+          else incomplete = true;
+        }
+      }
+      res.json({ links, partial: incomplete });
+    } catch (err) {
+      deps.sendBridgeError(res, err, {
+        route: 'GET /workspaces/:workspace/pr-links',
+      });
+    }
+  });
+
   app.get('/sessions/pr-bindings', async (_req, res) => {
     const route = 'GET /sessions/pr-bindings';
     try {
@@ -376,7 +588,9 @@ export function registerSessionPrBindingsRoutes(
         // serves its sessions.
         if (!runtime.trusted && !runtime.primary) continue;
         try {
-          if (await scanWorkspaceBindings(runtime, bindings)) partial = true;
+          if (await scanWorkspaceBindings(runtime, bindings, deps.daemonLog)) {
+            partial = true;
+          }
         } catch (err) {
           // One unreadable workspace must not hide the others' bindings.
           process.stderr.write(
@@ -393,4 +607,321 @@ export function registerSessionPrBindingsRoutes(
       deps.sendBridgeError(res, err, { route });
     }
   });
+}
+
+// Mirrors the bridge's displayName control-character rule (ESLint forbids
+// control-char regexes).
+function hasControlCharacter(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code <= 31 || code === 127;
+  });
+}
+
+// Tri-state: absent → undefined (skip); invalid → null (400 already sent);
+// valid → the PR binding to apply.
+export function parseSessionPrBody(
+  req: Request,
+  res: Response,
+):
+  | {
+      number: number;
+      url: string;
+      state?: 'open' | 'merged' | 'closed';
+      role?: SessionPrRole | null;
+    }
+  | null
+  | undefined {
+  const raw: unknown = safeBody(req)['pr'];
+  if (raw === undefined) return undefined;
+  const candidate = raw as Record<string, unknown> | null;
+  const number = candidate?.['number'];
+  const url = candidate?.['url'];
+  const state = candidate?.['state'];
+  const role = candidate?.['role'];
+  if (
+    candidate === null ||
+    typeof candidate !== 'object' ||
+    typeof number !== 'number' ||
+    !Number.isInteger(number) ||
+    number <= 0 ||
+    typeof url !== 'string' ||
+    url.length > SESSION_PR_URL_MAX_LENGTH ||
+    !/^https?:\/\//i.test(url) ||
+    // The url lands in the bridge's stderr audit line — control
+    // characters would let a caller forge log lines.
+    hasControlCharacter(url) ||
+    (state !== undefined &&
+      state !== 'open' &&
+      state !== 'merged' &&
+      state !== 'closed') ||
+    // null is the explicit clear; an omitted role preserves the known one.
+    (role !== undefined && role !== null && !isSessionPrRole(role))
+  ) {
+    res.status(400).json({
+      error: `\`pr\` must be an object with a positive integer \`number\` and an http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters, an optional \`state\` that is one of \`open\`, \`merged\`, or \`closed\`, and an optional \`role\` that is one of \`review\`, \`verify\`, \`fix\`, or null to clear`,
+      code: 'invalid_metadata',
+      field: 'pr',
+    });
+    return null;
+  }
+  return {
+    number,
+    url,
+    ...(state ? { state } : {}),
+    ...(role !== undefined ? { role: role as SessionPrRole | null } : {}),
+  };
+}
+
+export interface ParsedSessionPrMetadata {
+  pr?: {
+    number: number;
+    url: string;
+    state?: 'open' | 'merged' | 'closed';
+    role?: SessionPrRole | null;
+  };
+  bridgePr?: {
+    number: number;
+    url: string;
+    state?: 'open' | 'merged' | 'closed';
+    role?: SessionPrRole;
+  };
+  unbindPr?: SessionPrUnbindTarget;
+}
+
+export function parseSessionUnbindPrBody(
+  req: Request,
+  res: Response,
+): SessionPrUnbindTarget | null | undefined {
+  const raw: unknown = safeBody(req)['unbindPr'];
+  if (raw === undefined) return undefined;
+  const candidate = raw as Record<string, unknown> | null;
+  const number = candidate?.['number'];
+  const url = candidate?.['url'];
+  if (
+    candidate === null ||
+    typeof candidate !== 'object' ||
+    Array.isArray(candidate) ||
+    typeof number !== 'number' ||
+    !Number.isInteger(number) ||
+    number <= 0 ||
+    (url !== undefined &&
+      (typeof url !== 'string' ||
+        url.length > SESSION_PR_URL_MAX_LENGTH ||
+        !/^https?:\/\//i.test(url) ||
+        hasControlCharacter(url)))
+  ) {
+    res.status(400).json({
+      error: `\`unbindPr\` must be an object with a positive integer \`number\` and an optional http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters`,
+      code: 'invalid_metadata',
+      field: 'unbindPr',
+    });
+    return null;
+  }
+  return {
+    number,
+    ...(url !== undefined ? { url } : {}),
+  };
+}
+
+export function parseSessionPrMetadataBody(
+  req: Request,
+  res: Response,
+): ParsedSessionPrMetadata | null {
+  const pr = parseSessionPrBody(req, res);
+  if (pr === null) return null;
+  const unbindPr = parseSessionUnbindPrBody(req, res);
+  if (unbindPr === null) return null;
+  if (pr !== undefined && unbindPr !== undefined) {
+    res.status(400).json({
+      error: '`unbindPr` cannot be combined with `pr`',
+      code: 'invalid_metadata',
+      field: 'unbindPr',
+    });
+    return null;
+  }
+  const bridgePr =
+    pr === undefined
+      ? undefined
+      : {
+          number: pr.number,
+          url: pr.url,
+          ...(pr.state ? { state: pr.state } : {}),
+          ...(pr.role != null ? { role: pr.role } : {}),
+        };
+  return { pr, bridgePr, unbindPr };
+}
+
+export interface PersistedSessionPrMutation {
+  prs: Array<ReturnType<typeof toSessionPrInfo>>;
+  removed?: boolean;
+  removedPr?: ReturnType<typeof toSessionPrInfo>;
+}
+
+const UNREADABLE_PR_SIDECAR_MESSAGE =
+  'cannot unbind PR: session PR bindings file is unreadable';
+
+/**
+ * Read-only pre-check for `unbindPr` mutations so a corrupt sidecar rejects
+ * consistently before any live bridge state is mutated, preserving the
+ * bridge-first write constraint (no disk writes occur before bridge validation).
+ */
+export async function assertSessionPrSidecarReadableForUnbind(
+  filePath: string,
+): Promise<void> {
+  const detailed = await readSessionPrsDetailed(filePath);
+  if (detailed.status === 'invalid') {
+    throw new InvalidSessionMetadataError(
+      'unbindPr',
+      UNREADABLE_PR_SIDECAR_MESSAGE,
+    );
+  }
+}
+
+export async function assertAcpSessionPrSidecarReadableForUnbind(
+  filePath: string,
+  metadata: Record<string, unknown>,
+): Promise<void> {
+  const unbindPr = metadata['unbindPr'];
+  if (
+    unbindPr !== null &&
+    typeof unbindPr === 'object' &&
+    !Array.isArray(unbindPr) &&
+    typeof (unbindPr as Record<string, unknown>)['number'] === 'number'
+  ) {
+    await assertSessionPrSidecarReadableForUnbind(filePath);
+  }
+}
+
+export async function persistSessionPrMetadataMutation(
+  filePath: string,
+  parsed: Pick<ParsedSessionPrMetadata, 'pr' | 'unbindPr'>,
+  options?: { fallbackEmptyOnAbsent?: boolean },
+): Promise<PersistedSessionPrMutation | undefined> {
+  if (parsed.pr) {
+    return {
+      prs: (
+        await upsertSessionPr(filePath, { ...parsed.pr, source: 'create' })
+      ).map(toSessionPrInfo),
+    };
+  }
+  if (parsed.unbindPr) {
+    const result = await removeSessionPr(filePath, parsed.unbindPr);
+    if (result.status === 'invalid') {
+      throw new InvalidSessionMetadataError(
+        'unbindPr',
+        UNREADABLE_PR_SIDECAR_MESSAGE,
+      );
+    }
+    if (result.status === 'ok') {
+      return {
+        prs: result.prs.map(toSessionPrInfo),
+        removed: result.removed,
+        ...(result.removedPr
+          ? { removedPr: toSessionPrInfo(result.removedPr) }
+          : {}),
+      };
+    }
+    if (result.status === 'absent' && options?.fallbackEmptyOnAbsent) {
+      return { prs: [], removed: false };
+    }
+    return undefined;
+  }
+  return undefined;
+}
+
+export function reconcileLiveSessionPrs(
+  bridge: {
+    setSessionPrs?: (
+      sessionId: string,
+      prs: Array<ReturnType<typeof toSessionPrInfo>>,
+      options?: { forceNotify?: boolean },
+    ) => void;
+  },
+  sessionId: string,
+  persisted: PersistedSessionPrMutation,
+  liveRemoved: boolean,
+): void {
+  // If an out-of-band disk binding (e.g. from `gh pr create` or CLI `/pr`) was
+  // removed while this session's live `entry.prs` did not remove it, force a
+  // catalog bump and metadata broadcast even when a concurrent rename or
+  // unrelated session already advanced the global catalog revision.
+  const forceNotify = persisted.removed === true && !liveRemoved;
+  if (forceNotify) {
+    bridge.setSessionPrs?.(sessionId, persisted.prs, { forceNotify: true });
+  } else {
+    bridge.setSessionPrs?.(sessionId, persisted.prs);
+  }
+}
+
+export async function persistAcpSessionPrMetadata(
+  prFilePath: string,
+  bridge: {
+    setSessionPrs?: (
+      sessionId: string,
+      prs: Array<ReturnType<typeof toSessionPrInfo>>,
+      options?: { forceNotify?: boolean },
+    ) => void;
+  },
+  sessionId: string,
+  metadata: Record<string, unknown>,
+  liveRemoved: boolean,
+): Promise<
+  | {
+      prs: Array<ReturnType<typeof toSessionPrInfo>>;
+      unboundPr?: ReturnType<typeof toSessionPrInfo>;
+    }
+  | undefined
+> {
+  const boundPr = metadata['pr'];
+  if (
+    boundPr !== null &&
+    typeof boundPr === 'object' &&
+    !Array.isArray(boundPr) &&
+    typeof (boundPr as Record<string, unknown>)['number'] === 'number' &&
+    typeof (boundPr as Record<string, unknown>)['url'] === 'string'
+  ) {
+    const rec = boundPr as Record<string, unknown>;
+    const state = rec['state'];
+    const role = rec['role'];
+    const persisted = await persistSessionPrMetadataMutation(prFilePath, {
+      pr: {
+        number: rec['number'] as number,
+        url: rec['url'] as string,
+        ...(state === 'open' || state === 'merged' || state === 'closed'
+          ? { state }
+          : {}),
+        ...(isSessionPrRole(role) ? { role } : {}),
+      },
+    });
+    if (persisted !== undefined) {
+      reconcileLiveSessionPrs(bridge, sessionId, persisted, liveRemoved);
+      return { prs: persisted.prs };
+    }
+    return undefined;
+  }
+  const unbindPr = metadata['unbindPr'];
+  if (
+    unbindPr !== null &&
+    typeof unbindPr === 'object' &&
+    !Array.isArray(unbindPr) &&
+    typeof (unbindPr as Record<string, unknown>)['number'] === 'number'
+  ) {
+    const rec = unbindPr as Record<string, unknown>;
+    const unbindUrl = rec['url'];
+    const persisted = await persistSessionPrMetadataMutation(prFilePath, {
+      unbindPr: {
+        number: rec['number'] as number,
+        ...(typeof unbindUrl === 'string' ? { url: unbindUrl } : {}),
+      },
+    });
+    if (persisted !== undefined) {
+      reconcileLiveSessionPrs(bridge, sessionId, persisted, liveRemoved);
+      return {
+        prs: persisted.prs,
+        ...(persisted.removedPr ? { unboundPr: persisted.removedPr } : {}),
+      };
+    }
+  }
+  return undefined;
 }

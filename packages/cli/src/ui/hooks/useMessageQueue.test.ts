@@ -21,6 +21,26 @@ describe('useMessageQueue', () => {
     vi.clearAllMocks();
   });
 
+  it('preserves a restored steering decision and sends that message separately', () => {
+    const { result } = renderHook(() => useMessageQueue());
+    const promptHook = { additionalContext: 'attached context' };
+    act(() => {
+      result.current.addMessage('checked');
+      const [checked] = result.current.drainQueue();
+      checked.promptHook = promptHook;
+      result.current.addMessage('unchecked');
+      result.current.restoreMessages([checked]);
+      expect(result.current.popNextSubmission()).toMatchObject({
+        modelText: 'checked',
+        turnKey: checked.key,
+        promptHook,
+      });
+      expect(result.current.popNextSubmission()).toMatchObject({
+        modelText: 'unchecked',
+      });
+    });
+  });
+
   it('aggregates only declared human input while preserving every display projection', () => {
     const { result } = renderHook(() => useMessageQueue());
     const literal =
@@ -72,7 +92,8 @@ describe('useMessageQueue', () => {
       displayText,
       humanInput,
     });
-    expect(restored?.submittedPrompt).toBe('model-only notice');
+    expect(restored?.submittedPrompt).toBeUndefined();
+    expect('submittedPrompt' in restored!).toBe(false);
   });
 
   it('keeps colliding queued paste bodies editable without promoting unknown members', () => {
@@ -268,7 +289,6 @@ describe('useMessageQueue', () => {
       kind: 'user',
       modelText: 'first prompt\n\nsecond prompt',
       turnKey: firstPeek,
-      submittedPrompt: 'first prompt\n\nsecond prompt',
     });
     expect(result.current.messageQueue).toEqual(['/help']);
     expect(queue.peekNextUserBatchKey!()).toBeUndefined();
@@ -487,7 +507,6 @@ describe('useMessageQueue', () => {
       kind: 'user',
       modelText: 'user goes first',
       turnKey: userTurnKey,
-      submittedPrompt: 'user goes first',
     });
     expect(result.current.pendingSubmissionCount).toBe(1);
     let claimedGoal;
@@ -853,10 +872,41 @@ describe('useMessageQueue', () => {
       });
     });
 
-    it('falls back to each message\u2019s own text when it lacks a projection', () => {
-      // Dropping the batch projection because ONE member lacks its own used
-      // to surface a peer message's raw envelope as the user's prompt; a
-      // projection-less member is its own text, so fall back per member.
+    it('omits submittedPrompt on popNextSubmission and popAllMessages when provenance is unavailable', () => {
+      const { result } = renderHook(() => useMessageQueue());
+      act(() => {
+        result.current.addMessage('recalled prompt', false, undefined);
+      });
+
+      let poppedNext: ReturnType<typeof result.current.popNextSubmission> =
+        null;
+      act(() => {
+        poppedNext = result.current.popNextSubmission();
+      });
+      expect(poppedNext).toMatchObject({
+        kind: 'user',
+        modelText: 'recalled prompt',
+      });
+      expect(poppedNext && 'submittedPrompt' in poppedNext).toBe(false);
+      expect(poppedNext && 'displayText' in poppedNext).toBe(false);
+
+      act(() => {
+        result.current.addMessage('recalled prompt', true, undefined);
+      });
+
+      let poppedAll: ReturnType<typeof result.current.popAllMessages> = null;
+      act(() => {
+        poppedAll = result.current.popAllMessages();
+      });
+      expect(poppedAll).toMatchObject({
+        kind: 'user',
+        modelText: 'recalled prompt',
+      });
+      expect(poppedAll && 'submittedPrompt' in poppedAll).toBe(false);
+      expect(poppedAll && 'displayText' in poppedAll).toBe(false);
+    });
+
+    it('omits submittedPrompt when any message lacks provenance while preserving display projection', () => {
       const { result } = renderHook(() => useMessageQueue());
       act(() => {
         result.current.addMessage('msg A', false, 'prompt A');
@@ -871,8 +921,9 @@ describe('useMessageQueue', () => {
       expect(popped).toMatchObject({
         kind: 'user',
         modelText: 'msg A\n\nmsg B',
-        submittedPrompt: 'prompt A\n\nmsg B',
+        displayText: 'prompt A\n\nmsg B',
       });
+      expect(popped && 'submittedPrompt' in popped).toBe(false);
     });
 
     it('leaves peer entries queued instead of folding them into restored user text', () => {
@@ -939,9 +990,7 @@ describe('useMessageQueue', () => {
       expect(result.current.getQueuedPeerCount()).toBe(1);
     });
 
-    it('keeps a peer message\u2019s projection when batched with unprojected input', () => {
-      // The model-bound text is the full envelope; the one-liner projection
-      // is what the transcript and the recording may show instead of it.
+    it('keeps a projected member\u2019s display text without fabricating submittedPrompt when batched with unprojected input', () => {
       const { result } = renderHook(() => useMessageQueue());
       act(() => {
         result.current.addMessage('typed follow-up');
@@ -957,9 +1006,10 @@ describe('useMessageQueue', () => {
         popped = result.current.popAllMessages();
       });
 
-      expect(popped!.submittedPrompt).toBe(
+      expect(popped!.displayText).toBe(
         'typed follow-up\n\nMessage from another session (app-ab): hi',
       );
+      expect('submittedPrompt' in popped!).toBe(false);
     });
   });
 
@@ -989,7 +1039,6 @@ describe('useMessageQueue', () => {
       kind: 'user',
       modelText: 'queued user',
       turnKey: reservedKey,
-      submittedPrompt: 'queued user',
     });
   });
 
@@ -1055,7 +1104,7 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue();
+        drained = result.current.drainQueue().map(({ text }) => text);
       });
       expect(drained).toEqual([]);
     });
@@ -1072,7 +1121,7 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue();
+        drained = result.current.drainQueue().map(({ text }) => text);
       });
 
       expect(drained).toEqual(['one', 'two', 'three']);
@@ -1090,7 +1139,7 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue();
+        drained = result.current.drainQueue().map(({ text }) => text);
       });
 
       expect(drained).toEqual(['steer now']);
@@ -1113,7 +1162,9 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue(false, true);
+        drained = result.current
+          .drainQueue(false, true)
+          .map(({ text }) => text);
       });
 
       expect(drained).toEqual([
@@ -1136,7 +1187,7 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue(true);
+        drained = result.current.drainQueue(true).map(({ text }) => text);
       });
 
       expect(drained).toEqual([]);
@@ -1153,7 +1204,7 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue();
+        drained = result.current.drainQueue().map(({ text }) => text);
       });
 
       expect(drained).toEqual([]);
@@ -1171,7 +1222,7 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue();
+        drained = result.current.drainQueue().map(({ text }) => text);
       });
 
       expect(drained).toEqual(['a', 'b', 'c']);
@@ -1188,7 +1239,7 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue();
+        drained = result.current.drainQueue().map(({ text }) => text);
       });
 
       expect(drained).toEqual(['steer now']);
@@ -1204,7 +1255,7 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue(true);
+        drained = result.current.drainQueue(true).map(({ text }) => text);
       });
 
       expect(drained).toEqual(['wait for idle']);
@@ -1275,12 +1326,12 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue();
+        drained = result.current.drainQueue().map(({ text }) => text);
       });
       expect(drained).toEqual([]);
 
       act(() => {
-        drained = result.current.drainQueue(true);
+        drained = result.current.drainQueue(true).map(({ text }) => text);
       });
       expect(drained).toEqual([envelope]);
     });
@@ -1294,15 +1345,14 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue();
+        drained = result.current.drainQueue().map(({ text }) => text);
       });
       expect(drained).toEqual(['steer now']);
     });
 
-    it('reconstructs the projection from the restored texts when restoring multiple messages', () => {
+    it('omits submittedPrompt when restoring multiple messages', () => {
       // The single original prompt cannot be attributed across several
-      // restored messages, so it is dropped; the per-member fallback then
-      // reconstructs a projection equal to the restored texts.
+      // restored messages, so provenance is dropped rather than reconstructed.
       const { result } = renderHook(() => useMessageQueue());
 
       act(() => {
@@ -1317,8 +1367,8 @@ describe('useMessageQueue', () => {
       expect(popped).toMatchObject({
         kind: 'user',
         modelText: 'first\n\nsecond',
-        submittedPrompt: 'first\n\nsecond',
       });
+      expect(popped && 'submittedPrompt' in popped).toBe(false);
     });
   });
 
@@ -1371,7 +1421,7 @@ describe('useMessageQueue', () => {
         kind: 'user',
         modelText: 'typed text',
       });
-      expect(submission && 'submittedPrompt' in submission).toBe(true);
+      expect(submission && 'submittedPrompt' in submission).toBe(false);
 
       act(() => {
         submission = result.current.popNextSubmission();
@@ -1477,7 +1527,7 @@ describe('useMessageQueue', () => {
 
       let drained: string[] = [];
       act(() => {
-        drained = result.current.drainQueue();
+        drained = result.current.drainQueue().map(({ text }) => text);
       });
       expect(drained).toEqual([]);
       expect(result.current.messageQueue).toEqual(['<envelope one>']);

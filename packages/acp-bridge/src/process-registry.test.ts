@@ -911,4 +911,100 @@ describe('ProcessRegistry', () => {
     );
     expect(child.kill).toHaveBeenCalledWith('SIGKILL');
   });
+
+  it('snapshots owned process trees up to depth 32 and rejects depth 33', async () => {
+    setPlatform('linux');
+    const buildChain = (maxDepth: number): string => {
+      const rows = ['1000 1 1000 S 1'];
+      for (let depth = 1; depth <= maxDepth; depth++) {
+        const pid = 1000 + depth;
+        rows.push(`${pid} ${pid - 1} ${pid} S 1`);
+      }
+      return rows.join('\n');
+    };
+
+    // Exact boundary (depth 32, exceeding the old depth-8 cap): succeeds and
+    // signals the deepest process group as well as descendants beyond depth 8.
+    setAsyncProcessTable(buildChain(32));
+    const okChild = fakeChild(1000);
+    const okAlive = new Set(Array.from({ length: 33 }, (_, i) => 1000 + i));
+    const okKillSpy = mockGroupKills(okAlive, (group, signal) => {
+      if (signal === 'SIGTERM') {
+        okAlive.delete(group);
+        if (group === 1000) okChild.emit('exit', 0, null);
+      }
+    });
+    const okTracked = new ProcessRegistry()
+      .reserve()
+      .attach(okChild, { ownsProcessTree: true });
+    await expect(okTracked.terminate()).resolves.toBeUndefined();
+    expect(okKillSpy).toHaveBeenCalledWith(-1012, 'SIGTERM');
+    expect(okKillSpy).toHaveBeenCalledWith(-1032, 'SIGTERM');
+
+    // One past the boundary (depth 33): still fails closed with truncation proof.
+    okKillSpy.mockRestore();
+    setAsyncProcessTable(buildChain(33));
+    const overChild = fakeChild(1000);
+    const overAlive = new Set(Array.from({ length: 34 }, (_, i) => 1000 + i));
+    mockGroupKills(overAlive, (group, signal) => {
+      if (signal === 'SIGTERM') {
+        overAlive.delete(group);
+        if (group === 1000) overChild.emit('exit', 0, null);
+      }
+    });
+    const overTracked = new ProcessRegistry()
+      .reserve()
+      .attach(overChild, { ownsProcessTree: true });
+    await expect(overTracked.terminate()).rejects.toThrow(
+      'process-tree snapshot exceeded 4096 processes or depth 32',
+    );
+  });
+
+  it('snapshots owned process trees up to 4096 processes and rejects 4097', async () => {
+    setPlatform('linux');
+    const buildWideTree = (count: number): string => {
+      const rows = ['2000 1 2000 S 1'];
+      for (let i = 1; i < count; i++) {
+        const pid = 2000 + i;
+        // Put the last descendant in its own pgid to verify it is reached.
+        const pgid = i === count - 1 ? pid : 2000;
+        rows.push(`${pid} 2000 ${pgid} S 1`);
+      }
+      return rows.join('\n');
+    };
+
+    // Exact boundary (4096 processes, exceeding the old 256-process cap).
+    setAsyncProcessTable(buildWideTree(4096));
+    const okChild = fakeChild(2000);
+    const okAlive = new Set([2000, 2000 + 4095]);
+    const okKillSpy = mockGroupKills(okAlive, (group, signal) => {
+      if (signal === 'SIGTERM') {
+        okAlive.delete(group);
+        if (group === 2000) okChild.emit('exit', 0, null);
+      }
+    });
+    const okTracked = new ProcessRegistry()
+      .reserve()
+      .attach(okChild, { ownsProcessTree: true });
+    await expect(okTracked.terminate()).resolves.toBeUndefined();
+    expect(okKillSpy).toHaveBeenCalledWith(-(2000 + 4095), 'SIGTERM');
+
+    // One past the boundary (4097 processes): fails closed with truncation proof.
+    okKillSpy.mockRestore();
+    setAsyncProcessTable(buildWideTree(4097));
+    const overChild = fakeChild(2000);
+    const overAlive = new Set([2000]);
+    mockGroupKills(overAlive, (group, signal) => {
+      if (signal === 'SIGTERM') {
+        overAlive.delete(group);
+        if (group === 2000) overChild.emit('exit', 0, null);
+      }
+    });
+    const overTracked = new ProcessRegistry()
+      .reserve()
+      .attach(overChild, { ownsProcessTree: true });
+    await expect(overTracked.terminate()).rejects.toThrow(
+      'process-tree snapshot exceeded 4096 processes or depth 32',
+    );
+  });
 });

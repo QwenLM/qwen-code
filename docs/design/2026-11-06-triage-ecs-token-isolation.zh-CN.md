@@ -140,9 +140,15 @@ bodies/<name>.md     # 动作引用的评论/review 正文
 
 1. 在写入任何内容之前解析并校验整个 draft 集（fail-closed 预检）：未知动作或
    字段拒绝整组；`marker` 必须在允许列表（`stage=1`、`stage=2`、`stage=3`、
-   `stage=1-pre`、`stage=1b`）；每条评论正文必须以精确的
-   `<!-- qwen-triage <marker> -->` 行开头（前缀由 publisher 强制，不信任
-   agent）；超过 GitHub 65,536 字符上限的正文拒绝而非截断（截断可能切掉 CI 区域
+   `stage=1-pre`、`stage=1b`）；每条发布出的评论正文都保证以精确的
+   `<!-- qwen-triage <marker> -->` 行开头（前缀由 publisher 负责——正文漏写时
+   自动前置补齐，匹配 marker 上无害的前导空行或空白自动规范化到首行，触发修复时
+   在 Actions 上输出 `::warning::` 注解、本地退化为普通 `note:`，空正文或
+   不匹配/畸形的顶部 `<!-- qwen-triage ... -->` 注释仍 fail-closed 拒绝；补齐
+   遗漏的 marker 属于渲染健壮性而非与同进程写入 `actions.jsonl` 的 agent 之间的
+   安全屏障，`qwen-triage-finalize.yml` 的安全边界仍是 bot 身份及将 triage 评论
+   与 `serve-ab` / `visuals` 等其他 bot 车道隔离）；超过
+   GitHub 65,536 字符上限的正文（含补齐前缀后）拒绝而非截断（截断可能切掉 CI 区域
    或 approve-on-green marker）；review event 仅限 `APPROVE` 与
    `REQUEST_CHANGES`；`APPROVE` 必须带 `commit_id`；body 路径必须解析为 draft
    目录内的常规文件；`actions.jsonl` 与 `bodies/` 本身必须分别是常规文件与
@@ -217,6 +223,39 @@ stream-json`。显式环境携带只读 `GH_TOKEN`、`BOT_LOGIN`、draft 目录�
   可遍历（mktemp 的 700 会让包装器悄悄从它的 PATH 里消失），工具链步骤与
   兄弟 lane 一样安装 `util-linux` 提供 `runuser`。
 
+### D. Agent 设置与 denylist 边界
+
+agent 在 `--approval-mode yolo` 下运行，因此除命中 `permissions.deny` 外所有权限
+都会自动批准；命中 denylist 的调用在进入审批模式之前即由调度器报错拦截。
+`tools.core` 进一步过滤注册的工具集合（fail-safe：未列入列表的 `web_fetch`、
+`web_search`、`save_memory` 等不会加载）。不配置 `sandbox` 键，因为 job 本身
+就运行在容器内。
+
+命令 denylist 在 `yolo` 下**不是**安全边界，这里也不把它当作安全边界。它是针对
+常见误操作（agent 因提示词暗示而跑 `npm test`、`npx` 或构建）与低门槛注入的纵深
+防御，并不能挡住蓄意提示注入（`$(...)` 命令替换无法可靠地按 denylist 匹配，
+执行还可藏在 `sed s///e`、环境变量解释器等路径中）。反引号与 `<(` 仍在 denylist
+中被硬拦截。
+
+真正的控制按强度排序：
+
+1. 绝不执行 PR 代码（skill Rules；agent 只通过 API 与基线检出读取 PR）。
+2. 凭据隔离：agent 的 `GH_TOKEN` 是 job 级只读 `GITHUB_TOKEN`；所有写入都以草稿
+   形式交由持有 PAT 的 `publish-triage` 执行；真实模型 key 位于运行步骤启动的
+   loopback 代理之后。
+3. job 容器叠加每轮工作区净化（`Clean stale agent state` 与属主恢复）限制在可
+   复用机群上的持久化面。
+
+被诱导的 agent 仍可在 triage 既定能力范围内起草恶意内容（错误评审、误导性评论）；
+这一暴露面属于产品固有面并由人工把关。publisher 校验的是结构形状，而非语义。
+
+denylist 作为减速带支撑 skill 的「不执行 PR 代码」规则：拦截解释器/构建工具、
+shell、exec 包装器（包括容器内与 `apt`/`apt-get` 同列的 `qwen-apt-retry` 及
+`/usr/local/bin/qwen-apt-retry` 包装器）、网络二进制、路径执行，以及会执行配置
+命令或物化 PR 代码的 `git`/`gh` 子命令。前缀匹配按词边界生效（`"npm"` 拦截
+`npm test`，不拦截 `npmx`）。拦截 `node` 在结构上防止 agent 在 CI 模式下自行
+调用 publisher。
+
 ## 关键设计决策
 
 | 决策                                                   | 理由                                                                                                      |
@@ -234,7 +273,8 @@ stream-json`。显式环境携带只读 `GH_TOKEN`、`BOT_LOGIN`、draft 目录�
 ## 契约保全
 
 - marker（`stage=N`、`qwen-triage-ci sha=…` 区域、`approve-on-green sha=…`、
-  lifecycle）字节不变；publisher 前缀校验后原样发布正文。
+  lifecycle）字节不变；publisher 在确保顶部 stage marker 精确后原样发布正文
+  （漏写时自动前置补齐，匹配 marker 上无害空白规范化，不匹配则拒绝）。
 - 所有写入仍落在 PAT 的 bot 身份下，`qwen-triage-finalize.yml` 的作者过滤、
   CI 区域替换、延迟批准原样工作。
 - `Finalize triage status comment` 留在 triage job（`always()`），消费 agent

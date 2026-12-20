@@ -44,6 +44,8 @@ import {
 import { readFileSync } from 'node:fs';
 import { ShellExecutionService } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
+import { LoopReason } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import {
   MessageSenderType,
   type Logger,
@@ -74,7 +76,6 @@ import {
   modPromptRow,
 } from '../../services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
-import type { ServerLlmStreamEvent } from '@qwen-code/qwen-code-core';
 import {
   livePromptEvents,
   nextLivePromptId,
@@ -166,6 +167,7 @@ export interface OpenTuiSubmitOptions {
    * also submits without provenance.
    */
   submittedPrompt?: string;
+  promptHook?: OpenTuiSteeringSubmission['promptHook'];
   humanInput?: HumanPromptInput;
   hasUnknownInput?: boolean;
   displayText?: string;
@@ -705,7 +707,10 @@ export function useOpenTuiLiveTurn(
                   ];
             const rewrite = {
               displayText: collapsed.text,
-              submittedPrompt: collapsed.text,
+              submittedPrompt:
+                typed.submittedPrompt !== undefined
+                  ? collapsed.text
+                  : undefined,
               humanInput: typed.humanInput && { text: rewritten },
               pasteExpansions,
             };
@@ -715,7 +720,7 @@ export function useOpenTuiLiveTurn(
               text: modelText,
               restoredDraft: undefined,
             };
-            turnOptions = { ...turnOptions, ...rewrite };
+            turnOptions = { ...turnOptions, ...rewrite, promptHook: undefined };
             editablePrompt = typed;
             active.prompt = typed;
           }
@@ -767,12 +772,21 @@ export function useOpenTuiLiveTurn(
             if (seq === turnSeqRef.current) prepared = request;
           },
           submittedPrompt: turnOptions?.submittedPrompt,
+          promptHook: turnOptions?.promptHook,
           humanInput: turnOptions?.humanInput,
           promptContext,
           modPrompt: turnOptions?.modPrompt,
           workflowModeEligible: editablePrompt !== undefined,
           refreshContextFilesOnWrite: turnOptions?.refreshContextFilesOnWrite,
           isCurrentTurn: () => seq === turnSeqRef.current,
+          onStreamEvent: (event) => {
+            if (
+              event.type === LlmEventType.LoopDetected &&
+              event.value?.loopReason === LoopReason.PROVIDER_DUPLICATE_ID
+            )
+              failed = true;
+            modTurn?.saw(event);
+          },
           ...(mods && {
             onPromptAdmitted: () => {
               // A notice naming the Mod, not a row the person typed: it is not
@@ -783,13 +797,21 @@ export function useOpenTuiLiveTurn(
                   type: 'info',
                   text: modPromptRow(modPrompt.plugin, modPrompt.text),
                 });
-              // A retry, like ink's, has no typed prompt.
+              // A retry, like ink's, has no typed prompt. A prompt whose
+              // composer provenance was lost is still heard as it is sent,
+              // pastes expanded, matching `prompt.submit` above and ink.
+              const sentText = editablePrompt
+                ? expandPendingPastePlaceholders(
+                    editablePrompt.displayText ?? editablePrompt.text,
+                    editablePrompt.pasteExpansions ?? new Map<string, string>(),
+                  )
+                : '';
               modTurn = mods.startTurn(
                 retry
                   ? ''
                   : (turnOptions?.humanInput?.text ??
                       turnOptions?.submittedPrompt ??
-                      ''),
+                      sentText),
                 abort.signal,
                 () => {
                   if (abort.signal.aborted) return false;
@@ -801,7 +823,6 @@ export function useOpenTuiLiveTurn(
                 promptId,
               );
             },
-            onStreamEvent: (event: ServerLlmStreamEvent) => modTurn?.saw(event),
             onToolsCancelled: () => {
               toolsCancelled = true;
               // The person declined every tool, which stops the session's
@@ -1047,7 +1068,8 @@ export function useOpenTuiLiveTurn(
                       displayText: entry.displayText,
                       hasUnknownInput: entry.hasUnknownInput,
                       pasteExpansions: entry.pasteExpansions,
-                      submittedPrompt: entry.submittedPrompt ?? entry.text,
+                      submittedPrompt: entry.submittedPrompt,
+                      promptHook: entry.promptHook,
                     },
                 entry.generated ? undefined : entry,
                 undefined,
@@ -1113,6 +1135,7 @@ export function useOpenTuiLiveTurn(
           if (popped.hasUnknownInput) {
             options.humanInput = undefined;
             options.hasUnknownInput = true;
+            options.submittedPrompt = undefined;
           }
         }
       }
@@ -1133,6 +1156,12 @@ export function useOpenTuiLiveTurn(
         options?.refreshContextFilesOnWrite !== undefined ||
         options?.onComplete !== undefined ||
         (typeof content !== 'string' && options?.submittedPrompt === undefined);
+      const resolvedSubmittedPrompt = generated
+        ? options?.submittedPrompt
+        : options !== undefined &&
+            ('submittedPrompt' in options || options.hasUnknownInput === true)
+          ? options.submittedPrompt
+          : text;
       const inputMetadata = {
         displayText: options?.displayText,
         humanInput: options?.humanInput,
@@ -1145,13 +1174,11 @@ export function useOpenTuiLiveTurn(
           text,
           content: prompt,
           imagePaths: imagePaths ? [...imagePaths] : undefined,
-          submittedPrompt: generated
-            ? options?.submittedPrompt
-            : (options?.submittedPrompt ?? text),
+          submittedPrompt: resolvedSubmittedPrompt,
           deferUntilIdle: generated || options?.deferUntilIdle,
           turnOptions: generated
             ? options
-            : { ...options, submittedPrompt: options?.submittedPrompt ?? text },
+            : { ...options, submittedPrompt: resolvedSubmittedPrompt },
           generated,
         });
         return true;
@@ -1182,7 +1209,9 @@ export function useOpenTuiLiveTurn(
               ...inputMetadata,
               text,
               imagePaths: imagePaths ? [...imagePaths] : undefined,
-              submittedPrompt: options?.submittedPrompt ?? text,
+              ...(resolvedSubmittedPrompt !== undefined
+                ? { submittedPrompt: resolvedSubmittedPrompt }
+                : {}),
             },
         undefined,
         held,

@@ -19,12 +19,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, it, expect, vi } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
+import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import {
-  ToolConfirmationOutcome,
-  type Config,
-  type Logger,
-  type ServerLlmStreamEvent,
+  LoopReason,
+  LoopType,
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
+import type {
+  Config,
+  Logger,
+  ServerLlmStreamEvent,
 } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   LivePromptOptions,
   OpenTuiSteeringSubmission,
@@ -1778,6 +1783,29 @@ describe('useOpenTuiLiveTurn submit paths', () => {
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
+  it('does not fire onComplete after a duplicate tool stop without a Mod session', async () => {
+    const { result } = renderHook(() =>
+      useOpenTuiLiveTurn({ config: {} as Config }),
+    );
+    const onComplete = vi.fn();
+    act(() => result.current.submit('dream prompt', undefined, { onComplete }));
+
+    const options = live.turns[0].options as LivePromptOptions;
+    await act(async () => {
+      options.onPreparedRequest?.(undefined);
+      options.onStreamEvent?.({
+        type: LlmEventType.LoopDetected,
+        value: {
+          loopType: LoopType.GLOBAL_TOOL_CALL_DUPLICATE,
+          loopReason: LoopReason.PROVIDER_DUPLICATE_ID,
+        },
+      });
+      for (const wake of live.waiters.splice(0)) wake();
+    });
+    await vi.waitFor(() => expect(result.current.streaming).toBe(false));
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
   it('does not fire onComplete when the turn ends on an aborted signal (R6-6)', async () => {
     // Esc while a tool batch is out: the generator's abort paths (the
     // all-cancelled batch above them) end with a normal return, so the seq
@@ -2135,8 +2163,16 @@ describe('useOpenTuiLiveTurn submit paths', () => {
     };
     act(() => {
       restoreSteering([
-        { text: '  steer me  ', content: '  steer me  ' },
-        { text: 'then @b.ts', content: 'then @b.ts' },
+        {
+          text: '  steer me  ',
+          content: '  steer me  ',
+          submittedPrompt: '  steer me  ',
+        },
+        {
+          text: 'then @b.ts',
+          content: 'then @b.ts',
+          submittedPrompt: 'then @b.ts',
+        },
       ]);
     });
     expect(result.current.messageQueue).toEqual([
@@ -2157,6 +2193,24 @@ describe('useOpenTuiLiveTurn submit paths', () => {
       imagePaths: [],
       deferUntilIdle: false,
     });
+  });
+
+  it('omits submittedPrompt on idle and queued drains when provenance is unavailable', async () => {
+    const { result } = renderHook(() =>
+      useOpenTuiLiveTurn({ config: {} as Config }),
+    );
+    const unknown = { submittedPrompt: undefined, hasUnknownInput: true };
+    act(() => {
+      result.current.submit('recalled turn 1', undefined, unknown);
+      result.current.submit('recalled queued', undefined, unknown);
+    });
+    expect(
+      (live.turns[0].options as LivePromptOptions).submittedPrompt,
+    ).toBeUndefined();
+    await act(async () => live.waiters.shift()?.());
+    expect(
+      (live.turns[1].options as LivePromptOptions).submittedPrompt,
+    ).toBeUndefined();
   });
 
   it('drops the visible queue rows when the transcript resets', () => {
@@ -2667,13 +2721,12 @@ describe('useOpenTuiLiveTurn Mod turns', () => {
     expect(mods.stopSubmittedPrompts).toHaveBeenCalledTimes(2);
   });
 
-  it('offers no turn hooks without a Mod session', () => {
+  it('offers no Mod admission or cancellation hooks without a Mod session', () => {
     const { result } = renderHook(() =>
       useOpenTuiLiveTurn({ config: {} as Config }),
     );
     act(() => result.current.submit('plain'));
     expect(options(1).onPromptAdmitted).toBeUndefined();
-    expect(options(1).onStreamEvent).toBeUndefined();
     expect(options(1).onToolsCancelled).toBeUndefined();
   });
 });

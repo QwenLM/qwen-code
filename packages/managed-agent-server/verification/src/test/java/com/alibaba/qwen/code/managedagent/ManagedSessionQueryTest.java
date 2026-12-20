@@ -32,13 +32,13 @@ class ManagedSessionQueryTest {
         JdbcDataSource source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:query-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         DataSource source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         sessions = VerificationFixtures.managedSessionStore(jdbc);
         tx = new TransactionTemplate(new DataSourceTransactionManager(source));
@@ -94,8 +94,11 @@ class ManagedSessionQueryTest {
                 .hasMessageContaining("position");
         assertThatThrownBy(() -> sessions.recentTransactions(TENANT, WORKSPACE, SESSION, TOKEN, null, null, 101))
                 .hasMessageContaining("position");
-        jdbc.update("UPDATE ma_session_journal_tx SET byte_length = ? WHERE tenant_id = ? AND session_id = ?",
-                8 * 1024 * 1024 + 1, TENANT, SESSION);
+        byte[] oversized = new byte[8 * 1024 * 1024 + 1];
+        jdbc.update("UPDATE ma_session_journal_tx SET record_bytes = ?, byte_length = ?, record_digest = ?"
+                        + " WHERE tenant_id = ? AND session_id = ?",
+                oversized, oversized.length,
+                org.apache.commons.codec.digest.DigestUtils.sha256Hex(oversized), TENANT, SESSION);
         assertThatThrownBy(() -> sessions.recentTransactions(TENANT, WORKSPACE, SESSION, TOKEN, null, null, 1))
                 .isInstanceOf(com.alibaba.qwen.code.managedagent.exception.ManagedAgentException.class);
         assertThatThrownBy(() -> sessions.commandTransaction(TENANT, WORKSPACE, SESSION, TOKEN, null,

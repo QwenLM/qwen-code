@@ -23,15 +23,18 @@ vi.mock('@qwen-code/qwen-code-core/sandbox/runtime-shell.js', () => ({
   executeRuntimeShell: runtimeShellMock,
 }));
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...original,
+vi.mock(
+  '@qwen-code/qwen-code-core/services/shellExecutionService.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/shellExecutionService.js')
+    >()),
     ShellExecutionService: { execute: mockShellExecutionService },
-    isBinary: mockIsBinary,
-  };
-});
+  }),
+);
+vi.mock('@qwen-code/qwen-code-core/utils/textUtils.js', () => ({
+  isBinary: mockIsBinary,
+}));
 vi.mock('fs');
 vi.mock('os');
 vi.mock('crypto');
@@ -41,13 +44,13 @@ import {
   useShellCommandProcessor,
   OUTPUT_UPDATE_INTERVAL_MS,
 } from './shellCommandProcessor.js';
-import {
-  MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS,
-  type Config,
-  type LlmClient,
-  type ShellExecutionResult,
-  type ShellOutputEvent,
+import type {
+  Config,
+  LlmClient,
+  ShellExecutionResult,
+  ShellOutputEvent,
 } from '@qwen-code/qwen-code-core';
+import { MAX_RETAINED_TOOL_RESULT_DISPLAY_CHARS } from '@qwen-code/qwen-code-core/utils/toolResultDisplayCompaction.js';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';

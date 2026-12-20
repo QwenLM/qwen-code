@@ -584,6 +584,7 @@ describe.skipIf(process.platform === 'win32')(
         '/session/id/transcript',
         '/session/id/turn-index',
         '/session/id/tool-calls',
+        '/session/id/turns/prompt/hooks',
         '/trust',
         '/permissions',
         '/runtime/status',
@@ -617,7 +618,14 @@ describe.skipIf(process.platform === 'win32')(
         expect((await supertest(app).patch(url(suffix))).status).toBe(599);
       }
       expect(
+        (await supertest(app).put(url('/session/id/bookmarks/turn-1'))).status,
+      ).toBe(599);
+      expect(
         (await supertest(app).delete(url('/session-groups/group'))).status,
+      ).toBe(599);
+      expect(
+        (await supertest(app).delete(url('/session/id/bookmarks/turn-1')))
+          .status,
       ).toBe(599);
       expect((await supertest(app).delete(url('/acp'))).status).toBe(599);
       for (const suffix of [

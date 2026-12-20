@@ -4,6 +4,9 @@ import { isPreAuthWebShellRequest } from './web-shell-preauth.js';
 
 describe('PWA pre-auth classification', () => {
   it.each([
+    '/index.html',
+    '/index.html/',
+    '/INDEX.HTML',
     '/manifest.webmanifest',
     '/manifest.webmanifest/',
     '/MANIFEST.WEBMANIFEST',
@@ -52,9 +55,13 @@ describe('page deep links', () => {
   it.each([
     '/plugins',
     '/channels',
+    '/channel-events',
+    '/event-inbox',
     '/live',
     '/scheduled-tasks',
+    '/pr-watches',
     '/goals',
+    '/artifacts',
     '/settings',
   ])('only exempts document GET/HEAD on exact %s', (path) => {
     for (const method of ['GET', 'HEAD']) {

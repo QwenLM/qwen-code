@@ -81,4 +81,15 @@ describe('InteractiveSession.start source pins (#13552)', () => {
     expect(source).toContain('this.closed = true;');
     expect(source).toContain('Session closed while waiting for text:');
   });
+
+  it('pins TMPDIR in the isolated env', () => {
+    // Isolated sessions need the run's temp directory. Check its assignment
+    // comes before the child env is built from baseEnv.
+    const forwardAt = source.search(
+      /if \(\s*options\?\.inheritEnv === false &&\s*process\.env\['TMPDIR'\] !== undefined\s*\) \{\s*baseEnv\['TMPDIR'\] = process\.env\['TMPDIR'\];/,
+    );
+    const envBuiltAt = source.indexOf('const env = {');
+    expect(forwardAt).toBeGreaterThan(-1);
+    expect(envBuiltAt).toBeGreaterThan(forwardAt);
+  });
 });

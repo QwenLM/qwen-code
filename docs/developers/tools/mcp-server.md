@@ -61,7 +61,7 @@ The `mcp` object in your `settings.json` allows you to define global rules for a
 
 - **`mcp.serverCommand`** (string): A global command to start an MCP server.
 - **`mcp.allowed`** (array of strings): A list of MCP server names to allow. If this is set, only servers from this list (matching the keys in the `mcpServers` object) will be connected to.
-- **`mcp.excluded`** (array of strings): A list of MCP server names to exclude. Servers in this list will not be connected to.
+- **`mcp.excluded`** (array of strings): A denylist of MCP server names and glob patterns. `*` matches any sequence of characters and `?` matches one character. Outside safe and bare modes, the built-in first-party `channel_loop` runtime server is exempt from `mcp.excluded` glob wildcards. Add the exact `"channel_loop"` entry to `mcp.excluded` to disable it. Safe and bare modes skip `mcp.excluded` from settings. Use `--disable-mcp-server channel_loop` in those modes.
 
 **Example:**
 
@@ -116,7 +116,7 @@ Each server configuration supports the following properties:
 - **`env`** (object): Environment variables for the server process. Values can reference environment variables using `$VAR_NAME` or `${VAR_NAME}` syntax
 - **`cwd`** (string): Working directory for Stdio transport
 - **`timeout`** (number): Request timeout in milliseconds (default: 600,000ms = 10 minutes)
-- **`versionNegotiation`** (`"auto" | "legacy"`, default: `"legacy"`): For Stdio servers, `"auto"` opts into the `server/discover` probe on a disposable sibling process.
+- **`versionNegotiation`** (`"auto" | "legacy"`, default: `"legacy"`): For Stdio servers, `"auto"` opts into the `server/discover` probe on a disposable sibling process. For Streamable HTTP (`httpUrl`) servers, `"auto"` sends the probe first and falls back to `initialize` when the server answers it with a JSON-RPC error, an HTTP error other than 401 or 403, or an unusable reply, or when the probe times out or loses its connection. A 401 or 403 answer, or an unsupported-protocol-version error (`-32022`), fails the connection. SSE and TCP servers always use `initialize`.
 - **`trust`** (boolean): When `true`, bypasses tool call confirmations for this server in a trusted workspace (default: `false`)
 - **`includeTools`** (string[]): List of tool names to include from this MCP server. When specified, only the tools listed here will be available from this server (allowlist behavior). If not specified, all tools from the server are enabled by default.
 - **`excludeTools`** (string[]): List of tool names to exclude from this MCP server. Tools listed here will not be available to the model, even if they are exposed by the server. **Note:** `excludeTools` takes precedence over `includeTools` - if a tool is in both lists, it will be excluded.
@@ -547,6 +547,13 @@ Once discovered, MCP tools are available to the Qwen model like built-in tools. 
 
 ## Status Monitoring and Troubleshooting
 
+HTTP MCP transports reject redirects to a different origin (scheme, host, or
+port) to avoid forwarding credentials to another endpoint. If the connection
+reports that a redirect was not followed, configure the final MCP endpoint
+directly and verify that it is trusted before supplying credentials. Ordinary
+MCP connections can follow same-origin redirects. Credentialed Agent Plugin
+connections refuse redirects even within the same origin.
+
 ### Connection States
 
 The MCP integration tracks several states:
@@ -710,10 +717,13 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
-const server = new McpServer({
-  name: 'prompt-server',
-  version: '1.0.0',
-});
+const server = new McpServer(
+  {
+    name: 'prompt-server',
+    version: '1.0.0',
+  },
+  { maxToolInputElements: 100_000 },
+);
 
 server.registerPrompt(
   'poem-writer',

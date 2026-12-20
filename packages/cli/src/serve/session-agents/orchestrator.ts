@@ -49,6 +49,7 @@
  * for retry like a restart failure.
  */
 
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
@@ -125,9 +126,9 @@ import {
   MAX_EXTERNAL_RECORD_MENTION_IDS,
   MAX_EXTERNAL_RECORD_STEP_TITLE_LENGTH,
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
-} from '../../acp-integration/session-external-record-params.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { sessionAgentNativeSessionId } from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/acp-integration/session-external-record-params.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { sessionAgentNativeSessionId } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   getAdapter as defaultGetAdapter,
   type AgentAdapterContext,
@@ -310,6 +311,8 @@ export interface SessionAgentOrchestratorOptions {
   chainLimit?: () => number;
   /** `experimental.agentTokenBudget` for this workspace, read per use. */
   tokenBudget?: () => number;
+  /** Configured `worktree.root` setting (or fail-closed sentinel) for this workspace. */
+  getWorktreeRoot?: () => string | undefined;
   /** Test seams. */
   readAgents?: (workspaceCwd: string) => Promise<WorkspaceAgent[]>;
   readSquads?: (workspaceCwd: string) => Promise<SessionSquad[]>;
@@ -629,7 +632,13 @@ export function buildSessionSendServer(
   // not need it.
   return {
     command: process.execPath,
-    args: [...execArgv, cliEntry, 'agents', 'session-send-mcp', '--url', url],
+    args: [
+      ...(aotBundleDir() ? [] : [...execArgv, cliEntry]),
+      'agents',
+      'session-send-mcp',
+      '--url',
+      url,
+    ],
     env: { QWEN_SESSION_SEND_TOKEN: token },
   };
 }
@@ -799,6 +808,7 @@ export class SessionAgentOrchestrator {
     agentId: string,
   ) => string | undefined;
   private readonly recordWatchMs: number;
+  private readonly getWorktreeRoot?: () => string | undefined;
   private readonly restoreSession: (sessionId: string) => Promise<void>;
   private readonly loadDefinition: (
     workspaceCwd: string,
@@ -837,12 +847,14 @@ export class SessionAgentOrchestrator {
       options.tokenBudget ?? (() => DEFAULT_AGENT_TOKEN_BUDGET);
     this.readAgents = options.readAgents ?? readWorkspaceAgents;
     this.readSquads = options.readSquads ?? readWorkspaceSquads;
+    this.getWorktreeRoot = options.getWorktreeRoot;
     this.loadRecords =
       options.loadRecords ??
       (async (sessionId) => {
-        const data = await new SessionService(this.workspaceCwd).loadSession(
-          sessionId,
-        );
+        const worktreeRoot = this.getWorktreeRoot?.();
+        const data = await new SessionService(this.workspaceCwd, {
+          ...(worktreeRoot !== undefined ? { worktreeRoot } : {}),
+        }).loadSession(sessionId);
         return data?.conversation.messages ?? [];
       });
     this.adapterFor = options.getAdapter ?? defaultGetAdapter;
@@ -1473,6 +1485,7 @@ export class SessionAgentOrchestrator {
         lastSequence: 0,
       };
       run.lease = lease;
+      live.frame.executionMode = 'managed-host';
       live.author = authorFor(agent, hostId, program);
       live.remote = { hostId, program, decisions: [] };
       live.frame.activityAt = now;
@@ -1603,6 +1616,7 @@ export class SessionAgentOrchestrator {
     delete live.author.runtimeId;
     // The Host never ran it: nothing it streamed belongs to the next attempt.
     delete live.frame.permission;
+    delete live.frame.remoteSession;
     delete live.frame.outputText;
     delete live.frame.thoughtText;
     delete live.frame.steps;
@@ -2056,6 +2070,9 @@ export class SessionAgentOrchestrator {
         sessionId,
         runId: run.id,
         author,
+        ...(agent.execution?.mode === 'managed-host'
+          ? { executionMode: agent.execution.mode }
+          : {}),
         status: run.status,
         activityAt: this.now(),
       },
@@ -2265,6 +2282,9 @@ export class SessionAgentOrchestrator {
         agentId: agent.id,
         permissionVoteContext: (requestId) => live.voterContexts.get(requestId),
         sessionSend,
+        ...(this.getWorktreeRoot
+          ? { getWorktreeRoot: this.getWorktreeRoot }
+          : {}),
       });
       const result = await adapter.runTurn({
         prompt: input.prompt,
@@ -2351,6 +2371,12 @@ export class SessionAgentOrchestrator {
     switch (event.type) {
       case 'native_session':
         live.nativeSessionId = event.nativeSessionId;
+        if (live.remote?.program === 'qwen' && event.hostWorkspace) {
+          frame.remoteSession = {
+            ...event.hostWorkspace,
+            nativeSessionId: event.nativeSessionId,
+          };
+        }
         break;
       case 'text_delta':
         frame.outputText = ((frame.outputText ?? '') + event.text).slice(

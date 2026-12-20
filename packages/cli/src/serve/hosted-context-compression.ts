@@ -42,10 +42,18 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { loadCliConfig, type CliArgs } from '../config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
-import { loadSettings } from '../config/settings.js';
-import { getSeparatedHookSettings } from '../config/hook-approvals.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-approvals.js';
 import { applyHostedModelPin } from './hosted-harness-model.js';
 import type { HostedAgentDefinition } from './hosted-agent-definition.js';
+import {
+  canProjectHostedHistoryFromCompaction,
+  excludedHostedPrompts,
+  filterHostedTurnHistory,
+  isExcludedHostedRecord,
+  normalizeHostedTurnRecords,
+} from './hosted-turn-history.js';
+import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type { HostedModelSelection } from './hosted-model-selection.js';
 
 const debugLogger = createDebugLogger('HOSTED_CONTEXT_COMPRESSION');
@@ -86,6 +94,9 @@ interface CompressionOptions {
     operationId: string,
     fields: HookInput,
   ) => Promise<unknown>;
+  /** A route-driven compaction is fresh context too: the loop resolver must
+   * re-deliver the full guidance on the next fire, not a dangling reminder. */
+  onCompactionCommitted?: () => void;
 }
 
 export interface HostedCompressionStatus {
@@ -94,6 +105,7 @@ export interface HostedCompressionStatus {
   outcome?: 'compressed' | 'noop';
   compactionRevision: number;
   failureCode?: string;
+  apiErrorDetail?: string;
 }
 
 function digest(value: unknown): string {
@@ -157,6 +169,9 @@ export class HostedContextCompression {
       compactionRevision:
         record.compactionRevision ?? record.expectedCompactionRevision,
       ...(record.failureCode ? { failureCode: record.failureCode } : {}),
+      ...(record.schemaVersion === 3 && record.apiErrorDetail
+        ? { apiErrorDetail: record.apiErrorDetail }
+        : {}),
     };
   }
 
@@ -203,32 +218,39 @@ export class HostedContextCompression {
     try {
       const session = this.options.session;
       const historyCutSequence = session.authority.committedSequence;
+      const cutEvents = session.authority.eventsInSequenceRange(
+        1,
+        historyCutSequence,
+      );
       const settled = new Set(
-        session.authority
-          .eventsInSequenceRange(1, historyCutSequence)
+        cutEvents
           .filter((event) => event.kind === 'turn.settled')
           .map((event) => event.payload['turnId']),
       );
-      const unanswered = new Set(
-        session.authority
-          .eventsInSequenceRange(1, historyCutSequence)
-          .filter(
-            (event) =>
-              event.kind === 'turn.settled' &&
-              ['error', 'cancelled'].includes(String(event.payload['outcome'])),
-          )
-          .map((event) => event.payload['turnId']),
+      const projected = await session.sink.projectModelRecords(
+        historyCutSequence,
+        {
+          fromLastCompaction: (summary, compactionSequence) =>
+            canProjectHostedHistoryFromCompaction(
+              cutEvents,
+              summary,
+              compactionSequence,
+            ),
+        },
       );
-      const history = await session.sink.projectModelHistory({
-        throughSequence: historyCutSequence,
-        includeRecord: (entry) =>
-          (entry.type === 'system' || settled.has(entry.daemonPromptId)) &&
-          !(entry.type === 'user' && unanswered.has(entry.daemonPromptId)),
+      const unanswered = excludedHostedPrompts(cutEvents, projected);
+      const records = normalizeHostedTurnRecords(projected, unanswered);
+      const history = buildSessionHistoryFromConversation({
+        messages: records.filter(
+          (entry) =>
+            entry.subtype === 'chat_compression' ||
+            ((entry.type === 'system' || settled.has(entry.daemonPromptId)) &&
+              !isExcludedHostedRecord(entry, unanswered)),
+        ),
       });
-      history.apiHistory = history.apiHistory.filter(
-        (entry) =>
-          entry.role !== 'user' ||
-          !unanswered.has(getApiHistoryPromptId(entry)),
+      history.apiHistory = filterHostedTurnHistory(
+        history.apiHistory,
+        unanswered,
       );
       const instructions = await this.options.instructions();
       const config = await this.createConfig(intent, instructions).catch(() => {
@@ -265,9 +287,9 @@ export class HostedContextCompression {
       if (this.options.busy())
         throw new HostedCompressionRefusal('session_context_busy');
       const record: HistoryMaintenance = {
-        ...(getManagedSessionDiagnostics(this.options.session.authority)
-          ? { schemaVersion: 2 as const, modelStatsRef: null }
-          : { schemaVersion: 1 as const }),
+        schemaVersion: 3 as const,
+        modelStatsRef: null,
+        apiErrorDetail: null,
         kind: 'context_compression',
         operationId: intent.operationId,
         expectedCompactionRevision: intent.expectedCompactionRevision,
@@ -468,7 +490,7 @@ export class HostedContextCompression {
     const session = this.options.session;
     const diagnostics = getManagedSessionDiagnostics(session.authority);
     if (
-      record.schemaVersion === 2 &&
+      record.schemaVersion !== 1 &&
       record.modelStatsRef === null &&
       (record.phase === 'candidate' ||
         record.phase === 'settled' ||
@@ -501,7 +523,7 @@ export class HostedContextCompression {
 
   private async execute(initial: HistoryMaintenance): Promise<void> {
     const diagnostics =
-      initial.schemaVersion === 2
+      initial.schemaVersion !== 1
         ? getManagedSessionDiagnostics(this.options.session.authority)
         : undefined;
     const run = () => this.executeOwned(initial);
@@ -573,12 +595,26 @@ export class HostedContextCompression {
           result.info.compressionStatus !== CompressionStatus.COMPRESSED ||
           !result.newHistory
         ) {
-          const noop = result.info.compressionStatus === CompressionStatus.NOOP;
+          // Keep Core's growth guard intact, but settle a valid summary that
+          // would grow the history as a manual no-op instead of a retryable
+          // generic failure.
+          const noop =
+            result.info.compressionStatus === CompressionStatus.NOOP ||
+            (result.info.compressionStatus ===
+              CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT &&
+              result.info.newTokenCount > result.info.originalTokenCount);
           await this.commit({
             ...current,
             phase: 'settled',
             outcome: noop ? 'noop' : 'failed',
             failureCode: noop ? null : 'context_compression_failed',
+            ...(current.schemaVersion === 3
+              ? {
+                  apiErrorDetail: noop
+                    ? null
+                    : (result.info.apiErrorDetail ?? null),
+                }
+              : {}),
             compactionRevision: null,
             run: {
               ...current.run,
@@ -605,7 +641,8 @@ export class HostedContextCompression {
         systemPayload: {
           info: candidate.info,
           compressedHistory: candidate.newHistory,
-          summaryPrefixLength: candidate.newHistory.length,
+          summaryPrefixLength:
+            candidate.info.summaryPrefixLength ?? candidate.newHistory.length,
           completedToolCallIds: request.completedToolCallIds,
           promptIds: candidate.promptIds,
           contextPrefixLength: candidate.contextPrefixLength,
@@ -635,6 +672,7 @@ export class HostedContextCompression {
             .map((event) => event.payload['messageId'] as string),
         },
       );
+      this.options.onCompactionCommitted?.();
     } catch (cause) {
       if (this.options.session.authority.writesStopped) throw cause;
       const actual = this.record(current.operationId);

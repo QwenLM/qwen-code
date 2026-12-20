@@ -10,6 +10,11 @@ import {
 } from '../utils/restore-tool-response.js';
 import { observeInteractiveModTool } from '../../services/interactive-mod-tool-observer.js';
 import {
+  runUserPromptSubmit,
+  type UserPromptSubmitDecision,
+} from '@qwen-code/qwen-code-core/hooks/user-prompt-submit.js';
+import { createUserPromptSubmitContextPart } from '@qwen-code/qwen-code-core/hooks/user-prompt-submit-context.js';
+import {
   useState,
   useRef,
   useCallback,
@@ -90,15 +95,22 @@ import {
   MAX_BACKGROUND_NOTIFICATION_QUEUE,
   type BackgroundNotificationKind,
   renderGoalContinuationTurn,
-  getApiHistoryPromptId,
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
-import {
-  runModelRound,
-  runToolBatch,
-  type AgentLoopRound,
-  type AgentLoopStopReason,
+import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
+import type {
+  AgentLoopRound,
+  AgentLoopStopReason,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import { findPlanModeEntryBatchBoundaryIndex } from '@qwen-code/qwen-code-core/core/plan-mode-entry-policy.js';
+import {
+  finishHeldTurnTiming,
+  getActiveTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
+import {
+  startInkSharedLoopRound,
+  type SharedLoopRound,
+} from './shared-loop-round.js';
 import type { InteractiveToolCall } from '../../services/interactive-mod-tool-scheduler.js';
 import { createInkToolExecutor } from './ink-tool-executor.js';
 import { type Part, type PartListUnion, FinishReason } from '@google/genai';
@@ -118,7 +130,6 @@ import type {
   HistoryItemToolGroup,
   HistoryItemLlm,
   InlineImageData,
-  LoopDetectionConfirmationRequest,
   SlashCommandProcessorResult,
 } from '../types.js';
 import { StreamingState, MessageType, ToolCallStatus } from '../types.js';
@@ -152,6 +163,7 @@ import { useStateAndRef } from './useStateAndRef.js';
 import { normalizePartList } from '../../utils/normalize-part-list.js';
 import { isInlineModelOverrideAllowed } from '../../utils/acpModelUtils.js';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
+import { useRestorableToolCallCheckpoints } from './use-llm-stream-checkpoint.js';
 import {
   useReactToolScheduler,
   mapToDisplay as mapTrackedToolCallsToDisplay,
@@ -161,25 +173,22 @@ import {
   type TrackedExecutingToolCall,
   type TrackedWaitingToolCall,
 } from './useReactToolScheduler.js';
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
 import { useSessionStats } from '../contexts/SessionContext.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { t } from '../../i18n/index.js';
 import { useDualOutput } from '../../dualOutput/DualOutputContext.js';
 import { shouldDisplayGoalStateCause } from '../utils/goal-runtime.js';
 import { sanitizeDisplayText } from '../../utils/extension-mention.js';
+import { useSessionReferences } from './use-session-references.js';
 import process from 'node:process';
 import {
   GOAL_COMMAND_RE,
   type DirectUserAdmission,
   type QueuedGoalTurn,
+  type QueuedMessage,
 } from './useMessageQueue.js';
 import { classifyApiError } from '../../utils/classify-api-error.js';
-import {
-  describeLoopStop,
-  formatInteractiveLoopDetectedMessage,
-} from '../../utils/loop-detected-message.js';
+import { formatInteractiveLoopDetectedMessage } from '../../utils/loop-detected-message.js';
 import type { LoopStop } from '../../utils/loop-detected-message.js';
 import {
   LoopReason,
@@ -247,20 +256,10 @@ const MID_TURN_AT_COMMAND_RESOLVE_TIMEOUT_MS = 10_000;
 const MID_TURN_AT_COMMAND_RESOLVE_TIMEOUT_MESSAGE =
   'Mid-turn @ command resolution timed out';
 
-interface PendingDuplicateToolResponses {
-  executableCallIds: Set<string>;
-  promptId: string | undefined;
-  callOrder: string[];
-  duplicateResponses: Array<{
-    request: ToolCallRequestInfo;
-    response: ToolCallResponseInfo;
-  }>;
-}
-
 interface ResolvedSteerMessages {
   parts: Part[];
   accept: () => void;
-  restoreMessages: string[];
+  restoreMessages: QueuedMessage[];
 }
 
 interface GoalTurnBinding {
@@ -388,58 +387,16 @@ function extractToolResultText(parts: Part[] | Part | undefined): unknown {
   return chunks;
 }
 
-/**
- * Checks if image parts have supported formats and returns unsupported ones
- */
-function checkImageFormatsSupport(parts: PartListUnion): {
-  hasImages: boolean;
-  hasUnsupportedFormats: boolean;
-  unsupportedMimeTypes: string[];
-} {
-  const unsupportedMimeTypes: string[] = [];
-  let hasImages = false;
-
-  if (typeof parts === 'string') {
-    return {
-      hasImages: false,
-      hasUnsupportedFormats: false,
-      unsupportedMimeTypes: [],
-    };
-  }
-
-  const partsArray = Array.isArray(parts) ? parts : [parts];
-
-  for (const part of partsArray) {
-    if (typeof part === 'string') continue;
-
-    let mimeType: string | undefined;
-
-    // Check inlineData
-    if (
-      'inlineData' in part &&
-      part.inlineData?.mimeType?.startsWith('image/')
-    ) {
-      hasImages = true;
-      mimeType = part.inlineData.mimeType;
-    }
-
-    // Check fileData
-    if ('fileData' in part && part.fileData?.mimeType?.startsWith('image/')) {
-      hasImages = true;
-      mimeType = part.fileData.mimeType;
-    }
-
-    // Check if the mime type is supported
-    if (mimeType && !isSupportedImageMimeType(mimeType)) {
-      unsupportedMimeTypes.push(mimeType);
-    }
-  }
-
-  return {
-    hasImages,
-    hasUnsupportedFormats: unsupportedMimeTypes.length > 0,
-    unsupportedMimeTypes,
-  };
+function hasUnsupportedImageFormat(parts: PartListUnion): boolean {
+  return normalizePartList(parts).some((part) => {
+    const fileMime = part.fileData?.mimeType;
+    const mimeType = fileMime?.startsWith('image/')
+      ? fileMime
+      : part.inlineData?.mimeType;
+    return Boolean(
+      mimeType?.startsWith('image/') && !isSupportedImageMimeType(mimeType),
+    );
+  });
 }
 
 enum StreamProcessingStatus {
@@ -505,15 +462,19 @@ interface SharedToolBatchHandle {
 
 /**
  * A shared model round's tool calls, which run as one batch of the shared
- * loop on the TUI's scheduler (`experimental.unifiedAgentLoop`).
+ * loop on the TUI's scheduler.
  */
 interface SharedToolBatch {
   calls: ToolCallRequestInfo[];
-  signal: AbortSignal;
+  batchId: string;
   modelOverride: string | undefined;
   promptId: string | undefined;
   /** Provider call fingerprints: history's, then this turn's. */
   handled: Map<string, string>;
+  responded: Set<string>;
+  releaseReplayReservations: () => void;
+  /** The round's loop call, whose batch waits for this one. */
+  loop: SharedLoopRound;
 }
 
 /** A shared tool batch's results, for `handleCompletedTools`. */
@@ -528,8 +489,7 @@ interface SharedToolBatchResults {
   promptId: string | undefined;
   /**
    * The session and chat the scheduler completed the batch in, captured
-   * before the batch finalized its results, as the current path captures
-   * them when the scheduler completes its batch.
+   * when it completed the batch, before the batch finalized its results.
    */
   owner: { sessionId: string; chat: unknown };
   /**
@@ -577,27 +537,17 @@ function backgroundSlotsSpent(config: Config): boolean {
 }
 
 /**
- * The settled calls of a shared batch that it counted: the Ink executor
- * leaves cancelled calls to the TUI, which counts them where the current
- * path does.
- */
-function countedCallIds(calls: readonly InteractiveToolCall[]): Set<string> {
-  return new Set(
-    calls
-      .filter(({ status }) => status !== 'cancelled')
-      .map(({ request }) => request.callId),
-  );
-}
-
-/**
- * A model round on the shared agent loop (`experimental.unifiedAgentLoop`):
- * `runModelRound` sends it, collects its tool calls and turns the client's
- * terminal events into a stop reason.
+ * A round on the shared agent loop: the round and its tool batch run in one
+ * `runAgentLoop` call, which collects the round's tool calls and turns the
+ * client's terminal events into a stop reason. `loop` is the call once the
+ * processor started it; the caller closes it, so a processor that leaves
+ * without the batch skips it.
  */
 interface SharedModelRound {
   client: LlmClient;
   round: AgentLoopRound;
   signal: AbortSignal;
+  loop?: SharedLoopRound;
 }
 
 /** Ends a shared model round from inside its event callback. */
@@ -611,7 +561,7 @@ const EDIT_TOOL_NAMES = new Set([
   ToolNames.WRITE_FILE,
   ToolNames.NOTEBOOK_EDIT,
 ]);
-const STREAM_UPDATE_THROTTLE_MS = 60;
+const STREAM_UPDATE_THROTTLE_MS = 17;
 const STREAM_PENDING_ITEM_MAX_CHARS = 16_384;
 // Rows kept in reserve below the commit budget so the incremental commit fires
 // BEFORE MarkdownDisplay's safety-net clip (which reserves 2). Keeping the
@@ -834,7 +784,8 @@ export const useLlmStream = (
   terminalWidth: number,
   terminalHeight: number,
   midTurnDrainRef?: React.RefObject<
-    ((includeDeferred?: boolean, goalTurnActive?: boolean) => string[]) | null
+    | ((includeDeferred?: boolean, goalTurnActive?: boolean) => QueuedMessage[])
+    | null
   >,
   logger?: Logger | null,
   // Live content-area height (terminal minus composer/header). Used to bound the
@@ -845,7 +796,9 @@ export const useLlmStream = (
   // Live terminal width, paired with the height ref so the commit loop reads
   // both dimensions consistently across a mid-stream resize.
   terminalWidthRef?: React.RefObject<number>,
-  midTurnRestoreRef?: React.RefObject<((messages: string[]) => void) | null>,
+  midTurnRestoreRef?: React.RefObject<
+    ((messages: QueuedMessage[]) => void) | null
+  >,
   goalQueueRef?: React.RefObject<{
     peekNextUserBatchKey: (goalTurnActive?: boolean) => string | undefined;
     claimDirectUserAdmission?: () => DirectUserAdmission;
@@ -873,6 +826,8 @@ export const useLlmStream = (
   const activeInteractionOwnerRef = useRef<
     NonNullable<ReturnType<typeof getActiveInteractionSpan>> | undefined
   >(undefined);
+  const activeTurnTimingOwnerRef =
+    useRef<ReturnType<typeof getActiveTurnTiming>>(undefined);
   const activeGoalTurnRef = useRef<GoalTurnBinding | null>(null);
   const activeGoalAdmissionRef = useRef<GoalTurnAdmission | null>(null);
   const goalTurnBindingsRef = useRef(new Map<string, GoalTurnBinding>());
@@ -1165,7 +1120,7 @@ export const useLlmStream = (
   // React state can lag by one render; this tracks the actual stream lifetime.
   const activeModelStreamsRef = useRef(0);
   // Shared tool batches that settled during a model stream, waiting for no
-  // stream to be active, as the current path holds such a batch. The drain
+  // stream to be active. The drain
   // resumes them and waits until each is `done`, so their results join the
   // queue it drains.
   const modelStreamsIdleWaitersRef = useRef<
@@ -1403,9 +1358,7 @@ export const useLlmStream = (
   const duplicateProviderToolCallResponseIdsRef = useRef<Set<string>>(
     new Set(),
   );
-  const pendingDuplicateToolResponsesRef = useRef<
-    PendingDuplicateToolResponses[]
-  >([]);
+  const pendingSharedReplayIdsRef = useRef(new Set<string>());
   const interactionOwnersByToolCallIdRef = useRef(
     new Map<string, NonNullable<ReturnType<typeof getActiveInteractionSpan>>>(),
   );
@@ -1465,6 +1418,7 @@ export const useLlmStream = (
   const [isReceivingContent, setIsReceivingContent] = useState(false);
   const {
     startNewPrompt,
+    recordUserPrompt,
     getPromptCount,
     stats: sessionStates,
   } = useSessionStats();
@@ -1490,6 +1444,7 @@ export const useLlmStream = (
       for (const request of Array.isArray(requests) ? requests : [requests]) {
         toolBatchIdByCallIdRef.current.set(request.callId, batchId);
       }
+      return batchId;
     },
     [],
   );
@@ -1527,6 +1482,7 @@ export const useLlmStream = (
     const group = mapTrackedToolCallsToDisplay(
       toolCalls,
       config.getProjectRoot(),
+      config.getProjectMemoryOwner?.(),
     );
     group.batchId = getToolBatchId(toolCalls[0].request.callId);
     return group;
@@ -1544,13 +1500,8 @@ export const useLlmStream = (
   }, [toolCalls]);
 
   const loopDetectedRef = useRef(false);
-  // Type and reason of the stop behind loopDetectedRef, for the dialog and
-  // the message after it.
+  // Type and reason of the stop behind loopDetectedRef, for its message.
   const loopStopRef = useRef<LoopStop | undefined>(undefined);
-  const [
-    loopDetectionConfirmationRequest,
-    setLoopDetectionConfirmationRequest,
-  ] = useState<LoopDetectionConfirmationRequest | null>(null);
 
   const stopRetryCountdownTimer = useCallback(() => {
     if (retryCountdownTimerRef.current) {
@@ -1726,6 +1677,14 @@ export const useLlmStream = (
   useEffect(() => {
     if (streamingState === StreamingState.Idle) finishModTurn();
   }, [streamingState, modTurnId, finishModTurn]);
+  const { prepare: prepareSessionReferences, close: closeSessionReferences } =
+    useSessionReferences(
+      config,
+      sessionStates.sessionId,
+      streamingState === StreamingState.Idle,
+      isSubmittingQueryRef,
+      turnCancelledRef,
+    );
   useEffect(() => {
     setWorkflowKeywordActive(false);
   }, [config, sessionStates.sessionId]);
@@ -1804,6 +1763,7 @@ export const useLlmStream = (
     // would race with stream chunks that haven't re-rendered yet.
     const pendingItemAtCancel = pendingHistoryItemRef.current;
     turnCancelledRef.current = true;
+    void closeSessionReferences();
     submissionLeaseGenerationRef.current += 1;
     setSubmissionInFlight(false);
     const foregroundAbortController = abortControllerRef.current;
@@ -1820,6 +1780,11 @@ export const useLlmStream = (
     }
     const activeInteractionPromptId = activeInteractionPromptIdRef.current;
     const activeInteractionOwner = activeInteractionOwnerRef.current;
+    finishHeldTurnTiming(
+      activeTurnTimingOwnerRef,
+      activeInteractionPromptId,
+      'cancelled',
+    );
     if (
       activeInteractionPromptId &&
       activeInteractionOwner &&
@@ -1930,6 +1895,7 @@ export const useLlmStream = (
     config,
     getPromptCount,
     setSubmissionInFlight,
+    closeSessionReferences,
   ]);
   // `$.turn.abort` arrives from the Mod worker, outside any render.
   useLayoutEffect(() => {
@@ -2391,6 +2357,9 @@ export const useLlmStream = (
             messageId: userMessageTimestamp,
             signal: abortSignal,
             addItem,
+            ...(submitType === SendMessageType.Cron && {
+              skipSessionReferences: true,
+            }),
           });
 
           if (!atCommandResult.shouldProceed) {
@@ -2569,7 +2538,7 @@ export const useLlmStream = (
       );
       const tableClampRows = Math.max(2, viewportRows - 3);
       while (true) {
-        const bufferLines = newLlmMessageBuffer.split('\n');
+        const bufferLines = newLlmMessageBuffer.split(/\r?\n/);
         const { keptLines, clipped } = fitPendingSlice(
           bufferLines,
           commitWidth,
@@ -2931,7 +2900,10 @@ export const useLlmStream = (
       setThought(null); // Reset thought when there's an error
 
       // Fire StopFailure hook (fire-and-forget, replaces Stop event for API errors)
-      const errorType = classifyApiError(eventValue.error);
+      const errorType = classifyApiError(
+        eventValue.error,
+        getStructuredErrorCause(eventValue.error),
+      );
       config
         .getHookSystem()
         ?.fireStopFailureEvent(
@@ -3055,7 +3027,11 @@ export const useLlmStream = (
           ? `accumulated enough tool screenshots to trigger compaction for ${activeModel}`
           : eventValue?.triggerReason === 'payload_overflow'
             ? `exceeded the endpoint request-body limit for ${activeModel}`
-            : `approached the input token limit for ${activeModel}`;
+            : eventValue?.triggerReason === 'stalled_tool_calls'
+              ? 'was automatically compacted because repeated tool calls made no progress'
+              : eventValue?.triggerReason === 'repetitive_tool_calls'
+                ? `was rejected for repetitive tool calls by ${activeModel} and was automatically compacted to recover`
+                : `approached the input token limit for ${activeModel}`;
       const warningSuffix = eventValue?.warning
         ? `\n⚠️ ${eventValue.warning}`
         : '';
@@ -3120,44 +3096,17 @@ export const useLlmStream = (
     [addItem],
   );
 
-  const handleLoopDetectionConfirmation = useCallback(
-    (
-      result: { userSelection: 'disable' | 'keep' },
-      stop: LoopStop | undefined,
-    ) => {
-      setLoopDetectionConfirmationRequest(null);
-
-      if (result.userSelection === 'disable') {
-        config.getLlmClient().getLoopDetectionService().disableForSession();
-        addItem(
-          {
-            type: 'info',
-            text: `Loop detection has been disabled for this session. Please try your request again.`,
-          },
-          Date.now(),
-        );
-      } else {
-        addItem(
-          {
-            type: 'info',
-            text: formatInteractiveLoopDetectedMessage(stop),
-          },
-          Date.now(),
-        );
-      }
-    },
-    [config, addItem],
-  );
-
   const handleLoopDetectedEvent = useCallback(
     (stop: LoopStop | undefined) => {
-      // Show the confirmation dialog to choose whether to disable loop detection
-      setLoopDetectionConfirmationRequest({
-        cause: describeLoopStop(stop),
-        onComplete: (result) => handleLoopDetectionConfirmation(result, stop),
-      });
+      addItem(
+        {
+          type: 'info',
+          text: formatInteractiveLoopDetectedMessage(stop),
+        },
+        Date.now(),
+      );
     },
-    [handleLoopDetectionConfirmation],
+    [addItem],
   );
 
   const handleUserPromptSubmitBlockedEvent = useCallback(
@@ -3209,7 +3158,7 @@ export const useLlmStream = (
 
   const processLlmStreamEvents = useCallback(
     async (
-      source: AsyncIterable<LlmEvent> | SharedModelRound,
+      source: SharedModelRound,
       userMessageTimestamp: number,
       signal: AbortSignal,
       submitType: SendMessageType,
@@ -3220,7 +3169,6 @@ export const useLlmStream = (
     ): Promise<StreamProcessingResult> => {
       let llmMessageBuffer = '';
       let thoughtBuffer = '';
-      let scheduledToolContinuation = false;
       let userPromptBlocked = false;
       let assistantOutputStarted =
         pendingHistoryItemRef.current?.type === 'gemini' ||
@@ -3235,10 +3183,8 @@ export const useLlmStream = (
             : count,
         0,
       );
-      const sharedRound = 'round' in source;
-      // On the shared round, `runModelRound` collects the calls and drops
-      // those of an attempt a retry or fallback replaced; the processor's own
-      // resets of `toolCallRequests` below matter only on the current path.
+      // The loop collects the round's calls and drops those of an attempt a
+      // retry or fallback replaced.
       let toolCallRequests: ToolCallRequestInfo[] = [];
       let roundStop: AgentLoopStopReason | undefined;
       let streamInteractionOwner = trackInteractionOwner
@@ -3246,6 +3192,7 @@ export const useLlmStream = (
         : undefined;
       const bufferedEvents: BufferedStreamEvent[] = [];
       let flushTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastStreamFlushAt: number | undefined;
 
       const discardBufferedStreamEvents = () => {
         if (flushTimer) {
@@ -3253,6 +3200,7 @@ export const useLlmStream = (
           flushTimer = null;
         }
         bufferedEvents.length = 0;
+        lastStreamFlushAt = undefined;
       };
 
       const flushBufferedStreamEvents = () => {
@@ -3264,6 +3212,7 @@ export const useLlmStream = (
         if (bufferedEvents.length === 0) {
           return;
         }
+        lastStreamFlushAt = performance.now();
 
         while (bufferedEvents.length > 0) {
           const nextEvent = bufferedEvents.shift()!;
@@ -3384,9 +3333,22 @@ export const useLlmStream = (
           return;
         }
 
+        const remaining =
+          lastStreamFlushAt === undefined
+            ? STREAM_UPDATE_THROTTLE_MS
+            : Math.max(
+                0,
+                lastStreamFlushAt +
+                  STREAM_UPDATE_THROTTLE_MS -
+                  performance.now(),
+              );
+        if (remaining === 0) {
+          flushBufferedStreamEvents();
+          return;
+        }
         flushTimer = setTimeout(() => {
           flushBufferedStreamEvents();
-        }, STREAM_UPDATE_THROTTLE_MS);
+        }, Math.ceil(remaining));
       };
 
       const handleStreamEvent = (
@@ -3397,6 +3359,9 @@ export const useLlmStream = (
           if (trackInteractionOwner && streamInteractionOwner) {
             activeInteractionOwnerRef.current ??= streamInteractionOwner;
           }
+        }
+        if (trackInteractionOwner && promptId) {
+          activeTurnTimingOwnerRef.current ??= getActiveTurnTiming(promptId);
         }
         dualOutput?.processEvent(event);
         const modTurn = modTurnRef.current;
@@ -3466,7 +3431,6 @@ export const useLlmStream = (
                 turnAdmission.controller,
               );
             }
-            if (!sharedRound) toolCallRequests.push(event.value);
             // Count tool call args JSON toward token estimation.
             try {
               const argsJson = JSON.stringify(event.value.args);
@@ -3477,7 +3441,6 @@ export const useLlmStream = (
             break;
           case ServerLlmEventType.UserCancelled:
             flushBufferedStreamEvents();
-            toolCallRequests.length = 0;
             handleUserCancelledEvent(userMessageTimestamp);
             return {
               status: StreamProcessingStatus.UserCancelled,
@@ -3615,12 +3578,6 @@ export const useLlmStream = (
             } else {
               flushBufferedStreamEvents();
             }
-            // Always discard tool call requests from the truncated/failed
-            // attempt to prevent duplicate execution after escalation or
-            // recovery. The recovery path now skips turns that already
-            // contain a functionCall (see llm-chat.ts), so this only
-            // clears stale requests from pre-RETRY accumulation.
-            toolCallRequests.length = 0;
             // Show retry info if available (rate-limit / throttling errors)
             if (event.retryInfo) {
               startRetryCountdown(event.retryInfo);
@@ -3645,7 +3602,6 @@ export const useLlmStream = (
             llmMessageBuffer = '';
             assistantOutputStarted = false;
             assistantInlineImageCount = 0;
-            toolCallRequests.length = 0;
             clearRetryCountdown();
             const fromModel =
               sanitizeDisplayText(event.fromModel) ?? '(unknown)';
@@ -3761,29 +3717,29 @@ export const useLlmStream = (
       flushBufferedStreamEventsRef.current.add(flushBufferedStreamEvents);
       dualOutput?.startAssistantMessage();
       try {
-        if (sharedRound) {
-          debugLogger.debug(
-            `[processLlmStreamEvents] model round on the shared agent loop (prompt ${source.round.promptId})`,
-          );
-          const { calls, stop } = await runModelRound(
-            source.client,
-            source.round,
-            source.signal,
-            {
-              onModelEvent: (event) => {
-                const ended = handleStreamEvent(event);
-                if (ended) throw new StreamProcessingEnded(ended);
-              },
-            },
-          );
-          toolCallRequests = calls;
-          roundStop = stop;
-        } else {
-          for await (const event of source) {
+        debugLogger.debug(
+          `[processLlmStreamEvents] model round on the shared agent loop (prompt ${source.round.promptId})`,
+        );
+        source.loop = startInkSharedLoopRound({
+          client: source.client,
+          round: source.round,
+          config,
+          signal: source.signal,
+          toolSignal: signal,
+          onModelEvent: (event) => {
             const ended = handleStreamEvent(event);
-            if (ended) return ended;
-          }
+            if (ended) throw new StreamProcessingEnded(ended);
+          },
+        });
+        const { calls, stop } = await source.loop.model;
+        if (stop === 'cancelled') {
+          const ended = handleStreamEvent({
+            type: ServerLlmEventType.UserCancelled,
+          });
+          if (ended) return ended;
         }
+        toolCallRequests = calls;
+        roundStop = stop;
       } catch (error) {
         if (error instanceof StreamProcessingEnded) return error.result;
         throw error;
@@ -3806,14 +3762,8 @@ export const useLlmStream = (
       if (
         toolCallRequests.length > 0 &&
         !signal.aborted &&
-        (sharedRound ? roundStop === undefined : !loopDetectedRef.current)
+        roundStop === undefined
       ) {
-        const executableToolCallRequests: ToolCallRequestInfo[] = [];
-        const duplicateResponses: Array<{
-          request: ToolCallRequestInfo;
-          response: ToolCallResponseInfo;
-        }> = [];
-        let duplicatePromptId: string | undefined;
         // The accessor returns a fresh map per call; copy anyway so a future
         // cached accessor cannot turn per-batch recording into shared-state
         // mutation. In-flight entries from this submit fill ids not already
@@ -3843,11 +3793,15 @@ export const useLlmStream = (
                 ),
               )
             : false;
+        const pendingReplayIds = pendingSharedReplayIdsRef.current;
+        const responded = duplicateProviderToolCallResponseIdsRef.current;
         const repeatedDuplicateRequest = findRepeatedDuplicateProviderToolCall(
           toolCallRequests,
           (request) => request.providerCallId,
           isReplayOfHandledRequest,
-          duplicateProviderToolCallResponseIdsRef.current,
+          pendingReplayIds.size > 0
+            ? new Set([...responded, ...pendingReplayIds])
+            : responded,
         );
         if (repeatedDuplicateRequest?.providerCallId) {
           debugLogger.debug(
@@ -3868,9 +3822,9 @@ export const useLlmStream = (
         const executableOnSharedLoop = toolCallRequests.filter(
           (request) => !isReplayOfHandledRequest(request),
         );
-        // On the shared loop the batch answers replays and records the
-        // calls; a response made only of replays keeps the path below.
-        if (sharedRound && executableOnSharedLoop.length > 0) {
+        // The batch answers replays and records the calls; a response made
+        // only of replays is answered below.
+        if (executableOnSharedLoop.length > 0) {
           if (pendingHistoryItemRef.current) {
             commitItemInOrder(
               pendingHistoryItemRef.current,
@@ -3892,8 +3846,8 @@ export const useLlmStream = (
               );
             }
           }
-          // As the current path does, the turn's other streams see these
-          // calls as handled from the moment they are scheduled.
+          // The turn's other streams see these calls as handled from the
+          // moment they are scheduled.
           for (const request of executableOnSharedLoop) {
             if (!request.providerCallId) continue;
             recordHandledToolCall(
@@ -3902,15 +3856,28 @@ export const useLlmStream = (
               getCachedToolCallFingerprint(request, request.name, request.args),
             );
           }
-          registerToolBatch(executableOnSharedLoop);
+          const batchId = registerToolBatch(executableOnSharedLoop);
+          // Other streams must see these replays before the shared loop
+          // takes the handoff and marks their responses as sent.
+          const replayIds = toolCallRequests.flatMap((request) =>
+            request.providerCallId && isReplayOfHandledRequest(request)
+              ? [request.providerCallId]
+              : [],
+          );
+          for (const id of replayIds) pendingReplayIds.add(id);
           const turn: SharedToolBatchTurn = { left: false };
           const done = runSharedToolBatchRef.current(
             {
               calls: toolCallRequests,
-              signal,
+              batchId,
               modelOverride: modelOverrideRef.current,
               promptId: toolCallRequests[0]?.prompt_id,
               handled: handledToolCallFingerprints,
+              responded,
+              releaseReplayReservations: () => {
+                for (const id of replayIds) pendingReplayIds.delete(id);
+              },
+              loop: (source as SharedModelRound).loop!,
             },
             turn,
           );
@@ -3930,105 +3897,27 @@ export const useLlmStream = (
           };
         }
 
-        for (const request of toolCallRequests) {
-          const providerCallId = request.providerCallId;
-          if (!providerCallId) {
-            executableToolCallRequests.push(request);
-            continue;
-          }
-
-          if (isReplayOfHandledRequest(request)) {
+        // Every call left replays one already handled: each is answered as
+        // a duplicate.
+        immediateDuplicateToolResponsesRef.current = {
+          promptId: toolCallRequests[0].prompt_id,
+          responses: toolCallRequests.map((request) => {
             markDuplicateProviderToolCallResponseSent(
-              providerCallId,
+              request.providerCallId!,
               duplicateProviderToolCallResponseIdsRef.current,
             );
-
             const response = createDuplicateProviderToolCallResponse(request);
             debugLogger.debug(
-              `[processLlmStreamEvents] Suppressing duplicate provider tool-call id: ${providerCallId} (tool: ${request.name})`,
+              `[processLlmStreamEvents] Suppressing duplicate provider tool-call id: ${request.providerCallId} (tool: ${request.name})`,
             );
             dualOutput?.emitToolResult(request, response);
-            duplicateResponses.push({ request, response });
-            duplicatePromptId ??= request.prompt_id;
-            continue;
-          }
-
-          const requestFingerprint = getCachedToolCallFingerprint(
-            request,
-            request.name,
-            request.args,
-          );
-          recordHandledToolCall(
-            handledToolCallFingerprints,
-            providerCallId,
-            requestFingerprint,
-          );
-          recordHandledToolCall(
-            handledToolCallFingerprintsRef.current,
-            providerCallId,
-            requestFingerprint,
-          );
-          executableToolCallRequests.push(request);
-        }
-
-        if (duplicateResponses.length > 0) {
-          if (executableToolCallRequests.length > 0) {
-            pendingDuplicateToolResponsesRef.current.push({
-              executableCallIds: new Set(
-                executableToolCallRequests.map((request) => request.callId),
-              ),
-              promptId:
-                duplicatePromptId ?? executableToolCallRequests[0]?.prompt_id,
-              callOrder: toolCallRequests.map((request) => request.callId),
-              duplicateResponses,
-            });
-          } else {
-            immediateDuplicateToolResponsesRef.current = {
-              promptId: duplicatePromptId,
-              responses: duplicateResponses,
-            };
-          }
-        }
-
-        if (executableToolCallRequests.length > 0) {
-          // The scheduler may complete a fast tool before this stream's caller
-          // regains control. Seal streamed assistant text first so the tool
-          // group cannot enter static history ahead of it.
-          if (pendingHistoryItemRef.current) {
-            commitItemInOrder(
-              pendingHistoryItemRef.current,
-              userMessageTimestamp,
-            );
-            setPendingHistoryItem(null);
-          }
-          if (toolContinuationOwner) {
-            for (const request of executableToolCallRequests) {
-              continuationOwnersByToolCallIdRef.current.set(
-                request.callId,
-                toolContinuationOwner,
-              );
-            }
-          }
-          if (streamInteractionOwner) {
-            for (const request of executableToolCallRequests) {
-              interactionOwnersByToolCallIdRef.current.set(
-                request.callId,
-                streamInteractionOwner,
-              );
-            }
-          }
-          scheduledToolContinuation = true;
-          registerToolBatch(executableToolCallRequests);
-          scheduleToolCalls(
-            executableToolCallRequests,
-            signal,
-            modelOverrideRef.current,
-          );
-        }
+            return { request, response };
+          }),
+        };
       }
       return {
         status: StreamProcessingStatus.Completed,
-        scheduledToolContinuation,
+        scheduledToolContinuation: false,
         userPromptBlocked,
       };
     },
@@ -4038,8 +3927,8 @@ export const useLlmStream = (
       handleUserCancelledEvent,
       handleErrorEvent,
       registerToolBatch,
-      scheduleToolCalls,
       llmClient,
+      config,
       handleChatCompressionEvent,
       handleFinishedEvent,
       handleMaxSessionTurnsEvent,
@@ -4068,7 +3957,7 @@ export const useLlmStream = (
 
   const resolveSteeredMessages = useCallback(
     async (
-      messages: string[],
+      messages: QueuedMessage[],
       signal: AbortSignal,
     ): Promise<ResolvedSteerMessages> => {
       const resolvedSegments: Part[][] = [];
@@ -4077,7 +3966,7 @@ export const useLlmStream = (
         parts: Part[];
         sideEffects: Array<() => void>;
       }> = [];
-      const restoreMessages: string[] = [];
+      const restoreMessages: QueuedMessage[] = [];
       const timestamp = Date.now();
 
       for (let index = 0; index < messages.length; index += 1) {
@@ -4086,7 +3975,8 @@ export const useLlmStream = (
           break;
         }
 
-        const message = messages[index];
+        const entry = messages[index];
+        const message = entry.text;
         if (GOAL_COMMAND_RE.test(message)) {
           await handleSlashCommand(message);
           // The command has already taken effect; restoring it after cancelled
@@ -4094,7 +3984,7 @@ export const useLlmStream = (
           continue;
         }
 
-        restoreMessages.push(message);
+        restoreMessages.push(entry);
         const sideEffects: Array<() => void> = [];
         let resolvedQuery: PartListUnion = [{ text: message }];
         if (isAtCommand(message)) {
@@ -4202,8 +4092,38 @@ export const useLlmStream = (
         const messageParts = normalizePartList(
           bridgeResult.parts ?? resolvedQuery,
         );
-        const formatCheck = checkImageFormatsSupport(messageParts);
-        if (formatCheck.hasUnsupportedFormats) {
+        let decision = entry.promptHook;
+        try {
+          decision ??= await runUserPromptSubmit(
+            config,
+            message,
+            undefined,
+            signal,
+          );
+        } catch (error) {
+          decision = signal.aborted
+            ? undefined
+            : { blockReason: getErrorMessage(error) };
+        }
+        if (decision && !signal.aborted) entry.promptHook = decision;
+        if (decision?.blockReason !== undefined) {
+          restoreMessages.pop();
+          handleUserPromptSubmitBlockedEvent(
+            { reason: decision.blockReason, originalPrompt: message },
+            timestamp + index,
+          );
+          continue;
+        }
+        if (signal.aborted) {
+          restoreMessages.push(...messages.slice(index + 1));
+          break;
+        }
+        if (decision?.additionalContext) {
+          messageParts.push(
+            createUserPromptSubmitContextPart(decision.additionalContext),
+          );
+        }
+        if (hasUnsupportedImageFormat(messageParts)) {
           sideEffects.push(() =>
             addItem(
               {
@@ -4263,13 +4183,14 @@ export const useLlmStream = (
       applyVisionBridgeIfNeeded,
       config,
       handleSlashCommand,
+      handleUserPromptSubmitBlockedEvent,
       onDebugMessage,
     ],
   );
 
   const resolveDrainedSteerMessages = useCallback(
     async (
-      messages: string[],
+      messages: QueuedMessage[],
       signal: AbortSignal,
     ): Promise<SteerInput | undefined> => {
       try {
@@ -4298,7 +4219,11 @@ export const useLlmStream = (
           },
         };
       } catch (error) {
-        midTurnRestoreRef?.current?.(messages);
+        midTurnRestoreRef?.current?.(
+          messages.filter(
+            (message) => message.promptHook?.blockReason === undefined,
+          ),
+        );
         onDebugMessage(
           `Failed to prepare steer input: ${getErrorMessage(error)}`,
         );
@@ -4336,6 +4261,7 @@ export const useLlmStream = (
         onRequestStarted?: () => void;
         steerInput?: SteerInput;
         submittedPrompt?: string;
+        promptHook?: UserPromptSubmitDecision;
         displayText?: string;
         humanInput?: HumanPromptInput;
         hasUnknownInput?: boolean;
@@ -4457,6 +4383,7 @@ export const useLlmStream = (
       // Set the flag to indicate we're now executing
       acquireSubmissionLease();
       const submissionGeneration = submissionLeaseGenerationRef.current;
+      const submissionSessionId = config.getSessionId();
 
       // loopDetectedRef now gates tool-call scheduling (see processLlmStream
       // events), so it must reflect only this turn's state. Reset it
@@ -4485,8 +4412,8 @@ export const useLlmStream = (
         canUndoLastLoggedUserMessageRef.current = false;
         turnSawContentEventRef.current = false;
         handledToolCallFingerprintsRef.current.clear();
-        duplicateProviderToolCallResponseIdsRef.current.clear();
-        pendingDuplicateToolResponsesRef.current = [];
+        duplicateProviderToolCallResponseIdsRef.current = new Set();
+        pendingSharedReplayIdsRef.current = new Set();
         immediateDuplicateToolResponsesRef.current = null;
         if (
           submitType !== SendMessageType.Retry &&
@@ -4611,6 +4538,7 @@ export const useLlmStream = (
         turnCancelledRef.current = false;
       }
 
+      const promptIdWasMinted = !prompt_id;
       if (!prompt_id) {
         prompt_id = config.getSessionId() + '########' + getPromptCount();
       }
@@ -4622,6 +4550,7 @@ export const useLlmStream = (
           submitType !== SendMessageType.Steer
         ) {
           activeInteractionOwnerRef.current = undefined;
+          activeTurnTimingOwnerRef.current = undefined;
         }
       }
 
@@ -4699,9 +4628,14 @@ export const useLlmStream = (
         // here on: what the transcript shows, what `turn.start` hears and
         // what workflow keywords are read from.
         const promptRewrite = preparedQuery.promptSubmitted?.rewritten;
-        const promptContext =
+        const promptHook =
+          promptRewrite === undefined ? metadata?.promptHook : undefined;
+        const modContext =
           preparedQuery.promptSubmitted?.context ??
           (modPrompt?.context?.length ? modPrompt.context : undefined);
+        const promptContext = promptHook?.additionalContext
+          ? [...(modContext ?? []), promptHook.additionalContext]
+          : modContext;
         const sentPrompt = promptRewrite?.display ?? submittedPrompt;
         const typedInput =
           promptRewrite === undefined || !metadata?.humanInput
@@ -4747,6 +4681,30 @@ export const useLlmStream = (
         if (mods && dispatchesSlashCommand && !(await modsStarted())) {
           releaseSubmissionLease();
           metadata?.onDeliveryFailed?.();
+          return;
+        }
+
+        const references = await prepareSessionReferences(queryToSend, {
+          promptId: prompt_id!,
+          type: submitType,
+          signal: abortSignal,
+          foreground:
+            !allowConcurrentBtwDuringResponse && !isDetachedToolContinuation,
+          steerInput: metadata?.steerInput,
+          getSteerInput: midTurnDrainRef ? drainSteerAtBoundary : undefined,
+        });
+        if (
+          abortSignal.aborted ||
+          inheritedToolContinuationOwner?.signal.aborted ||
+          config.getSessionId() !== submissionSessionId ||
+          workflowConfigRef.current !== config ||
+          (foregroundAbortController &&
+            submissionGeneration !== submissionLeaseGenerationRef.current)
+        ) {
+          await releaseUndeliveredGoalTurn(metadata?.userAdmission?.turnKey);
+          releaseSubmissionLease();
+          if (metadata?.onDeliveryFailed) metadata.onDeliveryFailed();
+          else references.steerInput?.restore();
           return;
         }
 
@@ -4844,8 +4802,7 @@ export const useLlmStream = (
           submitType === SendMessageType.Cron ||
           submitType === SendMessageType.Teammate
         ) {
-          const formatCheck = checkImageFormatsSupport(queryToSend);
-          if (formatCheck.hasUnsupportedFormats) {
+          if (hasUnsupportedImageFormat(queryToSend)) {
             addItem(
               {
                 type: MessageType.INFO,
@@ -4856,11 +4813,34 @@ export const useLlmStream = (
           }
         }
 
-        const finalQueryToSend = queryToSend;
+        const finalQueryToSend = references.parts;
         goalTerminalErrorRef.current = false;
         if (submitType !== SendMessageType.Goal) {
           lastPromptRef.current = finalQueryToSend;
           lastPromptErroredRef.current = false;
+        }
+
+        // Every top-level turn that mints a fresh prompt id advances the mint
+        // counter (promptCount) so the next minted id is unique. Notification,
+        // Goal and Retry mint ids too; without the increment their id is reused
+        // by the next user prompt, and the model-availability ledger (keyed on
+        // the prompt id) would let one turn's marks bind the other
+        // (R6-1/R7-1/R8-F1). They advance the counter only when they mint (a
+        // continuation reusing an existing id must not skip one). The mint
+        // counter is decoupled from the user-visible Prompts statistic
+        // (userPromptCount, advanced below for the historical prompt set: user
+        // query, cron, teammate), so background mints do not inflate /stats, the
+        // feedback threshold or the tip cadence (R8-F3).
+        if (
+          submitType === SendMessageType.UserQuery ||
+          submitType === SendMessageType.Cron ||
+          submitType === SendMessageType.Teammate ||
+          ((submitType === SendMessageType.Notification ||
+            submitType === SendMessageType.Goal ||
+            submitType === SendMessageType.Retry) &&
+            promptIdWasMinted)
+        ) {
+          startNewPrompt();
         }
 
         if (
@@ -4868,9 +4848,9 @@ export const useLlmStream = (
           submitType === SendMessageType.Cron ||
           submitType === SendMessageType.Teammate
         ) {
-          // trigger new prompt event for session stats in CLI
-          startNewPrompt();
-
+          // User-visible Prompts statistic: the historical prompt set (user
+          // query, cron, teammate) counts.
+          recordUserPrompt();
           // log user prompt event for telemetry, only text prompts for now
           if (typeof queryToSend === 'string') {
             logUserPrompt(
@@ -4957,10 +4937,13 @@ export const useLlmStream = (
               submitType === SendMessageType.Retry);
           const sendOptions = {
             type: submitType,
+            ...(promptHook ? { skipUserPromptSubmit: true as const } : {}),
             ...(workflowModeEligible ? { workflowModeEligible: true } : {}),
-            ...(startsModTurn
+            ...(startsModTurn || references.onPromptAdmitted
               ? {
                   onPromptAdmitted: () => {
+                    references.onPromptAdmitted?.();
+                    if (!startsModTurn) return;
                     // One the stream never left idle for ends first.
                     finishModTurn();
                     // Each tool round has its own controller; this one
@@ -4988,7 +4971,7 @@ export const useLlmStream = (
             notificationDisplayText: metadata?.notificationDisplayText,
             todoWorkChainId: metadata?.todoWorkChainId,
             modelOverride: modelOverrideRef.current,
-            steerInput: metadata?.steerInput,
+            steerInput: references.steerInput,
             ...(allowConcurrentBtwDuringResponse
               ? { isConcurrentSideQuery: true }
               : {}),
@@ -5023,11 +5006,7 @@ export const useLlmStream = (
                     }
                   },
                 }),
-            ...(!allowConcurrentBtwDuringResponse &&
-            !isDetachedToolContinuation &&
-            midTurnDrainRef
-              ? { getSteerInput: drainSteerAtBoundary }
-              : {}),
+            getSteerInput: references.getSteerInput,
           };
           if (submitType === SendMessageType.Goal && goalBinding) {
             try {
@@ -5060,34 +5039,34 @@ export const useLlmStream = (
                   }
                 : {}),
           };
-          const source = config.isUnifiedAgentLoopEnabled?.()
-            ? {
-                client: llmClient,
-                signal: providerSignal,
-                round: {
-                  parts: finalQueryToSend,
-                  promptId: prompt_id!,
-                  options: roundOptions,
-                },
-              }
-            : llmClient.sendMessageStream(
-                finalQueryToSend,
-                providerSignal,
-                prompt_id!,
-                roundOptions,
-              );
+          const source: SharedModelRound = {
+            client: llmClient,
+            signal: providerSignal,
+            round: {
+              parts: finalQueryToSend,
+              promptId: prompt_id!,
+              options: roundOptions,
+            },
+          };
           metadata?.onRequestStarted?.();
 
-          const processingResult = await processLlmStreamEvents(
-            source,
-            userMessageTimestamp,
-            processingSignal,
-            submitType,
-            turnAdmission,
-            prompt_id,
-            !allowConcurrentBtwDuringResponse,
-            toolContinuationOwner,
-          );
+          let processingResult: StreamProcessingResult;
+          try {
+            processingResult = await processLlmStreamEvents(
+              source,
+              userMessageTimestamp,
+              processingSignal,
+              submitType,
+              turnAdmission,
+              prompt_id,
+              !allowConcurrentBtwDuringResponse,
+              toolContinuationOwner,
+            );
+          } finally {
+            // The processor handed the batch its scheduler, or left without
+            // it: either way the loop call of a shared round ends.
+            void source.loop?.close();
+          }
           if (
             !goalBinding &&
             turnAdmission &&
@@ -5458,6 +5437,7 @@ export const useLlmStream = (
       onAuthError,
       config,
       startNewPrompt,
+      recordUserPrompt,
       getPromptCount,
       handleLoopDetectedEvent,
       clearRetryCountdown,
@@ -5475,6 +5455,7 @@ export const useLlmStream = (
       retainSubmissionActivity,
       setSubmissionInFlight,
       finishModTurn,
+      prepareSessionReferences,
     ],
   );
 
@@ -6292,7 +6273,7 @@ export const useLlmStream = (
           !processedMemoryToolsRef.current.has(t.request.callId),
       );
 
-      let llmTools = completedAndReadyToSubmitTools.filter(
+      const llmTools = completedAndReadyToSubmitTools.filter(
         (t) =>
           !t.request.isClientInitiated &&
           !historyCallIdsWithResponse.has(t.request.callId),
@@ -6336,44 +6317,6 @@ export const useLlmStream = (
       const interactionOwner = ownerToolCall
         ? liveOwnerForToolCall(ownerToolCall)
         : undefined;
-      const secondaryInteractionOwners = new Map<
-        NonNullable<ReturnType<typeof getActiveInteractionSpan>>,
-        string
-      >();
-      const secondaryTools = interactionOwner
-        ? llmTools.filter(
-            (toolCall) => ownerForToolCall(toolCall) !== interactionOwner,
-          )
-        : [];
-      for (const toolCall of secondaryTools) {
-        const secondaryOwner = ownerForToolCall(toolCall);
-        if (secondaryOwner && toolCall.request.prompt_id) {
-          secondaryInteractionOwners.set(
-            secondaryOwner,
-            toolCall.request.prompt_id,
-          );
-        }
-        if (
-          toolCall.status !== 'cancelled' &&
-          !toolCall.nativeAttemptsObserved &&
-          !countedByBatch(toolCall)
-        ) {
-          llmClient?.recordCompletedToolCall(
-            toolCall.request.name,
-            toolCall.request.args as Record<string, unknown>,
-          );
-        }
-        dualOutput?.emitToolResult(toolCall.request, toolCall.response);
-      }
-      if (secondaryTools.length > 0) {
-        const secondaryCallIds = new Set(
-          secondaryTools.map((toolCall) => toolCall.request.callId),
-        );
-        markToolsAsSubmitted([...secondaryCallIds]);
-        llmTools = llmTools.filter(
-          (toolCall) => !secondaryCallIds.has(toolCall.request.callId),
-        );
-      }
       for (const toolCall of completedAndReadyToSubmitTools) {
         interactionOwnersByToolCallIdRef.current.delete(
           toolCall.request.callId,
@@ -6381,11 +6324,6 @@ export const useLlmStream = (
         continuationOwnersByToolCallIdRef.current.delete(
           toolCall.request.callId,
         );
-      }
-      for (const [owner, ownerPromptId] of secondaryInteractionOwners) {
-        if (getActiveInteractionSpan(ownerPromptId) === owner) {
-          endInteractionSpan('cancelled', { promptId: ownerPromptId });
-        }
       }
       let promptId =
         ownerToolCall?.request.prompt_id ?? continuationOwner?.promptId;
@@ -6436,6 +6374,9 @@ export const useLlmStream = (
             continuationOwner.foregroundAbortController
         ) {
           abortControllerRef.current = null;
+        }
+        if (activeInteractionPromptIdRef.current === promptId) {
+          finishHeldTurnTiming(activeTurnTimingOwnerRef, promptId, status);
         }
         if (
           !promptId ||
@@ -6622,43 +6563,10 @@ export const useLlmStream = (
           processedMemoryToolsRef.current.add(t.request.callId),
         );
       }
-      const completedCallIds = new Set(
-        llmTools.map((toolCall) => toolCall.request.callId),
-      );
-      const secondaryCallIds = new Set(
-        secondaryTools.map((toolCall) => toolCall.request.callId),
-      );
-      const readyDuplicateBatches: PendingDuplicateToolResponses[] = [];
-      pendingDuplicateToolResponsesRef.current =
-        pendingDuplicateToolResponsesRef.current.filter((batch) => {
-          const isReady = [...batch.executableCallIds].some((callId) =>
-            completedCallIds.has(callId),
-          );
-          if (isReady) {
-            readyDuplicateBatches.push(batch);
-          }
-          const belongsToSecondaryOwner = [...batch.executableCallIds].some(
-            (callId) => secondaryCallIds.has(callId),
-          );
-          return !isReady && !belongsToSecondaryOwner;
-        });
-      const pendingDuplicateResponses = readyDuplicateBatches
-        .flatMap((batch) => batch.duplicateResponses)
-        .filter(
-          ({ request }) =>
-            !interactionOwner ||
-            !request.prompt_id ||
-            request.prompt_id === promptId,
-        );
-      const pendingDuplicatePromptId = readyDuplicateBatches[0]?.promptId;
-      if (!promptId && pendingDuplicatePromptId) {
-        promptId = pendingDuplicatePromptId;
-      }
-
       // The shared batch's results this continuation sends: its executed
-      // calls still in llmTools, and its replay answers. As on the current
-      // path, the replay answers go out only with an executed call: when
-      // history took them all, nothing is sent.
+      // calls still in llmTools, and its replay answers. The replay answers
+      // go out only with an executed call: when history took them all,
+      // nothing is sent.
       const unsentCallIds = new Set(
         completedAndReadyToSubmitTools
           .filter((toolCall) => !llmTools.includes(toolCall))
@@ -6687,11 +6595,7 @@ export const useLlmStream = (
         );
       }
 
-      if (
-        sharedResponses.length === 0 &&
-        unsharedTools.length === 0 &&
-        pendingDuplicateResponses.length === 0
-      ) {
+      if (sharedResponses.length === 0 && unsharedTools.length === 0) {
         if (!promptId && terminalPromptId) {
           promptId = terminalPromptId;
         }
@@ -6740,31 +6644,8 @@ export const useLlmStream = (
         });
         executableQueues.set(toolCall.request.callId, queue);
       }
-      const duplicateQueues = new Map<string, ReadyToolResponse[]>();
-      for (const duplicate of pendingDuplicateResponses) {
-        const queue = duplicateQueues.get(duplicate.request.callId) ?? [];
-        queue.push({
-          ...duplicate,
-          status: duplicate.response.error ? 'error' : 'success',
-        });
-        duplicateQueues.set(duplicate.request.callId, queue);
-      }
       const orderedResponses: ReadyToolResponse[] = [];
-      for (const batch of readyDuplicateBatches) {
-        for (const callId of batch.callOrder) {
-          const executable = executableQueues.get(callId)?.shift();
-          if (executable) {
-            orderedResponses.push(executable);
-            continue;
-          }
-          const duplicate = duplicateQueues.get(callId)?.shift();
-          if (duplicate) orderedResponses.push(duplicate);
-        }
-      }
       for (const queue of executableQueues.values()) {
-        orderedResponses.push(...queue);
-      }
-      for (const queue of duplicateQueues.values()) {
         orderedResponses.push(...queue);
       }
 
@@ -6826,7 +6707,10 @@ export const useLlmStream = (
         );
       });
 
-      if (continuationWasCancelled()) {
+      // Only a batch the shared loop awaits sends a next round. The loop
+      // abandons a batch only when its turn is cancelled, so the late results
+      // of one reach here without it and are paired as cancelled.
+      if (!shared || continuationWasCancelled()) {
         // This is the branch a cancelled tool batch actually takes: the
         // controller retained across tool execution feeds the continuation
         // owner's signal, so pressing Esc while tools run aborts it here
@@ -6864,19 +6748,14 @@ export const useLlmStream = (
         (tc) => tc.status === 'cancelled',
       );
 
-      // The shared batch's replay answers, like the duplicate responses,
-      // still go out.
+      // The shared batch's replay answers still go out.
       const llmToolCallIds = new Set(
         llmTools.map((toolCall) => toolCall.request.callId),
       );
       const sendsSharedReplayAnswers = sharedResponses.some(
         ({ callId }) => !llmToolCallIds.has(callId),
       );
-      if (
-        allToolsCancelled &&
-        pendingDuplicateResponses.length === 0 &&
-        !sendsSharedReplayAnswers
-      ) {
+      if (allToolsCancelled && !sendsSharedReplayAnswers) {
         if (llmClient) {
           // We need to manually add the function responses to the history
           // so the model knows the tools were cancelled.
@@ -6959,9 +6838,46 @@ export const useLlmStream = (
 
       markToolsAsSubmitted(callIdsToMarkAsSubmitted);
 
-      const terminatesTurn = llmTools.some(
-        (toolCall) => toolCall.response.terminateTurn === true,
-      );
+      const toolEndsTurn =
+        (shared !== undefined || toolGoalBinding !== undefined) &&
+        llmTools.some((toolCall) => toolCall.response.terminateTurn === true);
+      const quotaSwitchStopsTurn =
+        !toolEndsTurn && modelSwitchedFromQuotaErrorRef.current;
+      // Recheck capacity when the continuation would send. A slot can free
+      // up after the shared batch settled. Scheduler-owned calls can also
+      // be drained with the shared batch and report launches in their results.
+      const backgroundLaunchExhaustedCapacity =
+        !toolEndsTurn &&
+        !quotaSwitchStopsTurn &&
+        llmTools.some((toolCall) =>
+          sharedResultsByCallId.has(toolCall.request.callId)
+            ? shared?.backgroundLaunchCallIds.has(toolCall.request.callId) ===
+              true
+            : launchedBackgroundAgent(toolCall.request, toolCall.response),
+        ) &&
+        backgroundSlotsSpent(config);
+      const hookStopReason =
+        shared &&
+        !toolEndsTurn &&
+        !quotaSwitchStopsTurn &&
+        !backgroundLaunchExhaustedCapacity
+          ? llmTools.find(
+              (toolCall) => toolCall.response.hookStopReason !== undefined,
+            )?.response.hookStopReason
+          : undefined;
+      if (hookStopReason !== undefined) {
+        addItem(
+          {
+            type: 'info',
+            text: t('A hook stopped the turn: {{reason}}', {
+              reason: hookStopReason,
+            }),
+          },
+          Date.now(),
+        );
+      }
+      // A tool hook's stop ends the turn as a tool that ends it does.
+      const terminatesTurn = toolEndsTurn || hookStopReason !== undefined;
       if (terminatesTurn && toolGoalBinding) {
         llmClient.addHistory({ role: 'user', parts: responsesToSend });
         let goalFinishFailed = false;
@@ -7122,7 +7038,7 @@ export const useLlmStream = (
       // Don't continue if model was switched due to quota error. On the
       // shared loop the results answer the calls in history, as in a Goal
       // turn.
-      if (modelSwitchedFromQuotaErrorRef.current) {
+      if (quotaSwitchStopsTurn) {
         if (shared || toolGoalBinding) {
           llmClient?.addHistory({ role: 'user', parts: responsesToSend });
         }
@@ -7137,16 +7053,6 @@ export const useLlmStream = (
         return;
       }
 
-      // The shared batch noted the launches of the calls it executed; calls
-      // the scheduler ran alone, drained with it, are read from their
-      // results. The slots are checked now, as the continuation would wait.
-      const backgroundLaunchExhaustedCapacity =
-        llmTools.some((toolCall) =>
-          sharedResultsByCallId.has(toolCall.request.callId)
-            ? shared?.backgroundLaunchCallIds.has(toolCall.request.callId) ===
-              true
-            : launchedBackgroundAgent(toolCall.request, toolCall.response),
-        ) && backgroundSlotsSpent(config);
       if (backgroundLaunchExhaustedCapacity) {
         llmClient?.addHistory({ role: 'user', parts: responsesToSend });
         if (toolGoalBinding) {
@@ -7171,14 +7077,9 @@ export const useLlmStream = (
         continuationWasCancelled,
         toolGoalBinding,
         endToolInteraction,
-        releaseScheduler: shared?.releaseScheduler,
+        releaseScheduler: shared.releaseScheduler,
       };
-      // On the shared loop the turn that awaits the batch sends the next
-      // round.
-      if (!shared) {
-        await sendToolResultRoundRef.current(round);
-        return undefined;
-      }
+      // The turn that awaits the batch sends the next round.
       return () => sendToolResultRoundRef.current(round);
     },
     [
@@ -7477,6 +7378,7 @@ export const useLlmStream = (
       const toolGroupDisplay = mapTrackedToolCallsToDisplay(
         calls as TrackedToolCall[],
         config.getProjectRoot(),
+        config.getProjectMemoryOwner?.(),
       );
       toolGroupDisplay.batchId = batchId;
       addItem(toolGroupDisplay, Date.now());
@@ -7573,13 +7475,17 @@ export const useLlmStream = (
       let owner: SharedToolBatchResults['owner'] | undefined;
       let committedToolGroup: { batchId: string | undefined } | undefined;
       let nextRound: ToolResultRound | undefined;
+      const ranCallIds = new Set<string>();
+      let planModeEntryCallId: string | undefined;
+      let batchEnded = false;
+      const abandonment = new AbortController();
       let finishBatch!: () => void;
       const batchFinished = new Promise<void>((resolve) => {
         finishBatch = resolve;
       });
-      // The current path holds the scheduler through the next round's whole
-      // stream; this hold ends as the next round is about to be sent, since
-      // its calls need the scheduler, or as the completion step stops.
+      // The batch holds the scheduler until the next round is about to be
+      // sent, since its calls need the scheduler, or until the completion
+      // step stops.
       let releaseScheduler!: () => void;
       const schedulerHold = new Promise<void>((resolve) => {
         releaseScheduler = resolve;
@@ -7588,7 +7494,20 @@ export const useLlmStream = (
         scheduleToolCalls,
         batch.modelOverride,
         (calls) => {
+          if (batchEnded) return;
           settled = calls;
+          // Plan-mode entry skips its siblings. The fallback must also leave
+          // them uncounted if the loop ends before delivering their results.
+          if (planModeEntryCallId !== undefined) {
+            for (const { request, status } of calls) {
+              if (
+                status !== 'cancelled' &&
+                request.callId !== planModeEntryCallId
+              ) {
+                ranCallIds.add(request.callId);
+              }
+            }
+          }
           // As the scheduler's completion does: keep the turn off Idle
           // while the batch is finalized.
           setSubmissionInFlight(true);
@@ -7626,35 +7545,45 @@ export const useLlmStream = (
           return waitForModelStreamsIdle(batchFinished);
         },
         schedulerHold,
+        abandonment.signal,
       );
       const backgroundLaunchCallIds = new Set<string>();
-      // Replay answers the batch marks as sent but never sends, when it
-      // throws, must not count as answered.
-      const providerKeys = batch.calls.flatMap(({ providerCallId, callId }) =>
-        (providerCallId ?? callId) ? [providerCallId ?? callId] : [],
-      );
+      // Failed or abandoned batches roll back only their own replay answers.
+      const addedReplayIds = new Set<string>();
       const respondedBefore = new Set(
-        providerKeys.filter((key) =>
-          duplicateProviderToolCallResponseIdsRef.current.has(key),
-        ),
+        batch.calls
+          .map(({ providerCallId, callId }) => providerCallId ?? callId)
+          .filter((id) => batch.responded.has(id)),
       );
+      const clearUnsentReplays = () => {
+        for (const id of addedReplayIds) batch.responded.delete(id);
+      };
       let committed = false;
       try {
-        const result = await runToolBatch(batch.calls, {
-          config,
-          client: llmClient,
-          signal: batch.signal,
-          duplicates: {
+        // The batch of the round's loop call runs on this scheduler.
+        const result = await batch.loop
+          .runBatch({
+            executor: {
+              run: (requests, signal, hooks) => {
+                const boundary = findPlanModeEntryBatchBoundaryIndex(
+                  requests.map(({ name }) => name),
+                );
+                if (boundary !== undefined) {
+                  planModeEntryCallId = requests[boundary].callId;
+                }
+                return executor.run(requests, signal, hooks);
+              },
+            },
             handled: batch.handled,
-            responded: duplicateProviderToolCallResponseIdsRef.current,
-          },
-          executor,
-          // Esc keeps the results, which the TUI pairs into history.
-          keepCancelledResults: true,
-          // The TUI records only the results it sends, in its own session.
-          deferRecording: true,
-          host: {
-            onToolResult: ({ request, response, origin }) => {
+            responded: batch.responded,
+            onToolResult: ({ request, response, origin, status }) => {
+              if (origin === 'executed' && status !== 'cancelled') {
+                ranCallIds.add(request.callId);
+              }
+              if (origin === 'replayed' || origin === 'duplicate') {
+                const id = request.providerCallId ?? request.callId;
+                if (id && !respondedBefore.has(id)) addedReplayIds.add(id);
+              }
               if (origin !== 'executed') {
                 dualOutput?.emitToolResult(request, response);
               }
@@ -7673,8 +7602,64 @@ export const useLlmStream = (
                   backgroundSlotsSpent(config))
               );
             },
-          },
-        });
+          })
+          .finally(batch.releaseReplayReservations);
+        if (result.stop === 'cancelled' && !result.responses) {
+          clearUnsentReplays();
+        }
+        if (result.stop === 'cancelled' && settled.length === 0) {
+          batchEnded = true;
+          if (!result.responses) abandonment.abort();
+          let continuationOwner: ToolContinuationOwner | undefined;
+          let goalBinding: GoalTurnBinding | undefined;
+          for (const { callId, goalContext } of batch.calls) {
+            if (getToolBatchId(callId) !== batch.batchId) continue;
+            continuationOwner ??=
+              continuationOwnersByToolCallIdRef.current.get(callId);
+            if (goalContext && !goalBinding) {
+              const binding = goalTurnBindingsRef.current.get(
+                goalContext.turnId,
+              );
+              if (binding && sameGoalPermit(binding.permit, goalContext)) {
+                goalBinding = binding;
+              }
+            }
+            toolBatchIdByCallIdRef.current.delete(callId);
+            interactionOwnersByToolCallIdRef.current.delete(callId);
+            continuationOwnersByToolCallIdRef.current.delete(callId);
+          }
+          const stillOwned = [
+            ...continuationOwnersByToolCallIdRef.current.values(),
+          ];
+          const detached = continuationOwner?.detachedAbortController;
+          if (
+            detached &&
+            !stillOwned.some(
+              (owner) => owner.detachedAbortController === detached,
+            )
+          ) {
+            detachedToolContinuationAbortControllersRef.current.delete(
+              detached,
+            );
+          }
+          const foreground = continuationOwner?.foregroundAbortController;
+          if (
+            foreground &&
+            abortControllerRef.current === foreground &&
+            !stillOwned.some(
+              (owner) => owner.foregroundAbortController === foreground,
+            )
+          ) {
+            abortControllerRef.current = null;
+          }
+          if (goalBinding) {
+            await failClosedGoalTurn(
+              goalBinding,
+              'Goal tool continuation was cancelled',
+              { userCancelled: true },
+            );
+          }
+        }
         if (settled.length === 0 || !owner) return undefined;
         committed = true;
         // Through the ref: the batch may have waited on approvals or long
@@ -7685,7 +7670,7 @@ export const useLlmStream = (
           settled,
           {
             responses: result.responses ?? [],
-            ranCallIds: countedCallIds(settled),
+            ranCallIds,
             promptId: batch.promptId,
             owner,
             backgroundLaunchCallIds,
@@ -7696,22 +7681,16 @@ export const useLlmStream = (
       } catch (error) {
         debugLogger.error('Shared tool batch failed:', error);
         // The scheduler already settled the calls: complete them without
-        // the batch's results, as the current path would, so the tool group
-        // is kept and the turn goes on. The batch counted them already.
-        if (!committed) {
-          for (const key of providerKeys) {
-            if (!respondedBefore.has(key)) {
-              duplicateProviderToolCallResponseIdsRef.current.delete(key);
-            }
-          }
-        }
+        // the batch's results, so the tool group is kept and the turn goes
+        // on.
+        if (!committed) clearUnsentReplays();
         if (!committed && settled.length > 0 && owner) {
           try {
             nextRound = await commitCompletedToolBatchRef.current(
               settled,
               {
                 responses: [],
-                ranCallIds: countedCallIds(settled),
+                ranCallIds,
                 promptId: batch.promptId,
                 owner,
                 backgroundLaunchCallIds: new Set(),
@@ -7727,6 +7706,7 @@ export const useLlmStream = (
           }
         }
       } finally {
+        batchEnded = true;
         // A next round keeps the scheduler and the TUI's activity until it
         // is sent.
         if (!nextRound) {
@@ -7763,11 +7743,11 @@ export const useLlmStream = (
       setSubmissionInFlight,
       retainSubmissionActivity,
       config,
-      llmClient,
       dualOutput,
       getToolBatchId,
       addCompletedToolGroup,
       waitForModelStreamsIdle,
+      failClosedGoalTurn,
     ],
   );
 
@@ -7801,97 +7781,15 @@ export const useLlmStream = (
     pendingToolCallGroupDisplay,
   ]);
 
-  useEffect(() => {
-    const saveRestorableToolCalls = async () => {
-      if (!config.getFileCheckpointingEnabled()) {
-        return;
-      }
-      const restorableToolCalls = toolCalls.filter(
-        (toolCall) =>
-          EDIT_TOOL_NAMES.has(toolCall.request.name) &&
-          toolCall.status === 'awaiting_approval' &&
-          !toolCall.request.isClientInitiated,
-      );
-
-      if (restorableToolCalls.length > 0) {
-        const checkpointDir = storage.getProjectTempCheckpointsDir();
-
-        if (!checkpointDir) {
-          return;
-        }
-
-        try {
-          await fs.mkdir(checkpointDir, { recursive: true });
-        } catch (error) {
-          if (!isNodeError(error) || error.code !== 'EEXIST') {
-            onDebugMessage(
-              `Failed to create checkpoint directory: ${getErrorMessage(error)}`,
-            );
-            return;
-          }
-        }
-
-        for (const toolCall of restorableToolCalls) {
-          const filePath = (toolCall.request.args['file_path'] ??
-            toolCall.request.args['notebook_path']) as string;
-          if (!filePath) {
-            onDebugMessage(
-              `Skipping restorable tool call due to missing file_path: ${toolCall.request.name}`,
-            );
-            continue;
-          }
-
-          try {
-            const promptId = toolCall.request.prompt_id;
-            const timestamp = new Date()
-              .toISOString()
-              .replace(/:/g, '-')
-              .replace(/\./g, '_');
-            const toolName = toolCall.request.name;
-            const fileName = path.basename(filePath);
-            const toolCallWithSnapshotFileName = `${timestamp}-${fileName}-${toolName}.json`;
-            const clientHistory = llmClient?.getHistoryShallow();
-            // JSON.stringify drops the Symbol-keyed prompt identity, so
-            // persist it as a parallel array for /restore to re-mark against.
-            const promptIds = clientHistory?.map(
-              (content) => getApiHistoryPromptId(content) ?? null,
-            );
-            const toolCallWithSnapshotFilePath = path.join(
-              checkpointDir,
-              toolCallWithSnapshotFileName,
-            );
-
-            await fs.writeFile(
-              toolCallWithSnapshotFilePath,
-              JSON.stringify(
-                {
-                  history,
-                  clientHistory,
-                  ...(promptIds?.some(Boolean) ? { promptIds } : {}),
-                  toolCall: {
-                    callId: toolCall.request.callId,
-                    name: toolCall.request.name,
-                    args: toolCall.request.args,
-                  },
-                  promptId,
-                  filePath,
-                },
-                null,
-                2,
-              ),
-            );
-          } catch (error) {
-            onDebugMessage(
-              `Failed to create checkpoint for ${filePath}: ${getErrorMessage(
-                error,
-              )}. This may indicate a problem with file system permissions.`,
-            );
-          }
-        }
-      }
-    };
-    saveRestorableToolCalls();
-  }, [toolCalls, config, onDebugMessage, history, llmClient, storage]);
+  useRestorableToolCallCheckpoints({
+    toolCalls,
+    config,
+    storage,
+    llmClient,
+    historyRef,
+    editToolNames: EDIT_TOOL_NAMES,
+    onDebugMessage,
+  });
 
   // ─── Unified notification queue (cron + background agents) ──────
   const notificationQueueRef = useRef<QueuedNotification[]>([]);
@@ -8610,7 +8508,6 @@ export const useLlmStream = (
     pendingToolCalls: toolCalls,
     handleApprovalModeChange,
     activePtyId,
-    loopDetectionConfirmationRequest,
     streamingResponseLengthRef,
     isReceivingContent,
     /** True once the user cancels the current turn; reset when one starts. */

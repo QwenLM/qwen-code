@@ -10,7 +10,9 @@ import * as path from 'node:path';
 import { watch as watchFs, type FSWatcher } from 'chokidar';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getExtensionContextFileNames } from '@qwen-code/qwen-code-core/extension/context-files.js';
 import type { ExtensionMutationEvent } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { getWorkspaceExtensionsManifestPath } from '@qwen-code/qwen-code-core/extension/workspace-extension-manifest.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { ExtensionRefreshState } from './extension-refresh-state.js';
@@ -47,6 +49,7 @@ export class ExtensionFileWatcher {
   private watching = false;
   private watchGeneration = 0;
   private readonly storeStatePath: string;
+  private readonly workspaceManifestPath?: string;
   private generationPoller?: ReturnType<typeof setInterval>;
   private observedStoreGeneration?: number;
 
@@ -63,6 +66,12 @@ export class ExtensionFileWatcher {
         'extension-store',
         'state.json',
       );
+    const workspaceDir = this.config.getTargetDir?.();
+    if (workspaceDir) {
+      this.workspaceManifestPath = path.resolve(
+        getWorkspaceExtensionsManifestPath(workspaceDir),
+      );
+    }
     this.observedStoreGeneration = this.readStoreGeneration();
   }
 
@@ -149,6 +158,9 @@ export class ExtensionFileWatcher {
       roots.add(this.extensionsDir);
     }
     roots.add(this.storeStatePath);
+    if (this.workspaceManifestPath) {
+      roots.add(this.workspaceManifestPath);
+    }
     for (const extension of this.config.getActiveExtensions()) {
       if (extension.installMetadata?.type === 'link') {
         const rawSource = extension.installMetadata.source;
@@ -167,14 +179,7 @@ export class ExtensionFileWatcher {
       for (const filePath of extension.contextFiles) {
         files.add(path.resolve(filePath));
       }
-      const configured = extension.config.contextFileName;
-      const names =
-        configured === undefined
-          ? ['QWEN.md']
-          : Array.isArray(configured)
-            ? configured
-            : [configured];
-      for (const name of names) {
+      for (const name of getExtensionContextFileNames(extension)) {
         files.add(path.resolve(extension.path, name));
       }
       this.addManifestFileReference(
@@ -246,6 +251,12 @@ export class ExtensionFileWatcher {
         );
       }
       return false;
+    }
+    if (
+      this.workspaceManifestPath &&
+      changedPath === this.workspaceManifestPath
+    ) {
+      return 'stale';
     }
     if (this.staleFiles.has(changedPath)) {
       return 'stale';

@@ -38,7 +38,35 @@ export type TrajectoryEntry =
    * its counts sum into the previous round's. Reading the frame where it
    * arrived is what keeps each round's tokens on the round that spent them.
    */
-  | { kind: 'usage'; usage: DaemonTurnUsage };
+  | {
+      kind: 'usage';
+      usage: DaemonTurnUsage;
+      missingUsage?: 'input' | 'output' | 'both';
+    }
+  /**
+   * Turn-level coarse lifecycle phase timings (Managed Agent).
+   * Kept out of the block stream so ordinary transcript consumers ignore it.
+   */
+  | {
+      kind: 'turnPhase';
+      turnId?: string;
+      phaseTimings: TrajectoryTurnPhaseTimings;
+    };
+
+export type TrajectoryEnvironmentStatus = 'ready' | 'failed';
+
+/**
+ * Coarse turn-level phase timings derived from recorded lifecycle timestamps.
+ * Only recorded non-negative measurements appear here; missing fields mean
+ * "not recorded", never zero.
+ */
+export interface TrajectoryTurnPhaseTimings {
+  wallMs?: number;
+  dispatchWaitMs?: number;
+  environmentProvisionMs?: number;
+  environmentStartedAt?: number;
+  environmentStatus?: TrajectoryEnvironmentStatus;
+}
 
 /**
  * Recorded span of one row. Only values the daemon actually measured appear
@@ -54,6 +82,8 @@ export interface TrajectoryTiming {
   startedAt?: number;
   /** Requests only: dispatch to first user-visible content. */
   ttftMs?: number;
+  /** Requests only: request start to first user-visible content. */
+  firstVisibleOffsetMs?: number;
 }
 
 /** What a subagent spent, rolled up onto the tool call that spawned it. */
@@ -90,6 +120,7 @@ export interface TrajectoryRequestRow extends TrajectoryRowBase {
   model?: string;
   /** Folded from the round's assistant block; absent when none carried it. */
   usage?: DaemonTurnUsage;
+  missingUsage?: 'input' | 'output' | 'both';
   recordId?: string;
   executionId?: string;
   responseId?: string;
@@ -116,6 +147,15 @@ export interface TrajectoryToolRow extends TrajectoryRowBase {
   subagentSummary?: TrajectorySubagentSummary;
 }
 
+/** Coarse lifecycle phase span (e.g. Managed environment provisioning). */
+export interface TrajectoryPhaseRow extends TrajectoryRowBase {
+  kind: 'phase';
+  phase: 'environment';
+  status: TrajectoryEnvironmentStatus;
+  timing: Pick<TrajectoryTiming, 'durationMs'> & { startedAt: number };
+  turnId?: string;
+}
+
 /** Shell output, permission prompts, status markers — carried, not paired. */
 export interface TrajectoryOtherRow extends TrajectoryRowBase {
   kind: 'other';
@@ -127,6 +167,7 @@ export type TrajectoryRow =
   | TrajectoryRequestRow
   | TrajectoryMessageRow
   | TrajectoryToolRow
+  | TrajectoryPhaseRow
   | TrajectoryOtherRow;
 
 export interface TrajectoryTurn {
@@ -142,6 +183,8 @@ export interface TrajectoryTurn {
   requestMs: number;
   /** The window cut this turn's head off. */
   partial: boolean;
+  /** Coarse turn-level lifecycle phase timings, when recorded. */
+  phaseTimings?: TrajectoryTurnPhaseTimings;
 }
 
 export interface Trajectory {

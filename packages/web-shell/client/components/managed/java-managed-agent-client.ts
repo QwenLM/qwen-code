@@ -27,11 +27,17 @@ import type {
   ManagedToolResultResponse,
 } from './managed-tool-result-types';
 import type {
+  ManagedDeliverableArtifactPage,
+  ManagedDeliverableContentOptions,
+  ManagedDeliverableQueryRequest,
+} from './managed-deliverables-types';
+import type {
   ManagedSideQuery,
   ManagedSideQueryContext,
   ManagedSideQueryCreate,
   ManagedSideQueryPage,
 } from './managed-side-query-types';
+import { nextFrameBoundary, parseEventFrameFields } from './managed-sse-fields';
 
 type Schemas = components['schemas'];
 
@@ -64,6 +70,8 @@ export type JavaAgentSessionPage = Omit<
 export type JavaAgentEvent = Schemas['WebShellEvent'];
 
 export type JavaAgentResyncRequired = Schemas['WebShellResyncRequired'];
+
+export type JavaAgentTerminalTicket = Schemas['WebShellTerminalTicket'];
 
 const RESYNC_REQUIRED = 'agent.session.resync_required';
 
@@ -114,10 +122,11 @@ export class JavaManagedAgentHttpError extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
-    message: string,
+    readonly serverMessage: string | undefined,
     readonly requestId?: string,
+    readonly traceId?: string,
   ) {
-    super(message);
+    super(serverMessage || `Managed Agent request failed (${status})`);
     this.name = 'JavaManagedAgentHttpError';
   }
 }
@@ -152,6 +161,36 @@ export class JavaManagedAgentClient {
 
   getSession(sessionId: string, signal?: AbortSignal) {
     return this.post<JavaAgentSession>('/sessions/get', { sessionId }, signal);
+  }
+
+  terminalTicket(
+    sessionId: string,
+    terminalId: string,
+    signal?: AbortSignal,
+  ): Promise<JavaAgentTerminalTicket> {
+    return this.post(
+      '/sessions/terminal-ticket',
+      { sessionId, terminalId },
+      signal,
+    );
+  }
+
+  async runUserShell(
+    sessionId: string,
+    command: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.post('/sessions/shell', { sessionId, command }, signal);
+  }
+
+  terminalWebSocketUrl(sessionId: string, terminalId: string): string {
+    const url = new URL(
+      `${this.baseUrl}${API_PREFIX}/sessions/${encodeURIComponent(sessionId)}/terminal`,
+    );
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.searchParams.set('terminalId', terminalId);
+    url.searchParams.set('replay', '1');
+    return url.toString();
   }
 
   getRecovery(sessionId: string, signal?: AbortSignal) {
@@ -506,18 +545,30 @@ export class JavaManagedAgentClient {
     );
   }
 
-  getDiagnosticStatistics(sessionId: string, signal?: AbortSignal) {
+  getDiagnosticStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticStats']>(
       '/session-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }
 
-  getActivityStatistics(sessionId: string, signal?: AbortSignal) {
+  getActivityStatistics(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { includeChildren?: boolean },
+  ) {
     return this.post<Schemas['ManagedDiagnosticActivityStats']>(
       '/session-activity-stats/query',
-      { sessionId },
+      options?.includeChildren === true
+        ? { sessionId, includeChildren: true }
+        : { sessionId },
       signal,
     );
   }
@@ -552,12 +603,79 @@ export class JavaManagedAgentClient {
     );
   }
 
+  getComponentTimings(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['WebShellSessionComponentTimings']>(
+      '/session-component-timings/query',
+      { sessionId },
+      signal,
+    );
+  }
+
+  getTurnTimeline(sessionId: string, signal?: AbortSignal) {
+    return this.post<Schemas['ManagedTurnTimeline']>(
+      '/session-turn-timeline/query',
+      { sessionId },
+      signal,
+    );
+  }
+
   getSessionMcp(sessionId: string, signal?: AbortSignal) {
     return this.post<Schemas['PublicMcpCatalog']>(
       '/session-mcp/query',
       { sessionId },
       signal,
     );
+  }
+
+  async getSessionHooks(sessionId: string, signal?: AbortSignal) {
+    const headers = new Headers(await this.options.getHeaders?.());
+    headers.set('accept', 'application/json');
+    const response = await this.fetchImpl(
+      `${this.baseUrl}/v1/agents/sessions/${encodeURIComponent(sessionId)}/hook-catalog`,
+      {
+        method: 'GET',
+        headers,
+        credentials: this.credentials,
+        signal,
+        redirect: 'error',
+      },
+    );
+    if (!response.ok) throw await toHttpError(response);
+    return (await response.json()) as Schemas['PublicHookCatalog'];
+  }
+
+  /**
+   * The transport the client filesystem bridge drives: the WebShell API base
+   * plus a fetch that attaches the provider's auth headers (resolved per call
+   * so token refresh is honoured) and credentials. The bridge owns the
+   * register/SSE/response exchange; this only supplies the authenticated pipe.
+   */
+  clientFilesTransport(): {
+    baseUrl: string;
+    fetch: import('../../local-files/managed-client-files-bridge.js').ManagedFetch;
+  } {
+    return {
+      baseUrl: `${this.baseUrl}${API_PREFIX}`,
+      fetch: async (url, init) => {
+        const supplied = await this.options.getHeaders?.();
+        const headers = new Headers(supplied);
+        if (init?.headers) {
+          for (const [key, value] of Object.entries(init.headers)) {
+            headers.set(key, value);
+          }
+        }
+        if (!headers.has('content-type')) {
+          headers.set('content-type', 'application/json');
+        }
+        return this.fetchImpl(url, {
+          method: init?.method,
+          headers,
+          body: init?.body,
+          signal: init?.signal,
+          credentials: this.credentials,
+        });
+      },
+    };
   }
 
   listExtensionPackages(workspaceId: string, signal?: AbortSignal) {
@@ -889,12 +1007,93 @@ export class JavaManagedAgentClient {
     return this.post<ManagedArtifactPage>('/artifacts/query', request, signal);
   }
 
+  listWorkspaceArtifacts(
+    request: { workspaceId: string; cursor?: string; limit?: number },
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedArtifactPage>(
+      '/workspaces/artifacts/query',
+      request,
+      signal,
+    );
+  }
+
   getArtifact(sessionId: string, artifactId: string, signal?: AbortSignal) {
     return this.post<ManagedArtifactResponse>(
       '/artifacts/get',
       { sessionId, artifactId },
       signal,
     );
+  }
+
+  queryDeliverables(
+    request: ManagedDeliverableQueryRequest,
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedDeliverableArtifactPage>(
+      '/deliverables/query',
+      request,
+      signal,
+    );
+  }
+
+  async fetchDeliverableContent(
+    sessionId: string,
+    deliverableId: string,
+    options?: ManagedDeliverableContentOptions,
+  ): Promise<Blob> {
+    const maxBytes = options?.maxBytes ?? 32 * 1024 * 1024;
+    const headers = new Headers(await this.options.getHeaders?.());
+    headers.set('accept', 'application/octet-stream');
+    const path = `/v1/agents/sessions/${encodeURIComponent(sessionId)}/deliverables/${encodeURIComponent(deliverableId)}/content`;
+    const query =
+      options?.revision !== undefined
+        ? `?revision=${encodeURIComponent(String(options.revision))}`
+        : '';
+    const response = await this.fetchImpl(`${this.baseUrl}${path}${query}`, {
+      method: 'GET',
+      headers,
+      credentials: this.credentials,
+      signal: options?.signal,
+      redirect: 'error',
+    });
+    if (!response.ok) throw await toHttpError(response);
+    const contentLengthHeader = response.headers?.get?.('content-length');
+    if (contentLengthHeader != null) {
+      const contentLength = Number(contentLengthHeader);
+      if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+        await response.body?.cancel?.().catch(() => undefined);
+        throw createDeliverableSizeLimitError(maxBytes);
+      }
+    }
+    if (response.body && typeof response.body.getReader === 'function') {
+      const reader = response.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw createDeliverableSizeLimitError(maxBytes);
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const contentType =
+        response.headers?.get?.('content-type') || 'application/octet-stream';
+      return new Blob(chunks as BlobPart[], { type: contentType });
+    }
+    const blob = await response.blob();
+    if (blob.size > maxBytes) {
+      throw createDeliverableSizeLimitError(maxBytes);
+    }
+    return blob;
   }
 
   async readArtifactRange(
@@ -1362,36 +1561,6 @@ export class JavaManagedAgentClient {
   }
 }
 
-function nextFrameBoundary(
-  value: string,
-): { index: number; length: number } | undefined {
-  const match = /\r?\n\r?\n/.exec(value);
-  return match?.index === undefined
-    ? undefined
-    : { index: match.index, length: match[0].length };
-}
-
-function parseEventFrameFields(frame: string): {
-  data: string[];
-  id?: number;
-  name?: string;
-} {
-  const data: string[] = [];
-  let id: number | undefined;
-  let name: string | undefined;
-  for (const line of frame.split(/\r?\n/)) {
-    if (!line || line.startsWith(':')) continue;
-    const separator = line.indexOf(':');
-    const field = separator < 0 ? line : line.slice(0, separator);
-    const value =
-      separator < 0 ? '' : line.slice(separator + 1).replace(/^ /, '');
-    if (field === 'data') data.push(value);
-    if (field === 'id' && /^\d+$/.test(value)) id = Number(value);
-    if (field === 'event') name = value;
-  }
-  return { data, id, name };
-}
-
 function decodeEventFrame(
   frame: string,
 ): JavaAgentEvent | JavaAgentResyncRequired | undefined {
@@ -1421,8 +1590,9 @@ async function toHttpError(
   response: Response,
 ): Promise<JavaManagedAgentHttpError> {
   let code = `http_${response.status}`;
-  let message = `Managed Agent request failed (${response.status})`;
+  let message: string | undefined;
   let requestId = response.headers.get('x-request-id')?.trim() || undefined;
+  let traceId = response.headers.get('x-trace-id')?.trim() || undefined;
   try {
     const payload: unknown = await response.json();
     if (typeof payload === 'object' && payload !== null) {
@@ -1433,6 +1603,8 @@ async function toHttpError(
         if (typeof fields['message'] === 'string') message = fields['message'];
         if (typeof fields['request_id'] === 'string')
           requestId = fields['request_id'].trim() || undefined;
+        if (typeof fields['trace_id'] === 'string')
+          traceId = fields['trace_id'].trim() || undefined;
       }
     }
   } catch {
@@ -1443,5 +1615,14 @@ async function toHttpError(
     code,
     message,
     requestId,
+    traceId,
   );
+}
+
+function createDeliverableSizeLimitError(maxBytes: number): Error {
+  const error = new Error(
+    `Deliverable content exceeds size limit (${maxBytes} bytes).`,
+  );
+  error.name = 'DeliverableSizeLimitError';
+  return error;
 }

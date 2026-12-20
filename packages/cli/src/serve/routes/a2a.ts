@@ -56,6 +56,7 @@ import {
   A2A_CARD_DESCRIPTION,
   A2A_CARD_NAME,
   A2A_EXTENSION_DESCRIPTION,
+  A2ASessionError,
   a2aAgentCardForCaller,
   a2aCancelTask,
   a2aGetTask,
@@ -78,7 +79,7 @@ import type {
 import { createA2ASessionPort } from '../session-agents/a2a-sessions.js';
 import { getSessionAgentOrchestrator } from '../session-agents/orchestrator.js';
 import { requireTrustedWorkspaceRuntime } from '../workspace-route-runtime.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 const A2A_PATH = '/a2a/v1';
 const REQUEST_REFUSED = -32010;
@@ -540,6 +541,9 @@ function withoutInternalDetail(handler: A2ARequestHandler): A2ARequestHandler {
         writeStderrLine(
           `qwen serve: A2A ${name} failed: ${error instanceof Error ? error.message : String(error)}`,
         );
+        if (error instanceof A2ASessionError && error.kind === 'unavailable') {
+          fail({ kind: 'unavailable' });
+        }
         throw new Error('Internal error.');
       }
     };

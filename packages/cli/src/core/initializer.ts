@@ -4,13 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { Config } from '@qwen-code/qwen-code-core';
+import { IdeClient } from '@qwen-code/qwen-code-core/ide/ide-client.js';
+import { logIdeConnection } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
-  IdeClient,
   IdeConnectionEvent,
   IdeConnectionType,
-  logIdeConnection,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { type LoadedSettings } from '../config/settings.js';
 import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersScope.js';
 import { performInitialAuth } from './auth.js';
@@ -36,6 +36,7 @@ export interface InitializeAppOptions {
    */
   deferIdeConnection?: boolean;
   allowSubscriptionStartupFallback?: boolean;
+  allowUnlistedSubscriptionModel?: boolean;
 }
 
 /**
@@ -48,7 +49,9 @@ export interface InitializeAppOptions {
 export async function connectIdeForStartup(config: Config): Promise<void> {
   if (!config.getIdeMode()) return;
 
-  const ideClient = await IdeClient.getInstance();
+  const ideClient = await IdeClient.getInstance({
+    sandboxed: Boolean(config.getShellExecutionSandbox?.()),
+  });
   await ideClient.connect();
   logIdeConnection(config, new IdeConnectionEvent(IdeConnectionType.START));
 }
@@ -80,6 +83,8 @@ export async function initializeApp(
     config,
     authType,
     subscriptionFallbackModel,
+    options.allowUnlistedSubscriptionModel &&
+      Boolean(settings.merged.model?.name),
   );
   const inactiveSubscription =
     authType === AuthType.QWEN_SUBSCRIPTION && !config.getAuthType();

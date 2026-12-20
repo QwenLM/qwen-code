@@ -3,9 +3,16 @@ import type { DaemonClient, DaemonEvent } from '@qwen-code/sdk/daemon';
 import { useSessionCatalogQueries } from '../../session-catalog/session-catalog-hooks';
 import {
   getSessionCatalogStore,
+  getSessionCatalogQueryKey,
   type SessionCatalogQuery,
 } from '../../session-catalog/session-catalog-store';
 import type { ActivityEntry } from './activity-model';
+import type { SessionSort } from './SessionSortMenu';
+import {
+  ActivityPreviewTooLargeError,
+  isTranscriptTooLargeError,
+} from './activity-preview';
+import { useClosedActivityAttention } from './use-closed-activity-attention';
 
 const EMPTY_QUERIES: SessionCatalogQuery[] = [];
 
@@ -69,6 +76,9 @@ interface ActivityCatalogOptions {
   enabled: boolean;
   open: boolean;
   liveStateEnabled: boolean;
+  sortBy?: SessionSort;
+  groupByParent?: boolean;
+  sourceType?: string;
   currentKey?: string;
   onArchivedCurrent: (entry: ActivityEntry) => void;
 }
@@ -79,27 +89,39 @@ export function useActivityCatalog({
   enabled,
   open,
   liveStateEnabled,
+  sortBy,
+  groupByParent,
+  sourceType,
   currentKey,
   onArchivedCurrent,
 }: ActivityCatalogOptions) {
   const store = useMemo(() => getSessionCatalogStore(client), [client]);
-  const scope = JSON.stringify([...workspaceCwds].sort());
+  const workspaceScope = JSON.stringify([...workspaceCwds].sort());
+  const scope = JSON.stringify([
+    workspaceScope,
+    sortBy,
+    groupByParent,
+    sourceType,
+  ]);
   const owner = useMemo(() => ({ client, scope }), [client, scope]);
   const latest = useRef({ owner, currentKey, onArchivedCurrent });
   latest.current = { owner, currentKey, onArchivedCurrent };
   const initialQueries = useMemo<SessionCatalogQuery[]>(
     () =>
-      (JSON.parse(scope) as string[]).map((workspaceCwd) => ({
+      (JSON.parse(workspaceScope) as string[]).map((workspaceCwd) => ({
         routeKind: 'qualified',
         workspaceCwd,
         options: {
           archiveState: 'active',
+          ...(sortBy ? { sortBy } : {}),
+          ...(groupByParent ? { groupByParent: true } : {}),
+          ...(sourceType ? { sourceType } : {}),
           view: 'organized',
           group: 'all',
           pageSize: 100,
         },
       })),
-    [scope],
+    [workspaceScope, sortBy, groupByParent, sourceType],
   );
   const [pages, setPages] = useState<{
     client: DaemonClient;
@@ -114,18 +136,60 @@ export function useActivityCatalog({
     () => [...initialQueries, ...extraQueries],
     [initialQueries, extraQueries],
   );
+  const pollQueries = useCallback(
+    (_query: SessionCatalogQuery, index: number) =>
+      index < initialQueries.length,
+    [initialQueries.length],
+  );
+  const queriesActive = enabled && open;
+  const wasActive = useRef(false);
   const snapshots = useSessionCatalogQueries(
     client,
-    enabled ? queries : EMPTY_QUERIES,
+    queriesActive ? queries : EMPTY_QUERIES,
     {
-      enabled,
-      autoLoad: enabled,
-      ...(!liveStateEnabled && enabled ? { pollIntervalMs: 30_000 } : {}),
+      enabled: queriesActive,
+      autoLoad: queriesActive,
+      ...(!liveStateEnabled && queriesActive
+        ? { pollIntervalMs: 30_000, pollQueries }
+        : {}),
     },
   );
+  // Opening Activity must reconcile its roots now. While closed the
+  // subscriptions are released and the store evicts the entries, so a workspace
+  // whose catalog failed loses its error snapshot; re-subscribing only asks the
+  // live-state loop to stage a page this caller has never read, which can leave
+  // the panel on "Checking conversations…" with no failure notice and no Retry.
+  // Reuse the loop's own stage/commit pair so rows land through the identical
+  // merge path, and declare this after the subscription hook so the roots are
+  // already subscribed when the stage runs. Only live-state daemons need it:
+  // a legacy daemon reads through the store's own background path, and staging
+  // there would re-read the closed-Activity compatibility root a second time.
+  useEffect(() => {
+    if (liveStateEnabled && queriesActive && !wasActive.current) {
+      const byCwd = new Map<string, string[]>();
+      for (const query of initialQueries) {
+        // Only roots the store actually lost need this. A root the
+        // closed-Activity compatibility subscription already read shares this
+        // exact query key, and re-reading it would double that workspace's
+        // catalog request for no new information.
+        const snapshot = store.getSnapshot(query);
+        if (snapshot.page || snapshot.error) continue;
+        const keys = byCwd.get(query.workspaceCwd) ?? [];
+        keys.push(getSessionCatalogQueryKey(query));
+        byCwd.set(query.workspaceCwd, keys);
+      }
+      for (const [cwd, onlyKeys] of byCwd) {
+        void store
+          .stageWorkspaceRefresh(cwd, { onlyKeys })
+          .then((staged) => store.commitWorkspaceRefresh(staged))
+          .catch(() => undefined);
+      }
+    }
+    wasActive.current = queriesActive;
+  }, [initialQueries, liveStateEnabled, queriesActive, store]);
   useEffect(() => {
     const reachable: SessionCatalogQuery[] = [];
-    if (enabled && open) {
+    if (queriesActive) {
       for (const root of initialQueries) {
         let query = root;
         const visited = new Set<string>();
@@ -148,18 +212,17 @@ export function useActivityCatalog({
       setPages({ client, scope, queries: reachable });
   }, [
     client,
-    enabled,
     extraQueries,
     initialQueries,
-    open,
     queries,
+    queriesActive,
     scope,
     snapshots,
   ]);
 
   const entries = useMemo(() => {
     const byKey = new Map<string, ActivityEntry>();
-    if (!enabled) return [];
+    if (!queriesActive) return [];
     snapshots.forEach((snapshot, index) => {
       const cwd = queries[index]?.workspaceCwd;
       if (!cwd) return;
@@ -180,8 +243,16 @@ export function useActivityCatalog({
       }
     });
     return [...byKey.values()];
-  }, [enabled, queries, snapshots]);
+  }, [queries, queriesActive, snapshots]);
 
+  const attentionFallbackSessions = useClosedActivityAttention({
+    client,
+    workspaceCwds,
+    activityEnabled: enabled,
+    activityOpen: open,
+    liveStateEnabled,
+    sortBy,
+  });
   const mutateArchive = useCallback(
     async (items: ActivityEntry[], undo: boolean) => {
       const attachedKey = latest.current.currentKey;
@@ -250,6 +321,12 @@ export function useActivityCatalog({
         if (page.partial || page.replayError)
           throw new Error('Session preview is temporarily unavailable.');
         return activityPreview(page.events);
+      } catch (error) {
+        // A size cap is static and the transcript is append-only, so a retry
+        // cannot succeed while the file stays over the limit.
+        if (isTranscriptTooLargeError(error))
+          throw new ActivityPreviewTooLargeError();
+        throw error;
       } finally {
         const next = previewQueue.waiting.shift();
         if (next) next();
@@ -260,28 +337,42 @@ export function useActivityCatalog({
   );
   const retry = useCallback(() => {
     setPages({ client, scope, queries: [] });
-    for (const query of initialQueries)
-      void store.refresh(query, { interactive: true }).catch(() => undefined);
-  }, [client, initialQueries, scope, store]);
+    queries.forEach((query, index) => {
+      const snapshot = snapshots[index];
+      if (
+        index < initialQueries.length ||
+        snapshot?.error ||
+        snapshot?.page?.truncated ||
+        snapshot?.page?.liveMergeFailed
+      )
+        void store.refresh(query, { interactive: true }).catch(() => undefined);
+    });
+  }, [client, initialQueries.length, queries, scope, snapshots, store]);
   const loading =
-    enabled && snapshots.some((snapshot) => !snapshot.page && !snapshot.error);
-  const unavailable = snapshots.some(
-    (snapshot) =>
-      Boolean(snapshot.error) ||
-      snapshot.page?.truncated ||
-      snapshot.page?.liveMergeFailed,
-  );
-  const hasMore = snapshots.some(
-    (snapshot, index) =>
-      snapshot.page?.nextCursor &&
-      !queries.some(
-        (query) =>
-          query.workspaceCwd === queries[index]?.workspaceCwd &&
-          query.options.cursor === snapshot.page?.nextCursor,
-      ),
-  );
+    queriesActive &&
+    snapshots.some((snapshot) => !snapshot.page && !snapshot.error);
+  const unavailable =
+    queriesActive &&
+    snapshots.some(
+      (snapshot) =>
+        Boolean(snapshot.error) ||
+        snapshot.page?.truncated ||
+        snapshot.page?.liveMergeFailed,
+    );
+  const hasMore =
+    queriesActive &&
+    snapshots.some(
+      (snapshot, index) =>
+        snapshot.page?.nextCursor &&
+        !queries.some(
+          (query) =>
+            query.workspaceCwd === queries[index]?.workspaceCwd &&
+            query.options.cursor === snapshot.page?.nextCursor,
+        ),
+    );
   return {
     entries,
+    attentionFallbackSessions,
     loading,
     unavailable,
     hasMore,
