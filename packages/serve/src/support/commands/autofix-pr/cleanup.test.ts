@@ -65,6 +65,7 @@ import {
 
 describe('runCleanup (real git)', () => {
   let repo: string;
+  let testQwenDir: string;
   let headSha: string;
   let savedCwd: string;
   let savedSession: string | undefined;
@@ -77,6 +78,9 @@ describe('runCleanup (real git)', () => {
     JSON.parse(stdout.mock.calls.at(-1)![0]) as Record<string, unknown>;
 
   beforeEach(() => {
+    testQwenDir = mkdtempSync(join(tmpdir(), 'autofix-cleanup-qwen-'));
+    vi.stubEnv('QWEN_HOME', testQwenDir);
+    vi.stubEnv('QWEN_AUTOFIX_ANCHOR_DIR', join(testQwenDir, 'anchors'));
     repo = realpathSync(mkdtempSync(join(tmpdir(), 'autofix-cleanup-')));
     run(repo, 'init', '-q', '-b', 'main');
     run(repo, 'config', 'user.email', 't@example.com');
@@ -127,6 +131,8 @@ describe('runCleanup (real git)', () => {
     else process.env['QWEN_CODE_SESSION_ID'] = savedSession;
     if (savedServe === undefined) delete process.env['QWEN_CODE_SERVE'];
     else process.env['QWEN_CODE_SERVE'] = savedServe;
+    vi.unstubAllEnvs();
+    rmSync(testQwenDir, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
   });
 
