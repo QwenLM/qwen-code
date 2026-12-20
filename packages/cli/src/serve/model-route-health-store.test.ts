@@ -7,7 +7,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   resolveModelRouteKey,
   type ModelRouteHealthEvent,
@@ -304,7 +304,21 @@ describe('ModelRouteHealthBaselineStore', () => {
       }
     }
 
-    const serialized = store.serializeBounded(now);
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    let serialized: string;
+    try {
+      serialized = store.serializeBounded(now);
+      // Bounded TTFT downsampling (<= 5 full encodes) + 1 empty envelope +
+      // linear per-route sizing (at most kept + 1 routes) + 1 final encode —
+      // never quadratic per-pop full re-serialization.
+      const totalJsonStringifyBytes = stringifySpy.mock.results.reduce(
+        (sum, r) => sum + (typeof r.value === 'string' ? r.value.length : 0),
+        0,
+      );
+      expect(totalJsonStringifyBytes).toBeLessThan(8 * 1024 * 1024);
+    } finally {
+      stringifySpy.mockRestore();
+    }
     expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThanOrEqual(
       MAX_BASELINE_FILE_BYTES,
     );
@@ -398,6 +412,88 @@ describe('ModelRouteHealthBaselineStore', () => {
         1,
       );
       reloaded.dispose();
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('persists subsequent batches after an earlier completed save (both explicit flush and debounced timer)', async () => {
+    const dir = await makeTempDir();
+    const filePath = defaultModelRouteHealthBaselinePath(dir);
+    let now = 1_700_000_000_000;
+    const store = new ModelRouteHealthBaselineStore({
+      filePath,
+      now: () => now,
+      debounceMs: 20,
+    });
+    try {
+      // Round 1 via explicit flush
+      store.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: 'openai/multi-save',
+          modelId: 'multi-save',
+          timestamp: now,
+          outputTokens: 60,
+        }),
+        now,
+      );
+      await store.flush();
+
+      const afterFirst = new ModelRouteHealthBaselineStore({
+        filePath,
+        now: () => now,
+      });
+      expect(
+        afterFirst.summarizeRoute('openai/multi-save', now)?.requests,
+      ).toBe(1);
+      afterFirst.dispose();
+
+      // Round 2 via explicit flush after Round 1 settled
+      now += 1_000;
+      store.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: 'openai/multi-save',
+          modelId: 'multi-save',
+          timestamp: now,
+          outputTokens: 60,
+        }),
+        now,
+      );
+      await store.flush();
+
+      const afterSecond = new ModelRouteHealthBaselineStore({
+        filePath,
+        now: () => now,
+      });
+      expect(
+        afterSecond.summarizeRoute('openai/multi-save', now)?.requests,
+      ).toBe(2);
+      afterSecond.dispose();
+
+      // Round 3 via debounced timer without explicit flush
+      now += 1_000;
+      store.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: 'openai/multi-save',
+          modelId: 'multi-save',
+          timestamp: now,
+          outputTokens: 60,
+        }),
+        now,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 80));
+
+      const afterThird = new ModelRouteHealthBaselineStore({
+        filePath,
+        now: () => now,
+      });
+      expect(
+        afterThird.summarizeRoute('openai/multi-save', now)?.requests,
+      ).toBe(3);
+      afterThird.dispose();
     } finally {
       store.dispose();
     }

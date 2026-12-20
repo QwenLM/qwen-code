@@ -760,12 +760,13 @@ export class ModelRouteHealthBaselineStore {
       }
     })();
 
-    this.inFlightSave = run.finally(() => {
-      if (this.inFlightSave === run) {
+    const tracked: Promise<void> = run.finally(() => {
+      if (this.inFlightSave === tracked) {
         this.inFlightSave = undefined;
       }
     });
-    return this.inFlightSave;
+    this.inFlightSave = tracked;
+    return tracked;
   }
 
   serializeBounded(currentNow: number): string {
@@ -810,15 +811,21 @@ export class ModelRouteHealthBaselineStore {
       }
     }
 
-    while (
-      sortedRoutes.length > 0 &&
-      Buffer.byteLength(serialized, 'utf8') > MAX_BASELINE_FILE_BYTES
-    ) {
-      sortedRoutes.pop();
-      serialized = encode(sortedRoutes);
+    const emptyPayload = encode([]);
+    let totalBytes = Buffer.byteLength(emptyPayload, 'utf8');
+    const kept: BaselineRouteRecord[] = [];
+    for (const route of sortedRoutes) {
+      const entryBytes =
+        Buffer.byteLength(JSON.stringify(route), 'utf8') +
+        (kept.length > 0 ? 1 : 0);
+      if (totalBytes + entryBytes > MAX_BASELINE_FILE_BYTES) {
+        break;
+      }
+      kept.push(route);
+      totalBytes += entryBytes;
     }
 
-    return serialized;
+    return kept.length === 0 ? emptyPayload : encode(kept);
   }
 
   private pruneRecord(record: BaselineRouteRecord, currentNow: number): void {

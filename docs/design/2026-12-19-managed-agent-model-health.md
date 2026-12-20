@@ -49,7 +49,7 @@ Queries are encapsulated in a dedicated `persistence` class (`ManagedModelHealth
   - `r.tenant_id = ?`
   - `s.workspace_id IS NULL OR EXISTS (SELECT 1 FROM ma_workspace_access wa WHERE wa.tenant_id = s.tenant_id AND wa.workspace_id = s.workspace_id AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR', 'OWNER'))`
   - `s.owner_only = 0 OR COALESCE(s.owner_actor_key, s.creator_actor_key) = ?`
-- Results are ordered by `COALESCE(r.settled_at, r.gmt_create) DESC, s.session_id DESC` with a strict `LIMIT 64` scan cap to bound query latency and memory.
+- Results are ordered by `COALESCE(r.settled_at, r.gmt_create) DESC, s.session_id DESC` with `LIMIT 64`. This bounds the returned row count and application-level JSON decoding to at most 64 sessions; because existing indexes do not cover `COALESCE(r.settled_at, r.gmt_create)` ordering directly, MySQL still scans and sorts eligible candidate rows for the tenant before taking the top 64.
 - Corrupt digests, malformed JSON, or schema-invalid payloads (validated via `ManagedModelDiagnostics.requireBody`) are logged and skipped individually without failing the request.
 
 ### 3.3 Aggregation & Health Classification Semantics
@@ -61,7 +61,7 @@ Queries are encapsulated in a dedicated `persistence` class (`ManagedModelHealth
 - **Windows**:
   - Live window: `windowMs = 900_000` (15 minutes).
   - Active sessions window: `activeSessionWindowMs = 300_000` (5 minutes); counts distinct `sessionId` whose latest `main` sample falls on that `modelId` within the active window.
-  - Historical baseline window: `24h` (`86_400_000 ms`) synthesized from 24h recent samples and/or cumulative `models[]` buckets of sessions observed within 24h.
+  - Historical baseline window: `24h` (`86_400_000 ms`) computed strictly per model from timestamped `recent[]` samples falling inside `[nowMs - 24h, nowMs + 60s]`, so switching models in a long-lived session never drags older (>24h) models back into the 24h baseline or refreshes their `updatedAt`.
 - **Metrics**:
   - `outputTokensPerSec` (1 decimal): `sum(outputTokens) / (sum(effectiveDurationMs) / 1000)` over successful samples with `outputTokens > 0`, where `effectiveDurationMs = ttftMs + generationMs` when both are present and sum > 0, falling back to `durationMs > 0`.
   - `generationTokensPerSec` (1 decimal): `sum(outputTokens) / (sum(generationMs) / 1000)` over successful samples with `outputTokens > 0 && generationMs > 0`.
@@ -69,7 +69,7 @@ Queries are encapsulated in a dedicated `persistence` class (`ManagedModelHealth
   - `ttftP95Ms` (rounded integer ms): nearest-rank percentile (`ceil(0.95 * n) - 1`).
   - `errorRate` (3 decimals, 0..1): `errors / requests`.
   - `retryRate` (3 decimals, 0..1): `retries / requests` where `backoffRetryOrdinal > 0` counts as a retry.
-  - `cacheReadRate` (3 decimals, 0..1): aggregated `cached / prompt` from `models[].metrics.tokens` across sessions contributing live samples (only when `prompt > 0`).
+  - `cacheReadRate` (3 decimals, 0..1): aggregated `cached / prompt` from `models[].metrics.tokens` across sessions contributing samples in the respective window, only when `usageKnown.prompt > 0 && usageKnown.cached == usageKnown.prompt && prompt > 0` (matching Web Shell's `bucketCacheKnown` rule so unreported cache counts are omitted rather than misreported as `0%`, while measured zero-cache responses still return `0.0`).
   - `lastError`: display-safe closed-set mapping from `statusCode` / `failureKind` (`authentication_failed`, `payment_required`, `permission_denied`, `not_found`, `rate_limited`, `timeout`, `service_unavailable`, `server_error`, `invalid_request`, `network_error`, `unknown`), never exposing raw error message bodies.
 - **Status Classification** (strict precedence):
   1. `unknown`: `requests === 0` (even when `baseline` is present — historical baselines never synthesize a live green status).
@@ -101,7 +101,8 @@ Both return `Cache-Control: no-store, private` and are passive persisted reads t
 
 - **Capability Parity Registration**: `Capability.MODEL_HEALTH` is registered in `packages/cli/src/serve/capability-parity.ts` under `MANAGED_ONLY_NOT_A_GAP` because the local daemon already serves `GET/POST /daemon/model-health`.
 - **Stale Cumulative Cache Read Rate**: `hosted_session_statistics` tracks `prompt`/`cached` tokens on session-level `models[]` buckets rather than per-recent-sample records, so `cacheReadRate` reflects cumulative tokens of sessions active in the live window (and is omitted when `requests === 0`).
-- **Scan Cap Trade-Off**: Capping SQL scans at 64 most recently settled visible sessions prevents full-table scans while covering active multi-session workloads; idle historical sessions beyond the 64 most recent are excluded from the 24h baseline.
+- **Returned-Row Cap Trade-Off**: `LIMIT 64` caps the returned rows and application-layer JSON decoding to the 64 most recently settled visible sessions (idle historical sessions beyond the top 64 are excluded from the 24h baseline), while database-side sorting over `COALESCE(r.settled_at, r.gmt_create)` still scans eligible candidate rows for the tenant until a dedicated ordering index is added.
+- **Host Enablement**: In unified Web Shell (`App.tsx`), `ModelHealthEnabledContext` follows the user's `ui.showModelHealth` preference across both Daemon and Managed modes while local Daemon `/daemon/model-health` polling remains gated by `!managedMode`; standalone hosts (`ManagedAgentWebShell`) opt in explicitly via `showModelHealth={true}` (default `false`).
 
 ## 5. Acceptance Criteria
 

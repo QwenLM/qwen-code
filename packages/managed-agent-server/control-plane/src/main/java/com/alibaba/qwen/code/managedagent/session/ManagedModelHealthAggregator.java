@@ -65,7 +65,6 @@ public final class ManagedModelHealthAggregator {
         long maxAcceptedAt = nowMs + MAX_CLOCK_SKEW_MS;
 
         Map<String, RecentSample> dedupedRecent = new LinkedHashMap<>();
-        Map<String, ModelBucketAccumulator> buckets = new LinkedHashMap<>();
         Map<String, Map<String, TokenCounts>> sessionModelTokens = new HashMap<>();
         Map<String, LatestSessionSample> latestMainBySession = new HashMap<>();
 
@@ -77,9 +76,7 @@ public final class ManagedModelHealthAggregator {
                 collectProjection(
                         projection,
                         maxAcceptedAt,
-                        baselineCutoff,
                         dedupedRecent,
-                        buckets,
                         sessionModelTokens,
                         latestMainBySession);
             }
@@ -88,6 +85,7 @@ public final class ManagedModelHealthAggregator {
         Map<String, List<RecentSample>> windowSamplesByModel = new LinkedHashMap<>();
         Map<String, List<RecentSample>> baselineSamplesByModel = new LinkedHashMap<>();
         Map<String, Set<String>> windowSessionsByModel = new HashMap<>();
+        Map<String, Set<String>> baselineSessionsByModel = new HashMap<>();
         for (RecentSample sample : dedupedRecent.values()) {
             if (sample.at() > maxAcceptedAt) {
                 continue;
@@ -101,6 +99,10 @@ public final class ManagedModelHealthAggregator {
             }
             if (sample.at() >= baselineCutoff) {
                 baselineSamplesByModel.computeIfAbsent(sample.modelId(), key -> new ArrayList<>()).add(sample);
+                if (sample.sessionId() != null && !sample.sessionId().isBlank()) {
+                    baselineSessionsByModel.computeIfAbsent(sample.modelId(), key -> new HashSet<>())
+                            .add(sample.sessionId());
+                }
             }
         }
 
@@ -116,25 +118,27 @@ public final class ManagedModelHealthAggregator {
         Set<String> allModels = new HashSet<>();
         allModels.addAll(windowSamplesByModel.keySet());
         allModels.addAll(baselineSamplesByModel.keySet());
-        allModels.addAll(buckets.keySet());
         allModels.addAll(activeSessionsByModel.keySet());
 
         List<ModelRouteHealth> routes = new ArrayList<>(allModels.size());
         for (String modelId : allModels) {
             List<RecentSample> windowSamples = windowSamplesByModel.getOrDefault(modelId, List.of());
             List<RecentSample> baselineSamples = baselineSamplesByModel.getOrDefault(modelId, List.of());
-            ModelBucketAccumulator bucket = buckets.get(modelId);
-            Double liveCacheReadRate = computeLiveCacheReadRate(
+            Double liveCacheReadRate = computeCacheReadRate(
                     modelId,
                     windowSessionsByModel.getOrDefault(modelId, Set.of()),
+                    sessionModelTokens);
+            Double baselineCacheReadRate = computeCacheReadRate(
+                    modelId,
+                    baselineSessionsByModel.getOrDefault(modelId, Set.of()),
                     sessionModelTokens);
             int activeSessions = activeSessionsByModel.getOrDefault(modelId, Set.of()).size();
             ModelRouteHealth route = buildRoute(
                     modelId,
                     windowSamples,
                     baselineSamples,
-                    bucket,
                     liveCacheReadRate,
+                    baselineCacheReadRate,
                     activeSessions,
                     nowMs);
             if (route != null) {
@@ -154,15 +158,10 @@ public final class ManagedModelHealthAggregator {
     private static void collectProjection(
             SessionStatisticsProjection projection,
             long maxAcceptedAt,
-            long baselineCutoff,
             Map<String, RecentSample> dedupedRecent,
-            Map<String, ModelBucketAccumulator> buckets,
             Map<String, Map<String, TokenCounts>> sessionModelTokens,
             Map<String, LatestSessionSample> latestMainBySession) {
         JsonNode stats = projection.statistics();
-        long observedAt = readNonNegativeLong(stats.get("observedAt"),
-                projection.settledAt() == null ? 0L : projection.settledAt());
-        boolean withinBaselineSession = observedAt >= baselineCutoff && observedAt <= maxAcceptedAt;
         String sessionId = projection.sessionId();
 
         Map<String, String> modelKeyToName = new HashMap<>();
@@ -177,18 +176,17 @@ public final class ManagedModelHealthAggregator {
                 if (modelKey != null && name != null) {
                     modelKeyToName.put(modelKey, name);
                 }
-                if (name != null) {
-                    JsonNode tokensNode = entry.path("metrics").path("tokens");
-                    long prompt = readNonNegativeLong(tokensNode.get("prompt"), 0L);
-                    long cached = readNonNegativeLong(tokensNode.get("cached"), 0L);
-                    if (sessionId != null && !sessionId.isBlank() && prompt > 0L) {
-                        sessionModelTokens
-                                .computeIfAbsent(sessionId, key -> new HashMap<>())
-                                .merge(name, new TokenCounts(prompt, Math.min(cached, prompt)), TokenCounts::add);
-                    }
-                    if (withinBaselineSession) {
-                        ModelBucketAccumulator acc = buckets.computeIfAbsent(name, key -> new ModelBucketAccumulator());
-                        acc.addMetrics(entry.path("metrics"), observedAt);
+                if (name != null && sessionId != null && !sessionId.isBlank()) {
+                    JsonNode metricsNode = entry.path("metrics");
+                    if (bucketCacheKnown(metricsNode)) {
+                        JsonNode tokensNode = metricsNode.path("tokens");
+                        long prompt = readNonNegativeLong(tokensNode.get("prompt"), 0L);
+                        long cached = readNonNegativeLong(tokensNode.get("cached"), 0L);
+                        if (prompt > 0L) {
+                            sessionModelTokens
+                                    .computeIfAbsent(sessionId, key -> new HashMap<>())
+                                    .merge(name, new TokenCounts(prompt, Math.min(cached, prompt)), TokenCounts::add);
+                        }
                     }
                 }
             }
@@ -217,16 +215,33 @@ public final class ManagedModelHealthAggregator {
         }
     }
 
-    private static Double computeLiveCacheReadRate(
+    /**
+     * Mirrors Web Shell {@code bucketCacheKnown}: {@code usageKnown} counts requests reporting each
+     * field, so equal non-zero prompt and cached counts certify both came from the same responses.
+     */
+    private static boolean bucketCacheKnown(JsonNode metricsNode) {
+        if (metricsNode == null || !metricsNode.isObject()) {
+            return false;
+        }
+        JsonNode usageKnown = metricsNode.get("usageKnown");
+        if (usageKnown == null || !usageKnown.isObject()) {
+            return false;
+        }
+        long promptKnown = readNonNegativeLong(usageKnown.get("prompt"), 0L);
+        long cachedKnown = readNonNegativeLong(usageKnown.get("cached"), 0L);
+        return promptKnown > 0L && cachedKnown == promptKnown;
+    }
+
+    private static Double computeCacheReadRate(
             String modelId,
-            Set<String> liveSessionIds,
+            Set<String> sessionIds,
             Map<String, Map<String, TokenCounts>> sessionModelTokens) {
-        if (liveSessionIds.isEmpty()) {
+        if (sessionIds.isEmpty()) {
             return null;
         }
         long prompt = 0L;
         long cached = 0L;
-        for (String sessionId : liveSessionIds) {
+        for (String sessionId : sessionIds) {
             Map<String, TokenCounts> perModel = sessionModelTokens.get(sessionId);
             if (perModel == null) {
                 continue;
@@ -305,8 +320,8 @@ public final class ManagedModelHealthAggregator {
             String modelId,
             List<RecentSample> windowSamples,
             List<RecentSample> baselineSamples,
-            ModelBucketAccumulator bucket,
             Double liveCacheReadRate,
+            Double baselineCacheReadRate,
             int activeSessions,
             long nowMs) {
         List<RecentSample> sortedWindow = new ArrayList<>(windowSamples);
@@ -314,7 +329,7 @@ public final class ManagedModelHealthAggregator {
                 .thenComparing(RecentSample::executionId));
 
         WindowStats live = computeSampleStats(sortedWindow);
-        ModelRouteHealthBaseline baseline = buildBaseline(baselineSamples, bucket);
+        ModelRouteHealthBaseline baseline = buildBaseline(baselineSamples, baselineCacheReadRate);
 
         if (live.requests() == 0 && baseline == null) {
             return null;
@@ -436,63 +451,29 @@ public final class ManagedModelHealthAggregator {
 
     private static ModelRouteHealthBaseline buildBaseline(
             List<RecentSample> baselineSamples,
-            ModelBucketAccumulator bucket) {
-        Double cacheReadRate = bucket == null ? null : bucket.cacheReadRate();
-        WindowStats sampleStats = null;
-        if (!baselineSamples.isEmpty()) {
-            List<RecentSample> sorted = new ArrayList<>(baselineSamples);
-            sorted.sort(Comparator.comparingLong(RecentSample::at)
-                    .thenComparing(RecentSample::executionId));
-            sampleStats = computeSampleStats(sorted);
+            Double cacheReadRate) {
+        if (baselineSamples.isEmpty()) {
+            return null;
         }
-        boolean preferBucket = bucket != null
-                && bucket.baselineRequests() > (sampleStats == null ? 0 : sampleStats.requests());
-        if (preferBucket) {
-            long updatedAt = sampleStats != null
-                    ? Math.max(bucket.baselineUpdatedAt(), sampleStats.latestAt())
-                    : bucket.baselineUpdatedAt();
-            return new ModelRouteHealthBaseline(
-                    BASELINE_WINDOW_MS,
-                    updatedAt,
-                    bucket.baselineOutputTokensPerSec(),
-                    bucket.baselineGenerationTokensPerSec(),
-                    sampleStats == null ? null : sampleStats.ttftP50Ms(),
-                    sampleStats == null ? null : sampleStats.ttftP95Ms(),
-                    bucket.baselineErrorRate(),
-                    bucket.baselineRetryRate(),
-                    cacheReadRate,
-                    bucket.baselineRequests(),
-                    Math.max(bucket.baselineSampleCount(), sampleStats == null ? 0 : sampleStats.sampleCount()));
+        List<RecentSample> sorted = new ArrayList<>(baselineSamples);
+        sorted.sort(Comparator.comparingLong(RecentSample::at)
+                .thenComparing(RecentSample::executionId));
+        WindowStats sampleStats = computeSampleStats(sorted);
+        if (sampleStats.requests() <= 0) {
+            return null;
         }
-        if (sampleStats != null) {
-            return new ModelRouteHealthBaseline(
-                    BASELINE_WINDOW_MS,
-                    sampleStats.latestAt(),
-                    sampleStats.outputTokensPerSec(),
-                    sampleStats.generationTokensPerSec(),
-                    sampleStats.ttftP50Ms(),
-                    sampleStats.ttftP95Ms(),
-                    sampleStats.errorRate(),
-                    sampleStats.retryRate(),
-                    cacheReadRate,
-                    sampleStats.requests(),
-                    sampleStats.sampleCount());
-        }
-        if (bucket != null && bucket.baselineRequests() > 0) {
-            return new ModelRouteHealthBaseline(
-                    BASELINE_WINDOW_MS,
-                    bucket.baselineUpdatedAt(),
-                    bucket.baselineOutputTokensPerSec(),
-                    bucket.baselineGenerationTokensPerSec(),
-                    null,
-                    null,
-                    bucket.baselineErrorRate(),
-                    bucket.baselineRetryRate(),
-                    cacheReadRate,
-                    bucket.baselineRequests(),
-                    bucket.baselineSampleCount());
-        }
-        return null;
+        return new ModelRouteHealthBaseline(
+                BASELINE_WINDOW_MS,
+                sampleStats.latestAt(),
+                sampleStats.outputTokensPerSec(),
+                sampleStats.generationTokensPerSec(),
+                sampleStats.ttftP50Ms(),
+                sampleStats.ttftP95Ms(),
+                sampleStats.errorRate(),
+                sampleStats.retryRate(),
+                cacheReadRate,
+                sampleStats.requests(),
+                sampleStats.sampleCount());
     }
 
     private static String classifyStatus(WindowStats stats) {
@@ -720,130 +701,5 @@ public final class ManagedModelHealthAggregator {
             long latestAt,
             Long lastSuccessAt,
             RecentSample latestErrorSample) {
-    }
-
-    private static final class ModelBucketAccumulator {
-        private long promptTokens;
-        private long cachedTokens;
-        private long baselineRequests;
-        private long baselineErrors;
-        private long baselineRetries;
-        private long baselineLatencyMs;
-        private long baselineCandidatesTokens;
-        private long baselineThroughputOutputTokens;
-        private long baselineGenerationCount;
-        private long baselineGenerationMs;
-        private long baselineTtftCount;
-        private long baselineTotalTtftMs;
-        private long baselineUpdatedAt;
-
-        void addMetrics(JsonNode metricsNode, long observedAt) {
-            if (metricsNode == null || !metricsNode.isObject()) {
-                return;
-            }
-            JsonNode tokensNode = metricsNode.get("tokens");
-            if (tokensNode != null && tokensNode.isObject()) {
-                long prompt = readNonNegativeLong(tokensNode.get("prompt"), 0L);
-                long cached = readNonNegativeLong(tokensNode.get("cached"), 0L);
-                if (prompt > 0L) {
-                    promptTokens += prompt;
-                    cachedTokens += Math.min(cached, prompt);
-                }
-            }
-
-            JsonNode requestsNode = metricsNode.get("requests");
-            if (requestsNode == null || !requestsNode.isObject()) {
-                return;
-            }
-            long success = readNonNegativeLong(requestsNode.get("success"), 0L);
-            long error = readNonNegativeLong(requestsNode.get("error"), 0L);
-            long interrupted = readNonNegativeLong(requestsNode.get("interrupted"), 0L);
-            long effectiveRequests = success + error + interrupted;
-            if (effectiveRequests <= 0L) {
-                return;
-            }
-
-            long effectiveErrors = error + interrupted;
-            long backoffRetries = readNonNegativeLong(metricsNode.get("backoffRetries"), 0L);
-            long latencyMs = readNonNegativeLong(metricsNode.get("latencyMs"), 0L);
-            long candidates = tokensNode == null ? 0L : readNonNegativeLong(tokensNode.get("candidates"), 0L);
-            JsonNode timing = metricsNode.get("timing");
-            long throughputTokens = timing == null ? 0L : readNonNegativeLong(timing.get("throughputOutputTokens"), 0L);
-            long generationCount = timing == null ? 0L : readNonNegativeLong(timing.get("generationCount"), 0L);
-            long generationMs = timing == null ? 0L : readNonNegativeLong(timing.get("totalGenerationMs"), 0L);
-            long ttftCount = timing == null ? 0L : readNonNegativeLong(timing.get("ttftCount"), 0L);
-            long totalTtftMs = timing == null ? 0L : readNonNegativeLong(timing.get("totalTtftMs"), 0L);
-
-            baselineRequests += effectiveRequests;
-            baselineErrors += effectiveErrors;
-            baselineRetries += Math.min(effectiveRequests, backoffRetries);
-            baselineLatencyMs += latencyMs;
-            baselineCandidatesTokens += candidates;
-            baselineThroughputOutputTokens += throughputTokens;
-            baselineGenerationCount += generationCount;
-            baselineGenerationMs += generationMs;
-            baselineTtftCount += ttftCount;
-            baselineTotalTtftMs += totalTtftMs;
-            if (observedAt > baselineUpdatedAt) {
-                baselineUpdatedAt = observedAt;
-            }
-        }
-
-        Double cacheReadRate() {
-            if (promptTokens <= 0L) {
-                return null;
-            }
-            return round3(Math.min(1.0, (double) cachedTokens / promptTokens));
-        }
-
-        int baselineRequests() {
-            return (int) Math.min(Integer.MAX_VALUE, baselineRequests);
-        }
-
-        int baselineSampleCount() {
-            long samples = baselineGenerationCount > 0L ? baselineGenerationCount : baselineRequests - baselineErrors;
-            return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, samples));
-        }
-
-        long baselineUpdatedAt() {
-            return baselineUpdatedAt;
-        }
-
-        Double baselineOutputTokensPerSec() {
-            if (baselineThroughputOutputTokens > 0L && baselineGenerationMs > 0L) {
-                long effectiveMs = baselineGenerationMs;
-                if (baselineTtftCount > 0L && baselineGenerationCount > 0L) {
-                    effectiveMs += Math.round(((double) baselineTotalTtftMs / baselineTtftCount) * baselineGenerationCount);
-                }
-                if (effectiveMs > 0L) {
-                    return round1(baselineThroughputOutputTokens / (effectiveMs / 1000.0));
-                }
-            }
-            if (baselineLatencyMs <= 0L || baselineCandidatesTokens <= 0L) {
-                return null;
-            }
-            return round1(baselineCandidatesTokens / (baselineLatencyMs / 1000.0));
-        }
-
-        Double baselineGenerationTokensPerSec() {
-            if (baselineGenerationMs <= 0L || baselineThroughputOutputTokens <= 0L) {
-                return null;
-            }
-            return round1(baselineThroughputOutputTokens / (baselineGenerationMs / 1000.0));
-        }
-
-        Double baselineErrorRate() {
-            if (baselineRequests <= 0L) {
-                return null;
-            }
-            return round3((double) baselineErrors / baselineRequests);
-        }
-
-        Double baselineRetryRate() {
-            if (baselineRequests <= 0L) {
-                return null;
-            }
-            return round3(Math.min(1.0, (double) baselineRetries / baselineRequests));
-        }
     }
 }

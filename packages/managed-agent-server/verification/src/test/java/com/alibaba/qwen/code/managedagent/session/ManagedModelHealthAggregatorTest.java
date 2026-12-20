@@ -172,10 +172,12 @@ class ManagedModelHealthAggregatorTest {
         assertThat(historical.activeSessions()).isEqualTo(0);
         assertThat(historical.cacheReadRate()).isNull();
         assertThat(historical.baseline()).isNotNull();
-        assertThat(historical.baseline().requests()).isEqualTo(11);
+        assertThat(historical.baseline().requests()).isEqualTo(1);
+        assertThat(historical.baseline().updatedAt()).isEqualTo(twoHoursAgo);
         assertThat(historical.baseline().cacheReadRate()).isEqualTo(0.5);
         assertThat(historical.baseline().ttftP50Ms()).isEqualTo(300L);
-        assertThat(historical.baseline().generationTokensPerSec()).isEqualTo(200.0);
+        assertThat(historical.baseline().outputTokensPerSec()).isEqualTo(100.0);
+        assertThat(historical.baseline().generationTokensPerSec()).isEqualTo(142.9);
     }
 
     @Test
@@ -246,6 +248,59 @@ class ManagedModelHealthAggregatorTest {
         assertThat(zeroSnap.routes().getFirst().status()).isEqualTo("unhealthy");
     }
 
+    @Test
+    void excludesOlderSwitchedModelFrom24hBaselineWhenSessionObservedAtAdvances() {
+        long fortyEightHoursAgo = NOW - 48L * 60L * 60L * 1000L;
+        long fiveSecondsAgo = NOW - 5_000L;
+        ObjectNode switchedSession = stats(fiveSecondsAgo,
+                List.of(
+                        modelBucket("m-old", "model-old-48h", 1, 0, 0, 0, 500, 200, 100, 1_000, 1, 300, 1, 700, 100),
+                        modelBucket("m-new", "model-new-now", 1, 0, 0, 0, 500, 250, 120, 1_000, 1, 250, 1, 750, 120)),
+                List.of(
+                        recent("old-1", "m-old", "main", "success", fortyEightHoursAgo, 1_000L, 300L, 700L, 100L, 0, null, null),
+                        recent("new-1", "m-new", "main", "success", fiveSecondsAgo, 1_000L, 250L, 750L, 120L, 0, null, null)));
+
+        ModelHealthSnapshot snapshot = ManagedModelHealthAggregator.aggregate(
+                List.of(projection("s-switched", "ws-1", fiveSecondsAgo, switchedSession)),
+                NOW);
+
+        assertThat(snapshot.routes()).hasSize(1);
+        ModelRouteHealth only = snapshot.routes().getFirst();
+        assertThat(only.modelId()).isEqualTo("model-new-now");
+        assertThat(only.baseline()).isNotNull();
+        assertThat(only.baseline().requests()).isEqualTo(1);
+        assertThat(only.baseline().updatedAt()).isEqualTo(fiveSecondsAgo);
+    }
+
+    @Test
+    void omitsCacheReadRateWhenCachedUsageUnknownAndPreservesMeasuredZero() {
+        long tenSecondsAgo = NOW - 10_000L;
+        ObjectNode unknownCache = stats(tenSecondsAgo,
+                List.of(modelBucketWithUsageKnown("m-unk", "model-cache-unknown", 1, 0, 0, 0,
+                        100, 0, 50, 1_000, 1, 200, 1, 800, 50, 1, 0)),
+                List.of(recent("unk-1", "m-unk", "main", "success", tenSecondsAgo, 1_000L, 200L, 800L, 50L, 0, null, null)));
+
+        ObjectNode measuredZero = stats(tenSecondsAgo,
+                List.of(modelBucketWithUsageKnown("m-zero", "model-cache-zero", 1, 0, 0, 0,
+                        100, 0, 50, 1_000, 1, 200, 1, 800, 50, 1, 1)),
+                List.of(recent("zero-1", "m-zero", "main", "success", tenSecondsAgo, 1_000L, 200L, 800L, 50L, 0, null, null)));
+
+        ModelHealthSnapshot snapshot = ManagedModelHealthAggregator.aggregate(
+                List.of(
+                        projection("s-unk", "ws-1", tenSecondsAgo, unknownCache),
+                        projection("s-zero", "ws-1", tenSecondsAgo, measuredZero)),
+                NOW);
+
+        Map<String, ModelRouteHealth> byModel = snapshot.routes().stream()
+                .collect(Collectors.toMap(ModelRouteHealth::modelId, Function.identity()));
+
+        assertThat(byModel.get("model-cache-unknown").cacheReadRate()).isNull();
+        assertThat(byModel.get("model-cache-unknown").baseline().cacheReadRate()).isNull();
+
+        assertThat(byModel.get("model-cache-zero").cacheReadRate()).isEqualTo(0.0);
+        assertThat(byModel.get("model-cache-zero").baseline().cacheReadRate()).isEqualTo(0.0);
+    }
+
     private static SessionStatisticsProjection projection(
             String sessionId, String workspaceId, long settledAt, JsonNode stats) {
         return new SessionStatisticsProjection(sessionId, workspaceId, settledAt, "session.model_statistics.v1", stats);
@@ -278,6 +333,31 @@ class ManagedModelHealthAggregatorTest {
             long generationCount,
             long totalGenerationMs,
             long throughputOutputTokens) {
+        long total = success + error + interrupted;
+        long known = prompt > 0 ? Math.max(1L, total) : 0L;
+        return modelBucketWithUsageKnown(key, name, success, error, interrupted, backoffRetries,
+                prompt, cached, candidates, latencyMs, ttftCount, totalTtftMs,
+                generationCount, totalGenerationMs, throughputOutputTokens, known, known);
+    }
+
+    private static ObjectNode modelBucketWithUsageKnown(
+            String key,
+            String name,
+            long success,
+            long error,
+            long interrupted,
+            long backoffRetries,
+            long prompt,
+            long cached,
+            long candidates,
+            long latencyMs,
+            long ttftCount,
+            long totalTtftMs,
+            long generationCount,
+            long totalGenerationMs,
+            long throughputOutputTokens,
+            long promptKnown,
+            long cachedKnown) {
         ObjectNode entry = JSON.createObjectNode();
         entry.put("key", key);
         if (name == null) {
@@ -301,6 +381,12 @@ class ManagedModelHealthAggregatorTest {
         tokens.put("thoughts", 0);
         tokens.put("tool", 0);
         tokens.put("total", prompt + candidates);
+        ObjectNode usageKnown = metrics.putObject("usageKnown");
+        usageKnown.put("prompt", promptKnown);
+        usageKnown.put("cached", cachedKnown);
+        usageKnown.put("candidates", promptKnown);
+        usageKnown.put("thoughts", promptKnown);
+        usageKnown.put("total", promptKnown);
         ObjectNode timing = metrics.putObject("timing");
         timing.put("ttftCount", ttftCount);
         timing.put("totalTtftMs", totalTtftMs);

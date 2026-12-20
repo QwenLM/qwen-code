@@ -49,7 +49,7 @@ SQL 查询封装在 `persistence` 模块新增的独立类 `ManagedModelHealthQu
   - `r.tenant_id = ?`
   - `s.workspace_id IS NULL OR EXISTS (SELECT 1 FROM ma_workspace_access wa WHERE wa.tenant_id = s.tenant_id AND wa.workspace_id = s.workspace_id AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR', 'OWNER'))`
   - `s.owner_only = 0 OR COALESCE(s.owner_actor_key, s.creator_actor_key) = ?`
-- 按 `COALESCE(r.settled_at, r.gmt_create) DESC, s.session_id DESC` 排序并严格施加 `LIMIT 64` 上限，防止全表扫描与内存放大。
+- 按 `COALESCE(r.settled_at, r.gmt_create) DESC, s.session_id DESC` 排序并施加 `LIMIT 64`。该上限有界的是返回行数与应用层 JSON 解码会话数（最多 64 个会话）；由于现有索引未覆盖 `COALESCE(r.settled_at, r.gmt_create)` 排序，大租户下数据库层仍会先扫描符合租户条件的候选行并排序，再取前 64 条。
 - 摘要损坏、JSON 非法或未通过 `ManagedModelDiagnostics.requireBody` 校验的单条投影记录告警后跳过，不拖垮整个请求。
 
 ### 3.3 聚合与健康度分级语义
@@ -61,7 +61,7 @@ SQL 查询封装在 `persistence` 模块新增的独立类 `ManagedModelHealthQu
 - **时间窗口**：
   - 实时窗口：`windowMs = 900_000`（15 分钟）。
   - 活跃会话窗口：`activeSessionWindowMs = 300_000`（5 分钟）；统计最近 5 分钟内最新 `main` 样本落在该 `modelId` 上的去重 `sessionId` 数。
-  - 历史基线窗口：`24h`（`86_400_000 ms`），由 24h 内样本与/或 24h 内活跃可见会话的 `models[]` 累计桶合成。
+  - 历史基线窗口：`24h`（`86_400_000 ms`），严格按模型基于 `[nowMs - 24h, nowMs + 60s]` 内带时间戳的 `recent[]` 样本聚合，确保长会话切换模型时不会把 24h 之前的旧模型累计数据重新拖入 24h 基线或刷新其 `updatedAt`。
 - **核心指标**：
   - `outputTokensPerSec`（1 位小数）：成功且 `outputTokens > 0` 样本上的 `sum(outputTokens) / (sum(effectiveDurationMs) / 1000)`；有 `ttftMs` 与 `generationMs` 且和 > 0 时取 `ttftMs + generationMs`，否则回退 `durationMs > 0`。
   - `generationTokensPerSec`（1 位小数）：成功且 `outputTokens > 0 && generationMs > 0` 样本上的 `sum(outputTokens) / (sum(generationMs) / 1000)`。
@@ -69,7 +69,7 @@ SQL 查询封装在 `persistence` 模块新增的独立类 `ManagedModelHealthQu
   - `ttftP95Ms`（四舍五入整数 ms）：nearest-rank 分位（`ceil(0.95 * n) - 1`）。
   - `errorRate`（3 位小数，0..1）：`errors / requests`。
   - `retryRate`（3 位小数，0..1）：`retries / requests`（`backoffRetryOrdinal > 0` 计为重试）。
-  - `cacheReadRate`（3 位小数，0..1）：实时窗口内贡献样本的会话在 `models[].metrics.tokens` 上累计的 `cached / prompt`（仅 `prompt > 0`）。
+  - `cacheReadRate`（3 位小数，0..1）：对应窗口内贡献样本的会话在 `models[].metrics.tokens` 上累计的 `cached / prompt`，仅当 `usageKnown.prompt > 0 && usageKnown.cached == usageKnown.prompt && prompt > 0`（与 Web Shell 的 `bucketCacheKnown` 保持一致：未上报缓存计数时省略字段而非误报 `0%`，已上报的真实零缓存仍返回 `0.0`）。
   - `lastError`：按 `statusCode` / `failureKind` 映射到闭集展示安全原因（`authentication_failed`、`payment_required`、`permission_denied`、`not_found`、`rate_limited`、`timeout`、`service_unavailable`、`server_error`、`invalid_request`、`network_error`、`unknown`），绝不泄露原始错误正文。
 - **状态分级**（严格按优先级）：
   1. `unknown`：`requests === 0`（即便存在 `baseline` 也保持顶层 `unknown`，绝不用历史基线伪造实时绿灯）。
@@ -101,7 +101,8 @@ SQL 查询封装在 `persistence` 模块新增的独立类 `ManagedModelHealthQu
 
 - **能力对齐登记**：`Capability.MODEL_HEALTH` 已登记在 `packages/cli/src/serve/capability-parity.ts` 的 `MANAGED_ONLY_NOT_A_GAP` 中（本地 Daemon 已通过 `GET/POST /daemon/model-health` 提供同类能力）。
 - **缓存命中率口径**：`hosted_session_statistics` 将 `prompt`/`cached` 记录在会话级 `models[]` 桶中而非单条 `recent[]` 样本，因此 `cacheReadRate` 反映实时窗口内有样本的会话累计缓存命中率（无实时样本时省略）。
-- **扫描上限取舍**：SQL 限制扫描最近结算的 64 个可见会话，可稳定控制查询延迟与内存，但超出前 64 个的更早闲置会话不会计入 24h 历史基线。
+- **返回行数上限取舍**：`LIMIT 64` 有界的是 SQL 返回行数与应用层解码的会话上限（超出前 64 个的更早闲置会话不计入 24h 基线）；在引入专门的排序索引前，数据库层仍会先扫描当前租户的符合条件候选集再按 `COALESCE(r.settled_at, r.gmt_create)` 排序取前 64 条。
+- **双入口开启方式**：在统一 Web Shell（`App.tsx`）中，`ModelHealthEnabledContext` 透传用户的 `ui.showModelHealth` 偏好（同时覆盖 Daemon 与 Managed 模式），而本地 Daemon `/daemon/model-health` 拉取仍单独由 `!managedMode` 门控；独立宿主（`ManagedAgentWebShell`）通过显式 prop `showModelHealth={true}` 开启（默认 `false`）。
 
 ## 5. 验收标准
 
