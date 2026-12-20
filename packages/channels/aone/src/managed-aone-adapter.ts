@@ -113,12 +113,17 @@ function parseAoneGroups(raw: unknown): Map<string, AoneGroupRule> {
   const rawKeysByNormalized = new Map<string, string>();
   for (const [rawKey, value] of Object.entries(raw)) {
     const trimmedKey = rawKey.trim();
+    if (trimmedKey !== rawKey) {
+      throw new Error(
+        `Aone channel field "groups" contains a key with leading or trailing whitespace "${rawKey}".`,
+      );
+    }
     const key = trimmedKey.toLowerCase();
     if (key.length === 0) {
       throw new Error('Aone channel field "groups" contains an empty key.');
     }
     const conflicting = rawKeysByNormalized.get(key);
-    if (conflicting !== undefined && conflicting !== trimmedKey) {
+    if (conflicting !== undefined) {
       throw new Error(
         `Aone channel field "groups" contains conflicting repository keys "${conflicting}" and "${trimmedKey}".`,
       );

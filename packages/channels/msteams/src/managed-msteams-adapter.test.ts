@@ -215,6 +215,10 @@ function makeEvent(
   return event;
 }
 
+function makeGroupEvent(id: string) {
+  return makeEvent({ id, conversationType: 'groupChat', conversationId: id });
+}
+
 function createHarness(
   options: {
     plane?: FakeControlPlane;
@@ -690,11 +694,7 @@ describe('ManagedTeamsAdapter connect and ingress', () => {
 
 describe('ManagedTeamsAdapter inbound policy', () => {
   it('skips group events when groupPolicy is disabled or unconfigured', async () => {
-    const groupEvent = makeEvent({
-      id: 'group-1',
-      conversationType: 'groupChat',
-      conversationId: 'group-1',
-    });
+    const groupEvent = makeGroupEvent('group-1');
     const { adapter, port, logs } = await startHarness({
       events: [groupEvent],
       config: { groupPolicy: 'open' },
@@ -708,11 +708,7 @@ describe('ManagedTeamsAdapter inbound policy', () => {
   });
 
   it('fails closed when groupPolicy allowlist does not list the chat', async () => {
-    const groupEvent = makeEvent({
-      id: 'group-2',
-      conversationType: 'groupChat',
-      conversationId: 'group-2',
-    });
+    const groupEvent = makeGroupEvent('group-2');
     const { adapter, port, logs } = await startHarness({
       events: [groupEvent],
       config: { groupPolicy: 'allowlist', groups: { '*': {} } },
@@ -728,11 +724,7 @@ describe('ManagedTeamsAdapter inbound policy', () => {
   });
 
   it('admits allowlisted group mentions under sender and group rules without the private policy gate', async () => {
-    const groupEvent = makeEvent({
-      id: 'group-3',
-      conversationType: 'groupChat',
-      conversationId: 'group-3',
-    });
+    const groupEvent = makeGroupEvent('group-3');
     const { adapter, port, plane } = await startHarness({
       events: [groupEvent],
       config: {
@@ -754,11 +746,7 @@ describe('ManagedTeamsAdapter inbound policy', () => {
   });
 
   it('rejects a group sender outside the per-group allowlist', async () => {
-    const groupEvent = makeEvent({
-      id: 'group-4',
-      conversationType: 'groupChat',
-      conversationId: 'group-4',
-    });
+    const groupEvent = makeGroupEvent('group-4');
     const { adapter, port, logs } = await startHarness({
       events: [groupEvent],
       config: {
@@ -780,11 +768,7 @@ describe('ManagedTeamsAdapter inbound policy', () => {
   });
 
   it('fails closed on malformed group configuration', async () => {
-    const groupEvent = makeEvent({
-      id: 'group-malformed',
-      conversationType: 'groupChat',
-      conversationId: 'group-malformed',
-    });
+    const groupEvent = makeGroupEvent('group-malformed');
     const { adapter, port, logs } = await startHarness({
       events: [groupEvent],
       config: {
@@ -801,11 +785,7 @@ describe('ManagedTeamsAdapter inbound policy', () => {
   });
 
   it('applies groupPolicy instead of the private allowedUsers list to group messages', async () => {
-    const groupEvent = makeEvent({
-      id: 'group-5',
-      conversationType: 'groupChat',
-      conversationId: 'group-5',
-    });
+    const groupEvent = makeGroupEvent('group-5');
     const { adapter, port, plane, logs } = await startHarness({
       events: [groupEvent],
       config: {
@@ -993,6 +973,24 @@ describe('ManagedTeamsAdapter outbound delivery', () => {
     expect(plane.receipts).toEqual([
       { deliveryId: 'delivery-1', receipt: { outcome: 'unknown' } },
     ]);
+  });
+
+  it('keeps the accepted receipt when normal shutdown happens during the last chunk', async () => {
+    const event = makeEvent({ id: 'stop-last' });
+    const plane = new FakeControlPlane();
+    const harness = await startHarness({ plane });
+    harness.setSendImpl(async (_target, _text, callIndex) => {
+      if (callIndex === 2) {
+        (harness.adapter as unknown as { stop: () => void }).stop();
+      }
+      return `receipt-${callIndex}`;
+    });
+    plane.pushDelivery(stagedReplyContext(event), [
+      { ordinal: 0, text: 'a'.repeat(13 * 1024) },
+    ]);
+    await harness.adapter.tick();
+    expect(harness.sent).toHaveLength(2);
+    expect(plane.receipts).toEqual([accepted('delivery-1', 'receipt-2')]);
   });
 
   it('reports unknown when the first or a later chunk fails or lacks a receipt', async () => {

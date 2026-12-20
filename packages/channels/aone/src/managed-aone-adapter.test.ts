@@ -454,6 +454,32 @@ describe('ManagedAoneAdapter', () => {
         },
         /conflicting repository keys/,
       );
+      policyError(
+        {
+          groupPolicy: 'open',
+          groups: {
+            'Test/Repo': { senders: 'open' },
+            'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },
+          },
+        },
+        /conflicting repository keys/,
+      );
+      for (const groups of [
+        {
+          'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },
+          'test/repo ': { senders: 'open' },
+        },
+        {
+          'test/repo ': { senders: 'open' },
+          'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },
+        },
+        { 'test/repo ': { senders: 'open' } },
+      ]) {
+        policyError(
+          { groupPolicy: 'allowlist', groups },
+          /leading or trailing whitespace/,
+        );
+      }
     });
 
     it('derives repository comment access only from groupPolicy and ignores private policy', async () => {
@@ -488,6 +514,7 @@ describe('ManagedAoneAdapter', () => {
     it('denies a disallowed sender before fetching metadata or staging, advancing the cursor', async () => {
       const harness = createHarness({
         raw: rawConfig({
+          promptTemplate: '%title%',
           groupPolicy: 'open',
           groups: {
             'test/repo': { senders: 'allowlist', allowedUsers: ['bob'] },

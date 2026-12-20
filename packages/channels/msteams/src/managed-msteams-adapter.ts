@@ -489,10 +489,10 @@ export class ManagedTeamsAdapter {
             // a definitive rejected.
             return { outcome: 'unknown' };
           }
-          if (!this.running || this.ownershipLost) {
+          if (this.ownershipLost) {
             return { outcome: 'unknown' };
           }
-          if (sentChunks !== chunks.length) {
+          if (sentChunks === 0 || sentChunks !== chunks.length) {
             return { outcome: 'unknown' };
           }
           return {
