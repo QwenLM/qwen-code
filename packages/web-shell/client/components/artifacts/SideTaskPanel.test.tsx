@@ -596,6 +596,32 @@ it('keeps first-text naming available after an image-only user prompt', () => {
   );
 });
 
+it('keeps the existing side-task title for a bare slash command', async () => {
+  connection.sessionId = 'side-session-1';
+  connection.displayName = 'Side task';
+  connection.status = 'connected';
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const onTitleChange = vi.fn();
+  act(() => {
+    renderSideTask({ onTitleChange });
+  });
+  await act(async () => {
+    (
+      latestChatPaneProps.current?.['onFirstPromptAdmitted'] as (
+        text: string,
+      ) => void
+    )('/review');
+  });
+  expect(renameSession).not.toHaveBeenCalled();
+  expect(onTitleChange).not.toHaveBeenCalledWith(
+    'side-task:side-session-1',
+    '/review',
+    true,
+  );
+});
+
 it('truncates the first-prompt title on the code-point boundary of the unit cap', async () => {
   connection.sessionId = 'side-session-1';
   connection.displayName = 'Side task';

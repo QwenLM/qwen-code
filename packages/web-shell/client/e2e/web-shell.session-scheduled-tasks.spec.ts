@@ -6,7 +6,7 @@
 
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import type {
   DaemonSessionScheduledTaskStatus,
   PromptRequest,
@@ -263,15 +263,19 @@ test('@smoke surfaces durable and session-scoped scheduled tasks in header, comp
     replayCompleteEvent({ sessionId: SESSION_ID, replayedCount: 0 }),
   );
 
-  const headerEntry = page.locator('[data-web-shell-scheduled-tasks-entry]');
-  await expect(headerEntry).toBeVisible();
-  await expect(headerEntry).toHaveAttribute('data-active', 'true');
-  await expect(headerEntry).toContainText('3');
-
   const composerChip = page.locator('[data-testid="composer-scheduled-chip"]');
   await expect(composerChip).toBeVisible();
   await expect(composerChip).toContainText('2 scheduled tasks');
 
+  const more = page.getByTestId('chat-header-more-actions');
+  const headerEntry = page.locator('[data-web-shell-scheduled-tasks-entry]');
+  await more.click();
+  await expect(headerEntry).toHaveRole('menuitem');
+  await expect(headerEntry).toHaveAttribute('data-active', 'true');
+  await expect(headerEntry).toHaveAccessibleName(
+    /^Scheduled tasks \(3\) · Next in .+/,
+  );
+  await expect(headerEntry).toContainText('3');
   await headerEntry.click();
   const section = page.locator(
     '[data-testid="environment-scheduled-tasks-section"]',
@@ -323,14 +327,12 @@ test('@smoke surfaces durable and session-scoped scheduled tasks in header, comp
       path: join(captureDir, 'session-scheduled-tasks-light.png'),
       animations: 'disabled',
     });
-  }
 
-  // Narrow Chromium viewport (not a claim of native mobile WebKit coverage):
-  // the environment moves behind its reachable header entry rather than
-  // keeping the desktop dock forced open, so explicitly reopen it here.
-  await page.setViewportSize({ width: 430, height: 780 });
-  await expect(headerEntry).toBeVisible();
-  await headerEntry.click();
+    // Returning from the desktop captures undocks the environment panel.
+    await page.setViewportSize({ width: 430, height: 780 });
+    await more.click();
+    await headerEntry.click();
+  }
   await expect(section).toBeVisible();
   const viewportMetrics = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,

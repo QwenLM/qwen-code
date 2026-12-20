@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { JavaAgentSession } from '../components/managed/java-managed-agent-client';
 
 for (const width of [1280, 390]) {
@@ -129,6 +129,10 @@ for (const width of [1280, 390]) {
           },
         });
       }
+      if (path.endsWith('/deliverables/query'))
+        return route.fulfill({
+          json: { data: [], nextCursor: null, hasMore: false },
+        });
       unexpected.push(path);
       return route.fulfill({ status: 500, json: { error: path } });
     });

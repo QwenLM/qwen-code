@@ -157,6 +157,8 @@ export interface SidebarWorkspaceClient {
   listStandaloneSessionsPage: Mock;
   archiveStandaloneSessions: Mock;
   updateSessionMetadata: Mock;
+  suggestSessionTitle: Mock;
+  suggestStandaloneSessionTitle: Mock;
   moveSession: Mock;
 }
 
@@ -186,8 +188,17 @@ export function createSidebarWorkspace(
     listStandaloneSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
     archiveStandaloneSessions: vi.fn(),
     updateSessionMetadata: vi.fn().mockResolvedValue({ prs: [] }),
+    suggestSessionTitle: vi.fn().mockResolvedValue({
+      sessionId: 's1',
+      title: 'Suggested row title',
+    }),
+    suggestStandaloneSessionTitle: vi.fn().mockResolvedValue({
+      sessionId: 'standalone-1',
+      title: 'Suggested standalone title',
+    }),
     moveSession: vi.fn(),
     workspaceByCwd: vi.fn(() => ({
+      suggestSessionTitle: client.suggestSessionTitle,
       listWorkspaceSessions: vi.fn().mockResolvedValue([]),
       listSessionGroups: vi.fn().mockResolvedValue({
         groups: [],
@@ -294,7 +305,7 @@ export interface SidebarMocks {
   workspace: SidebarWorkspace;
   workspaceActions: SidebarWorkspaceActions;
   /** Stable `useActions()` payload. */
-  actions: { renameSession: Mock; bindSessionPr: Mock };
+  actions: { renameSession: Mock; bindSessionPr: Mock; unbindSessionPr: Mock };
   /** Stable `useChannels()` payload. */
   channels: {
     data: undefined;
@@ -333,6 +344,7 @@ export function createSidebarMocks(
     actions: {
       renameSession: vi.fn(),
       bindSessionPr: vi.fn().mockResolvedValue({ prs: [] }),
+      unbindSessionPr: vi.fn().mockResolvedValue({ prs: [] }),
     },
     channels: { data: undefined, catalog: [], channels: {} },
     active: createSidebarSessionPageState(pageOptions),

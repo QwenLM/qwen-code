@@ -27,6 +27,7 @@ import {
   readRegularFileAsync,
   resolveWatchRoot,
   requireState,
+  recordActivity,
   TASK_OPTION,
   taskArg,
   withWatchLock,
@@ -221,23 +222,39 @@ export function roundSnapshotPath(
     : fixSnapshotPath(paths, prNumber);
 }
 
-/** The `roundId` recorded on the current round's prepared snapshot, or null
- * when missing or unreadable. */
-export function readSnapshotRoundId(
+/** The `roundId`, `headSha` and `readAt` (epoch ms) recorded on the current
+ * round's prepared snapshot, or nulls when missing or unreadable. `readAt` is
+ * when the round started: it is what binds local evidence — a reflog entry,
+ * say — to this round rather than to any earlier one. */
+export function readRoundSnapshot(
   paths: AutofixPrPaths,
   prNumber: number,
-): string | null {
+): { roundId: string | null; headSha: string | null; readAt: number | null } {
+  const empty = { roundId: null, headSha: null, readAt: null };
   const path = roundSnapshotPath(paths, prNumber);
-  if (!isRegularFile(path)) return null;
+  if (!isRegularFile(path)) return empty;
   try {
     const parsed = JSON.parse(readFileSync(path, 'utf8')) as {
       roundId?: unknown;
+      headSha?: unknown;
+      readAt?: unknown;
     } | null;
-    return typeof parsed?.roundId === 'string' && parsed.roundId.length > 0
-      ? parsed.roundId
-      : null;
+    const readAt =
+      typeof parsed?.readAt === 'string' ? Date.parse(parsed.readAt) : NaN;
+    return {
+      roundId:
+        typeof parsed?.roundId === 'string' && parsed.roundId.length > 0
+          ? parsed.roundId
+          : null,
+      headSha:
+        typeof parsed?.headSha === 'string' &&
+        /^[0-9a-f]{40,64}$/.test(parsed.headSha)
+          ? parsed.headSha
+          : null,
+      readAt: Number.isFinite(readAt) ? readAt : null,
+    };
   } catch {
-    return null;
+    return empty;
   }
 }
 
@@ -351,6 +368,8 @@ export function runFixStart(args: FixStartArgs): AutofixPrFixAttempt & {
       `${JSON.stringify(attempt, null, 2)}\n`,
       NO_FOLLOW,
     );
+    const { reportedLostSnapshotAttempt: _cleared, ...cleanState } = state;
+    recordActivity(paths, cleanState, 'fixStarted');
     return { ...attempt, marker: paths.fixPath };
   });
 }
@@ -362,6 +381,7 @@ export interface FixEndArgs {
   /** The session ends an attempt no round claims (a launch that failed):
    * the marker goes, and the round's snapshot stays for the round. */
   abandon?: boolean;
+  outcome?: 'completed' | 'failed' | 'cancelled';
 }
 
 export type FixEndResult =
@@ -402,12 +422,24 @@ export function runFixEnd(args: FixEndArgs): FixEndResult {
       // Gone, the attempt has no round to go on from: it is left to go
       // stale, and the round after it discards and redoes it.
       if (!isRegularFile(paths.snapshotPath)) {
+        if (state.reportedLostSnapshotAttempt !== args.attempt) {
+          recordActivity(
+            paths,
+            { ...state, reportedLostSnapshotAttempt: args.attempt },
+            'lostSnapshot',
+          );
+        }
         return { attempt: args.attempt, lostSnapshot: true };
       }
       rmSync(snapshot, { force: true, recursive: true });
       renameSync(paths.snapshotPath, snapshot);
     }
     rmSync(paths.fixPath, { force: true });
+    const outcome = args.abandon ? 'unclaimed' : args.outcome;
+    if (outcome) {
+      const { reportedLostSnapshotAttempt: _cleared, ...cleanState } = state;
+      recordActivity(paths, cleanState, outcome);
+    }
     let roundId: string | undefined;
     if (!args.abandon && isRegularFile(snapshot)) {
       try {
@@ -476,6 +508,10 @@ export const fixEndCommand: CommandModule = {
       })
       .option('attempt', ATTEMPT_OPTION)
       .option('task', TASK_OPTION)
+      .option('outcome', {
+        choices: ['completed', 'failed', 'cancelled'] as const,
+        hidden: true,
+      })
       .option('abandon', {
         type: 'boolean',
         default: false,
@@ -490,6 +526,12 @@ export const fixEndCommand: CommandModule = {
           attempt: String(argv['attempt']),
           task: taskArg(argv),
           abandon: Boolean(argv['abandon']),
+          outcome:
+            argv['outcome'] === 'completed' ||
+            argv['outcome'] === 'failed' ||
+            argv['outcome'] === 'cancelled'
+              ? argv['outcome']
+              : undefined,
         }),
       ),
     );

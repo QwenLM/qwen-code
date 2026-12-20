@@ -34,3 +34,13 @@ export type DaemonStatusChannelSnapshot = {
   quarantinedCount?: number;
   quarantined?: DaemonStatusQuarantinedChannel[];
 };
+
+export interface DaemonStatusReportSecurity {
+  tokenConfigured: boolean;
+  requireAuth: boolean;
+  loopbackBind: boolean;
+  allowOriginConfigured: boolean;
+  allowOriginMode: string;
+  sessionShellCommandEnabled: boolean;
+  oauthEnabled?: boolean;
+}

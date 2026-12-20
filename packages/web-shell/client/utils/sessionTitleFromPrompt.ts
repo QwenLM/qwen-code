@@ -148,8 +148,9 @@ export function titleFromPrompt(
       kept.push(character);
       units += character.length;
     }
-    if (kept.length === 0) return undefined;
-    retained = kept.join('');
+    // Truncation can expose a separator that was inside the prompt.
+    retained = kept.join('').replace(/[.!?。！？,，;；:：\s]+$/, '');
+    if (Array.from(retained).length < minTitleLength) return undefined;
   }
 
   // C0 and DEL cannot be persisted as a title (the daemon rejects them) and

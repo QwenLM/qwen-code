@@ -131,6 +131,26 @@ describe('titleFromPrompt', () => {
     ).toBe('a'.repeat(200));
   });
 
+  it.each([' ', ',', '。'])('trims a cut ending in %s', (separator) => {
+    const prefix = 'a'.repeat(199);
+    expect(
+      titleFromPrompt(prefix + separator + 'b', {
+        maxTitleLength: 200,
+        truncate: true,
+      }),
+    ).toBe(prefix);
+  });
+
+  it('does not split a surrogate pair at the cut', () => {
+    const prefix = 'a'.repeat(199);
+    expect(
+      titleFromPrompt(prefix + '😀', {
+        maxTitleLength: 200,
+        truncate: true,
+      }),
+    ).toBe(prefix);
+  });
+
   it('counts the truncate cap in UTF-16 units on code-point boundaries', () => {
     // 150 emoji = 300 units: the 200-unit cap keeps exactly 100 of them.
     expect(

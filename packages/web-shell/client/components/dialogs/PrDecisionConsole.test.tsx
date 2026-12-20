@@ -1,0 +1,599 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type {
+  DaemonGitHubPrDecision,
+  DaemonGitHubPrDecisionResponse,
+  DaemonGitHubPullRequest,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider, type WebShellLanguage } from '../../i18n';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const HEAD_SHA = 'abcdef1234567890abcdef1234567890abcdef12';
+
+const { workspaceJsonRequest, workspaceMockState } = vi.hoisted(() => {
+  const workspaceJsonRequest = vi.fn();
+  const workspaceMockState = {
+    features: ['workspace_github_pr_decision', 'workspace_github_pr_actions'],
+  };
+  return { workspaceJsonRequest, workspaceMockState };
+});
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({
+    client: { workspaceJsonRequest },
+    capabilities: { features: workspaceMockState.features },
+  }),
+}));
+
+const { PrDecisionConsole } = await import('./PrDecisionConsole');
+
+let container: HTMLDivElement;
+let root: Root;
+
+function samplePr(
+  overrides: Partial<DaemonGitHubPullRequest> = {},
+): DaemonGitHubPullRequest {
+  return {
+    number: 108,
+    title: 'feat(web-shell): maintainer PR decision console',
+    url: 'https://github.com/org/repo/pull/108',
+    author: 'octocat',
+    headRefName: 'feat/pr-decision',
+    baseRefName: 'main',
+    state: 'open',
+    reviewDecision: 'changes_requested',
+    checks: 'failing',
+    updatedAt: 1_800_000_000 - 300,
+    ...overrides,
+  };
+}
+
+function sampleDecision(
+  overrides: Partial<DaemonGitHubPrDecision> = {},
+): DaemonGitHubPrDecision {
+  return {
+    viewerPermission: 'maintain',
+    viewerLogin: 'maintainer-a',
+    viewerCanMergeAsAdmin: false,
+    number: 108,
+    url: 'https://github.com/org/repo/pull/108',
+    title: 'feat(web-shell): maintainer PR decision console',
+    state: 'open',
+    isDraft: false,
+    author: 'octocat',
+    headSha: HEAD_SHA,
+    headRefName: 'feat/pr-decision',
+    baseRefName: 'main',
+    isCrossRepository: true,
+    additions: 120,
+    deletions: 14,
+    changedFiles: 5,
+    labels: [{ name: 'enhancement', color: 'a2eeef' }],
+    mergeable: 'mergeable',
+    mergeStateStatus: 'behind',
+    allowedMergeMethods: ['squash', 'merge'],
+    autoMergeAllowed: true,
+    autoMergeRequest: null,
+    checks: {
+      items: [
+        {
+          name: 'unit-tests',
+          status: 'failing',
+          conclusion: 'FAILURE',
+          workflowName: 'CI',
+          detailsUrl: 'https://github.com/org/repo/actions/runs/901/job/11',
+          runId: '901',
+          jobId: '11',
+          isRerunnableActionsRun: true,
+        },
+        {
+          name: 'lint',
+          status: 'passing',
+          conclusion: 'SUCCESS',
+          workflowName: 'CI',
+          isRerunnableActionsRun: false,
+        },
+      ],
+      overall: 'failing',
+      passingCount: 1,
+      failingCount: 1,
+      pendingCount: 0,
+      skippedCount: 0,
+      totalCount: 2,
+    },
+    reviewDecision: 'changes_requested',
+    approvedBy: ['alice'],
+    approvedByTotal: 1,
+    blockingReviews: [
+      {
+        id: '7001',
+        author: 'bob',
+        submittedAt: '2026-12-17T01:00:00Z',
+        bodyExcerpt: 'Please add a test',
+      },
+    ],
+    unresolvedReviewThreads: 2,
+    bodyExcerpt: 'Summary of changes in this PR.',
+    recentComments: [
+      {
+        id: 'IC_1',
+        kind: 'issue_comment',
+        author: 'bob',
+        createdAt: '2026-12-17T02:00:00Z',
+        bodyExcerpt: 'Looks close to ready.',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function sampleResponse(
+  overrides: Partial<DaemonGitHubPrDecisionResponse> = {},
+  decisionOverrides: Partial<DaemonGitHubPrDecision> = {},
+): DaemonGitHubPrDecisionResponse {
+  return {
+    v: 1,
+    workspaceCwd: '/repo',
+    fetchedAt: 1_800_000_000_000,
+    decision: sampleDecision(decisionOverrides),
+    automationReports: [
+      {
+        id: 'rule:verifier',
+        name: 'Sandbox Verifier',
+        source: 'bot_comment',
+        status: 'stale',
+        rawStatus: 'passed',
+        verdict: 'merge-ready',
+        summary: 'All behavioral checks passed on previous commit.',
+        findings: { critical: 0, suggestion: 2 },
+        headSha: '1111222233334444',
+        currentHeadSha: HEAD_SHA,
+        isStale: true,
+        url: 'https://github.com/org/repo/pull/108#issuecomment-5',
+        body: 'Full verification transcript line 1\nline 2',
+      },
+    ],
+    ...overrides,
+  };
+}
+
+async function flush() {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+function mount(
+  props: {
+    pr?: DaemonGitHubPullRequest;
+    language?: WebShellLanguage;
+    onDecisionMutated?: () => void;
+    onDecisionLoaded?: (decision: DaemonGitHubPrDecision) => void;
+  } = {},
+) {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => {
+    root.render(
+      <I18nProvider language={props.language ?? 'en'}>
+        <PrDecisionConsole
+          pr={props.pr ?? samplePr()}
+          workspaceCwd="/repo"
+          now={1_800_000_000}
+          onDecisionMutated={props.onDecisionMutated}
+          onDecisionLoaded={props.onDecisionLoaded}
+        />
+      </I18nProvider>,
+    );
+  });
+}
+
+afterEach(() => {
+  act(() => {
+    root?.unmount();
+  });
+  container?.remove();
+  workspaceJsonRequest.mockReset();
+  workspaceMockState.features = [
+    'workspace_github_pr_decision',
+    'workspace_github_pr_actions',
+  ];
+});
+
+describe('PrDecisionConsole', () => {
+  it('renders decision signals, stale automation report with expandable body, checks, and maintainer actions', async () => {
+    workspaceJsonRequest.mockResolvedValue(sampleResponse());
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-permission"]')
+        ?.textContent,
+    ).toContain('Maintainer');
+    expect(
+      container.querySelector('[data-testid="pr-decision-merge-gate"]')
+        ?.textContent,
+    ).toContain('Behind base branch');
+    expect(
+      container.querySelector('[data-testid="pr-decision-approved-by"]')
+        ?.textContent,
+    ).toContain('@alice');
+    expect(
+      container.querySelector('[data-testid="pr-decision-blocking-reviews"]')
+        ?.textContent,
+    ).toContain('1 blocking review(s)');
+
+    const reportCard = container.querySelector(
+      '[data-testid="pr-automation-report-rule:verifier"]',
+    );
+    expect(reportCard?.textContent).toContain('Sandbox Verifier');
+    expect(reportCard?.textContent).toContain('merge-ready');
+    expect(reportCard?.textContent).toContain('Stale · built on 1111222');
+    expect(reportCard?.textContent).toContain('Suggestions: 2');
+
+    // Expand automation report body inline
+    const toggleBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-automation-report-toggle-rule:verifier"]',
+    );
+    expect(toggleBtn).not.toBeNull();
+    act(() => {
+      toggleBtn!.click();
+    });
+    expect(
+      container.querySelector(
+        '[data-testid="pr-automation-report-body-rule:verifier"]',
+      )?.textContent,
+    ).toContain('Full verification transcript line 1');
+
+    // Failing checks auto-expanded
+    const checkRows = container.querySelectorAll(
+      '[data-testid="pr-decision-check-row"]',
+    );
+    expect(checkRows.length).toBe(2);
+    expect(checkRows[0]?.textContent).toContain('unit-tests');
+
+    // Maintainer actions visible
+    expect(
+      container.querySelector('[data-testid="pr-decision-review-btn"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-merge-btn"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-dismiss-btn"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-rerun-ci-btn"]'),
+    ).not.toBeNull();
+  });
+
+  it('hides write-only actions for read-only users and keeps label editing for triage users', async () => {
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse({}, { viewerPermission: 'read' }),
+    );
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-merge-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-dismiss-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-update-branch-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-rerun-ci-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-close-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-labels-toggle"]'),
+    ).toBeNull();
+    // Read users can still submit review comments on public PRs
+    expect(
+      container.querySelector('[data-testid="pr-decision-review-btn"]'),
+    ).not.toBeNull();
+
+    // Triage permission gets label editing without merge/close
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse({}, { viewerPermission: 'triage' }),
+    );
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-labels-toggle"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-merge-btn"]'),
+    ).toBeNull();
+  });
+
+  it('submits rerun-failed-checks with expectedHeadSha and runIds, and triggers refresh + mutation callback', async () => {
+    const onDecisionMutated = vi.fn();
+    workspaceJsonRequest
+      .mockResolvedValueOnce(sampleResponse())
+      .mockResolvedValueOnce({
+        headSha: HEAD_SHA,
+        rerunRunIds: ['901'],
+        skippedRunIds: [],
+        failedRuns: [],
+      })
+      .mockResolvedValueOnce(sampleResponse());
+
+    mount({ onDecisionMutated });
+    await flush();
+
+    const rerunBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-rerun-ci-btn"]',
+    );
+    expect(rerunBtn).not.toBeNull();
+    await act(async () => {
+      rerunBtn!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(workspaceJsonRequest).toHaveBeenCalledWith(
+      '%2Frepo',
+      '/github/prs/108/rerun-failed-checks',
+      'POST /workspaces/:workspace/github/prs/:number/rerun-failed-checks',
+      expect.objectContaining({
+        method: 'POST',
+        body: { expectedHeadSha: HEAD_SHA, runIds: ['901'] },
+      }),
+    );
+    expect(onDecisionMutated).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-testid="pr-decision-feedback"]')
+        ?.textContent,
+    ).toContain('1 failed run(s)');
+  });
+
+  it('requires two-step confirmation for Close PR and submits state change', async () => {
+    const onDecisionLoaded = vi.fn();
+    workspaceJsonRequest
+      .mockResolvedValueOnce(sampleResponse())
+      .mockResolvedValueOnce({
+        action: 'close',
+        state: 'closed',
+        isDraft: false,
+      })
+      .mockResolvedValueOnce(sampleResponse({}, { state: 'closed' }));
+
+    mount({ onDecisionLoaded });
+    await flush();
+
+    const closeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-close-btn"]',
+    );
+    act(() => {
+      closeBtn!.click();
+    });
+    // First click opens confirm button without firing POST yet
+    expect(workspaceJsonRequest).toHaveBeenCalledTimes(1);
+
+    const confirmBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-close-confirm-btn"]',
+    );
+    expect(confirmBtn).not.toBeNull();
+    await act(async () => {
+      confirmBtn!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(workspaceJsonRequest).toHaveBeenCalledWith(
+      '%2Frepo',
+      '/github/prs/108/state',
+      'POST /workspaces/:workspace/github/prs/:number/state',
+      expect.objectContaining({
+        method: 'POST',
+        body: { action: 'close' },
+      }),
+    );
+    expect(
+      container.querySelector('[data-testid="pr-decision-close-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-close-confirm-btn"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-testid="pr-decision-reopen-btn"]'),
+    ).not.toBeNull();
+    expect(onDecisionLoaded).toHaveBeenLastCalledWith(
+      expect.objectContaining({ state: 'closed' }),
+    );
+  });
+
+  it('renders untrusted report and comment text as inert text and localizes review states', async () => {
+    const response = sampleResponse();
+    response.decision.recentComments = [
+      {
+        id: 'IC_xss',
+        kind: 'issue_comment',
+        author: 'mallory',
+        createdAt: '2026-12-17T02:00:00Z',
+        state: 'CHANGES_REQUESTED',
+        bodyExcerpt: '<img src=x onerror="window.__prDecisionXss=1">',
+      },
+      {
+        id: 'IC_unknown',
+        kind: 'issue_comment',
+        author: 'bob',
+        createdAt: '2026-12-17T02:01:00Z',
+        state: 'SOME_FUTURE_STATE',
+        bodyExcerpt: '<script>window.__prDecisionXss=2</script>',
+      },
+    ];
+    response.automationReports = response.automationReports?.map((report) => ({
+      ...report,
+      body: '<img src=x onerror="window.__prDecisionXss=3">',
+    }));
+    workspaceJsonRequest.mockResolvedValue(response);
+
+    mount({ language: 'zh-CN' });
+    await flush();
+
+    const reportToggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-automation-report-toggle-rule:verifier"]',
+    );
+    act(() => {
+      reportToggle!.click();
+    });
+    const discussionToggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-discussion-toggle"]',
+    );
+    act(() => {
+      discussionToggle!.click();
+    });
+
+    const reportBody = container.querySelector(
+      '[data-testid="pr-automation-report-body-rule:verifier"]',
+    );
+    expect(reportBody?.textContent).toContain(
+      '<img src=x onerror="window.__prDecisionXss=3">',
+    );
+    const text = container.textContent ?? '';
+    expect(text).toContain('<img src=x onerror="window.__prDecisionXss=1">');
+    expect(text).toContain('<script>window.__prDecisionXss=2</script>');
+    expect(text).toContain('已要求修改');
+    expect(text).toContain('· SOME_FUTURE_STATE');
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('script')).toBeNull();
+    expect(
+      (window as unknown as { __prDecisionXss?: unknown }).__prDecisionXss,
+    ).toBeUndefined();
+  });
+
+  it('uses the blocking-review truncation flag only for the blocking count', async () => {
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse({}, { approvedByTruncated: true }),
+    );
+    mount();
+    await flush();
+    const pill = () =>
+      container.querySelector('[data-testid="pr-decision-blocking-reviews"]')
+        ?.textContent;
+    expect(pill()).toContain('1 blocking review(s)');
+    expect(pill()).not.toContain('1+');
+
+    act(() => {
+      root.unmount();
+    });
+    container.remove();
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse({}, { blockingReviewsTruncated: true }),
+    );
+    mount();
+    await flush();
+    expect(pill()).toContain('1+ blocking review(s)');
+  });
+
+  it('surfaces refresh failures while keeping the previous decision visible', async () => {
+    workspaceJsonRequest
+      .mockResolvedValueOnce(sampleResponse())
+      .mockRejectedValueOnce(new Error('network down'));
+    mount();
+    await flush();
+
+    const refreshBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-refresh"]',
+    );
+    await act(async () => {
+      refreshBtn!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-refresh-error"]')
+        ?.textContent,
+    ).toContain('network down');
+    expect(
+      container.querySelector('[data-testid="pr-decision-merge-gate"]'),
+    ).not.toBeNull();
+  });
+
+  it('shows rerun failures as errors instead of success', async () => {
+    const onDecisionMutated = vi.fn();
+    workspaceJsonRequest
+      .mockResolvedValueOnce(sampleResponse())
+      .mockResolvedValueOnce({
+        headSha: HEAD_SHA,
+        rerunRunIds: [],
+        skippedRunIds: [],
+        failedRuns: [{ runId: '901', message: 'permission denied' }],
+      })
+      .mockResolvedValueOnce(sampleResponse());
+
+    mount({ onDecisionMutated });
+    await flush();
+
+    const rerunBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="pr-decision-rerun-ci-btn"]',
+    );
+    await act(async () => {
+      rerunBtn!.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    const feedback = container.querySelector(
+      '[data-testid="pr-decision-feedback"]',
+    );
+    expect(feedback?.getAttribute('role')).toBe('alert');
+    expect(feedback?.textContent).toContain('Failed to rerun 1 run(s).');
+    expect(feedback?.textContent).toContain('permission denied');
+    expect(onDecisionMutated).toHaveBeenCalledTimes(1);
+  });
+
+  it('hides update-branch when the decision has no head SHA', async () => {
+    workspaceJsonRequest.mockResolvedValue(
+      sampleResponse({}, { headSha: undefined }),
+    );
+    mount();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-update-branch-btn"]'),
+    ).toBeNull();
+  });
+
+  it('renders Chinese UI strings when language is zh-CN', async () => {
+    workspaceJsonRequest.mockResolvedValue(sampleResponse());
+    mount({ language: 'zh-CN' });
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="pr-decision-permission"]')
+        ?.textContent,
+    ).toContain('维护者');
+    expect(
+      container.querySelector('[data-testid="pr-decision-merge-gate"]')
+        ?.textContent,
+    ).toContain('落后主分支');
+    expect(
+      container.querySelector('[data-testid="pr-decision-review-btn"]')
+        ?.textContent,
+    ).toContain('提交评审');
+  });
+});
