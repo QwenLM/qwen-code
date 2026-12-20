@@ -25,7 +25,7 @@ and hooks actually fire when a subagent runs.
 | `color` allowlist | **shipped (#4842)**     | tightens existing field to CC's `_Y` set + `auto` legacy sentinel handling                                                                                          |
 | `mcpServers`      | **shipped (follow-up)** | nested YAML round-trip safe via eemeli/`yaml` stringify; runtime override merges session + agent servers via subagent Config wrapper + forced tool-registry rebuild |
 | `hooks`           | **shipped (follow-up)** | ephemeral HookRegistry entries registered at subagent spawn, removed via `onStop`; v1 fires globally (no agent-scope filter)                                        |
-| `effort`          | deferred                | no model-layer `effort` parameter exists yet in qwen providers                                                                                                      |
+| `effort`          | **shipped (#18687)**    | tiers only: a string `/effort` accepts, kept as the agent's base `reasoningEffort`; an effort passed at spawn time wins. The integer form is still deferred         |
 | `memory`          | deferred                | qwen's auto-memory has no `user`/`project`/`local` scope distinction yet                                                                                            |
 | `isolation`       | deferred                | workflow PR #4732 owns the runtime; per-agent default lands when that lands                                                                                         |
 | `initialPrompt`   | deferred                | requires `--agent` CLI flag (no main-session-agent infra in qwen)                                                                                                   |

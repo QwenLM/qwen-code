@@ -17,6 +17,7 @@ import type {
   PromptConfig,
   ToolConfig,
 } from '../agents/runtime/agent-types.js';
+import type { ReasoningEffort } from '../core/reasoning-effort.js';
 
 /**
  * Subagent-only permission mode. NOT a member of the global `ApprovalMode`
@@ -126,6 +127,14 @@ export interface SubagentConfig {
    * - 'authType:model-id': use the given authType and model ID
    */
   model?: string;
+
+  /**
+   * Optional reasoning effort for this agent alone (CC `effort`): a tier
+   * `/effort` accepts, applied to the agent's own model configuration when it
+   * runs through `SubagentManager.createAgentHeadless`. An explicit
+   * per-invocation effort still wins over it.
+   */
+  effort?: ReasoningEffort;
 
   /**
    * Optional runtime configuration. If not provided, uses defaults.

@@ -2394,6 +2394,7 @@ describe('SubagentManager', () => {
         { mcpServers: { server: { command: 'node' } } },
         { hooks: { PreToolUse: [] } },
         { model: 'anthropic:claude' },
+        { effort: 'low' as const },
         { maxTurns: 3 },
         { runConfig: { max_turns: 3 } },
       ])(
