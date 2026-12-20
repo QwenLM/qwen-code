@@ -5,6 +5,7 @@
  */
 
 import type { FileHandle } from 'node:fs/promises';
+import { LIFECYCLE_INTERRUPTION_CODES } from './prompt-interruption.js';
 import {
   isPromptLedgerRecoveryDismissedRecord,
   isPromptLedgerTerminalRecord,
@@ -22,11 +23,6 @@ import {
 const LEDGER_TAIL_BYTES = 64 * 1024;
 const RECOVERY_SOURCE_TAIL_BYTES = 64 * 1024;
 const TERMINAL_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
-const LIFECYCLE_INTERRUPTION_CODES = new Set([
-  'daemon_shutdown',
-  'daemon_lost',
-  'channel_closed',
-]);
 
 function isTimestampInDateRange(at: number): boolean {
   return Number.isFinite(at) && Math.abs(at) <= 8.64e15;

@@ -21,7 +21,7 @@ import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/mana
 import { ChatCompressionService } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { startModelInvocationObservation } from '@qwen-code/qwen-code-core/telemetry/model-observation.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadCliConfig } from '../config/config.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
 
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
@@ -32,7 +32,9 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
     getProjectHooks: () => undefined,
   }),
 }));
-vi.mock('../config/config.js', () => ({ loadCliConfig: vi.fn() }));
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
+  loadCliConfig: vi.fn(),
+}));
 
 let root: string;
 let session: ManagedSession;

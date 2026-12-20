@@ -85,6 +85,9 @@ export const WORKSPACE_PRS_S4_MESSAGES_EN: Record<string, MessageEntry> = {
   'prDecision.verification.openReportAria':
     'Open verification report in a new tab',
   'prDecision.verification.bodyTruncated': 'Report truncated.',
+  'prDecision.verification.windowTruncated': 'Possibly superseded',
+  'prDecision.verification.windowTruncatedHint':
+    'Comment history was truncated; a newer verification verdict may exist on GitHub.',
   'prDecision.actions.review': 'Review',
   'prDecision.actions.merge': 'Merge',
   'prDecision.actions.dismiss': 'Dismiss review',
@@ -224,6 +227,9 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prDecision.verification.hideBody': '收起完整报告',
   'prDecision.verification.openReportAria': '在新标签页打开验证报告',
   'prDecision.verification.bodyTruncated': '报告已截断。',
+  'prDecision.verification.windowTruncated': '可能已被覆盖',
+  'prDecision.verification.windowTruncatedHint':
+    '评论历史已截断，GitHub 上可能存在更新的验证结论。',
   'prDecision.actions.review': '提交评审',
   'prDecision.actions.merge': '合并',
   'prDecision.actions.dismiss': '撤销阻塞评审',
@@ -359,6 +365,9 @@ export const WORKSPACE_PRS_S4_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prDecision.verification.hideBody': '收起完整報告',
   'prDecision.verification.openReportAria': '在新分頁開啟驗證報告',
   'prDecision.verification.bodyTruncated': '報告已截斷。',
+  'prDecision.verification.windowTruncated': '可能已被覆蓋',
+  'prDecision.verification.windowTruncatedHint':
+    '評論歷史已截斷，GitHub 上可能存在更新的驗證結論。',
   'prDecision.actions.review': '提交審閱',
   'prDecision.actions.merge': '合併',
   'prDecision.actions.dismiss': '撤銷阻塞審閱',
@@ -500,6 +509,9 @@ export const WORKSPACE_PRS_S4_MESSAGES_RU: Record<string, MessageEntry> = {
   'prDecision.verification.openReportAria':
     'Открыть отчёт проверки в новой вкладке',
   'prDecision.verification.bodyTruncated': 'Отчёт обрезан.',
+  'prDecision.verification.windowTruncated': 'Возможно, устарело',
+  'prDecision.verification.windowTruncatedHint':
+    'История комментариев обрезана; на GitHub может быть более новый вердикт проверки.',
   'prDecision.actions.review': 'Ревью',
   'prDecision.actions.merge': 'Слить',
   'prDecision.actions.dismiss': 'Снять блок ревью',
@@ -643,6 +655,9 @@ export const WORKSPACE_PRS_S4_MESSAGES_AR: Record<string, MessageEntry> = {
   'prDecision.verification.openReportAria':
     'فتح تقرير التحقق في علامة تبويب جديدة',
   'prDecision.verification.bodyTruncated': 'تم اقتطاع التقرير.',
+  'prDecision.verification.windowTruncated': 'قد يكون مُستبدَلاً',
+  'prDecision.verification.windowTruncatedHint':
+    'تم اقتطاع سجل التعليقات؛ قد يوجد حكم تحقق أحدث على GitHub.',
   'prDecision.actions.review': 'مراجعة',
   'prDecision.actions.merge': 'دمج',
   'prDecision.actions.dismiss': 'إلغاء مراجعة مانعة',

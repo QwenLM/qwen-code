@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
-import type { loadCliConfig } from '../config/config.js';
+import type { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
 import {
   applyHostedModelPin,
   applyHostedPublicChildModelPin,
