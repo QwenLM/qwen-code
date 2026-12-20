@@ -209,10 +209,9 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     const action = container.querySelector<HTMLElement>(
       '[data-turn-execution]',
     )!;
-    expect(action.getAttribute('data-turn-execution-mode')).toBe('icons');
-    expect(action.textContent).toBe('report.md');
-    expect(action.getAttribute('aria-label')).toBe('编辑文件 report.md');
-    expect(action.querySelector('svg')).not.toBeNull();
+    expect(action.getAttribute('data-turn-execution-mode')).toBe('prose');
+    expect(action.textContent).toBe('编辑文件 report.md');
+    expect(action.querySelector('svg')).toBeNull();
     expect(action.getAttribute('title')).toBeNull();
     const row = action.closest('[aria-expanded]')!;
     expect(row.getAttribute('title')).toBeNull();
@@ -244,7 +243,70 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(stat.querySelector('svg')).not.toBeNull();
   });
 
-  it('uses compact single-row icons on desktop and reveals full text metrics only on hover', () => {
+  it.each([
+    [false, '已运行 4 条命令，已读取文件 3 次'],
+    [true, '命令 4 · 读取 3'],
+  ] as const)(
+    'summarizes calls, not distinct files (compact=%s)',
+    (compact, text) => {
+      const tools = Array.from({ length: 7 }, (_, i) =>
+        i < 4
+          ? makeTool(String(i), 'run_shell_command')
+          : makeTool(String(i), 'read_file', 'completed', {
+              args: { file_path: '/work/report.md' },
+            }),
+      );
+      const row = renderNode(
+        <TurnCollapseLabel
+          tools={tools}
+          turnCollapse={{ toolCallCount: 7 }}
+          displayElapsedMs={61_000}
+          isLive={false}
+          compact={compact}
+        />,
+        'zh-CN',
+      );
+      expect(row.querySelector('[data-turn-execution]')?.textContent).toBe(
+        text,
+      );
+      expect(row.querySelector('[data-turn-duration]')?.textContent).toBe(
+        '1分1秒',
+      );
+    },
+  );
+
+  it.each([
+    ['ru', 'Правки 1'],
+    ['ar', 'تعديلات 1'],
+    ['en', 'Task list updates 1'],
+  ] as const)(
+    'avoids success wording for failed actions in %s',
+    (language, expected) => {
+      const row = renderNode(
+        <TurnCollapseLabel
+          tools={[
+            makeTool(
+              'failed',
+              language === 'en' ? 'todo_write' : 'edit',
+              'failed',
+            ),
+          ]}
+          turnCollapse={{}}
+          displayElapsedMs={undefined}
+          isLive={false}
+        />,
+        language,
+      );
+      expect(row.textContent).toBe(expected);
+      expect(
+        row
+          .querySelector('[data-turn-summary-trigger]')
+          ?.getAttribute('aria-description'),
+      ).toBe(expected);
+    },
+  );
+
+  it('keeps failed activity neutral in desktop prose and reveals all categories on hover', () => {
     vi.useFakeTimers();
     const messages: Message[] = [
       { id: 'u1', role: 'user', content: 'Audit PR', timestamp: 1_000_000 },
@@ -287,7 +349,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     )!;
     expect(label.getAttribute('title')).toBeNull();
     const execution = label.querySelector<HTMLElement>(
-      '[data-turn-execution-mode="icons"]',
+      '[data-turn-execution-mode="prose"]',
     )!;
     expect(execution).not.toBeNull();
     expect(execution.querySelector('[data-turn-stat="failed"]')).toBeNull();
@@ -310,7 +372,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(
       label.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
     ).toBeNull();
-    expect(label.textContent).not.toContain('编辑文件');
+    expect(execution.textContent).toBe('编辑文件 2 次，执行命令 1 次 +1');
     expect(label.textContent).not.toContain('↑337.4M');
     expect(label.textContent).not.toContain('思考');
 

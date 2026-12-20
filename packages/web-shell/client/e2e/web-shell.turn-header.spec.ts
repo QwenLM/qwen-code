@@ -131,7 +131,7 @@ function makeHeavyDesktopTurnEvents(baseTs: number): DaemonEvent[] {
   return events;
 }
 
-test('desktop turn header uses compact single-row icons and reveals full text metrics on hover @smoke', async ({
+test('desktop turn header uses single-row action summaries and reveals full text metrics on hover @smoke', async ({
   page,
 }, testInfo) => {
   const baseTs = Date.UTC(2026, 11, 14, 1, 0, 0);
@@ -156,21 +156,19 @@ test('desktop turn header uses compact single-row icons and reveals full text me
 
   const heavyToggle = toggles.nth(0);
   const trigger = heavyToggle.locator('[data-turn-summary-trigger]');
-  const execution = heavyToggle.locator('[data-turn-execution-mode="icons"]');
+  const execution = heavyToggle.locator('[data-turn-execution-mode="prose"]');
   const duration = heavyToggle.locator('[data-turn-duration]');
 
   await expect(execution).toBeVisible();
   await expect(execution.locator('[data-turn-stat="failed"]')).toHaveCount(0);
-  await expect(execution.locator('[data-turn-stat]')).toHaveCount(6);
+  await expect(execution.locator('[data-turn-stat]')).toHaveCount(2);
+  await expect(execution).toHaveText('编辑文件 4 次，执行命令 8 次 +4');
   await expect(
     execution.locator('[data-turn-stat="ranCommands"]'),
   ).toHaveAttribute('aria-label', '执行命令 8 次');
-  await expect(execution.locator('[data-turn-stat="ranCommands"]')).toHaveText(
-    '8',
-  );
+  await expect(execution.locator('svg')).toHaveCount(0);
   await expect(duration).toHaveText('6小时11分');
   await expect(heavyToggle.locator('[class*="summaryMetrics"]')).toHaveCount(0);
-  await expect(heavyToggle).not.toContainText('编辑文件');
   await expect(heavyToggle).not.toContainText('↑337.4M');
   await expect(heavyToggle).not.toContainText('思考');
 
@@ -189,7 +187,7 @@ test('desktop turn header uses compact single-row icons and reveals full text me
       '[data-turn-summary-trigger]',
     )!;
     const execEl = row.querySelector<HTMLElement>(
-      '[data-turn-execution-mode="icons"]',
+      '[data-turn-execution-mode="prose"]',
     )!;
     const durationEl = row.querySelector<HTMLElement>('[data-turn-duration]')!;
     const triggerRect = triggerEl.getBoundingClientRect();
@@ -211,7 +209,7 @@ test('desktop turn header uses compact single-row icons and reveals full text me
     4,
   );
   expect(geometry.durationRight).toBeLessThanOrEqual(geometry.rowRight + 1);
-  // Trigger shrinks to its icon+duration content instead of spanning the whole row.
+  // Trigger shrinks to its summary and duration instead of spanning the whole row.
   expect(geometry.triggerWidth).toBeLessThan(geometry.rowWidth * 0.65);
 
   await trigger.hover();
@@ -276,7 +274,7 @@ test('desktop turn header uses compact single-row icons and reveals full text me
   const editTrigger = editToggle.locator('[data-turn-summary-trigger]');
   const editStat = editToggle.locator('[data-turn-stat="editedFiles"]');
   await expect(editStat).toHaveText(
-    'very-long-architecture-report-summary-2026.md',
+    '编辑文件 very-long-architecture-report-summary-2026.md',
   );
   await expect(editStat).toHaveAttribute(
     'aria-label',
@@ -289,4 +287,16 @@ test('desktop turn header uses compact single-row icons and reveals full text me
     '编辑文件 very-long-architecture-report-summary-2026.md',
   );
   await expect(tooltip).toContainText('3秒');
+  await page.mouse.move(0, 0);
+  const list = page.locator('[data-web-shell-message-list]');
+  await list.evaluate((el) => (el.style.width = '520px'));
+  const compact = heavyToggle.locator('[data-turn-execution-mode="compact"]');
+  await expect(compact).toHaveText('编辑 4 · 命令 8 +4');
+  await expect(duration).toBeVisible();
+  await expect(compact).toBeVisible();
+  await expect
+    .poll(async () => (await heavyToggle.boundingBox())?.height)
+    .toBeLessThanOrEqual(44);
+  await list.evaluate((el) => el.style.removeProperty('width'));
+  await expect(execution).toBeVisible();
 });
