@@ -769,6 +769,10 @@ export function ToolApproval({
           descriptionText ===
             `Writing to ${filePath.slice(workspaceCwd.length + 1)}`)),
   );
+  const floatingWritePath =
+    variant === 'floating' && duplicateWriteTitle
+      ? sanitizeControlChars(filePath ?? '')
+      : undefined;
   const command = getCommandFromRawInput(request);
   // `rawInput.command` is model-supplied and reaches this block verbatim, so
   // neutralise the invisible controls `sanitizeControlChars` covers — C0/ANSI,
@@ -915,7 +919,11 @@ export function ToolApproval({
         {showBrowserNotifications && <BrowserNotificationControl />}
       </div>
 
-      {descriptionText && !duplicateWriteTitle && (
+      {floatingWritePath ? (
+        <div className={styles.desc} id={descId} title={floatingWritePath}>
+          <MachineText>{floatingWritePath}</MachineText>
+        </div>
+      ) : descriptionText && !duplicateWriteTitle ? (
         <div className={styles.desc} id={descId} title={descriptionDisplay}>
           {descriptionIsMachine ? (
             <MachineText>{descriptionDisplay}</MachineText>
@@ -923,7 +931,7 @@ export function ToolApproval({
             descriptionDisplay
           )}
         </div>
-      )}
+      ) : null}
 
       {isGoal ? (
         <GoalApprovalContent
@@ -979,11 +987,13 @@ export function ToolApproval({
         >
           {diffs.map((block, index) => (
             <div key={index}>
-              <div id={duplicateWriteTitle ? descId : undefined}>
-                <MachineText>
-                  {sanitizeControlChars(block.path ?? '')}
-                </MachineText>
-              </div>
+              {!floatingWritePath && (
+                <div id={duplicateWriteTitle ? descId : undefined}>
+                  <MachineText>
+                    {sanitizeControlChars(block.path ?? '')}
+                  </MachineText>
+                </div>
+              )}
               <DiffView
                 diff={block.diff}
                 fillScrollRegion={variant === 'floating'}

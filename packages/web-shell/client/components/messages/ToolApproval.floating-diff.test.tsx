@@ -114,6 +114,12 @@ it('preserves manual scroll until the next request', () => {
   expect(renderDiff('two').scrollTop).toBeCloseTo(762.5);
 });
 
+it('resets scroll when the next request changes a line near the top', () => {
+  renderDiff('one').scrollTop = 300;
+  offset = 70;
+  expect(renderDiff('two').scrollTop).toBe(0);
+});
+
 function mockResizeObserver() {
   const disconnect = vi.fn();
   const observe = vi.fn();
