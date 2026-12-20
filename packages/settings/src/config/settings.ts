@@ -264,6 +264,7 @@ export interface SettingsFile {
 }
 
 const REMOVED_MODEL_SETTINGS = ['loopProtection', 'skipLoopDetection'];
+const REMOVED_EXPERIMENTAL_SETTINGS = ['unifiedAgentLoop', 'eventBusAgentLoop'];
 
 function getSettingsFileKeyWarnings(
   settings: Record<string, unknown>,
@@ -312,6 +313,15 @@ function getSettingsFileKeyWarnings(
     if (isPlainObject(model) && model[key] !== undefined) {
       warnings.push(
         `Warning: Setting 'model.${key}' was removed (loop detection no longer exists) and will be ignored in ${settingsFilePath}.`,
+      );
+    }
+  }
+
+  const experimental = settings['experimental'];
+  for (const key of REMOVED_EXPERIMENTAL_SETTINGS) {
+    if (isPlainObject(experimental) && experimental[key] !== undefined) {
+      warnings.push(
+        `Warning: Setting 'experimental.${key}' was removed (the agent loop can no longer be switched) and will be ignored in ${settingsFilePath}.`,
       );
     }
   }

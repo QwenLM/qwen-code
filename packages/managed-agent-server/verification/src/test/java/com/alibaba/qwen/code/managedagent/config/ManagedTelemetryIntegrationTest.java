@@ -240,6 +240,7 @@ class ManagedTelemetryIntegrationTest {
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/actuator/health/readiness")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/actuator/info")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/internal/managed-harness-work/v1/poll")).isTrue();
+        assertThat(ManagedTelemetryConfiguration.isNoisyPath("/internal/managed-ops/v1/status")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/session/s1/heartbeat")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyPath("/internal/runtime-broker/v1/executions")).isTrue();
         assertThat(ManagedTelemetryConfiguration.isNoisyRequest("GET", "/v1/agents/sessions/s1/events")).isTrue();

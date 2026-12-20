@@ -150,6 +150,53 @@ it('recognizes immediate background waits with fresh IDs and allows paced checks
   }
 });
 
+it('counts only rapid reads of the running sleep announced by each launch', () => {
+  const { send, clock, elapse } = waitSequence();
+  let serial = 0;
+  const poll = (delay: number, changes: object = {}, otherFile = false) => {
+    const id = `bg_${++serial}`;
+    const path = `/tmp/shell-${id}.status`;
+    const command = 'sleep 295';
+    send(
+      'run_shell_command',
+      { command, is_background: true },
+      `Background shell started.\nid: ${id}\noutput file: /tmp/shell-${id}.output\nstatus file: ${path}\n`,
+    );
+    elapse(delay);
+    return send(
+      'read_file',
+      { file_path: otherFile ? '/tmp/other.status' : path },
+      JSON.stringify({
+        id,
+        command,
+        status: 'running',
+        pid: serial,
+        toolUseId: `call-${serial}`,
+        startTime: Date.now() - delay,
+        updatedAt: Date.now(),
+        ...changes,
+      }),
+    );
+  };
+  try {
+    for (let i = 0; i < 12; i++) expect(poll(10_000)).toBeUndefined();
+    for (let i = 0; i < 12; i++) {
+      elapse(5_000);
+      expect(poll(5_000)).toBeUndefined();
+    }
+    for (let i = 0; i < 12; i++) expect(poll(100, {}, true)).toBeUndefined();
+    for (let i = 0; i < 12; i++)
+      expect(poll(100, { progress: i })).toBeUndefined();
+    for (let i = 0; i < 6; i++) expect(poll(100)).toBeUndefined();
+    expect(poll(100, { status: 'completed' })).toBeUndefined();
+    expect(Array.from({ length: 11 }, () => poll(100)).filter(Boolean)).toEqual(
+      ['warn', 'compact', 'stop'],
+    );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 it('leaves a productive shell command after a rapid wait alone', () => {
   const { send, launch, elapse, clock } = waitSequence();
   try {
