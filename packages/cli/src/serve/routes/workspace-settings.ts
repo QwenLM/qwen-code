@@ -77,6 +77,12 @@ import {
   resolveAcpFastModelSelector,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
 import {
+  AUTOFIX_PR_OPERATOR_SETTING_KEYS,
+  isAutofixPrOperatorSettingKey,
+  isAutofixPrRestrictedKey,
+  validateAutofixPrSettingValue,
+} from '../server/autofix-round-precompress.js';
+import {
   readEffectiveUiLanguage,
   syncUserLanguage,
   syncWorkspaceRuntimeLanguage,
@@ -147,6 +153,7 @@ const WEB_SHELL_SETTINGS = new Set([
   'worktree.maxRetained',
   'worktree.cleanArchived',
   'context.autoCompactThreshold',
+  ...AUTOFIX_PR_OPERATOR_SETTING_KEYS,
 ]);
 
 const LIVE_WEB_SHELL_SETTINGS = [
@@ -258,6 +265,7 @@ const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   ...BRAND_SETTINGS,
+  ...AUTOFIX_PR_OPERATOR_SETTING_KEYS,
 ]);
 
 const WORKSPACE_TIGHTEN_ONLY_KEYS = new Set<string>(
@@ -289,7 +297,7 @@ function rejectWorkspaceRestrictedWrite(
   key: string,
 ): boolean {
   if (scope !== 'workspace') return false;
-  if (WORKSPACE_RESTRICTED_KEYS.has(key)) {
+  if (WORKSPACE_RESTRICTED_KEYS.has(key) || isAutofixPrRestrictedKey(key)) {
     res.status(400).json({
       error: `Setting "${key}" is not honored from workspace scope; set it at user scope instead`,
       code: 'workspace_restricted_setting',
@@ -501,11 +509,15 @@ function buildSettingsResponse(
     // still need the documented trigger (85%) to display and to reset to.
     const defaultValue =
       key === 'context.autoCompactThreshold' ? DEFAULT_PCT : def.default;
-    const effective = LIVE_MANAGED_SETTINGS.has(key)
+    const isUserOnlyEffective =
+      LIVE_MANAGED_SETTINGS.has(key) ||
+      key === 'autofixPr' ||
+      key.startsWith('autofixPr.');
+    const effective = isUserOnlyEffective
       ? (userVal ?? defaultValue)
       : (mergedEffective ?? defaultValue);
     const operatorVal = getNestedProperty(operatorMerged, key);
-    const userLevelEffective = LIVE_MANAGED_SETTINGS.has(key)
+    const userLevelEffective = isUserOnlyEffective
       ? (userVal ?? defaultValue)
       : (operatorVal ?? defaultValue);
     const values: SettingDescriptor['values'] = {
@@ -1059,6 +1071,12 @@ export function registerWorkspaceSettingsRoutes(
       return;
     }
 
+    if (
+      isAutofixPrRestrictedKey(key) &&
+      rejectWorkspaceRestrictedWrite(res, scope, key)
+    )
+      return;
+
     if (!allowedKeys.has(key)) {
       res.status(400).json({
         error: `Setting "${key}" is not modifiable via this API`,
@@ -1102,8 +1120,10 @@ export function registerWorkspaceSettingsRoutes(
             new Set(value).size === value.length
             ? undefined
             : 'Expected a list of distinct Web Shell approval modes'
-          : (validateWebShellSettingValue(key, def, value) ??
-            validateBrandSetting(key, value, deps.env));
+          : isAutofixPrOperatorSettingKey(key)
+            ? validateAutofixPrSettingValue(key, value)
+            : (validateWebShellSettingValue(key, def, value) ??
+              validateBrandSetting(key, value, deps.env));
       if (validationError) {
         res.status(400).json({
           error: validationError,
@@ -1513,6 +1533,11 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       });
       return;
     }
+    if (
+      isAutofixPrRestrictedKey(key) &&
+      rejectWorkspaceRestrictedWrite(res, scope, key)
+    )
+      return;
     if (!allowedKeys.has(key)) {
       res.status(400).json({
         error: `Setting "${key}" is not modifiable via this API`,
