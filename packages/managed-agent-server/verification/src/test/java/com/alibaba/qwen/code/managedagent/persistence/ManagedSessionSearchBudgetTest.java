@@ -9,11 +9,15 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementCreator;
 import org.springframework.jdbc.core.PreparedStatementSetter;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.SqlProvider;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
+
+import javax.sql.DataSource;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -59,21 +63,7 @@ class ManagedSessionSearchBudgetTest {
         String tenant = UUID.randomUUID().toString();
         seedMessage(tenant);
         List<Integer> searchTimeouts = new ArrayList<>();
-        JdbcTemplate observing = new ManagedSchemaJdbcTemplate(
-                Objects.requireNonNull(jdbc.getDataSource())) {
-            @Override
-            public <T> T query(PreparedStatementCreator creator, PreparedStatementSetter setter,
-                    ResultSetExtractor<T> extractor) {
-                String sql = creator instanceof SqlProvider provider ? provider.getSql() : "";
-                if (sql == null || !sql.contains("LOCATE(LOWER(?), LOWER(")) {
-                    return super.query(creator, setter, extractor);
-                }
-                return super.query(creator, statement -> {
-                    setter.setValues(statement);
-                    searchTimeouts.add(statement.getQueryTimeout());
-                }, extractor);
-            }
-        };
+        JdbcTemplate observing = observingOn("LOCATE(LOWER(?), LOWER(", searchTimeouts);
 
         // The title statement starts with 3s of the 5s budget left, the content
         // statement with 2s, so each is bounded by what remains, not by a flat 5s.
@@ -100,6 +90,95 @@ class ManagedSessionSearchBudgetTest {
 
         assertThat(exhausted.hits()).isEmpty();
         assertThat(exhausted.truncated()).isTrue();
+    }
+
+    @Test
+    void mapsATimeoutOnEachSearchStatementToTruncated() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String titleMatch = seedSession(tenant, "Title carries " + QUERY, "Unrelated body.");
+        String contentMatch = seedSession(tenant, "Content only", "Body carries " + QUERY + ".");
+
+        // Control arm: with no timeout both hits come back, nothing is flagged,
+        // and the hydration lookup carries the budget like the search statements.
+        // A fresh connection keeps H2's per-connection statement cache empty, so
+        // the observed timeout is this call's, not a value left by an earlier one.
+        List<Integer> hydrationTimeouts = new ArrayList<>();
+        SessionSearchResult baseline = search(
+                observingOn("AND ma_session.session_id IN (", hydrationTimeouts, freshSource()),
+                fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
+        assertThat(baseline.hits()).extracting(hit -> hit.session().sessionId())
+                .containsExactlyInAnyOrder(titleMatch, contentMatch);
+        assertThat(baseline.truncated()).isFalse();
+        assertThat(hydrationTimeouts).containsExactly(5);
+
+        // A title timeout leaves nothing to return, but the result stays honest.
+        SessionSearchResult titleTimedOut = search(
+                failingOn("LOWER(COALESCE(ma_session.title"), fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
+        assertThat(titleTimedOut.hits()).isEmpty();
+        assertThat(titleTimedOut.truncated()).isTrue();
+
+        // A content timeout keeps the title hits and flags the page.
+        SessionSearchResult contentTimedOut = search(
+                failingOn("FROM ma_message m"), fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
+        assertThat(contentTimedOut.hits()).extracting(hit -> hit.session().sessionId())
+                .containsExactly(titleMatch);
+        assertThat(contentTimedOut.truncated()).isTrue();
+
+        // A hydration timeout cannot deliver the content hits either.
+        SessionSearchResult hydrationTimedOut = search(
+                failingOn("AND ma_session.session_id IN ("), fixedClock())
+                .searchSessions(tenant, "alice", QUERY, "all", null, 20);
+        assertThat(hydrationTimedOut.hits()).extracting(hit -> hit.session().sessionId())
+                .containsExactly(titleMatch);
+        assertThat(hydrationTimedOut.truncated()).isTrue();
+    }
+
+    /** Records the query timeout the production setter puts on the real statement. */
+    private JdbcTemplate observingOn(String sqlFragment, List<Integer> timeouts) {
+        return observingOn(sqlFragment, timeouts, jdbc.getDataSource());
+    }
+
+    private JdbcTemplate observingOn(String sqlFragment, List<Integer> timeouts,
+            DataSource dataSource) {
+        return new ManagedSchemaJdbcTemplate(Objects.requireNonNull(dataSource)) {
+            @Override
+            public <T> T query(PreparedStatementCreator creator, PreparedStatementSetter setter,
+                    ResultSetExtractor<T> extractor) {
+                String sql = creator instanceof SqlProvider provider ? provider.getSql() : "";
+                if (sql == null || !sql.contains(sqlFragment)) {
+                    return super.query(creator, setter, extractor);
+                }
+                return super.query(creator, statement -> {
+                    setter.setValues(statement);
+                    timeouts.add(statement.getQueryTimeout());
+                }, extractor);
+            }
+        };
+    }
+
+    /** A connection of its own, so no prepared statement carries an earlier timeout. */
+    private DataSource freshSource() {
+        return new DriverManagerDataSource(
+                "jdbc:h2:mem:managed-search-budget;MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE",
+                "sa", "");
+    }
+
+    /** Throws the Spring timeout translation for any statement carrying the fragment. */
+    private JdbcTemplate failingOn(String sqlFragment) {
+        return new ManagedSchemaJdbcTemplate(Objects.requireNonNull(jdbc.getDataSource())) {
+            @Override
+            public <T> T query(PreparedStatementCreator creator, PreparedStatementSetter setter,
+                    ResultSetExtractor<T> extractor) {
+                String sql = creator instanceof SqlProvider provider ? provider.getSql() : "";
+                if (sql != null && sql.contains(sqlFragment)) {
+                    throw new QueryTimeoutException("statement timeout");
+                }
+                return super.query(creator, setter, extractor);
+            }
+        };
     }
 
     private AgentSessionContentSearch search(JdbcTemplate template, Clock clock) {
@@ -140,13 +219,16 @@ class ManagedSessionSearchBudgetTest {
     }
 
     private void seedMessage(String tenant) throws Exception {
+        seedSession(tenant, "Budget log", "Body carries " + QUERY + ".");
+    }
+
+    private String seedSession(String tenant, String title, String bodyText) throws Exception {
         String sessionId = "session-" + UUID.randomUUID();
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, title,"
-                        + " gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', 'Budget log', 1, 1)",
-                tenant, sessionId);
+                        + " gmt_create, gmt_modified) VALUES (?, ?, 'qwen-code', ?, 1, 1)",
+                tenant, sessionId, title);
         String parts = objectMapper.writeValueAsString(List.of(
-                new ItemPartRecord("p1", "input_text", "Body carries " + QUERY + ".",
-                        1L, 1L, 1L, 1L, 1L)));
+                new ItemPartRecord("p1", "input_text", bodyText, 1L, 1L, 1L, 1L, 1L)));
         jdbc.update("INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id,"
                         + " item_type, item_role, item_status, attributes_json,"
                         + " first_sequence, last_sequence, gmt_create, gmt_modified,"
@@ -154,5 +236,6 @@ class ManagedSessionSearchBudgetTest {
                         + " VALUES (?, ?, 'item-1', 'turn-1', 'message', 'user', 'completed',"
                         + " '{}', 1, 1, 1, 1, 1, ?)",
                 tenant, sessionId, parts);
+        return sessionId;
     }
 }

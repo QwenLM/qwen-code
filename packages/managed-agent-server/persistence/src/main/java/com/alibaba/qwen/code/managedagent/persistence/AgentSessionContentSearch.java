@@ -120,8 +120,14 @@ final class AgentSessionContentSearch {
                 matchedIds, remaining, deadlineMillis);
         boolean truncated = scan.truncated();
         if (!scan.matches().isEmpty()) {
-            Map<String, SessionRecord> loaded = loadSessionsByIds(
-                    tenantId, new ArrayList<>(scan.matches().keySet()), worktrees);
+            Map<String, SessionRecord> loaded = Map.of();
+            try {
+                loaded = loadSessionsByIds(
+                        tenantId, new ArrayList<>(scan.matches().keySet()), worktrees, deadlineMillis);
+            } catch (QueryTimeoutException timeout) {
+                LOG.debug("Session search hydration ran out of budget for tenant {}", tenantId, timeout);
+                truncated = true;
+            }
             // The scan visits probable matches first, so restore the recency order
             // callers see from session listing before returning the selected hits.
             for (SessionRecord session : loaded.values().stream().sorted(SESSION_RECENCY).toList()) {
@@ -341,7 +347,7 @@ final class AgentSessionContentSearch {
 
     private Map<String, SessionRecord> loadSessionsByIds(String tenantId,
             List<String> sessionIds,
-            Map<String, JdbcSessionWorktreeStore.Row> worktrees) {
+            Map<String, JdbcSessionWorktreeStore.Row> worktrees, long deadlineMillis) {
         List<Object> arguments = new ArrayList<>(sessionIds.size() + 1);
         arguments.add(tenantId);
         arguments.addAll(sessionIds);
@@ -353,6 +359,8 @@ final class AgentSessionContentSearch {
                         + " AND ma_session.status <> 'DELETED'"
                         + " AND ma_session.session_id IN ("
                         + AgentStoreRows.placeholders(sessionIds.size()) + ")",
+                ToolPublicationRetentionStore.boundedParameters(
+                        jdbc, statementTimeoutSeconds(deadlineMillis), arguments.toArray()),
                 result -> {
                     SessionRecord session = storeRows.sessionListMapper.mapRow(result, 0);
                     sessions.put(session.sessionId(), session);
@@ -360,8 +368,7 @@ final class AgentSessionContentSearch {
                         worktrees.put(session.sessionId(),
                                 JdbcSessionWorktreeStore.readRow(result, "worktree_"));
                     }
-                },
-                arguments.toArray());
+                });
         return sessions;
     }
 
