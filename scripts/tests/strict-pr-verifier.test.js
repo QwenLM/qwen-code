@@ -117,6 +117,86 @@ describe('strict-pr-verifier', () => {
     },
   );
 
+  it.each([
+    { cliInput: 2, changeBoth: false, caughtIn: 'queue.mjs' },
+    { cliInput: 1, changeBoth: true, caughtIn: 'fix.ts' },
+  ])(
+    'counts a shared mutation once when $caughtIn catches a mutation',
+    async ({ cliInput, changeBoth, caughtIn }) => {
+      const dir = makeTempRepo();
+      const serve = 'packages/serve/src/support/commands/autofix-pr';
+      const cli = 'packages/cli/src/commands/autofix-pr';
+      const originalFix =
+        'export const needsRetry = (pending: number) => pending > 1;\n' +
+        'export const hasCapacity = (pending: number) => pending > 1;\n';
+      const statusTest =
+        "import { expect, it } from 'vitest';\n" +
+        "import { needsRetry, hasCapacity } from './fix.js';\n" +
+        "it('reports retry', () => expect(needsRetry(2)).toBe(true));\n";
+      const config = 'export default {};\n';
+      commitFiles(
+        dir,
+        {
+          '.gitignore': 'node_modules\n/packages/cli/dist/\n',
+          'packages/cli/package.json': JSON.stringify({
+            type: 'module',
+            scripts: { build: 'node build.mjs' },
+          }),
+          'packages/cli/build.mjs':
+            "import { mkdirSync, writeFileSync } from 'node:fs';\n" +
+            "mkdirSync('dist', { recursive: true });\n" +
+            'writeFileSync("dist/index.js", "console.log(\'--strict\');");\n',
+          'packages/cli/vitest.config.ts': config,
+          [`${cli}/fix.ts`]:
+            "export * from '../../../../serve/src/support/commands/autofix-pr/fix.js';\n",
+          [`${cli}/fix.test.ts`]:
+            "import { expect, it } from 'vitest';\n" +
+            "import { needsRetry } from './fix.js';\n" +
+            `it('checks retry', () => expect(needsRetry(${cliInput})).toBe(${cliInput === 2}));\n`,
+          'packages/serve/package.json': '{"type":"module"}\n',
+          'packages/serve/vitest.config.ts': config,
+          [`${serve}/fix.ts`]: originalFix,
+          [`${serve}/status.test.ts`]: statusTest,
+          'scripts/queue.mjs':
+            'export function isReady() {\n  return false;\n}\n',
+          'scripts/tests/vitest.config.ts': config,
+          'scripts/tests/queue.test.js':
+            "import { expect, it } from 'vitest';\n" +
+            "import { isReady } from '../queue.mjs';\n" +
+            "it('is not ready', () => expect(isReady()).toBe(false));\n",
+        },
+        'base',
+      );
+      git(dir, ['checkout', '-b', 'update-watch']);
+      const headSha = commitFiles(
+        dir,
+        {
+          [`${serve}/fix.ts`]: changeBoth
+            ? originalFix.replaceAll('> 1', '>= 2')
+            : originalFix.replace('> 1', '>= 2'),
+          [`${serve}/status.test.ts`]:
+            statusTest +
+            "it('reports capacity', () => expect(hasCapacity(2)).toBe(true));\n",
+          'scripts/queue.mjs':
+            'export function isReady() {\n  return true;\n}\n',
+          'scripts/tests/queue.test.js':
+            "import { expect, it } from 'vitest';\n" +
+            "import { isReady } from '../queue.mjs';\n" +
+            "it('is ready', () => expect(isReady()).toBe(true));\n",
+        },
+        'update watch and queue',
+      );
+      const report = await verifyCheckout({
+        prKey: 'github.com/o/r#20',
+        headSha,
+        checkout: dir,
+        baseRefName: 'main',
+      });
+      expect(report.status, report.evidence).toBe('passed');
+      expect(report.mutation).toContain(`killed 1/2 (${caughtIn}:`);
+    },
+  );
+
   it('strips ANSI escapes before parsing vitest summary lines', () => {
     const out =
       '\x1B[2m Test Files \x1B[22m \x1B[1m\x1B[32m2 passed\x1B[39m\x1B[22m\n' +
