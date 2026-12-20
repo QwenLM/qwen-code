@@ -240,8 +240,8 @@ acquire_lock() {
 detect_host_target
 
 if [ "${rollback}" -eq 1 ]; then
-    [ -z "${tag}" ] && [ -z "${archive}" ] && [ -z "${expected_sha256}" ] ||
-        fail "--rollback cannot be combined with --tag, --archive, or --sha256"
+    [ -z "${tag}" ] && [ -z "${archive}" ] && [ -z "${expected_sha256}" ] && [ -z "${target}" ] ||
+        fail "--rollback cannot be combined with --tag, --archive, --sha256, or --target"
     case "${host_target}" in
         linux-x64 | darwin-arm64) ;;
         *) fail "unsupported platform: ${host_os} ${host_arch} (--rollback restores a preview built for linux-x64 or darwin-arm64; keep using the Node.js CLI)" ;;

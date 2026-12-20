@@ -549,6 +549,23 @@ cp "${releaseDir}/$name" "$out"
         path.join(foreignRoot, 'qwen-code'),
         path.join(installDir, 'qwen-code.previous'),
       );
+
+      // An explicit --target must be rejected, not silently ignored: the
+      // rollback path validates the snapshot against the host, so a
+      // conflicting --target would otherwise roll back and exit 0.
+      const targetedRollback = runInstaller(
+        ['--rollback', '--target', otherTarget, '--dir', installDir],
+        { HOME: home },
+      );
+      expect(targetedRollback.status).not.toBe(0);
+      expect(targetedRollback.stderr).toContain(
+        '--rollback cannot be combined with',
+      );
+      expect(tree(path.join(installDir, 'qwen-code'))).toEqual(liveBefore);
+      expect(existsSync(path.join(installDir, 'qwen-code.previous'))).toBe(
+        true,
+      );
+
       const foreignRollback = runInstaller(
         ['--rollback', '--dir', installDir],
         { HOME: home },
