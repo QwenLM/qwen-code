@@ -42,6 +42,7 @@ import {
 } from './mcp-session-config.js';
 import { truncateToolOutput } from './truncation.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { improveMcpNonJsonRpcError } from './mcp-non-jsonrpc-capture.js';
 import {
   clampInlineMediaPart,
   getMaxInlineMediaBytes,
@@ -493,18 +494,25 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
     signal: AbortSignal,
     updateOutput?: (output: ToolResultDisplay) => void,
   ): Promise<ToolResult> {
-    debugLogger.error(`MCP server error '${this.serverName}': ${error}`);
+    // In-session carrier: a tools/call failure only reaches us as the SDK's
+    // raw parse error. Reuse the capture the compatibility fetch recorded for
+    // this server's latest POST, exactly like the connect/discovery carriers;
+    // keep the raw error for connection classification.
+    const surfacedError = improveMcpNonJsonRpcError(this.serverName, error);
+    debugLogger.error(
+      `MCP server error '${this.serverName}': ${surfacedError}`,
+    );
 
     if (signal.aborted) {
-      throw error;
+      throw surfacedError;
     }
 
     if (!this.shouldAttemptReconnect(error)) {
-      throw error;
+      throw surfacedError;
     }
 
     if (!this.cliConfig) {
-      throw error;
+      throw surfacedError;
     }
 
     if (!this.canSafelyReplay()) {
@@ -563,7 +571,7 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       );
     }
 
-    throw error;
+    throw surfacedError;
   }
 
   private canSafelyReplay(): boolean {
