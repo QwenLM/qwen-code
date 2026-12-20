@@ -67,6 +67,7 @@ vi.mock('./run-qwen-serve.js', async () => {
   const { existsSync } = await import('node:fs');
   const path = await import('node:path');
   return {
+    prewarmServeRuntimeModules: vi.fn(),
     runQwenServe: mocks.startWeb,
     validateAndCanonicalizeWorkspaceInput: (raw: string) => {
       mocks.validateWorkspace(raw);
