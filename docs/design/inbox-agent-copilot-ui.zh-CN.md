@@ -65,11 +65,11 @@
 - **默认模型预选：** 组件挂载时在 `initial.models` 中匹配 `initial.defaultModelId`（若挂载后首次收到匹配值且用户尚未手动选择，也会自动预选）。用户手动切换模型后不再覆盖；若无匹配项则保持空白且禁用分析按钮（与 S4 一致）。
 - **紧凑去噪统计条：** 仅在 `result?.stats` 存在时渲染一行弱化摘要，展示总事件数、已归类数、可清理候选数与被抑制的活跃会话数。
 - **Copilot 操作计划清单：** 仅在 `result?.actions?.length` 大于 0 时渲染，清晰划分为：
-  - **可执行建议操作**（`action.executable && (kind === 'archive_session' || kind === 'dispatch_playbook')`）：每项配 shadcn `Checkbox`，头部右侧提供“全选可执行项 / 清空选择”，展示动作类型与风险徽章；`dispatch_playbook` 以紧凑纯文本块渲染 `promptPreview`；授权工作区事件提供只读会话预览入口；主按钮明确标出精确待执行数量（如 `Approve & run (N)` / `批准并执行 (N)`）。
-  - **需人工决策（只读升级项）**（`kind === 'escalate_human'`）：无勾选框、不可执行，事件位于可信工作区时支持只读 `SourcePreview`。
-  - **延后或不可执行项**（`defer` 或 `executable: false`）：紧凑只读展示，无勾选框。
-  - 原有 `human`/`watch`/`info` 分组继续渲染在下方；旧版响应无 `actions` 时保持原样布局。
-- **执行与结果反馈：** 点击批准执行时先获取同步 ref 锁（`AbortController`），调用 `client.executeInboxActions({ actionIds, confirmed: true })`；返回后按 `executionId` 去重合并进审计列表，将已执行 ID 从勾选集中移除，禁用 `succeeded` 项的勾选框，并展示逐项状态徽章。若 RPC 报错，展示 `role="alert"` 提示且保留勾选状态便于重试。
+  - **可执行建议操作**（`action.executable && (kind === 'archive_session' || kind === 'dispatch_playbook')`）：每项配 shadcn `Checkbox`（单页默认展示 20 条，点击“显示更多 N 项”按每步最多 20 条递增展开且按钮计数反映本次展开条数，同时“全选可执行项 / 批准并执行 (N)”始终覆盖全部可执行项），头部右侧提供“全选可执行项 / 清空选择”，展示动作类型与风险徽章；`dispatch_playbook` 以紧凑纯文本块渲染 `promptPreview`；授权工作区事件提供只读会话预览入口；主按钮明确标出精确待执行数量（如 `Approve & run (N)` / `批准并执行 (N)`）。
+  - **需人工决策（只读升级项）**（`kind === 'escalate_human'`）：可折叠分区（超过 10 条默认折叠，每页展示 20 条并按步进 20 条展开），无勾选框、不可执行，事件位于可信工作区时支持只读 `SourcePreview`。
+  - **延后或不可执行项**（`defer` 或 `executable: false`）：可折叠分区（超过 10 条默认折叠，每页展示 20 条并按步进 20 条展开），紧凑只读展示，无勾选框。
+  - 原有 `human`/`watch`/`info` 分组继续渲染在下方：无论是否存在 `actions`，每个分组均默认展示前 10 条事件，点击按钮一次性展开该组其余全部事件；当存在操作计划时，外层渲染可折叠的“分组（N）”分区（按所有分组事件总数超过 10 条默认折叠）；当无 `actions` 时不渲染该外层包裹与开关，旧版 daemon 完整保留按 disposition 拆分的 S4 `<section>` DOM 结构与 `human`/`watch`/`info` 标题序列。
+- **执行与结果反馈：** 点击批准执行时先获取同步 ref 锁（`AbortController`），调用 `client.executeInboxActions({ actionIds, confirmed: true })`（超过 100 项时按每批 100 个 `actionIds` 自动顺序分块提交以遵守服务端单批上限）；每批返回后按 `executionId` 去重合并进审计列表，将已执行 ID 从勾选集中移除，禁用已落定（`succeeded` / `undone`）项的勾选框，并展示逐项状态徽章。若某块 RPC 报错，展示 `role="alert"` 提示且保留剩余未执行项的勾选状态便于重试。
 - **已执行审计记录与独立撤销：** 当存在 `audit` 记录时渲染可折叠、限高滚动（`max-h-48 overflow-y-auto`）的审计区。通过 `useInboxAgent` 的 `mergeAudit` 回写合并结果，关闭再打开助手浮层时无需额外请求即可保留最新审计与撤销状态。仅当 `entry.canUndo === true && entry.status === 'succeeded'` 且 `client.undoInboxAction` 存在时展示撤销按钮；使用按 `executionId` 索引的 `AbortController` Map 加锁，单条撤销进行中不会阻塞其他条目的撤销操作。
 
 ## 设计决策与理由

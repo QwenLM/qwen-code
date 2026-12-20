@@ -523,4 +523,328 @@ describe('InboxAgent Copilot UI', () => {
     expect(await find('inbox-audit-entry-exec-persist')).toBeTruthy();
     expect(client.getInboxAgent).toHaveBeenCalledTimes(1);
   });
+
+  it('paginates with step-bounded Show more, auto-collapses large sections, resets on re-analysis, and preserves legacy section DOM', async () => {
+    const client = mkClient();
+    const exec45 = Array.from({ length: 45 }, (_, i) =>
+      mkAct({
+        actionId: `ex-${i}`,
+        eventId: `ev-ex-${i}`,
+        sessionId: `s-ex-${i}`,
+        title: `Archive #${i}`,
+      }),
+    );
+    const esc45 = Array.from({ length: 45 }, (_, i) =>
+      mkAct({
+        actionId: `esc-${i}`,
+        kind: 'escalate_human',
+        risk: 'high',
+        executable: false,
+        eventId: `ev-esc-${i}`,
+        title: `Escalate #${i}`,
+      }),
+    );
+    const def45 = Array.from({ length: 45 }, (_, i) =>
+      mkAct({
+        actionId: `def-${i}`,
+        kind: 'defer',
+        risk: 'low',
+        executable: false,
+        eventId: `ev-def-${i}`,
+        title: `Defer #${i}`,
+      }),
+    );
+    const events = [
+      ...exec45.map((a, i) => ({
+        id: a.eventId,
+        version: 'v1',
+        kind: 'pr_merged_cleanup',
+        workspaceId: 'ws-1',
+        sessionId: a.sessionId,
+        summary: `Merged #${i}`,
+        occurredAt: T0 + i,
+      })),
+      ...esc45.map((a, i) => ({
+        id: a.eventId,
+        version: 'v1',
+        kind: 'permission_requested',
+        workspaceId: 'ws-1',
+        sessionId: `s-esc-${i}`,
+        summary: `Perm #${i}`,
+        occurredAt: T0 + 100 + i,
+      })),
+    ];
+    const largePlan = mkAnalysis({
+      events,
+      actions: [...exec45, ...esc45, ...def45],
+      groups: [
+        {
+          title: 'Merged batch',
+          reason: 'Ready',
+          disposition: 'info',
+          eventIds: [
+            ...exec45.slice(0, 25).map((a) => a.eventId),
+            'ghost-missing-1',
+            'ghost-missing-2',
+            'ghost-missing-3',
+          ],
+        },
+      ],
+    });
+    client.analyzeInbox
+      .mockResolvedValueOnce(largePlan)
+      .mockResolvedValueOnce(largePlan);
+    render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
+    click(btn('Analyze'));
+    await screen.findByTestId('inbox-agent-action-plan');
+
+    // Executable list paginates at 20 with step-bounded Show more while Approve counts all 45
+    expect(screen.getAllByTestId(/^inbox-action-item-/)).toHaveLength(20);
+    expect(byId('inbox-agent-approve-run').textContent).toBe(
+      'Approve & run (45)',
+    );
+    expect(byId('inbox-agent-executable-more').textContent).toBe(
+      'Show 20 more',
+    );
+    click(byId('inbox-agent-executable-more'));
+    expect(screen.getAllByTestId(/^inbox-action-item-/)).toHaveLength(40);
+    expect(byId('inbox-agent-executable-more').textContent).toBe('Show 5 more');
+    click(byId('inbox-agent-executable-more'));
+    expect(screen.getAllByTestId(/^inbox-action-item-/)).toHaveLength(45);
+    expect(qId('inbox-agent-executable-more')).toBeNull();
+
+    // >10 escalations start collapsed & paginate with step-bounded Show more
+    expect(
+      byId('inbox-agent-escalations-toggle').getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(qId('inbox-escalation-item-esc-0')).toBeNull();
+    click(byId('inbox-agent-escalations-toggle'));
+    expect(screen.getAllByTestId(/^inbox-escalation-item-/)).toHaveLength(20);
+    expect(byId('inbox-agent-escalations-more').textContent).toBe(
+      'Show 20 more',
+    );
+    click(byId('inbox-agent-escalations-more'));
+    expect(screen.getAllByTestId(/^inbox-escalation-item-/)).toHaveLength(40);
+    expect(byId('inbox-agent-escalations-more').textContent).toBe(
+      'Show 5 more',
+    );
+    click(byId('inbox-agent-escalations-more'));
+    expect(screen.getAllByTestId(/^inbox-escalation-item-/)).toHaveLength(45);
+    expect(qId('inbox-agent-escalations-more')).toBeNull();
+
+    // >10 deferred start collapsed & paginate with step-bounded Show more
+    expect(
+      byId('inbox-agent-deferred-toggle').getAttribute('aria-expanded'),
+    ).toBe('false');
+    click(byId('inbox-agent-deferred-toggle'));
+    expect(screen.getAllByTestId(/^inbox-deferred-item-/)).toHaveLength(20);
+    expect(
+      within(byId('inbox-agent-deferred')).getByText('Defer #0'),
+    ).toBeTruthy();
+    expect(byId('inbox-agent-deferred-more').textContent).toBe('Show 20 more');
+    click(byId('inbox-agent-deferred-more'));
+    expect(screen.getAllByTestId(/^inbox-deferred-item-/)).toHaveLength(40);
+    expect(byId('inbox-agent-deferred-more').textContent).toBe('Show 5 more');
+    click(byId('inbox-agent-deferred-more'));
+    expect(screen.getAllByTestId(/^inbox-deferred-item-/)).toHaveLength(45);
+    expect(qId('inbox-agent-deferred-more')).toBeNull();
+
+    expect(
+      byId('inbox-agent-groups-toggle').getAttribute('aria-expanded'),
+    ).toBe('false');
+    click(byId('inbox-agent-groups-toggle'));
+    expect(
+      within(byId('inbox-agent-groups')).getAllByRole('button', {
+        name: /Merged #/,
+      }),
+    ).toHaveLength(10);
+    expect(byId('inbox-group-more-info-0').textContent).toBe('Show 15 more');
+    click(byId('inbox-group-more-info-0'));
+    expect(
+      within(byId('inbox-agent-groups')).getAllByRole('button', {
+        name: /Merged #/,
+      }),
+    ).toHaveLength(25);
+    expect(qId('inbox-group-more-info-0')).toBeNull();
+
+    // Re-running Analyze resets pagination limits (exec/esc/def/groups) and auto-collapse state
+    click(btn('Analyze'));
+    await waitFor(() => expect(client.analyzeInbox).toHaveBeenCalledTimes(2));
+    expect(screen.getAllByTestId(/^inbox-action-item-/)).toHaveLength(20);
+    expect(
+      byId('inbox-agent-escalations-toggle').getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(
+      byId('inbox-agent-deferred-toggle').getAttribute('aria-expanded'),
+    ).toBe('false');
+    expect(
+      byId('inbox-agent-groups-toggle').getAttribute('aria-expanded'),
+    ).toBe('false');
+    click(byId('inbox-agent-escalations-toggle'));
+    expect(screen.getAllByTestId(/^inbox-escalation-item-/)).toHaveLength(20);
+    expect(byId('inbox-agent-escalations-more').textContent).toBe(
+      'Show 20 more',
+    );
+    click(byId('inbox-agent-deferred-toggle'));
+    expect(screen.getAllByTestId(/^inbox-deferred-item-/)).toHaveLength(20);
+    expect(byId('inbox-agent-deferred-more').textContent).toBe('Show 20 more');
+    click(byId('inbox-agent-groups-toggle'));
+    expect(byId('inbox-group-more-info-0').textContent).toBe('Show 15 more');
+  });
+
+  it('keeps Groups expanded when duplicate or ghost eventIds exceed 10 raw entries but unique known events <= 10', async () => {
+    const client = mkClient();
+    const evKnown = Array.from({ length: 4 }, (_, i) => ({
+      id: `ev-u-${i}`,
+      version: 'v1',
+      kind: 'pr_merged_cleanup',
+      workspaceId: 'ws-1',
+      sessionId: `s-u-${i}`,
+      summary: `Unique #${i}`,
+      occurredAt: T0 + i,
+    }));
+    client.analyzeInbox.mockResolvedValueOnce(
+      mkAnalysis({
+        events: evKnown,
+        actions: [mkAct({ actionId: 'a-u', eventId: 'ev-u-0' })],
+        groups: [
+          {
+            title: 'Repeated IDs',
+            reason: 'Info',
+            disposition: 'info',
+            eventIds: [
+              'ev-u-0',
+              'ev-u-0',
+              'ev-u-0',
+              'ev-u-1',
+              'ev-u-2',
+              'ev-u-3',
+              'ghost-a',
+              'ghost-b',
+              'ghost-c',
+              'ghost-d',
+              'ghost-e',
+              'ghost-f',
+            ],
+          },
+        ],
+      }),
+    );
+    render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
+    click(btn('Analyze'));
+    await screen.findByTestId('inbox-agent-groups-toggle');
+    expect(
+      byId('inbox-agent-groups-toggle').getAttribute('aria-expanded'),
+    ).toBe('true');
+  });
+
+  it('preserves per-disposition section DOM and 10-event group pagination when legacy daemon omits actions', async () => {
+    const client = mkClient();
+    const human12 = Array.from({ length: 12 }, (_, i) => ({
+      id: `e-h-${i}`,
+      version: 'v1',
+      kind: 'permission_requested',
+      workspaceId: 'ws-1',
+      sessionId: `s-h-${i}`,
+      summary: `Need approval #${i}`,
+      occurredAt: T0 + i,
+    }));
+    client.analyzeInbox.mockResolvedValueOnce(
+      mkAnalysis({
+        events: [
+          ...human12,
+          {
+            id: 'e-i',
+            version: 'v1',
+            kind: 'turn_completed',
+            workspaceId: 'ws-1',
+            sessionId: 's-2',
+            summary: 'Done',
+            occurredAt: T0 + 100,
+          },
+        ],
+        actions: [],
+        groups: [
+          {
+            title: 'Blocked',
+            reason: 'Human',
+            disposition: 'human',
+            eventIds: human12.map((e) => e.id),
+          },
+          {
+            title: 'Done',
+            reason: 'Info',
+            disposition: 'info',
+            eventIds: ['e-i'],
+          },
+        ],
+      }),
+    );
+    const { container } = render(
+      wrap(client, mkInit({ defaultModelId: 'model-a' })),
+    );
+    click(btn('Analyze'));
+    await screen.findByText('Blocked');
+    expect(qId('inbox-agent-groups')).toBeNull();
+    const sections = container.querySelectorAll('section.border-t');
+    expect(sections).toHaveLength(2);
+    expect(
+      screen.getAllByRole('button', { name: /Need approval #/ }),
+    ).toHaveLength(10);
+    expect(byId('inbox-group-more-human-0').textContent).toBe('Show 2 more');
+    click(byId('inbox-group-more-human-0'));
+    expect(
+      screen.getAllByRole('button', { name: /Need approval #/ }),
+    ).toHaveLength(12);
+    expect(qId('inbox-group-more-human-0')).toBeNull();
+  });
+
+  it('chunks Approve & run requests into <=100 actionIds and preserves remaining selection on chunk failure', async () => {
+    const client = mkClient();
+    const exec125 = Array.from({ length: 125 }, (_, i) =>
+      mkAct({
+        actionId: `bulk-${i}`,
+        eventId: `ev-bulk-${i}`,
+        sessionId: `s-bulk-${i}`,
+        title: `Archive #${i}`,
+      }),
+    );
+    client.analyzeInbox.mockResolvedValueOnce(
+      mkAnalysis({ events: [], actions: exec125, groups: [] }),
+    );
+    client.executeInboxActions
+      .mockResolvedValueOnce({
+        results: exec125.slice(0, 100).map((a, i) =>
+          mkAudit({
+            executionId: `ex-bulk-${i}`,
+            actionId: a.actionId,
+            eventId: a.eventId,
+            sessionId: a.sessionId,
+          }),
+        ),
+      })
+      .mockRejectedValueOnce(new Error('chunk 2 failed'));
+
+    render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
+    click(btn('Analyze'));
+    const approve = await screen.findByTestId('inbox-agent-approve-run');
+    expect(approve.textContent).toBe('Approve & run (125)');
+    click(approve);
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toContain(
+        'Execution failed',
+      ),
+    );
+    expect(client.executeInboxActions).toHaveBeenCalledTimes(2);
+    expect(
+      (client.executeInboxActions.mock.calls[0]?.[0] as { actionIds: string[] })
+        .actionIds,
+    ).toHaveLength(100);
+    expect(
+      (client.executeInboxActions.mock.calls[1]?.[0] as { actionIds: string[] })
+        .actionIds,
+    ).toHaveLength(25);
+    // First 100 succeeded & deselected; remaining 25 stay selected for retry
+    expect(approve.textContent).toBe('Approve & run (25)');
+  });
 });
