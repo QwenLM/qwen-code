@@ -166,6 +166,21 @@ class ManagedSessionSearchTest {
     }
 
     @Test
+    void skipsMessagePartsWithoutATypeInsteadOfFailingTheSearch() throws Exception {
+        String tenant = newTenant();
+        String actor = "carol";
+        String sessionId = createSession(tenant, actor, null, "Malformed part", 1000L);
+        insertMessage(tenant, sessionId, "item-untyped", "assistant", 1L,
+                List.of(textPart("part-untyped", null, "untyped-shape-needle"),
+                        textPart("part-typed", "output_text", "typed-shape-needle")));
+
+        assertThat(search(tenant, actor, Map.of("query", "untyped-shape-needle")).path("data"))
+                .isEmpty();
+        assertThat(hitIds(search(tenant, actor, Map.of("query", "typed-shape-needle"))))
+                .containsExactly(sessionId);
+    }
+
+    @Test
     void searchesExternalizedMessageBodyAndSkipsCorruptResourceGracefully() throws Exception {
         String tenant = newTenant();
         String actor = "dave";

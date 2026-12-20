@@ -307,7 +307,8 @@ final class AgentSessionContentSearch {
         }
         StringBuilder text = new StringBuilder();
         for (ItemPartRecord part : parts) {
-            if (part == null || !TEXT_PART_TYPES.contains(part.type())) {
+            if (part == null || part.type() == null
+                    || !TEXT_PART_TYPES.contains(part.type())) {
                 continue;
             }
             String value = part.text();
