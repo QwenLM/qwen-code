@@ -1213,9 +1213,9 @@ describe('e2e workflow', () => {
     );
   });
 
-  it('coalesces queued main pushes per ref while keeping cancel-in-progress off on main', () => {
+  it('scopes main pushes by SHA and other events by ref', () => {
     expect(yml.concurrency.group.trim()).toBe(
-      '${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}',
+      "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.head_ref || github.ref_name }}",
     );
   });
 
