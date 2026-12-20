@@ -131,7 +131,7 @@ import {
   getCoreSystemPrompt,
   loadCoreSystemPromptSource,
   getCustomSystemPrompt,
-  getPlanModeSystemReminder,
+  getPlanModeReminderFor,
 } from './prompts.js';
 import { getBuiltInOutputStyle } from './output-styles.js';
 import { DEFAULT_QWEN_FLASH_MODEL } from '../config/models.js';
@@ -241,7 +241,7 @@ vi.mock('./prompts', async (importOriginal) => {
     loadCoreSystemPromptSource: vi.fn(),
     getCompressionPrompt: vi.fn(),
     getProjectSummaryPrompt: vi.fn(),
-    getPlanModeSystemReminder: vi.fn(),
+    getPlanModeReminderFor: vi.fn(),
     getArenaSystemReminder: vi.fn(),
     getInsightPrompt: vi.fn(),
     resolvePathFromEnv: vi.fn(),
@@ -11614,7 +11614,7 @@ Other open files:
           ApprovalMode.PLAN,
         );
         vi.mocked(mockConfig.getSdkMode).mockReturnValue(sdkMode);
-        vi.mocked(getPlanModeSystemReminder).mockReturnValue(
+        vi.mocked(getPlanModeReminderFor).mockReturnValue(
           `<system-reminder>${reminder}</system-reminder>`,
         );
         mockTurnRunFn.mockReturnValue(textTurn('Plan ready'));
@@ -11623,7 +11623,10 @@ Other open files:
         const send = () => run([{ text: 'Plan this change' }], promptId);
         await (inSubagent ? runWithAgentContext('agent-1', send) : send());
 
-        expect(getPlanModeSystemReminder).toHaveBeenCalledWith(forSubagent);
+        expect(getPlanModeReminderFor).toHaveBeenCalledWith(
+          mockConfig,
+          forSubagent,
+        );
       },
     );
 
