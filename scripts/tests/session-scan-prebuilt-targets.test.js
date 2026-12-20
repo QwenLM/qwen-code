@@ -76,10 +76,14 @@ it('desktop packaging mirrors the release matrix for every desktop target', () =
       const release = NATIVE_PLATFORM_SPECS.find((spec) => spec.id === id);
       const want = [...release.requiredTools].sort();
       const got = [...spec.requiredTools].sort();
-      return spec.vendorDir === release.vendorDir &&
+      // `os` drives the helper leaf name (win32 keeps `.exe`) and the chmod
+      // guard, so a drift there misnames binaries rather than only changing a
+      // label.
+      return spec.os === release.os &&
+        spec.vendorDir === release.vendorDir &&
         got.join(',') === want.join(',')
         ? null
-        : `${id}: desktop=${spec.vendorDir}/[${got}] release=${release.vendorDir}/[${want}]`;
+        : `${id}: desktop=${spec.os}/${spec.vendorDir}/[${got}] release=${release.os}/${release.vendorDir}/[${want}]`;
     })
     .filter(Boolean);
   expect(drifted).toEqual([]);
