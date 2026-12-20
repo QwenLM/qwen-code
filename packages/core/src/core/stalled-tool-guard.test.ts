@@ -60,6 +60,58 @@ function waitSequence() {
   return { send, launch, poll, elapse: (ms: number) => (now += ms), clock };
 }
 
+it('only stops consecutive unavailable approvals for this compacted transcript', () => {
+  const guard = new StalledToolGuard();
+  const transcript = '/chat/current.jsonl';
+  const deny = (
+    args: Record<string, unknown>,
+    unavailable = true,
+    path?: string,
+  ) => {
+    const name = 'glob' in args ? 'grep_search' : 'read_file';
+    const id = 'lookup';
+    const parts = attachToolOutputProvenance(
+      [{ functionResponse: { id, name, response: { error: 'denied' } } }],
+      {
+        callId: id,
+        promptId: 'test',
+        toolName: name,
+        toolType: 'native',
+        approvalRequired: unavailable ? true : undefined,
+      },
+    );
+    const pending = { role: 'user', parts };
+    const action = guard.observe(
+      { role: 'model', parts: [{ functionCall: { id, name, args } }] },
+      pending,
+      path,
+    )?.action;
+    if (action === 'warn')
+      expect(pending.parts.at(-1)?.text).toContain('Continue from the summary');
+    return action;
+  };
+  const read = { file_path: transcript };
+  expect(deny(read)).toBeUndefined();
+  expect(deny(read, true, transcript)).toBe('warn');
+  expect(deny(read, false, transcript)).toBeUndefined();
+  expect(deny({ ...read, limit: 1 }, true, transcript)).toBe('warn');
+  expect(
+    deny({ path: '/chat', glob: '*.jsonl' }, true, transcript),
+  ).toBeUndefined();
+  expect(
+    deny({ file_path: '/chat/other.jsonl' }, true, transcript),
+  ).toBeUndefined();
+  expect(deny({ ...read, offset: 1 }, true, transcript)).toBe('warn');
+  expect(
+    deny(
+      { path: '/chat', glob: 'current.jsonl', pattern: 'a' },
+      true,
+      transcript,
+    ),
+  ).toBeUndefined();
+  expect(deny({ ...read, offset: 2, limit: 3 }, true, transcript)).toBe('stop');
+});
+
 it('only counts growing limits for the same complete search', () => {
   const send = sequence();
   const match = 'Found 1 match for pattern "log" in /src:\n---\na.ts:4: log()';

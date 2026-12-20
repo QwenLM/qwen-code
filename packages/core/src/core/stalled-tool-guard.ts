@@ -5,11 +5,14 @@
  */
 
 import type { Content } from '@google/genai';
+import { basename, dirname } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
 import { getToolOutputProvenance } from '../tools/tool-output-size.js';
 
 const reasons = {
+  transcript:
+    'This run cannot ask for permission to read the session transcript. Continue from the summary or explain which detail is unavailable. Do not retry the transcript lookup.',
   read: 'Repeated file reads returned only unchanged lines already seen at the same positions. Use the earlier evidence or identify the missing information.',
   search:
     'Increasing the search limit returned the same complete matches. Use those matches or change the query.',
@@ -102,7 +105,11 @@ export class StalledToolGuard {
     this.rounds = 0;
   }
 
-  observe(last: Content | undefined, pending: Content): Decision | undefined {
+  observe(
+    last: Content | undefined,
+    pending: Content,
+    transcriptPath?: string,
+  ): Decision | undefined {
     const calls = last?.parts?.flatMap((p) => p.functionCall ?? []) ?? [];
     const parts = pending.parts ?? [];
     if (
@@ -122,16 +129,11 @@ export class StalledToolGuard {
     for (const part of parts) {
       const result = part.functionResponse;
       const call = byId.get(result?.id);
-      const output = result?.response?.['output'];
       if (
         !result?.id ||
         !call?.name ||
         call.name !== result.name ||
-        result.response?.['error'] !== undefined ||
-        result.parts?.length ||
-        typeof output !== 'string' ||
-        !output ||
-        output.length > 256_000
+        result.parts?.length
       ) {
         this.reset();
         return;
@@ -139,6 +141,30 @@ export class StalledToolGuard {
       byId.delete(result.id);
       const name = canonicalToolName(call.name);
       const args = call.args ?? {};
+      if (result.response?.['error'] !== undefined) {
+        if (
+          !hasText &&
+          parts.length === 1 &&
+          transcriptPath &&
+          getToolOutputProvenance(part)?.approvalRequired &&
+          ((name === ToolNames.READ_FILE &&
+            args['file_path'] === transcriptPath) ||
+            (name === ToolNames.GREP &&
+              args['path'] === dirname(transcriptPath) &&
+              args['glob'] === basename(transcriptPath)))
+        ) {
+          if (this.pattern !== 'transcript') this.reset();
+          results.push('transcript');
+          continue;
+        }
+        this.reset();
+        return;
+      }
+      const output = result.response?.['output'];
+      if (typeof output !== 'string' || !output || output.length > 256_000) {
+        this.reset();
+        return;
+      }
       const now = Date.now();
       const started = this.waitStarted;
       this.waitStarted = undefined;
@@ -281,7 +307,7 @@ export class StalledToolGuard {
     this.rounds = this.pattern === pattern ? this.rounds + 1 : 1;
     this.pattern = pattern;
     const reason = reasons[pattern];
-    if (this.rounds === WARNING_ROUNDS) {
+    if (this.rounds === (pattern === 'transcript' ? 1 : WARNING_ROUNDS)) {
       pending.parts = [
         ...parts,
         {
@@ -290,6 +316,9 @@ export class StalledToolGuard {
       ];
       return { action: 'warn', reason };
     }
+    // Another summary cannot supply missing permission.
+    if (pattern === 'transcript')
+      return this.rounds >= 3 ? { action: 'stop', reason } : undefined;
     if (this.rounds === WARNING_ROUNDS + RECOVERY_ROUNDS) {
       // Summarizing takes far longer than the polling gap, so forgetting the
       // last check keeps recovery latency from clearing the escalation.
