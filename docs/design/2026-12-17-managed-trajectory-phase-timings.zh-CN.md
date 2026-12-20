@@ -118,15 +118,15 @@ ALTER TABLE ma_tool_execution
 
 - **配置开关（`qwen.managed-agent.diagnostics.expose-trace-id`，默认 `true`）：**
   - 在 `ManagedAgentSettings.Diagnostics`、`ManagedAgentProperties.Diagnostics` 与 `application.yml` 中声明；同时同步 `packages/managed-agent-server/configuration-descriptions.json` 与中英文配置参考文档。
-  - 为 `false` 时，Turn 与 Tool 诊断响应中的 `traceId` 一律返回 `null`；为 `true` 时仅返回通过 `TraceContext.normalizeTraceId` 校验的非全零 32 位小写十六进制 `traceId`，永不返回 `tracestate` 或 `spanId`。
+  - 为 `false` 时，Turn 与 Tool 诊断响应中的 `traceId` 一律返回 `null`，且组件耗时诊断接口（`component-timings` / `session-component-timings/query`）中的 `recentTurns[].traceId`、`recentTurns[].traceUrl` 与 `slowCalls[].traceId` 同步脱敏为 `null`（其余耗时字段保留）；对于仅记录了 `traceId` 而无阶段耗时的 Turn 页，`availability` 返回 `not_recorded` 以避免侧信道泄露隐藏的 `traceId`。为 `true` 时仅返回通过 `TraceContext.normalizeTraceId` 校验的非全零 32 位小写十六进制 `traceId`，永不返回 `tracestate` 或 `spanId`。
 - **双面 Turn 阶段耗时只读接口（`Cache-Control: private, no-store`，复用 `sessions.requireReadableSession` 强隔离，跨租户/越权统一 404）：**
-  - Public：`GET /v1/agents/sessions/{sessionId}/turn-timings`（支持可选 `turn_id` 单值过滤，或 subject-bound `cursor` + `limit`（1..100，默认 20）分页）。
-  - WebShell：`POST /api/agent/web-shell/v1/session-turn-timings/query`（`WebShellTurnTimingsQueryRequest`：`sessionId` 必填，可选 `turnIds`（最多 100 条）、`cursor`、`limit`（1..100），拒绝未知字段）。
+  - Public：`GET /v1/agents/sessions/{sessionId}/turn-timings`（支持可选 `turn_id` 单值过滤，或 subject-bound `cursor` + `limit`（1..100，默认 20）分页；`cursor` 与 `turn_id` 互斥，同时传入返回 HTTP 400 `invalid_cursor`）。
+  - WebShell：`POST /api/agent/web-shell/v1/session-turn-timings/query`（`WebShellTurnTimingsQueryRequest`：`sessionId` 必填，可选 `turnIds`（最多 100 条）、与 `turnIds` 互斥的 `cursor`（同时传入返回 HTTP 400 `invalid_cursor`）、`limit`（1..100：无 `turnIds` 分页时默认 `20`；传 `turnIds` 且省去 `limit` 时返回全部匹配项，最多 100 条；同时传 `turnIds` 与 `limit` 时按 `limit` 截断、省略 `nextCursor`，且仅当匹配数超过 `limit` 时 `hasMore` 为 `true`），拒绝未知字段）。
   - 响应体 `ManagedDiagnosticTurnTimingsPage`：`{ schemaVersion: 1, sessionId, availability: "available" | "partial" | "not_recorded" | "unsupported", items: [{ turnId, promptId, phaseTimings, traceId }], hasMore, nextCursor }`。
 - **增量扩展 `session-activity/query`（`kind=tools`）：**
   - 在 `ManagedSessionActivityService` 中通过可选注入的 `ToolExecutionRepository` 按 `(tenantId, session.sessionId())` 做租户隔离批量读取（经 `INNER JOIN ma_runtime_binding` 过滤 `tenant_id` 并在 Java 侧二次复核；优先按 `executionCallId` 匹配，其次按 `functionCallId` 唯一匹配且排除 `:process` 后台子行，未注入或无记录时平滑降级为 `null`），在不修改既有 `measurements.executionDurationMs` 与其它任何字段的前提下追加可选 `phaseTimings` 与受开关门控的 `traceId`。
 - **OpenAPI、`SurfaceRegistry`、`capability-parity` 与 Web Shell TS Provider/Client：**
-  - 更新 `managed-agent-public-api.openapi.json`（`info.version` 递增至 `1.150.0`）、`SurfaceRegistry`（`SESSION_TURN_TIMINGS`）、`SurfaceAdmissionAcceptanceTest`、`ManagedAgentApiContractTest`、`managed-surface.txt` 与 `packages/cli/src/serve/capability-parity.ts`，并重生成 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`。
+  - 更新 `managed-agent-public-api.openapi.json`（递增 `info.version`）、`SurfaceRegistry`（`SESSION_TURN_TIMINGS`）、`SurfaceAdmissionAcceptanceTest`、`ManagedAgentApiContractTest`、`managed-surface.txt` 与 `packages/cli/src/serve/capability-parity.ts`，并重生成 `packages/web-shell/client/components/managed/generated/managed-agent-api.ts`。
   - 在 `managed-agent-provider.ts` 导出 `ManagedTurnPhaseTimings`、`ManagedToolPhaseTimings`、`ManagedDiagnosticTurnTimingItem`、`ManagedDiagnosticTurnTimingsPage`、`ManagedDiagnosticToolActivity` 与 `ManagedDiagnosticTurnTimingsQuery`；在 `ManagedDiagnosticsProvider` 新增可选 `listTurnTimings?(sessionId, options?)`。
   - 在 `java-managed-agent-client.ts` 与 `java-managed-agent-provider.ts` 接线 `/api/agent/web-shell/v1/session-turn-timings/query`、支持 `enableTurnTimings?: boolean` 能力位门控与 `requireDiagnosticSnapshot` 身份校验，并向后兼容旧服务端（缺省新字段返回 `undefined`/`null`）。
 
@@ -163,7 +163,7 @@ ALTER TABLE ma_tool_execution
 
 ### S4 验收标准（本切片）
 
-1. `qwen.managed-agent.diagnostics.expose-trace-id` 默认为 `true`，设为 `false` 时 Turn 与 Tool 诊断响应中的 `traceId` 一律返回 `null`；中英文配置参考文档与 `configuration-descriptions.json` 通过 `--check` 校验。
+1. `qwen.managed-agent.diagnostics.expose-trace-id` 默认为 `true`，设为 `false` 时 Turn 与 Tool 诊断响应中的 `traceId` 一律返回 `null`，且组件耗时接口的 `recentTurns[].traceId`/`traceUrl` 与 `slowCalls[].traceId` 同步脱敏；中英文配置参考文档与 `configuration-descriptions.json` 通过 `--check` 校验。
 2. `GET /v1/agents/sessions/{sessionId}/turn-timings` 与 `POST /api/agent/web-shell/v1/session-turn-timings/query` 双面返回完全一致的 `ManagedDiagnosticTurnTimingsPage` 与 `Cache-Control: private, no-store`，越权/跨租户统一返回 404，`turnIds`/`limit`/`cursor` 边界严格校验。
 3. `session-activity/query`（`kind=tools`）精确合并工具 `phaseTimings` 与 `traceId`，不破坏既有 `measurements.executionDurationMs`，无 `ToolExecutionRepository` 时优雅降级为 `null`，`kind=files|skills` 零变更。
 4. `ManagedAgentApiContractTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ModuleArchitectureTest`、`ClassSizeRatchetTest`、双套 Checkstyle、SpotBugs 与 `packages/cli` `capability-parity.test.ts` 全部通过。
