@@ -682,6 +682,8 @@ final class RuntimeBindingProvisioning {
                                         "Runtime recovery claim expired"));
                             }
                             latest = lostRecovery.renewRecoveryClaim(latest);
+                            latest = RuntimeRecoveryAdmission.fenceBeforeLostEvidence(
+                                    provisioner, bindingRepository, latest, clock);
                             if (RuntimeRecoveryAdmission.requiresConfirmation(
                                     provisioner, executionRepository, latest)) {
                                 if (latest.getState() != RuntimeBindingRecord.State.RECOVERY_BLOCKED) {
@@ -985,6 +987,8 @@ final class RuntimeBindingProvisioning {
                         }
                         if (observed.getOutcome() == RuntimeObservation.Outcome.NOT_FOUND
                                 && observed.getLossEvidence() != null) {
+                            current = RuntimeRecoveryAdmission.fenceBeforeLostEvidence(
+                                    provisioner, bindingRepository, current, clock);
                             if (RuntimeRecoveryAdmission.requiresConfirmation(
                                     provisioner, executionRepository, current)) {
                                 if (current.getState() != RuntimeBindingRecord.State.RECOVERY_BLOCKED) {

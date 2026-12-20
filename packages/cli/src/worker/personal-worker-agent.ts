@@ -21,6 +21,10 @@ import {
   evaluateDirectoryAccess,
   type PersonalWorkerConfig,
 } from './personal-worker-policy.js';
+import {
+  probeRuntimePresence,
+  RuntimePresenceLease,
+} from './personal-worker-runtime-presence.js';
 import { runPersonalWorkerStreamSession } from './personal-worker-stream.js';
 
 export const PERSONAL_WORKER_PROTOCOL_VERSION = 1;
@@ -224,6 +228,7 @@ interface LiveRuntimeEntry {
   runtimeIncarnation: string;
   canonicalRoot: string;
   handle: ManagedRuntimeAttestationWorkerHandle;
+  presence: RuntimePresenceLease;
 }
 
 export type PersonalWorkerTransportMode = 'auto' | 'ws' | 'http';
@@ -416,7 +421,15 @@ export class PersonalWorkerAgent {
   async close(): Promise<void> {
     const closing = [...this.#runtimes.values()];
     this.#runtimes.clear();
-    await Promise.allSettled(closing.map((entry) => entry.handle.close()));
+    await Promise.allSettled(
+      closing.map(async (entry) => {
+        try {
+          await entry.handle.close();
+        } finally {
+          await entry.presence.close();
+        }
+      }),
+    );
   }
 
   async #handleProbeDirectory(
@@ -511,19 +524,41 @@ export class PersonalWorkerAgent {
     if (existing) {
       return this.#jsonReply(200, existing.handle.ready);
     }
+    let presence: RuntimePresenceLease;
+    try {
+      presence = await RuntimePresenceLease.acquire(
+        parsedBoot.runtimeInstanceId,
+        parsedBoot.runtimeIncarnation,
+        this.#agentBootId,
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      return this.#jsonReply(
+        409,
+        { code: 'runtime_instance_not_available', error: message },
+        'runtime_instance_not_available',
+      );
+    }
     const publicationPublisher = new RemoteShellResultPublisher({
       publicBaseUrl: this.#config.serverUrl,
       bearerToken: this.#config.deviceToken,
     });
-    const handle = await startManagedRuntimeAttestationWorker(
-      parsedBoot,
-      publicationPublisher,
-    );
+    let handle: ManagedRuntimeAttestationWorkerHandle;
+    try {
+      handle = await startManagedRuntimeAttestationWorker(
+        parsedBoot,
+        publicationPublisher,
+      );
+    } catch (error) {
+      await presence.close();
+      throw error;
+    }
     this.#runtimes.set(parsedBoot.runtimeInstanceId, {
       runtimeInstanceId: parsedBoot.runtimeInstanceId,
       runtimeIncarnation: parsedBoot.runtimeIncarnation,
       canonicalRoot: access.canonicalPath,
       handle,
+      presence,
     });
     return this.#jsonReply(200, handle.ready);
   }
@@ -539,19 +574,55 @@ export class PersonalWorkerAgent {
     const existing = this.#runtimes.get(runtimeInstanceId);
     if (req.path === '/stop') {
       if (existing) {
-        this.#runtimes.delete(runtimeInstanceId);
         await existing.handle.close();
+        this.#runtimes.delete(runtimeInstanceId);
+        await existing.presence.close();
+        return this.#jsonReply(200, { stopped: true, runtimeInstanceId });
       }
-      return this.#jsonReply(200, { stopped: true, runtimeInstanceId });
+      const observed = await probeRuntimePresence(runtimeInstanceId);
+      if (observed.state === 'absent') {
+        return this.#jsonReply(200, { stopped: true, runtimeInstanceId });
+      }
+      return this.#jsonReply(
+        503,
+        {
+          code: 'runtime_presence_unverified',
+          error:
+            observed.state === 'alive'
+              ? 'Runtime is owned by another worker process on this device.'
+              : 'Unable to verify runtime ownership on this device.',
+        },
+        'runtime_presence_unverified',
+      );
     }
-    if (!existing) {
+    if (existing) {
+      return this.#jsonReply(200, {
+        state: 'alive',
+        runtimeInstanceId: existing.runtimeInstanceId,
+        runtimeIncarnation: existing.runtimeIncarnation,
+      });
+    }
+    const observed = await probeRuntimePresence(runtimeInstanceId);
+    if (observed.state === 'alive') {
+      return this.#jsonReply(200, {
+        state: 'alive',
+        runtimeInstanceId,
+        ...(observed.runtimeIncarnation
+          ? { runtimeIncarnation: observed.runtimeIncarnation }
+          : {}),
+      });
+    }
+    if (observed.state === 'absent') {
       return this.#jsonReply(200, { state: 'absent', runtimeInstanceId });
     }
-    return this.#jsonReply(200, {
-      state: 'alive',
-      runtimeInstanceId: existing.runtimeInstanceId,
-      runtimeIncarnation: existing.runtimeIncarnation,
-    });
+    return this.#jsonReply(
+      503,
+      {
+        code: 'runtime_presence_unverified',
+        error: 'Unable to verify runtime ownership on this device.',
+      },
+      'runtime_presence_unverified',
+    );
   }
 
   async #handleRuntimeHttp(

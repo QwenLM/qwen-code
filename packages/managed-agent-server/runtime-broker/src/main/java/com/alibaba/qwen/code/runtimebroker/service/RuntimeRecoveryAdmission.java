@@ -1,14 +1,18 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unwrap;
 
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import java.time.Clock;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -30,6 +34,33 @@ final class RuntimeRecoveryAdmission {
             "Pending tool execution requires confirmation before lost recovery.";
 
     private RuntimeRecoveryAdmission() {}
+
+    /**
+     * Closes tool admission before checking for active executions. The CAS
+     * update conflicts with the admission transaction's shared binding lock,
+     * so every execution admitted against READY commits before this returns
+     * and any later admission is refused.
+     */
+    static RuntimeBindingRecord fenceBeforeLostEvidence(
+            RuntimeProvisioner provisioner,
+            RuntimeBindingRepository bindingRepository,
+            RuntimeBindingRecord current,
+            Clock clock) {
+        if (!provisioner.requiresIdleBeforeLostRecovery(current.getRequest())
+                || current.getState() != RuntimeBindingRecord.State.READY) {
+            return current;
+        }
+        RuntimeBindingRecord fenced = bindingRepository.compareAndSet(
+                current,
+                current.withState(
+                        RuntimeBindingRecord.State.RECOVERY_BLOCKED,
+                        current.getLease(),
+                        clock.instant()));
+        if (fenced == null) {
+            throw unavailable("runtime_provision_fenced", "Runtime recovery claim expired");
+        }
+        return fenced;
+    }
 
     static boolean requiresConfirmation(
             RuntimeProvisioner provisioner,
@@ -85,7 +116,7 @@ final class RuntimeRecoveryAdmission {
                 && provisioner.replacesInvalidatedBinding(record.getRequest())
                 && cause instanceof RuntimeBrokerException failure
                 && IDENTITY_FAILURES.contains(failure.getCode())) {
-            retry.apply(request).whenCompleteAsync((retried, retryError) -> {
+            safeStage(() -> retry.apply(request)).whenCompleteAsync((retried, retryError) -> {
                 if (retryError == null) {
                     confirmed.complete(retried);
                 } else {

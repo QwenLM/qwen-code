@@ -273,7 +273,6 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
                         return RuntimeObservation.unknown(handle);
                     }
                     URI origin = PersonalWorkerHttpAdapter.syntheticOrigin(seed.getProvisionalRuntimeId());
-                    registerRoute(tenantId, nodeId, null, 0L, seed.getProvisionalRuntimeId(), origin);
                     Map<String, Object> payload =
                             Map.of(
                                     "runtimeInstanceId", seed.getProvisionalRuntimeId(),
@@ -295,10 +294,18 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
                     } catch (RuntimeException unreachable) {
                         return RuntimeObservation.unknown(handle);
                     }
-                    if (!reply.ok()) {
+                    if (reply == null || !reply.ok()) {
                         return RuntimeObservation.unknown(handle);
                     }
-                    Map<String, Object> observed = decodeJson(reply.body());
+                    Map<String, Object> observed;
+                    try {
+                        observed = decodeJson(reply.body());
+                    } catch (RuntimeBrokerException invalid) {
+                        return RuntimeObservation.unknown(handle);
+                    }
+                    if (!seed.getProvisionalRuntimeId().equals(observed.get("runtimeInstanceId"))) {
+                        return RuntimeObservation.unknown(handle);
+                    }
                     String status = String.valueOf(observed.getOrDefault("state", "unknown"));
                     if ("absent".equals(status)) {
                         unregisterRoute(origin);
@@ -339,6 +346,13 @@ public final class PersonalWorkerRuntimeProvisioner implements RuntimeProvisione
                     if (!"alive".equals(status)) {
                         return RuntimeObservation.unknown(handle);
                     }
+                    Object observedIncarnation = observed.get("runtimeIncarnation");
+                    if (observedIncarnation instanceof String observedValue
+                            && !observedValue.isBlank()
+                            && !seed.getGatewayIncarnation().equals(observedValue)) {
+                        return RuntimeObservation.unknown(handle);
+                    }
+                    registerRoute(tenantId, nodeId, null, 0L, seed.getProvisionalRuntimeId(), origin);
                     incarnations.put(seed.getProvisionalRuntimeId(), seed.getGatewayIncarnation());
                     RuntimeLease lease =
                             new RuntimeLease(

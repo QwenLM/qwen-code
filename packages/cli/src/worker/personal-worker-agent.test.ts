@@ -367,6 +367,125 @@ describe('Personal NAT Worker policy and agent', () => {
     }
   });
 
+  it('keeps a second worker on the same device from reporting another worker runtime absent', async () => {
+    const base = await makeTempDir('pw-two-workers-');
+    const allowedDir = path.join(base, 'work');
+    const repoDir = path.join(allowedDir, 'demo');
+    await fs.mkdir(repoDir, { recursive: true });
+    const config: PersonalWorkerConfig = {
+      version: 1,
+      serverUrl: 'https://cloud.example.com',
+      nodeId: 'pwn_two_workers',
+      deviceToken: 'qw_wrk_pwn_two_workers.token',
+      displayName: 'Shared Box',
+      allowedRoots: [allowedDir],
+      allowShell: false,
+    };
+    const first = new PersonalWorkerAgent({
+      config,
+      clientVersion: '0.31.0',
+    });
+    const second = new PersonalWorkerAgent({
+      config,
+      clientVersion: '0.31.0',
+    });
+    const runtimeInstanceId = 'rt-two-workers-1';
+    const runtimeIncarnation = 'inc-two-workers-1';
+    const boot = {
+      type: 'boot',
+      version: 2,
+      managedContext: 'managed-context/1',
+      runtimeInstanceId,
+      runtimeIncarnation,
+      leaseId: 'lease-two-workers-1',
+      provisionRequestId: 'prov-two-workers-1',
+      epoch: 1,
+      token: 'secret-lease-token-two-workers',
+      tenantId: 'tenant-two-workers',
+      workspaceId: 'ws-two-workers',
+      workspaceGeneration: '1',
+      storageId: 'pw-two-workers',
+      isolationClass: 'session',
+      capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+      mountRoot: repoDir,
+    };
+    try {
+      const provisioned = await first.handleRequest({
+        requestId: 'req-two-1',
+        kind: 'PROVISION',
+        method: 'POST',
+        path: '/provision',
+        headers: {},
+        body: JSON.stringify({ canonicalRoot: repoDir, boot }),
+      });
+      expect(provisioned.status).toBe(200);
+
+      const duplicate = await second.handleRequest({
+        requestId: 'req-two-2',
+        kind: 'PROVISION',
+        method: 'POST',
+        path: '/provision',
+        headers: {},
+        body: JSON.stringify({ canonicalRoot: repoDir, boot }),
+      });
+      expect(duplicate.status).toBe(409);
+      expect(duplicate.errorCode).toBe('runtime_instance_not_available');
+
+      const observedBySecond = await second.handleRequest({
+        requestId: 'req-two-3',
+        kind: 'OBSERVE',
+        method: 'POST',
+        path: '/observe',
+        headers: {},
+        body: JSON.stringify({ runtimeInstanceId }),
+      });
+      expect(observedBySecond.status).toBe(200);
+      expect(JSON.parse(observedBySecond.body ?? '{}')).toMatchObject({
+        state: 'alive',
+        runtimeInstanceId,
+        runtimeIncarnation,
+      });
+
+      const stopFromSecond = await second.handleRequest({
+        requestId: 'req-two-4',
+        kind: 'OBSERVE',
+        method: 'POST',
+        path: '/stop',
+        headers: {},
+        body: JSON.stringify({ runtimeInstanceId }),
+      });
+      expect(stopFromSecond.status).toBe(503);
+      expect(stopFromSecond.errorCode).toBe('runtime_presence_unverified');
+
+      const stoppedByOwner = await first.handleRequest({
+        requestId: 'req-two-5',
+        kind: 'OBSERVE',
+        method: 'POST',
+        path: '/stop',
+        headers: {},
+        body: JSON.stringify({ runtimeInstanceId }),
+      });
+      expect(stoppedByOwner.status).toBe(200);
+
+      const absentAfterOwnerStop = await second.handleRequest({
+        requestId: 'req-two-6',
+        kind: 'OBSERVE',
+        method: 'POST',
+        path: '/observe',
+        headers: {},
+        body: JSON.stringify({ runtimeInstanceId }),
+      });
+      expect(absentAfterOwnerStop.status).toBe(200);
+      expect(JSON.parse(absentAfterOwnerStop.body ?? '{}')).toMatchObject({
+        state: 'absent',
+        runtimeInstanceId,
+      });
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  });
+
   it('automatically falls back from blocked WSS upgrade to HTTPS long-poll without terminal/1', async () => {
     const base = await makeTempDir('pw-fallback-');
     const allowedDir = path.join(base, 'work');
