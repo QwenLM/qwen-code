@@ -68,6 +68,10 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import { hydrateSessionDisplayName } from './session-display-name.js';
+import {
+  readRestoredFollowupSuggestion,
+  withFollowupSuggestion,
+} from './session-followup-restore.js';
 import type {
   RequestedSessionIdAdmission,
   RequestedSessionIdReservation,
@@ -1371,19 +1375,33 @@ export async function restoreSessionCore(options: {
     }
     const postRestoreSessionService =
       createWorkspaceRuntimeSessionService(runtime);
-    const [hydratedDisplayNameResult, recentPromptTerminalsResult] =
-      await Promise.allSettled([
-        (async () =>
-          hydrateSessionDisplayName({
-            liveDisplayName: session.displayName,
-            storageSessionId: restoredStorageSessionId,
-            sessionService: postRestoreSessionService,
-          }))(),
-        (async () =>
-          action === 'load'
-            ? readRecentPromptTerminals(postRestoreSessionService, sessionId)
-            : undefined)(),
-      ]);
+    const [
+      hydratedDisplayNameResult,
+      recentPromptTerminalsResult,
+      restoredFollowupSuggestionResult,
+    ] = await Promise.allSettled([
+      (async () =>
+        hydrateSessionDisplayName({
+          liveDisplayName: session.displayName,
+          storageSessionId: restoredStorageSessionId,
+          sessionService: postRestoreSessionService,
+        }))(),
+      (async () =>
+        action === 'load'
+          ? readRecentPromptTerminals(postRestoreSessionService, sessionId)
+          : undefined)(),
+      (async () =>
+        action === 'load' && !session.hasActivePrompt
+          ? readRestoredFollowupSuggestion({
+              sessionService: postRestoreSessionService,
+              sessionId: session.sessionId,
+              storageSessionId: restoredStorageSessionId,
+              workspaceCwd: runtime.workspaceCwd,
+              workspaceTrusted: runtime.trusted,
+              environment: runtime.env?.effectiveEnv,
+            })
+          : undefined)(),
+    ]);
     if (hydratedDisplayNameResult.status === 'rejected') {
       throw hydratedDisplayNameResult.reason;
     }
@@ -1403,11 +1421,18 @@ export async function restoreSessionCore(options: {
     }
     // The load response embeds the replay snapshot inline; redact the
     // skill bodies there just like the SSE egress does (#9234).
-    const responseSession = withPromptTerminals(
-      hydratedDisplayName && session.displayName !== hydratedDisplayName
-        ? { ...session, displayName: hydratedDisplayName }
-        : session,
-      recentPromptTerminalsResult.value,
+    const restoredFollowupSuggestion =
+      restoredFollowupSuggestionResult.status === 'fulfilled'
+        ? restoredFollowupSuggestionResult.value
+        : undefined;
+    const responseSession = withFollowupSuggestion(
+      withPromptTerminals(
+        hydratedDisplayName && session.displayName !== hydratedDisplayName
+          ? { ...session, displayName: hydratedDisplayName }
+          : session,
+        recentPromptTerminalsResult.value,
+      ),
+      restoredFollowupSuggestion,
     );
     return { kind: 'restored', session: responseSession };
   } finally {

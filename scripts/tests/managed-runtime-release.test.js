@@ -489,6 +489,9 @@ describe('Managed runtime publication gates', () => {
       '--check-url "${base}/${asset}"',
     );
     expect(step('Verify both public download channels').run).toContain(
+      '--wait-seconds 180',
+    );
+    expect(step('Verify both public download channels').run).toContain(
       'OSS_PUBLIC_BASE_URL',
     );
   });
@@ -618,7 +621,15 @@ describe('Managed runtime publication gates', () => {
     expect(javadocStep['continue-on-error']).toBeUndefined();
   });
 
-  it('runs ManagedSurfaceCaptureTest in the PR fast tier (sdk-java.yml) on both self-hosted and hosted runners', () => {
+  it('runs ManagedSurfaceCaptureTest in the PR fast tier (sdk-java.yml) on both self-hosted and GitHub-hosted runners', () => {
+    expect(
+      fs.existsSync(
+        path.join(
+          root,
+          'packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/api/ManagedSurfaceCaptureTest.java',
+        ),
+      ),
+    ).toBe(true);
     const sdkWorkflow = parse(
       fs.readFileSync(
         path.join(root, '.github/workflows/sdk-java.yml'),
@@ -634,7 +645,7 @@ describe('Managed runtime publication gates', () => {
       );
       expect(testStep, stepName).toBeDefined();
       expect(testStep.run).toMatch(
-        /if \[ "\$\{TIER\}" = "fast" \]; then[\s\S]*?-pl verification -am -Dtest=[^\s]*ManagedSurfaceCaptureTest[\s\S]*?else/,
+        /if \[ "\$\{TIER\}" = "fast" \]; then[\s\S]*?-pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire\.failIfNoSpecifiedTests=false clean test[\s\S]*?else/,
       );
     }
   });
@@ -818,71 +829,52 @@ describe.skipIf(process.platform === 'win32')('release gate execution', () => {
     },
   );
 
-  describe('public download verification', () => {
+  it('verifies all four public URLs with --wait-seconds and reports non-present results clearly', () => {
     const verify = workflow.jobs.publish.steps.find(
       (item) => item.name === 'Verify both public download channels',
     ).run;
-
-    it('retries transient missing responses with linear backoff until the asset is visible', () => {
-      executable('sleep', 'printf "%s\\n" "$*" >> sleep-calls');
-      executable(
-        'node',
-        'count=0; [ -f node-calls ] && count=$(cat node-calls); count=$((count + 1)); echo "$count" > node-calls; if [ "$count" -le 2 ]; then echo missing; else echo present; fi',
-      );
-      const result = run(verify, {
-        CLI_VERSION: '0.25.4',
-        OSS_PUBLIC_BASE_URL: 'https://example.com',
-      });
-      expect(result.status, result.stderr).toBe(0);
-      expect(fs.readFileSync(path.join(temporary, 'sleep-calls'), 'utf8')).toBe(
-        '5\n10\n',
-      );
-      expect(fs.readFileSync(path.join(temporary, 'node-calls'), 'utf8')).toBe(
-        '6\n',
-      );
-      expect(result.stderr).toContain(
-        'https://github.com/QwenLM/qwen-code/releases/download/v0.25.4/qwen-managed-agent-server-0.25.4.jar',
-      );
+    const callsLog = path.join(temporary, 'verify-calls.log');
+    executable(
+      'node',
+      'printf "%s\\n" "$*" >> "$CALLS_LOG"; echo "${FAKE_STATE:-present}"',
+    );
+    const ok = run(verify, {
+      CLI_VERSION: '0.25.4',
+      OSS_PUBLIC_BASE_URL: 'https://oss.example.com',
+      CALLS_LOG: callsLog,
     });
+    expect(ok.status, ok.stderr).toBe(0);
+    const calls = fs.readFileSync(callsLog, 'utf8').trim().split('\n');
+    expect(calls).toHaveLength(4);
+    for (const line of calls) {
+      expect(line).toContain('--wait-seconds 180');
+    }
+    expect(calls[0]).toContain(
+      'https://github.com/QwenLM/qwen-code/releases/download/v0.25.4/qwen-managed-agent-server-0.25.4.jar',
+    );
+    expect(calls[2]).toContain(
+      'https://oss.example.com/releases/qwen-code/v0.25.4/qwen-managed-agent-server-0.25.4.jar',
+    );
 
-    it('aborts immediately without retrying when public verification exits non-zero', () => {
-      executable('sleep', 'printf "%s\\n" "$*" >> sleep-calls');
-      executable('node', 'echo "byte mismatch" >&2; exit 1');
-      const result = run(verify, {
-        CLI_VERSION: '0.25.4',
-        OSS_PUBLIC_BASE_URL: 'https://example.com',
-      });
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain('byte mismatch');
-      expect(fs.existsSync(path.join(temporary, 'sleep-calls'))).toBe(false);
+    const bad = run(verify, {
+      CLI_VERSION: '0.25.4',
+      OSS_PUBLIC_BASE_URL: 'https://oss.example.com',
+      CALLS_LOG: callsLog,
+      FAKE_STATE: 'missing',
     });
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toContain('qwen-managed-agent-server-0.25.4.jar');
+    expect(bad.stderr).toContain("got 'missing'");
 
-    it('aborts immediately without retrying on unexpected stdout states', () => {
-      executable('sleep', 'printf "%s\\n" "$*" >> sleep-calls');
-      executable('node', 'echo unexpected');
-      const result = run(verify, {
-        CLI_VERSION: '0.25.4',
-        OSS_PUBLIC_BASE_URL: 'https://example.com',
-      });
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("expected 'present', got 'unexpected'.");
-      expect(fs.existsSync(path.join(temporary, 'sleep-calls'))).toBe(false);
+    executable('node', 'echo "HTTP 403" >&2; exit 1');
+    const failed = run(verify, {
+      CLI_VERSION: '0.25.4',
+      OSS_PUBLIC_BASE_URL: 'https://oss.example.com',
     });
-
-    it('fails with the URL and state when an asset remains missing after all attempts', () => {
-      executable('sleep', 'printf "%s\\n" "$*" >> sleep-calls');
-      executable('node', 'echo missing');
-      const result = run(verify, {
-        CLI_VERSION: '0.25.4',
-        OSS_PUBLIC_BASE_URL: 'https://example.com',
-      });
-      expect(result.status).not.toBe(0);
-      expect(fs.readFileSync(path.join(temporary, 'sleep-calls'), 'utf8')).toBe(
-        '5\n10\n15\n20\n25\n',
-      );
-      expect(result.stderr).toContain(
-        "Public download verification failed for https://github.com/QwenLM/qwen-code/releases/download/v0.25.4/qwen-managed-agent-server-0.25.4.jar: expected 'present', got 'missing'.",
-      );
-    });
+    expect(failed.status).not.toBe(0);
+    expect(failed.stderr).toContain('HTTP 403');
+    expect(failed.stderr).toContain(
+      'Verification failed for https://github.com/QwenLM/qwen-code/releases/download/v0.25.4/qwen-managed-agent-server-0.25.4.jar.',
+    );
   });
 });

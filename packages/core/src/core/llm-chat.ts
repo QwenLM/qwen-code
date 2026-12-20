@@ -88,6 +88,7 @@ import {
 } from './xml-tool-call-fallback.js';
 import * as rr from './llm-chat-repetitive-recovery.js';
 import { StalledToolGuard } from './stalled-tool-guard.js';
+import { statusFilePathFor } from '../services/backgroundShellRegistry.js';
 import {
   ESTIMATE_CLAMP_OVERHEAD_PAD,
   fitCatalogAfterCompaction,
@@ -2509,7 +2510,16 @@ export class LlmChat {
   private hardRescueFailureCount = 0;
   /** Recovery latch. `setHistory` does not clear it; see the #20673 design. */
   private repetitiveToolCallsRecoveryBlocked = false;
-  private readonly toolProgress = new StalledToolGuard();
+  private readonly toolProgress = new StalledToolGuard(
+    ({ id, command, path }) => {
+      const job = this.config.getBackgroundShellRegistry().get(id);
+      return (
+        job?.status === 'completed' &&
+        job.command.trim() === command &&
+        statusFilePathFor(job.outputFile) === path
+      );
+    },
+  );
 
   /**
    * Partial-push markers — index of the in-memory `model[partial fc]`

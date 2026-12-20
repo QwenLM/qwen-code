@@ -370,6 +370,7 @@ export function createWebShellDaemonScenario(
     transports: ['rest-sse'],
     workspaceCwd,
     qwenCodeVersion: '0.0.0-e2e',
+    shell: 'bash',
     ...(overrides.capabilities ?? {}),
   };
 
