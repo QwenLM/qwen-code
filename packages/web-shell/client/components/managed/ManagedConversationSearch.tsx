@@ -29,7 +29,7 @@ import type {
   ManagedAgentSessionEvent,
 } from './managed-agent-provider';
 import {
-  createManagedMessageProjector,
+  managedEventsToMessages,
   mergeManagedEvents,
 } from './managed-session-messages';
 
@@ -154,8 +154,14 @@ export function ManagedConversationSearch({
   const resultListId = useId();
   const navigationIntent = useRef(0);
   const trigger = useRef<HTMLButtonElement>(null);
-  const searchCacheRef = useRef<{ needle: string; entries: SearchHitCache }>({
-    needle: '',
+  const activeOptionRef = useRef<HTMLButtonElement | null>(null);
+  const searchCacheRef = useRef<{
+    key: string;
+    pattern: RegExp | undefined;
+    entries: SearchHitCache;
+  }>({
+    key: '',
+    pattern: undefined,
     entries: new Map(),
   });
   const olderCursorRef = useRef(olderCursor);
@@ -266,7 +272,6 @@ export function ManagedConversationSearch({
           if (!abort.signal.aborted) setLoading(false);
           return;
         }
-        const projectMessages = createManagedMessageProjector();
         const hitCache: SearchHitCache = new Map();
         try {
           while (cursor && !abort.signal.aborted) {
@@ -291,7 +296,7 @@ export function ManagedConversationSearch({
               page.events,
               itemPages,
             );
-            const projected = projectMessages(
+            const projected = managedEventsToMessages(
               accumulatedEvents,
               truncatedLabel,
             );
@@ -345,25 +350,31 @@ export function ManagedConversationSearch({
   ]);
 
   const { results, truncated } = useMemo(() => {
-    if (!isOpen || !needle) {
+    const cacheKey =
+      isOpen && needle ? `${sessionId ?? ''}\u0000${needle}` : '';
+    if (searchCacheRef.current.key !== cacheKey) {
+      searchCacheRef.current = {
+        key: cacheKey,
+        pattern: cacheKey
+          ? compileConversationSearchPattern(needle)
+          : undefined,
+        entries: new Map(),
+      };
+    }
+    if (!cacheKey) {
       return {
         results: [] as ManagedSearchResult[],
         truncated: false,
       };
     }
-    const pattern = compileConversationSearchPattern(needle);
+    const { pattern, entries } = searchCacheRef.current;
     if (!pattern) {
       return {
         results: [] as ManagedSearchResult[],
         truncated: false,
       };
     }
-    let cache = searchCacheRef.current;
-    if (cache.needle !== needle) {
-      cache = { needle, entries: new Map() };
-      searchCacheRef.current = cache;
-    }
-    const live = extractSearchResults(messages, pattern, cache.entries);
+    const live = extractSearchResults(messages, pattern, entries);
     const older = (scanned?.hits ?? []).filter(
       (hit) => !loadedIds.has(hit.messageId),
     );
@@ -374,7 +385,7 @@ export function ManagedConversationSearch({
         Boolean(scanned?.truncated) ||
         combined.length > MANAGED_CONVERSATION_SEARCH_MAX_RESULTS,
     };
-  }, [isOpen, loadedIds, messages, needle, scanned]);
+  }, [isOpen, loadedIds, messages, needle, scanned, sessionId]);
 
   useEffect(() => {
     setSelectedKey((current) =>
@@ -388,16 +399,20 @@ export function ManagedConversationSearch({
     0,
     results.findIndex((result) => result.key === selectedKey),
   );
-  const activeDescendant = results[activeIndex]
+  const activeResult = results[activeIndex];
+  const activeDescendant = activeResult
     ? `${resultListId}-${activeIndex}`
     : undefined;
+  const activeResultKey = activeResult?.key;
+  const scrollRequest =
+    isOpen && activeDescendant
+      ? `${activeDescendant}\u0000${activeResultKey ?? ''}\u0000${needle}`
+      : undefined;
 
   useEffect(() => {
-    if (!isOpen || !activeDescendant) return;
-    document
-      .getElementById(activeDescendant)
-      ?.scrollIntoView?.({ block: 'nearest' });
-  }, [isOpen, activeDescendant]);
+    if (!scrollRequest) return;
+    activeOptionRef.current?.scrollIntoView?.({ block: 'nearest' });
+  }, [scrollRequest]);
 
   useEffect(() => {
     if (!pendingLocate) return;
@@ -692,6 +707,7 @@ export function ManagedConversationSearch({
                     disabled={locating}
                     aria-current={index === activeIndex ? 'true' : undefined}
                     className={`w-full min-w-0 rounded-lg p-3 text-start text-sm whitespace-pre-wrap break-words [overflow-wrap:anywhere] hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring ${index === activeIndex ? 'bg-muted' : ''}`}
+                    ref={index === activeIndex ? activeOptionRef : null}
                     onClick={() => {
                       setSelectedKey(result.key);
                       choose(result);
