@@ -2195,6 +2195,17 @@ export class MemoryManager {
     if (!params.config || !params.config.getManagedAutoDreamEnabled()) {
       return { status: 'skipped', skippedReason: 'disabled' };
     }
+    // The scoped agent registers both tools even when the parent denies
+    // their use. A read-only run must not consume a batch or transcripts.
+    const permissions = params.config.getPermissionManager?.();
+    if (
+      permissions &&
+      (await permissions.evaluate({ toolName: ToolNames.EDIT })) === 'deny' &&
+      (await permissions.evaluate({ toolName: ToolNames.WRITE_FILE })) ===
+        'deny'
+    ) {
+      return { status: 'skipped', skippedReason: 'disabled' };
+    }
     const owner = params.config.getProjectMemoryOwner?.();
 
     // Also skip dream under memory pressure — dream does its own
@@ -2291,12 +2302,23 @@ export class MemoryManager {
       capacityPlan = await measureDreamCompaction(memoryRoot, 'project', {
         owner,
       });
-      if (
-        !capacityPlan?.capacity ||
-        capacityPlan.capacity.fingerprint ===
-          metadata.lastCapacityDream?.fingerprint
-      ) {
+      const batch = capacityPlan?.capacity;
+      const previous = metadata.lastCapacityDream;
+      if (!batch || batch.fingerprint === previous?.fingerprint) {
         return { status: 'skipped', skippedReason: 'min_sessions' };
+      }
+      // A partial write can rotate just one entry out of an unfinished
+      // batch. Keep the rest pending without replaying it on every restart.
+      const pending = previous?.pending;
+      const elapsed = hoursSince(pending?.startedAt, now);
+      if (
+        pending &&
+        elapsed !== null &&
+        elapsed <
+          (params.minHoursBetweenDreams ?? DEFAULT_AUTO_DREAM_MIN_HOURS) &&
+        batch.inputHashes.some((hash) => pending.inputHashes.includes(hash))
+      ) {
+        return { status: 'skipped', skippedReason: 'min_hours' };
       }
     }
 
@@ -2648,7 +2670,13 @@ export class MemoryManager {
                 )
               )
                 return;
-              metadata.lastCapacityDream = { fingerprint: batch.fingerprint };
+              metadata.lastCapacityDream = {
+                fingerprint: batch.fingerprint,
+                pending: {
+                  startedAt: now.toISOString(),
+                  inputHashes: batch.inputHashes,
+                },
+              };
               claimed = true;
             },
             owner,

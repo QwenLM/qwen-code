@@ -272,6 +272,7 @@ describe('mountPreviewBridge', () => {
     const upstream = createServer((req, res) => {
       seenAuthHeader = req.headers.authorization;
       seenUpstreamOrigin = req.headers.origin;
+      res.setHeader('Set-Cookie', ['preview=one', 'theme=dark']);
       if (req.url === '/app.js') {
         res.writeHead(200, { 'content-type': 'application/javascript' });
         res.end('console.log("unchanged");');
@@ -296,7 +297,7 @@ describe('mountPreviewBridge', () => {
     });
     upstream.on('upgrade', (_req, socket) => {
       socket.write(
-        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+        'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSet-Cookie: preview=ws\r\n\r\nready-hmr',
       );
       socket.on('data', (chunk) => socket.write(chunk));
       socket.on('end', () => socket.end());
@@ -316,6 +317,7 @@ describe('mountPreviewBridge', () => {
       },
     });
     expect(htmlRes.status).toBe(200);
+    expect.soft(htmlRes.headers.get('set-cookie')).toBeNull();
     expect(htmlRes.headers.get('x-frame-options')).toBeNull();
     expect(htmlRes.headers.get('origin-agent-cluster')).toBe('?1');
     expect(htmlRes.headers.get('content-security-policy')).not.toContain(
@@ -330,12 +332,14 @@ describe('mountPreviewBridge', () => {
     expect(htmlBody).toContain('<button id="go">Go</button>');
 
     const jsRes = await fetch(`${session.proxyOrigin}/app.js`);
+    expect.soft(jsRes.headers.get('set-cookie')).toBeNull();
     expect(await jsRes.text()).toBe('console.log("unchanged");');
 
     const redirectRes = await fetch(`${session.proxyOrigin}/redirect`, {
       redirect: 'manual',
     });
     expect(redirectRes.status).toBe(302);
+    expect.soft(redirectRes.headers.get('set-cookie')).toBeNull();
     expect(redirectRes.headers.get('location')).toBe(
       `${session.proxyOrigin}/next`,
     );
@@ -363,6 +367,8 @@ describe('mountPreviewBridge', () => {
       socket.on('error', reject);
     });
     expect(wsEcho).toContain('101 Switching Protocols');
+    expect(wsEcho).toContain('ready-hmr');
+    expect.soft(wsEcho.toLowerCase()).not.toContain('set-cookie:');
     expect(wsEcho).toContain('ping-hmr');
 
     const deleteRes = await fetch(

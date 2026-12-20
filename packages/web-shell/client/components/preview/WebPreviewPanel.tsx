@@ -170,6 +170,7 @@ export function WebPreviewPanel({
         );
         setCaptureTarget(undefined);
         setInspecting(false);
+        setDiagnosticsOpen(false);
       });
 
     return () => {
