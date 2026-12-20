@@ -270,7 +270,10 @@ test('Watch Fleet surfaces verification-failed PRs as Needs Human and runs confi
   // PR #903 with current-head verification failure is routed to Needs Human, not Ready to Merge.
   const watchesPage = page.getByTestId('pr-watches-page');
   await watchesPage.getByTestId('watch-fleet-filter-needs_human').click();
-  const row903 = watchesPage.getByRole('link', { name: /#903/ });
+  const row903 = watchesPage.getByRole('link', {
+    name: 'github.com/acme/widgets#903',
+    exact: true,
+  });
   await expect(row903).toBeVisible();
   await expect(
     watchesPage.getByTestId('watch-compact-row').filter({ hasText: '#903' }),

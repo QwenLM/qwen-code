@@ -9,6 +9,7 @@ import {
   type ServeHost,
   type ServeSelfUpdateHost,
 } from '@qwen-code/serve/host.js';
+import { getPackageJson } from './utils/package.js';
 import { getCliVersion } from './utils/version.js';
 
 const cliSelfUpdateHost: ServeSelfUpdateHost = {
@@ -59,6 +60,8 @@ const cliSelfUpdateHost: ServeSelfUpdateHost = {
 
 export const cliServeHost: ServeHost = {
   getVersion: getCliVersion,
+  getDefaultSandboxImage: async () =>
+    (await getPackageJson())?.config?.sandboxImageUri,
   selfUpdate: cliSelfUpdateHost,
 };
 

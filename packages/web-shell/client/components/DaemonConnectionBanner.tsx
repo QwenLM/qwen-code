@@ -6,15 +6,13 @@ import {
 } from '../daemon/availability-context.js';
 import { createDaemonRestRequest } from '../daemon/rest-request.js';
 import { useI18n } from '../i18n';
-import { buildOAuthLoginUrlForHref } from '../utils/oauth-login-url.js';
+import {
+  buildOAuthLoginUrlForHref,
+  parsePublicOAuthProviders,
+  type PublicOAuthProvider,
+} from '../utils/oauth-login-url.js';
 import { Alert, AlertDescription } from './ui/alert';
 import { Button } from './ui/button';
-
-interface BannerOAuthProvider {
-  id: string;
-  type: 'github' | 'oidc';
-  label: string;
-}
 
 export function DaemonConnectionBanner({
   onStartOAuth = (loginUrl) => {
@@ -32,7 +30,7 @@ export function DaemonConnectionBanner({
   const { t } = useI18n();
   const baseUrl = getDaemonBaseUrl() || window.location.origin;
   const sameOrigin = baseUrl === window.location.origin;
-  const [oauthProviders, setOAuthProviders] = useState<BannerOAuthProvider[]>();
+  const [oauthProviders, setOAuthProviders] = useState<PublicOAuthProvider[]>();
 
   useEffect(() => {
     if (state !== 'auth-required' || !sameOrigin) {
@@ -58,16 +56,8 @@ export function DaemonConnectionBanner({
           enabled?: unknown;
           providers?: unknown;
         };
-        if (body?.enabled !== true || !Array.isArray(body.providers)) return;
-        const providers = body.providers.filter(
-          (provider): provider is BannerOAuthProvider =>
-            typeof provider === 'object' &&
-            provider !== null &&
-            typeof (provider as { id?: unknown }).id === 'string' &&
-            ((provider as { type?: unknown }).type === 'github' ||
-              (provider as { type?: unknown }).type === 'oidc') &&
-            typeof (provider as { label?: unknown }).label === 'string',
-        );
+        if (body?.enabled !== true) return;
+        const providers = parsePublicOAuthProviders(body.providers);
         if (providers.length === 0) return;
         if (!cancelled) setOAuthProviders(providers);
       } catch {

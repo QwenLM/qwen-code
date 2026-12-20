@@ -5,8 +5,8 @@
  */
 
 import {
-  assertExecutionSandboxSupported,
   InvalidExecutionSandboxConfigError,
+  validateExecutionSandboxSelection,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import type { RunHandle } from './run-qwen-serve.js';
 import { MAX_COMPACTED_REPLAY_MAX_BYTES } from '@qwen-code/acp-bridge/replayWindowLimits';
@@ -643,10 +643,7 @@ export async function tryRunServeFastPath(
     );
     return false;
   }
-  assertExecutionSandboxSupported(
-    settings ?? {},
-    'serve / ACP / web terminals',
-  );
+  validateExecutionSandboxSelection(settings ?? {});
   applyRateLimitEnvDefaults(parsed.options, process.env);
   discardRateLimitTuningWhenDisabled(parsed.options);
 
@@ -686,6 +683,7 @@ export async function tryRunServeFastPath(
     }
     await maybeOpenWebShellBrowser(handle, parsed.open, parsed.openWithAuth);
   } catch (err) {
+    if (err instanceof InvalidExecutionSandboxConfigError) throw err;
     writeStderrLine(
       `qwen serve: ${err instanceof Error ? err.message : String(err)}`,
     );
