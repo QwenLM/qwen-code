@@ -48,6 +48,8 @@ qwen:
     telemetry:
       enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_ENABLED:false}'
       metrics-export-enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED:false}'
+      session-component-timings-enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED:false}'
+      trace-url-template: '${QWEN_MANAGED_AGENT_TELEMETRY_TRACE_URL_TEMPLATE:}'
       service-name: '${QWEN_MANAGED_AGENT_TELEMETRY_SERVICE_NAME:${OTEL_SERVICE_NAME:qwen-managed-agent-server}}'
       otlp-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT:${OTEL_EXPORTER_OTLP_ENDPOINT:http://127.0.0.1:4318}}'
       otlp-protocol: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_PROTOCOL:${OTEL_EXPORTER_OTLP_PROTOCOL:http/protobuf}}'

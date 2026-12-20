@@ -433,6 +433,8 @@ Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenT
 | `resource-attributes` | — | YAML 映射 | *（空）* | 附加到所有导出 span 与 metric 的额外 OpenTelemetry Resource 属性（如 `deployment.environment` 或 `service.namespace`；`service.name`、`service.version` 与 `session.id` 为保留键）。覆盖合并于 `OTEL_RESOURCE_ATTRIBUTES`（`k1=v1,k2=v2` 格式，支持百分号解码）之上。 |
 | `sampling-ratio` | `QWEN_MANAGED_AGENT_TELEMETRY_SAMPLING_RATIO` | 数值 | `1.0` | `ParentBased(TraceIdRatioBased)` 使用的头部根采样比例，取值范围 `[0.0, 1.0]`。开启遥测时，超出范围或非有限数值会在启动时拒绝。 |
 | `service-name` | `QWEN_MANAGED_AGENT_TELEMETRY_SERVICE_NAME` | 字符串 | 同 `OTEL_SERVICE_NAME` | 本控制面实例上报的 OpenTelemetry `service.name` 资源属性。依次回退到 `OTEL_SERVICE_NAME` 与 `qwen-managed-agent-server`。 |
+| `session-component-timings-enabled` | `QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED` | 布尔 | `false` | 开启进程内有界内存的会话级组件间调用耗时旁路采集，并在会话能力中暴露 `componentTimings` 及只读组件耗时诊断接口。即便 `qwen.managed-agent.telemetry.enabled` 为 false（未配置外部 OTLP 后端）也能独立生效；两者均为 false 时保持零开销 no-op tracer。普通服务端默认 false，`managed-local` CLI 前门默认开启用于前期研发 Dogfooding。 |
+| `trace-url-template` | `QWEN_MANAGED_AGENT_TELEMETRY_TRACE_URL_TEMPLATE` | 字符串 | *（空）* | 可选的 HTTP(S) URL 模板（须包含 `{traceId}` 占位符），用于为会话组件耗时诊断接口返回的最近 Turn 渲染外部链路追踪链接（例如 `https://tracing.example.com/traces/{traceId}`）。仅允许带主机名且不含用户凭据的 `http://` 或 `https://` 模板，非法模板在启动时拒绝。为空时不渲染 `traceUrl`。 |
 
 ## `qwen.managed-agent.tool-publication`
 

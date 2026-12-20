@@ -103,6 +103,8 @@ public interface ManagedExtensionRecordStore {
 
     public List<TaskRow> listUsageTasks(String tenantId, String sessionId, int limit);
 
+    public TaskPage listChildRuns(String tenantId, String sessionId, int limit);
+
     public TaskPage listChildTasks(String tenantId, String sessionId,
             Long beforeCreatedAt, String beforeTaskId, int limit);
 

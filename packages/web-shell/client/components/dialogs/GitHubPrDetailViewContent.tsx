@@ -110,7 +110,10 @@ type FilesLoadState =
   | { kind: 'ready'; data: DaemonGitHubPullRequestFiles };
 
 export interface GitHubPrDetailAdapter {
-  listFiles: (prNumber: number) => Promise<DaemonGitHubPullRequestFiles>;
+  listFiles: (
+    prNumber: number,
+    repo?: string,
+  ) => Promise<DaemonGitHubPullRequestFiles>;
   readOnly?: boolean;
 }
 
@@ -120,6 +123,7 @@ export interface PrDecisionConsoleRenderArgs {
   workspaceCwd: string;
   gitCwd?: string;
   gitSessionId?: string;
+  repo?: string;
   now: number;
   onDecisionMutated?: () => void;
   onDecisionLoaded: (decision: DaemonGitHubPrDecision | null) => void;
@@ -130,6 +134,7 @@ export interface GitHubPrDetailViewProps {
   workspaceCwd: string;
   gitCwd?: string;
   gitSessionId?: string;
+  repo?: string;
   now: number;
   onBack: () => void;
   onActionTriggered?: () => void;
@@ -163,6 +168,7 @@ export function GitHubPrDetailViewContent({
   workspaceCwd,
   gitCwd,
   gitSessionId,
+  repo,
   now,
   onBack,
   onActionTriggered,
@@ -174,7 +180,10 @@ export function GitHubPrDetailViewContent({
   extraActions,
   extraSections,
 }: Omit<GitHubPrDetailViewProps, 'adapter'> & {
-  listFiles: (prNumber: number) => Promise<DaemonGitHubPullRequestFiles>;
+  listFiles: (
+    prNumber: number,
+    repo?: string,
+  ) => Promise<DaemonGitHubPullRequestFiles>;
   decisionSupported: boolean;
   renderDecisionConsole?: (args: PrDecisionConsoleRenderArgs) => ReactNode;
   readOnly: boolean;
@@ -197,12 +206,12 @@ export function GitHubPrDetailViewContent({
   useEffect(() => {
     setFilterQuery('');
     setLiveDecision(null);
-  }, [pr.number, workspaceCwd]);
+  }, [pr.number, workspaceCwd, repo]);
 
   useEffect(() => {
     let cancelled = false;
     setFilesState({ kind: 'loading' });
-    listFiles(pr.number)
+    listFiles(pr.number, repo)
       .then((res) => {
         if (cancelled) return;
         if (!res.available) {
@@ -224,7 +233,7 @@ export function GitHubPrDetailViewContent({
     return () => {
       cancelled = true;
     };
-  }, [listFiles, pr.number, reloadNonce]);
+  }, [listFiles, pr.number, repo, reloadNonce]);
 
   const hiddenCount =
     filesState.kind === 'ready' ? filesState.data.hiddenCount : 0;
@@ -244,6 +253,14 @@ export function GitHubPrDetailViewContent({
       ? (liveDecision.reviewDecision ?? null)
       : pr.reviewDecision;
   const effectiveChecks = liveDecision?.checks.overall ?? pr.checks;
+  const effectiveTitle = liveDecision?.title || pr.title;
+  const effectiveUrl = liveDecision?.url || pr.url;
+  const effectiveAuthor = liveDecision?.author || pr.author;
+  const effectiveHeadRefName = liveDecision?.headRefName ?? pr.headRefName;
+  const effectiveBaseRefName = liveDecision?.baseRefName ?? pr.baseRefName;
+  const effectiveUpdatedAt = liveDecision?.updatedAt
+    ? Math.floor(Date.parse(liveDecision.updatedAt) / 1000)
+    : pr.updatedAt;
 
   const needsAutofixAttention =
     effectiveChecks === 'failing' ||
@@ -317,7 +334,9 @@ export function GitHubPrDetailViewContent({
               icon: null,
             };
 
-  const updatedLabel = pr.updatedAt ? timeAgo(pr.updatedAt, now, language) : '';
+  const updatedLabel = effectiveUpdatedAt
+    ? timeAgo(effectiveUpdatedAt, now, language)
+    : '';
 
   return (
     <div className={styles.container} data-testid="pr-detail-view">
@@ -335,11 +354,11 @@ export function GitHubPrDetailViewContent({
 
         <div className={styles.topActions}>
           <a
-            href={pr.url}
+            href={effectiveUrl}
             target="_blank"
             rel="noopener noreferrer"
             className={styles.openGitHubLink}
-            onClick={(event) => openExternalLink(event, pr.url)}
+            onClick={(event) => openExternalLink(event, effectiveUrl)}
             data-testid="pr-detail-open-github"
           >
             <span>{t('githubPrDetail.openOnGitHub')}</span>
@@ -348,7 +367,7 @@ export function GitHubPrDetailViewContent({
           {!readOnly && (
             <AutofixPrActionButton
               prNumber={pr.number}
-              prUrl={pr.url}
+              prUrl={effectiveUrl}
               prState={effectiveState}
               workspaceCwd={workspaceCwd}
               prominent={needsAutofixAttention}
@@ -371,23 +390,27 @@ export function GitHubPrDetailViewContent({
           </span>
         </div>
         <h3 className={styles.title} data-testid="pr-detail-title">
-          {pr.title}
+          {effectiveTitle || t('sidebar.sessionPr', { number: pr.number })}
         </h3>
       </div>
 
       <div className={styles.metaSection} data-testid="pr-detail-meta">
-        {pr.headRefName && (
+        {effectiveHeadRefName && (
           <span className={styles.branchFlow} data-testid="pr-detail-branches">
-            <code className={styles.branchCode}>{pr.headRefName}</code>
-            {pr.baseRefName && (
+            <code className={styles.branchCode}>{effectiveHeadRefName}</code>
+            {effectiveBaseRefName && (
               <>
                 <ArrowRightIcon size={12} aria-hidden="true" />
-                <code className={styles.branchCode}>{pr.baseRefName}</code>
+                <code className={styles.branchCode}>
+                  {effectiveBaseRefName}
+                </code>
               </>
             )}
           </span>
         )}
-        {pr.author && <span className={styles.metaItem}>@{pr.author}</span>}
+        {effectiveAuthor && (
+          <span className={styles.metaItem}>@{effectiveAuthor}</span>
+        )}
         {updatedLabel && (
           <span className={styles.metaItem}>{updatedLabel}</span>
         )}
@@ -408,6 +431,7 @@ export function GitHubPrDetailViewContent({
           workspaceCwd,
           gitCwd,
           gitSessionId,
+          repo,
           now,
           onDecisionMutated,
           onDecisionLoaded: setLiveDecision,

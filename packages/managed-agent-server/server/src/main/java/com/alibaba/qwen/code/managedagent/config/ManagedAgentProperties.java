@@ -604,6 +604,11 @@ public class ManagedAgentProperties
         }
     }
 
+    @Override
+    public boolean isSessionComponentTimingsEnabled() {
+        return telemetry.isSessionComponentTimingsEnabled();
+    }
+
     /** Static Workspace profile eligibility. Provider transport is validated at assembly or preflight. */
     public boolean isExternalWorkspaceFilesConfigured() {
         if (!ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
@@ -1341,6 +1346,8 @@ public class ManagedAgentProperties
     public static class Telemetry {
         private boolean enabled;
         private boolean metricsExportEnabled;
+        private boolean sessionComponentTimingsEnabled;
+        private String traceUrlTemplate = "";
         private String serviceName = "qwen-managed-agent-server";
         private String otlpEndpoint = "http://127.0.0.1:4318";
         private String otlpProtocol = "http/protobuf";
@@ -1365,6 +1372,7 @@ public class ManagedAgentProperties
         }
 
         public void validate() {
+            validateTraceUrlTemplate(traceUrlTemplate);
             if (!enabled && !metricsExportEnabled) {
                 return;
             }
@@ -1405,6 +1413,84 @@ public class ManagedAgentProperties
                     || StringUtils.isBlank(parsed.getHost())) {
                 throw new IllegalStateException(name + " must use http or https with a host");
             }
+        }
+
+        public static void validateTraceUrlTemplate(String value) {
+            if (StringUtils.isBlank(value)) {
+                return;
+            }
+            String trimmed = value.trim();
+            if (trimmed.length() > 1024) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must be at most 1024 characters");
+            }
+            for (int i = 0; i < trimmed.length(); i++) {
+                char c = trimmed.charAt(i);
+                if (Character.isISOControl(c) || Character.isWhitespace(c)
+                        || c == '<' || c == '>' || c == '"' || c == '\'' || c == '\\') {
+                    throw new IllegalStateException(
+                            "qwen.managed-agent.telemetry.trace-url-template contains invalid characters");
+                }
+            }
+            if (!trimmed.contains("{traceId}")) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must include the {traceId} placeholder");
+            }
+            String withoutPlaceholder = trimmed.replace("{traceId}", "");
+            if (withoutPlaceholder.indexOf('{') >= 0 || withoutPlaceholder.indexOf('}') >= 0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template only supports the {traceId} placeholder");
+            }
+            if (!trimmed.regionMatches(true, 0, "http://", 0, 7)
+                    && !trimmed.regionMatches(true, 0, "https://", 0, 8)) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must use http:// or https://");
+            }
+            String sample = trimmed.replace("{traceId}", "0123456789abcdef0123456789abcdef");
+            java.net.URI parsed;
+            try {
+                parsed = java.net.URI.create(sample);
+            } catch (IllegalArgumentException error) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must be a valid HTTP(S) URI template", error);
+            }
+            String scheme = parsed.getScheme();
+            if ((!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                    || StringUtils.isBlank(parsed.getHost())
+                    || parsed.getUserInfo() != null) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.trace-url-template must use http or https with a host");
+            }
+        }
+
+        public static String renderTraceUrl(String template, String traceId) {
+            if (StringUtils.isBlank(template) || !isValidTraceId(traceId)) {
+                return null;
+            }
+            try {
+                validateTraceUrlTemplate(template);
+            } catch (IllegalStateException invalid) {
+                return null;
+            }
+            return template.trim().replace("{traceId}", traceId);
+        }
+
+        public static boolean isValidTraceId(String traceId) {
+            if (traceId == null || traceId.length() != 32) {
+                return false;
+            }
+            boolean allZero = true;
+            for (int i = 0; i < 32; i++) {
+                char c = traceId.charAt(i);
+                boolean hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                if (!hex) {
+                    return false;
+                }
+                if (c != '0') {
+                    allZero = false;
+                }
+            }
+            return !allZero;
         }
     }
 }

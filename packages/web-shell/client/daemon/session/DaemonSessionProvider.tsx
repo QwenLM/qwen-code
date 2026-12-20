@@ -1590,7 +1590,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     reconnectAbortRef,
     pendingSessionLoadRef,
     adapterOwnedSessions: adapterOwnedSessionsRef.current,
-    endpoint: { baseUrl: resolvedBaseUrl, token: resolvedToken },
+    endpoint: {
+      baseUrl: resolvedBaseUrl,
+      token: resolvedToken,
+      fetch: workspace?.restFetch,
+    },
   });
   const loadWarningsRef = useRef(loadWarnings);
   const historyPageSizeRef = useRef(historyPageSize);
@@ -2101,7 +2105,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     const inFlight = createInFlightSessionGuard(
       teardown,
       adapterOwnedSessions,
-      { baseUrl: resolvedBaseUrl, token: resolvedToken },
+      {
+        baseUrl: resolvedBaseUrl,
+        token: resolvedToken,
+        fetch: teardown.fetch,
+      },
     );
     let runnerSession = sessionRef.current;
     let generatedUiSubscriptionOwner: DaemonSessionClient | undefined;
@@ -5722,6 +5730,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           adapterOwnedSessions,
           baseUrl: resolvedBaseUrl,
           token: resolvedToken,
+          fetch: teardown.fetch,
           warnOnFailure: true,
         });
         sessionRef.current = undefined;

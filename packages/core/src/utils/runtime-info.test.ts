@@ -16,11 +16,25 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  cliInvocationArgs,
   getJsInterpreterCommand,
   isBunRuntime,
   resetJsInterpreterCacheForTests,
   resolveNativeHelperDir,
 } from './runtime-info.js';
+
+it('keeps the interpreter prefix only for script launches', () => {
+  const args = () => cliInvocationArgs(['--expose-gc'], 'cli.js', ['--acp']);
+  try {
+    vi.stubGlobal('process', { versions: { bun: '1.5.0' } });
+    vi.stubGlobal('Bun', { isStandaloneExecutable: false });
+    expect(args()).toEqual(['--expose-gc', 'cli.js', '--acp']);
+    vi.stubGlobal('Bun', { isStandaloneExecutable: true });
+    expect(args()).toEqual(['--acp']);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe('isBunRuntime', () => {
   it('reports the current process runtime', () => {
@@ -122,6 +136,32 @@ describe('getJsInterpreterCommand', () => {
   } => ({
     command: process.execPath,
     runtime: isBunRuntime() ? 'bun' : 'node',
+  });
+
+  it('uses the packaged interpreter for AOT workers and never recurses into the CLI', () => {
+    const root = writeStandaloneLayout({
+      manifest: { runtime: 'bun', flavor: 'bun-aot-preview' },
+      withBun: true,
+    });
+    const entry = path.join(root, 'lib', 'qwen-aot');
+    vi.stubGlobal('process', {
+      ...process,
+      versions: { bun: '1.5.0' },
+      execPath: entry,
+    });
+    vi.stubGlobal('Bun', { isStandaloneExecutable: true });
+    try {
+      const url = 'file:///$bunfs/root/chunks/worker.js';
+      expect(getJsInterpreterCommand(url)).toEqual({
+        command: interpreterPath(root, 'bun'),
+        runtime: 'bun',
+      });
+      resetJsInterpreterCacheForTests();
+      rmSync(interpreterPath(root, 'bun'));
+      expect(() => getJsInterpreterCommand(url)).toThrow('bundled bun/bin/bun');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('falls back to process.execPath when no standalone manifest exists', () => {

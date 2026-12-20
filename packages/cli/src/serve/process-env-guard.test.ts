@@ -706,6 +706,18 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/execution-sandbox/guards.ts',
+    {
+      reason:
+        'The execution-sandbox startup gate and its runtime re-check resolve ' +
+        'LSP opt-in through the shared helper, passing the process ' +
+        'environment so a daemon cannot certify a sandbox boot that would ' +
+        'still start language servers; only the process-scoped opt-in and ' +
+        'kill-switch keys are read.',
+      accesses: { whole: 2 },
+    },
+  ],
+  [
     'packages/cli/src/serve/routes/daemon-update.ts',
     {
       reason:

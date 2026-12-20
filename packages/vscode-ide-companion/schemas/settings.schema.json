@@ -119,7 +119,7 @@
           }
         },
         "oauth": {
-          "description": "Built-in third-party OAuth (GitHub and standard OIDC) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
+          "description": "Built-in third-party OAuth (GitHub, standard OIDC, and DingTalk) login for qwen serve. Honored from user, system, and system-defaults settings only — a workspace settings file must not enable OAuth, point at another issuer, or alter the identity allowlist. Can also be supplied via --oauth-config or QWEN_SERVE_OAUTH_CONFIG.",
           "type": "object",
           "additionalProperties": true
         },
@@ -220,6 +220,46 @@
                   "type": "integer",
                   "default": 900000,
                   "minimum": 60000,
+                  "maximum": 3600000
+                }
+              }
+            },
+            "repair": {
+              "description": "Repair model pool with multi-channel failover, cooldowns, and automatic escalation after consecutive PR repair failures. Configured in user or system settings; repository workspace overrides are ignored for trust safety.",
+              "type": "object",
+              "properties": {
+                "modelServiceId": {
+                  "description": "Preferred ACP modelServiceId for PR repair rounds (for example \"<model>(<provider>)\" or a bare model ID). Leave empty to keep the session current model.",
+                  "type": "string",
+                  "default": ""
+                },
+                "fallbackModelServiceIds": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 256
+                  },
+                  "maxItems": 8,
+                  "default": [],
+                  "description": "Ordered fallback ACP modelServiceIds (up to 8) tried when a repair channel hits HTTP 403 quota exhaustion, HTTP 429 rate limiting, transient 5xx/overload errors, or is not registered."
+                },
+                "escalationModelServiceId": {
+                  "description": "Optional stronger ACP modelServiceId automatically prioritized after consecutive failed repair rounds for a pull request.",
+                  "type": "string",
+                  "default": ""
+                },
+                "escalateAfterConsecutiveFailures": {
+                  "description": "Number of consecutive failed repair rounds for a pull request before automatically escalating to escalationModelServiceId (integer 1-10, default 2).",
+                  "type": "integer",
+                  "default": 2,
+                  "minimum": 1,
+                  "maximum": 10
+                },
+                "cooldownMs": {
+                  "description": "Cooldown duration in milliseconds after a repair model channel hits a failover-eligible error (integer 5000-3600000, default 120000).",
+                  "type": "integer",
+                  "default": 120000,
+                  "minimum": 5000,
                   "maximum": 3600000
                 }
               }
@@ -5524,14 +5564,6 @@
           "description": "Enable agent team collaboration tools (experimental). When enabled, the model can create agent teams and coordinate work using team_create, team_delete, send_message, task_create, task_update, and task_list tools. Can also be enabled via QWEN_CODE_ENABLE_AGENT_TEAM=1 environment variable.",
           "type": "boolean",
           "default": false
-        },
-        "unifiedAgentLoop": {
-          "description": "Run sessions on the shared agent loop. Every surface always runs on the shared loop, whatever this setting or the QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP environment variable says: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI, subagents, speculation (the predicted next prompt in the Ink TUI) and the Hosted Harness, which runs its model rounds on it while keeping its journaled tool dispatch.",
-          "type": "boolean"
-        },
-        "eventBusAgentLoop": {
-          "description": "Run the shared agent loop on the event-bus architecture. Applies to the surfaces that run on the shared agent loop: headless sessions (`-p` and stream-json), ACP sessions (Zed, VS Code, Web Shell, channels), the Ink TUI, OpenTUI and subagents by default; other surfaces keep their current loop internals. When unset, headless and ACP sessions, the Ink TUI, OpenTUI and subagents run on the kernel. `true` selects the kernel, and `false` selects the procedural path, including for those five. The QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP environment variable overrides this setting: `1` enables it, `0` disables it, and a comma-separated list such as `headless=0` forces individual surfaces (headless, acp, ink, opentui, agent-core; `speculation` is reserved). Only those wired surfaces take effect today; a bare `1`/`0` is only recognized as the whole value, not inside a list, and surfaces the list does not name fall back to this setting. A project `.env` or `settings.env` cannot set it.",
-          "type": "boolean"
         },
         "streamingToolDispatch": {
           "description": "Start eligible local read-only tools (read_file, grep_search, glob, list_directory) on the event-bus kernel as soon as OpenAI Responses marks each call complete (response.output_item.done), instead of waiting for the full model stream to end. Stays off when tool lifecycle hooks, Mod tool hooks, managed remote execution, or finite headless tool budgets are active. Can be overridden via QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=1 or =0. A project `.env` or `settings.env` cannot set it.",

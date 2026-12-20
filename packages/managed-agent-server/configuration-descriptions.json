@@ -1064,6 +1064,14 @@
       "en": "Enables built-in OTLP/HTTP protobuf metrics export via Micrometer (`micrometer-registry-otlp`), pushing claim-demand gauges, low-cardinality operational meters, and standard Spring Boot HTTP/JDBC/JVM meters. Defaults to false (zero exported metrics). Independent of `qwen.managed-agent.telemetry.enabled`.",
       "zh": "开启基于 Micrometer（`micrometer-registry-otlp`）的内置 OTLP/HTTP protobuf 指标导出，上报 claim 需求 gauge、低基数运维指标以及 Spring Boot 标准 HTTP/JDBC/JVM 指标。默认 false（零指标导出），与 `qwen.managed-agent.telemetry.enabled` 相互独立。"
     },
+    "qwen.managed-agent.telemetry.session-component-timings-enabled": {
+      "en": "Enables process-local bounded in-memory capture of per-session inter-component span timings and exposes the `componentTimings` session capability together with the read-only component-timings diagnostic routes. Works independently even when `qwen.managed-agent.telemetry.enabled` is false (no external OTLP backend required); when both are false the tracer remains zero-overhead no-op. Defaults to false for standard server deployments and is turned on by default by the `managed-local` CLI front door for dogfooding.",
+      "zh": "开启进程内有界内存的会话级组件间调用耗时旁路采集，并在会话能力中暴露 `componentTimings` 及只读组件耗时诊断接口。即便 `qwen.managed-agent.telemetry.enabled` 为 false（未配置外部 OTLP 后端）也能独立生效；两者均为 false 时保持零开销 no-op tracer。普通服务端默认 false，`managed-local` CLI 前门默认开启用于前期研发 Dogfooding。"
+    },
+    "qwen.managed-agent.telemetry.trace-url-template": {
+      "en": "Optional HTTP(S) URL template containing `{traceId}` used to render clickable external trace links on recent turns returned by the session component-timings diagnostic endpoint (for example `https://tracing.example.com/traces/{traceId}`). Must use `http://` or `https://` with a host and no userinfo; invalid templates are refused at startup. Empty omits `traceUrl`.",
+      "zh": "可选的 HTTP(S) URL 模板（须包含 `{traceId}` 占位符），用于为会话组件耗时诊断接口返回的最近 Turn 渲染外部链路追踪链接（例如 `https://tracing.example.com/traces/{traceId}`）。仅允许带主机名且不含用户凭据的 `http://` 或 `https://` 模板，非法模板在启动时拒绝。为空时不渲染 `traceUrl`。"
+    },
     "qwen.managed-agent.telemetry.service-name": {
       "en": "Logical OpenTelemetry `service.name` resource attribute reported for this control plane instance. Falls back to `OTEL_SERVICE_NAME` and then `qwen-managed-agent-server`.",
       "zh": "本控制面实例上报的 OpenTelemetry `service.name` 资源属性。依次回退到 `OTEL_SERVICE_NAME` 与 `qwen-managed-agent-server`。"

@@ -183,6 +183,13 @@ export function managedLocalJavaEnvironment(
       );
     }),
   );
+  const hasExplicitComponentTimingsEnv = Object.entries(environment).some(
+    ([key, value]) =>
+      key.replace(/[.-]/g, '_').toUpperCase() ===
+        'QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED' &&
+      typeof value === 'string' &&
+      value.trim().length > 0,
+  );
   const gitCeilingDirectories = withGitCeilingDirectories(
     environment['GIT_CEILING_DIRECTORIES'],
     directory,
@@ -201,6 +208,11 @@ export function managedLocalJavaEnvironment(
       'qwen.managed-agent.runtime-broker.local-github-auth-enabled': true,
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
+      ...(hasExplicitComponentTimingsEnv
+        ? {}
+        : {
+            'qwen.managed-agent.telemetry.session-component-timings-enabled': true,
+          }),
       'qwen.managed-agent.model-catalog': models,
       'qwen.managed-agent.definition-models': models.map(
         (model) => model.modelId,
@@ -752,6 +764,7 @@ export async function runManagedLocalServe(
             get harnessPid() {
               return harnessEntry?.process.pid;
             },
+            harnessToken: state.harnessToken,
             redactedSecrets: [
               state.publicToken,
               state.signingKey,

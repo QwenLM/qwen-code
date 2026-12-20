@@ -78,13 +78,14 @@ function DaemonGitHubPrsContent(props: DaemonGitHubPrsContentProps) {
     [client, props.workspaceCwd],
   );
   const detailListFiles = useCallback(
-    (prNumber: number) =>
+    (prNumber: number, repo?: string) =>
       client
         .workspaceByCwd(props.workspaceCwd)
         .workspaceGitHubPullRequestFiles(
           prNumber,
           props.gitCwd,
           props.gitSessionId,
+          ...(repo ? [repo] : []),
         ),
     [client, props.workspaceCwd, props.gitCwd, props.gitSessionId],
   );

@@ -59,13 +59,14 @@ function DaemonGitHubPrDetailView(props: DaemonGitHubPrDetailViewProps) {
       WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
     ) === true;
   const listFiles = useMemo(
-    () => (prNumber: number) =>
+    () => (prNumber: number, repo?: string) =>
       client
         .workspaceByCwd(props.workspaceCwd)
         .workspaceGitHubPullRequestFiles(
           prNumber,
           props.gitCwd,
           props.gitSessionId,
+          ...(repo ? [repo] : []),
         ),
     [client, props.workspaceCwd, props.gitCwd, props.gitSessionId],
   );

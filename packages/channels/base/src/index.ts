@@ -269,6 +269,7 @@ export {
 // module-local so the barrel does not carry API no caller reads.
 export {
   ManagedLedgerStore,
+  acquireManagedChannelLock,
   countUnsettledManagedOutbound,
   isManagedLegacyLedgerShape,
   managedChannelEntryDir,
