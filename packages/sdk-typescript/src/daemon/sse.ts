@@ -46,7 +46,7 @@ export class DaemonSseIdleTimeoutError extends Error {
   readonly retryable = true as const;
   readonly [SSE_IDLE_TIMEOUT_ERROR_BRAND] = true as const;
 
-  static [Symbol.hasInstance](value: unknown): boolean {
+  static override [Symbol.hasInstance](value: unknown): boolean {
     return (
       typeof value === 'object' &&
       value !== null &&
