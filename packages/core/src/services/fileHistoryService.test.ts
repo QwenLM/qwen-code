@@ -200,6 +200,20 @@ describe('FileHistoryService', () => {
       );
     });
 
+    it('preserves the original bytes when a cancelled directory is absent', async () => {
+      const file = await prime('a.ts', 'v0');
+      // join() would fold the absent directory before trackEdit sees it.
+      const spelling = [projectDir, 'missing', '..', 'a.ts'].join(sep);
+      await service.trackEdit(spelling);
+      await writeFile(file, 'v1');
+      await service.makeSnapshot('p2');
+      await service.trackEdit(file);
+      await writeFile(file, 'v2');
+      expect(Object.keys(backupsAt(1))).toEqual(['a.ts']);
+      expect((await service.rewind('p1', false)).filesFailed).toEqual([]);
+      expect(await readFile(file, 'utf8')).toBe('v0');
+    });
+
     it('rewinds an outside-cwd file edited through two spellings', async () => {
       const outsideDir = await mkdtemp(join(tmpdir(), 'fh-outside-'));
       try {

@@ -883,11 +883,14 @@ export class FileHistoryService {
 
     const maxVersion = this.getMaxVersion(trackingPath);
 
+    // Capture the same path later snapshots and rewind use. On POSIX, stat
+    // on missing/../a reports ENOENT even when the tracked a already exists.
+    const sourcePath = this.maybeExpandFilePath(trackingPath);
     let backup: FileHistoryBackup;
     try {
       backup = this.retainedStorage
-        ? await this.retainedStorage.createBackup(filePath, maxVersion + 1)
-        : await createBackup(filePath, maxVersion + 1, this.sessionId);
+        ? await this.retainedStorage.createBackup(sourcePath, maxVersion + 1)
+        : await createBackup(sourcePath, maxVersion + 1, this.sessionId);
     } catch (error) {
       if (this.retainedStorage) throw error;
       debugLogger.error(`FileHistory: trackEdit failed: ${error}`);

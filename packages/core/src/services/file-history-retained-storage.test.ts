@@ -110,6 +110,21 @@ describe('retained history finite consumers', () => {
     await fs.rm(directory, { recursive: true, force: true });
   });
 
+  it('backs up the tracked file even when a directory before .. is absent', async () => {
+    const file = path.join(directory, 'a');
+    await fs.writeFile(file, 'original');
+    await service.makeSnapshot('first');
+    await service.trackEdit([directory, 'missing', '..', 'a'].join(path.sep));
+    const backup = service.getSnapshots()[0].trackedFileBackups['a'];
+    expect(backup.backupFileName).not.toBeNull();
+    expect(
+      await fs.readFile(
+        path.join(directory, 'backup-' + backup.backupFileName),
+        'utf8',
+      ),
+    ).toBe('original');
+  });
+
   it('routes track, validation, unchanged reuse and both diff consumers through retained endpoints', async () => {
     const file = path.join(directory, 'a');
     await fs.writeFile(file, 'one\n');
