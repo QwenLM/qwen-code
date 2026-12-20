@@ -799,6 +799,7 @@ export async function runManagedLocalServe(
             ...(database.engine === 'mysql'
               ? { databaseTarget: database.displayTarget }
               : {}),
+            harnessToken: state.harnessToken,
             redactedSecrets: [
               state.publicToken,
               state.signingKey,

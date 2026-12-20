@@ -179,6 +179,31 @@ function makeDegradedOps(): ManagedLocalOpsStatusResponse {
       adoptableWorkers: 1,
     },
     logs: { sources: [] },
+    controlPlane: {
+      capturedAt: '2026-12-15T00:01:30.000Z',
+      sessions: { active: 3, harnessPlaced: 1 },
+      turns: { active: 2, actionParked: 1, recoveryBlocked: 1 },
+      pendingActions: 1,
+      recoveryBlockedHeads: 1,
+      claimBacklog: { count: 2, oldestAgeMs: 22_000 },
+      jvm: {
+        uptimeMs: 90_000,
+        heapUsedBytes: 128 * 1024 * 1024,
+        heapCommittedBytes: 256 * 1024 * 1024,
+        heapMaxBytes: 1024 * 1024 * 1024,
+        nonHeapUsedBytes: 48 * 1024 * 1024,
+        liveThreads: 42,
+        gcCount: 5,
+        gcTimeMs: 30,
+      },
+      dataSource: {
+        active: 19,
+        idle: 1,
+        maxActive: 20,
+        waitThreads: 2,
+        connectErrors: 1,
+      },
+    },
   };
 }
 
@@ -285,6 +310,44 @@ describe('DaemonStatusDialog managed-local Step 1 integration', () => {
     expect(container.textContent).toContain('auto-edit');
     expect(container.textContent).toContain('21.0.12 (bundled)');
     expect(container.textContent).toContain('80.0 MiB');
+    expect(
+      container.querySelector('[data-managed-local-jvm="true"]')?.textContent,
+    ).toContain('128 MiB / 1.0 GiB');
+    expect(
+      container.querySelector('[data-managed-local-datasource="true"]')
+        ?.textContent,
+    ).toContain('19 active · 1 idle / 20 max');
+    expect(
+      container.querySelector('[data-managed-local-datasource-alerts="true"]')
+        ?.textContent,
+    ).toContain('waitThreads=2, connectErrors=1');
+    expect(
+      container.querySelector('[data-managed-local-workload="true"]')
+        ?.textContent,
+    ).toContain('3 active · 1 on Harness');
+    expect(
+      container.querySelector('[data-managed-local-recovery-alerts="true"]')
+        ?.textContent,
+    ).toContain('1 turn(s), 1 session head(s)');
+    expect(
+      container.querySelector('[data-managed-local-claim-backlog-alert="true"]')
+        ?.textContent,
+    ).toContain('2 waiting (oldest 22s)');
+    expect(
+      container.querySelector(
+        '[data-daemon-issue-nav="managed_local_recovery_blocked"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-daemon-issue-nav="managed_local_claim_backlog"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      container.querySelector(
+        '[data-daemon-issue-nav="managed_local_datasource_pressure"]',
+      ),
+    ).not.toBeNull();
 
     // P0-2: Copy diagnostics includes Local Managed runtime section and issues.
     const copyBtn = Array.from(container.querySelectorAll('button')).find(
@@ -305,6 +368,9 @@ describe('DaemonStatusDialog managed-local Step 1 integration', () => {
       'Harness suspension: clean=3, coldOpens=2 (avg 200ms)',
     );
     expect(copied).toContain('H2 backups: count=2');
+    expect(copied).toContain('Control plane workload: sessions=3 active');
+    expect(copied).toContain('Java JVM: heap=128 MiB/1.0 GiB');
+    expect(copied).toContain('DB pool: active=19/20, idle=1, waitThreads=2');
 
     // P0-1 navigation: clicking the Managed issue jump button from Metrics tab
     // switches back to Overview and scrolls to [data-daemon-section="managed-local"].

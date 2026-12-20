@@ -2,7 +2,7 @@
 
 [English](2026-12-18-shared-managed-channel-architecture.md) | [简体中文](2026-12-18-shared-managed-channel-architecture.zh-CN.md)
 
-状态：已实现（第一阶段——通用账本存储、通用 Managed 通道驱动、WeCom/DingTalk 共享协议层抽离及统一 `qwen channel managed <name>` CLI 分发入口；第二阶段——`ManagedGithubAdapter` 与 `ManagedEmailAdapter` 迁移至 `ManagedChannelDriver`、驱动默认参数收敛及 `github-protocol.ts` 共享协议层抽离）。
+状态：已实现（第一阶段——通用账本存储、通用 Managed 通道驱动、WeCom/DingTalk 共享协议层抽离及统一 `qwen channel managed <name>` CLI 分发入口；第二阶段——`ManagedGithubAdapter` 与 `ManagedEmailAdapter` 迁移至 `ManagedChannelDriver`、驱动默认参数收敛及 `github-protocol.ts` 共享协议层抽离；第三阶段切片 1——`feishu` 作为首个原生基于三层共用基座的新增平台完成接入，通过 `feishu-protocol.ts`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入，无需独立分平台命令文件）。
 
 ## 问题
 
@@ -48,19 +48,20 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
 - `packages/channels/wecom/src/wecom-protocol.ts`——由 `WeComChannel`（Daemon）、`managed-wecom-deps.ts` 与 `ManagedWecomAdapter` 三方共同导入（包含 `WECOM_AUTHENTICATION_TIMEOUT_MS`、`WECOM_MARKDOWN_CHUNK_BYTES`、`WECOM_MARKDOWN_MAX_CHUNK_BYTES`、`isSecureWeComWsUrl`、`createWeComSdkLogger`、`splitWeComMarkdown`、`sendWeComMarkdownChunks`、`extractWeComInboundIdentity`、`extractWeComTextFrameContent`）。
 - `packages/channels/dingtalk/src/dingtalk-protocol.ts`——由 `DingtalkChannel`（Daemon，并继续 re-export 常量以保持向后兼容）、`managed-dingtalk-deps.ts` 与 `ManagedDingtalkAdapter` 共用（包含 `TOKEN_API`、`ROBOT_MESSAGE_HOSTS`、`PERMANENT_TOKEN_ERROR_CODES`、`extractDingtalkString`、`extractDingtalkTextContent`）。`managed-dingtalk-deps.ts` 不再导入 `DingtalkAdapter.ts`。
 - `packages/channels/github/src/github-protocol.ts`——由 `GithubChannel`（Daemon）、`managed-github-deps.ts` 与 `ManagedGithubAdapter` 共用（包含 `MAX_TIMER_DELAY_MS`、`SECONDARY_RATE_LIMIT_MESSAGE`、`REPOSITORY_FULL_NAME_RE`、`GithubRequestError`、`parseRateLimitCount`、`rateLimitRemaining`、`isRateLimitAnswer`、`rateLimitWaitHintMs`、`isWatchPassAbortError`）。
+- `packages/channels/feishu/src/feishu-protocol.ts`——由 `FeishuChannel`（Daemon）、`managed-feishu-deps.ts` 与 `ManagedFeishuAdapter` 共用（包含 `FEISHU_API_BASE_URL`、`FEISHU_ID_RE`、`FEISHU_API_TIMEOUT_MS`、`FeishuMessageEvent`、`extractFeishuSenderId`、`extractFeishuTextContent`、`isDefinitiveFeishuHttpStatus`、`FEISHU_INVALID_TOKEN_CODES`、`FEISHU_RATE_LIMIT_CODES`、`FEISHU_PERMANENT_AUTH_CODES`），并与既有的 `markdown.ts` 分块/卡片原语复用。
 
 ### Layer 2b：`@qwen-code/channel-base` 通用 Managed 基础设施
 
 - **`ManagedLedgerStore<TState>`**（`packages/channels/base/src/managed-ledger-store.ts`）：
-  - 统一生成 entry 级锁目录（`managedChannelEntryDir`）与注册身份隔离账本路径（`managedChannelLedgerFile`）。
+  - 统一生成 entry 级锁目录（`managedChannelEntryDir`）与注册身份隔离账本路径（`managedChannelLedgerFile`），并提供 `acquireManagedChannelLock`，使新增平台共用同一份 `proper-lockfile` 依赖而无需逐包复制加锁代码。
   - 统一实现原子 `wx` + `fsync` + `rename` 持久化、区分 I/O / JSON / Schema 且保留 `cause` 的 fail-closed `load()`、`readStrandedLegacy()`、`archiveStrandedLegacy()`、`scanSiblingLedgers()`、`countUnsettledManagedOutbound()` 与 `isManagedLegacyLedgerShape()`。
-  - 已由全部 4 个既有 Managed 状态存储（`wecom`、`dingtalk`、`email`、`github`）共同采用。
+  - 已由全部 5 个已启用 Managed 状态存储（`wecom`、`dingtalk`、`email`、`github`、`feishu`）共同采用。
 - **`ManagedChannelDriver`**（`packages/channels/base/src/managed-channel-driver.ts`）：
   - 集中管理共享常量（`MANAGED_CLAIM_BATCH`、`MANAGED_PENDING_LIMIT`、`MANAGED_RECENT_LIMIT`、轮询间隔上下界、`MANAGED_INSTANCE_SCOPED_REFUSALS`）、校验/分类原语（`isValidManagedCredential`、`resolveManagedPollInterval`、`resolveManagedPrivatePolicy`、`isManagedSenderAllowed`、`isManagedRegistrationRefusal`、`isManagedDeterministicInboundRefusal`、`isManagedDeterministicReceiptRefusal`）以及完整控制面状态机（`ensureRegistered`、`resubmitPending`、`submitPending`、`pullOutbox`、`reportOrphanedOutbound`、`runPollLoop`）。
   - 通过窄出站钩子（`canClaim`、`canSendSegment`、`onClaimRegistrationRefusal`、`resolveTarget`、`onDeliveryRejected`、带回滚闭包的 `prepareSegment`、`sendSegment`、`onSegmentOutcome`、`onSegmentReported`）、入站扩展钩子（`itemNoun`、`isPendingAllowed`、`policyDropReason`、带回滚闭包的 `recordSettledEvent`、`onRegisterError`）以及 `reportOrphanedOutbound` 上的 `onOrphanSettled` 回调，承接钉钉卡片进度与 webhook 逐出、GitHub 仓库白名单与 `dispatchedComments` 游标、Email SMTP 就绪检查与路由 `Message-ID` 回滚等平台差异，无需再复制状态机。
   - 行为开关默认值已收敛到 DingTalk 与 GitHub 共用的磁盘韧性策略（`formatPersistErrorWithCause`、`rollbackOnSettlePersistFailure`、`containRefusalPersistFailure` 默认 `true`；`logFreshStallReset`、`latchRegistrationErrors`、`containTransientOrphanRefusal` 默认 `false`），使 DingTalk 与 GitHub 无需再传行为开关，仅 WeCom 保留显式覆写。
   - 包 barrel 只 re-export 各平台包真实消费的符号；内部批量上限、回执分类器与结构化记录类型保持模块内可见。
-  - 已覆盖全部 4 个既有 Managed 适配器：`ManagedWecomAdapter`、`ManagedDingtalkAdapter`、`ManagedGithubAdapter`（完整状态机）以及 `ManagedEmailAdapter`（注册、停摆重臂、出站拉取/发送、孤儿回执重放与共享拒绝/策略分类器；Email 保留基于 IMAP 重建事件的 `submit`/`resubmitPending` 与 `uidValidity` epoch 循环）。
+  - 已覆盖全部 5 个已启用 Managed 适配器：`ManagedWecomAdapter`、`ManagedDingtalkAdapter`、`ManagedGithubAdapter`、`ManagedFeishuAdapter`（沿用收敛后的磁盘韧性默认策略并叠加 WeCom 的 `containTransientOrphanRefusal: true` 与 `latchRegistrationErrors: true`，无需新建分平台 CLI 命令文件）以及 `ManagedEmailAdapter`（注册、停摆重臂、出站拉取/发送、孤儿回执重放与共享拒绝/策略分类器；Email 保留基于 IMAP 重建事件的 `submit`/`resubmitPending` 与 `uidValidity` epoch 循环）。
 
 ### Layer 3：统一 CLI 分发入口
 
@@ -82,5 +83,5 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
 
 ## 后续工作
 
-1. 在把剩余平台（`feishu`、`telegram`、`weixin`、`qqbot`、`msteams`、`gitlab`）接入 `ManagedChannelDriver` 之前，先抽出零 `ChannelBase` 依赖的共享 `<platform>-protocol.ts`。
+1. 在把剩余平台（`telegram`、`weixin`、`qqbot`、`msteams`、`gitlab`）接入 `ManagedChannelDriver` 与 `qwen channel managed <name>` 之前，先抽出零 `ChannelBase` 依赖的共享 `<platform>-protocol.ts`。
 2. 针对单机本地模式 `qwen serve --managed`，评估接入 best-effort `ManagedChannelBridge` 或与 `channel-worker` 监督器融合的方案。

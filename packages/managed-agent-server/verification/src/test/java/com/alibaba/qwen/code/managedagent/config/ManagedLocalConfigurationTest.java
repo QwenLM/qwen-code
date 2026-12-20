@@ -69,6 +69,9 @@ class ManagedLocalConfigurationTest {
                     assertThat(context.getEnvironment().getProperty("spring.h2.console.enabled")).isEqualTo("false");
                     assertThat(context.getEnvironment().getProperty("management.endpoint.health.probes.enabled"))
                             .isEqualTo("true");
+                    assertThat(context.getEnvironment()
+                            .getProperty("management.endpoint.health.group.readiness.show-details"))
+                            .isEqualTo("always");
                 });
     }
 

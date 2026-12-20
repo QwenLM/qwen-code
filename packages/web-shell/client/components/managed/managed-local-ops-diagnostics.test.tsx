@@ -329,6 +329,74 @@ describe('managed-local-ops-diagnostics helpers', () => {
     expect(text).not.toContain('H2 backups:');
   });
 
+  it('derives control-plane issues and exports workload/JVM/DB pool summaries', () => {
+    const ops = makeHealthyOps({
+      overallStatus: 'degraded',
+      controlPlane: {
+        capturedAt: '2026-12-19T10:00:00.000Z',
+        sessions: { active: 3, harnessPlaced: 1 },
+        turns: { active: 2, actionParked: 1, recoveryBlocked: 1 },
+        pendingActions: 1,
+        recoveryBlockedHeads: 2,
+        claimBacklog: { count: 2, oldestAgeMs: 25_000 },
+        jvm: {
+          uptimeMs: 120_000,
+          heapUsedBytes: 128 * 1024 * 1024,
+          heapCommittedBytes: 256 * 1024 * 1024,
+          heapMaxBytes: 1024 * 1024 * 1024,
+          nonHeapUsedBytes: 64 * 1024 * 1024,
+          liveThreads: 44,
+          gcCount: 6,
+          gcTimeMs: 32,
+        },
+        dataSource: {
+          active: 18,
+          idle: 2,
+          maxActive: 20,
+          waitThreads: 3,
+          connectErrors: 1,
+        },
+      },
+    });
+
+    const issues = deriveManagedLocalOpsIssues(ops, null);
+    expect(issues.map((i) => i.code)).toEqual([
+      'managed_local_recovery_blocked',
+      'managed_local_claim_backlog',
+      'managed_local_datasource_pressure',
+    ]);
+    expect(issues[0]?.message).toContain('1 turn(s), 2 session head(s)');
+    expect(issues[1]?.message).toContain('2 waiting session(s) (oldest 25s)');
+    expect(issues[2]?.message).toContain('waitThreads=3, connectErrors=1');
+
+    const unavailableIssues = deriveManagedLocalOpsIssues(
+      makeHealthyOps({
+        overallStatus: 'degraded',
+        controlPlane: {
+          workloadUnavailable: true,
+          claimBacklog: { count: 1, oldestAgeMs: 5_000 },
+        },
+      }),
+      null,
+    );
+    expect(unavailableIssues.map((i) => i.code)).toEqual([
+      'managed_local_workload_unavailable',
+    ]);
+
+    const exported = formatManagedLocalOpsExportLines(ops, null, (v) => v).join(
+      '\n',
+    );
+    expect(exported).toContain(
+      'Control plane workload: sessions=3 active (1 on harness), turns=2 active (parked=1, recoveryBlocked=1), pendingActions=1, recoveryBlockedHeads=2, claimBacklog=2 (oldest=25s)',
+    );
+    expect(exported).toContain(
+      'Java JVM: heap=128 MiB/1.0 GiB (committed=256 MiB), nonHeap=64.0 MiB, threads=44, gc=6 (32ms)',
+    );
+    expect(exported).toContain(
+      'DB pool: active=18/20, idle=2, waitThreads=3, connectErrors=1',
+    );
+  });
+
   it('maintains complete key parity across all five managed-local-ops locales and transcript stub', () => {
     const enKeys = Object.keys(MANAGED_LOCAL_OPS_MESSAGES_EN).sort();
     for (const catalog of [

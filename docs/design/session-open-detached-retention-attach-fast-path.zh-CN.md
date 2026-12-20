@@ -63,7 +63,7 @@
 3. **短 TTL `generatedUi` 刷新缓存（`refreshGeneratedUi`）**：
    - 通过 `BridgeOptions.generatedUiRefreshCacheTtlMs` 控制：裸 bridge 嵌入方默认 `0`（100% 保持 `generated-ui.test.ts` 中每次 attach 实时回查契约），`runQwenServe` 默认开启 `DEFAULT_SERVE_GENERATED_UI_REFRESH_CACHE_TTL_MS = 15_000`（15 s）。
    - **即时失效**：观测 `statusCache.invalidate`（凡涉及 `'context'` 或全量失效——涵盖含 `generatedUiOnly: true` 在内的 `workspaceReload`、MCP 变更、扩展/技能/模型重载、权限规则更新与 prompt 生命周期）、`statusCache.delete` 及 `statusCache.onEvent`（设置/MCP/扩展/配置/生命周期事件），立即递增会话 `contextSeq` 并清除缓存。
-   - **Fail-closed 与并发竞态守卫**：从不缓存 `undefined`/失败/已清空的回执；严格校验 `refreshGeneratedUiStatus` 前后两次 `setGeneratedUiStatus` 对应的 `+1 / +1` `contextSeq` 精确跃迁与未漂移的 `generatedUiRefreshGeneration`，凡 RPC 期间出现任何外部并发失效均放弃入缓存。
+   - **Fail-closed 与并发竞态守卫**：从不缓存 `undefined`/失败/已清空的回执；校验 `refreshGeneratedUiStatus` 两次 `setGeneratedUiStatus`（RPC 前清空、RPC 后写回有效回执）对应的净增量 `seqAfterEnd === seqBefore + 2`，同时要求回执非 `undefined` 且 `generatedUiRefreshGeneration` 未漂移，凡 RPC 期间出现任何外部并发失效均放弃入缓存。
 
 ### 3.3 写时复制 SDK 响应脱敏（`packages/cli/src/serve/server/session-replay-redaction.ts`）
 

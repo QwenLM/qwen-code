@@ -31,6 +31,7 @@ export interface ManagedLocalOpsRuntimeContext {
   harnessPid?: number;
   databaseEngine?: 'h2' | 'mysql';
   databaseTarget?: string;
+  harnessToken?: string;
   redactedSecrets?: readonly string[];
   runtimeInfo?: ManagedLocalOpsRuntimeInfo;
 }
