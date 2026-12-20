@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ParkedOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutation;
+import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 
 import java.time.Duration;
 import java.util.Collection;
@@ -58,6 +59,22 @@ public interface SessionLifecycleStore {
             throw new UnsupportedOperationException("Workspace lifecycle protocol is unavailable");
         }
         return beginWorkspaceLifecycle(tenantId, sessionId, kind, actorId, actorDigest, key, digest, supported);
+    }
+
+    /** A trusted embedding confirms that its original external Workspace was permanently deleted. */
+    record RetiredWorkspace(String workspaceId, long generation, String storageFenceOperationId) {
+        public RetiredWorkspace {
+            BrokerValues.requireId(workspaceId, "workspaceId");
+            BrokerValues.requireOperationId(storageFenceOperationId, "storageFenceOperationId");
+            if (generation < 1) {
+                throw new IllegalArgumentException("Invalid Workspace generation");
+            }
+        }
+    }
+
+    default OperationAdmission beginRetiredWorkspaceDelete(String tenantId, String sessionId, String actorId,
+            String actorDigest, String key, String digest, boolean supported, int protocolVersion, RetiredWorkspace retired) {
+        throw new UnsupportedOperationException("Retired Workspace Session deletion is unavailable");
     }
 
     public boolean hasCompletedWorkspaceClose(String tenantId, String sessionId);
@@ -264,7 +281,7 @@ public interface SessionLifecycleStore {
     public Optional<OperationRecord> findOperation(String tenantId,
             String sessionId, String operationId);
 
-    public List<OperationTarget> findDeliverableOperations(long now, int limit);
+    public List<OperationTarget> findDeliverableOperations(int limit);
 
     public Optional<OperationRecord> claimOperation(String tenantId,
             String sessionId, String operationId, String owner,

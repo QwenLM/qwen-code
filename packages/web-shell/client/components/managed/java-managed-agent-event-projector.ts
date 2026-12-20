@@ -21,6 +21,7 @@ export function projectJavaAgentEvent(
     data: normalizeData(type, {
       ...event.data,
       ...(event.itemId ? { itemId: event.itemId } : {}),
+      ...(event.contentPartId ? { contentPartId: event.contentPartId } : {}),
     }),
   };
 }
@@ -58,7 +59,11 @@ export function projectJavaAgentItem(
           item,
           part.firstSequence,
           part.type === 'reasoning' ? 'assistant_thought' : 'assistant_delta',
-          { itemId: item.itemId, text: part.text },
+          {
+            itemId: item.itemId,
+            ...(part.partId ? { contentPartId: part.partId } : {}),
+            text: part.text,
+          },
         ),
       );
   }
@@ -147,6 +152,10 @@ function eventType(
       return 'stream_gap';
     case 'action.updated':
       return 'action_updated';
+    case 'artifact.created':
+    case 'artifact.updated':
+    case 'artifact.removed':
+      return 'artifact_changed';
     case 'session.context.changed':
     case 'session.approval.changed':
     case 'session.updated':
@@ -180,10 +189,12 @@ function normalizeData(
       'tool_result_updated',
     ].includes(type)
   ) {
+    const toolCallId = value['toolCallId'] ?? value['callId'];
     return {
       ...value,
-      toolCallId: value['toolCallId'] ?? value['callId'],
-      toolName: value['toolName'] ?? value['name'] ?? value['title'],
+      toolCallId:
+        typeof toolCallId === 'string' ? toolCallId.trim() : toolCallId,
+      toolName: value['toolName'] ?? value['name'],
       failed:
         value['failed'] === true ||
         ['failed', 'cancelled'].includes(String(value['status']).toLowerCase()),

@@ -73,9 +73,11 @@ public class SignatureAuthFilter extends OncePerRequestFilter
             return true;
         }
         String path = PublicSurface.pathWithinApplication(request);
-        // The terminal upgrade authenticates with the single-use ticket, not
-        // the signature headers a browser WebSocket cannot set.
-        if (PublicSurface.terminalUpgrade(request)) {
+        // The terminal and ticket-authenticated ACP WebSocket upgrades
+        // authenticate with a single-use ticket, not the signature headers a
+        // browser WebSocket cannot set.
+        if (PublicSurface.terminalUpgrade(request)
+                || PublicSurface.acpTicketUpgrade(request)) {
             return true;
         }
         // Coverage follows the routed path (as the tenant filter does); the

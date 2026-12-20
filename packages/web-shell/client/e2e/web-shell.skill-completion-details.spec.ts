@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,

@@ -1,0 +1,355 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export type DaemonInboxActionKind =
+  | 'archive_session'
+  | 'dispatch_playbook'
+  | 'escalate_human'
+  | 'defer';
+
+export interface DaemonInboxProposedAction {
+  actionId: string;
+  kind: DaemonInboxActionKind;
+  risk: 'low' | 'medium' | 'high';
+  title: string;
+  reason: string;
+  workspaceId?: string;
+  sessionId?: string;
+  eventId: string;
+  eventVersion: string;
+  playbookId?: string;
+  promptPreview?: string;
+  executable: boolean;
+}
+
+export interface DaemonInboxPlanStats {
+  totalEvents: number;
+  clusteredCount: number;
+  autoCleanCandidates: number;
+  suppressedActiveCount: number;
+}
+
+export type DaemonInboxAuditStatus =
+  | 'succeeded'
+  | 'skipped_stale'
+  | 'skipped_busy'
+  | 'skipped_watching'
+  | 'failed'
+  | 'undone';
+
+export interface DaemonInboxAuditEntry {
+  executionId: string;
+  actionId: string;
+  kind: 'archive_session' | 'dispatch_playbook';
+  workspaceId: string;
+  sessionId: string;
+  eventId: string;
+  eventVersion: string;
+  title: string;
+  status: DaemonInboxAuditStatus;
+  detail?: string;
+  executedAt: number;
+  undoneAt?: number;
+  canUndo: boolean;
+}
+
+export interface DaemonInboxExecuteResult {
+  results: DaemonInboxAuditEntry[];
+}
+
+export interface DaemonInboxUndoResult {
+  entry: DaemonInboxAuditEntry;
+}
+
+export interface DaemonInboxAgentState {
+  models: Array<{ id: string; label: string }>;
+  messages: Array<{ role: 'user' | 'assistant'; text: string }>;
+  defaultModelId?: string;
+  audit?: DaemonInboxAuditEntry[];
+}
+
+export interface DaemonInboxEvent {
+  id: string;
+  version: string;
+  kind: string;
+  workspaceId?: string;
+  sessionId?: string;
+  summary: string;
+  occurredAt: number;
+}
+
+export interface DaemonInboxAnalysis {
+  answer: string;
+  groups: Array<{
+    title: string;
+    reason: string;
+    disposition: 'human' | 'watch' | 'info';
+    eventIds: string[];
+  }>;
+  events: DaemonInboxEvent[];
+  /** True when the server started this answer without prior conversation context. */
+  reset?: boolean;
+  actions?: DaemonInboxProposedAction[];
+  stats?: DaemonInboxPlanStats;
+}
+
+const ACTION_KINDS = new Set<string>([
+  'archive_session',
+  'dispatch_playbook',
+  'escalate_human',
+  'defer',
+]);
+const EXECUTABLE_ACTION_KINDS = new Set<string>([
+  'archive_session',
+  'dispatch_playbook',
+]);
+const ACTION_RISKS = new Set<string>(['low', 'medium', 'high']);
+const AUDIT_STATUSES = new Set<string>([
+  'succeeded',
+  'skipped_stale',
+  'skipped_busy',
+  'skipped_watching',
+  'failed',
+  'undone',
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === 'string';
+}
+
+function isNonNegativeInt(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+}
+
+function isProposedAction(value: unknown): value is DaemonInboxProposedAction {
+  if (!isRecord(value)) return false;
+  if (
+    !isNonEmptyString(value['actionId']) ||
+    typeof value['kind'] !== 'string' ||
+    !ACTION_KINDS.has(value['kind']) ||
+    typeof value['risk'] !== 'string' ||
+    !ACTION_RISKS.has(value['risk']) ||
+    typeof value['title'] !== 'string' ||
+    typeof value['reason'] !== 'string' ||
+    !isOptionalString(value['workspaceId']) ||
+    !isOptionalString(value['sessionId']) ||
+    typeof value['eventId'] !== 'string' ||
+    typeof value['eventVersion'] !== 'string' ||
+    !isOptionalString(value['playbookId']) ||
+    !isOptionalString(value['promptPreview']) ||
+    typeof value['executable'] !== 'boolean'
+  ) {
+    return false;
+  }
+  if (value['executable'] && !EXECUTABLE_ACTION_KINDS.has(value['kind'])) {
+    return false;
+  }
+  return true;
+}
+
+function isPlanStats(value: unknown): value is DaemonInboxPlanStats {
+  if (!isRecord(value)) return false;
+  return (
+    isNonNegativeInt(value['totalEvents']) &&
+    isNonNegativeInt(value['clusteredCount']) &&
+    isNonNegativeInt(value['autoCleanCandidates']) &&
+    isNonNegativeInt(value['suppressedActiveCount'])
+  );
+}
+
+function isAuditEntry(value: unknown): value is DaemonInboxAuditEntry {
+  if (!isRecord(value)) return false;
+  return (
+    isNonEmptyString(value['executionId']) &&
+    isNonEmptyString(value['actionId']) &&
+    typeof value['kind'] === 'string' &&
+    EXECUTABLE_ACTION_KINDS.has(value['kind']) &&
+    typeof value['workspaceId'] === 'string' &&
+    typeof value['sessionId'] === 'string' &&
+    typeof value['eventId'] === 'string' &&
+    typeof value['eventVersion'] === 'string' &&
+    typeof value['title'] === 'string' &&
+    typeof value['status'] === 'string' &&
+    AUDIT_STATUSES.has(value['status']) &&
+    isOptionalString(value['detail']) &&
+    typeof value['executedAt'] === 'number' &&
+    Number.isFinite(value['executedAt']) &&
+    (value['undoneAt'] === undefined ||
+      (typeof value['undoneAt'] === 'number' &&
+        Number.isFinite(value['undoneAt']))) &&
+    typeof value['canUndo'] === 'boolean'
+  );
+}
+
+function hasUniqueAuditIds(entries: readonly DaemonInboxAuditEntry[]): boolean {
+  return (
+    new Set(entries.map((entry) => entry.executionId)).size === entries.length
+  );
+}
+
+export function validateInboxState(value: unknown): DaemonInboxAgentState {
+  const state = value as DaemonInboxAgentState;
+  if (
+    !isRecord(value) ||
+    !Array.isArray(state?.models) ||
+    !state.models.every(
+      (m) =>
+        isRecord(m) &&
+        typeof m['id'] === 'string' &&
+        Boolean(m['id']) &&
+        typeof m['label'] === 'string',
+    ) ||
+    !Array.isArray(state.messages) ||
+    !state.messages.every(
+      (m) =>
+        isRecord(m) &&
+        (m['role'] === 'user' || m['role'] === 'assistant') &&
+        typeof m['text'] === 'string',
+    ) ||
+    (state.defaultModelId !== undefined &&
+      !isNonEmptyString(state.defaultModelId)) ||
+    (state.audit !== undefined &&
+      (!Array.isArray(state.audit) ||
+        !state.audit.every(isAuditEntry) ||
+        !hasUniqueAuditIds(state.audit)))
+  )
+    throw new Error('Invalid inbox agent state');
+  return state;
+}
+
+export function validateInboxAnalysis(value: unknown): DaemonInboxAnalysis {
+  const result = value as DaemonInboxAnalysis;
+  if (
+    !isRecord(value) ||
+    typeof result?.answer !== 'string' ||
+    (result.reset !== undefined && typeof result.reset !== 'boolean') ||
+    !Array.isArray(result.groups) ||
+    !result.groups.every(
+      (g) =>
+        isRecord(g) &&
+        typeof g['title'] === 'string' &&
+        typeof g['reason'] === 'string' &&
+        typeof g['disposition'] === 'string' &&
+        ['human', 'watch', 'info'].includes(g['disposition']) &&
+        Array.isArray(g['eventIds']) &&
+        g['eventIds'].every((id) => typeof id === 'string'),
+    ) ||
+    !Array.isArray(result.events) ||
+    !result.events.every(
+      (e) =>
+        isRecord(e) &&
+        typeof e['id'] === 'string' &&
+        typeof e['summary'] === 'string' &&
+        typeof e['kind'] === 'string' &&
+        typeof e['version'] === 'string' &&
+        typeof e['occurredAt'] === 'number' &&
+        Number.isFinite(e['occurredAt']) &&
+        (e['workspaceId'] === undefined ||
+          typeof e['workspaceId'] === 'string') &&
+        (e['sessionId'] === undefined || typeof e['sessionId'] === 'string'),
+    ) ||
+    new Set(result.events.map((e) => e.id)).size !== result.events.length ||
+    (result.actions !== undefined &&
+      (!Array.isArray(result.actions) ||
+        !result.actions.every(isProposedAction) ||
+        new Set(result.actions.map((a) => a.actionId)).size !==
+          result.actions.length)) ||
+    (result.stats !== undefined && !isPlanStats(result.stats))
+  )
+    throw new Error('Invalid inbox analysis');
+  return result;
+}
+
+export function validateInboxExecuteResult(
+  value: unknown,
+): DaemonInboxExecuteResult {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value['results']) ||
+    !value['results'].every(isAuditEntry) ||
+    !hasUniqueAuditIds(value['results'])
+  ) {
+    throw new Error('Invalid inbox execute result');
+  }
+  return value as unknown as DaemonInboxExecuteResult;
+}
+
+export function validateInboxUndoResult(value: unknown): DaemonInboxUndoResult {
+  if (!isRecord(value) || !isAuditEntry(value['entry'])) {
+    throw new Error('Invalid inbox undo result');
+  }
+  return value as unknown as DaemonInboxUndoResult;
+}
+
+export function getInboxAgentRequest(signal?: AbortSignal) {
+  return [
+    '/daemon/inbox/agent',
+    'GET /daemon/inbox/agent',
+    { mode: 'rest' as const, signal, validate: validateInboxState },
+  ] as const;
+}
+
+export function analyzeInboxRequest(
+  body: { modelServiceId: string; question?: string },
+  signal?: AbortSignal,
+) {
+  return [
+    '/daemon/inbox/agent',
+    'POST /daemon/inbox/agent',
+    {
+      method: 'POST',
+      body,
+      mode: 'rest' as const,
+      signal,
+      timeoutMs: 120_000,
+      validate: validateInboxAnalysis,
+    },
+  ] as const;
+}
+
+export function executeInboxActionsRequest(
+  body: { actionIds: string[]; confirmed: true; modelServiceId?: string },
+  signal?: AbortSignal,
+) {
+  return [
+    '/daemon/inbox/agent/execute',
+    'POST /daemon/inbox/agent/execute',
+    {
+      method: 'POST',
+      body,
+      mode: 'rest' as const,
+      signal,
+      timeoutMs: 60_000,
+      validate: validateInboxExecuteResult,
+    },
+  ] as const;
+}
+
+export function undoInboxActionRequest(
+  body: { executionId: string },
+  signal?: AbortSignal,
+) {
+  return [
+    '/daemon/inbox/agent/undo',
+    'POST /daemon/inbox/agent/undo',
+    {
+      method: 'POST',
+      body,
+      mode: 'rest' as const,
+      signal,
+      timeoutMs: 30_000,
+      validate: validateInboxUndoResult,
+    },
+  ] as const;
+}

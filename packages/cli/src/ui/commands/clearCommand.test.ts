@@ -8,7 +8,7 @@ import { vi, describe, it, expect, beforeEach } from 'vitest';
 import { clearCommand } from './clearCommand.js';
 import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
-import { SessionEndReason } from '@qwen-code/qwen-code-core';
+import { SessionEndReason } from '@qwen-code/qwen-code-core/hooks/types.js';
 
 const { telemetryMock, persistSessionUsageMock } = vi.hoisted(() => ({
   telemetryMock: {
@@ -38,21 +38,13 @@ vi.mock(
     persistSessionUsage: persistSessionUsageMock,
   }),
 );
-vi.mock('@qwen-code/qwen-code-core', async () => {
-  const actual = await vi.importActual('@qwen-code/qwen-code-core');
-  return {
-    ...actual,
-    uiTelemetryService: telemetryMock,
-    persistSessionUsage: persistSessionUsageMock,
-  };
-});
-
 import type { LlmClient, SessionMetrics } from '@qwen-code/qwen-code-core';
 
 describe('clearCommand', () => {
   let mockContext: CommandContext;
   let mockResetChat: ReturnType<typeof vi.fn>;
   let mockStartNewSession: ReturnType<typeof vi.fn>;
+  let mockDropSessionWatchTasks: ReturnType<typeof vi.fn>;
   let mockFireSessionEndEvent: ReturnType<typeof vi.fn>;
   let mockFireSessionStartEvent: ReturnType<typeof vi.fn>;
   let mockGetHookSystem: ReturnType<typeof vi.fn>;
@@ -66,6 +58,7 @@ describe('clearCommand', () => {
   beforeEach(() => {
     mockResetChat = vi.fn().mockResolvedValue(undefined);
     mockStartNewSession = vi.fn().mockReturnValue('new-session-id');
+    mockDropSessionWatchTasks = vi.fn();
     mockFireSessionEndEvent = vi.fn().mockResolvedValue(undefined);
     mockFireSessionStartEvent = vi.fn().mockResolvedValue(undefined);
     mockGetHookSystem = vi.fn().mockReturnValue({
@@ -99,6 +92,7 @@ describe('clearCommand', () => {
             abortAll: mockAbortBackgroundShells,
           }),
           startNewSession: mockStartNewSession,
+          dropSessionWatchTasks: mockDropSessionWatchTasks,
           getHookSystem: mockGetHookSystem,
           getDebugLogger: () => ({
             warn: vi.fn(),
@@ -153,6 +147,23 @@ describe('clearCommand', () => {
     expect(mockContext.session.startNewSession).toHaveBeenCalled();
     expect(mockResetChat).toHaveBeenCalled();
     expect(mockContext.ui.clear).toHaveBeenCalled();
+  });
+
+  it('drops the departing session watch tasks before starting the new session', async () => {
+    if (!clearCommand.action) {
+      throw new Error('clearCommand must have an action.');
+    }
+
+    await clearCommand.action(mockContext, '');
+
+    // `/clear` abandons the conversation, so its session-only watch tasks go
+    // with it. A `/resume` or `/branch` rotation must not do this: it may
+    // return to the session that owns them.
+    expect(mockDropSessionWatchTasks).toHaveBeenCalledWith('test-session-id');
+    expect(mockDropSessionWatchTasks).toHaveBeenCalledTimes(1);
+    expect(mockDropSessionWatchTasks.mock.invocationCallOrder[0]).toBeLessThan(
+      mockStartNewSession.mock.invocationCallOrder[0],
+    );
   });
 
   it('should fire SessionEnd event before clearing', async () => {
@@ -446,6 +457,7 @@ describe('clearCommand', () => {
               abortAll: mockAbortBackgroundShells,
             }),
             startNewSession: mockStartNewSession,
+            dropSessionWatchTasks: mockDropSessionWatchTasks,
             getSessionId: () => 'test-session-id',
             getProjectRoot: () => '/test/project',
             getLlmClient: vi.fn().mockReturnValue({
@@ -549,6 +561,7 @@ describe('clearCommand', () => {
             }),
             getHookSystem: mockGetHookSystem,
             startNewSession: mockStartNewSession,
+            dropSessionWatchTasks: mockDropSessionWatchTasks,
             getLlmClient: vi.fn().mockReturnValue({
               resetChat: mockResetChat,
             } as unknown as LlmClient),
@@ -623,6 +636,7 @@ describe('clearCommand', () => {
             }),
             getHookSystem: mockGetHookSystem,
             startNewSession: mockStartNewSession,
+            dropSessionWatchTasks: mockDropSessionWatchTasks,
             getLlmClient: vi.fn().mockReturnValue({
               resetChat: mockResetChat,
             } as unknown as LlmClient),
@@ -693,6 +707,7 @@ describe('clearCommand', () => {
             }),
             getHookSystem: mockGetHookSystem,
             startNewSession: mockStartNewSession,
+            dropSessionWatchTasks: mockDropSessionWatchTasks,
             getLlmClient: vi.fn().mockReturnValue({
               resetChat: mockResetChat,
             } as unknown as LlmClient),
@@ -764,6 +779,7 @@ describe('clearCommand', () => {
             }),
             getHookSystem: mockGetHookSystem,
             startNewSession: mockStartNewSession,
+            dropSessionWatchTasks: mockDropSessionWatchTasks,
             getLlmClient: vi.fn().mockReturnValue({
               resetChat: mockResetChat,
             } as unknown as LlmClient),
@@ -859,6 +875,7 @@ describe('clearCommand', () => {
             }),
             getHookSystem: mockGetHookSystem,
             startNewSession: mockStartNewSession,
+            dropSessionWatchTasks: mockDropSessionWatchTasks,
             getSessionId: vi.fn().mockReturnValue('acp-session-a'),
             getProjectRoot: vi.fn().mockReturnValue('/proj/acp-a'),
             getToolRegistry: vi.fn().mockReturnValue({

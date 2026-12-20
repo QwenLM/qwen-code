@@ -491,6 +491,426 @@ describe('AcpWsTransport', () => {
       const res = await pendingPrompt;
       await expect(res.json()).resolves.toEqual({ stopReason: 'end_turn' });
     });
+
+    it('negotiates async subprotocols via getProtocols and routes Client-MCP frames', async () => {
+      const originalWebSocket = globalThis.WebSocket;
+      let capturedProtocols: unknown;
+      const sent: string[] = [];
+      let socketInstance: {
+        onmessage: ((event: { data: string }) => void) | null;
+        onclose: ((event: { code: number; reason: string }) => void) | null;
+      } | null = null;
+      class ProtocolFakeWebSocket {
+        static readonly OPEN = 1;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((event: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+
+        constructor(_url: string, protocols?: unknown) {
+          capturedProtocols = protocols;
+          // eslint-disable-next-line @typescript-eslint/no-this-alias
+          socketInstance = this;
+          queueMicrotask(() => this.onopen?.());
+        }
+
+        send(payload: string) {
+          sent.push(payload);
+          const frame = JSON.parse(payload) as Record<string, unknown>;
+          if (
+            frame['method'] === 'initialize' &&
+            typeof frame['id'] === 'number'
+          ) {
+            queueMicrotask(() =>
+              this.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: frame['id'],
+                  result: {
+                    protocolVersion: 1,
+                    agentCapabilities: {
+                      _meta: { qwen: { clientMcpOverWs: true } },
+                    },
+                  },
+                }),
+              }),
+            );
+          }
+        }
+
+        close() {
+          this.onclose?.();
+        }
+      }
+      Object.defineProperty(globalThis, 'WebSocket', {
+        configurable: true,
+        value: ProtocolFakeWebSocket,
+      });
+
+      const mcpFrames: Record<string, unknown>[] = [];
+      let ticketCounter = 0;
+      const getProtocols = vi.fn(async () => [
+        'qwen-ws',
+        `qwen-bearer.ticket-${++ticketCounter}`,
+      ]);
+      const transport = new AcpWsTransport(
+        'ws://managed/acp',
+        undefined,
+        vi.fn(async () => synthesizeResponse(404, {})),
+        {
+          getProtocols,
+          onMcpFrame: (frame) => mcpFrames.push(frame),
+        },
+      );
+      try {
+        expect(
+          transport.sendMcpFrame({
+            type: 'mcp_register',
+            server: 'local-files',
+          }),
+        ).toBe(false);
+        const capRes = await transport.fetch('http://managed/capabilities', {
+          method: 'GET',
+        });
+        expect(capRes.status).toBe(200);
+        expect(getProtocols).toHaveBeenCalledOnce();
+        expect(capturedProtocols).toEqual(['qwen-ws', 'qwen-bearer.ticket-1']);
+
+        expect(
+          transport.sendMcpFrame({
+            type: 'mcp_register',
+            server: 'local-files',
+            sessionId: 'sess-1',
+          }),
+        ).toBe(true);
+        expect(JSON.parse(sent.at(-1)!)).toEqual({
+          type: 'mcp_register',
+          server: 'local-files',
+          sessionId: 'sess-1',
+        });
+
+        socketInstance!.onmessage?.({
+          data: JSON.stringify({
+            type: 'mcp_registered',
+            server: 'local-files',
+            toolCount: 4,
+          }),
+        });
+        expect(mcpFrames).toEqual([
+          { type: 'mcp_registered', server: 'local-files', toolCount: 4 },
+        ]);
+
+        // Reconnect must invoke getProtocols again so single-use tickets are never replayed.
+        socketInstance!.onclose?.({ code: 1006, reason: 'closed' });
+        const capRes2 = await transport.fetch('http://managed/capabilities', {
+          method: 'GET',
+        });
+        expect(capRes2.status).toBe(200);
+        expect(getProtocols).toHaveBeenCalledTimes(2);
+        expect(capturedProtocols).toEqual(['qwen-ws', 'qwen-bearer.ticket-2']);
+      } finally {
+        transport.dispose();
+        Object.defineProperty(globalThis, 'WebSocket', {
+          configurable: true,
+          value: originalWebSocket,
+        });
+      }
+    });
+
+    it('passes synchronous subprotocols from getProtocols in browser environments', async () => {
+      const originalWebSocket = globalThis.WebSocket;
+      const originalWindow = Object.getOwnPropertyDescriptor(
+        globalThis,
+        'window',
+      );
+      let capturedProtocols: unknown;
+      class BrowserFakeWebSocket {
+        static readonly OPEN = 1;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((event: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+
+        constructor(_url: string, protocols?: unknown) {
+          capturedProtocols = protocols;
+          queueMicrotask(() => this.onopen?.());
+        }
+
+        send(payload: string) {
+          const frame = JSON.parse(payload) as { id?: number };
+          if (typeof frame.id === 'number') {
+            queueMicrotask(() =>
+              this.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: frame.id,
+                  result: { protocolVersion: 1 },
+                }),
+              }),
+            );
+          }
+        }
+
+        close() {
+          this.onclose?.();
+        }
+      }
+      Object.defineProperty(globalThis, 'WebSocket', {
+        configurable: true,
+        value: BrowserFakeWebSocket,
+      });
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { document: {} },
+      });
+
+      const transport = new AcpWsTransport(
+        'ws://daemon/acp',
+        undefined,
+        vi.fn(async () => synthesizeResponse(404, {})),
+        { getProtocols: () => ['qwen-ws', 'qwen-bearer.browser-ticket'] },
+      );
+      try {
+        await transport.fetch('http://daemon/capabilities', { method: 'GET' });
+        expect(capturedProtocols).toEqual([
+          'qwen-ws',
+          'qwen-bearer.browser-ticket',
+        ]);
+      } finally {
+        transport.dispose();
+        Object.defineProperty(globalThis, 'WebSocket', {
+          configurable: true,
+          value: originalWebSocket,
+        });
+        if (originalWindow) {
+          Object.defineProperty(globalThis, 'window', originalWindow);
+        } else {
+          Reflect.deleteProperty(globalThis, 'window');
+        }
+      }
+    });
+
+    it('rejects connect cleanly with a valid WHATWG close code when initialize returns an error', async () => {
+      const originalWebSocket = globalThis.WebSocket;
+      const closeCalls: Array<{ code?: number; reason?: string }> = [];
+      class StrictCloseFakeWebSocket {
+        static readonly OPEN = 1;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((event: { data: string }) => void) | null = null;
+        onclose: (() => void) | null = null;
+        onerror: (() => void) | null = null;
+
+        constructor() {
+          queueMicrotask(() => this.onopen?.());
+        }
+
+        send(payload: string) {
+          const frame = JSON.parse(payload) as { id?: number; method?: string };
+          if (frame.method === 'initialize' && typeof frame.id === 'number') {
+            queueMicrotask(() =>
+              this.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: frame.id,
+                  error: { code: -32602, message: 'initialize refused' },
+                }),
+              }),
+            );
+          }
+        }
+
+        close(code?: number, reason?: string) {
+          if (
+            code !== undefined &&
+            code !== 1000 &&
+            (code < 3000 || code > 4999)
+          ) {
+            throw new DOMException('invalid code', 'InvalidAccessError');
+          }
+          closeCalls.push({ code, reason });
+          // Real WebSocket implementations deliver `close` asynchronously.
+        }
+      }
+      Object.defineProperty(globalThis, 'WebSocket', {
+        configurable: true,
+        value: StrictCloseFakeWebSocket,
+      });
+
+      const transport = new AcpWsTransport('ws://managed/acp');
+      try {
+        await expect(
+          transport.fetch('http://managed/capabilities', { method: 'GET' }),
+        ).rejects.toThrow(/WebSocket initialize failed: initialize refused/);
+        expect(transport.connected).toBe(false);
+        expect(closeCalls).toEqual([
+          { code: 1000, reason: 'Initialize failed' },
+        ]);
+      } finally {
+        transport.dispose();
+        Object.defineProperty(globalThis, 'WebSocket', {
+          configurable: true,
+          value: originalWebSocket,
+        });
+      }
+    });
+
+    it('times out a stalled getProtocols hook so connect does not hang forever', async () => {
+      vi.useFakeTimers();
+      const transport = new AcpWsTransport(
+        'ws://managed/acp',
+        undefined,
+        vi.fn(async () => synthesizeResponse(404, {})),
+        {
+          getProtocols: () => new Promise<readonly string[]>(() => {}),
+        },
+      );
+      try {
+        const settled = transport
+          .fetch('http://managed/capabilities', { method: 'GET' })
+          .then(
+            () => null,
+            (err: unknown) => err,
+          );
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(await settled).toBeInstanceOf(DaemonTransportClosedError);
+      } finally {
+        transport.dispose();
+        vi.useRealTimers();
+      }
+    });
+
+    it('ignores a delayed close event from a failed socket after a retry creates a successor socket', async () => {
+      const originalWebSocket = globalThis.WebSocket;
+      const instances: InterleavingFakeWebSocket[] = [];
+      let staleOnClose:
+        | ((event: { code: number; reason: string }) => void)
+        | null = null;
+
+      class InterleavingFakeWebSocket {
+        static readonly OPEN = 1;
+        readyState = 1;
+        onopen: (() => void) | null = null;
+        onmessage: ((event: { data: string }) => void) | null = null;
+        onclose: ((event: { code: number; reason: string }) => void) | null =
+          null;
+        onerror: (() => void) | null = null;
+        readonly index: number;
+
+        constructor() {
+          this.index = instances.length;
+          instances.push(this);
+          if (this.index === 0) {
+            // Delay capturing the first socket's onclose until connect() attaches it.
+            queueMicrotask(() => {
+              staleOnClose = this.onclose;
+              this.onopen?.();
+            });
+          }
+        }
+
+        send(payload: string) {
+          const frame = JSON.parse(payload) as { id?: number; method?: string };
+          if (frame.method === 'initialize' && typeof frame.id === 'number') {
+            queueMicrotask(() => {
+              if (this.index === 0) {
+                this.onmessage?.({
+                  data: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: frame.id,
+                    error: { code: -32602, message: 'stale ticket' },
+                  }),
+                });
+              } else {
+                this.onmessage?.({
+                  data: JSON.stringify({
+                    jsonrpc: '2.0',
+                    id: frame.id,
+                    result: { protocolVersion: 1 },
+                  }),
+                });
+              }
+            });
+          } else if (
+            frame.method === 'session/list' &&
+            typeof frame.id === 'number'
+          ) {
+            queueMicrotask(() => {
+              this.onmessage?.({
+                data: JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: frame.id,
+                  result: { sessions: [] },
+                }),
+              });
+            });
+          }
+        }
+
+        close() {
+          this.readyState = 3;
+        }
+      }
+
+      Object.defineProperty(globalThis, 'WebSocket', {
+        configurable: true,
+        value: InterleavingFakeWebSocket,
+      });
+
+      const transport = new AcpWsTransport('ws://managed/acp');
+      try {
+        await expect(
+          transport.fetch('http://managed/workspace/ws-1/sessions', {
+            method: 'GET',
+          }),
+        ).rejects.toThrow(/WebSocket initialize failed: stale ticket/);
+        expect(instances).toHaveLength(1);
+        expect(staleOnClose).not.toBeNull();
+
+        // Retry immediately before the dying socket's close event arrives.
+        const retryPromise = transport.fetch(
+          'http://managed/workspace/ws-1/sessions',
+          {
+            method: 'GET',
+          },
+        );
+        expect(instances).toHaveLength(2);
+        const successor = instances[1]!;
+
+        // Deliver ws1's stale close while ws2 is connecting; it must not clobber ws2.
+        staleOnClose!({ code: 1000, reason: 'Initialize failed' });
+
+        // Now ws2 opens and finishes initialize + serves the retried request.
+        successor.onopen?.();
+        const res = await retryPromise;
+        expect(res.status).toBe(200);
+        expect(transport.connected).toBe(true);
+        expect(
+          transport.sendMcpFrame({
+            type: 'mcp_register',
+            server: 'local-files',
+          }),
+        ).toBe(true);
+
+        // Subsequent requests continue using ws2 without wedging or opening a third socket.
+        const res2 = await transport.fetch(
+          'http://managed/workspace/ws-1/sessions',
+          {
+            method: 'GET',
+          },
+        );
+        expect(res2.status).toBe(200);
+        expect(instances).toHaveLength(2);
+      } finally {
+        transport.dispose();
+        Object.defineProperty(globalThis, 'WebSocket', {
+          configurable: true,
+          value: originalWebSocket,
+        });
+      }
+    });
   });
 
   // ---- dispose() --------------------------------------------------------

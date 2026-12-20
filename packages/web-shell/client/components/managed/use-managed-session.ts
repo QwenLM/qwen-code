@@ -95,7 +95,20 @@ function isTerminalAnswer(error: unknown): boolean {
 class StreamStallError extends Error {}
 
 const BASE_RETRY_DELAY_MS = 3_000;
+const CONNECTED_SUMMARY_POLL_DELAY_MS = 15_000;
 const MAX_RETRY_DELAY_MS = 30_000;
+const DELTA_FLUSH_FALLBACK_MS = 16;
+
+function isDeltaEvent(event: ManagedAgentSessionEvent): boolean {
+  return event.type === 'assistant_delta' || event.type === 'assistant_thought';
+}
+
+function isDocumentHidden(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    (document.hidden || document.visibilityState === 'hidden')
+  );
+}
 // Bounded re-arms of a terminally-ended bootstrap: without a bound an
 // alternating definite-4xx/success backend remounts the effect every
 // rung-zero cadence forever, re-spending the transcript read and zeroing
@@ -153,6 +166,7 @@ export function useManagedSession(
     loading: false,
   });
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [deliverablesVersion, setDeliverablesVersion] = useState(0);
   const itemPagesRef = useRef(false);
   const itemCoverageRef = useRef(new Map<string, number>());
   const lifetime = useRef<AbortController | undefined>(undefined);
@@ -309,6 +323,11 @@ export function useManagedSession(
   const pagedRef = useRef(false);
   const pagedHeadRef = useRef<number | undefined>(undefined);
   const exhaustedRef = useRef(false);
+  const flushPendingDeltasRef = useRef<(() => void) | undefined>(undefined);
+  // Conservative upper-bound set of legs that may currently have a signal in
+  // state.signals, so hot-path retire()/expire*() calls skip setState when no
+  // signal is active (avoiding React alternate-fiber re-renders on every delta).
+  const activeSignalsRef = useRef(new Set<SignalLeg>());
 
   useEffect(() => {
     const abort = new AbortController();
@@ -327,10 +346,193 @@ export function useManagedSession(
     }
     seqRef.current = 0;
     streamVerdictMessageRef.current = undefined;
+    flushPendingDeltasRef.current = undefined;
+    activeSignalsRef.current.clear();
     setLoadingOlder(false);
     setState({ sessionId, events: [], loading: Boolean(sessionId) });
     if (!sessionId) return () => abort.abort();
     const opts = { clientId, signal: abort.signal };
+
+    let pendingDeltas: ManagedAgentSessionEvent[] = [];
+    let cancelDeltaFlush: (() => void) | undefined;
+
+    const clearScheduledDeltaFlush = () => {
+      if (cancelDeltaFlush) {
+        const cancel = cancelDeltaFlush;
+        cancelDeltaFlush = undefined;
+        cancel();
+      }
+    };
+
+    const dropPendingDeltas = () => {
+      clearScheduledDeltaFlush();
+      pendingDeltas = [];
+    };
+
+    const takePendingDeltas = (): ManagedAgentSessionEvent[] => {
+      clearScheduledDeltaFlush();
+      if (pendingDeltas.length === 0) return [];
+      const batch = pendingDeltas;
+      pendingDeltas = [];
+      if (!itemPagesRef.current) return batch;
+      return batch.filter((event) => {
+        if (!itemContent(event)) return true;
+        const projectedThrough =
+          itemCoverageRef.current.get(itemId(event) ?? '') ?? -1;
+        return event.id > projectedThrough;
+      });
+    };
+
+    const flushPendingDeltas = () => {
+      if (abort.signal.aborted) {
+        dropPendingDeltas();
+        return;
+      }
+      const batch = takePendingDeltas();
+      if (batch.length === 0) return;
+      setState((current) => ({
+        ...current,
+        events: mergeManagedEvents(current.events, batch, itemPagesRef.current),
+      }));
+    };
+
+    const scheduleDeltaFlush = () => {
+      if (cancelDeltaFlush || abort.signal.aborted) return;
+      if (typeof requestAnimationFrame === 'function' && !isDocumentHidden()) {
+        const frameId = requestAnimationFrame(() => {
+          cancelDeltaFlush = undefined;
+          flushPendingDeltas();
+        });
+        cancelDeltaFlush = () => {
+          if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(frameId);
+          }
+        };
+      } else {
+        const timerId = setTimeout(() => {
+          cancelDeltaFlush = undefined;
+          flushPendingDeltas();
+        }, DELTA_FLUSH_FALLBACK_MS);
+        cancelDeltaFlush = () => clearTimeout(timerId);
+      }
+    };
+
+    const onDeltaVisibilityChange = () => {
+      if (abort.signal.aborted) return;
+      if (pendingDeltas.length > 0) {
+        flushPendingDeltas();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onDeltaVisibilityChange);
+    }
+    flushPendingDeltasRef.current = flushPendingDeltas;
+
+    let streamConnected = false;
+    let streamStalled = false;
+    let streamNeedsReconnectRefresh = false;
+    let pollRefreshPending = false;
+    let reschedulePoll: (() => void) | undefined;
+    let wakePollNow: (() => void) | undefined;
+
+    const triggerSummaryPollNow = () => {
+      if (abort.signal.aborted) return;
+      if (wakePollNow) {
+        wakePollNow();
+      } else {
+        pollRefreshPending = true;
+      }
+    };
+
+    const markStreamConnected = () => {
+      if (abort.signal.aborted) return;
+      const wasConnected = streamConnected;
+      streamConnected = true;
+      if (streamNeedsReconnectRefresh) {
+        streamNeedsReconnectRefresh = false;
+        triggerSummaryPollNow();
+      } else if (!wasConnected) {
+        reschedulePoll?.();
+      }
+    };
+
+    const waitForNextSummaryPoll = (failures: number): Promise<void> => {
+      if (abort.signal.aborted) return Promise.resolve();
+      const failureDelay =
+        failures > 0 ? failureRetryDelayMs(failures) : undefined;
+      return new Promise((resolve) => {
+        const startedAt = Date.now();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let sawHidden = isDocumentHidden();
+        let settled = false;
+
+        const targetDelay = () =>
+          failureDelay !== undefined
+            ? failureDelay
+            : streamConnected && !streamStalled
+              ? CONNECTED_SUMMARY_POLL_DELAY_MS
+              : BASE_RETRY_DELAY_MS;
+
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          timer = undefined;
+          reschedulePoll = undefined;
+          wakePollNow = undefined;
+          if (typeof document !== 'undefined') {
+            document.removeEventListener(
+              'visibilitychange',
+              onPollVisibilityChange,
+            );
+          }
+          abort.signal.removeEventListener('abort', finish);
+          resolve();
+        };
+
+        const armTimer = () => {
+          clearTimeout(timer);
+          timer = undefined;
+          if (settled || abort.signal.aborted || isDocumentHidden()) return;
+          const remaining = Math.max(0, startedAt + targetDelay() - Date.now());
+          timer = setTimeout(finish, remaining);
+        };
+
+        const onPollVisibilityChange = () => {
+          if (settled || abort.signal.aborted) return;
+          if (isDocumentHidden()) {
+            sawHidden = true;
+            clearTimeout(timer);
+            timer = undefined;
+          } else if (sawHidden) {
+            finish();
+          } else {
+            armTimer();
+          }
+        };
+
+        reschedulePoll = armTimer;
+        wakePollNow = () => {
+          if (settled || abort.signal.aborted) return;
+          if (isDocumentHidden()) {
+            sawHidden = true;
+          } else {
+            finish();
+          }
+        };
+
+        if (typeof document !== 'undefined') {
+          document.addEventListener('visibilitychange', onPollVisibilityChange);
+        }
+        abort.signal.addEventListener('abort', finish, { once: true });
+        if (pollRefreshPending) {
+          pollRefreshPending = false;
+          wakePollNow();
+          return;
+        }
+        armTimer();
+      });
+    };
     const update = (change: Partial<ManagedSessionState>) => {
       if (abort.signal.aborted) return;
       setState((current) => ({ ...current, ...change }));
@@ -339,6 +541,7 @@ export function useManagedSession(
       if (abort.signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
       if (leg === 'stream' && final) streamVerdictMessageRef.current = message;
+      activeSignalsRef.current.add(leg);
       setState((current) => {
         const previous = current.signals?.[leg];
         // A standing terminal verdict leaves only through retire(): a
@@ -399,7 +602,8 @@ export function useManagedSession(
         endedRef.current &&
         rearmRef.current >= MAX_SESSION_REARMS &&
         Date.now() - rearmAtRef.current < MAX_RETRY_DELAY_MS;
-      if (!budgetSpent) {
+      if (!budgetSpent && activeSignalsRef.current.has(leg)) {
+        activeSignalsRef.current.delete(leg);
         setState((current) => {
           if (!current.signals?.[leg]) return current;
           const signals = { ...current.signals };
@@ -419,6 +623,7 @@ export function useManagedSession(
     const expireFinal = (leg: SignalLeg) => {
       if (abort.signal.aborted) return;
       if (leg === 'stream') streamVerdictMessageRef.current = undefined;
+      if (!activeSignalsRef.current.has(leg)) return;
       setState((current) => {
         if (!current.signals?.[leg]?.final) return current;
         const signals = { ...current.signals };
@@ -433,6 +638,7 @@ export function useManagedSession(
     const expireAnswered = (leg: SignalLeg) => {
       if (abort.signal.aborted) return;
       if (leg === 'stream') streamVerdictMessageRef.current = undefined;
+      if (!activeSignalsRef.current.has(leg)) return;
       setState((current) => {
         const entry = current.signals?.[leg];
         if (!entry || entry.stall) return current;
@@ -443,6 +649,7 @@ export function useManagedSession(
     };
     const expireTransient = (leg: SignalLeg) => {
       if (abort.signal.aborted) return;
+      if (!activeSignalsRef.current.has(leg)) return;
       setState((current) => {
         const entry = current.signals?.[leg];
         if (!entry || entry.final || entry.stall) return current;
@@ -586,6 +793,7 @@ export function useManagedSession(
         retire('session');
         retire('transcript');
       } else {
+        dropPendingDeltas();
         cursorRef.current = transcript.olderCursor;
         update({
           summary,
@@ -666,91 +874,131 @@ export function useManagedSession(
           expireAnswered('stream');
         }, BASE_RETRY_DELAY_MS);
         try {
-          for await (const event of provider.subscribeEvents(sessionId, {
-            ...opts,
-            lastEventId,
-            onEstablished: () => {
-              // Establishment certifies the connection, not the data path:
-              // it may release a transient failure, never a terminal
-              // verdict or a stall.
-              expireTransient('stream');
-            },
-            // A heartbeat is the attempt answering when an idle Session
-            // delivers no frame: it certifies the stream the same way, so
-            // it lands the expiry the proof-of-life point was holding.
-            onAlive: () => {
-              // A heartbeat certifies the connection, not the data path:
-              // it must not reset the reconnect ladder, and an expiry it
-              // lands is never restored by this connection's later drop.
-              alive = true;
+          try {
+            for await (const event of provider.subscribeEvents(sessionId, {
+              ...opts,
+              lastEventId,
+              onEstablished: () => {
+                // Establishment certifies the connection, not the data path:
+                // it may release a transient failure, never a terminal
+                // verdict or a stall.
+                expireTransient('stream');
+                markStreamConnected();
+              },
+              // A heartbeat is the attempt answering when an idle Session
+              // delivers no frame: it certifies the stream the same way, so
+              // it lands the expiry the proof-of-life point was holding.
+              onAlive: () => {
+                // A heartbeat certifies the connection, not the data path:
+                // it must not reset the reconnect ladder, and an expiry it
+                // lands is never restored by this connection's later drop.
+                alive = true;
+                expiredVerdictMessage = undefined;
+                if (proofOfLifePassed) expireAnswered('stream');
+                markStreamConnected();
+              },
+            })) {
+              if (abort.signal.aborted) return;
+              delivered = true;
+              // A frame landing past the proof-of-life point is the attempt
+              // answering: land the expiry the point was holding — the
+              // replay guard below must not swallow it (a replay counts).
+              // Like a heartbeat, an expiry landed here is never restored
+              // by this connection's later drop.
+              if (proofOfLifePassed) {
+                expiredVerdictMessage = undefined;
+                expireAnswered('stream');
+              }
+              if (event.type === 'stream_gap') {
+                gap = true;
+                break;
+              }
+              if (event.id <= lastEventId) continue;
+              lastEventId = event.id;
+              gapStalls = 0;
+              if (streamStalled) {
+                streamStalled = false;
+                reschedulePoll?.();
+              }
+              // A genuinely new frame is the stream certifying itself: it
+              // retires the stream leg's records, and the live delivery
+              // refutes whatever the transcript leg had standing. Replays and
+              // gap frames do not count — only data the loop had not seen
+              // before does.
               expiredVerdictMessage = undefined;
-              if (proofOfLifePassed) expireAnswered('stream');
-            },
-          })) {
-            if (abort.signal.aborted) return;
-            delivered = true;
-            // A frame landing past the proof-of-life point is the attempt
-            // answering: land the expiry the point was holding — the
-            // replay guard below must not swallow it (a replay counts).
-            // Like a heartbeat, an expiry landed here is never restored
-            // by this connection's later drop.
-            if (proofOfLifePassed) {
-              expiredVerdictMessage = undefined;
-              expireAnswered('stream');
+              retire('stream');
+              retire('transcript');
+              const projectedThrough =
+                itemCoverageRef.current.get(itemId(event) ?? '') ?? -1;
+              const shouldAppend =
+                !itemPagesRef.current ||
+                !itemContent(event) ||
+                event.id > projectedThrough;
+              if (isDeltaEvent(event)) {
+                if (shouldAppend) {
+                  pendingDeltas.push(event);
+                  scheduleDeltaFlush();
+                }
+              } else {
+                const buffered = takePendingDeltas();
+                const batch = shouldAppend ? [...buffered, event] : buffered;
+                if (batch.length > 0) {
+                  setState((current) => ({
+                    ...current,
+                    events: mergeManagedEvents(
+                      current.events,
+                      batch,
+                      itemPagesRef.current,
+                    ),
+                  }));
+                }
+              }
+              if (event.type === 'artifact_changed') {
+                setDeliverablesVersion((current) => current + 1);
+              }
+              if (
+                event.type === 'context_changed' ||
+                (provider.recovery &&
+                  [
+                    'completed',
+                    'cancelled',
+                    'failed',
+                    'runtime_released',
+                  ].includes(event.type)) ||
+                (streamConnected &&
+                  [
+                    'accepted',
+                    'completed',
+                    'cancelled',
+                    'failed',
+                    'runtime_released',
+                  ].includes(event.type))
+              ) {
+                void refreshSummary().catch((error: unknown) =>
+                  failed(error, 'session'),
+                );
+              }
             }
-            if (event.type === 'stream_gap') {
-              gap = true;
-              break;
+          } finally {
+            const wasConnected = streamConnected;
+            streamConnected = false;
+            if (wasConnected) {
+              reschedulePoll?.();
             }
-            if (event.id <= lastEventId) continue;
-            lastEventId = event.id;
-            gapStalls = 0;
-            // A genuinely new frame is the stream certifying itself: it
-            // retires the stream leg's records, and the live delivery
-            // refutes whatever the transcript leg had standing. Replays and
-            // gap frames do not count — only data the loop had not seen
-            // before does.
-            expiredVerdictMessage = undefined;
-            retire('stream');
-            retire('transcript');
-            const projectedThrough =
-              itemCoverageRef.current.get(itemId(event) ?? '') ?? -1;
-            if (
-              !itemPagesRef.current ||
-              !itemContent(event) ||
-              event.id > projectedThrough
-            ) {
-              setState((current) => ({
-                ...current,
-                events: mergeManagedEvents(
-                  current.events,
-                  [event],
-                  itemPagesRef.current,
-                ),
-              }));
-            }
-            if (
-              event.type === 'context_changed' ||
-              (provider.recovery &&
-                [
-                  'completed',
-                  'cancelled',
-                  'failed',
-                  'runtime_released',
-                ].includes(event.type))
-            ) {
-              void refreshSummary().catch((error: unknown) =>
-                failed(error, 'session'),
-              );
-            }
+            flushPendingDeltas();
           }
           if (gap) {
             try {
               const head = await snapshot(true);
+              setDeliverablesVersion((current) => current + 1);
               snapshotFailures = 0;
               if (head > lastEventId) {
                 lastEventId = head;
                 gapStalls = 0;
+                if (streamStalled) {
+                  streamStalled = false;
+                  reschedulePoll?.();
+                }
                 retire('stream');
               } else {
                 // A resync that cannot advance the cursor replays its
@@ -766,18 +1014,22 @@ export function useManagedSession(
                 expireFinal('stream');
                 gapStalls += 1;
                 delayMs = BASE_RETRY_DELAY_MS;
-                if (gapStalls >= 3)
+                if (gapStalls >= 3) {
+                  streamStalled = true;
+                  reschedulePoll?.();
                   failed(
                     new StreamStallError(
                       'Managed Agent event stream is not advancing; retrying',
                     ),
                     'stream',
                   );
+                }
               }
             } catch (error) {
               // A definite-4xx snapshot is recorded but must not kill a
               // live stream: the gap simply re-detects and the read climbs
               // its own ladder.
+              streamNeedsReconnectRefresh = true;
               failed(
                 error,
                 error instanceof SnapshotLegError ? error.leg : 'session',
@@ -799,12 +1051,14 @@ export function useManagedSession(
               });
               retire('session');
             } catch (error) {
+              streamNeedsReconnectRefresh = true;
               failed(error, 'session');
             }
             delayMs = BASE_RETRY_DELAY_MS;
           }
           failures = 0;
         } catch (error) {
+          streamNeedsReconnectRefresh = true;
           // A failed attempt is not the success the proof-of-life timer
           // credited: restore a terminal verdict it removed while the
           // attempt was still failing, so the weaker write below meets the
@@ -832,7 +1086,7 @@ export function useManagedSession(
     void (async () => {
       let failures = 0;
       while (!abort.signal.aborted) {
-        await pause(abort.signal, failureRetryDelayMs(failures));
+        await waitForNextSummaryPoll(failures);
         if (abort.signal.aborted) return;
         try {
           update({
@@ -850,7 +1104,17 @@ export function useManagedSession(
         }
       }
     })();
-    return () => abort.abort();
+    return () => {
+      abort.abort();
+      dropPendingDeltas();
+      flushPendingDeltasRef.current = undefined;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener(
+          'visibilitychange',
+          onDeltaVisibilityChange,
+        );
+      }
+    };
   }, [
     provider,
     clientId,
@@ -893,6 +1157,7 @@ export function useManagedSession(
         cursorRef.current = page.olderCursor;
         if (page.history === 'items')
           rememberItemCoverage(itemCoverageRef.current, page);
+        flushPendingDeltasRef.current?.();
         pagedRef.current = true;
         exhaustedRef.current = page.olderCursor === undefined;
         if (page.events.length > 0)
@@ -902,6 +1167,7 @@ export function useManagedSession(
           );
         // The fresh page wins over local copies on a shared id: the server
         // may have corrected (e.g. retracted) the text since.
+        activeSignalsRef.current.delete('transcript');
         setState((current) => ({
           ...current,
           events: mergeManagedEvents(
@@ -942,6 +1208,7 @@ export function useManagedSession(
         // still keeps anything weaker from downgrading a standing one, and
         // the next page or resync success retires it.
         const message = error instanceof Error ? error.message : String(error);
+        activeSignalsRef.current.add('transcript');
         setState((current) => {
           if (current.signals?.transcript?.final) return current;
           return {
@@ -965,7 +1232,10 @@ export function useManagedSession(
       if (!abort.signal.aborted) setLoadingOlder(false);
     }
   }, [provider, clientId, sessionId, loadingOlder]);
-  const reload = useCallback(() => setRevision((current) => current + 1), []);
+  const reload = useCallback(() => {
+    setRevision((current) => current + 1);
+    setDeliverablesVersion((current) => current + 1);
+  }, []);
   const visible =
     state.sessionId === sessionId
       ? state
@@ -984,6 +1254,7 @@ export function useManagedSession(
   const newest = entries.sort((a, b) => b.seq - a.seq)[0];
   return {
     ...visible,
+    deliverablesVersion,
     stoppedReason: standing?.message,
     stoppedLeg: standing?.leg,
     error: newest?.final ? undefined : newest?.message,

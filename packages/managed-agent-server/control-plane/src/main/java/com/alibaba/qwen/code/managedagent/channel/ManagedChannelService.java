@@ -98,12 +98,13 @@ public class ManagedChannelService {
     private final HarnessConnector harness;
     private final ObjectMapper mapper;
     private final Duration claimLease;
+    private final boolean enabled;
     private final Supplier<Long> clock;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     @Autowired(required = false)
     public void configureTracer(ManagedTracer value) {
-        this.tracer = value;
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
     }
 
     @Autowired
@@ -114,7 +115,7 @@ public class ManagedChannelService {
             @Qualifier("managedAgentObjectMapper") ObjectMapper mapper, ManagedAgentSettings properties) {
         this(instances, routes, deliveries, segments, sessions, workspaces,
                 harness, mapper, properties.getChannels().getClaimLease(),
-                System::currentTimeMillis);
+                properties.getChannels().isEnabled(), System::currentTimeMillis);
     }
 
     ManagedChannelService(ChannelInstanceStore instances,
@@ -123,6 +124,16 @@ public class ManagedChannelService {
             ManagedAgentService sessions,
             ManagedWorkspaceRegistry workspaces, HarnessConnector harness,
             ObjectMapper mapper, Duration claimLease, Supplier<Long> clock) {
+        this(instances, routes, deliveries, segments, sessions, workspaces,
+                harness, mapper, claimLease, true, clock);
+    }
+
+    private ManagedChannelService(ChannelInstanceStore instances,
+            ChannelRouteRepository routes,
+            ChannelDeliveryRepository deliveries, ChannelSegmentRepository segments,
+            ManagedAgentService sessions,
+            ManagedWorkspaceRegistry workspaces, HarnessConnector harness,
+            ObjectMapper mapper, Duration claimLease, boolean enabled, Supplier<Long> clock) {
         this.instances = instances;
         this.routes = routes;
         this.deliveries = deliveries;
@@ -132,6 +143,7 @@ public class ManagedChannelService {
         this.harness = harness;
         this.mapper = mapper;
         this.claimLease = claimLease;
+        this.enabled = enabled;
         this.clock = clock;
     }
 
@@ -524,6 +536,9 @@ public class ManagedChannelService {
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelayString =
             "${qwen.managed-agent.channels.scan-delay:30s}")
     public void reconcile() {
+        if (!enabled) {
+            return;
+        }
         long before = clock.get() - claimLease.toMillis();
         for (ChannelClaim claim : instances.findExpiredClaims(before,
                 RECONCILE_LIMIT)) {

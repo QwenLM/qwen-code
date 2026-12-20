@@ -369,4 +369,57 @@ describe('buildSessionRecoveryPlan with unanswered notifications', () => {
     expect(cold.canContinue).toBe(false);
     expect(cold.visibleNotice).toBeUndefined();
   });
+
+  it('recovers a daemon pre-persisted notification turn marked deliveredTurn via background_notification_delivery (#12042)', () => {
+    const strictNotice: ChatRecord = {
+      ...notificationRecord(2, 'Worker completed.'),
+      notificationAwaitingDelivery: true,
+      systemPayload: {
+        displayText: 'Worker completed.',
+        backgroundTask: {
+          taskId: 'worker-1',
+          kind: 'agent',
+          status: 'completed',
+        },
+      },
+    };
+    const delivery = (deliveredTurn?: true): ChatRecord => ({
+      uuid: 'm-3',
+      parentUuid: 'm-2',
+      sessionId: 'session-1',
+      timestamp: '2026-09-16T00:00:03.000Z',
+      type: 'system',
+      subtype: 'background_notification_delivery',
+      provenance: 'system',
+      cwd: '/tmp/project',
+      version: 'test',
+      systemPayload: {
+        taskId: 'worker-1',
+        ...(deliveredTurn ? { deliveredTurn: true } : {}),
+      },
+    });
+    const baseRecords = [
+      record(0, userText('start background work')),
+      record(1, modelText('Started.')),
+      strictNotice,
+    ];
+
+    const coldPlan = buildSessionRecoveryPlan({
+      sessionId: 'session-1',
+      conversation: conversationFromRecords([...baseRecords, delivery()]),
+    });
+    expect(coldPlan.kind).toBe('clean');
+    expect(coldPlan.canContinue).toBe(false);
+
+    const deliveredPlan = buildSessionRecoveryPlan({
+      sessionId: 'session-1',
+      conversation: conversationFromRecords([...baseRecords, delivery(true)]),
+    });
+    expect(deliveredPlan.kind).toBe('interrupted_prompt');
+    expect(deliveredPlan.canContinue).toBe(true);
+    expect(deliveredPlan.continuation?.mode).toBe('retry_user_parts');
+    expect(deliveredPlan.continuation?.parts).toEqual([
+      { text: taskNotification('Worker completed.') },
+    ]);
+  });
 });
