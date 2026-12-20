@@ -101,6 +101,12 @@ overrides:
   '@tybys/wasm-util': '0.10.3'
   react-markdown: '^9.0.0'
   '@agentclientprotocol/sdk>zod': '4.6.6'
+  # The MCP SDK accepts zod ^4.2.0. Resolved fresh, it takes a newer patch than
+  # the workspace's zod, which the hoisted install then places under each SDK
+  # package, so the CLI bundle would carry two more copies of zod. Scoped to the
+  # version core uses; Harness's own SDK copy is left alone.
+  '@modelcontextprotocol/client@2.6.0>zod': '4.6.6'
+  '@modelcontextprotocol/core@2.6.0>zod': '4.6.6'
   # KaTeX 0.19 adds a CLI dependency requiring Node 22.12; keep our Node 22 minimum.
   'mermaid>katex': '0.18.2'
   'rehype-katex>katex': '0.18.2'

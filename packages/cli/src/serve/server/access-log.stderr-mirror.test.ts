@@ -56,8 +56,8 @@ function wire(logger: DaemonLogger) {
       middleware = handler;
     },
   } as unknown as Application;
-  installAccessLogMiddleware(app, logger);
-  return (status: number, requestPath = '/daemon/status') => {
+  const controller = installAccessLogMiddleware(app, logger);
+  const request = (status: number, requestPath = '/daemon/status') => {
     if (!middleware) throw new Error('Access middleware was not installed');
     const response = new EventEmitter() as EventEmitter & {
       statusCode: number;
@@ -72,6 +72,7 @@ function wire(logger: DaemonLogger) {
     );
     response.emit('finish');
   };
+  return { request, controller };
 }
 
 const accessLines = (text: string) =>
@@ -82,7 +83,7 @@ describe('access log wired to a real daemon logger', () => {
     const stderr: string[] = [];
     const logger = await realLogger((line) => stderr.push(line));
     expect(logger.getStatus()).toMatchObject({ mode: 'stable', health: 'ok' });
-    const request = wire(logger);
+    const { request } = wire(logger);
 
     for (let i = 0; i < 20; i += 1) request(200);
     request(404, '/missing');
@@ -106,7 +107,7 @@ describe('access log wired to a real daemon logger', () => {
       const stderr: string[] = [];
       const logger = await realLogger((line) => stderr.push(line));
       expect(logger.getStatus().mode).toBe('stderr-only');
-      const request = wire(logger);
+      const { request } = wire(logger);
 
       for (let i = 0; i < 3; i += 1) request(200);
       await logger.flush();
@@ -133,7 +134,7 @@ describe('access log wired to a real daemon logger', () => {
       policy: { stableAcquireBudgetMs: 0 },
     });
     expect(contender.getStatus().mode).toBe('fallback');
-    const request = wire(contender);
+    const { request } = wire(contender);
 
     for (let i = 0; i < 3; i += 1) request(200);
     await contender.flush();
@@ -142,5 +143,31 @@ describe('access log wired to a real daemon logger', () => {
     expect(
       accessLines(readFileSync(contender.getLogPath(), 'utf8')),
     ).toHaveLength(3);
+  });
+
+  it('aggregates 304 polls into the file and keeps them off stderr', async () => {
+    const stderr: string[] = [];
+    const logger = await realLogger((line) => stderr.push(line));
+    const { request, controller } = wire(logger);
+
+    for (let i = 0; i < 12; i += 1) request(304, '/capabilities');
+    await logger.flush();
+
+    // No per-request record on either sink while the window is open.
+    expect(accessLines(stderr.join('\n'))).toHaveLength(0);
+    expect(accessLines(readFileSync(logger.getLogPath(), 'utf8'))).toHaveLength(
+      0,
+    );
+
+    controller.sealAndFlushSuppressed();
+    await logger.flush();
+
+    const file = readFileSync(logger.getLogPath(), 'utf8');
+    expect(file).toContain('access polls aggregated');
+    expect(file).toContain('route=GET /capabilities');
+    expect(file).toContain('polls=12');
+    expect(file).toContain('status=304');
+    expect(accessLines(file)).toHaveLength(0);
+    expect(stderr.join('\n')).not.toContain('access polls aggregated');
   });
 });

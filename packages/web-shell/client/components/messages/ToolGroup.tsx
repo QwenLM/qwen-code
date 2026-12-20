@@ -19,10 +19,15 @@ import type {
 } from '../../adapters/types';
 import type { SessionContentGenerator } from './AssistantMessage';
 import {
+  backgroundShellTaskId,
   hasActiveAgents,
   isBackgroundSubAgentToolCall,
   isSubAgentToolCall,
 } from '../../adapters/toolClassification';
+import {
+  BackgroundShellCard,
+  BackgroundShellSummaryBadge,
+} from './BackgroundShellCard';
 // Circular import with SubAgentPanel (its SubToolLine renders ToolLine
 // from this module). Safe only while both modules dereference each
 // other's exports at render time — never in top-level code.
@@ -30,8 +35,10 @@ import { SubAgentPanel } from './tools/SubAgentPanel';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
+import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
-import { ToolDetails } from './tools/ToolDetailsContext';
+import { projectShellHistory, ShellHistory } from './ShellHistory';
+import { ToolDetails, type ToolDetailsNote } from './tools/ToolDetailsContext';
 import {
   extractTodosFromToolCall,
   isTodoWriteToolName,
@@ -104,6 +111,7 @@ import {
   type ToolHeaderKind,
   useWebShellCustomization,
 } from '../../customization';
+import { TrajectoryLink } from '../../trajectory/TrajectoryLink';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './tools/ToolChrome.module.css';
 import {
@@ -121,9 +129,14 @@ import {
 import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ToolFilePreviewButton } from './ToolFilePreviewButton';
 import { ManagedToolResultSummary } from '../managed/ManagedToolResultSummary';
+import { getAutofixPrToolView } from './autofix-pr-tool';
+import { formatAutofixPrToolView } from './autofix-pr-tool-messages';
+import type { WebShellLanguage } from '../../i18n-language';
 
 interface ToolGroupProps {
   tools: ACPToolCall[];
+  /** Persisted records of the owning message; disambiguates repeated call ids. */
+  sourceRecordIds?: readonly string[];
   compactSummary?: boolean;
   /**
    * Thinking aggregated with the tools in this summary (compact mode), in
@@ -339,7 +352,7 @@ export function fencedCodeBlock(language: string, code: string): string {
 function ExpandedEditContent({ tool }: { tool: ACPToolCall }) {
   const diff = useMemo(() => extractDiff(tool), [tool]);
   const text = useMemo(
-    () => (tool.content ? extractText(tool) || '' : ''),
+    () => (tool.content ? extractText(tool) || '' : savedEditText(tool)),
     [tool],
   );
   if (!diff && !text) return null;
@@ -353,6 +366,65 @@ function ExpandedEditContent({ tool }: { tool: ACPToolCall }) {
         </pre>
       )}
     </div>
+  );
+}
+
+// Hosted cards carry no content blocks; their saved details supply the
+// recorded error of a failed call, or the content a write call wrote.
+function savedEditText(tool: ACPToolCall): string {
+  if (tool.status === 'failed' || tool.wasCancelled)
+    return typeof tool.rawOutput === 'string' ? tool.rawOutput : '';
+  return typeof tool.args?.content === 'string' ? tool.args.content : '';
+}
+
+const TOOL_DETAILS_NOTE_KEYS: Record<ToolDetailsNote, string> = {
+  input_too_large: 'managed.toolDetails.inputTooLarge',
+  result_unavailable: 'shell.result.unavailable',
+  media_omitted: 'managed.toolDetails.mediaOmitted',
+};
+
+function ToolDetailsNotes({
+  notes,
+  result = true,
+}: {
+  notes: readonly ToolDetailsNote[];
+  // Shell and ReadFile cards print their own unavailable-output text.
+  result?: boolean;
+}) {
+  const { t } = useI18n();
+  const shown = notes.filter((note) => result || note !== 'result_unavailable');
+  if (shown.length === 0) return null;
+  return (
+    <>
+      {shown.map((note) => (
+        <p key={note} className={styles.payloadEmpty}>
+          {t(TOOL_DETAILS_NOTE_KEYS[note])}
+        </p>
+      ))}
+    </>
+  );
+}
+
+// A card outside the built-in detail renderers shows the call itself rather
+// than repeating the header summary.
+function hasGenericPayload(tool: ACPToolCall): boolean {
+  const hasContentText =
+    tool.content?.some(
+      (block) =>
+        block.type === 'content' &&
+        typeof block.content?.text === 'string' &&
+        block.content.text.length > 0,
+    ) ?? false;
+  const hasRawOutput =
+    tool.rawOutput !== undefined &&
+    tool.rawOutput !== null &&
+    (typeof tool.rawOutput !== 'string' || tool.rawOutput.length > 0);
+  return (
+    Boolean(tool.args && Object.keys(tool.args).length > 0) ||
+    hasContentText ||
+    hasRawOutput ||
+    isActiveToolStatus(tool.status) ||
+    tool.wasCancelled === true
   );
 }
 
@@ -600,6 +672,7 @@ function TodoToolBody({
 
 interface ToolLineProps {
   tool: ACPToolCall;
+  sourceRecordIds?: readonly string[];
   approval?: PermissionRequest | null;
   workspaceCwd?: string;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
@@ -838,6 +911,7 @@ export function formatToolGroupSummary(
   t: ReturnType<typeof useI18n>['t'],
   workspaceCwd?: string,
   summarizeAgents = false,
+  language: WebShellLanguage = 'en',
 ): string {
   if (hasActiveAgents(tools)) {
     const foregroundActiveTools = tools.filter(
@@ -856,7 +930,7 @@ export function formatToolGroupSummary(
     const activeSummaries = foregroundActiveTools.map((tool) =>
       isAskUserQuestionToolName(tool.toolName)
         ? t('toolGroup.summary.provideInformation')
-        : formatSingleToolSummary(tool, t, workspaceCwd),
+        : formatSingleToolSummary(tool, t, workspaceCwd, language),
     );
     return t('toolGroup.running', {
       name: activeSummaries.join(' · '),
@@ -876,6 +950,7 @@ export function formatSingleToolSummary(
   tool: ACPToolCall,
   t: ReturnType<typeof useI18n>['t'],
   workspaceCwd?: string,
+  language: WebShellLanguage = 'en',
 ): string {
   if (isTodoWriteToolName(tool.toolName)) {
     return t('toolGroup.summary.updatedTodos', { count: 1 });
@@ -889,20 +964,37 @@ export function formatSingleToolSummary(
   }
 
   const { displayName, description, hideDisplayName } =
-    getSingleToolSummaryInfo(tool, t, workspaceCwd);
+    getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
   return [hideDisplayName ? '' : displayName, description]
     .filter(Boolean)
     .join(' ');
+}
+
+function autofixSummary(tool: ACPToolCall, language: WebShellLanguage) {
+  const view = getAutofixPrToolView(tool);
+  return view ? formatAutofixPrToolView(view, language) : undefined;
 }
 
 function getSingleToolSummaryInfo(
   tool: ACPToolCall,
   t: ReturnType<typeof useI18n>['t'],
   workspaceCwd?: string,
+  language: WebShellLanguage = 'en',
 ): ToolHeaderExtraRenderInfo & { hideDisplayName: boolean } {
   const displayName = localizeToolDisplayName(tool.toolName, t);
+  const autofixText =
+    import.meta.env.MODE === 'transcript'
+      ? undefined
+      : autofixSummary(tool, language);
   const description = truncateText(
-    getToolSummaryDescription(tool, workspaceCwd),
+    autofixText
+      ? [
+          autofixText.description,
+          autofixText.result || getToolResultSummary(tool),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : getToolSummaryDescription(tool, workspaceCwd),
     120,
   );
   return {
@@ -923,7 +1015,7 @@ function SingleToolSummary({
   tool: ACPToolCall;
   workspaceCwd?: string;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const isAskUserQuestion = isAskUserQuestionToolName(tool.toolName);
   const isActive = isActiveToolStatus(tool.status);
   const isBackgroundAgent = isBackgroundSubAgentToolCall(tool);
@@ -949,7 +1041,7 @@ function SingleToolSummary({
     );
   }
 
-  const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd);
+  const baseInfo = getSingleToolSummaryInfo(tool, t, workspaceCwd, language);
   const activity = isLiveAgent ? getAgentCurrentToolHint(tool, t) : '';
   const info = isLiveAgent
     ? {
@@ -974,20 +1066,46 @@ function SingleToolSummary({
   );
 }
 
-function formatCompletedToolSummary(
+export type ToolSummaryKind =
+  | 'editedFiles'
+  | 'ranCommands'
+  | 'readFiles'
+  | 'searched'
+  | 'ranAgents'
+  | 'updatedTodos'
+  | 'askedQuestions'
+  | 'otherTools';
+
+export interface ToolSummaryEntry {
+  kind: ToolSummaryKind;
+  count: number;
+  text: string;
+}
+
+export function collectCompletedToolSummaryEntries(
   tools: ACPToolCall[],
   t: ReturnType<typeof useI18n>['t'],
   summarizeAgents: boolean,
-): string {
+  compact = false,
+): ToolSummaryEntry[] {
   const agents = summarizeAgents ? tools.filter(isSubAgentToolCall).length : 0;
   if (agents > 0) {
     const otherTools = tools.length - agents;
-    return [
-      t('toolGroup.summary.ranAgents', { count: agents }),
-      otherTools ? t('toolGroup.summary', { count: otherTools }) : '',
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    const entries: ToolSummaryEntry[] = [
+      {
+        kind: 'ranAgents',
+        count: agents,
+        text: t('toolGroup.summary.ranAgents', { count: agents }),
+      },
+    ];
+    if (otherTools > 0) {
+      entries.push({
+        kind: 'otherTools',
+        count: otherTools,
+        text: t('toolGroup.summary', { count: otherTools }),
+      });
+    }
+    return entries;
   }
 
   let edited = 0;
@@ -997,10 +1115,13 @@ function formatCompletedToolSummary(
   let todos = 0;
   let askedQuestions = 0;
   let other = 0;
+  let agentCalls = 0;
 
   for (const tool of tools) {
     const name = tool.toolName.toLowerCase();
-    if (isShellToolName(name)) {
+    if (compact && isSubAgentToolCall(tool)) {
+      agentCalls++;
+    } else if (isShellToolName(name)) {
       commands++;
     } else if (
       name === 'edit' ||
@@ -1030,19 +1151,44 @@ function formatCompletedToolSummary(
     }
   }
 
-  const parts = [
-    edited ? t('toolGroup.summary.editedFiles', { count: edited }) : '',
-    commands ? t('toolGroup.summary.ranCommands', { count: commands }) : '',
-    read ? t('toolGroup.summary.readFiles', { count: read }) : '',
-    searched ? t('toolGroup.summary.searched', { count: searched }) : '',
-    todos ? t('toolGroup.summary.updatedTodos', { count: todos }) : '',
-    askedQuestions
-      ? t('toolGroup.summary.askedQuestions', { count: askedQuestions })
-      : '',
-    other ? t('toolGroup.summary.otherTools', { count: other }) : '',
-  ].filter(Boolean);
+  const entries: ToolSummaryEntry[] = [];
+  const push = (kind: ToolSummaryKind, count: number) => {
+    if (!count) return;
+    entries.push({
+      kind,
+      count,
+      text: t(
+        `toolGroup.summary.${kind}`,
+        compact ? { count, compact: 1 } : { count },
+      ),
+    });
+  };
+  push('editedFiles', edited);
+  push('ranCommands', commands);
+  push('readFiles', read);
+  push('searched', searched);
+  push('ranAgents', agentCalls);
+  push('updatedTodos', todos);
+  push('askedQuestions', askedQuestions);
+  push('otherTools', other);
+  return entries;
+}
 
-  return parts.join(' ');
+export function formatCompletedToolSummary(
+  tools: ACPToolCall[],
+  t: ReturnType<typeof useI18n>['t'],
+  summarizeAgents: boolean,
+  compact = false,
+): string {
+  const entries = collectCompletedToolSummaryEntries(
+    tools,
+    t,
+    summarizeAgents,
+    compact,
+  );
+  const joinWithDot =
+    compact || (summarizeAgents && tools.some(isSubAgentToolCall));
+  return entries.map((entry) => entry.text).join(joinWithDot ? ' · ' : ' ');
 }
 
 function getAskUserQuestionCount(tool: ACPToolCall): number {
@@ -1359,6 +1505,7 @@ function renderWithSessionLinks(
 
 export const ToolLine = memo(function ToolLine({
   tool,
+  sourceRecordIds,
   approval,
   workspaceCwd,
   onTurnOutputOpen,
@@ -1370,7 +1517,7 @@ export const ToolLine = memo(function ToolLine({
   hideCollapsedOutput = false,
   revealSeq,
 }: ToolLineProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const transcriptRenderMode = useTranscriptRenderMode();
   const subagentDetails = useSubagentDetails();
   const monitorDetails = useMonitorDetails();
@@ -1643,21 +1790,40 @@ export const ToolLine = memo(function ToolLine({
   }
 
   const fullDescription = getToolDescription(tool, workspaceCwd);
+  const autofixText =
+    import.meta.env.MODE === 'transcript'
+      ? undefined
+      : autofixSummary(tool, language);
   // Document exports carry a bounded, safe text preview. Keep the full answer
   // in an expanded row instead of reducing it to the one-line header summary.
   const quotaDisplay =
     tool.status === 'failed'
       ? formatSubscriptionQuotaDisplay(tool.rawOutput, t)
       : undefined;
-  const result =
+  const baseResult =
     quotaDisplay ??
     (transcriptRenderMode === 'document' && expanded
       ? (extractText(tool) ?? getToolResultSummary(tool))
       : getToolResultSummary(tool));
+  const result =
+    quotaDisplay ??
+    (autofixText?.result && !(transcriptRenderMode === 'document' && expanded)
+      ? autofixText.result
+      : baseResult);
   const summaryShell = isShellToolName(tool.toolName);
-  const description = summaryShell
-    ? getToolSummaryDescription(tool, workspaceCwd)
-    : fullDescription;
+  const autofixDescription = autofixText
+    ? [
+        autofixText.description,
+        autofixText.result || getToolResultSummary(tool),
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : '';
+  const description = autofixDescription
+    ? truncateText(autofixDescription, 160)
+    : summaryShell
+      ? getToolSummaryDescription(tool, workspaceCwd)
+      : fullDescription;
   const displayName = localizeToolDisplayName(tool.toolName, t);
   const elapsed =
     waitingForApproval ||
@@ -1679,6 +1845,10 @@ export const ToolLine = memo(function ToolLine({
     ? todoItems.filter((td) => td.status === 'completed').length
     : 0;
   const isShell = isShellToolName(name);
+  const bgShell =
+    import.meta.env.MODE !== 'transcript' &&
+    isShell &&
+    backgroundShellTaskId(tool);
   const isSearch =
     name === 'grep' ||
     name === 'grep_search' ||
@@ -1733,44 +1903,30 @@ export const ToolLine = memo(function ToolLine({
     showDescriptionInDetail && !isShell && !isSearch && !isRead;
   const expandedCardDetail = isMachineToolDescription(
     tool,
-    fullDescription,
+    autofixText ? description : fullDescription,
     workspaceCwd,
   ) ? (
-    <MachineText>{fullDescription}</MachineText>
+    <MachineText>{autofixText ? description : fullDescription}</MachineText>
+  ) : autofixText ? (
+    description
   ) : (
     fullDescription
   );
   // Contentless tools still get a titled card when the user opens them.
   const showExpandedSummaryPanel =
     expanded && !detailView && (!isTodo || (!hasTodoList && !result));
-  const showGenericDetails = !mcpApp && showExpandedSummaryPanel;
-  // A card outside the built-in detail renderers shows the call itself rather
-  // than repeating the header summary. The values are already redacted at the
-  // daemon boundary and carried by the ACP tool call; no extra read is needed.
-  const hasGenericArguments =
-    showGenericDetails &&
-    Boolean(tool.args && Object.keys(tool.args).length > 0);
-  const hasContentText =
-    tool.content?.some(
-      (block) =>
-        block.type === 'content' &&
-        typeof block.content?.text === 'string' &&
-        block.content.text.length > 0,
-    ) ?? false;
-  const hasRawOutput =
-    tool.rawOutput !== undefined &&
-    tool.rawOutput !== null &&
-    (typeof tool.rawOutput !== 'string' || tool.rawOutput.length > 0);
-  const hasGenericResult =
-    showGenericDetails && (hasContentText || hasRawOutput);
-  const hasGenericPayload =
-    hasGenericArguments ||
-    hasGenericResult ||
-    (showGenericDetails &&
-      (isActiveToolStatus(tool.status) || tool.wasCancelled === true));
 
   return (
     <div className={styles.line} data-transcript-tool-call-id={tool.callId}>
+      {!hideHeader && summaryOnly && transcriptRenderMode === 'interactive' && (
+        <TrajectoryLink
+          target={{
+            callId: tool.toolCallId?.trim() || tool.callId,
+            records: tool.sourceRecordIds ?? sourceRecordIds,
+          }}
+          className={styles.trajectoryLink}
+        />
+      )}
       {hideHeader && isRunningTool && elapsed && (
         <div className={styles.lineMain}>
           <ToolHeaderExtra
@@ -1848,6 +2004,9 @@ export const ToolLine = memo(function ToolLine({
               workspaceCwd,
             }}
           />
+          {import.meta.env.MODE !== 'transcript' && bgShell && (
+            <BackgroundShellSummaryBadge tool={tool} />
+          )}
           {interactive && (
             <span
               className={
@@ -1899,28 +2058,40 @@ export const ToolLine = memo(function ToolLine({
           </div>
         )}
       {!mcpApp && showExpandedSummaryPanel && (
-        <ToolExpandedCard
-          title={displayName}
-          detail={
-            hasGenericPayload &&
-            !showDescriptionInDetail &&
-            !hideHeader &&
-            !isTodo &&
-            !renderToolHeaderExtra
-              ? undefined
-              : expandedCardDetail
-          }
-          status={tool.status}
-          action={filePreviewAction}
-        >
-          {hasGenericPayload ? (
-            <GenericToolDetails
-              tool={tool}
-              pending={isActiveToolStatus(tool.status)}
-              cancelled={tool.wasCancelled === true}
-            />
-          ) : null}
-        </ToolExpandedCard>
+        <ToolDetails tool={tool} enabled={detailsVisible}>
+          {(tool, notes) => {
+            const hasPayload = hasGenericPayload(tool);
+            return (
+              <ToolExpandedCard
+                title={displayName}
+                detail={
+                  hasPayload &&
+                  !showDescriptionInDetail &&
+                  !hideHeader &&
+                  !isTodo &&
+                  !renderToolHeaderExtra
+                    ? undefined
+                    : expandedCardDetail
+                }
+                status={tool.status}
+                action={filePreviewAction}
+              >
+                {hasPayload || notes.length > 0 ? (
+                  <>
+                    {hasPayload && (
+                      <GenericToolDetails
+                        tool={tool}
+                        pending={isActiveToolStatus(tool.status)}
+                        cancelled={tool.wasCancelled === true}
+                      />
+                    )}
+                    <ToolDetailsNotes notes={notes} />
+                  </>
+                ) : null}
+              </ToolExpandedCard>
+            );
+          }}
+        </ToolDetails>
       )}
       {!mcpApp &&
         !isTodo &&
@@ -1954,20 +2125,27 @@ export const ToolLine = memo(function ToolLine({
                   : styles.lineDetail
             }
           >
-            <ToolDetails
-              tool={tool}
-              enabled={detailsVisible && (isShell || isRead)}
-            >
-              {(tool) =>
+            <ToolDetails tool={tool} enabled={detailsVisible}>
+              {(tool, notes) =>
                 isWorkflow ? (
-                  <WorkflowToolDetail
-                    tool={tool}
-                    displayName={displayName}
-                    detail={expandedCardDetail}
-                    result={result}
-                  />
+                  <>
+                    <WorkflowToolDetail
+                      tool={tool}
+                      displayName={displayName}
+                      detail={expandedCardDetail}
+                      result={result}
+                    />
+                    <ToolDetailsNotes notes={notes} />
+                  </>
                 ) : isShell ? (
-                  <ShellToolOutput tool={tool} />
+                  <>
+                    {import.meta.env.MODE !== 'transcript' && bgShell ? (
+                      <BackgroundShellCard tool={tool} />
+                    ) : (
+                      <ShellToolOutput tool={tool} />
+                    )}
+                    <ToolDetailsNotes notes={notes} result={false} />
+                  </>
                 ) : isRead ? (
                   <ToolExpandedCard
                     title={displayName}
@@ -1983,6 +2161,7 @@ export const ToolLine = memo(function ToolLine({
                     }
                   >
                     <ExpandedReadContent tool={tool} />
+                    <ToolDetailsNotes notes={notes} result={false} />
                   </ToolExpandedCard>
                 ) : (
                   <ToolExpandedCard
@@ -2008,6 +2187,7 @@ export const ToolLine = memo(function ToolLine({
                     {isAdvisor && (
                       <Markdown content={getAdvisorDisplayText(tool) ?? ''} />
                     )}
+                    <ToolDetailsNotes notes={notes} />
                   </ToolExpandedCard>
                 )
               }
@@ -2166,6 +2346,7 @@ const ThoughtLine = memo(function ThoughtLine({
 
 export const ToolGroup = memo(function ToolGroup({
   tools,
+  sourceRecordIds,
   compactSummary = false,
   thoughts,
   pendingApproval,
@@ -2175,7 +2356,7 @@ export const ToolGroup = memo(function ToolGroup({
   isLocateFlashing = false,
   generateContent,
 }: ToolGroupProps) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const transcriptRenderMode = useTranscriptRenderMode();
   const documentMode = transcriptRenderMode === 'document';
   const documentExpanded = useTranscriptDocumentExpanded();
@@ -2188,6 +2369,15 @@ export const ToolGroup = memo(function ToolGroup({
   const showGroupContent = documentMode ? documentExpanded : chatExpanded;
   const monitorDetailsRequestRef = useRef<object | null>(null);
   const hasRunningTool = hasActiveAgents(tools);
+  const { renderToolHeaderExtra } = useWebShellCustomization();
+  const commands =
+    import.meta.env.MODE !== 'transcript' &&
+    transcriptRenderMode === 'interactive' &&
+    hasRunningTool &&
+    !showGroupContent &&
+    !renderToolHeaderExtra
+      ? liveCommands(tools)
+      : undefined;
   const activeTool =
     tools.find(
       (tool) =>
@@ -2280,12 +2470,13 @@ export const ToolGroup = memo(function ToolGroup({
   const setRevealTarget = useCallback((element: HTMLElement | null) => {
     revealTargetRef.current = element;
   }, []);
+  const revealTool = (callId: string) => {
+    setChatExpanded(true);
+    setReveal({ callId, seq: ++revealSequence.current });
+  };
   useToolRevealRequest(
     (callId) => tools.some((tool) => toolContainsCallId(tool, callId)),
-    (callId) => {
-      setChatExpanded(true);
-      setReveal({ callId, seq: ++revealSequence.current });
-    },
+    revealTool,
   );
   useLayoutEffect(() => {
     const target = revealTargetRef.current;
@@ -2322,6 +2513,16 @@ export const ToolGroup = memo(function ToolGroup({
   };
 
   if (!hasApprovalTool) {
+    const history =
+      import.meta.env.MODE !== 'transcript' &&
+      transcriptRenderMode === 'interactive' &&
+      !hasRunningTool &&
+      !streamingThought
+        ? projectShellHistory(tools, thoughts, reveal?.callId)
+        : undefined;
+    const renderRows =
+      history?.renderRows ??
+      ((render: (tool: ACPToolCall) => ReactNode[]) => tools.flatMap(render));
     const renderThoughts = (beforeToolCallId?: string) =>
       (thoughts ?? [])
         .filter((thought) => thought.beforeToolCallId === beforeToolCallId)
@@ -2341,6 +2542,15 @@ export const ToolGroup = memo(function ToolGroup({
         ));
     return (
       <div className={isLocateFlashing ? flashStyles.flash : undefined}>
+        {singleTool && !compactToolLines && !documentMode && (
+          <TrajectoryLink
+            target={{
+              callId: singleTool.toolCallId?.trim() || singleTool.callId,
+              records: singleTool.sourceRecordIds ?? sourceRecordIds,
+            }}
+            className={styles.trajectoryLink}
+          />
+        )}
         <button
           ref={setRevealTarget}
           type="button"
@@ -2398,14 +2608,27 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               t('thinking.running')
+            ) : commands ? (
+              <LiveCommandSummary tools={commands} />
             ) : singleTool ? (
               <SingleToolSummary
                 tool={singleTool}
                 workspaceCwd={workspaceCwd}
               />
             ) : (
-              formatToolGroupSummary(tools, t, workspaceCwd, compactSummary)
+              formatToolGroupSummary(
+                tools,
+                t,
+                workspaceCwd,
+                compactSummary,
+                language,
+              )
             )}
+            {import.meta.env.MODE !== 'transcript' &&
+              singleTool &&
+              !(compactToolLines && showGroupContent) && (
+                <BackgroundShellSummaryBadge tool={singleTool} />
+              )}
           </span>
           <span
             className={
@@ -2416,6 +2639,13 @@ export const ToolGroup = memo(function ToolGroup({
             aria-hidden="true"
           />
         </button>
+        {import.meta.env.MODE !== 'transcript' && history && (
+          <ShellHistory
+            history={history}
+            expanded={showGroupContent}
+            reveal={revealTool}
+          />
+        )}
         {(showGroupContent || hasMcpApp || hasWorkflow) && (
           <div
             aria-hidden={!showGroupContent}
@@ -2442,7 +2672,7 @@ export const ToolGroup = memo(function ToolGroup({
             <div className={styles.chatSummaryContentInner}>
               <div className={`${styles.group} ${styles.chatSummaryGroup}`}>
                 {[
-                  ...tools.flatMap((tool) => {
+                  ...renderRows((tool) => {
                     if (groupedAgentCallIds.has(tool.callId)) return [];
                     const beforeTool = renderThoughts(tool.callId);
                     const parallelAgents = parallelAgentsByFirstCallId.get(
@@ -2471,6 +2701,7 @@ export const ToolGroup = memo(function ToolGroup({
                       <ToolLine
                         key={`tool:${tool.callId}`}
                         tool={tool}
+                        sourceRecordIds={sourceRecordIds}
                         approval={pendingApproval}
                         workspaceCwd={workspaceCwd}
                         onTurnOutputOpen={onTurnOutputOpen}
@@ -2507,6 +2738,7 @@ export const ToolGroup = memo(function ToolGroup({
         <ToolLine
           key={tool.callId}
           tool={tool}
+          sourceRecordIds={sourceRecordIds}
           approval={pendingApproval}
           workspaceCwd={workspaceCwd}
           onTurnOutputOpen={onTurnOutputOpen}

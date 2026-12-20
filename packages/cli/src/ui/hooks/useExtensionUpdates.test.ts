@@ -16,13 +16,13 @@ import {
   useConfirmUpdateRequests,
   usePluginChoiceRequests,
 } from './useExtensionUpdates.js';
-import {
-  QWEN_DIR,
-  type ExtensionManager,
-  type Extension,
-  type ExtensionUpdateInfo,
-  ExtensionUpdateState,
+import type {
+  ExtensionManager,
+  Extension,
+  ExtensionUpdateInfo,
 } from '@qwen-code/qwen-code-core';
+import { ExtensionUpdateState } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { QWEN_DIR } from '@qwen-code/qwen-code-core/utils/paths.js';
 import { renderHook, waitFor, act } from '@testing-library/react';
 import { MessageType } from '../types.js';
 
@@ -565,6 +565,73 @@ describe('useExtensionUpdates', () => {
           {
             type: MessageType.INFO,
             text: 'Extension "test-extension-2" successfully updated: 2.0.0 → 2.1.0.',
+          },
+          expect.any(Number),
+        );
+      },
+      { timeout: 4000 },
+    );
+  });
+
+  it('auto-updates a shadowed global primary via getExtensionsForUpdate instead of the workspace slot', async () => {
+    const primary = createMockExtension({
+      id: 'primary-id',
+      name: 'demo',
+      version: '1.0.0',
+      installMetadata: {
+        type: 'git',
+        source: 'https://some.git/demo',
+        autoUpdate: true,
+      },
+    });
+    const workspaceSlot = createMockExtension({
+      id: 'slot-id',
+      name: 'demo',
+      version: '2.0.0',
+      versionSlot: '2.0.0-aaaaaaaa',
+      installMetadata: {
+        type: 'git',
+        source: 'https://some.git/demo',
+        autoUpdate: false,
+      },
+    });
+    const addItem = vi.fn();
+    const updateExtension = vi.fn(async () => ({
+      originalVersion: '1.0.0',
+      updatedVersion: '1.1.0',
+      name: 'demo',
+    }));
+    const extensionManager = {
+      getLoadedExtensions: vi.fn(() => [workspaceSlot]),
+      getExtensionsForUpdate: vi.fn(() => [primary]),
+      checkForAllExtensionUpdates: vi.fn(
+        async (
+          callback: (
+            extensionName: string,
+            state: ExtensionUpdateState,
+          ) => void,
+        ) => {
+          callback('demo', ExtensionUpdateState.UPDATE_AVAILABLE);
+        },
+      ),
+      updateExtension,
+    } as unknown as ExtensionManager;
+
+    renderHook(() =>
+      useExtensionUpdates(extensionManager, addItem, tempHomeDir),
+    );
+
+    await waitFor(
+      () => {
+        expect(updateExtension).toHaveBeenCalledWith(
+          primary,
+          ExtensionUpdateState.UPDATE_AVAILABLE,
+          expect.any(Function),
+        );
+        expect(addItem).toHaveBeenCalledWith(
+          {
+            type: MessageType.INFO,
+            text: 'Extension "demo" successfully updated: 1.0.0 → 1.1.0.',
           },
           expect.any(Number),
         );

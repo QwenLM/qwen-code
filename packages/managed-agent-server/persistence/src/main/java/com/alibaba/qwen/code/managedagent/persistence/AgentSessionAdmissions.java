@@ -104,13 +104,37 @@ final class AgentSessionAdmissions {
         this.managedExtensionExecutionEnabled = managedExtensionExecutionEnabled;
         this.workspaceMounts = workspaceMounts;
         this.createdRoots = createdRoots;
-        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock, storeRows, eventJournal, sessionCommands, configRecords, modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled);
+        this.childSessionAdmissions = new ChildSessionAdmissions(jdbc, clock,
+                storeRows, eventJournal, sessionCommands, configRecords,
+                modelConfigs, creationSkills, definitions, extensionPackages, workspaceFilesEnabled, workspaces);
+    }
+
+    ChildSessionAdmissions childSessionAdmissions() {
+        return childSessionAdmissions;
     }
 
     Admission insertSessionCommand(String tenantId, String actorId,
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
-            List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig, String memoryStoreId) {
+            List<Map<String, Object>> input, String payloadDigest) {
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest, null);
+    }
+
+    Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest, SessionModelConfig modelConfig) {
+        return insertSessionCommand(tenantId, actorId, operation, idempotencyKey,
+                requestDigest, agentId, requestedRevision, title, input, payloadDigest,
+                modelConfig, null);
+    }
+
+    Admission insertSessionCommand(String tenantId, String actorId,
+            String operation, String idempotencyKey, String requestDigest,
+            String agentId, String requestedRevision, String title,
+            List<Map<String, Object>> input, String payloadDigest,
+            SessionModelConfig modelConfig, String memoryStoreId) {
         try {
             if (!requireCreationScope(tenantId, idempotencyKey, false)) {
                 var receipt = ManagedReceipts.commandShared(jdbc, tenantId, operation, idempotencyKey);
@@ -286,7 +310,7 @@ final class AgentSessionAdmissions {
         ResolvedBinding target = worktree == null ? workspace : worktree.target(workspace);
         Admission admission = insertSession(tenantId, "CREATE_SESSION", idempotencyKey,
                 requestDigest, agentId, title, input, payloadDigest,
-                target, actorId, pin, planMode, modelId);
+                target, actorId, pin, planMode, modelId, command.sessionId());
         ManagedMemoryStore.bind(jdbc, tenantId, actorId, admission.sessionId(), command.memoryStoreId());
         if (modelConfig != null) {
             modelConfigs.save(tenantId, admission.sessionId(), modelConfig);
@@ -294,13 +318,14 @@ final class AgentSessionAdmissions {
         if (worktree != null) {
             sessionWorktrees.admit(tenantId, actorId, admission.sessionId(), worktree, workspace);
         }
-        // D5′: SSH roots admit children under the same arms as local roots;
-        // the configuration and harness capability gates, not the Workspace
-        // transport, decide. Resident/CSI Workspaces stay excluded
-        // structurally, not by a resident gate: the provisioner capability
-        // arms admit only local-process/SSH, and isPublicShell refuses their
-        // files-only profile.
-        if (workspaceChildAgentsEnabled && publicChildrenSupported
+        boolean externalPackageChildren = external && publicChildrenSupported && pin.digest() != null
+                && WorkspaceToolProfiles.SHELL.equals(pin.toolProfile()) && command.extensionSelection() != null
+                && command.extensionSelection().hasAgents()
+                && worktree == null && !planMode && workspaces.externalPackageChildrenAllowed(workspace.binding());
+        if (externalPackageChildren) {
+            ManagedReceipts.pinExternalPackageChildAdmission(jdbc, tenantId, admission.sessionId());
+        }
+        if (externalPackageChildren || !external && workspaceChildAgentsEnabled && publicChildrenSupported
                 && (managedExtensionExecutionEnabled || "qwen-code".equals(agentId) && pin.digest() == null)
                 && WorkspaceToolProfiles.isPublicShell(pin.toolProfile())) {
             jdbc.update("UPDATE ma_session SET public_child_agents_version=1 WHERE tenant_id=? AND session_id=?",
@@ -484,17 +509,23 @@ final class AgentSessionAdmissions {
             String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
             boolean planMode) {
         return insertSession(tenantId, operation, idempotencyKey, requestDigest, agentId, title,
-                input, payloadDigest, resolved, actorId, pin, planMode, null);
+                input, payloadDigest, resolved, actorId, pin, planMode, null, null);
     }
 
     Admission insertSession(String tenantId, String operation, String idempotencyKey,
             String requestDigest, String agentId, String title, List<Map<String, Object>> input,
             String payloadDigest, ResolvedBinding resolved, String actorId, AgentSessionPolicies.AgentPin pin,
-            boolean planMode, String modelId) {
+            boolean planMode, String modelId, String requestedSessionId) {
         ContextBinding workspace = resolved == null ? null
                 : resolved.binding();
         long now = clock.millis();
-        String sessionId = UUID.randomUUID().toString();
+        // The Hosted Harness keys Sessions by ID alone and refuses to place an ID that several tenants
+        // use, so a requested ID that any tenant holds is refused here instead of admitted unplaceable.
+        if (requestedSessionId != null && !jdbc.queryForList("SELECT tenant_id FROM ma_session"
+                + " WHERE session_id = ? LIMIT 1", String.class, requestedSessionId).isEmpty()) {
+            throw new ManagedAgentException(409, "session_id_conflict", "The Session ID is already in use.");
+        }
+        String sessionId = requestedSessionId != null ? requestedSessionId : UUID.randomUUID().toString();
         String turnId = input.isEmpty() ? null : AgentStoreRows.publicId("turn");
         String promptId = input.isEmpty() ? null
                 : UUID.randomUUID().toString();

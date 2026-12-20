@@ -415,9 +415,17 @@ recognize only `qwen-session://` and cannot open a remote link locally.
   returns it.
 - The chip lists running rows only, so a remote child opens while it runs
   or waits for an answer. PR④ adds a remote session link that opens it
-  afterwards. Guidance for `local-only` approvals over a non-loopback
-  connection, where B refuses the vote with `remote_not_allowed`, comes
-  later.
+  afterwards.
+- Under B's `local-only` policy, B refuses an approval from this browser
+  with `remote_not_allowed` unless the browser reaches B over loopback.
+  The approval card says why. Before a choice, it shows a quiet line when
+  the policy is `local-only` and the page reaches the daemon by a
+  non-loopback address (a hint only: a proxy on B's machine still counts as
+  local). After a refusal, which still raises the usual error notice, it
+  asks the person to approve on B's machine. The
+  allow options are then disabled and Reject sends a cancel, which
+  `local-only` accepts from any client. This applies to any Web Shell
+  connection to a `local-only` daemon, not only to remote panels.
 
 #### Remote session links
 
@@ -458,11 +466,12 @@ recognize only `qwen-session://` and cannot open a remote link locally.
 4. **PR④ remote session links.** Link a remote child in its tool result and
    completion, keep links and notifications inside a remote panel on B, and
    open on the first matching connection.
+5. **`local-only` approval guidance.** The approval card explains a
+   `remote_not_allowed` refusal and lets the person reject from there.
 
 Later, each when needed:
 
 - the relay for a browser that cannot reach B, with #18776;
-- guidance for `local-only` approvals over a non-loopback connection;
 - a caller-side cancel;
 - follow-ups and `/send` to a session on B;
 - a second transport for a target that only dials out;

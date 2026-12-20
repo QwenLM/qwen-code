@@ -101,7 +101,7 @@ describe('qwen daemon command', () => {
     expect(typeof daemonCommand.handler).toBe('function');
   });
 
-  it('registers start, status, logs, stop, restart, token and link subcommands', () => {
+  it('registers start, status, logs, stop, restart, token, cleanup, link and workspace subcommands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -114,7 +114,17 @@ describe('qwen daemon command', () => {
     builder(mockYargs as unknown as Argv);
 
     expect(mockYargs.command.mock.calls.map((call) => call[0].command)).toEqual(
-      ['start', 'status', 'logs', 'stop', 'restart', 'token', 'link'],
+      [
+        'start',
+        'status',
+        'logs',
+        'stop',
+        'restart',
+        'token',
+        'cleanup',
+        'link',
+        'workspace',
+      ],
     );
   });
 
@@ -384,6 +394,40 @@ describe('qwen daemon command', () => {
         'tsx',
         '/opt/qwen/index.ts',
       ]);
+    });
+
+    it('replays a managedLocal front door with daemon start --managed and a writer-lease notice', () => {
+      const result = plan(
+        recorded({
+          port: 4178,
+          auth: 'bearer',
+          requireAuth: true,
+          managedLocal: {
+            enabled: true,
+            dataDirectory: '/tmp/managed-local-data',
+            approvalMode: 'auto-edit',
+          },
+        }),
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.startArgs).toEqual([
+        cli,
+        'daemon',
+        'start',
+        '--managed',
+        '--port',
+        '4178',
+        '--hostname',
+        '127.0.0.1',
+        '--wait',
+        '--managed-data-dir',
+        '/tmp/managed-local-data',
+        '--managed-approval-mode',
+        'auto-edit',
+        '--workspace',
+        '/tmp/project-4170',
+      ]);
+      expect(result.notices?.join('\n')).toContain('SQL writer lease');
     });
 
     it('selects one target without advising --all', () => {
@@ -1022,6 +1066,72 @@ describe('qwen daemon command', () => {
     }
   });
 
+  it('marks managedLocal daemons in table and JSON status output, and omits the field for plain daemons', async () => {
+    const dir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-managed-status-'),
+    );
+    vi.stubEnv('QWEN_RUNTIME_DIR', dir);
+    const stdout = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ v: 1, status: 'ok' }))),
+    );
+    try {
+      writeDaemonDiscovery({
+        ...entry(4170).record,
+        pid: process.pid,
+        managedLocal: {
+          enabled: true,
+          dataDirectory: '/tmp/managed-local-data',
+        },
+      });
+      writeDaemonDiscovery({
+        ...entry(4171).record,
+        pid: process.pid,
+      });
+      const run = (args: string[]) =>
+        yargs([])
+          .exitProcess(false)
+          .fail(false)
+          .command(daemonCommand)
+          .parseAsync(['daemon', 'status', ...args]);
+
+      await run(['--json']);
+      const rows = stdout.mock.calls
+        .map(([text]) => String(text).trim())
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      expect(
+        rows.find((row) => row['port'] === 4170)?.['managedLocal'],
+      ).toEqual({ enabled: true, dataDirectory: '/tmp/managed-local-data' });
+      const plain = rows.find((row) => row['port'] === 4171);
+      expect(plain).toBeDefined();
+      expect(Object.hasOwn(plain!, 'managedLocal')).toBe(false);
+
+      stdout.mockClear();
+      await run([]);
+      const tableLines = stdout.mock.calls
+        .map(([text]) => String(text))
+        .join('')
+        .split('\n')
+        .filter(
+          (line) =>
+            line.includes('127.0.0.1:4170') || line.includes('127.0.0.1:4171'),
+        );
+      expect(tableLines.find((line) => line.includes(':4170'))).toContain(
+        '[managed-local]',
+      );
+      expect(tableLines.find((line) => line.includes(':4171'))).not.toContain(
+        '[managed-local]',
+      );
+    } finally {
+      stdout.mockRestore();
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+      await fsp.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('preserves memory figures, nulls and missing fields in JSON detail', () => {
     const process = {
       rss: 1024,
@@ -1293,6 +1403,8 @@ describe('qwen daemon command', () => {
         PATH: '/bin',
         QWEN_SERVER_TOKEN: 'old',
         QWEN_CODE_SESSION_ID: 'sid',
+        QWEN_CODE_PROMPT_ID: 'pid',
+        QWEN_CODE_TOOL_CALL_ID: 'cid',
         QWEN_CODE_SERVE: '1',
         QWEN_CODE_MANAGED_RUNTIME: '1',
         QWEN_DAEMON_TOKEN: 'daemon',
@@ -1303,6 +1415,8 @@ describe('qwen daemon command', () => {
     expect(env['PATH']).toBe('/bin');
     expect(env['QWEN_SERVER_TOKEN']).toBe('new-token');
     expect(env['QWEN_CODE_SESSION_ID']).toBeUndefined();
+    expect(env['QWEN_CODE_PROMPT_ID']).toBeUndefined();
+    expect(env['QWEN_CODE_TOOL_CALL_ID']).toBeUndefined();
     expect(env['QWEN_CODE_SERVE']).toBeUndefined();
     expect(env['QWEN_CODE_MANAGED_RUNTIME']).toBeUndefined();
     expect(env['QWEN_DAEMON_TOKEN']).toBeUndefined();

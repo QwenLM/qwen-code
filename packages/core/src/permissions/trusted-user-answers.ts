@@ -31,6 +31,15 @@ export interface TrustedUserAnswerRecord {
 
 export type TrustedUserAnswerSnapshot = readonly TrustedUserAnswerRecord[];
 
+// Selected labels are model-authored. Neither they nor the call ID can
+// authorize an action. The wire format escapes '<' inside its JSON body.
+export function redactAsyncUserReplies(text: string): string {
+  return text.replace(
+    /<ask_user_reply>[^<]*<\/ask_user_reply>/g,
+    '[Clarification omitted. Do not infer permission.]',
+  );
+}
+
 export function parseAnswerQuestionIndex(
   key: string,
   questionCount: number,

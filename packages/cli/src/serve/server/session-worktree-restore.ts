@@ -137,6 +137,10 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
   explicitWorkspaceCwd?: boolean;
 }): Promise<RestoredWorktreeBinding> {
   const { runtime, sessionId, archiveCoordinator } = options;
+  if (runtime.waitForBranchWorktreeRecovery) {
+    await runtime.waitForBranchWorktreeRecovery();
+  }
+  options.assertRuntimeGenerationOpen?.();
   if (!runtime.primary && options.explicitWorkspaceCwd !== true) {
     throw new WorktreeRestoreUnavailableError(
       'Non-primary snapshot restore requires an explicit registered workspace owner',
@@ -327,6 +331,7 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
           worktreePath: expected,
           snapshotPath: selected.snapshotPath,
           meta: { ...selected.meta, branch: expectedBranch },
+          worktreeRoot,
         });
         if (!firstExistingMatch) {
           throw new WorktreeRestoreUnavailableError(
@@ -410,6 +415,7 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
             worktreePath: expected,
             snapshotPath: selected.snapshotPath,
             meta: { ...selected.meta, branch: expectedBranch },
+            worktreeRoot,
           });
           if (!firstCreatedMatch) {
             throw new WorktreeRestoreUnavailableError(
@@ -462,6 +468,7 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
         worktreePath: expected,
         snapshotPath: selected.snapshotPath,
         meta: { ...selected.meta, branch: expectedBranch },
+        worktreeRoot,
       });
       if (!secondMatch) {
         throw new WorktreeRestoreUnavailableError(

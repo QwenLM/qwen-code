@@ -184,6 +184,7 @@ jobs:
       - name: 'Upsert manual approval comment'
         if: "steps.assess.outputs.decision == 'manual_required'"
         env:
+          HAS_BOT_PAT: "${{ secrets.CI_BOT_PAT != '' }}"
           GH_TOKEN: '${{ secrets.CI_BOT_PAT || github.token }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: |-
@@ -195,13 +196,18 @@ jobs:
           fi
           export GH_CONFIG_DIR
           trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
+          bot_login=''
+          if [ "${HAS_BOT_PAT:-}" = 'true' ]; then
+            # GITHUB_TOKEN returns 403 on GET /user; query API only with a PAT.
+            bot_login="$(gh api user --jq '.login // empty' 2>/dev/null || true)"
+          fi
           existing_id="$(
             # -F would otherwise make gh api default to POST.
             gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
               --method GET \
               --paginate \
               -F per_page=100 \
-              | jq -sr '[.[][] | select(.body | contains("<!-- qwen-pr-precheck:manual-required -->")) | select(.user.login == "github-actions[bot]" or .user.login == "qwen-code-ci-bot" or (.user.type == "Bot"))] | last | .id // empty'
+              | jq -sr --arg bot_login "$bot_login" '[.[][] | select(.body | contains("<!-- qwen-pr-precheck:manual-required -->")) | select(.user.login == "github-actions[bot]" or ($bot_login != "" and .user.login == $bot_login) or (.user.type == "Bot"))] | last | .id // empty'
           )"
           if [ -n "$existing_id" ]; then
             gh api \
@@ -220,6 +226,7 @@ jobs:
       - name: 'Clear manual approval comment'
         if: "steps.assess.outputs.decision == 'allow_triage'"
         env:
+          HAS_BOT_PAT: "${{ secrets.CI_BOT_PAT != '' }}"
           GH_TOKEN: '${{ secrets.CI_BOT_PAT || github.token }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: |-
@@ -231,13 +238,18 @@ jobs:
           fi
           export GH_CONFIG_DIR
           trap 'rm -rf "$GH_CONFIG_DIR"' EXIT
+          bot_login=''
+          if [ "${HAS_BOT_PAT:-}" = 'true' ]; then
+            # GITHUB_TOKEN returns 403 on GET /user; query API only with a PAT.
+            bot_login="$(gh api user --jq '.login // empty' 2>/dev/null || true)"
+          fi
           existing_id="$(
             # -F would otherwise make gh api default to POST.
             gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
               --method GET \
               --paginate \
               -F per_page=100 \
-              | jq -sr '[.[][] | select(.body | contains("<!-- qwen-pr-precheck:manual-required -->")) | select(.user.login == "github-actions[bot]" or .user.login == "qwen-code-ci-bot" or (.user.type == "Bot"))] | last | .id // empty'
+              | jq -sr --arg bot_login "$bot_login" '[.[][] | select(.body | contains("<!-- qwen-pr-precheck:manual-required -->")) | select(.user.login == "github-actions[bot]" or ($bot_login != "" and .user.login == $bot_login) or (.user.type == "Bot"))] | last | .id // empty'
           )"
           if [ -n "$existing_id" ]; then
             gh api \

@@ -8,20 +8,12 @@ import {
   RequestError,
   type ClientCapabilities,
 } from '@agentclientprotocol/sdk';
-import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import {
   MOD_ROWS_CLIENT_CAPABILITY,
   type BridgeModRowAnswer,
 } from '@qwen-code/acp-bridge/status';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import {
-  StreamEventType,
-  type StreamEvent,
-} from '@qwen-code/qwen-code-core/core/llm-chat.js';
-import {
-  LlmEventType,
-  type ServerLlmStreamEvent,
-} from '@qwen-code/qwen-code-core/core/turn.js';
+import type { ServerLlmStreamEvent } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   ModAssistantMessageInput,
   ModRenderSite,
@@ -192,6 +184,10 @@ export class AcpModSession {
       : undefined;
   }
 
+  get hasToolHooks(): boolean {
+    return this.session.hasToolHooks;
+  }
+
   /** Waits for the shared load until this prompt is cancelled. */
   async admit(signal: AbortSignal): Promise<void> {
     if ((await settled(this.loading, signal)) && this.failure !== undefined)
@@ -276,10 +272,7 @@ export class AcpModSession {
   }
 }
 
-/**
- * A turn as the Mods hear it. The shared agent loop hands it its model
- * events; the legacy loop hands it the raw stream, read the same way.
- */
+/** A turn as the Mods hear it: the shared agent loop hands it its model events. */
 export class AcpModTurn {
   private failed = false;
 
@@ -289,31 +282,7 @@ export class AcpModTurn {
     this.turn.saw(event);
   }
 
-  sawStream(event: StreamEvent): void {
-    if (event.type === StreamEventType.CHUNK) {
-      for (const part of event.value.candidates?.[0]?.content?.parts ?? [])
-        if (part.text && !part.thought)
-          this.turn.saw({ type: LlmEventType.Content, value: part.text });
-    } else if (event.type === StreamEventType.RETRY) {
-      this.turn.saw({
-        type: LlmEventType.Retry,
-        ...(event.isContinuation && { isContinuation: true }),
-      });
-    } else if (event.type === StreamEventType.MODEL_FALLBACK) {
-      // A fallback restarts the response, as a fresh retry does.
-      this.turn.saw({ type: LlmEventType.Retry });
-    }
-  }
-
-  /** A legacy stream ended: its response is complete. */
-  finishStream(usageMetadata?: GenerateContentResponseUsageMetadata): void {
-    this.turn.saw({
-      type: LlmEventType.Finished,
-      value: { reason: undefined, usageMetadata },
-    });
-  }
-
-  /** A legacy model round failed. */
+  /** A model round failed. */
   fail(): void {
     this.failed = true;
   }

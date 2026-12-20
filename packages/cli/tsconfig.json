@@ -67,7 +67,8 @@
       ],
       "@qwen-code/sdk/daemon/types": ["../sdk-typescript/src/daemon/types.ts"],
       "@qwen-code/sdk/*": ["../sdk-typescript/src/*"],
-      "@qwen-code/serve/*": ["../serve/src/*"]
+      "@qwen-code/serve/*": ["../serve/src/*"],
+      "@qwen-code/settings/*": ["../settings/src/*"]
     }
   },
   "include": [
@@ -99,6 +100,29 @@
     "src/services/prompt-processors/argumentProcessor.test.ts",
     "src/serve/auth.test.ts",
     "src/serve/server.test.ts",
+    // Suites split out of server.test.ts (#21085) that inherit its same
+    // pre-existing type errors. The other split suites type-check and stay in.
+    "src/serve/server.capabilities.test.ts",
+    "src/serve/server.extension-install.test.ts",
+    "src/serve/server.extension-management.test.ts",
+    "src/serve/server.live-runtime.test.ts",
+    "src/serve/server.session-archive.test.ts",
+    "src/serve/server.session-branch.test.ts",
+    "src/serve/server.session-controls.test.ts",
+    "src/serve/server.session-create-cleanup.test.ts",
+    "src/serve/server.session-create-git.test.ts",
+    "src/serve/server.session-metadata-topology.test.ts",
+    "src/serve/server.session-prompt.test.ts",
+    "src/serve/server.session-restore.test.ts",
+    "src/serve/server.session-snapshots-export.test.ts",
+    "src/serve/server.session-status.test.ts",
+    "src/serve/server.session-transcript.test.ts",
+    "src/serve/server.sse-admission.test.ts",
+    "src/serve/server.startup-and-health.test.ts",
+    "src/serve/server.workspace-runtime.test.ts",
+    "src/serve/server.workspace-sessions-pagination.test.ts",
+    "src/serve/server.workspace-sessions.test.ts",
+    "src/serve/server.workspace-tools.test.ts",
     "src/utils/cleanup.test.ts",
     "src/ui/handleAutoUpdate.test.ts",
     "src/utils/startupWarnings.test.ts",
@@ -157,6 +181,7 @@
     { "path": "../audio-capture" },
     { "path": "../sdk-typescript/tsconfig.reference.json" },
     { "path": "../serve" },
+    { "path": "../settings" },
     { "path": "../channels/base" },
     { "path": "../channels/telegram" },
     { "path": "../channels/weixin" },

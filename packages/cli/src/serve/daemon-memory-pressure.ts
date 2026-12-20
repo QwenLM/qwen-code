@@ -5,6 +5,7 @@
  */
 
 import { getHeapStatistics } from 'node:v8';
+import type { AvailableMemorySource } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 
 /**
  * Thresholds mirror `MemoryPressureMonitor` in core
@@ -151,6 +152,188 @@ export function computeDaemonMemoryPressure(input: {
     heapRatio,
     heapLimitBytes,
   };
+}
+
+/**
+ * Process-tree pressure: the root process plus the sampled ACP children.
+ *
+ * Kept separate from `DaemonMemoryPressure` rather than widening it, because
+ * the child sum is only sampled while a watcher (or shard selection) drives
+ * refreshes, and because summing per-process RSS both over-counts shared pages
+ * and under-counts each child's MCP descendants. `availableMemorySource` keeps
+ * the two denominators apart: under a cgroup (`constrained`) the sum is
+ * measured against the limit the OOM killer enforces; on bare metal (`host`)
+ * it remains a lower bound on machine pressure.
+ */
+export interface DaemonTreeMemoryPressure {
+  level: DaemonMemoryPressureLevel;
+  /** Worse of `treeRssRatio` and the root's heap ratio. */
+  ratio: number;
+  source: DaemonMemoryPressureSource;
+  treeRssBytes: number;
+  rootRssBytes: number;
+  childrenRssBytes: number;
+  treeRssRatio: number;
+  availableBytes: number;
+  availableMemorySource: AvailableMemorySource;
+  childrenSampled: number;
+  activeAcpChildren: number;
+  /** False while `childrenSampled` is below `activeAcpChildren`; the sum is then a floor. */
+  coverageComplete: boolean;
+}
+
+export function computeDaemonTreeMemoryPressure(input: {
+  rootRssBytes: number;
+  childrenRssBytes: number;
+  childrenSampled: number;
+  activeAcpChildren: number;
+  heapUsedBytes: number;
+  availableBytes: number;
+  availableMemorySource: AvailableMemorySource;
+  heapLimitBytes?: number;
+}): DaemonTreeMemoryPressure {
+  const heapLimitBytes = usableDenominator(
+    input.heapLimitBytes ?? getHeapStatistics().heap_size_limit,
+  );
+  const availableBytes = usableDenominator(input.availableBytes);
+  const rootRss = usableNumerator(input.rootRssBytes);
+  const sampledChildrenRss = usableNumerator(input.childrenRssBytes);
+  const heapUsed = usableNumerator(input.heapUsedBytes);
+  const treeRssBytes =
+    rootRss !== null && sampledChildrenRss !== null
+      ? rootRss + sampledChildrenRss
+      : null;
+  const rootRssBytes = rootRss ?? 0;
+  const childrenRssBytes = sampledChildrenRss ?? 0;
+  const treeRss = treeRssBytes ?? 0;
+  const heapUsedBytes = heapUsed ?? 0;
+
+  const rssMeasured = availableBytes > 0 && treeRssBytes !== null;
+  const heapMeasured = heapLimitBytes > 0 && heapUsed !== null;
+  const treeRssRatio = rssMeasured ? treeRss / availableBytes : 0;
+  const heapRatio = heapMeasured ? heapUsedBytes / heapLimitBytes : 0;
+
+  let source: DaemonMemoryPressureSource;
+  if (!rssMeasured && !heapMeasured) source = 'unknown';
+  else if (!heapMeasured) source = 'rss';
+  else if (!rssMeasured) source = 'heap';
+  else source = treeRssRatio >= heapRatio ? 'rss' : 'heap';
+
+  const childrenSampled = Math.max(
+    0,
+    Math.floor(
+      Number.isFinite(input.childrenSampled) ? input.childrenSampled : 0,
+    ),
+  );
+  const activeAcpChildren = Math.max(
+    0,
+    Math.floor(
+      Number.isFinite(input.activeAcpChildren) ? input.activeAcpChildren : 0,
+    ),
+  );
+  const ratio = Math.max(treeRssRatio, heapRatio);
+  return {
+    level: classify(ratio),
+    ratio,
+    source,
+    treeRssBytes: treeRss,
+    rootRssBytes,
+    childrenRssBytes,
+    treeRssRatio,
+    availableBytes,
+    availableMemorySource: input.availableMemorySource,
+    childrenSampled,
+    activeAcpChildren,
+    coverageComplete: childrenSampled >= activeAcpChildren,
+  };
+}
+
+export function summarizeManagedChildMemory(
+  runtimes: Iterable<{
+    bridge: {
+      liveChannelCount?: number;
+      isChannelLive?: () => boolean;
+      getChildResourceSnapshot?: () =>
+        | { rssBytes: number; children?: number }
+        | undefined;
+    };
+  }>,
+): { rssBytes: number; sampled: number; activeAcpChildren: number } {
+  const seenBridges = new Set<object>();
+  let rssBytes = 0;
+  let sampled = 0;
+  let activeAcpChildren = 0;
+  for (const runtime of runtimes) {
+    const bridge = runtime.bridge;
+    if (seenBridges.has(bridge)) continue;
+    seenBridges.add(bridge);
+    const live =
+      bridge.liveChannelCount ??
+      (bridge.isChannelLive ? (bridge.isChannelLive() ? 1 : 0) : 1);
+    if (live <= 0) continue;
+    activeAcpChildren += live;
+    const snapshot = bridge.getChildResourceSnapshot?.();
+    if (!snapshot) continue;
+    const rss = usableNumerator(snapshot.rssBytes);
+    if (rss === null) continue;
+    rssBytes += rss;
+    const reported = snapshot.children;
+    const contributors =
+      typeof reported === 'number' && Number.isFinite(reported)
+        ? Math.max(0, reported)
+        : 1;
+    sampled += Math.min(live, contributors);
+  }
+  return { rssBytes, sampled, activeAcpChildren };
+}
+
+export function reclaimDetachedSessionsUnderMemoryPressure(opts: {
+  memoryPressureMode: 'off' | 'observe' | undefined;
+  availableMemoryMb: number;
+  rssBytes: number;
+  heapUsedBytes: number;
+  availableMemorySource?: AvailableMemorySource;
+  children?: {
+    rssBytes: number;
+    sampled: number;
+    activeAcpChildren: number;
+  };
+  runtimes: Iterable<{
+    workspaceId: string;
+    bridge: {
+      releaseDetachedRetainedSessions?: () => Promise<void>;
+    };
+  }>;
+  onError: (workspaceId: string, error: unknown) => void;
+}): boolean {
+  if (opts.memoryPressureMode === 'off') return false;
+  const availableBytes = opts.availableMemoryMb * 1024 * 1024;
+  const pressure = opts.children
+    ? computeDaemonTreeMemoryPressure({
+        rootRssBytes: opts.rssBytes,
+        childrenRssBytes: opts.children.rssBytes,
+        childrenSampled: opts.children.sampled,
+        activeAcpChildren: opts.children.activeAcpChildren,
+        heapUsedBytes: opts.heapUsedBytes,
+        availableBytes,
+        availableMemorySource: opts.availableMemorySource ?? 'host',
+      })
+    : computeDaemonMemoryPressure({
+        rssBytes: opts.rssBytes,
+        heapUsedBytes: opts.heapUsedBytes,
+        availableBytes,
+      });
+  if (pressure.level !== 'hard' && pressure.level !== 'critical') return false;
+  for (const managed of opts.runtimes) {
+    try {
+      void managed.bridge.releaseDetachedRetainedSessions?.().catch((error) => {
+        opts.onError(managed.workspaceId, error);
+      });
+    } catch (error) {
+      opts.onError(managed.workspaceId, error);
+    }
+  }
+  return true;
 }
 
 /**

@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -112,7 +112,7 @@ test('binds a URL to the current session and refreshes the badge @smoke', async 
   await expect(row.getByText('#16865')).toBeVisible();
 });
 
-test('resolves a typed number through the workspace PR list @smoke', async ({
+test('resolves a typed number through the PR resolve route @smoke', async ({
   page,
 }) => {
   const input = await openBindDialog(page, 'Current fixture');
@@ -126,7 +126,7 @@ test('resolves a typed number through the workspace PR list @smoke', async ({
   });
 });
 
-test('asks for the URL when the number is not in the open list @smoke', async ({
+test('asks for the URL when the number cannot be resolved @smoke', async ({
   page,
 }) => {
   const input = await openBindDialog(page, 'Current fixture');

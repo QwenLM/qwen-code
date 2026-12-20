@@ -9,7 +9,7 @@ import type { Config } from '@qwen-code/qwen-code-core';
 import type { PromptArgument } from '@modelcontextprotocol/sdk/types.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
-import * as cliCore from '@qwen-code/qwen-code-core';
+import * as cliCore from '@qwen-code/qwen-code-core/prompts/mcp-prompts.js';
 
 // Define the mock prompt data at a higher scope
 const mockPrompt = {

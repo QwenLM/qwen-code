@@ -14,6 +14,7 @@ import { Storage } from '../config/storage.js';
 import { MANAGED_SESSION_HEADER_SUBTYPE } from '../managed-runtime/managed-session-records.js';
 import {
   resolveSessionScanner,
+  resetSessionScannerCacheForTesting,
   setSessionScannerSpawnForTesting,
   type SessionScannerSpawn,
 } from './session-scanner.js';
@@ -36,6 +37,7 @@ import {
 import { setPersistedTranscriptIndexBodyDecodeHookForTest } from './session-transcript-index-cache.js';
 import {
   buildProjectionUuidBloom,
+  clearTurnProjectionCache,
   decodeProjectionUuidBloom,
   encodeProjectionUuidBloom,
   parsePersistedTurnHookProjection,
@@ -129,6 +131,7 @@ describe('session-transcript-turn-projection', () => {
   afterEach(async () => {
     setPersistedTranscriptIndexBodyDecodeHookForTest(undefined);
     setSessionScannerSpawnForTesting(undefined);
+    resetSessionScannerCacheForTesting();
     vi.unstubAllEnvs();
     resetSessionTranscriptIndexCacheForTest();
     if (prevRuntimeDir === undefined) {
@@ -158,6 +161,79 @@ describe('session-transcript-turn-projection', () => {
       allowPersistedIndexCache: false,
     });
   }
+
+  it('recovers chapter boundaries from a legacy persisted projection with no navigation times', async () => {
+    const first = '2026-12-07T00:00:00.000Z';
+    const second = '2026-12-08T00:00:00.000Z';
+    await writeLines([
+      makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        timestamp: first,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'First' }] },
+      }),
+      makeRecord({
+        uuid: 'u2',
+        parentUuid: 'u1',
+        timestamp: second,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Second' }] },
+      }),
+    ]);
+    const reader = newTrustedReader();
+    await reader.readTurnIndexPage(SESSION_ID);
+    const projectionPath = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    const projection = parsePersistedTurnHookProjection(
+      await fs.readFile(projectionPath, 'utf8'),
+      filePath,
+    );
+    expect(projection?.navigationTurns.map((turn) => turn.timestamp)).toEqual([
+      first,
+      second,
+    ]);
+    await fs.writeFile(
+      projectionPath,
+      serializePersistedTurnHookProjection({
+        ...projection!,
+        navigationTurns: projection!.navigationTurns.map((turn) => ({
+          ...turn,
+          timestamp: undefined,
+        })),
+      }),
+    );
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const modes: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      modes.push(event),
+    );
+
+    const page = await reader.readTurnIndexPage(SESSION_ID, {
+      limit: 1,
+      chapterTimeZone: 'UTC',
+    });
+    expect(modes).toContainEqual(expect.objectContaining({ mode: 'disk_hit' }));
+    expect(page.turns.map((turn) => turn.turnId)).toEqual(['u2']);
+    expect(page.chapters).toMatchObject([
+      {
+        start: 0,
+        endExclusive: 1,
+        firstTurnId: 'u1',
+        startTime: first,
+        closed: true,
+      },
+      {
+        start: 1,
+        endExclusive: 2,
+        firstTurnId: 'u2',
+        startTime: second,
+        closed: false,
+      },
+    ]);
+  });
 
   it('serves turn-index and turn-hooks from .v4.proj.json without hydrating full indexCache and extends append-only across turns, hooks, realtime, scheduled, and turn_result records with exact parity', async () => {
     const prompt1Id = `${SESSION_ID}########1`;
@@ -1028,9 +1104,11 @@ describe('session-transcript-turn-projection', () => {
       2,
     );
 
-    // Five sequential appends on SESSION_ID supersede prior snapshots of the
-    // same file identity, keeping total cached entries at 2 (1 primary + 1 sibling).
+    // Five sequential appends on SESSION_ID bound retention to two snapshots per
+    // file identity (newest + newest shorter, so a backward frozen cursor keeps
+    // its projection), i.e. 3 entries total with the sibling.
     let prev = 's-u0';
+    let frozenCursor: string | undefined;
     for (let i = 1; i <= 5; i++) {
       const uid = `s-u${i}`;
       await appendLines([
@@ -1046,8 +1124,24 @@ describe('session-transcript-turn-projection', () => {
       expect(page.totalTurns).toBe(i + 1);
       expect(
         getSessionTranscriptTurnProjectionCacheStatsForTest().entries,
-      ).toBe(2);
+      ).toBe(3);
+      if (i === 4) frozenCursor = page.snapshot;
     }
+
+    // The snapshot admitted just before the newest one must still serve a frozen
+    // backward page from memory rather than falling back to a full rebuild.
+    expect(frozenCursor).toBeDefined();
+    const frozenEvents: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((e) =>
+      frozenEvents.push(e),
+    );
+    const frozenPage = await reader.readTurnIndexPage(SESSION_ID, {
+      snapshot: frozenCursor,
+      start: 0,
+    });
+    setSessionTranscriptTurnProjectionModeHookForTest(undefined);
+    expect(frozenPage.totalTurns).toBe(5);
+    expect(frozenEvents.map((e) => e.mode)).toEqual(['memory_hit']);
 
     // Sibling session remains warm in turnProjectionCache even if full indexCache
     // had never cached it on a fresh cold-memory read: prove by warming sibling
@@ -1071,7 +1165,7 @@ describe('session-transcript-turn-projection', () => {
     await reader.readTurnIndexPage(SESSION_ID);
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
     expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
-      2,
+      3,
     );
 
     const sibEvents: TurnProjectionModeEvent[] = [];
@@ -1392,9 +1486,17 @@ describe('session-transcript-turn-projection', () => {
     const deltaPayload = `${crashLine1}\n${crashLine2}\n`;
     await appendLines([crashLine1, crashLine2]);
 
+    // Targets that ship no session-scan binary (win32, x64-darwin) never reach
+    // the Rust pass, so the injected crash cannot exercise the accumulator
+    // reset there. Skip this leg explicitly instead of asserting a plain-JS
+    // outcome that would stay green with the reset deleted.
+    if (!hasScanner) return;
+
     vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
     vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1');
+    let spawnCalls = 0;
     setSessionScannerSpawnForTesting((() => {
+      spawnCalls += 1;
       const proc = new EventEmitter() as EventEmitter & {
         stdout: PassThrough;
         stderr: PassThrough;
@@ -1405,10 +1507,33 @@ describe('session-transcript-turn-projection', () => {
       proc.kill = () => true;
       queueMicrotask(() => {
         proc.stdout.write(
-          `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(deltaPayload), endsWithNewline: true })}\n`,
+          `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(deltaPayload), endsWithNewline: true, projection: 'compact-turn-v2' })}\n`,
         );
         proc.stdout.write(
-          `${baseSizeBeforeCrash}\t${Buffer.byteLength(crashLine1)}\t${crashLine1}\n`,
+          `#proj\t${JSON.stringify({
+            version: 1,
+            status: 'ok',
+            startTimeCandidates: [],
+            baseLeaf: 'crash-u1',
+            anchorLeaf: null,
+            anchorDepth: 0,
+            baseReplayLength: 22,
+            replayLength: 22,
+            physicalRecordCount: 22,
+            deltaPhysicalCount: 1,
+            events: [
+              [
+                'u',
+                baseSizeBeforeCrash,
+                Buffer.byteLength(crashLine1),
+                21,
+                21,
+                JSON.parse(crashLine1),
+              ],
+            ],
+            hooks: [],
+            bloom: null,
+          })}\n`,
         );
         proc.stdout.end();
         proc.stderr.end();
@@ -1425,6 +1550,7 @@ describe('session-transcript-turn-projection', () => {
     const recoveredPage = await reader.readTurnIndexPage(SESSION_ID);
     setSessionScannerSpawnForTesting(undefined);
 
+    expect(spawnCalls).toBeGreaterThan(0);
     expect(crashEvents.map((e) => e.mode)).toEqual(['incremental']);
     expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
     clearSessionTranscriptIndexCacheEntriesForTest();
@@ -1509,4 +1635,150 @@ describe('session-transcript-turn-projection', () => {
     );
     expect(afterAppend).toEqual(coldAfter);
   });
+
+  it('bounds per-identity retention for mid-write snapshots with no appendState, keeping the newest and the newest extendable', () => {
+    const identity = { dev: 7, ino: 4242 };
+    const mk = (
+      size: number,
+      extendable: boolean,
+    ): CompactTurnHookProjection => ({
+      filePath,
+      fileIdentity: identity,
+      snapshotSize: size,
+      lastUpdated: new Date(1700000000000 + size).toISOString(),
+      startTime: '2026-12-09T10:00:00.000Z',
+      leafUuid: `leaf-${size}`,
+      sourceReadComplete: true,
+      hasGaps: false,
+      hasManagedHeader: false,
+      replayLength: 1,
+      physicalRecordCount: 1,
+      navigationTurns: [],
+      turnPromptIds: new Set<string>(),
+      hookRecordsByPromptId: new Map(),
+      ...(extendable
+        ? {
+            appendState: {
+              endsWithNewline: true,
+              prefixSha256: 'a'.repeat(64),
+              uuidBloom: {
+                buffer: Buffer.alloc(1024),
+                hashes: 14,
+                count: 1,
+              },
+            },
+          }
+        : {}),
+    });
+
+    // An extendable base at 100, then a non-extendable mid-write read at 150.
+    putCachedTurnProjection(mk(100, true));
+    putCachedTurnProjection(mk(150, false));
+    // Ten further mid-write polls at growing sizes must not accumulate: the
+    // sweep runs even though none of them can extend anything.
+    for (let size = 200; size <= 650; size += 50) {
+      putCachedTurnProjection(mk(size, false));
+    }
+    // Bounded at three: the just-admitted 650, the newest shorter snapshot (600,
+    // for a backward frozen cursor) and the newest extendable one (100).
+    expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
+      3,
+    );
+  });
+
+  it('truncates navigation labels on code-point boundaries, never mid-surrogate', async () => {
+    // The label limit is 160 code points. Astral characters make UTF-16 slicing
+    // and code-point slicing disagree, so these fixtures pin the walk itself
+    // rather than the incidental ASCII case.
+    const cases: Array<{ text: string; expected: string }> = [
+      // Exactly 160 code points (161 UTF-16 units): kept whole.
+      { text: '😀' + 'a'.repeat(159), expected: '😀' + 'a'.repeat(159) },
+      // 161 code points, astral lead: first 159 code points + ellipsis.
+      {
+        text: '😀' + 'a'.repeat(160),
+        expected: '😀' + 'a'.repeat(158) + '…',
+      },
+      // 161 code points whose 160th is astral: cut before it, no lone surrogate.
+      {
+        text: 'a'.repeat(159) + '😀' + 'b',
+        expected: 'a'.repeat(159) + '…',
+      },
+    ];
+
+    for (const [index, { text, expected }] of cases.entries()) {
+      const sid = `dddddddd-dddd-4ddd-8ddd-${String(index).padStart(12, '0')}`;
+      const file = path.join(chatsDir, `${sid}.jsonl`);
+      await fs.writeFile(
+        file,
+        `${makeRecord({
+          uuid: `label-u-${index}`,
+          parentUuid: null,
+          sessionId: sid,
+          type: 'user',
+          message: { role: 'user', parts: [{ text }] },
+        })}\n`,
+        'utf8',
+      );
+      const page = await newTrustedReader().readTurnIndexPage(sid);
+      expect(page.turns[0]?.label).toBe(expected);
+      expect(page.turns[0]?.label).not.toMatch(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/,
+      );
+    }
+  });
+
+  it.skipIf(!resolveSessionScanner())(
+    'keeps the #19341 large-delta dense fallback when no scanner helper resolves',
+    async () => {
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+      await writeLines([
+        makeRecord({
+          uuid: 'u1',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'base prompt' }] },
+        }),
+      ]);
+      const reader = newTrustedReader();
+      const events: TurnProjectionModeEvent[] = [];
+      setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+        events.push(event),
+      );
+      const basePage = await reader.readTurnIndexPage(SESSION_ID);
+      expect(basePage.totalTurns).toBe(1);
+      expect(events.map((event) => event.mode)).toEqual(['compact_cold']);
+      const baseSize = (await fs.stat(filePath)).size;
+
+      // Released x64-darwin / x64-win32 builds ship no scanner binary: the
+      // large-delta rule must still steer a dominating delta to dense rebuild
+      // instead of the memory-holding JS extension path.
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', path.join(tmpDir, 'missing-scanner'));
+      resetSessionScannerCacheForTesting();
+      clearTurnProjectionCache();
+      clearSessionTranscriptIndexCacheEntriesForTest();
+
+      await appendLines(
+        Array.from({ length: 40 }, (_, i) =>
+          makeRecord({
+            uuid: `ld-${i}`,
+            parentUuid: i === 0 ? 'u1' : `ld-${i - 1}`,
+            type: 'assistant',
+            message: { role: 'model', parts: [{ text: 'z'.repeat(1024) }] },
+          }),
+        ),
+      );
+      const deltaBytes = (await fs.stat(filePath)).size - baseSize;
+      expect(deltaBytes).toBeGreaterThan(baseSize * 16);
+      events.length = 0;
+      const page = await reader.readTurnIndexPage(SESSION_ID);
+      expect(events.map((event) => event.mode)).toEqual(['fallback']);
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1073741824');
+      expect(page).toEqual(
+        await newColdOracleReader().readTurnIndexPage(SESSION_ID),
+      );
+    },
+  );
 });

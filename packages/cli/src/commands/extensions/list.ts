@@ -23,8 +23,13 @@ export async function handleList(args: ListArgs = {}) {
     );
     const extensionManager = await getExtensionManager();
     const allExtensions = extensionManager.getAllLoadedExtensions();
+    const diagnostics =
+      extensionManager.getWorkspaceExtensionDiagnostics?.() ?? [];
 
-    if (!allExtensions || allExtensions.length === 0) {
+    if (
+      (!allExtensions || allExtensions.length === 0) &&
+      diagnostics.length === 0
+    ) {
       writeStdoutLine(t('No extensions installed.'));
       return;
     }
@@ -32,11 +37,9 @@ export async function handleList(args: ListArgs = {}) {
     const cwd = process.cwd();
     const extensions = args.all
       ? allExtensions
-      : allExtensions.filter(
-          (extension) => !extension.versionSlot || extension.isActive,
-        );
+      : extensionManager.getLoadedExtensions();
 
-    if (extensions.length === 0) {
+    if (extensions.length === 0 && diagnostics.length === 0) {
       writeStdoutLine(
         t(
           'No extensions active in this workspace. Use --all to see all installed versions.',
@@ -50,25 +53,34 @@ export async function handleList(args: ListArgs = {}) {
         ? await extensionManager.getExtensionStoreSnapshot?.()
         : undefined;
 
-    writeStdoutLine(
-      extensions
-        .map((extension) => {
-          const boundWorkspaces =
-            extension.versionSlot && snapshot
-              ? Object.keys(
-                  snapshot.extensions[extension.id]?.workspaceOverrides ?? {},
-                )
-              : undefined;
-          return extensionToOutputString(
-            extension,
-            extensionManager,
-            cwd,
-            false,
-            boundWorkspaces,
-          );
-        })
-        .join('\n\n'),
-    );
+    if (extensions.length > 0) {
+      writeStdoutLine(
+        extensions
+          .map((extension) => {
+            const boundWorkspaces =
+              extension.versionSlot && snapshot
+                ? Object.keys(
+                    snapshot.extensions[extension.id]?.workspaceOverrides ?? {},
+                  )
+                : undefined;
+            return extensionToOutputString(
+              extension,
+              extensionManager,
+              cwd,
+              false,
+              boundWorkspaces,
+            );
+          })
+          .join('\n\n'),
+      );
+    }
+
+    if (diagnostics.length > 0) {
+      if (extensions.length > 0) writeStdoutLine('');
+      for (const diagnostic of diagnostics) {
+        writeStdoutLine(`! ${diagnostic.message}`);
+      }
+    }
   } catch (error) {
     writeStderrLine(getErrorMessage(error));
     process.exit(1);

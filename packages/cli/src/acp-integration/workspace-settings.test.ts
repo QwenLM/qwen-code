@@ -28,7 +28,7 @@ vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
 const loadSettings = vi.fn();
 const loadSettingsCached = vi.fn();
 const reloadEnvironment = vi.fn();
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: (...args: unknown[]) => loadSettings(...args),
   reloadEnvironment: (...args: unknown[]) => reloadEnvironment(...args),
 }));
@@ -38,6 +38,7 @@ vi.mock('../config/settings-cache.js', () => ({
 
 const {
   canonicalWorkspacePath,
+  isContainedRelative,
   isDaemonOwnWorkspace,
   isSameWorkspaceRoot,
   loadSessionSettings,
@@ -133,7 +134,9 @@ describe('workspace-settings boundary', () => {
     loadSettings.mockClear();
     expect(loadFreshSettingsForWorkspace(root, sub)).toBe(sentinel);
     expect(loadSettings).toHaveBeenCalledTimes(1);
-    expect(loadSettings).toHaveBeenCalledWith(sub);
+    expect(loadSettings).toHaveBeenCalledWith(sub, {
+      preserveInvalidWorkspaceSettings: true,
+    });
 
     loadSettings.mockClear();
     expect(loadFreshSettingsForWorkspace(root, worktree)).toBe(sentinel);
@@ -141,6 +144,7 @@ describe('workspace-settings boundary', () => {
     expect(loadSettings).toHaveBeenCalledWith(worktree, {
       consumeCorruptionEnvVars: true,
       skipLoadEnvironment: true,
+      preserveInvalidWorkspaceSettings: true,
     });
   });
 
@@ -152,7 +156,15 @@ describe('workspace-settings boundary', () => {
     const result = { updatedKeys: ['SENTINEL'], removedKeys: [] };
     reloadEnvironment.mockReturnValueOnce(result);
     expect(reloadWorkspaceEnvironment(root, sub, merged)).toBe(result);
-    expect(reloadEnvironment).toHaveBeenCalledWith(merged, sub);
+    expect(reloadEnvironment).toHaveBeenCalledWith(merged, sub, undefined, {
+      workspaceSettingsEnv: undefined,
+    });
+    const scope = { SENTINEL: '2' };
+    reloadEnvironment.mockReturnValueOnce(result);
+    expect(reloadWorkspaceEnvironment(root, sub, merged, scope)).toBe(result);
+    expect(reloadEnvironment).toHaveBeenLastCalledWith(merged, sub, undefined, {
+      workspaceSettingsEnv: scope,
+    });
 
     reloadEnvironment.mockClear();
     expect(reloadWorkspaceEnvironment(root, worktree, {})).toEqual({
@@ -191,6 +203,20 @@ describe('workspace-settings boundary', () => {
       ).toBe(true);
     },
   );
+
+  it('classifies every escape shape of a relative path', () => {
+    // Inside: the root itself, a plain child, and a child whose NAME starts
+    // with `..` (the shape a bare startsWith('..') misreads).
+    expect(isContainedRelative('')).toBe(true);
+    expect(isContainedRelative('packages')).toBe(true);
+    expect(isContainedRelative(path.join('packages', 'api'))).toBe(true);
+    expect(isContainedRelative('..config')).toBe(true);
+    expect(isContainedRelative('..')).toBe(false);
+    expect(isContainedRelative(path.join('..', 'sibling'))).toBe(false);
+    expect(isContainedRelative(path.join('..', '..config'))).toBe(false);
+    // Windows other-drive: path.relative yields an absolute path.
+    expect(isContainedRelative(path.resolve('elsewhere'))).toBe(false);
+  });
 
   it('keeps a child whose name starts with ".." inside the workspace', () => {
     // `path.relative` spells such a child `..config`, so a bare

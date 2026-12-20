@@ -8,6 +8,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { validateStructuredAutoMemoryDocument } from './scan.js';
 import {
+  AUTO_MEMORY_ARCHIVE_DIRNAME,
   AUTO_MEMORY_INDEX_FILENAME,
   AUTO_MEMORY_PINNED_DIRNAME,
 } from './paths.js';
@@ -31,6 +32,7 @@ type DreamOperation = DedupeOperation | SplitOperation;
 interface DreamOperationsManifest {
   version: 1;
   delete: string[];
+  archive: string[];
   operations: DreamOperation[];
 }
 
@@ -91,18 +93,22 @@ function parseManifest(value: unknown): DreamOperationsManifest {
     throw new Error('Dream operation has an invalid schema.');
   });
 
-  return { version: 1, delete: record['delete'], operations };
+  const archive = record['archive'] === undefined ? [] : record['archive'];
+  if (!isStringArray(archive)) throw new Error('Invalid Dream archive list.');
+  return { version: 1, delete: record['delete'], archive, operations };
 }
 
 function normalizeRelativeMarkdownPath(value: string): string {
   const normalized = value.replaceAll('\\', '/');
   const canonical = path.posix.normalize(normalized);
   const protectedPath = canonical.toLowerCase();
+  const topLevelDir = protectedPath.split('/')[0];
   if (
     normalized.length === 0 ||
     path.posix.isAbsolute(normalized) ||
     normalized.split('/').includes('..') ||
-    protectedPath.split('/')[0] === AUTO_MEMORY_PINNED_DIRNAME.toLowerCase() ||
+    topLevelDir === AUTO_MEMORY_PINNED_DIRNAME.toLowerCase() ||
+    topLevelDir === AUTO_MEMORY_ARCHIVE_DIRNAME.toLowerCase() ||
     path.posix.basename(protectedPath) ===
       AUTO_MEMORY_INDEX_FILENAME.toLowerCase() ||
     !normalized.endsWith('.md')
@@ -162,6 +168,7 @@ export async function applyDreamOperations(
   beforeSnapshot: ReadonlyMap<string, { readonly content: string }>,
   abortSignal?: AbortSignal,
   beforeDelete?: () => Promise<void>,
+  archiveCandidates?: ReadonlySet<string>,
 ): Promise<AppliedDreamOperations> {
   const manifestPath = path.join(memoryRoot, DREAM_OPERATIONS_FILENAME);
   let raw: string;
@@ -176,7 +183,13 @@ export async function applyDreamOperations(
 
   try {
     const manifest = parseManifest(JSON.parse(raw) as unknown);
-    const deletePaths = manifest.delete.map(normalizeRelativeMarkdownPath);
+    const archivePaths = manifest.archive.map(normalizeRelativeMarkdownPath);
+    if (archivePaths.some((key) => !archiveCandidates?.has(key)))
+      throw new Error('Not an eligible archive candidate.');
+    const deletePaths = [
+      ...manifest.delete.map(normalizeRelativeMarkdownPath),
+      ...archivePaths,
+    ];
     if (deletePaths.some((relativePath) => !beforeSnapshot.has(relativePath))) {
       throw new Error(
         'Dream operations can only delete files from the pre-dream snapshot.',
@@ -261,10 +274,106 @@ export async function applyDreamOperations(
       }
     }
 
-    if (resolvedDeletes.length > 0) await beforeDelete?.();
-    for (const { filePath } of resolvedDeletes) {
-      abortSignal?.throwIfAborted();
-      await fs.unlink(filePath);
+    if (archiveCandidates) {
+      for (const { relativePath, filePath } of resolvedDeletes) {
+        if (
+          archivePaths.includes(relativePath) === claimedSources.has(filePath)
+        ) {
+          throw new Error(
+            'User Dream requires either an archive or a validated replacement for each source.',
+          );
+        }
+      }
+    }
+    const backups = new Map<string, string>();
+    let unlinked = 0;
+    try {
+      for (const relative of archivePaths) {
+        abortSignal?.throwIfAborted();
+        const source = await resolveExistingFile(memoryRoot, relative);
+        let dir = await fs.realpath(memoryRoot);
+        const parts = relative.split('/');
+        const name = parts.pop()!;
+        for (const segment of [AUTO_MEMORY_ARCHIVE_DIRNAME, ...parts]) {
+          dir = path.join(dir, segment);
+          await fs
+            .mkdir(dir, { mode: 0o700 })
+            .catch((error: NodeJS.ErrnoException) => {
+              if (error.code !== 'EEXIST') throw error;
+            });
+          if (
+            !(await fs.lstat(dir)).isDirectory() ||
+            (await fs.realpath(dir)) !== dir
+          )
+            throw new Error('Unsafe archive directory');
+        }
+        const original = Buffer.from(beforeSnapshot.get(relative)!.content);
+        if (!(await fs.readFile(source)).equals(original))
+          throw new Error('Archive source changed or is not UTF-8');
+        const copy = async (target: string) => {
+          const destination = path.join(dir, target);
+          await fs.writeFile(destination, original, {
+            flag: 'wx',
+            mode: 0o600,
+            flush: true,
+          });
+          backups.set(relative, destination);
+        };
+        await copy(name).catch(async (error: NodeJS.ErrnoException) => {
+          if (error.code !== 'EEXIST') throw error;
+          await copy(`${name.slice(0, -3)}-${crypto.randomUUID()}.md`);
+        });
+      }
+      if (resolvedDeletes.length > 0) await beforeDelete?.();
+      const realRoot = backups.size > 0 ? await fs.realpath(memoryRoot) : '';
+      for (const { filePath, relativePath } of resolvedDeletes) {
+        const backup = backups.get(relativePath);
+        if (backup) {
+          const original = Buffer.from(
+            beforeSnapshot.get(relativePath)!.content,
+          );
+          if (
+            (await resolveExistingFile(memoryRoot, relativePath)) !==
+              filePath ||
+            !(await fs.readFile(filePath)).equals(original)
+          )
+            throw new Error('Archive source changed during the run');
+          if (
+            (await resolveExistingFile(
+              memoryRoot,
+              path.relative(realRoot, backup).split(path.sep).join('/'),
+            )) !== backup ||
+            !(await fs.readFile(backup)).equals(original)
+          )
+            throw new Error('Archive backup changed during the run');
+        }
+        abortSignal?.throwIfAborted();
+        await fs.unlink(filePath);
+        unlinked += 1;
+      }
+    } catch (error) {
+      if (unlinked === 0) {
+        const sources = new Map(
+          resolvedDeletes.map(({ relativePath, filePath }) => [
+            relativePath,
+            filePath,
+          ]),
+        );
+        await Promise.allSettled(
+          [...backups].map(async ([relative, destination]) => {
+            const source = sources.get(relative);
+            if (
+              source &&
+              (await fs.lstat(source).then(
+                () => true,
+                () => false,
+              ))
+            )
+              await fs.rm(destination, { force: true });
+          }),
+        );
+      }
+      throw error;
     }
 
     return {

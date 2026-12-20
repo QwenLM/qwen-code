@@ -89,7 +89,7 @@ import {
   type HostedApprovalMode,
   type HostedApprovalSettings,
 } from './hosted-tool-approval.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { monitorUnitNameOf } from '@qwen-code/qwen-code-core/managed-runtime/managed-monitor-protocol.js';
 import {
   HOSTED_SKILL_APPROVAL_REFUSAL,
@@ -110,7 +110,7 @@ import {
 } from './hosted-loop-session.js';
 import { HostedCronSession } from './hosted-cron-session.js';
 import * as hostedPlan from './hosted-plan-mode.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import {
   enableManagedExecutionDiagnostics,
   parseManagedExecutionEvidence,
@@ -128,7 +128,6 @@ const broker = vi.hoisted(() => ({
   releaseToolMeasurements: vi.fn(),
   fileHistory: vi.fn(),
   authorizeLifecycle: vi.fn(),
-  workspaceContext: vi.fn(),
   readWorkspaceContext: vi.fn(),
   warm: vi.fn(),
   resolveCapabilities: vi.fn(),
@@ -167,7 +166,6 @@ vi.mock('./hosted-workspace-broker.js', async (importOriginal) => ({
     releaseToolMeasurements = broker.releaseToolMeasurements;
     fileHistory = broker.fileHistory;
     authorizeLifecycle = broker.authorizeLifecycle;
-    workspaceContext = broker.workspaceContext;
     readWorkspaceContext = broker.readWorkspaceContext;
     warm = broker.warm;
     resolveCapabilities = broker.resolveCapabilities;
@@ -345,7 +343,6 @@ beforeEach(async () => {
   });
   harness = createManagedHarnessHandle(session);
   await harness.ensureRunnable();
-  broker.workspaceContext.mockResolvedValue([]);
   broker.readWorkspaceContext.mockResolvedValue({
     cwdRelative: '.',
     contextRevision: '1',
@@ -4170,7 +4167,6 @@ it.each([false, true])(
       promptId: 'prompt',
       declarations: vi.fn().mockResolvedValue(declarations),
       executeNative: vi.fn().mockResolvedValue([]),
-      context: { read: () => 'context already loaded' },
       residentWorkspace: false,
     };
     const resumed = Reflect.apply(
@@ -5034,238 +5030,6 @@ it('truncates an oversized glob result to a fitting prefix with a narrowing hint
   expect(broker.release).toHaveBeenCalledOnce();
 });
 
-function contextSlot() {
-  return {
-    value: undefined as string | undefined,
-    read() {
-      return this.value;
-    },
-    write(context: string) {
-      this.value = context;
-    },
-    invalidate() {
-      this.value = undefined;
-    },
-  };
-}
-
-function turnWithContext(
-  slot: ReturnType<typeof contextSlot>,
-  prompt = 'prompt',
-) {
-  return new HostedWorkspaceToolTurn(
-    { baseUrl: 'http://127.0.0.1:1', token: 'test' },
-    session,
-    harness,
-    prompt,
-    commit,
-    messageFitsInline,
-    undefined,
-    undefined,
-    undefined,
-    { context: slot },
-  );
-}
-
-it('assembles two instruction files as two sections, separated and in order', async () => {
-  // Both files non-blank is the ordinary Workspace shape, and the only one
-  // where the section separator and the prompt order are observable at all:
-  // a single section makes `.join()` a no-op.
-  const slot = contextSlot();
-  broker.workspaceContext.mockResolvedValue([
-    { name: 'QWEN.md', text: '# Project Rules\n' },
-    { name: 'AGENTS.md', text: 'never touch prod' },
-  ]);
-  turn = turnWithContext(slot);
-  await turn.execute(
-    [calls[0]],
-    [parts[0]],
-    'model',
-    new AbortController().signal,
-  );
-  expect(slot.value).toBe(
-    '--- Context from: QWEN.md ---\n# Project Rules\n--- End of Context from: QWEN.md ---\n\n--- Context from: AGENTS.md ---\nnever touch prod\n--- End of Context from: AGENTS.md ---',
-  );
-  await turn.consumeResults();
-  await turn.finish();
-});
-
-it('reads Workspace instructions once, outside the execution ledger', async () => {
-  const slot = contextSlot();
-  broker.workspaceContext.mockResolvedValue([
-    { name: 'QWEN.md', text: '# Project Rules\nAlways test.\n' },
-    { name: 'AGENTS.md', text: '   ' },
-  ]);
-  turn = turnWithContext(slot);
-  await turn.execute(
-    [calls[0]],
-    [parts[0]],
-    'model',
-    new AbortController().signal,
-  );
-  expect(slot.value).toBe(
-    '--- Context from: QWEN.md ---\n# Project Rules\nAlways test.\n--- End of Context from: QWEN.md ---',
-  );
-  expect(broker.workspaceContext).toHaveBeenCalledOnce();
-  // The context read reserves no execution: only the model's call does.
-  expect(broker.prepare).toHaveBeenCalledOnce();
-  expect(broker.execute).toHaveBeenCalledOnce();
-  await turn.consumeResults();
-  await turn.finish();
-
-  const second = turnWithContext(slot, 'prompt-2');
-  await second.execute(
-    [{ ...calls[0], callId: 'call-next' }],
-    [
-      {
-        functionCall: {
-          id: 'call-next',
-          name: 'read_file',
-          args: { file_path: 'file.txt' },
-        },
-      },
-    ],
-    'model',
-    new AbortController().signal,
-  );
-  await second.consumeResults();
-  await second.finish();
-  // The fetched context is reused: no further context reads.
-  expect(broker.workspaceContext).toHaveBeenCalledOnce();
-});
-
-it('latches an empty context when the Workspace has no instruction files', async () => {
-  const slot = contextSlot();
-  turn = turnWithContext(slot);
-  await turn.execute(
-    [calls[0]],
-    [parts[0]],
-    'model',
-    new AbortController().signal,
-  );
-  expect(slot.read()).toBe('');
-  await turn.consumeResults();
-  await turn.finish();
-});
-
-it('populates the context slot on a recovery acquisition with an empty attachment', async () => {
-  // A takeover builds a fresh attachment whose slot is undefined: the
-  // recovery acquire must read under the latch alone, or the recovered turn
-  // drives the model with no project instructions.
-  const slot = contextSlot();
-  broker.workspaceContext.mockResolvedValue([
-    { name: 'AGENTS.md', text: 'never touch prod' },
-  ]);
-  turn = turnWithContext(slot);
-  await turn.resumeCommittedResults(new AbortController().signal);
-  expect(slot.value).toBe(
-    '--- Context from: AGENTS.md ---\nnever touch prod\n--- End of Context from: AGENTS.md ---',
-  );
-  expect(broker.workspaceContext).toHaveBeenCalledOnce();
-  await turn.finish();
-});
-
-it('does not latch the context slot when the turn is aborted during the read', async () => {
-  // Writing `''` after an abort would pin "no Workspace context" for the
-  // Session's whole attached life — the retry gate reads `undefined` as
-  // "not fetched yet", so the slot must stay undefined.
-  const slot = contextSlot();
-  const controller = new AbortController();
-  broker.workspaceContext.mockImplementation(async () => {
-    controller.abort();
-    return [];
-  });
-  turn = turnWithContext(slot);
-  await turn
-    .execute([calls[0]], [parts[0]], 'model', controller.signal)
-    .catch(() => undefined);
-  await turn.finish().catch(() => undefined);
-  expect(broker.workspaceContext).toHaveBeenCalledOnce();
-  expect(slot.read()).toBeUndefined();
-});
-
-it('cancels a turn without waiting for a stalled Workspace context read', async () => {
-  const slot = contextSlot();
-  const write = vi.spyOn(slot, 'write');
-  const controller = new AbortController();
-  const reason = new Error('cancelled during Workspace context read');
-  broker.workspaceContext.mockImplementation(() => new Promise(() => {}));
-  turn = turnWithContext(slot);
-  const settled = vi.fn();
-  const outcome = turn
-    .execute([calls[0]], [parts[0]], 'model', controller.signal)
-    .catch((cause: unknown) => cause);
-  void outcome.then(settled);
-  await vi.waitFor(() =>
-    expect(broker.workspaceContext).toHaveBeenCalledOnce(),
-  );
-  controller.abort(reason);
-  await vi.waitFor(() => expect(settled).toHaveBeenCalledOnce(), {
-    timeout: 1_000,
-  });
-  expect(await outcome).toBe(reason);
-  expect(broker.prepare).not.toHaveBeenCalled();
-  expect(broker.execute).not.toHaveBeenCalled();
-  expect(write).not.toHaveBeenCalled();
-  expect(slot.read()).toBeUndefined();
-  await turn.finish();
-  expect(broker.release).toHaveBeenCalledOnce();
-});
-
-it.each([
-  ['QWEN.md', true],
-  ['AGENTS.md', true],
-  ['docs/QWEN.md', false],
-  ['file.txt', false],
-] as const)(
-  'an edit of %s invalidates the cached Workspace context: %s',
-  async (file, stale) => {
-    const slot = contextSlot();
-    slot.value = 'cached rules';
-    turn = turnWithContext(slot);
-    const call = { ...calls[1], args: { ...calls[1].args, file_path: file } };
-    await turn.execute(
-      [call],
-      [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
-      'model',
-      new AbortController().signal,
-    );
-    await turn.consumeResults();
-    await turn.finish();
-    // Only the Session-root instruction files are read, so only they stale it.
-    expect(slot.value).toBe(stale ? undefined : 'cached rules');
-    // The slot already held text, so this turn did not read again.
-    expect(broker.workspaceContext).not.toHaveBeenCalled();
-  },
-);
-
-it('never blocks a turn when the Workspace context read fails', async () => {
-  const log = vi
-    .spyOn(stdio, 'writeStderrLineSafe')
-    .mockImplementation(() => {});
-  const slot = contextSlot();
-  broker.workspaceContext.mockRejectedValue(new Error('Broker transport down'));
-  turn = turnWithContext(slot);
-  const responses = await turn.execute(
-    [calls[0]],
-    [parts[0]],
-    'model',
-    new AbortController().signal,
-  );
-  expect(responses[0].functionResponse?.response).toMatchObject({
-    output: 'original result',
-  });
-  expect(slot.value).toBeUndefined();
-  // The stderr line is the only signal of Broker/worker skew (design doc,
-  // Deployment and rollout).
-  expect(log).toHaveBeenCalledWith(
-    expect.stringContaining('Hosted Workspace context read failed'),
-  );
-  // Nothing was reserved, so nothing needs cancelling.
-  expect(broker.cancel).not.toHaveBeenCalled();
-  await turn.consumeResults();
-  await turn.finish();
-});
 it.each([
   ['file-first', false],
   ['file-last-with-shell', true],
@@ -5987,9 +5751,6 @@ it.each(['refresh', 'warmup'] as const)(
 );
 
 it('keeps native file tools in the MCP profile on their existing shared runtime', async () => {
-  // MCP turns are outside the Workspace-context slice: a slot handed to one
-  // must never trigger the read.
-  const slot = contextSlot();
   const mcp = {
     broker: { ...broker, runtimeSessionId: 'mcp:session' },
     ensureReady: async () => undefined,
@@ -6009,7 +5770,6 @@ it('keeps native file tools in the MCP profile on their existing shared runtime'
     undefined,
     {
       mcp: mcp as unknown as import('./hosted-mcp-session.js').HostedMcpSession,
-      context: slot,
     },
   );
   await mcpTurn.execute(calls, parts, 'model', new AbortController().signal);
@@ -6018,12 +5778,9 @@ it('keeps native file tools in the MCP profile on their existing shared runtime'
   expect(broker.execute).toHaveBeenCalledTimes(2);
   expect(broker.fileHistory).not.toHaveBeenCalled();
   expect(broker.release).not.toHaveBeenCalled();
-  expect(broker.workspaceContext).not.toHaveBeenCalled();
-  expect(slot.value).toBeUndefined();
 });
 
 it('backs up ordinary file tools on the shared Shell and MCP owner without releasing it at Turn completion', async () => {
-  const slot = contextSlot();
   const mcp = {
     broker: { ...broker, runtimeSessionId: 'mcp:session' },
     ensureReady: async () => undefined,
@@ -6044,7 +5801,6 @@ it('backs up ordinary file tools on the shared Shell and MCP owner without relea
     {
       mcp: mcp as unknown as import('./hosted-mcp-session.js').HostedMcpSession,
       profile: 'hosted-workspace-shell/1',
-      context: slot,
     },
   );
   const declarations = await combined.declarations(
@@ -6073,7 +5829,6 @@ it('backs up ordinary file tools on the shared Shell and MCP owner without relea
     pendingUndo: null,
   });
   expect(broker.release).not.toHaveBeenCalled();
-  expect(broker.workspaceContext).toHaveBeenCalledOnce();
 });
 
 it('executes against the declarations actually advertised before a catalog replacement', async () => {
@@ -7233,24 +6988,54 @@ it('commits only refusals when every asked call is denied', async () => {
   expect(broker.release).toHaveBeenCalledOnce();
 });
 
-it.each(['allow', 'deny'])(
-  'honors %s approval for an MCP call while retaining its shared owner',
-  async (optionId) => {
+it.each([
+  { optionId: 'allow', packageChild: false },
+  { optionId: 'deny', packageChild: false },
+  { optionId: 'allow', packageChild: true },
+])(
+  'honors $optionId for an MCP call with packageChild=$packageChild',
+  async ({ optionId, packageChild }) => {
+    const alias = `mcp_${'a'.repeat(32)}`;
+    const ref = await session.resources.publish(
+      'managed-mcp-catalog',
+      Buffer.from('{}'),
+    );
+    const grant = {
+      serverName: 'demo',
+      operationName: 'echo',
+      configurationId: 'configuration',
+      definitionDigest: 'a'.repeat(64),
+      inputSchemaDigest: 'b'.repeat(64),
+      catalogRef: ref,
+    };
     const input = {
       toolName: 'managed_mcp_call',
-      input: { pinned: 'original' },
+      input: {
+        serverId: 'review:demo',
+        serverRevision: 1,
+        catalogRevision: 1,
+        connectionGeneration: 1,
+        request: {
+          kind: 'tool_call',
+          name: 'echo',
+          arguments: { text: 'hello' },
+        },
+      },
     };
     let expiresAt = 1;
+    const invocationGrant = () => ({
+      expiresAt,
+      resourceScope: { recordRef: ref },
+    });
     const mcp = {
       broker,
       ensureReady: async () => undefined,
       refresh: async () => undefined,
-      tools: () => [
-        { name: 'mcp_echo', parametersJsonSchema: { type: 'object' } },
-      ],
+      tools: () => [{ name: alias, parametersJsonSchema: { type: 'object' } }],
+      packageTool: () => ({ alias, configurationRefDigest: ref.digest, grant }),
       toolInput: () => ({
         ...input,
-        input: { ...input.input, grant: { expiresAt } },
+        input: { ...input.input, grant: invocationGrant() },
       }),
     };
     turn = new HostedWorkspaceToolTurn(
@@ -7265,9 +7050,34 @@ it.each(['allow', 'deny'])(
       { settings: { mode: 'default', timeoutMs: 60_000 }, waiters },
       {
         mcp: mcp as unknown as import('./hosted-mcp-session.js').HostedMcpSession,
+        ...(packageChild
+          ? {
+              childDepth: 1,
+              allowedToolNames: [],
+              extensionChild: {
+                configRevision: 1,
+                agentName: 'reviewer',
+                toolNames: [],
+                mcpGrants: [grant],
+                pin: {
+                  extensionId: 'review',
+                  packageRevision: 1,
+                  packageDigest: 'c'.repeat(64),
+                },
+                bundleRef: await session.resources.publish(
+                  'managed-extension-config-bundle',
+                  Buffer.from('{}'),
+                ),
+                contributionsRef: await session.resources.publish(
+                  'managed-extension-contributions',
+                  Buffer.from('{}'),
+                ),
+              },
+            }
+          : {}),
       },
     );
-    const call = { ...calls[0], name: 'mcp_echo', args: { text: 'hello' } };
+    const call = { ...calls[0], name: alias, args: { text: 'hello' } };
     const running = turn.execute(
       [call],
       [{ functionCall: { id: call.callId, name: call.name, args: call.args } }],
@@ -7285,8 +7095,10 @@ it.each(['allow', 'deny'])(
       ).toString(),
     );
     expect(options.v).toBe(3);
-    expect(options).not.toHaveProperty('inputRef');
+    expect(options.toolName).toBe(alias);
     const approvedRef = (await checkpoint()).approval!.invocationRef!;
+    if (packageChild) expect(options.inputRef).toEqual(approvedRef);
+    else expect(options).not.toHaveProperty('inputRef');
     const approved = (await session.resources.read(approvedRef)).toString();
     expiresAt = 2;
     await resolveHostedAction(session, waiters, requestId, answer(optionId));
@@ -7297,7 +7109,7 @@ it.each(['allow', 'deny'])(
       const payload = broker.execute.mock.calls[0][1];
       expect(JSON.parse(payload)).toEqual({
         ...input,
-        input: { ...input.input, grant: { expiresAt: 2 } },
+        input: { ...input.input, grant: invocationGrant() },
       });
       expect(broker.prepare.mock.calls[0][1]).toBe(
         `sha256:${createHash('sha256').update(payload).digest('hex')}`,
@@ -8772,14 +8584,14 @@ it.each<{
                     hookId: eventName,
                     eventName,
                     matcher:
-                      bothEvents || unstartedSibling || cancelledSizePlan
+                      bothEvents || unstartedSibling
                         ? undefined
                         : 'run_shell_command',
                     sequential: bounded ?? false,
                     async: false,
                     failClosed: true,
                     onceKey: null,
-                    config: { type: 'command' as const },
+                    config: { type: 'command' as 'command' | 'function' },
                   };
                   if (bounded && event === HookEventName.PermissionRequest)
                     return [{ ...hook, hookId: `${eventName}:metadata` }, hook];
@@ -8896,13 +8708,19 @@ it.each<{
       },
       hookControl,
     } as unknown as HostedWorkspaceBroker;
-    const makeHooks = () =>
-      new HostedHookSession(
+    const makeHooks = () => {
+      const created = new HostedHookSession(
         { baseUrl: 'http://127.0.0.1:1', token: 'test' },
         session,
         pin,
         hookBroker,
       );
+      if (cancelledSizePlan)
+        created.setMessagesProvider(() => [
+          { text: 'x'.repeat(8 * 1024 * 1024 + 1) },
+        ]);
+      return created;
+    };
     const approval = {
       mode:
         event === HookEventName.PermissionRequest ||
@@ -8920,15 +8738,7 @@ it.each<{
     };
     const batch = denySibling
       ? [{ ...shellCall, callId: 'denied-sibling' }, shellCall]
-      : [
-          shellCall,
-          cancelledSizePlan
-            ? {
-                ...calls[1],
-                args: { ...calls[1].args, new_string: 'x'.repeat(60 * 1024) },
-              }
-            : calls[1],
-        ];
+      : [shellCall, calls[1]];
     if (unstartedSibling || cancelledSizePlan) {
       await hooks.ensureReady();
       const sibling = batch[1];
@@ -10310,6 +10120,8 @@ it.each([false, true])(
       ]);
       expect(seenExecuteInputs[0].input['tool_response']).toEqual({
         output: skills.response({ skill: 'large-skill' }),
+        llmContent: skills.response({ skill: 'large-skill' }),
+        returnDisplay: '',
       });
       expect(
         (
@@ -10431,12 +10243,26 @@ it.each([
         hooks.setMessagesProvider(() => [{ text: 'x'.repeat(snapshotBytes) }]);
       return hooks;
     };
+    const batchCalls = snapshotBytes
+      ? calls
+      : Array.from({ length: 19 }, (_, index) => ({
+          ...calls[index % calls.length],
+          callId: `call-${index + 1}`,
+        }));
+    const batchParts: Part[] = batchCalls.map((call) => ({
+      functionCall: { id: call.callId, name: call.name, args: call.args },
+    }));
     broker.execute.mockResolvedValue({
       executionStatus: 'success',
-      responseParts: [{ text: 'x'.repeat(snapshotBytes ? 1024 : 36 * 1024) }],
+      responseParts: [{ text: 'x'.repeat(snapshotBytes ? 1024 : 58 * 1024) }],
     });
     turn = createTurn(false, { mode: 'yolo' }, createHooks());
-    await turn.execute(calls, parts, 'model', new AbortController().signal);
+    await turn.execute(
+      batchCalls,
+      batchParts,
+      'model',
+      new AbortController().signal,
+    );
     const expectStopped = snapshotBytes > 0;
     if (expectStopped) expect(turn.hookStopReason).toContain('60 KiB');
     else expect(turn.hookStopReason).toBeUndefined();
@@ -10479,17 +10305,18 @@ it.each([
     ).toEqual(responses);
     if (expectStopped) expect(restored.hookStopReason).toContain('60 KiB');
     else expect(restored.hookStopReason).toBeUndefined();
-    expect(saved.tools!.items).toEqual([
-      expect.objectContaining({ state: 'settled', consumed: false }),
-      expect.objectContaining({ state: 'settled', consumed: false }),
-    ]);
+    expect(saved.tools!.items).toEqual(
+      batchCalls.map(() =>
+        expect.objectContaining({ state: 'settled', consumed: false }),
+      ),
+    );
     await restored.finish();
     expect((await checkpoint()).continuation.phase).toBe(
       expectStopped ? 'turn_settled' : 'results_ready',
     );
     expect((await checkpoint()).tools!.items).toEqual(saved.tools!.items);
     expect(await session.sink.project()).toEqual(history);
-    expect(broker.execute).toHaveBeenCalledTimes(2);
+    expect(broker.execute).toHaveBeenCalledTimes(batchCalls.length);
     expect(control.mock.calls.map(([operation]) => operation.kind)).toEqual(
       !expectStopped && matchingHook
         ? ['hook-catalog', 'hook-execute']

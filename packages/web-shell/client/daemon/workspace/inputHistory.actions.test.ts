@@ -140,4 +140,101 @@ describe('input history workspace actions', () => {
       }),
     ).rejects.toThrow(/not trusted/);
   });
+
+  it('parses metadata items on GET and sends PATCH/DELETE to primary and workspace-qualified routes', async () => {
+    fetchMock
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          kind: 'prompt',
+          entries: ['check ci'],
+          items: [
+            {
+              text: 'check ci',
+              count: 4,
+              lastUsedAt: 1000,
+              pinned: true,
+              pinnedAt: 900,
+            },
+          ],
+          revision: 'rev-meta',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          kind: 'prompt',
+          entries: ['check ci'],
+          items: [{ text: 'check ci', count: 4, lastUsedAt: 1000 }],
+          revision: 'rev-unpinned',
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          kind: 'prompt',
+          entries: [],
+          items: [],
+          revision: 'rev-deleted',
+        }),
+      });
+
+    const actions = makeActions('tok');
+    expect(await actions.loadInputHistory({ kind: 'prompt' })).toEqual({
+      notModified: false,
+      kind: 'prompt',
+      entries: ['check ci'],
+      items: [
+        {
+          text: 'check ci',
+          count: 4,
+          lastUsedAt: 1000,
+          pinned: true,
+          pinnedAt: 900,
+        },
+      ],
+      revision: 'rev-meta',
+    });
+
+    expect(
+      await actions.setInputHistoryPinned!({
+        entry: 'check ci',
+        pinned: false,
+        workspaceId: 'ws/2',
+      }),
+    ).toEqual({
+      kind: 'prompt',
+      entries: ['check ci'],
+      items: [{ text: 'check ci', count: 4, lastUsedAt: 1000 }],
+      revision: 'rev-unpinned',
+    });
+
+    expect(
+      await actions.deleteInputHistoryEntry!({
+        entry: 'check ci',
+      }),
+    ).toEqual({
+      kind: 'prompt',
+      entries: [],
+      items: [],
+      revision: 'rev-deleted',
+    });
+
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      '/workspaces/ws%2F2/input-history',
+    );
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe('PATCH');
+    expect(
+      JSON.parse((fetchMock.mock.calls[1]?.[1] as RequestInit).body as string),
+    ).toEqual({ kind: 'prompt', entry: 'check ci', pinned: false });
+
+    expect(fetchMock.mock.calls[2]?.[0]).toBe('/workspace/input-history');
+    expect((fetchMock.mock.calls[2]?.[1] as RequestInit).method).toBe('DELETE');
+    expect(
+      JSON.parse((fetchMock.mock.calls[2]?.[1] as RequestInit).body as string),
+    ).toEqual({ kind: 'prompt', entry: 'check ci' });
+  });
 });

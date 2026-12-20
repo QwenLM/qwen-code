@@ -33,6 +33,13 @@ export const RU_REMAINDER: Record<
   string | ((vars?: Record<string, string | number>) => string)
 > = {
   ...ACTIVITY_MESSAGES_RU,
+  'runningCommands.history.succeeded': (v) => `Успешно: ${v?.count}`,
+  'runningCommands.history.failed': (v) => `Ошибок: ${v?.count}`,
+  'runningCommands.history.cancelled': (v) => `Отменено: ${v?.count}`,
+  'runningCommands.history.unknown': (v) => `Неизвестно: ${v?.count}`,
+  'runningCommands.history.first': 'Перейти к первой команде с ошибкой',
+  'runningCommands.history.poll': (v) =>
+    `Ожиданий: ${v?.waits} · Проверок: ${v?.checks}`,
   ...CHANNEL_EVENTS_MESSAGES_RU,
   ...MANAGED_EXTENSION_MESSAGES_RU,
   ...githubBoundActionOptionDescriptions({
@@ -91,7 +98,7 @@ export const RU_REMAINDER: Record<
   'hooks.status.success': 'Успешно',
   'hooks.status.blocked': 'Заблокировано',
   'hooks.status.error': 'Ошибка',
-  'hooks.status.timeout': 'Таймаут',
+  'hooks.status.timeout': 'Тайм-аут',
   'hooks.status.cancelled': 'Отменено',
   'hooks.source.system': 'Система',
   'hooks.source.user': 'Пользователь',

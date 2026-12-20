@@ -6,14 +6,16 @@
 
 import type { CommandModule } from 'yargs';
 
+import type { ExtensionScope } from '@qwen-code/qwen-code-core';
 import {
   ExtensionManager,
   isExtensionCommittedWithWarningsError,
-  parseInstallSource,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
+import {
   resolveExtensionTelemetryProxy,
   resolveUsageStatisticsEnabled,
-  type ExtensionScope,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/config.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
@@ -33,6 +35,7 @@ interface InstallArgs {
   consent?: boolean;
   registry?: string;
   scope?: string;
+  localOnly?: boolean;
 }
 
 // "workspace" is accepted as an alias of "project" to match enable/disable.
@@ -121,7 +124,12 @@ export async function handleInstall(args: InstallArgs) {
       workspaceDir,
       undefined,
       scope === 'project'
-        ? { scope: 'workspace', workspacePath: workspaceDir, versioned: true }
+        ? {
+            scope: 'workspace',
+            workspacePath: workspaceDir,
+            versioned: true,
+            declarationOwned: !args.localOnly,
+          }
         : { scope: 'user' },
     );
     if (args.scope && scope === 'user') {
@@ -206,6 +214,13 @@ export const installCommand: CommandModule = {
         type: 'string',
         choices: ['user', 'project', 'workspace'],
       })
+      .option('local-only', {
+        describe: t(
+          'Keep a workspace-scoped install host-local in state.json instead of writing .qwen/extensions.json.',
+        ),
+        type: 'boolean',
+        default: false,
+      })
       .check((argv) => {
         if (!argv.source) {
           throw new Error(t('The source argument must be provided.'));
@@ -221,6 +236,7 @@ export const installCommand: CommandModule = {
       consent: argv['consent'] as boolean | undefined,
       registry: argv['registry'] as string | undefined,
       scope: argv['scope'] as string | undefined,
+      localOnly: argv['local-only'] as boolean | undefined,
     });
   },
 };

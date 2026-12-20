@@ -22,7 +22,9 @@ import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.AgentDefinitionCompiler;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -82,6 +84,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private final ManagedAgentDefinitionStore definitions;
     @Autowired
     private ManagedSessionSkills sessionSkills;
+    @Autowired(required = false)
+    private ManagedSessionInstructions sessionInstructions;
     private final ManagedSessionStore resources;
     @Autowired
     private ObjectMapper extensionJson;
@@ -120,6 +124,10 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     public void configureSessionSkills(ManagedSessionSkills skills) {
         this.sessionSkills = skills;
+    }
+
+    public void configureSessionInstructions(ManagedSessionInstructions instructions) {
+        this.sessionInstructions = instructions;
     }
 
     <T> T withPlacement(PoolCall call, Supplier<T> action) {
@@ -522,10 +530,13 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         AttachmentKey key = attachmentKey(operation.tenantId(), operation.sessionId());
         HarnessSessionRef ref = attachments.get(key);
         if (ref == null) {
-            AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session);
+            var childContext = new PublicChildContext(session);
+            AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session, childContext);
+            boolean externalChildren = externalPackageChildren(session, childContext);
             ref = client().loadSession(new LoadHarnessSession(session.sessionId(), managedSessionStore(session),
                     false, toolProfile(session), false, false,
-                    WorkspaceToolProfiles.isPublicShell(toolProfile(session)) && !publicChildLaunchAvailable(session))
+                    suppressChildAgents(session, externalChildren, childContext))
+                    .withExternalPackageChildren(externalChildren)
                     .withHarnessPlacement(placementDescriptor(session))
                     .withAgentDefinition(agentDefinition(session, false, compiled))
                     .withModelConfigDigest(modelConfigDigest(session))
@@ -535,8 +546,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     .withMcpServers(mcpServers(session, compiled))
                     .withHookCatalog(hookCatalog(compiled))
                     .withPublicChildAgentsVersion(session.publicChildAgentsVersion())
-                    .withPublicChildModelRoute(publicChildModelRoute(session))
-                    .withPublicChildExtensionAgent(publicChildExtensionAgent(session))
+                    .withPublicChildModelRoute(publicChildModelRoute(session, childContext))
+                    .withPublicChildExtensionAgent(publicChildExtensionAgent(session, externalChildren, childContext))
                     .withForegroundOnly(foregroundOnly(session))
                     .withChildWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session), childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session))
                     .forLifecycle(operation.operationId(), operation.claimGeneration(), operation.lifecycleProtocolVersion() == 2 ? 2 : 1));
@@ -673,7 +684,10 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
      */
     boolean serves(String tenantId, String sessionId, LifecycleClaim lifecycle) {
         SessionRecord session = sessions.requireSession(tenantId, sessionId);
+        var childContext = new PublicChildContext(session);
         if (session.publicChildAgentsVersion() == 1 && !supportsPublicChildAgents()
+                || session.publicChildAgentsVersion() == 1 && childContext.externalPackageAdmitted()
+                        && !supportsExternalPackageChildAgents()
                 || session.modelConfigDigest() != null && !supportsModelConfiguration()
                 || session.memoryStoreId() != null && !supportsPersonalMemory()
                 || sessionSkills != null
@@ -682,7 +696,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             return false;
         }
         try {
-            mcpServers(session, compiledDefinition(session));
+            mcpServers(session, compiledDefinition(session, childContext));
             if (lifecycle == null) {
                 requireApprovalSelectionSupport(session);
                 return true;
@@ -850,6 +864,17 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             // too; the capability negotiation, not the deployment shape, gates.
             return feature(HarnessFeature.PUBLIC_CHILD_AGENTS)
                     && supportsLifecycle(WorkspaceToolProfiles.SHELL);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean supportsExternalPackageChildAgents() {
+        try {
+            var capabilities = client().capabilities();
+            return HarnessFeature.EXTERNAL_PACKAGE_CHILDREN.in(capabilities.getFeatures())
+                    && capabilities.getLifecycleV2Profiles().contains(WorkspaceToolProfiles.SHELL);
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -1231,7 +1256,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             String promptId,
             List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
         SessionRecord session = requireReadyForNewWork(tenantId, sessionId, false);
-        HarnessSessionRef ref = attachment(tenantId, sessionId, true);
+        HarnessSessionRef ref = checkedAttachment(tenantId, sessionId, true);
         SubmitHarnessTurn.Builder builder = SubmitHarnessTurn.builder()
                 .session(ref)
                 .promptId(promptId)
@@ -1667,12 +1692,15 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             }
             workspaceExecution.authorizeCommittedStop(session);
         }
-        AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session);
+        var childContext = new PublicChildContext(session);
+        AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session, childContext);
+        boolean externalChildren = externalPackageChildren(session, childContext);
         LoadHarnessSession load = new LoadHarnessSession(session.sessionId(),
                         managedSessionStore(session),
                         session.harnessBootId() != null, toolProfile(session),
                         false, false,
-                        WorkspaceToolProfiles.isPublicShell(toolProfile(session)) && !publicChildLaunchAvailable(session))
+                        suppressChildAgents(session, externalChildren, childContext))
+                        .withExternalPackageChildren(externalChildren)
                         .withHarnessPlacement(placementDescriptor(session))
                         .withAgentDefinition(agentDefinition(session, false, compiled))
                         .withModelConfigDigest(modelConfigDigest(session))
@@ -1682,8 +1710,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                         .withMcpServers(mcpServers(session, compiled))
                         .withHookCatalog(hookCatalog(compiled))
                         .withPublicChildAgentsVersion(session.publicChildAgentsVersion())
-                        .withPublicChildModelRoute(publicChildModelRoute(session))
-                    .withPublicChildExtensionAgent(publicChildExtensionAgent(session))
+                        .withPublicChildModelRoute(publicChildModelRoute(session, childContext))
+                        .withPublicChildExtensionAgent(publicChildExtensionAgent(session, externalChildren, childContext))
                         .withForegroundOnly(foregroundOnly(session))
                         .withChildWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session), childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session));
         HarnessSessionRef attached = client().loadSession(
@@ -1909,6 +1937,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private HarnessSessionRef attachment(String tenantId, String sessionId, boolean newWork) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        return checkedAttachment(tenantId, sessionId, newWork);
+    }
+
+    /** For a caller that has just read the Session and checked its Shell approval. */
+    private HarnessSessionRef checkedAttachment(String tenantId, String sessionId, boolean newWork) {
         AttachmentKey key = attachmentKey(tenantId, sessionId);
         HarnessSessionRef attachment = attachments.get(key);
         if (attachment == null || newWork && attachment.isRecoveryCleanupOnly()) {
@@ -1976,6 +2009,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         requireApprovalSelectionSupport(session);
         try {
             String profile = toolProfile(session);
+            var childContext = new PublicChildContext(session);
+            boolean externalChildren = externalPackageChildren(session, childContext);
             CreateHarnessSession.Builder builder =
                     CreateHarnessSession.builder()
                             .harnessSessionId(session.sessionId())
@@ -1992,11 +2027,14 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                                                             session.sessionId())))
                             .approvalTimeoutMs(properties.getApprovalTimeout().toMillis())
                             .toolProfile(profile)
+                            .externalPackageChildren(externalChildren)
                             .foregroundOnly(foregroundOnly(session))
                             .childWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session))
                             .childSnapshots(childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session));
-            builder.publicChildAgentsVersion(session.publicChildAgentsVersion()).publicChildModelRoute(publicChildModelRoute(session)).publicChildExtensionAgent(publicChildExtensionAgent(session));
-            if (WorkspaceToolProfiles.isPublicShell(profile) && !publicChildLaunchAvailable(session)) {
+            builder.publicChildAgentsVersion(session.publicChildAgentsVersion())
+                    .publicChildModelRoute(publicChildModelRoute(session, childContext))
+                    .publicChildExtensionAgent(publicChildExtensionAgent(session, externalChildren, childContext));
+            if (suppressChildAgents(session, externalChildren, childContext)) {
                 builder.suppressChildAgents();
             }
             if (toolPublication.isEnabled()
@@ -2010,7 +2048,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             if (store != null) {
                 builder.managedSessionStore(store);
             }
-            AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session);
+            AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session, childContext);
             List<Map<String, Object>> mcp = mcpServers(session, compiled);
             if (mcp != null) {
                 builder.mcpServers(mcp);
@@ -2024,6 +2062,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 builder.agentDefinition(definition);
             }
             builder.sessionSkillsRef(sessionSkillsRef(session, true)).initialSelection(initialSelection(session));
+            if (sessionInstructions != null && sessionStore.isEnabled() && feature(HarnessFeature.MANAGED_INSTRUCTIONS)) {
+                var pinned = sessionInstructions.pin(session.tenantId(), session.sessionId(),
+                        session.workspace() == null ? workspaceId : session.workspace().getWorkspaceId());
+                builder.workspaceInstructionsRef(resourceRef(pinned.workspace()))
+                        .userInstructionsRef(resourceRef(pinned.user()));
+            }
             StoreModels.SessionLineage lineage = sessions.findChildLineage(
                     session.tenantId(), session.sessionId());
             if (lineage != null) {
@@ -2092,11 +2136,14 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
         String profile = toolProfile(session);
         ManagedSessionStoreConnection store = managedSessionStore(session);
-        AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session);
+        var childContext = new PublicChildContext(session);
+        AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session, childContext);
+        boolean externalChildren = externalPackageChildren(session, childContext);
         LoadHarnessSession request = new LoadHarnessSession(session.sessionId(), store,
                 passiveManagedRuntimeRecovery, profile,
                 driveRuntimeRecovery, cancellationTakeover,
-                WorkspaceToolProfiles.isPublicShell(profile) && !publicChildLaunchAvailable(session))
+                suppressChildAgents(session, externalChildren, childContext))
+                .withExternalPackageChildren(externalChildren)
                 .withHarnessPlacement(placementDescriptor(session))
                 .withAgentDefinition(agentDefinition(session, false, compiled))
                 .withModelConfigDigest(modelConfigDigest(session))
@@ -2106,8 +2153,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 .withMcpServers(mcpServers(session, compiled))
                 .withHookCatalog(hookCatalog(compiled))
                 .withPublicChildAgentsVersion(session.publicChildAgentsVersion())
-                .withPublicChildModelRoute(publicChildModelRoute(session))
-                    .withPublicChildExtensionAgent(publicChildExtensionAgent(session))
+                .withPublicChildModelRoute(publicChildModelRoute(session, childContext))
+                .withPublicChildExtensionAgent(publicChildExtensionAgent(session, externalChildren, childContext))
                 .withForegroundOnly(foregroundOnly(session))
                 .withChildWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session), childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session));
         if (promptId != null) {
@@ -2251,15 +2298,18 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         var ref = attachments.get(key);
         if (ref == null) {
             var session = sessions.requireSession(tenantId, sessionId);
-            AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session);
+            var childContext = new PublicChildContext(session);
+            AgentDefinitionCompiler.Compiled compiled = compiledDefinition(session, childContext);
             if (session.workspace() == null || !isWorkspaceFilesAvailable()
                     || !current.capabilities().getFeatures().contains("recovery-cleanup/1")
                     || WorkspaceToolProfiles.MCP.equals(session.toolProfile()) || hookCatalog(compiled) != null) {
                 return null;
             }
             workspaceExecution.authorizePassiveAttachment(session);
+            boolean externalChildren = externalPackageChildren(session, childContext);
             var loaded = current.loadSession(new LoadHarnessSession(sessionId, managedSessionStore(session), false,
-                    toolProfile(session), false, false, WorkspaceToolProfiles.isPublicShell(session.toolProfile()) && !publicChildLaunchAvailable(session))
+                    toolProfile(session), false, false, suppressChildAgents(session, externalChildren, childContext))
+                    .withExternalPackageChildren(externalChildren)
                     .withHarnessPlacement(placementDescriptor(session))
                     .withAgentDefinition(agentDefinition(session, false, compiled))
                     .withModelConfigDigest(modelConfigDigest(session))
@@ -2267,8 +2317,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                     .withSessionSkillsRef(sessionSkillsRef(session, false))
                     .withInitialSelection(initialSelection(session))
                     .withPublicChildAgentsVersion(session.publicChildAgentsVersion())
-                    .withPublicChildModelRoute(publicChildModelRoute(session))
-                    .withPublicChildExtensionAgent(publicChildExtensionAgent(session))
+                    .withPublicChildModelRoute(publicChildModelRoute(session, childContext))
+                    .withPublicChildExtensionAgent(publicChildExtensionAgent(session, externalChildren, childContext))
                     .withForegroundOnly(foregroundOnly(session))
                     .withChildWorkspaces(childWorkspaces && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session), childSnapshots && session.publicChildAgentsVersion() == 0 && !sshWorkspace(session))
                     .forRecoveryCleanup(promptId));
@@ -2434,11 +2484,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (WorkspaceToolProfiles.isExternal(session.toolProfile())) {
             if (!supportsLifecycle(session.toolProfile()) || session.workspace() == null
                     || workspaceExecution == null || !workspaceExecution.isExternal(session.workspace())
-                    || !"qwen-code".equals(session.agentId()) || session.agentDefinitionDigest() != null
+                    || !WorkspaceToolProfiles.hasAgentIdentity(session.agentId(), session.agentDefinitionDigest())
                     || session.publicChildAgentsVersion() != 0
                     || sessions.findChildLineage(session.tenantId(), session.sessionId()) != null
                     || sessionSkills != null && initialSelection(session) != null) {
-                throw new IllegalStateException("External Workspace files profile is unavailable");
+                throw new IllegalStateException("External Workspace profile is unavailable");
             }
         }
         var active = sessions.findActiveTurns(session.tenantId(), List.of(session.sessionId())).get(session.sessionId());
@@ -2490,19 +2540,60 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         }
     }
 
-    private Map<String, Object> publicChildModelRoute(SessionRecord session) {
+    private final class PublicChildContext {
+        private final SessionRecord session;
+        private Boolean externalPackageAdmitted;
+        private boolean lineageLoaded;
+        private StoreModels.SessionLineage lineage;
+        private boolean launchLoaded;
+        private JsonNode launchEnvelope;
+
+        private PublicChildContext(SessionRecord session) {
+            this.session = session;
+        }
+
+        boolean externalPackageAdmitted() {
+            if (externalPackageAdmitted == null) {
+                externalPackageAdmitted = sessions.hasExternalPackageChildAdmission(
+                        session.tenantId(), session.sessionId());
+            }
+            return externalPackageAdmitted;
+        }
+
+        StoreModels.SessionLineage lineage() {
+            if (!lineageLoaded) {
+                lineage = sessions.findChildLineage(session.tenantId(), session.sessionId());
+                lineageLoaded = true;
+            }
+            return lineage;
+        }
+
+        JsonNode launchEnvelope() {
+            if (!launchLoaded) {
+                var childLineage = lineage();
+                if (childLineage != null) {
+                    var run = extensions.findRecord(session.tenantId(), childLineage.parentSessionId(),
+                            "child_run", childLineage.parentChildRunId()).orElseThrow();
+                    launchEnvelope = extensions.readRecordResource(
+                            session.tenantId(), childLineage.parentSessionId(), run.required("inputRef"));
+                }
+                launchLoaded = true;
+            }
+            return launchEnvelope;
+        }
+    }
+
+    private Map<String, Object> publicChildModelRoute(SessionRecord session, PublicChildContext childContext) {
         if (session.publicChildAgentsVersion() != 1) {
             return null;
         }
         if (!supportsPublicChildAgents()) {
             throw publicChildRecoveryUnavailable();
         }
-        var lineage = sessions.findChildLineage(session.tenantId(), session.sessionId());
-        if (lineage == null) {
+        var launch = childContext.launchEnvelope();
+        if (launch == null) {
             return null;
         }
-        var run = extensions.findRecord(session.tenantId(), lineage.parentSessionId(), "child_run", lineage.parentChildRunId()).orElseThrow();
-        var launch = extensions.readRecordResource(session.tenantId(), lineage.parentSessionId(), run.required("inputRef"));
         var route = launch.required("publicLaunch").required("modelRoute");
         Map<String, Object> result = new LinkedHashMap<>(Map.of("authType", route.required("authType").textValue(),
                 "endpointDigest", route.required("endpointDigest").textValue(),
@@ -2528,9 +2619,13 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     // the feature absent declines; anything else keeps the ordinary
     // transient refusal.
     private RuntimeException publicChildRecoveryUnavailable() {
+        return publicChildRecoveryUnavailable(HarnessFeature.PUBLIC_CHILD_AGENTS);
+    }
+
+    private RuntimeException publicChildRecoveryUnavailable(HarnessFeature required) {
         try {
             var capabilities = client().capabilities();
-            boolean advertised = HarnessFeature.PUBLIC_CHILD_AGENTS.in(capabilities.getFeatures())
+            boolean advertised = required.in(capabilities.getFeatures())
                     && capabilities.getLifecycleV2Profiles().contains(WorkspaceToolProfiles.SHELL);
             if (holderInstanceId == null && !advertised) {
                 return new HostedHarnessRecoveryDeclinedException(
@@ -2542,18 +2637,21 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         return new IllegalStateException("Hosted Harness public child recovery is unsupported");
     }
 
-    private Map<String, Object> publicChildExtensionAgent(SessionRecord session) {
+    private Map<String, Object> publicChildExtensionAgent(
+            SessionRecord session, boolean externalChildren, PublicChildContext childContext) {
         if (session.publicChildAgentsVersion() != 1) {
             return null;
         }
-        var lineage = sessions.findChildLineage(session.tenantId(), session.sessionId());
+        var lineage = childContext.lineage();
         if (lineage == null) {
             return null;
         }
-        var run = extensions.findRecord(session.tenantId(), lineage.parentSessionId(), "child_run", lineage.parentChildRunId()).orElseThrow();
-        var envelope = extensions.readRecordResource(session.tenantId(), lineage.parentSessionId(), run.required("inputRef"));
+        var envelope = childContext.launchEnvelope();
         var launch = envelope.path("publicLaunch");
         if (launch.path("version").asInt() != 2) {
+            if (externalChildren) {
+                throw new HostedHarnessRecoveryDeclinedException(HostedHarnessRecoveryDeclinedException.REASON_PUBLIC_CHILD_UNSUPPORTED);
+            }
             return null;
         }
         var view = launch.required("extensionAgent");
@@ -2561,6 +2659,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         var copied = resources.publishInheritedExtensionResource(session.tenantId(), session.workspace().getWorkspaceId(), session.sessionId(),
                 extensions.readCommittedResource(session.tenantId(), lineage.parentSessionId(), view.get("bundleRef")));
         for (var entry : bundle.required("packages")) {
+            if (externalChildren && !view.required("pin").equals(entry.required("pin"))) {
+                continue;
+            }
             var ref = entry.required("contributionsRef");
             var manifest = extensions.readRecordResource(session.tenantId(), lineage.parentSessionId(), ref);
             resources.publishInheritedExtensionResource(session.tenantId(), session.workspace().getWorkspaceId(), session.sessionId(),
@@ -2575,16 +2676,51 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                         "byteLength", copied.byteLength(), "digest", copied.digest()));
     }
 
+    private boolean externalPackageChildren(SessionRecord session, PublicChildContext childContext) {
+        if (session.publicChildAgentsVersion() != 1
+                || !childContext.externalPackageAdmitted()) {
+            return false;
+        }
+        if (!WorkspaceToolProfiles.SHELL.equals(session.toolProfile()) || session.agentDefinitionDigest() == null
+                || session.workspace() == null || workspaceExecution == null
+                || !workspaceExecution.isExternalPackageWorkspace(session.workspace())) {
+            throw new IllegalStateException("The external package child Workspace registration is unavailable");
+        }
+        if (!supportsExternalPackageChildAgents()) {
+            throw publicChildRecoveryUnavailable(HarnessFeature.EXTERNAL_PACKAGE_CHILDREN);
+        }
+        return true;
+    }
+
+    private boolean suppressChildAgents(SessionRecord session, boolean externalChildren, PublicChildContext childContext) {
+        if (externalChildren) {
+            return !settings.admitsExternalPackageChildAgents()
+                    || childContext.lineage() != null;
+        }
+        if (session.publicChildAgentsVersion() == 1 && session.workspace() != null && workspaceExecution != null
+                && workspaceExecution.isExternal(session.workspace())) {
+            if (childContext.lineage() != null) {
+                throw new HostedHarnessRecoveryDeclinedException(HostedHarnessRecoveryDeclinedException.REASON_PUBLIC_CHILD_UNSUPPORTED);
+            }
+            return true;
+        }
+        return WorkspaceToolProfiles.isPublicShell(session.toolProfile())
+                && !publicChildLaunchAvailable(session, childContext);
+    }
+
     private boolean publicChildCapabilityAdmitted(SessionRecord session) {
         return session.publicChildAgentsVersion() == 1 && settings.admitsPublicChildAgents()
                 && supportsPublicChildAgents();
     }
 
     private boolean publicChildLaunchAvailable(SessionRecord session) {
+        return publicChildLaunchAvailable(session, new PublicChildContext(session));
+    }
+
+    private boolean publicChildLaunchAvailable(SessionRecord session, PublicChildContext childContext) {
         // Only a root launches children; the depth-1 child's own launch gate
         // stays closed even though it keeps the admitted execution surface.
-        return publicChildCapabilityAdmitted(session)
-                && sessions.findChildLineage(session.tenantId(), session.sessionId()) == null;
+        return publicChildCapabilityAdmitted(session) && childContext.lineage() == null;
     }
 
     private boolean foregroundOnly(SessionRecord session) {
@@ -2598,10 +2734,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         // workspace-child-agents-enabled switch: toggling that switch stops new
         // launches (publicChildLaunchAvailable) but must not strand an already
         // admitted Session's attach surface.
-        // The external Shell lane is foreground-only by contract (#15512 slice
-        // C): background Shell and monitor need their own evidence story. For
-        // SSH, an admitted public child keeps the persisted background surface;
-        // changing the mutable switch must not strand its attach surface.
+        // The external foreground-Shell profile has no background commands or monitors.
         return WorkspaceToolProfiles.isExternalShell(session.toolProfile())
                 || sshWorkspace(session) && session.publicChildAgentsVersion() != 1;
     }
@@ -2622,12 +2755,25 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private AgentDefinitionCompiler.Compiled compiledDefinition(SessionRecord session) {
+        return compiledDefinition(session, new PublicChildContext(session));
+    }
+
+    private AgentDefinitionCompiler.Compiled compiledDefinition(
+            SessionRecord session, PublicChildContext childContext) {
         if (session.agentDefinitionDigest() == null || definitions == null) {
             return null;
         }
-        return AgentDefinitionCompiler.fromPinnedContent(
+        var compiled = AgentDefinitionCompiler.fromPinnedContent(
                 definitions.pinnedContent(session), session.workspace() != null,
                 session.approvalMode(), session.toolProfile());
+        if (session.publicChildAgentsVersion() == 1 && (!compiled.mcpServers().isEmpty() || compiled.hookCatalogPresent())
+                && childContext.externalPackageAdmitted()
+                && childContext.lineage() != null) {
+            // Independent MCP and Hook pins belong to the root. The child's process grant names its exact package operations.
+            return new AgentDefinitionCompiler.Compiled(compiled.modelId(), compiled.instructions(), compiled.approvalMode(),
+                    compiled.toolProfile(), compiled.skills(), List.of(), null, false);
+        }
+        return compiled;
     }
 
     private Map<String, Object> agentDefinition(SessionRecord session,
@@ -2671,6 +2817,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private Map<String, Object> initialSelection(SessionRecord session) {
         return sessionSkills == null ? null : sessionSkills.initialSelection(session.tenantId(), session.sessionId());
+    }
+
+    private static Map<String, Object> resourceRef(ToolResultResourceRef ref) {
+        return ref == null ? null : Map.of("resourceId", ref.resourceId(), "kind", ref.kind(),
+                "schemaVersion", ref.schemaVersion(), "byteLength", ref.byteLength(), "digest", ref.digest());
     }
 
     private Map<String, Object> sessionSkillsRef(SessionRecord session, boolean create) {

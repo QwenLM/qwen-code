@@ -286,10 +286,11 @@ The existing `timeout` field is **tool-call** timeout (used for each
 `discoveryTimeoutMs` — a long-running tool invocation is not a startup
 pathology.
 
-### Automatic stdio negotiation
+### Automatic protocol negotiation
 
-Stdio servers use the single-process legacy initialize flow by default. To
-connect to a modern-only stdio server, opt into automatic protocol negotiation:
+Stdio and HTTP (`httpUrl`) servers use the legacy initialize flow by default.
+To connect to a server that only speaks the 2026-07-28 protocol, or to receive
+its tool changes over that protocol, opt into automatic protocol negotiation:
 
 ```jsonc
 {
@@ -303,10 +304,31 @@ connect to a modern-only stdio server, opt into automatic protocol negotiation:
 }
 ```
 
-Automatic negotiation runs a short-lived copy of the configured server before
-starting the session process and can use up to five seconds of the discovery
-budget. Keep the default legacy policy for servers with non-idempotent startup
-side effects, single-owner locks or PID files, or slow initialize handshakes.
+For a stdio server, automatic negotiation runs a short-lived copy of the
+configured server before starting the session process and can use up to five
+seconds of the discovery budget. Keep the default legacy policy for stdio
+servers with non-idempotent startup side effects, single-owner locks or PID
+files, or slow initialize handshakes.
+
+For an HTTP server, Qwen Code first asks the server which protocol it speaks.
+A server without the 2026-07-28 protocol is connected with the legacy
+handshake, including one that does not answer within half of its discovery
+budget (2.5 seconds by default, at most five seconds), answers with an error
+page, or drops the request. A server that rejects the request as unauthorized
+fails as it would without negotiation. On the 2026-07-28 protocol, Qwen Code keeps the server's change
+stream open, reopening it when it ends, and shows the server as disconnected
+when the stream cannot be reopened. Servers configured with `url` (SSE) always
+use the legacy handshake.
+
+### When a server changes its tools
+
+A server can add or remove tools while it runs, for example after you sign in
+through one of its tools. When it sends `notifications/tools/list_changed`,
+Qwen Code lists its tools again and updates them without reconnecting; the
+server's `trust` and tool filters apply as they do at startup. The model can
+find a new tool with tool search in the same turn, and in the interactive UI
+the next prompt also tells the model which MCP tools were added or removed. If
+listing the tools again fails, the previous tools stay in place.
 
 ### Rolling back progressive MCP
 
@@ -446,6 +468,8 @@ The `mcp` object in your `settings.json` defines global rules for all MCP server
 
 Both lists support glob patterns: `*` matches any sequence of characters and `?` matches a single character (for example, `"*puppeteer*"` matches every server whose name contains `puppeteer`). Entries without glob characters are matched exactly. When a server matches both lists, `mcp.excluded` takes precedence.
 
+Outside safe and bare modes, the built-in first-party `channel_loop` runtime server is exempt from `mcp.excluded` glob wildcards. Add the exact `"channel_loop"` entry to `mcp.excluded` to disable it. Safe and bare modes skip `mcp.excluded` from settings. Use `--disable-mcp-server channel_loop` in those modes. The `mcp.allowed` list still filters configured servers normally.
+
 Example:
 
 ```json
@@ -459,7 +483,7 @@ Example:
 
 ## Troubleshooting
 
-- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL/command is correct, then increase `timeout`.
+- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL or command. The standalone probe has a fixed 10-second connection deadline, regardless of `timeout` or `discoveryTimeoutMs`. If the server takes longer to start, preinstall its dependencies or check its status with `/mcp` in a running session. If session discovery also times out, increase [`discoveryTimeoutMs`](#per-server-discoverytimeoutms).
 - **Stdio server fails to start**: use an absolute `command` path, and double-check `cwd`/`env`.
 - **Environment variables in JSON don’t resolve**: ensure they exist in the environment where Qwen Code runs (shell vs GUI app environments can differ).
 
@@ -508,7 +532,7 @@ Optional:
 | `env`                  | object                                        | Environment variables for the server process. Values can reference environment variables using `$VAR_NAME` or `${VAR_NAME}` syntax                                                                                                                                |
 | `cwd`                  | string                                        | Working directory for Stdio transport                                                                                                                                                                                                                             |
 | `timeout`              | number<br>(default: 600,000)                  | Request timeout in milliseconds (default: 600,000ms = 10 minutes)                                                                                                                                                                                                 |
-| `versionNegotiation`   | `"auto" \| "legacy"`<br>(default: `"legacy"`) | For Stdio servers, `"auto"` opts into protocol negotiation on a disposable sibling process. The default `"legacy"` starts only the session process.                                                                                                               |
+| `versionNegotiation`   | `"auto" \| "legacy"`<br>(default: `"legacy"`) | For Stdio servers, `"auto"` opts into protocol negotiation on a disposable sibling process. For HTTP (`httpUrl`) servers, `"auto"` probes first and falls back to the legacy handshake. The default `"legacy"` uses the legacy handshake only.                    |
 | `trust`                | boolean<br>(default: false)                   | When `true`, bypasses tool call confirmations for this server in a trusted workspace (default: `false`)                                                                                                                                                           |
 | `includeTools`         | array                                         | List of tool names to include from this MCP server. When specified, only the tools listed here will be available from this server (allowlist behavior). If not specified, all tools from the server are enabled by default.                                       |
 | `excludeTools`         | array                                         | List of tool names to exclude from this MCP server. Tools listed here will not be available to the model, even if they are exposed by the server.<br>Note: `excludeTools` takes precedence over `includeTools` - if a tool is in both lists, it will be excluded. |

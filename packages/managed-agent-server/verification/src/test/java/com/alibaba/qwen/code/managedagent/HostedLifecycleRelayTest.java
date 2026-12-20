@@ -24,6 +24,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class HostedLifecycleRelayTest {
     @Test
     @Timeout(15)
+    void disconnectsBeforeBackendIsSetWithoutRecordingFailure() throws Exception {
+        try (var relay = new HostedLifecycleRelay(); var client = HttpClient.newHttpClient()) {
+            var request = HttpRequest.newBuilder(relay.uri()).timeout(Duration.ofSeconds(5)).build();
+            assertThatThrownBy(() -> client.send(request, HttpResponse.BodyHandlers.discarding()))
+                    .isInstanceOf(IOException.class);
+            assertThat(relay.failure()).isNull();
+        }
+    }
+
+    @Test
+    @Timeout(15)
     void preservesEndToEndHeadersAndDropsConnectionNominatedHeaders() throws Exception {
         var backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         var calls = new AtomicInteger();

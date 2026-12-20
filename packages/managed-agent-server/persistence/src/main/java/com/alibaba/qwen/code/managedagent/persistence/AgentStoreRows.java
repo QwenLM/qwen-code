@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -38,6 +39,11 @@ final class AgentStoreRows {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final ManagedTracer tracer;
+    private final ActionParkingMetrics actionParkingMetrics;
+
+    ActionParkingMetrics actionParkingMetrics() {
+        return actionParkingMetrics;
+    }
 
     String traceparent() {
         return tracer.currentContext().map(TraceContext::traceparent).orElse(null);
@@ -63,7 +69,17 @@ final class AgentStoreRows {
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             ManagedTracer tracer) {
+        this(harnessRules, jdbc, objectMapper, tracer, null);
+    }
+
+    AgentStoreRows(HarnessRules harnessRules,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            ManagedTracer tracer,
+            ActionParkingMetrics actionParkingMetrics) {
         this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
+        this.actionParkingMetrics = actionParkingMetrics == null
+                ? ActionParkingMetrics.NOOP : actionParkingMetrics;
         this.harnessRules = harnessRules;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
@@ -100,6 +116,7 @@ final class AgentStoreRows {
                         result.getBoolean("is_submission_attempted"),
                         result.getString("harness_event_epoch"),
                         nullableLong(result, "harness_last_event_id"),
+                        result.getLong("harness_last_delta_id"),
                         result.getString("dispatch_owner"),
                         nullableLong(result, "dispatch_lease_until"),
                         result.getInt("retry_count"),
@@ -240,15 +257,30 @@ final class AgentStoreRows {
                         "The Session was not found."));
     }
 
+    void lockOperationSession(String tenantId, String sessionId) {
+        // Match lifecycle admission's Session -> operation -> head order without
+        // creating a root when a stale caller names a missing Session.
+        jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ?"
+                        + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
+    }
+
+    record LockedSessionPolicy(SessionRecord session, boolean planEnabled,
+            String effectiveApprovalMode, Long approvalRevision) {
+    }
+
+    LockedSessionPolicy requireSessionPolicyForUpdate(String tenantId, String sessionId) {
+        return requireSessionPolicyForUpdate(tenantId, sessionId, false);
+    }
+
     SessionRecord requireSessionForUpdate(String tenantId, String sessionId) {
-        return requireSessionForUpdate(tenantId, sessionId, false);
+        return requireSessionPolicyForUpdate(tenantId, sessionId, false).session();
     }
 
     SessionRecord requireSessionWithStreamForUpdate(String tenantId, String sessionId) {
-        return requireSessionForUpdate(tenantId, sessionId, true);
+        return requireSessionPolicyForUpdate(tenantId, sessionId, true).session();
     }
 
-    private SessionRecord requireSessionForUpdate(String tenantId, String sessionId, boolean lockStream) {
+    private LockedSessionPolicy requireSessionPolicyForUpdate(String tenantId, String sessionId, boolean lockStream) {
         try {
             return jdbc.queryForObject(
                     "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session")
@@ -269,7 +301,11 @@ final class AgentStoreRows {
                         if (streams.isEmpty()) {
                             throw new IllegalStateException("Session stream is unavailable.");
                         }
-                        return readSession(rows, streams.getFirst());
+                        SessionRecord session = readSession(rows, streams.getFirst());
+                        String selected = rows.getString("selected_approval_mode");
+                        String effectiveMode = selected != null ? selected : rows.getString("approval_mode");
+                        return new LockedSessionPolicy(session, rows.getBoolean("is_plan_enabled"),
+                                effectiveMode, nullableLong(rows, "approval_revision"));
                     },
                     tenantId,
                     sessionId);
@@ -279,12 +315,74 @@ final class AgentStoreRows {
         }
     }
 
+    record ProjectionStream(long coveredSequence, boolean retired) {
+    }
+
+    // Locks only the Session's stream row so message projection stays off the
+    // ma_session hot lock; the subsequent plain read checks existence and
+    // skips permanently retired Sessions without locking ma_session.
+    ProjectionStream lockSessionStreamForProjection(String tenantId, String sessionId) {
+        List<Long> covered = jdbc.query(
+                "SELECT covered_sequence FROM ma_event_stream"
+                        + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
+                        + " AND stream_id = '' FOR UPDATE",
+                (row, index) -> row.getLong("covered_sequence"),
+                tenantId,
+                sessionId);
+        List<Boolean> retired = jdbc.query(
+                "SELECT retired_at FROM ma_session"
+                        + " WHERE session_kind = 'PUBLIC' AND tenant_id = ? AND session_id = ?",
+                (row, index) -> row.getObject("retired_at") != null,
+                tenantId,
+                sessionId);
+        if (retired.isEmpty()) {
+            throw new ManagedAgentException(404,
+                    "session_not_found", "The Session was not found.");
+        }
+        if (covered.isEmpty()) {
+            throw new IllegalStateException("Session stream is unavailable.");
+        }
+        return new ProjectionStream(covered.getFirst(), retired.getFirst());
+    }
+
     record LockedSessionTurn(SessionRecord session, TurnRecord turn) {
     }
 
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId, String turnId) {
-        return new LockedSessionTurn(requireSessionWithStreamForUpdate(tenantId, sessionId),
-                requireTurnForUpdate(tenantId, sessionId, turnId));
+        return requireSessionTurnForUpdate(tenantId, sessionId, turnId, false);
+    }
+
+    // Session, then Turn, then stream: the order every Turn writer takes, so an ordinary Harness
+    // event batch can lock only its Turn and the stream (#20962).
+    LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId,
+            String turnId, boolean lockStream) {
+        SessionRecord session = requireSessionForUpdate(tenantId, sessionId);
+        TurnRecord turn = requireTurnForUpdate(tenantId, sessionId, turnId);
+        return new LockedSessionTurn(lockStream ? requireSessionWithStreamForUpdate(tenantId, sessionId) : session, turn);
+    }
+
+    record LockedIngestTurn(TurnRecord turn, long lastSequence) {
+    }
+
+    // Only a batch that ends its Turn writes the Session row.
+    LockedIngestTurn requireIngestTurnForUpdate(String tenantId, String sessionId, String turnId,
+            boolean appends, boolean ends) {
+        if (ends) {
+            var locked = requireSessionTurnForUpdate(tenantId, sessionId, turnId, appends);
+            return new LockedIngestTurn(locked.turn(), locked.session().lastSequence());
+        }
+        TurnRecord turn = requireTurnForUpdate(tenantId, sessionId, turnId);
+        return new LockedIngestTurn(turn, appends ? lockSessionSequence(tenantId, sessionId) : 0);
+    }
+
+    long lockSessionSequence(String tenantId, String sessionId) {
+        List<Long> sequence = jdbc.queryForList("SELECT last_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
+                + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE",
+                Long.class, tenantId, sessionId);
+        if (sequence.isEmpty()) {
+            throw new IllegalStateException("Session stream is unavailable.");
+        }
+        return sequence.getFirst();
     }
 
     TurnRecord requireTurn(String tenantId, String sessionId,

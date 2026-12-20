@@ -111,6 +111,21 @@ export function reviewSourceDigestForBuild(root) {
       ),
       kind: 'code',
     },
+    // Mirrors the serve package's review root `reviewSourceRoots`
+    // (stale-bundle.ts) adds; the repo-tree case in
+    // review-source-digest.test.ts holds the two equal.
+    {
+      path: join(
+        root,
+        'packages',
+        'serve',
+        'src',
+        'support',
+        'commands',
+        'review',
+      ),
+      kind: 'code',
+    },
     // Mirrors the utils-helpers roots `reviewSourceRoots` (stale-bundle.ts)
     // adds; the repo-tree case in review-source-digest.test.ts holds the two
     // equal.
@@ -119,7 +134,15 @@ export function reviewSourceDigestForBuild(root) {
       kind: 'code',
     },
     {
-      path: join(root, 'packages', 'cli', 'src', 'utils', 'paths.ts'),
+      path: join(
+        root,
+        'packages',
+        'serve',
+        'src',
+        'support',
+        'utils',
+        'paths.ts',
+      ),
       kind: 'code',
     },
     {
@@ -525,11 +548,19 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   console.log('Copying vendor directory...');
   if (existsSync(coreVendorDir)) {
     const destVendorDir = join(distDir, 'vendor');
+    const vendorHelperBuildEntries = new Set([
+      'src',
+      'target',
+      'Cargo.toml',
+      'Cargo.lock',
+      '.gitignore',
+    ]);
     copyRecursiveSync(coreVendorDir, destVendorDir, {
-      // Source trees under vendor/<helper>/src (session-scan, landlock-run)
-      // are build inputs for the committed helper binaries, not runtime assets.
+      // Source trees and Cargo manifests/build outputs under vendor/<helper>/
+      // (session-scan, landlock-run) are build inputs, not runtime assets.
       skipEntry: (entry, sourcePath) =>
-        entry === 'src' && dirname(dirname(sourcePath)) === coreVendorDir,
+        vendorHelperBuildEntries.has(entry) &&
+        dirname(dirname(sourcePath)) === coreVendorDir,
     });
     console.log('Copied vendor directory to dist/');
   } else {
@@ -582,7 +613,15 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   // Copy builtin locales so bundled dist/cli.js can load UI translations at runtime.
   // Published packages already include these via prepare-package.js; bundle output
   // should mirror that behavior for local `node dist/cli.js` runs.
-  const localesDir = join(root, 'packages', 'cli', 'src', 'i18n', 'locales');
+  const localesDir = join(
+    root,
+    'packages',
+    'serve',
+    'src',
+    'support',
+    'i18n',
+    'locales',
+  );
   if (existsSync(localesDir)) {
     const destLocalesDir = join(distDir, 'locales');
     copyRecursiveSync(localesDir, destLocalesDir);

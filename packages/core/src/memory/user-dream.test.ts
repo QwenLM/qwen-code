@@ -29,6 +29,7 @@ vi.mock('./user-dream-agent-planner.js', () => ({
 
 import { planUserAutoMemoryDreamByAgent } from './user-dream-agent-planner.js';
 import * as memoryScan from './scan.js';
+import { DREAM_OVERSIZED_HARD_BODY_CHARS } from './dream-compaction.js';
 import { AUTO_MEMORY_SCHEMA_VERSION } from './types.js';
 import * as dreamOperations from './dream-operations.js';
 
@@ -135,6 +136,15 @@ describe('User Memory dream', () => {
     } finally {
       scan.mockRestore();
     }
+  });
+
+  it('does not clear the entire backlog after reviewing a partial batch', async () => {
+    for (let i = 0; i < 12; i++) await recordUserAutoMemoryMutation();
+    const state = await completeUserAutoMemoryDream(12, {
+      ...EMPTY_DREAM_RESULT,
+      reviewedUserTopics: 2,
+    });
+    expect(state.dirtyMutations).toBe(10);
   });
 
   it('preserves mutations that arrive while a dream is running', async () => {
@@ -403,6 +413,173 @@ describe('User Memory dream', () => {
       );
     } finally {
       apply.mockRestore();
+    }
+  });
+
+  it('clears all dirty mutations when a single batch covers the store and bounds noop progress otherwise', async () => {
+    const memoryRoot = getUserAutoMemoryRoot();
+    const userDir = path.join(memoryRoot, 'user');
+    await fs.mkdir(userDir, { recursive: true });
+    const topic =
+      '---\ntype: user\nname: Pref\ndescription: Pref\ncategory: basic_information\nkeywords:\n  - pref one\n  - pref two\nusage_scenarios:\n  - Working\n---\n\nKeep.\n';
+    vi.mocked(planUserAutoMemoryDreamByAgent).mockResolvedValue({
+      status: 'completed',
+      finalText: 'No changes.',
+      filesTouched: [],
+      filesRead: [],
+    });
+
+    await fs.writeFile(path.join(userDir, 'a.md'), topic);
+    const smallResult = await runManagedUserAutoMemoryDream(
+      projectRoot,
+      config,
+    );
+    expect(smallResult.reviewedUserTopics).toBeUndefined();
+
+    for (let i = 0; i < 20; i += 1) {
+      await fs.writeFile(path.join(userDir, `t-${i}.md`), topic);
+    }
+    const largeResult = await runManagedUserAutoMemoryDream(
+      projectRoot,
+      config,
+    );
+    expect(largeResult.reviewedUserTopics).toBe(15);
+  });
+
+  it('passes prioritized oversized candidates to User Dream, reports aggregate metrics, and restores invalid rewrites', async () => {
+    const topicFile = path.join(getUserAutoMemoryRoot(), 'user', 'prefs.md');
+    await fs.mkdir(path.dirname(topicFile), { recursive: true });
+    const original = [
+      '---',
+      'type: user',
+      'name: Prefs',
+      'description: Durable preferences',
+      'category: communication_preference',
+      'keywords:',
+      '  - user preferences',
+      '  - communication style',
+      'usage_scenarios:',
+      '  - Tailoring responses',
+      '---',
+      '',
+      'r'.repeat(DREAM_OVERSIZED_HARD_BODY_CHARS + 120),
+      '',
+    ].join('\n');
+    await fs.writeFile(topicFile, original);
+
+    vi.mocked(planUserAutoMemoryDreamByAgent).mockImplementationOnce(
+      async (_cfg, _root, _sig, opts) => {
+        expect(opts?.compactionPlan?.candidates[0]?.relativePath).toBe(
+          'user/prefs.md',
+        );
+        await fs.writeFile(topicFile, 'broken non-frontmatter content');
+        return {
+          status: 'completed',
+          filesTouched: [topicFile],
+        };
+      },
+    );
+
+    await expect(
+      runManagedUserAutoMemoryDream(projectRoot, config),
+    ).rejects.toThrow('invalid memory document');
+    await expect(fs.readFile(topicFile, 'utf-8')).resolves.toBe(original);
+
+    vi.mocked(planUserAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        await fs.writeFile(
+          topicFile,
+          original.replace(
+            'r'.repeat(DREAM_OVERSIZED_HARD_BODY_CHARS + 120),
+            'Prefer concise technical answers.',
+          ),
+        );
+        return {
+          status: 'completed',
+          filesTouched: [topicFile],
+        };
+      },
+    );
+
+    const result = await runManagedUserAutoMemoryDream(projectRoot, config);
+    expect(result.compactionReport?.shortenedEntries).toBe(1);
+    expect(result.systemMessage).toContain('Managed User Memory dream: topics');
+    expect(result.systemMessage).not.toContain('prefs.md');
+  });
+
+  it('preserves a concurrent writable-topic edit and creation while still rolling back the reported corruption', async () => {
+    const userDir = path.join(getUserAutoMemoryRoot(), 'user');
+    await fs.mkdir(userDir, { recursive: true });
+    const topicFile = path.join(userDir, 'role.md');
+    const original =
+      '---\ntype: user\nname: Role\ndescription: Durable role\ncategory: basic_information\nkeywords:\n  - platform engineer\n  - user role\nusage_scenarios:\n  - Personalizing technical answers\n---\n\nThe user is a platform engineer.\n';
+    await fs.writeFile(topicFile, original);
+
+    // Another task's half-saved work: valid before the run, invalid after it,
+    // and absent from the agent's reported write set, so it must survive.
+    const concurrentEdit = '---\ntype: user\nname: Role\n';
+    const concurrentNewFile = path.join(userDir, 'half-saved.md');
+    const concurrentNewContent = 'another task is still writing this topic';
+    const corruptedFile = path.join(userDir, 'corrupted.md');
+
+    vi.mocked(planUserAutoMemoryDreamByAgent).mockImplementationOnce(
+      async () => {
+        await fs.writeFile(topicFile, concurrentEdit);
+        await fs.writeFile(concurrentNewFile, concurrentNewContent);
+        await fs.writeFile(corruptedFile, 'broken non-frontmatter content');
+        return { status: 'completed', filesTouched: [corruptedFile] };
+      },
+    );
+
+    await expect(
+      runManagedUserAutoMemoryDream(projectRoot, config),
+    ).rejects.toThrow('invalid memory document');
+
+    await expect(fs.readFile(topicFile, 'utf-8')).resolves.toBe(concurrentEdit);
+    await expect(fs.readFile(concurrentNewFile, 'utf-8')).resolves.toBe(
+      concurrentNewContent,
+    );
+    await expect(fs.readFile(corruptedFile, 'utf-8')).rejects.toMatchObject({
+      code: 'ENOENT',
+    });
+  });
+
+  it('reports unavailable metrics instead of fabricated zero before-counts when the pre-run scan fails', async () => {
+    const topicFile = path.join(getUserAutoMemoryRoot(), 'user', 'role.md');
+    await fs.mkdir(path.dirname(topicFile), { recursive: true });
+    await fs.writeFile(
+      topicFile,
+      '---\ntype: user\nname: Role\ndescription: Durable role\ncategory: basic_information\nkeywords:\n  - platform engineer\n  - user role\nusage_scenarios:\n  - Personalizing technical answers\n---\n\nThe user is a platform engineer.\n',
+    );
+
+    let failScan = true;
+    const scanDocuments = memoryScan.scanAutoMemoryIndexDocumentsFromRoot;
+    const scanSpy = vi
+      .spyOn(memoryScan, 'scanAutoMemoryIndexDocumentsFromRoot')
+      .mockImplementation(async (...args) => {
+        if (failScan) throw new Error('library scan unavailable');
+        return scanDocuments(...args);
+      });
+    try {
+      vi.mocked(planUserAutoMemoryDreamByAgent).mockImplementationOnce(
+        async () => {
+          failScan = false;
+          return {
+            status: 'completed',
+            finalText: 'No changes.',
+            filesTouched: [],
+          };
+        },
+      );
+
+      const result = await runManagedUserAutoMemoryDream(projectRoot, config);
+
+      expect(result.compactionReport).toBeUndefined();
+      expect(result.systemMessage).toBe(
+        'Managed User Memory dream: compaction metrics unavailable.',
+      );
+    } finally {
+      scanSpy.mockRestore();
     }
   });
 });
