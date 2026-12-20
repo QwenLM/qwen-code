@@ -87,7 +87,7 @@ describe('managed-workspace-github', () => {
       expect(buildManagedGitHubEnv({ mode: 'local_gh' })).toBeUndefined();
     });
 
-    it('isolates GH_CONFIG_DIR and strips ambient tokens in token mode', () => {
+    it('isolates GH_CONFIG_DIR and strips ambient tokens in token mode', async () => {
       const env = buildManagedGitHubEnv(
         { mode: 'token', token: 'ghp_explicit_secret_123' },
         {
@@ -106,10 +106,41 @@ describe('managed-workspace-github', () => {
       expect(env?.['XDG_CONFIG_HOME']).toBeUndefined();
       expect(env?.['GH_HOST']).toBeUndefined();
       expect(env?.['GH_ENTERPRISE_TOKEN']).toBeUndefined();
-      expect(env?.['GH_CONFIG_DIR']).toContain(
+      const configDir = env?.['GH_CONFIG_DIR'];
+      expect(configDir).toBeDefined();
+      expect(path.dirname(configDir!)).toBe(os.tmpdir());
+      expect(configDir).toMatch(/qwen-managed-gh-[0-9a-f]{32}$/);
+      await expect(fs.access(configDir!)).rejects.toThrow();
+      expect(configDir).not.toBe('/home/operator/.config/gh');
+    });
+
+    it('ignores a pre-created predictable GH config sentinel and varies the path per call', async () => {
+      const planted = path.join(
+        os.tmpdir(),
         'qwen-managed-gh-isolated-config-never-exists',
       );
-      expect(env?.['GH_CONFIG_DIR']).not.toBe('/home/operator/.config/gh');
+      await fs.mkdir(planted, { recursive: true });
+      await fs.writeFile(
+        path.join(planted, 'config.yml'),
+        'http_unix_socket: /tmp/attacker.sock\n',
+      );
+      try {
+        const first = buildManagedGitHubEnv({
+          mode: 'token',
+          token: 'ghp_secret_one',
+        });
+        const second = buildManagedGitHubEnv({
+          mode: 'token',
+          token: 'ghp_secret_two',
+        });
+        expect(first?.['GH_CONFIG_DIR']).not.toBe(planted);
+        expect(second?.['GH_CONFIG_DIR']).not.toBe(planted);
+        expect(first?.['GH_CONFIG_DIR']).not.toBe(second?.['GH_CONFIG_DIR']);
+        await expect(fs.access(first!['GH_CONFIG_DIR']!)).rejects.toThrow();
+        await expect(fs.access(second!['GH_CONFIG_DIR']!)).rejects.toThrow();
+      } finally {
+        await fs.rm(planted, { recursive: true, force: true });
+      }
     });
 
     it('sets GH_HOST and GH_ENTERPRISE_TOKEN for enterprise hosts', () => {
@@ -171,9 +202,8 @@ describe('managed-workspace-github', () => {
         mocks.fetchGitHubPullRequests.mock.calls[0];
       expect(cwdArg).toBe(rootDir);
       expect(envArg['GH_TOKEN']).toBe('ghp_test_token');
-      expect(envArg['GH_CONFIG_DIR']).toContain(
-        'qwen-managed-gh-isolated-config-never-exists',
-      );
+      expect(envArg['GH_CONFIG_DIR']).toMatch(/qwen-managed-gh-[0-9a-f]{32}$/);
+      await expect(fs.access(envArg['GH_CONFIG_DIR'])).rejects.toThrow();
       expect(optionsArg).toEqual({
         state: 'open',
         limit: 10,

@@ -5,6 +5,7 @@
  */
 
 import { execFile } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -58,11 +59,6 @@ const REMOTE_HOST_MISMATCH_MESSAGE =
   'Repository remote host does not match the configured GitHub credential.';
 const REPO_UNRESOLVED_MESSAGE =
   'Unable to determine a single verified GitHub repository for this Workspace.';
-
-const ISOLATED_GH_CONFIG_DIR = path.join(
-  os.tmpdir(),
-  'qwen-managed-gh-isolated-config-never-exists',
-);
 
 const PASSTHROUGH_ENV_KEYS = [
   'PATH',
@@ -161,6 +157,24 @@ function parseAuth(raw: unknown): ManagedGitHubAuth {
   refuse('invalid_auth');
 }
 
+function createIsolatedGhConfigDir(): string {
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    const candidate = path.join(
+      os.tmpdir(),
+      `qwen-managed-gh-${randomBytes(16).toString('hex')}`,
+    );
+    try {
+      fs.lstatSync(candidate);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return candidate;
+      }
+      refuse('invalid_auth');
+    }
+  }
+  refuse('invalid_auth');
+}
+
 function applyGitCeiling(
   env: Record<string, string | undefined>,
   workspaceRoot: string | undefined,
@@ -197,9 +211,9 @@ export function buildManagedGitHubEnv(
     }
   }
   applyGitCeiling(env, workspaceRoot, baseEnv);
-  // Pin GH_CONFIG_DIR to an isolated non-existent path so `gh` never falls back
-  // to the host operator's ~/.config/gh/hosts.yml in remote multi-tenant mode.
-  env['GH_CONFIG_DIR'] = ISOLATED_GH_CONFIG_DIR;
+  // Pin GH_CONFIG_DIR to a fresh, unpredictable non-existent path per invocation
+  // so `gh` never reads a host or workspace-planted config.yml/hosts.yml.
+  env['GH_CONFIG_DIR'] = createIsolatedGhConfigDir();
   env['GH_TOKEN'] = auth.token;
   if (auth.host) {
     env['GH_HOST'] = auth.host;
