@@ -6,6 +6,10 @@
   color: var(--foreground);
 }
 
+.timeline[hidden] {
+  display: none;
+}
+
 .sectionHeader {
   display: flex;
   align-items: center;

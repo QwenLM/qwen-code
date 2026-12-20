@@ -1140,7 +1140,7 @@ export async function createGitHubPullRequestComment(
   }
 
   const id =
-    normalizeRestCommentId(parsed['id']) ?? normalizeNodeId(parsed['node_id']);
+    normalizeNodeId(parsed['node_id']) ?? normalizeRestCommentId(parsed['id']);
   const createdAt = normalizeIsoTimestamp(parsed['created_at']);
   if (!id || !createdAt) {
     return {

@@ -551,6 +551,7 @@ describe('github-pr-discussion', () => {
     mockExecOnce({
       stdout: JSON.stringify({
         id: 987654321,
+        node_id: 'IC_kwDO_TEST_NODE_987654321',
         user: { login: 'wenshao' },
         created_at: '2026-12-19T12:00:00Z',
         body: trickyBody,
@@ -563,7 +564,7 @@ describe('github-pr-discussion', () => {
     expect(posted).toEqual({
       kind: 'ok',
       comment: {
-        id: '987654321',
+        id: 'IC_kwDO_TEST_NODE_987654321',
         author: 'wenshao',
         createdAt: '2026-12-19T12:00:00Z',
         body: trickyBody,
@@ -580,6 +581,20 @@ describe('github-pr-discussion', () => {
     );
     expect(postArgs[postArgs.indexOf('-f') + 1]).toBe(`body=${trickyBody}`);
     expect(postArgs).not.toContain('-F');
+
+    mockExecOnce({
+      stdout: JSON.stringify({
+        id: 555,
+        user: { login: 'wenshao' },
+        created_at: '2026-12-19T12:05:00Z',
+        body: 'Numeric fallback',
+      }),
+    });
+    expect(
+      await createGitHubPullRequestComment(PR_URL, gitDir, {
+        body: 'Numeric fallback',
+      }),
+    ).toMatchObject({ kind: 'ok', comment: { id: '555' } });
 
     vi.mocked(execFile).mockClear();
     expect(

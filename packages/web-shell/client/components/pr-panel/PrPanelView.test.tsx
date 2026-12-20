@@ -10,7 +10,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider, type WebShellLanguage } from '../../i18n';
 import { PrPanelView, type PrPanelViewProps } from './PrPanelView';
-import type { PrCreateCommentResult } from './pr-discussion-types.js';
+import type {
+  PrCreateCommentResult,
+  PrDiscussionResponse,
+} from './pr-discussion-types.js';
 import {
   SAMPLE_HEAD_SHA,
   SAMPLE_NOW_SECONDS,
@@ -395,6 +398,197 @@ describe('PrPanelView', () => {
     expect(fetchDiscussion).toHaveBeenCalledTimes(2);
     expect(byId('pr-discussion-comment-IC_POSTED')?.textContent).toContain(
       'Ship it!',
+    );
+  });
+
+  it('keeps an unsent comment draft while switching between Summary and Changes', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValue(makeSampleDiscussionResponse());
+    const createComment = vi.fn();
+    mount({ discussionSupported: true, fetchDiscussion, createComment });
+    await flush();
+
+    act(() =>
+      setControlValue(
+        byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
+        'Half-written review note',
+      ),
+    );
+    await clickId('pr-panel-tab-changes');
+    expect(byId('pr-discussion-timeline')?.hidden).toBe(true);
+    await clickId('pr-panel-tab-summary');
+    expect(byId('pr-discussion-timeline')?.hidden).toBe(false);
+    expect(
+      byId<HTMLTextAreaElement>('pr-discussion-composer-input')?.value,
+    ).toBe('Half-written review note');
+    expect(createComment).not.toHaveBeenCalled();
+  });
+
+  it('invalidates a mismatched files snapshot when Update branch changes the head', async () => {
+    const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    workspaceJsonRequest
+      .mockResolvedValueOnce(makeSampleDecisionResponse())
+      .mockResolvedValueOnce({ updated: true, message: 'Branch updated.' })
+      .mockResolvedValueOnce(
+        makeSampleDecisionResponse({}, { headSha: headB }),
+      );
+    let resolveStaleFiles!: (
+      value: ReturnType<typeof makeSampleFilesPayload>,
+    ) => void;
+    const staleFiles = new Promise<ReturnType<typeof makeSampleFilesPayload>>(
+      (resolve) => {
+        resolveStaleFiles = resolve;
+      },
+    );
+    workspaceGitHubPullRequestFiles
+      .mockReturnValueOnce(staleFiles)
+      .mockResolvedValueOnce(
+        makeSampleFilesPayload({
+          headSha: headB,
+          additions: 4,
+          deletions: 1,
+          files: [
+            {
+              path: 'packages/web-shell/new-B.ts',
+              additions: 4,
+              deletions: 1,
+            },
+          ],
+        }),
+      );
+
+    mount();
+    await flush();
+    await clickId('pr-panel-tab-changes');
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
+    await clickId('pr-panel-tab-summary');
+
+    const trigger = byId<HTMLButtonElement>('pr-panel-overflow-trigger')!;
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flush();
+    await act(async () =>
+      document.body
+        .querySelector<HTMLElement>(
+          '[data-testid="pr-panel-menu-update-branch"]',
+        )!
+        .click(),
+    );
+    await flush();
+    expect(workspaceJsonRequest).toHaveBeenCalledWith(
+      '%2Frepo',
+      '/github/prs/108/update-branch?repo=org%2Frepo',
+      'POST /workspaces/:workspace/github/prs/:number/update-branch',
+      expect.objectContaining({
+        method: 'POST',
+        body: { expectedHeadSha: SAMPLE_HEAD_SHA },
+      }),
+    );
+    expect(byId('pr-panel-meta')?.textContent).toContain(headB.slice(0, 7));
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(1);
+
+    await clickId('pr-panel-tab-changes');
+    expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2);
+    expect(byId('pr-panel-files-head-sha')?.textContent).toContain(
+      headB.slice(0, 7),
+    );
+    expect(
+      container.querySelector('[data-testid="pr-panel-files-list"]')
+        ?.textContent,
+    ).toContain('new-B.ts');
+
+    await act(async () => {
+      resolveStaleFiles(makeSampleFilesPayload());
+      await Promise.resolve();
+    });
+    await flush();
+    expect(byId('pr-panel-files-head-sha')?.textContent).toContain(
+      headB.slice(0, 7),
+    );
+    const filesText = container.querySelector(
+      '[data-testid="pr-panel-files-list"]',
+    )?.textContent;
+    expect(filesText).toContain('new-B.ts');
+    expect(filesText).not.toContain('new-file.ts');
+  });
+
+  it('hides Review while the loaded files snapshot belongs to another head', async () => {
+    const headB = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(
+      makeSampleFilesPayload({ headSha: headB }),
+    );
+    mount();
+    await flush();
+    expect(byId('pr-panel-review-btn')).not.toBeNull();
+    await clickId('pr-panel-tab-changes');
+    expect(byId('pr-panel-files-head-sha')?.textContent).toContain(
+      headB.slice(0, 7),
+    );
+    expect(byId('pr-panel-review-btn')).toBeNull();
+  });
+
+  it('keeps a posted comment when an earlier refresh snapshot settles late', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    let resolveRefresh!: (value: PrDiscussionResponse) => void;
+    const refreshPromise = new Promise<PrDiscussionResponse>((resolve) => {
+      resolveRefresh = resolve;
+    });
+    const fetchDiscussion = vi
+      .fn()
+      .mockResolvedValueOnce(makeSampleDiscussionResponse())
+      .mockReturnValueOnce(refreshPromise);
+    const createComment = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      prNumber: 108,
+      comment: {
+        id: 'IC_POSTED_LATE',
+        author: 'maintainer-a',
+        createdAt: new Date(SAMPLE_NOW_SECONDS * 1000).toISOString(),
+        body: 'Late comment.',
+        url: `${SAMPLE_PR_URL}#issuecomment-777`,
+      },
+    });
+    mount({ discussionSupported: true, fetchDiscussion, createComment });
+    await flush();
+    expect(fetchDiscussion).toHaveBeenCalledTimes(1);
+
+    await clickId('pr-panel-refresh');
+    expect(fetchDiscussion).toHaveBeenCalledTimes(2);
+
+    act(() =>
+      setControlValue(
+        byId<HTMLTextAreaElement>('pr-discussion-composer-input')!,
+        'Late comment.',
+      ),
+    );
+    await act(async () => byId('pr-discussion-composer-submit')!.click());
+    await flush();
+    expect(createComment).toHaveBeenCalledWith('Late comment.');
+    expect(byId('pr-discussion-comment-IC_POSTED_LATE')?.textContent).toContain(
+      'Late comment.',
+    );
+
+    await act(async () => {
+      resolveRefresh(makeSampleDiscussionResponse());
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      container.querySelectorAll(
+        '[data-testid="pr-discussion-comment-IC_POSTED_LATE"]',
+      ),
+    ).toHaveLength(1);
+    expect(byId('pr-discussion-comment-IC_POSTED_LATE')?.textContent).toContain(
+      'Late comment.',
     );
   });
 

@@ -241,6 +241,7 @@ function computeActionFlags(
   decision: DaemonGitHubPrDecision | undefined,
   actionsSupported: boolean,
   rerunnableCount: number,
+  filesHeadMismatch: boolean,
 ) {
   const isOpenOrDraft =
     decision !== undefined &&
@@ -283,7 +284,10 @@ function computeActionFlags(
     isOpenOrDraft,
     canWrite,
     canSubmitReview:
-      actionsSupported && isOpenOrDraft && Boolean(decision?.headSha),
+      actionsSupported &&
+      isOpenOrDraft &&
+      Boolean(decision?.headSha) &&
+      !filesHeadMismatch,
     canMerge:
       actionsSupported &&
       decision?.state === 'open' &&
@@ -443,6 +447,8 @@ export function PrPanelView({
   const olderAbortRef = useRef<AbortController | null>(null);
   const loadingOlderRef = useRef(false);
   const discussionRef = useRef<PrDiscussionData | null>(null);
+  const postedCommentsRef = useRef<PrDiscussionComment[]>([]);
+  const decisionHeadShaRef = useRef<string | null>(null);
   const filesGenRef = useRef(0);
   const aliveRef = useRef(true);
   const clientRef = useRef(client);
@@ -490,6 +496,15 @@ export function PrPanelView({
           { ...selector, refresh, signal: controller.signal },
         );
         if (controller.signal.aborted || decisionGenRef.current !== gen) return;
+        const nextHeadSha = data.decision.headSha ?? null;
+        if (
+          decisionHeadShaRef.current !== null &&
+          decisionHeadShaRef.current !== nextHeadSha
+        ) {
+          filesGenRef.current += 1;
+          setFilesState({ kind: 'idle' });
+        }
+        decisionHeadShaRef.current = nextHeadSha;
         setDecisionResponse(data);
         onMetadataLoadedRef.current?.({
           title: data.decision.title,
@@ -532,8 +547,24 @@ export function PrPanelView({
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
         }
-        discussionRef.current = res.discussion;
-        setDiscussion(res.discussion);
+        const fetched = res.discussion;
+        const missingPosted = postedCommentsRef.current.filter(
+          (posted) => !fetched.comments.some((c) => c.id === posted.id),
+        );
+        postedCommentsRef.current = missingPosted;
+        const nextDiscussion =
+          missingPosted.length > 0
+            ? {
+                ...fetched,
+                comments: mergeCommentsById(fetched.comments, missingPosted),
+                commentsTotalCount:
+                  fetched.commentsTotalCount !== undefined
+                    ? fetched.commentsTotalCount + missingPosted.length
+                    : undefined,
+              }
+            : fetched;
+        discussionRef.current = nextDiscussion;
+        setDiscussion(nextDiscussion);
       } catch (err) {
         if (controller.signal.aborted || discussionGenRef.current !== gen) {
           return;
@@ -584,6 +615,8 @@ export function PrPanelView({
     olderAbortRef.current?.abort();
     loadingOlderRef.current = false;
     setLoadingOlder(false);
+    decisionHeadShaRef.current = null;
+    postedCommentsRef.current = [];
     setDecisionResponse(null);
     setDecisionError(null);
     discussionRef.current = null;
@@ -678,6 +711,10 @@ export function PrPanelView({
         ...result.comment,
         kind: 'issue_comment',
       };
+      postedCommentsRef.current = [
+        ...postedCommentsRef.current.filter((c) => c.id !== appended.id),
+        appended,
+      ];
       const prev = discussionRef.current;
       if (prev) {
         const next: PrDiscussionData = {
@@ -933,17 +970,28 @@ export function PrPanelView({
       );
   };
 
+  const decisionHeadSha = decision?.headSha;
+  const knownFilesHeadMismatch =
+    filesState.kind === 'ready' &&
+    decisionHeadSha !== undefined &&
+    filesState.data.headSha !== undefined &&
+    filesState.data.headSha !== decisionHeadSha;
   const perms = computeActionFlags(
     decision,
     actionsSupported,
     rerunnableFailedRunIds.length,
+    knownFilesHeadMismatch,
   );
   const diffAdditions =
     decision?.additions ??
-    (filesState.kind === 'ready' ? filesState.data.additions : undefined);
+    (filesState.kind === 'ready' && !knownFilesHeadMismatch
+      ? filesState.data.additions
+      : undefined);
   const diffDeletions =
     decision?.deletions ??
-    (filesState.kind === 'ready' ? filesState.data.deletions : undefined);
+    (filesState.kind === 'ready' && !knownFilesHeadMismatch
+      ? filesState.data.deletions
+      : undefined);
 
   const updatedIso = decision?.updatedAt ?? discussion?.updatedAt;
   const updatedSec = updatedIso ? Date.parse(updatedIso) / 1000 : NaN;
@@ -1609,40 +1657,41 @@ export function PrPanelView({
                 )}
               </>
             )}
-
-            {(discussionSupported || decision !== undefined) && (
-              <PrDiscussionTimeline
-                prNumber={prNumber}
-                prUrl={effectivePrUrl}
-                now={effectiveNow}
-                discussion={discussion}
-                discussionLoading={discussionLoading}
-                discussionError={discussionError}
-                onRetryDiscussion={
-                  discussionSupported && fetchDiscussion
-                    ? () => void loadDiscussion(true)
-                    : undefined
-                }
-                onLoadOlderComments={
-                  discussionSupported && fetchDiscussion
-                    ? handleLoadOlderComments
-                    : undefined
-                }
-                loadingOlder={loadingOlder}
-                fallbackBody={decision?.bodyExcerpt}
-                fallbackAuthor={decision?.author}
-                fallbackComments={decision?.recentComments}
-                initialFragment={initialFragment}
-                onAddToChat={handleDiscussionAddToChat}
-                canComment={Boolean(discussionSupported && createComment)}
-                onSubmitComment={
-                  discussionSupported && createComment
-                    ? handleCreateComment
-                    : undefined
-                }
-              />
-            )}
           </>
+        )}
+
+        {(discussionSupported || decision !== undefined) && (
+          <PrDiscussionTimeline
+            prNumber={prNumber}
+            prUrl={effectivePrUrl}
+            now={effectiveNow}
+            discussion={discussion}
+            discussionLoading={discussionLoading}
+            discussionError={discussionError}
+            onRetryDiscussion={
+              discussionSupported && fetchDiscussion
+                ? () => void loadDiscussion(true)
+                : undefined
+            }
+            onLoadOlderComments={
+              discussionSupported && fetchDiscussion
+                ? handleLoadOlderComments
+                : undefined
+            }
+            loadingOlder={loadingOlder}
+            fallbackBody={decision?.bodyExcerpt}
+            fallbackAuthor={decision?.author}
+            fallbackComments={decision?.recentComments}
+            initialFragment={initialFragment}
+            onAddToChat={handleDiscussionAddToChat}
+            canComment={Boolean(discussionSupported && createComment)}
+            onSubmitComment={
+              discussionSupported && createComment
+                ? handleCreateComment
+                : undefined
+            }
+            hidden={activeSection !== 'summary'}
+          />
         )}
 
         {activeSection === 'changes' && (

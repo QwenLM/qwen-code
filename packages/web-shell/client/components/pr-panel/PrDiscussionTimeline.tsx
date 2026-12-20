@@ -53,6 +53,7 @@ export interface PrDiscussionTimelineProps {
   onAddToChat?: (payload: PrDiscussionAddToChatPayload) => void;
   canComment?: boolean;
   onSubmitComment?: (body: string) => Promise<void>;
+  hidden?: boolean;
 }
 
 type DiscussionFilter = 'all' | 'unresolved' | 'comments';
@@ -152,6 +153,7 @@ export function PrDiscussionTimeline({
   onAddToChat,
   canComment = false,
   onSubmitComment,
+  hidden = false,
 }: PrDiscussionTimelineProps) {
   const { t, language } = useI18n();
   const openExternalLink = useExternalLinkOpener();
@@ -260,7 +262,7 @@ export function PrDiscussionTimeline({
   }, [normalizedFragment]);
 
   useEffect(() => {
-    if (!matchedFragmentKey) return;
+    if (hidden || !matchedFragmentKey) return;
     const scrollSignature = `${prNumber}:${normalizedFragment}:${matchedFragmentKey}`;
     if (lastScrolledTargetRef.current === scrollSignature) return;
     const el = highlightedElRef.current;
@@ -269,7 +271,7 @@ export function PrDiscussionTimeline({
     if (typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({ block: 'center', behavior: 'smooth' });
     }
-  }, [prNumber, normalizedFragment, matchedFragmentKey]);
+  }, [hidden, prNumber, normalizedFragment, matchedFragmentKey]);
 
   const setHighlightedEl = useCallback((node: HTMLElement | null) => {
     highlightedElRef.current = node;
@@ -361,6 +363,7 @@ export function PrDiscussionTimeline({
       className={styles.timeline}
       data-testid="pr-discussion-timeline"
       aria-label={t('prPanel.discussion.heading')}
+      hidden={hidden}
     >
       <div className={styles.sectionHeader}>
         <h4 className={styles.sectionHeading}>
