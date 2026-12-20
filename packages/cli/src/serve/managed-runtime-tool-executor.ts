@@ -363,6 +363,8 @@ export interface ManagedShellCapturePublisher {
   ): Promise<void>;
   /** Releases a prepared run that never started, so no terminal will retire it. */
   discardWorkerRun?(executionCallId: string): void | Promise<void>;
+  /** Releases retained capture payloads once the execution outcome is confirmed. */
+  releaseExecution?(executionCallId: string): void;
   /**
    * Whether this lane's retirement is proven by the publisher itself rather
    * than by an acknowledgement naming the worker's own manifest. The external
@@ -1123,6 +1125,14 @@ export class ManagedToolExecutor {
       this.sessionRegistrations.releaseSession(sessionId);
   }
 
+  private shouldReleaseRegistrations(sessionId: string): boolean {
+    return (
+      this.closing ||
+      this.closedSessions.has(sessionId) ||
+      this.sessionRegistrations.isReleased(sessionId)
+    );
+  }
+
   private async resolveTools(
     reference: ManagedToolReference,
     invocation?: Parameters<ManagedToolExecutor['toolsFor']>[1],
@@ -1134,11 +1144,7 @@ export class ManagedToolExecutor {
       reference.sessionId,
       tools?.sessionRegistrationKeys,
     );
-    if (
-      this.closing ||
-      this.closedSessions.has(reference.sessionId) ||
-      this.sessionRegistrations.isReleased(reference.sessionId)
-    )
+    if (this.shouldReleaseRegistrations(reference.sessionId))
       this.releaseSessionRegistrations(reference.sessionId);
     return tools;
   }
@@ -2255,11 +2261,9 @@ export class ManagedToolExecutor {
     entry.input = undefined;
     entry.inputJson = undefined;
     entry.measurements = undefined;
-    if (entry.captureSink) {
-      entry.captureIdentity = entry.captureSink.identity;
-      entry.captureSink = undefined;
-    }
+    entry.captureSink = undefined;
     entry.promise = undefined;
+    entry.capturePublisher?.releaseExecution?.(entry.v3Capture.executionCallId);
     entry.v3Result = {
       ...entry.v3Result,
       responseParts: [],
@@ -2618,7 +2622,7 @@ export class ManagedToolExecutor {
     const done = (failed: boolean) => {
       if (failed) this.startFailureObserved = true;
       this.pendingStarts.delete(pending);
-      if (this.sessionRegistrations.isReleased(sessionId))
+      if (this.shouldReleaseRegistrations(sessionId))
         this.releaseSessionRegistrations(sessionId);
     };
     void pending.then(
@@ -3088,18 +3092,15 @@ export class ManagedToolExecutor {
           for (const hit of resultPaths) {
             if (typeof hit !== 'string') continue;
             const parentDir = path.dirname(hit);
-            let realParent = dirRealpaths.get(parentDir);
-            if (realParent === undefined) {
-              realParent = await realpathDeepestExisting(parentDir);
-              dirRealpaths.set(parentDir, realParent);
-            }
+            const realParent =
+              dirRealpaths.get(parentDir) ??
+              (await realpathDeepestExisting(parentDir));
+            dirRealpaths.set(parentDir, realParent);
             const effective = path.join(realParent, path.basename(hit));
-            const relative = path.relative(realRoot, effective);
-            if (escapesSession(relative)) {
+            if (escapesSession(path.relative(realRoot, effective)))
               throw new Error(
                 'Glob results must stay within the Session working directory.',
               );
-            }
             effectivePaths.push(effective);
           }
           if (
@@ -3136,11 +3137,10 @@ export class ManagedToolExecutor {
               const resolvedArtifact = await realpathDeepestExisting(
                 path.resolve(directory, artifact.workspacePath),
               );
-              if (escapesSession(path.relative(realRoot, resolvedArtifact))) {
+              if (escapesSession(path.relative(realRoot, resolvedArtifact)))
                 throw new Error(
                   'Recorded artifact path must stay within the Session working directory.',
                 );
-              }
               resolvedArtifacts.push(resolvedArtifact);
             }
           }
@@ -3151,11 +3151,10 @@ export class ManagedToolExecutor {
               resolvedArtifacts,
               realRoot,
             ))
-          ) {
+          )
             throw new Error(
               'Recorded artifact path must stay within the Session working directory.',
             );
-          }
         }
         result = relativizeGlobResult(
           relativizeGlobResult(result, realRoot),

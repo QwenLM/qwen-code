@@ -339,6 +339,9 @@ export function selectShellCapturePublisher(
         publisher: selected,
       };
     },
+    releaseExecution(executionCallId) {
+      remotePublishers.releaseExecution(executionCallId);
+    },
   };
 }
 
@@ -376,6 +379,9 @@ function wrapExternalPublicationPublisher(
     discardWorkerRun(executionCallId) {
       fallback.discardWorkerRun?.(executionCallId);
     },
+    releaseExecution(executionCallId) {
+      fallback.releaseExecution?.(executionCallId);
+    },
   };
 }
 
@@ -404,7 +410,8 @@ export function registerManagedContextRoutes(
     | ((
         reference: Parameters<ManagedToolSetResolver>[0],
         invocation: NonNullable<Parameters<ManagedToolSetResolver>[1]>,
-        tools: ManagedToolSet,
+        isActive: () => boolean,
+        createBaseToolSet: () => ManagedToolSet,
       ) => Promise<ManagedToolSet>)
     | undefined;
   const extensionConfiguration = boot.managedExtensions;
@@ -658,27 +665,34 @@ export function registerManagedContextRoutes(
         return undefined;
       }
       const { directory, isActive } = resolved;
-      // Built for each call, so the tools see the directory just verified. Built
-      // in the Session's context, so core does not hold the configuration as
-      // the process's debug log session.
+      // Built lazily so failed extension admission or read-only asset tools
+      // never register an orphaned base sessionProjectDir / sessionModel entry.
       const sessionId = runtimeSessionKey(
         boot.runtimeInstanceId,
         reference.sessionId,
       );
-      let toolSet = sessionIdContext.run(sessionId, () =>
-        createManagedToolSet(
-          directory,
-          sessionId,
-          requiresActivation ? boot.mountRoot : directory,
+      const createBaseToolSet = (): ManagedToolSet => ({
+        ...sessionIdContext.run(sessionId, () =>
+          createManagedToolSet(
+            directory,
+            sessionId,
+            requiresActivation ? boot.mountRoot : directory,
+          ),
         ),
-      );
+        isActive,
+      });
+      let toolSet: ManagedToolSet;
       if (invocation) {
         if (!extensionToolSet)
           throw new Error('Extension tool context is unavailable.');
-        toolSet = await extensionToolSet(reference, invocation, {
-          ...toolSet,
+        toolSet = await extensionToolSet(
+          reference,
+          invocation,
           isActive,
-        });
+          createBaseToolSet,
+        );
+      } else {
+        toolSet = createBaseToolSet();
       }
       return {
         ...toolSet,
@@ -708,22 +722,19 @@ export function registerManagedContextRoutes(
           !path.isAbsolute(relative)
         );
       };
-      let hasAnySibling = false;
+      const root = await mount.rootDirectory();
+      if (root === undefined) return true;
       const candidateCwds = new Set<string>();
       for (const [otherId, binding] of installations.bindings()) {
         if (otherId === sessionId) continue;
         if (resident && !activations.isActive(otherId)) continue;
-        hasAnySibling = true;
         // Only a binding AT the mount root exempts: the shared Workspace
         // itself owns nothing. Skipping '.' avoids redundant resolve calls
-        // once the mount root itself has been verified below.
+        // once the mount root itself has been verified above.
         if (binding.cwdRelative !== '.') {
           candidateCwds.add(binding.cwdRelative);
         }
       }
-      const root = await mount.rootDirectory();
-      if (!hasAnySibling) return false;
-      if (root === undefined) return true;
       if (candidateCwds.size === 0) return false;
       // A target inside the caller's own directory is the caller's business
       // only when that directory is private: a Session bound at the mount
@@ -1218,7 +1229,12 @@ export function registerManagedContextRoutes(
         }
       },
     );
-    extensionToolSet = async (reference, invocation, original) => {
+    extensionToolSet = async (
+      reference,
+      invocation,
+      baseActive,
+      createBaseToolSet,
+    ) => {
       const value = invocation.input['managedExtension'];
       if (!value || typeof value !== 'object' || Array.isArray(value))
         throw new Error('Invalid extension tool context.');
@@ -1247,8 +1263,7 @@ export function registerManagedContextRoutes(
         Number(context['configRevision']),
         parseManagedExtensionPin(context['pin']),
       );
-      const active = () =>
-        original.isActive?.() !== false && !runtime.isChanging(logicalId);
+      const active = () => baseActive() && !runtime.isChanging(logicalId);
       if (
         invocation.toolName === 'read_file' ||
         invocation.toolName === 'glob'
@@ -1265,10 +1280,6 @@ export function registerManagedContextRoutes(
         );
         return {
           ...assetTools,
-          sessionRegistrationKeys: [
-            ...(original.sessionRegistrationKeys ?? []),
-            ...(assetTools.sessionRegistrationKeys ?? []),
-          ],
           extensionAssets: true,
           tools: new Map(
             [...assetTools.tools].filter(
@@ -1280,6 +1291,7 @@ export function registerManagedContextRoutes(
       }
       if (invocation.toolName !== 'run_shell_command')
         throw new Error('Extension assets are read-only.');
+      const original = createBaseToolSet();
       return {
         ...original,
         isActive: active,

@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import express from 'express';
 import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -24,7 +27,6 @@ import {
   ManagedToolConflictError,
   ManagedToolExecutor,
   type ManagedShellCapturePublisher,
-  type ManagedShellCaptureSink,
   type ManagedToolReference,
   type ManagedToolSet,
   type ToolResultAcknowledgement,
@@ -33,6 +35,11 @@ import {
   ManagedSessionRegistrationTracker,
   ManagedToolEntryIndex,
 } from './managed-runtime-tool-index.js';
+import {
+  HOSTED_SHELL_PUBLISHER_PATH,
+  MANAGED_SHELL_PUBLISHER_ROUTE,
+  ManagedShellPublisherRegistry,
+} from './managed-shell-publisher.js';
 
 const openExecutors = new Set<ManagedToolExecutor>();
 
@@ -197,7 +204,6 @@ describe('ManagedToolExecutor O(1) tracking & memory release', () => {
 
     const largeStdout = 'X'.repeat(120 * 1024);
     const largeInputText = 'Y'.repeat(64 * 1024);
-    let sinkWeakRef: WeakRef<ManagedShellCaptureSink> | undefined;
 
     const publisher: ManagedShellCapturePublisher = {
       prepare: async (request: LocalShellCaptureRequest) => {
@@ -213,7 +219,6 @@ describe('ManagedToolExecutor O(1) tracking & memory release', () => {
           revision: 1,
         };
         const sink = new LocalShellResultCapture(store, resources, identity);
-        sinkWeakRef = new WeakRef(sink);
         return { identity, sink };
       },
     };
@@ -343,7 +348,294 @@ describe('ManagedToolExecutor O(1) tracking & memory release', () => {
     const afterDrain = executor.getDrainObservation(retirementId);
     expect(afterDrain.blockers).not.toContain('capture_uncommitted');
     expect(afterDrain.pendingInvocations).toBe(0);
-    expect(sinkWeakRef).toBeDefined();
+  });
+
+  it('releases 120 KiB rawOutput and finalizedResult inside real ManagedShellPublisherRegistry after confirm/ACK and detachSession while preserving conflict guards', async () => {
+    const dir = tempWorkspace();
+    const largeStdout = 'Z'.repeat(120 * 1024);
+    const manifest = {
+      resourceId: 'res-shell-pub-mem',
+      kind: 'managed-tool-result-manifest' as const,
+      schemaVersion: 1 as const,
+      byteLength: 256,
+      digest: 'd'.repeat(64),
+    };
+
+    const pubApp = express();
+    pubApp.use(express.json({ limit: '2mb' }));
+    pubApp.post(HOSTED_SHELL_PUBLISHER_PATH, (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      const op = req.body.operation;
+      if (op === 'prepare') {
+        const { reference, capture } = req.body.request;
+        res.json({
+          tenantId: capture.tenantId,
+          sessionId: capture.sessionId,
+          turnId: capture.turnId,
+          executionCallId: capture.executionCallId,
+          callId: reference.callId,
+          invocationDigest: reference.argsDigest,
+          bindingGeneration: capture.bindingGeneration,
+          captureId: 'cap-real-reg-1',
+          revision: 1,
+        });
+        return;
+      }
+      if (op === 'finalize') {
+        res.json({
+          executionStatus: req.body.executionStatus,
+          responseParts: req.body.responseParts,
+          capture: {
+            captureStatus: 'complete',
+            captureReason: null,
+            manifest,
+            previewTruncated: true,
+            deliveryStatus: 'pending',
+          },
+        });
+        return;
+      }
+      if (op === 'accept') {
+        res.json({
+          executionCallId: req.body.executionCallId,
+          manifest: req.body.envelope.capture.manifest,
+          deliveryStatus: 'committed',
+          historyRevision: 3,
+        });
+        return;
+      }
+      res.json({ accepted: true });
+    });
+    const pubServer = http.createServer(pubApp);
+    await new Promise<void>((resolve) =>
+      pubServer.listen(0, '127.0.0.1', resolve),
+    );
+    onTestFinished(
+      () => new Promise<void>((resolve) => pubServer.close(() => resolve())),
+    );
+    const pubPort = (pubServer.address() as AddressInfo).port;
+
+    const registry = new ManagedShellPublisherRegistry();
+    const workerApp = express();
+    registry.register(
+      workerApp,
+      { token: 'tok', leaseId: 'lease-mem', epoch: 1 },
+      (sid) => sid === 'rt-pub-1',
+    );
+    const workerServer = http.createServer(workerApp);
+    await new Promise<void>((resolve) =>
+      workerServer.listen(0, '127.0.0.1', resolve),
+    );
+    onTestFinished(
+      () => new Promise<void>((resolve) => workerServer.close(() => resolve())),
+    );
+    const workerPort = (workerServer.address() as AddressInfo).port;
+
+    const installPublisher = async (tokenChar: string, gen: number) =>
+      fetch(
+        `http://127.0.0.1:${workerPort}${MANAGED_SHELL_PUBLISHER_ROUTE.path}`,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer tok',
+            'Cache-Control': 'no-store',
+            'Content-Type': 'application/json',
+            'X-Qwen-Managed-Lease-Id': 'lease-mem',
+            'X-Qwen-Managed-Lease-Epoch': '1',
+          },
+          body: JSON.stringify({
+            protocolVersion: 3,
+            toolResult: 'managed-tool-result/1',
+            sessionId: 'rt-pub-1',
+            writerGeneration: gen,
+            publisher: {
+              url: `http://127.0.0.1:${pubPort}${HOSTED_SHELL_PUBLISHER_PATH}`,
+              token: tokenChar.repeat(43),
+            },
+          }),
+        },
+      );
+
+    expect((await installPublisher('a', 1)).status).toBe(200);
+
+    let capturedSinkRef: unknown;
+    const origPrepare = registry.prepare.bind(registry);
+    vi.spyOn(registry, 'prepare').mockImplementation(async (request) => {
+      const prepared = await origPrepare(request);
+      capturedSinkRef = prepared.sink;
+      return prepared;
+    });
+
+    const shellTool = {
+      name: 'run_shell_command',
+      validateToolParams: () => null,
+      build: (params: Record<string, unknown>) => ({
+        params,
+        execute: async () => ({
+          llmContent: largeStdout,
+          returnDisplay: largeStdout,
+        }),
+      }),
+    } as unknown as AnyDeclarativeTool;
+
+    const executor = new ManagedToolExecutor(
+      async (ref) => ({
+        sessionId: ref.sessionId,
+        directory: dir,
+        workspaceRoot: dir,
+        admitsDirectory: () => true,
+        tools: new Map([[shellTool.name, shellTool]]),
+        runShell: async (_input, _signal, capture) => {
+          const rawOutput = Buffer.from(largeStdout, 'utf8');
+          capture?.setStarted(23456);
+          await capture?.write('stdout', rawOutput);
+          await capture?.finish('stdout', true);
+          await capture?.finish('stderr', true);
+          capture?.setProcessResult({
+            rawOutput,
+            output: largeStdout,
+            exitCode: 0,
+            signal: null,
+            error: null,
+            aborted: false,
+            pid: 23456,
+            executionMethod: 'child_process',
+          });
+          return { llmContent: largeStdout, returnDisplay: largeStdout };
+        },
+      }),
+      registry,
+    );
+    openExecutors.add(executor);
+
+    const input = { command: 'echo large' };
+    const reference = makeRef(
+      'rt-pub-1',
+      'call-pub-1',
+      'run_shell_command',
+      input,
+    );
+    const capture = {
+      tenantId: 'tenant-1',
+      sessionId: 'harness-1',
+      turnId: 'turn-1',
+      executionCallId: 'exec-pub-mem-1',
+      bindingGeneration: '1',
+      capturePolicy: 'complete_required' as const,
+    };
+
+    const view = await executor.executeV3({
+      reference,
+      toolName: 'run_shell_command',
+      input,
+      capture,
+    });
+    expect(view.state).toBe('settled');
+    expect(view.result?.capture?.deliveryStatus).toBe('committed');
+
+    const receipt: ToolResultAcknowledgement = {
+      executionCallId: 'exec-pub-mem-1',
+      manifest,
+      deliveryStatus: 'committed',
+      historyRevision: 3,
+    };
+    const acked = executor.acknowledgeV3(reference, receipt);
+    expect(acked.result?.responseParts).toEqual([]);
+    expect(registry.detachSession('rt-pub-1', 1)).toBe(true);
+
+    // The registry retains execution identity for drain/conflict guards, but
+    // drops the sink reference and clears processResult/finalizedResult payloads.
+    expect(registry.hasInstalledPublication).toBe(true);
+    const retainedExecutions = (
+      registry as unknown as {
+        executions: Map<string, { sink?: unknown }>;
+      }
+    ).executions;
+    expect(retainedExecutions.get('exec-pub-mem-1')?.sink).toBeUndefined();
+    const inspectedSink = capturedSinkRef as {
+      processResult: unknown;
+      finalizedResult: unknown;
+    };
+    expect(inspectedSink.processResult).toBeNull();
+    expect(inspectedSink.finalizedResult).toBeUndefined();
+
+    // Replay & conflict invariants remain intact on both executor and registry.
+    expect(executor.statusV3(reference)).toEqual(acked);
+    expect(executor.acknowledgeV3(reference, receipt)).toEqual(acked);
+    expect(() =>
+      executor.acknowledgeV3(reference, { ...receipt, historyRevision: 4 }),
+    ).toThrow(ManagedToolConflictError);
+    expect((await installPublisher('b', 2)).status).toBe(200);
+    await expect(origPrepare({ reference, capture })).rejects.toThrow(
+      'Shell publisher execution conflicts.',
+    );
+  });
+
+  it('cleans up sessionProjectDir and sessionModel when closeSessionAdmission or closeConfinedSessionAdmission races with pending toolsFor before executor.close()', async () => {
+    const dir = tempWorkspace();
+    fs.writeFileSync(path.join(dir, 'a.txt'), 'alpha');
+    const input = { file_path: 'a.txt' };
+
+    for (const mode of ['legacy', 'confined'] as const) {
+      let entered!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => {
+        entered = resolve;
+      });
+      let releaseGate!: () => void;
+      const gatePromise = new Promise<void>((resolve) => {
+        releaseGate = resolve;
+      });
+      onTestFinished(() => releaseGate());
+
+      const sid = `race-${mode}`;
+      const regKey = `rt-close-race:${sid}`;
+      const executor = new ManagedToolExecutor(
+        async () => {
+          entered();
+          await gatePromise;
+          return createManagedToolSet(dir, regKey, dir);
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        mode === 'confined'
+          ? {
+              confinedShell: async () => ({
+                executionStatus: 'success',
+                responseParts: [],
+              }),
+            }
+          : undefined,
+      );
+      openExecutors.add(executor);
+
+      const callTool = mode === 'confined' ? 'run_shell_command' : 'read_file';
+      const callInput = mode === 'confined' ? { command: 'echo hi' } : input;
+      const inflight = executor.execute(
+        makeRef(sid, `call-${mode}`, callTool, callInput),
+        callTool,
+        callInput,
+      );
+      await enteredPromise;
+
+      if (mode === 'legacy') {
+        executor.closeSessionAdmission(sid);
+      } else {
+        expect(executor.closeConfinedSessionAdmission(sid)).toBe(false);
+      }
+
+      releaseGate();
+      await expect(inflight).rejects.toThrow(ManagedToolConflictError);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Must already be cleaned BEFORE executor.close() runs.
+      expect(getSessionProjectDir(regKey)).toBeUndefined();
+      expect(getSessionModel(regKey)).toBeUndefined();
+    }
   });
 
   it('pairs sessionProjectDir and sessionModel cleanup with closeSessionAdmission, closeConfinedSessionAdmission, and executor.close()', async () => {

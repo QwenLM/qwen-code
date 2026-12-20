@@ -41,6 +41,10 @@ import {
   WORKSPACE_CONTEXT_CONFIG_REF,
   WORKSPACE_EXECUTION_PROFILE,
 } from './managed-workspace-activation.js';
+import {
+  MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+  MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST,
+} from './managed-extension-profile.js';
 import type { ManagedToolExecutor } from './managed-runtime-tool-executor.js';
 
 const globWorkerAssets = vi.hoisted(() => ({ directory: '' }));
@@ -146,8 +150,12 @@ async function startCustomWorker(
   mountRoot: string,
   mount?: ManagedContextMount,
   runtimeInstanceId?: string,
+  bootOverrides?: Partial<ManagedContextBoot>,
 ): Promise<RunningWorker> {
-  const boot = makeBoot(mountRoot, runtimeInstanceId);
+  const boot: ManagedContextBoot = {
+    ...makeBoot(mountRoot, runtimeInstanceId),
+    ...bootOverrides,
+  };
   const app = express();
   const executor = registerManagedContextRoutes(
     app,
@@ -676,6 +684,143 @@ describe('ManagedContextWorker sibling ownership optimization & safety', () => {
 
     const registryKey = `${runtimeId}.${createHash('sha256')
       .update('session-race')
+      .digest('hex')
+      .slice(0, 32)}`;
+    expect(getSessionProjectDir(registryKey)).toBeUndefined();
+    expect(getSessionModel(registryKey)).toBeUndefined();
+  });
+
+  it('fails closed on a single-session workspace when mount root verification breaks after caller resolve', async () => {
+    const root = makeWorkspace(['services/api']);
+    fs.writeFileSync(path.join(root, 'services/api/solo.txt'), 'solo-secret');
+
+    let failFromCall = -1;
+    let verifyCalls = 0;
+    const mount = new ManagedContextMount(
+      fs.realpathSync.native(root),
+      async () => {
+        verifyCalls += 1;
+        if (failFromCall > 0 && verifyCalls >= failFromCall) {
+          throw new Error('storage fenced');
+        }
+      },
+    );
+    const worker = await startCustomWorker(root, mount);
+
+    // Only one session is installed and activated (zero sibling sessions).
+    const solo = installBody(worker.boot, 'solo-session', 'services/api');
+    expect((await post(worker.origin, CONTEXT, solo)).status).toBe(200);
+    expect(
+      (await post(worker.origin, ACTIVATION, activationBody(solo))).status,
+    ).toBe(200);
+
+    // Control arm: without a storage fault, reading the file succeeds.
+    verifyCalls = 0;
+    failFromCall = -1;
+    const healthy = await (
+      await post(
+        worker.origin,
+        EXECUTE,
+        executeBody('solo-session', 'solo-ok', 'read_file', {
+          file_path: 'solo.txt',
+        }),
+      )
+    ).json();
+    expect(healthy.result.executionStatus).toBe('success');
+    expect(JSON.stringify(healthy.result.responseParts)).toContain(
+      'solo-secret',
+    );
+
+    // Fault arm: call #1 (caller mount.resolve) passes, call #2+ (isSiblingOwned
+    // mount.rootDirectory) throws — must fail closed even with zero siblings.
+    verifyCalls = 0;
+    failFromCall = 2;
+    const fenced = await (
+      await post(
+        worker.origin,
+        EXECUTE,
+        executeBody('solo-session', 'solo-fenced', 'read_file', {
+          file_path: 'solo.txt',
+        }),
+      )
+    ).json();
+    expect(fenced.result.executionStatus).toBe('error');
+    expect(JSON.stringify(fenced)).not.toContain('solo-secret');
+  });
+
+  it('does not leak sessionProjectDir or sessionModel when an extension-enabled session fails its first extension call', async () => {
+    const root = makeWorkspace(['services/api']);
+    const cacheDirectory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-ext-leak-'),
+    );
+    onTestFinished(() =>
+      fs.rmSync(cacheDirectory, { recursive: true, force: true }),
+    );
+    const runtimeId = 'runtime-ext-first-fail';
+    const worker = await startCustomWorker(root, undefined, runtimeId, {
+      capabilityDigest:
+        process.platform === 'linux'
+          ? MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST
+          : MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+      managedExtensions: {
+        enabled: true,
+        mode:
+          process.platform === 'linux'
+            ? 'linux-cgroup'
+            : 'developer-process-group',
+        cacheDirectory,
+        ...(process.platform === 'linux'
+          ? { cgroupRoot: path.join(cacheDirectory, 'cgroup') }
+          : {}),
+      },
+    });
+
+    const install = installBody(
+      worker.boot,
+      'session-ext-fail',
+      'services/api',
+    );
+    expect((await post(worker.origin, CONTEXT, install)).status).toBe(200);
+    expect(
+      (await post(worker.origin, ACTIVATION, activationBody(install))).status,
+    ).toBe(200);
+
+    // First call on this active session carries a conflicting managedExtension
+    // context, hitting extensionToolSet's Session binding conflict check.
+    const failed = await post(
+      worker.origin,
+      EXECUTE,
+      executeBody('session-ext-fail', 'ext-fail-1', 'read_file', {
+        file_path: 'any.txt',
+        managedExtension: {
+          harnessSessionId: 'unbound-logical-session',
+          configRevision: 1,
+          pin: {
+            extensionId: 'ext-a',
+            revision: '1',
+            digest: 'sha256:' + 'a'.repeat(64),
+          },
+        },
+      }),
+    );
+    expect(failed.status).toBe(500);
+    const failedBody = await failed.text();
+    expect(failedBody).toContain('Extension tool Session binding conflicts');
+
+    expect(
+      (
+        await post(
+          worker.origin,
+          ACTIVATION,
+          activationBody(install, 'release'),
+        )
+      ).status,
+    ).toBe(200);
+    await worker.close();
+    openWorkers.delete(worker);
+
+    const registryKey = `${runtimeId}.${createHash('sha256')
+      .update('session-ext-fail')
       .digest('hex')
       .slice(0, 32)}`;
     expect(getSessionProjectDir(registryKey)).toBeUndefined();
