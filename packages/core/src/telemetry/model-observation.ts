@@ -7,6 +7,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import { getErrorStatus, getErrorType } from '../utils/errors.js';
+import {
+  getGenAiUsageProvenance,
+  setGenAiUsageProvenance,
+} from './gen-ai-usage.js';
 
 export type ModelObservationSource = 'main' | 'hook' | 'compression';
 export type ModelObservationOutcome =
@@ -164,6 +168,10 @@ export function startModelInvocationObservation(input: {
             value >= 0
           )
             usage[key] = value;
+        }
+        const provenance = getGenAiUsageProvenance(reportedUsage);
+        if (provenance !== undefined) {
+          setGenAiUsageProvenance(usage, provenance);
         }
       }
       if (reportedModel) model = reportedModel;

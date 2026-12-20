@@ -379,4 +379,157 @@ describe('managed-trajectory-stats edge coverage (R1-12..R1-14)', () => {
       )?.map((i) => i.executionId),
     ).toEqual([a1.executionId]);
   });
+
+  it('preserves output-only v2 usage when input, cached, and total tokens are all null', async () => {
+    const outputOnlyAllNull = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000041',
+      inputTokens: null,
+      outputTokens: 7,
+      cachedTokens: null,
+      thoughtsTokens: null,
+      totalTokens: null,
+    });
+    const provider = {
+      storageKey: 'test-managed',
+      getTranscript: vi.fn().mockResolvedValue({
+        events: [
+          {
+            id: 1,
+            sessionId: SESSION_ID,
+            turnId: 'turn-1',
+            type: 'accepted',
+            at: 1_000,
+            data: { itemId: 'u-1', prompt: [{ type: 'text', text: 'Hi' }] },
+          },
+          {
+            id: 2,
+            sessionId: SESSION_ID,
+            turnId: 'turn-1',
+            type: 'assistant_delta',
+            at: 2_300,
+            data: { itemId: 'a-1', text: 'Done' },
+          },
+        ],
+        lastEventId: 2,
+        olderCursor: null,
+      }),
+      diagnostics: {
+        getStatistics: vi.fn().mockResolvedValue(undefined),
+        listModelAttempts: vi
+          .fn()
+          .mockResolvedValue(makePage([outputOnlyAllNull])),
+      },
+    } as unknown as ManagedAgentProvider;
+
+    const client = createManagedTrajectoryTranscriptClient(provider, REQUEST);
+    const page = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    const usageMetas = page.events
+      .map(
+        (ev) =>
+          (ev.data as { update?: { _meta?: Record<string, unknown> } }).update
+            ?._meta,
+      )
+      .filter((m): m is Record<string, unknown> => Boolean(m?.usage));
+    expect(usageMetas).toEqual([
+      { usage: { outputTokens: 7 }, usageMissing: ['input'] },
+    ]);
+  });
+
+  it('renders page-1 attempts on page-2 failure without caching the partial walk at the same readRevision', async () => {
+    const newer = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000051',
+      turnId: 'turn-new',
+      startedAt: 5_100,
+      at: 5_500,
+    });
+    const older = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000052',
+      turnId: 'turn-old',
+      startedAt: 1_100,
+      at: 1_500,
+    });
+    const stats: ManagedDiagnosticStats = {
+      schemaVersion: 1,
+      sessionId: SESSION_ID,
+      readRevision: '40',
+      sourceSequence: '40',
+      availability: 'available',
+      coverageReasons: [],
+      statistics: null,
+    };
+    const listModelAttempts = vi
+      .fn()
+      // First walk: page 1 succeeds, page 2 fails transiently (503).
+      .mockResolvedValueOnce(
+        makePage([newer], { hasMore: true, nextCursor: 'c1' }),
+      )
+      .mockRejectedValueOnce(new Error('503'))
+      // Second walk at the SAME readRevision '40': both pages succeed.
+      .mockResolvedValueOnce(
+        makePage([newer], { hasMore: true, nextCursor: 'c1' }),
+      )
+      .mockResolvedValueOnce(makePage([older]));
+    const getTranscript = vi
+      .fn()
+      .mockResolvedValueOnce({
+        events: [
+          {
+            id: 2,
+            sessionId: SESSION_ID,
+            turnId: 'turn-new',
+            type: 'accepted',
+            at: 5_000,
+            data: { itemId: 'u-2', prompt: [{ type: 'text', text: 'New' }] },
+          },
+        ],
+        lastEventId: 2,
+        olderCursor: 'older-1',
+      })
+      .mockResolvedValue({
+        events: [
+          {
+            id: 1,
+            sessionId: SESSION_ID,
+            turnId: 'turn-old',
+            type: 'accepted',
+            at: 1_000,
+            data: { itemId: 'u-1', prompt: [{ type: 'text', text: 'Old' }] },
+          },
+        ],
+        lastEventId: 1,
+        olderCursor: null,
+      });
+    const provider = {
+      storageKey: 'test-managed',
+      getTranscript,
+      diagnostics: {
+        getStatistics: vi.fn().mockResolvedValue(stats),
+        listModelAttempts,
+      },
+    } as unknown as ManagedAgentProvider;
+    const client = createManagedTrajectoryTranscriptClient(provider, REQUEST);
+
+    const latestPage = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+    });
+    expect(JSON.stringify(latestPage.events)).toContain(newer.executionId);
+    expect(listModelAttempts).toHaveBeenCalledTimes(2);
+
+    // Same readRevision '40': must re-walk because the previous walk failed on page 2.
+    const olderPage = await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+      cursor: 'older-1',
+    });
+    expect(listModelAttempts).toHaveBeenCalledTimes(4);
+    expect(JSON.stringify(olderPage.events)).toContain(older.executionId);
+
+    // Now the walk completed cleanly at '40': subsequent reads reuse the cache.
+    await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 100,
+      cursor: 'older-1',
+    });
+    expect(listModelAttempts).toHaveBeenCalledTimes(4);
+  });
 });

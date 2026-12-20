@@ -61,21 +61,27 @@ export async function readManagedTrajectoryStats(
   }
 }
 
+export interface ManagedTrajectoryAttemptsRead {
+  readonly attempts: ManagedDiagnosticModelAttempt[] | undefined;
+  /** True only when the walk completed normally without mid-walk error or invalid response. */
+  readonly complete: boolean;
+}
+
 /**
  * Walks the paginated `session-model-attempts/query` read surface (newest-first,
  * bounded page budget) to collect durable per-request main-conversation model
- * attempts with full timing and token usage. Returns `undefined` when the
- * provider does not expose the endpoint or the session has no projected rows so
- * callers degrade cleanly to `session-stats/query`.
+ * attempts with full timing and token usage. Reports `complete: false` when the
+ * walk terminates early so callers can render collected items without caching
+ * an incomplete prefix.
  */
-export async function readManagedTrajectoryAttempts(
+export async function readManagedTrajectoryAttemptsResult(
   provider: ManagedAgentProvider,
   sessionId: string,
   request: ManagedAgentRequestOptions,
   budget = DEFAULT_MODEL_ATTEMPTS_PAGE_BUDGET,
-): Promise<ManagedDiagnosticModelAttempt[] | undefined> {
+): Promise<ManagedTrajectoryAttemptsRead> {
   const listModelAttempts = provider.diagnostics?.listModelAttempts;
-  if (!listModelAttempts) return undefined;
+  if (!listModelAttempts) return { attempts: undefined, complete: false };
   const collected: ManagedDiagnosticModelAttempt[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
@@ -88,13 +94,19 @@ export async function readManagedTrajectoryAttempts(
         ...(cursor !== undefined ? { cursor } : {}),
       });
       if (answer.schemaVersion !== 1 || answer.sessionId !== sessionId) {
-        return collected.length > 0 ? collected : undefined;
+        return {
+          attempts: collected.length > 0 ? collected : undefined,
+          complete: false,
+        };
       }
       if (
         answer.availability === 'unsupported' ||
         answer.availability === 'not_recorded'
       ) {
-        return collected.length > 0 ? collected : undefined;
+        return {
+          attempts: collected.length > 0 ? collected : undefined,
+          complete: false,
+        };
       }
       for (const item of answer.items) {
         if (seen.has(item.executionId)) continue;
@@ -105,10 +117,34 @@ export async function readManagedTrajectoryAttempts(
       cursor = answer.nextCursor;
     }
   } catch {
-    if (request.signal?.aborted) return undefined;
-    return collected.length > 0 ? collected : undefined;
+    if (request.signal?.aborted) {
+      return { attempts: undefined, complete: false };
+    }
+    return {
+      attempts: collected.length > 0 ? collected : undefined,
+      complete: false,
+    };
   }
-  return collected.length > 0 ? collected : undefined;
+  return {
+    attempts: collected.length > 0 ? collected : undefined,
+    complete: true,
+  };
+}
+
+export async function readManagedTrajectoryAttempts(
+  provider: ManagedAgentProvider,
+  sessionId: string,
+  request: ManagedAgentRequestOptions,
+  budget = DEFAULT_MODEL_ATTEMPTS_PAGE_BUDGET,
+): Promise<ManagedDiagnosticModelAttempt[] | undefined> {
+  return (
+    await readManagedTrajectoryAttemptsResult(
+      provider,
+      sessionId,
+      request,
+      budget,
+    )
+  ).attempts;
 }
 
 /**
@@ -240,6 +276,7 @@ function requestTimingFrame(
 function perRequestUsageFrame(
   sessionId: string,
   sample: TrajectorySample,
+  allowOutputOnly: boolean,
 ): DaemonEvent | undefined {
   const hasInput =
     typeof sample.inputTokens === 'number' &&
@@ -253,14 +290,8 @@ function perRequestUsageFrame(
     typeof sample.cachedTokens === 'number' &&
     Number.isSafeInteger(sample.cachedTokens) &&
     sample.cachedTokens >= 0;
-  // Require at least one observed v2 token count: upgraded and normalized v1
-  // samples carry the v2 keys as null, and they keep the legacy fallback.
-  const hasV2UsageShape =
-    typeof sample.inputTokens === 'number' ||
-    typeof sample.cachedTokens === 'number' ||
-    typeof sample.totalTokens === 'number';
-  if (!hasV2UsageShape) return undefined;
   if (!hasInput && !hasOutput) return undefined;
+  if (!hasInput && !allowOutputOnly) return undefined;
   const usageMissing: Array<'input' | 'output'> = [];
   if (!hasInput) usageMissing.push('input');
   if (!hasOutput) usageMissing.push('output');
@@ -466,9 +497,19 @@ export function planManagedRequestTimingInsertions(
     const frames: DaemonEvent[] = [
       requestTimingFrame(sessionId, statistics, sample),
     ];
+    // Try input-bearing per-request usage first, then the complete single-request
+    // aggregate, and finally preserve output-only usage for v2 samples (never
+    // for legacy multi-request v1 snapshots, whose input totals come from the
+    // session summary supplement).
+    const allowOutputOnly =
+      'inputTokens' in sample &&
+      (statistics === undefined || (statistics.version ?? 1) >= 2);
     const usage =
-      perRequestUsageFrame(sessionId, sample) ??
-      singleRequestUsageFrame(sessionId, statistics, sample);
+      perRequestUsageFrame(sessionId, sample, false) ??
+      singleRequestUsageFrame(sessionId, statistics, sample) ??
+      (allowOutputOnly
+        ? perRequestUsageFrame(sessionId, sample, true)
+        : undefined);
     if (usage) frames.push(usage);
     insertions.push({ afterEventIndex: anchor, startedAt, frames });
   }

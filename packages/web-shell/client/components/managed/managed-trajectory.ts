@@ -36,7 +36,7 @@ import type {
 } from './managed-agent-provider';
 import {
   planManagedRequestTimingInsertions,
-  readManagedTrajectoryAttempts,
+  readManagedTrajectoryAttemptsResult,
   readManagedTrajectoryStats,
 } from './managed-trajectory-stats';
 import { planManagedPhaseInsertions } from './managed-trajectory-phases';
@@ -502,12 +502,13 @@ async function readManagedTrajectoryPage(
     if (cached !== undefined && cached.revision === revision) {
       attempts = cached.attempts;
     } else {
-      attempts = await readManagedTrajectoryAttempts(
+      const read = await readManagedTrajectoryAttemptsResult(
         provider,
         sessionId,
         request,
       );
-      if (revision !== null && attempts !== undefined) {
+      attempts = read.attempts;
+      if (revision !== null && read.complete && attempts !== undefined) {
         pageBounds?.attemptsCache?.set(sessionId, { revision, attempts });
       }
     }

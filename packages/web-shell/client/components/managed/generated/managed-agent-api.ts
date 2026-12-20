@@ -3905,6 +3905,7 @@ export interface components {
             /** @constant */
             scope: "self";
             readRevision: string | null;
+            /** @description Upper journal sequence fence covered by this page (pinned to the cursor's snapshot upper bound on continuation pages, while readRevision reports the current read revision). */
             coveredThroughSequence: string | null;
             /** @enum {string} */
             availability: "available" | "partial" | "not_recorded" | "unsupported";
@@ -3938,6 +3939,9 @@ export interface components {
             retry: boolean;
             compression: boolean;
             modelChange: boolean;
+            retryCount?: number;
+            compressionCount?: number;
+            modelChangeCount?: number;
         };
         ManagedDiagnosticUsageTurn: {
             turnId: string;

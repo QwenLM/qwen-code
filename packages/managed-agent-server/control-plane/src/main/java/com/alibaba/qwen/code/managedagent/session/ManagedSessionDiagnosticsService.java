@@ -126,10 +126,12 @@ public class ManagedSessionDiagnosticsService {
             List<Long> compactions = head == null ? List.of()
                     : attempts.listCompactionTimestamps(tenantId, sessionId, upper,
                             ManagedModelHistoryAggregator.MAX_HISTORY_MINUTES);
+            long recordedTotalRequests = statistics == null ? 0L
+                    : statistics.path("totals").path("requests").path("total").asLong(0L);
             var aggregated = ManagedModelHistoryAggregator.aggregate(
                     new ManagedModelAttemptStore.RecentAttempts(
                             withPublicTurnIds(tenantId, sessionId, recent.items()), recent.truncated()),
-                    turns, promptCount > turns.size(), compactions);
+                    turns, promptCount > turns.size(), compactions, recordedTotalRequests);
             result.set("recentSamples", aggregated.recentSamples());
             result.put("recentSamplesTruncated", aggregated.recentSamplesTruncated());
             result.set("recentFailures", aggregated.recentFailures());
@@ -190,6 +192,7 @@ public class ManagedSessionDiagnosticsService {
                 .add(normalizedSource == null ? "" : normalizedSource)
                 .toString().getBytes(StandardCharsets.UTF_8));
         AttemptPosition pos = parseAttemptCursor(subject, cursor, Long.parseLong(head));
+        result.put("coveredThroughSequence", Long.toString(pos.upper()));
         String promptFilter = normalizedTurnId == null ? null
                 : attempts.promptIdOf(tenantId, sessionId, normalizedTurnId);
         var page = normalizedTurnId != null && promptFilter == null

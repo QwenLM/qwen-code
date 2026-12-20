@@ -20,6 +20,7 @@ import {
   validateManagedStatisticsEnvelope,
 } from './managed-model-statistics.js';
 import type { ModelInvocationObservation } from '../telemetry/model-observation.js';
+import { setGenAiUsageProvenance } from '../telemetry/gen-ai-usage.js';
 
 const fixtures = JSON.parse(
   readFileSync(
@@ -593,5 +594,41 @@ describe('bounded Managed model statistics', () => {
         totalOutputSpeedDurationMs: 0,
       });
     });
+  });
+
+  it('stores null cachedTokens when provenance marks cache input unreported while preserving explicit zeros', () => {
+    const statistics = createManagedModelStatistics();
+    const unreported = {
+      promptTokenCount: 100,
+      candidatesTokenCount: 20,
+      cachedContentTokenCount: 0,
+    };
+    setGenAiUsageProvenance(unreported, { cachedInputTokensReported: false });
+    const explicitZero = {
+      promptTokenCount: 100,
+      candidatesTokenCount: 20,
+      cachedContentTokenCount: 0,
+    };
+    setGenAiUsageProvenance(explicitZero, { cachedInputTokensReported: true });
+    const hit = {
+      promptTokenCount: 100,
+      candidatesTokenCount: 20,
+      cachedContentTokenCount: 80,
+    };
+    setGenAiUsageProvenance(hit, { cachedInputTokensReported: true });
+
+    recordManagedModelObservation(
+      statistics,
+      observation({ usage: unreported }),
+    );
+    recordManagedModelObservation(
+      statistics,
+      observation({ usage: explicitZero }),
+    );
+    recordManagedModelObservation(statistics, observation({ usage: hit }));
+
+    expect(statistics.recent.map((s) => s.cachedTokens)).toEqual([null, 0, 80]);
+    expect(statistics.totals.tokens.cached).toBe(80);
+    expect(statistics.totals.usageKnown.cached).toBe(2);
   });
 });

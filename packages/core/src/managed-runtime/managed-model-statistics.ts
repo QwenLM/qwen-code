@@ -11,7 +11,10 @@ import type {
   ModelObservationOutcome,
   ModelObservationSource,
 } from '../telemetry/model-observation.js';
-import { outputTokenCount } from '../telemetry/gen-ai-usage.js';
+import {
+  getGenAiUsageProvenance,
+  outputTokenCount,
+} from '../telemetry/gen-ai-usage.js';
 import { ManagedSessionRecordError } from './managed-session-records.js';
 
 export const MANAGED_MODEL_STATISTICS_KINDS = Object.freeze({
@@ -785,12 +788,15 @@ export function recordManagedModelObservation(
     statistics.models.push(model);
   }
   const usage = event.usage;
+  const cachedReported =
+    getGenAiUsageProvenance(usage)?.cachedInputTokensReported !== false;
+  const cached = cachedReported ? usage?.cachedContentTokenCount : undefined;
   const input =
     usage?.promptTokenCount === undefined
       ? undefined
       : usage.promptTokenCount > 0
         ? usage.promptTokenCount
-        : (usage.cachedContentTokenCount ?? usage.promptTokenCount);
+        : (cached ?? usage.promptTokenCount);
   const rawOutput = usage?.candidatesTokenCount;
   const thoughts = usage?.thoughtsTokenCount;
   const output =
@@ -819,7 +825,7 @@ export function recordManagedModelObservation(
     prompt: input,
     candidates: output,
     total,
-    cached: usage?.cachedContentTokenCount,
+    cached,
     thoughts,
   };
   if (TOKEN_KEYS.some((name) => tokens[name] === undefined))
@@ -927,7 +933,7 @@ export function recordManagedModelObservation(
     attemptId: boundedOptionalId(context?.attemptId),
     firstVisibleOffsetMs: event.firstVisibleOffsetMs ?? null,
     inputTokens: input ?? null,
-    cachedTokens: usage?.cachedContentTokenCount ?? null,
+    cachedTokens: cached ?? null,
     thoughtsTokens: thoughts ?? null,
     totalTokens: total ?? null,
   });

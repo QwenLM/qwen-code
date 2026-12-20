@@ -252,13 +252,19 @@ class ManagedSessionDiagnosticsServiceTest {
         JsonNode page1 = service.modelAttempts("tenant", "actor", "session", null, "main", null, 1);
         assertThat(page1.path("availability").asText()).isEqualTo("partial");
         assertThat(page1.path("coverageReasons").get(0).asText()).isEqualTo("page_budget_exhausted");
+        assertThat(page1.path("coveredThroughSequence").asText()).isEqualTo("25");
         String nextCursor = page1.path("nextCursor").asText();
         assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticModelAttemptsPage", page1))
                 .isEmpty();
 
+        // Advance head to 26 before fetching page 2: coveredThroughSequence must stay pinned to the cursor upper 25.
+        when(records.diagnosticReadRevision("tenant", "session")).thenReturn("26");
+        when(records.diagnosticCommittedSequence("tenant", "session")).thenReturn("26");
         JsonNode page2 = service.modelAttempts("tenant", "actor", "session", null, "main", nextCursor, 1);
         assertThat(page2.path("availability").asText()).isEqualTo("available");
         assertThat(page2.path("hasMore").asBoolean()).isFalse();
+        assertThat(page2.path("readRevision").asText()).isEqualTo("26");
+        assertThat(page2.path("coveredThroughSequence").asText()).isEqualTo("25");
         assertThat(page2.path("items").get(0).path("executionId").asText())
                 .isEqualTo("22222222-2222-4222-8222-222222222222");
         assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticModelAttemptsPage", page2))

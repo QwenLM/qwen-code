@@ -581,9 +581,24 @@ function projectUsageHistory(
       ...(minute.contextTokens !== null
         ? { contextTokens: minute.contextTokens }
         : {}),
-      retry: minute.retry ? 1 : 0,
-      compression: minute.compression ? 1 : 0,
-      modelChange: minute.modelChange ? 1 : 0,
+      retry:
+        typeof minute.retryCount === 'number'
+          ? minute.retryCount
+          : minute.retry
+            ? 1
+            : 0,
+      compression:
+        typeof minute.compressionCount === 'number'
+          ? minute.compressionCount
+          : minute.compression
+            ? 1
+            : 0,
+      modelChange:
+        typeof minute.modelChangeCount === 'number'
+          ? minute.modelChangeCount
+          : minute.modelChange
+            ? 1
+            : 0,
     })),
     turns: raw.turns.map((turn) => ({
       turnId: turn.turnId,

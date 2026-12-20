@@ -6,6 +6,10 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  getGenAiUsageProvenance,
+  setGenAiUsageProvenance,
+} from './gen-ai-usage.js';
+import {
   startModelInvocationObservation,
   withModelObservationScope,
   withModelObservationSource,
@@ -116,5 +120,29 @@ describe('model invocation observer', () => {
     )!;
     expect(() => tracker.finish('success')).not.toThrow();
     expect(failed).toHaveBeenCalledOnce();
+  });
+
+  it('preserves usage provenance across update copies', () => {
+    const observe = vi.fn();
+    const tracker = withModelObservationScope(
+      {
+        sessionId: input.sessionId,
+        source: 'main',
+        observe,
+        observationFailed: vi.fn(),
+      },
+      () => startModelInvocationObservation(input),
+    )!;
+    const rawUsage = {
+      promptTokenCount: 100,
+      candidatesTokenCount: 20,
+      cachedContentTokenCount: 0,
+    };
+    setGenAiUsageProvenance(rawUsage, { cachedInputTokensReported: false });
+    tracker.update(rawUsage);
+    tracker.finish('success');
+    expect(getGenAiUsageProvenance(observe.mock.calls[0][0].usage)).toEqual({
+      cachedInputTokensReported: false,
+    });
   });
 });

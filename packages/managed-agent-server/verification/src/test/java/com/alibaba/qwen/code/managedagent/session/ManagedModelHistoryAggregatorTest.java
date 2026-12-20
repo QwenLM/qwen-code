@@ -28,7 +28,7 @@ class ManagedModelHistoryAggregatorTest {
         }
 
         var result = ManagedModelHistoryAggregator.aggregate(
-                new RecentAttempts(items, false), List.of(), false, List.of());
+                new RecentAttempts(items, false), List.of(), false, List.of(), items.size());
 
         assertThat(result.recentSamples()).hasSize(ManagedModelHistoryAggregator.MAX_RECENT_SAMPLES);
         assertThat(result.recentSamplesTruncated()).isTrue();
@@ -50,7 +50,7 @@ class ManagedModelHistoryAggregatorTest {
 
         // turnsTruncated alone also marks usageHistory.truncated.
         var turnsTrunc = ManagedModelHistoryAggregator.aggregate(
-                new RecentAttempts(List.of(), false), List.of(), true, List.of());
+                new RecentAttempts(List.of(), false), List.of(), true, List.of(), 0L);
         assertThat(turnsTrunc.usageHistory().path("truncated").asBoolean()).isTrue();
     }
 
@@ -92,7 +92,7 @@ class ManagedModelHistoryAggregatorTest {
         compactions.add(min3 + 5_000L);
 
         var result = ManagedModelHistoryAggregator.aggregate(
-                new RecentAttempts(items, false), turns, false, compactions);
+                new RecentAttempts(items, false), turns, false, compactions, items.size());
 
         var minutes = result.usageHistory().path("minutes");
         assertThat(minutes).hasSize(3);
@@ -100,14 +100,18 @@ class ManagedModelHistoryAggregatorTest {
         assertThat(minutes.get(0).path("requests").asInt()).isEqualTo(2);
         assertThat(minutes.get(0).path("errors").asInt()).isEqualTo(1);
         assertThat(minutes.get(0).path("retry").asBoolean()).isTrue();
+        assertThat(minutes.get(0).path("retryCount").asInt()).isEqualTo(1);
         assertThat(minutes.get(0).path("modelChange").asBoolean()).isFalse();
         assertThat(minutes.get(0).path("compression").asBoolean()).isFalse();
         // Minute 2: compression source + main switched MODEL_A -> MODEL_B.
         assertThat(minutes.get(1).path("compression").asBoolean()).isTrue();
+        assertThat(minutes.get(1).path("compressionCount").asInt()).isEqualTo(1);
         assertThat(minutes.get(1).path("modelChange").asBoolean()).isTrue();
+        assertThat(minutes.get(1).path("modelChangeCount").asInt()).isEqualTo(1);
         // Minute 3: standalone compaction marker with zero attempts; null/negative timestamps ignored.
         assertThat(minutes.get(2).path("requests").asInt()).isZero();
         assertThat(minutes.get(2).path("compression").asBoolean()).isTrue();
+        assertThat(minutes.get(2).path("compressionCount").asInt()).isEqualTo(1);
 
         var turnRows = result.usageHistory().path("turns");
         assertThat(turnRows).hasSize(2);
@@ -118,6 +122,54 @@ class ManagedModelHistoryAggregatorTest {
         assertThat(turnRows.get(1).path("turnId").asText()).isEqualTo("turn-2");
         assertThat(turnRows.get(1).path("requests").asInt()).isZero();
         assertThat(turnRows.get(1).path("slowestMs").asLong()).isZero();
+    }
+
+    @Test
+    void omitsUnverifiableZeroTurnsOnIncompleteHistoryAndPreservesPerMinuteEventCounts() {
+        long min1 = 1_766_000_040_000L;
+        List<TurnWindow> singleTurn = List.of(
+                new TurnWindow("turn-1", min1, min1 + 5_000, "qwen-a", "COMPLETED"));
+
+        // Legacy session with 1 recorded request but empty attempts projection must not fabricate 0.
+        var missingAttempts = ManagedModelHistoryAggregator.aggregate(
+                new RecentAttempts(List.of(), false), singleTurn, false, List.of(), 1L);
+        assertThat(missingAttempts.usageHistory().path("turns")).isEmpty();
+        assertThat(missingAttempts.usageHistory().path("truncated").asBoolean()).isTrue();
+
+        // Backfilled v1 main attempt with null turnId cannot prove the completed turn had 0 requests.
+        var unattributed = ManagedModelHistoryAggregator.aggregate(
+                new RecentAttempts(List.of(
+                        attempt(1, min1 + 1_000, 200, "main", MODEL_A, "success", null, null, null, 0)), false),
+                singleTurn, false, List.of(), 1L);
+        assertThat(unattributed.usageHistory().path("turns")).isEmpty();
+        assertThat(unattributed.usageHistory().path("truncated").asBoolean()).isTrue();
+
+        // Genuine zero-request session retains the 0-request turn with truncated=false.
+        var genuineZero = ManagedModelHistoryAggregator.aggregate(
+                new RecentAttempts(List.of(), false), singleTurn, false, List.of(), 0L);
+        assertThat(genuineZero.usageHistory().path("turns")).hasSize(1);
+        assertThat(genuineZero.usageHistory().path("turns").get(0).path("requests").asInt()).isZero();
+        assertThat(genuineZero.usageHistory().path("truncated").asBoolean()).isFalse();
+
+        // Multiple retries, model switches, and compactions in one minute preserve exact counts
+        // without double-counting a compression attempt paired with its settled compaction record.
+        List<JsonNode> multiEvents = List.of(
+                attempt(1, min1 + 1_000, 100, "main", MODEL_A, "error", "http", 429, "turn-1", 1),
+                attempt(2, min1 + 2_000, 100, "main", MODEL_B, "error", "http", 429, "turn-1", 2),
+                attempt(3, min1 + 3_000, 100, "main", MODEL_A, "success", null, null, "turn-1", 0),
+                attempt(4, min1 + 4_000, 100, "compression", MODEL_A, "success", null, null, null, 0));
+        var singleCompaction = ManagedModelHistoryAggregator.aggregate(
+                new RecentAttempts(multiEvents, false), singleTurn, false, List.of(min1 + 5_000L), 4L);
+        var minute = singleCompaction.usageHistory().path("minutes").get(0);
+        assertThat(minute.path("retryCount").asInt()).isEqualTo(2);
+        assertThat(minute.path("modelChangeCount").asInt()).isEqualTo(2);
+        assertThat(minute.path("compressionCount").asInt()).isEqualTo(1);
+
+        var twoCompactions = ManagedModelHistoryAggregator.aggregate(
+                new RecentAttempts(multiEvents, false), singleTurn, false,
+                List.of(min1 + 5_000L, min1 + 9_000L), 4L);
+        assertThat(twoCompactions.usageHistory().path("minutes").get(0).path("compressionCount").asInt())
+                .isEqualTo(2);
     }
 
     private static ObjectNode attempt(int index, long at, long durationMs, String source, String modelKey,

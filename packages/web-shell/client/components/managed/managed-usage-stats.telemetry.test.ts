@@ -594,4 +594,36 @@ describe('managed-usage-stats P0-2 telemetry parity', () => {
     expect(withChild.usageHistory).toBeUndefined();
     expect(withChild.models[modelKey]?.timingSamples).toHaveLength(1);
   });
+
+  it('projects exact per-minute retry, compression, and modelChange counts when provided', () => {
+    const panel = managedDiagnosticStatsToPanelSnapshot({
+      ...diagnosticStats,
+      usageHistory: {
+        truncated: false,
+        minutes: [
+          {
+            startMs: 1_766_000_000_000,
+            requests: 5,
+            errors: 2,
+            durationMs: 2_000,
+            cacheInput: 500,
+            cached: 250,
+            contextTokens: 500,
+            retry: true,
+            compression: true,
+            modelChange: true,
+            retryCount: 3,
+            compressionCount: 2,
+            modelChangeCount: 2,
+          },
+        ],
+        turns: [],
+      },
+    });
+    expect(panel.usageHistory?.minutes[0]).toMatchObject({
+      retry: 3,
+      compression: 2,
+      modelChange: 2,
+    });
+  });
 });

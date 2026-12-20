@@ -23808,6 +23808,7 @@
             "anyOf": [{ "type": "string" }, { "type": "null" }]
           },
           "coveredThroughSequence": {
+            "description": "Upper journal sequence fence covered by this page (pinned to the cursor's snapshot upper bound on continuation pages, while readRevision reports the current read revision).",
             "anyOf": [{ "type": "string" }, { "type": "null" }]
           },
           "availability": {
@@ -23922,7 +23923,10 @@
           },
           "retry": { "type": "boolean" },
           "compression": { "type": "boolean" },
-          "modelChange": { "type": "boolean" }
+          "modelChange": { "type": "boolean" },
+          "retryCount": { "type": "integer", "minimum": 0 },
+          "compressionCount": { "type": "integer", "minimum": 0 },
+          "modelChangeCount": { "type": "integer", "minimum": 0 }
         }
       },
       "ManagedDiagnosticUsageTurn": {
