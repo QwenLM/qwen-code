@@ -1279,6 +1279,7 @@ class HostedHarnessClientTest {
                             .build())) {
                 assertEquals(EVENT_EPOCH, stream.getEventEpoch());
                 assertEquals("turn_complete", stream.next().getType());
+                assertEquals(1L, stream.getLastEventId());
                 assertNull(stream.next());
             }
 
@@ -2244,6 +2245,31 @@ class HostedHarnessClientTest {
                             .eventEpoch(EVENT_EPOCH)
                             .build())) {
                 assertThrows(DaemonProtocolException.class, stream::next);
+            }
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {3, 5})
+    void rejectsBackwardOrRepeatedSseEventIds(long eventId) {
+        createSessionRoute();
+        server.createContext("/session/" + SESSION_ID + "/events",
+                exchange -> sendSse(exchange, terminalEvent(eventId, PROMPT_ID),
+                        EVENT_EPOCH, BOOT_ID));
+
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = createSession(client);
+            try (HarnessEventStream stream = client.streamEvents(
+                    StreamHarnessEvents.builder()
+                            .session(session)
+                            .lastEventId(5)
+                            .eventEpoch(EVENT_EPOCH)
+                            .build())) {
+                DaemonProtocolException failure = assertThrows(
+                        DaemonProtocolException.class, stream::next);
+                assertTrue(failure.getMessage().contains(
+                        "moved backward or repeated"), failure.getMessage());
+                assertEquals(5L, stream.getLastEventId());
             }
         }
     }
