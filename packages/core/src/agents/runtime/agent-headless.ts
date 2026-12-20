@@ -506,6 +506,11 @@ export class AgentHeadless implements SubagentExecutor {
           abortController,
           {
             maxTurns: this.core.runConfig.max_turns,
+            onLastRoundStart: () => {
+              // Shell notifications need a subsequent model request. Let the
+              // registry try the parent before an unread input is persisted.
+              this.reasoning = false;
+            },
             maxTimeMinutes: this.core.runConfig.max_time_minutes,
             startTimeMs: startTime,
             roundOffset,

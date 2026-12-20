@@ -395,6 +395,8 @@ async function* withAgentRequests(
 export interface ReasoningLoopOptions {
   /** Maximum number of turns before stopping. */
   maxTurns?: number;
+  /** The last model round cannot consume new input queued during it. */
+  onLastRoundStart?: () => void;
   /** Maximum wall-clock time in minutes before stopping. */
   maxTimeMinutes?: number;
   /** Start time in ms (for timeout calculation). Defaults to Date.now(). */
@@ -1208,6 +1210,9 @@ export class AgentCore {
           options,
         );
 
+        if (!this.hasTurnBudgetForAnotherRound(options, turnCounter)) {
+          options?.onLastRoundStart?.();
+        }
         if (this.runtimeContext.getExecutionEnvironment?.()) {
           toolsList = await this.prepareTools();
         }

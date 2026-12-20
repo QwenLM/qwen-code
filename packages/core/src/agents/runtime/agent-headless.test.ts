@@ -2331,6 +2331,37 @@ describe('subagent.ts', () => {
     describe('execute - Termination and Recovery', () => {
       const promptConfig: PromptConfig = { systemPrompt: 'Execute task.' };
 
+      it.each([
+        { maxTurns: 1, accepted: [false] },
+        { maxTurns: 2, accepted: [true, false] },
+        { maxTurns: 0, accepted: [true, true, true] },
+      ])(
+        'routes shell results only while a later round can consume them (maxTurns=$maxTurns)',
+        async ({ maxTurns, accepted }) => {
+          const { config } = await createMockConfig();
+          const emitter = new AgentEventEmitter();
+          const scope = await createAgent(config, {
+            emitter,
+            run: { ...defaultRunConfig, max_turns: maxTurns },
+          });
+          const observations: boolean[] = [];
+          emitter.on(AgentEventType.ROUND_START, () =>
+            observations.push(scope.isReasoning),
+          );
+          for (const resetStats of [true, false]) {
+            respond(
+              [call('list_files', { path: '/test' })],
+              [call('list_files', { path: '/test2' })],
+              'stop',
+            );
+            await scope.execute(new ContextState(), undefined, {
+              resetStats,
+            });
+          }
+          expect(observations).toEqual([...accepted, ...accepted]);
+        },
+      );
+
       it('should terminate with MAX_TURNS if the limit is reached', async () => {
         const { config } = await createMockConfig();
         // Model keeps calling tools repeatedly
