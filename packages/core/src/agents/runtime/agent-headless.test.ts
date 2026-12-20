@@ -3601,6 +3601,7 @@ describe('subagent.ts', () => {
         const agentId = /^test-session#(test-agent-[0-9a-f]{8})#0$/.exec(
           String(calls[0]?.[2]),
         )?.[1];
+        expect(agentId).toBeDefined();
         expect(calls.map(([model, , promptId]) => [model, promptId])).toEqual([
           ['qwen3-coder-plus', `test-session#${agentId}#0`],
           ['qwen3-coder-plus', `test-session#${agentId}#1`],
