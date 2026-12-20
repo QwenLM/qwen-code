@@ -236,6 +236,38 @@ otherwise the token is treated as a normal file path, so existing
 `@path/to/file` references are unaffected. Resource reads are disabled in
 untrusted folders.
 
+## Events from MCP servers (experimental)
+
+An MCP server can offer **events**: messages it sends when something changes, for example a new issue or a finished build. With this feature the model can subscribe to an event type, and later events wake the session so it can react without polling.
+
+The feature is off by default and works only in the interactive terminal UI. To turn it on, set `experimental.mcpEvents` and restart Qwen Code:
+
+```json
+{
+  "experimental": { "mcpEvents": true },
+  "mcpServers": {
+    "tracker": {
+      "httpUrl": "https://tracker.example.com/mcp",
+      "versionNegotiation": "auto"
+    }
+  }
+}
+```
+
+Events need a server that supports the `io.modelcontextprotocol/events` extension, connected with the 2026-07-28 protocol. For Stdio and `httpUrl` servers that means `"versionNegotiation": "auto"` (see [Automatic protocol negotiation](#automatic-protocol-negotiation)).
+
+How it works:
+
+- Ask for what you want in plain words, for example "tell me when a new issue with the label bug appears". The model looks up the server's event types with the `mcp_events` tool and subscribes with `subscribe_mcp_event`.
+- **You approve every subscription.** The dialog shows the server, the event type, the arguments and the purpose. No permission rule or approval mode skips it, and there is no "always allow". Subscribing is refused in YOLO mode and in plan mode, and a switch to YOLO stops all running subscriptions, because an event starts a turn while nobody reviews it.
+- When events arrive, the session gets a short notice with the number of unread events. The notice never contains data from the server. The model then reads the events with `mcp_events`, where they are marked as untrusted data, and works with the permissions of the current approval mode.
+- A subscription is a background task. It is listed with the other background tasks, labelled `[mcp events]`, and you or the model can stop it there (the model uses `task_stop`). It also stops when its optional timeout passes, after 100 notices, or when the session ends. Subscriptions are not restored when you resume a session.
+- When the connection to the server is lost, the subscription waits and continues from its last position after the server reconnects. If the server cannot replay what was missed, the next notice says that events may have been missed.
+
+Limits: 8 subscriptions per session, and 200 unread events or 256 KiB per subscription. When that buffer is full, Qwen Code stops taking events from the server until the model reads. One read returns at most 50 events or 32 KiB.
+
+Subagents cannot subscribe to or read events.
+
 ## Progressive availability and discovery timeouts
 
 Qwen Code discovers MCP servers in the background after the UI is already

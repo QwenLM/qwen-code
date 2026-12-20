@@ -63,8 +63,8 @@ A session-level module, `packages/core/src/mcp/events/event-subscriptions.ts`, o
 
 - **Reading from the SDK.** One loop per subscription takes events from the SDK and puts them in the unread buffer. The buffer holds at most 200 events or 256 KiB. When it is full, the loop stops taking events until the model reads. The SDK then holds up to 1,000 more and resumes from the cursor, so a type with a cursor loses nothing.
 - **Gaps.** When the SDK reports a gap, the next notice and the next read say that events may have been missed and that the model can check the current state with the server's tools.
-- **Closed connection.** When the loop ends with `CONNECTION_CLOSED`, the subscription waits. When the server is connected again, it subscribes again with the kept cursor, on the server's current client. It ends when the server is removed or disabled.
-- **Other endings.** A refusal by the server, an authorization failure, the deadline, a stop, or the notice limit ends the subscription with one final notice that names the reason.
+- **Closed connection.** When the loop ends with `CONNECTION_CLOSED`, the subscription waits. When the server is connected again, it subscribes again with the kept cursor, on the server's current client. It ends when the server is removed or disabled, or when the server reconnects without Events.
+- **Other endings.** A refusal by the server, an authorization failure, the server ending the stream, the deadline, a stop, or the notice limit ends the subscription with one final notice that names the reason.
 - **Limits.** At most 8 subscriptions per session. An optional deadline (`timeout_ms`, at most 24 hours). A subscription stops after 100 notices.
 - **Mode change.** When the approval mode changes to YOLO, every subscription stops with a final notice.
 - **Session end.** Subscriptions are cancelled with the registry's other tasks.
@@ -124,9 +124,10 @@ Reason: an event can start agent work while nobody watches, and its data comes f
 ## Files affected
 
 - New: `packages/core/src/mcp/events/` (the subscription module and the two tools), a settings schema module for the switch.
-- `packages/core/src/tools/mcp-client.ts`: pass and expose the extension.
+- `packages/core/src/tools/mcp-client.ts`: pass and expose the extension. The tool registry carries the switch to it, and the client manager returns the Events clients by server name.
 - `packages/core/src/services/monitorRegistry.ts`: the three additions.
-- `packages/core/src/config/config.ts` and the settings schema: the switch and the tool registration. Both files are over 5,000 lines and must not grow; new logic goes into the new modules.
+- `packages/core/src/config/config.ts` and the settings schema: the switch and the tool registration. Both files are over 5,000 lines and must not grow; new logic goes into the new modules, and the registration of the structured-output tool moves to its own module to make room.
+- The tool exclusion lists of subagents and teammates, and the tool classification of workspace agents: both tools are excluded.
 - The TUI task list: the label of a subscription task.
 - `docs/users/features/mcp.md`: a section on Events.
 

@@ -250,7 +250,7 @@ function rowLabel(entry: DialogEntry, userBlocking: boolean): string {
       // explicitly opened the dialog to see.
       return `${SHELL_ROW_PREFIX} ${entry.command}`;
     case 'monitor':
-      return `[monitor] ${entry.description}`;
+      return `[${entry.source ? 'mcp events' : 'monitor'}] ${entry.description}`;
     case 'workflow': {
       const label = entry.meta?.name ?? entry.runId;
       const phase = entry.currentPhase ? ` · ${entry.currentPhase}` : '';

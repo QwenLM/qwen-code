@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { EventsClientExtension } from '@modelcontextprotocol/client/ext/events';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import { isSdkMcpServerConfig } from '../config/config.js';
 import type { ToolRegistry } from './tool-registry.js';
@@ -2277,6 +2278,16 @@ export class McpClientManager {
 
   getDiscoveryState(): MCPDiscoveryState {
     return this.discoveryState;
+  }
+
+  /** The MCP Events clients of this session's servers, by server name. */
+  getEventsClients(): Map<string, EventsClientExtension> {
+    const clients = new Map<string, EventsClientExtension>();
+    for (const [name, client] of this.clients) {
+      const events = client.getEvents();
+      if (events) clients.set(name, events);
+    }
+    return clients;
   }
 
   getServerInstructions(): Map<string, string> {
