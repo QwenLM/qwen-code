@@ -22,6 +22,7 @@ import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { inboxRoutes } from '../inbox/conversation-model.js';
 import { isBridgeSessionRetirementFenced } from '../server/session-list.js';
 import { RECONCILE_LEDGER_MAX_BYTES } from '../prompt-terminal-ledger.js';
+import { CONTINUATION_TEARDOWN_CODES } from '../prompt-interruption.js';
 import {
   openNoFollowWithParentIdentity,
   readRangeAsync,
@@ -142,12 +143,7 @@ async function needsContinuation(path: string, signal: AbortSignal) {
           interrupted =
             entry.terminal === 'interrupted' ||
             (entry.terminal === 'error' &&
-              [
-                'daemon_shutdown',
-                'channel_closed',
-                'session_closed',
-                'session_killed',
-              ].includes(entry.code ?? ''));
+              CONTINUATION_TEARDOWN_CODES.has(entry.code ?? ''));
         }
       }
       return pending.size > 0 || interrupted;

@@ -160,20 +160,22 @@ describe('readRestartRecoveryState', () => {
     });
   });
 
-  it.each(['daemon_shutdown', 'channel_closed'] as const)(
-    'lists a terminal error caused by %s',
-    async (code) => {
-      const root = makeScanRoot();
-      const ledgerPath = writeLedger(root, 'lifecycle-error', [
-        inFlight('p1', NOW - 1000),
-        terminal('p1', NOW, 'error', code),
-      ]);
+  it.each([
+    'daemon_shutdown',
+    'workspace_removed',
+    'trust_reconfigured',
+    'channel_closed',
+  ] as const)('lists a terminal error caused by %s', async (code) => {
+    const root = makeScanRoot();
+    const ledgerPath = writeLedger(root, 'lifecycle-error', [
+      inFlight('p1', NOW - 1000),
+      terminal('p1', NOW, 'error', code),
+    ]);
 
-      expect(await readRestartRecoveryState(ledgerPath)).toEqual(
-        interrupted(NOW, code),
-      );
-    },
-  );
+    expect(await readRestartRecoveryState(ledgerPath)).toEqual(
+      interrupted(NOW, code),
+    );
+  });
 
   it('keeps a queued prompt when an older prompt completes later', async () => {
     const root = makeScanRoot();
