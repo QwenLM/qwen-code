@@ -312,6 +312,30 @@ function createHarness(options: HarnessOptions = {}) {
   };
 }
 
+function queueDelivery(
+  harness: { plane: FakeControlPlane },
+  deliveryId: string,
+  text: string,
+  overrides: {
+    repo?: string;
+    mrId?: number;
+    senderId?: string;
+    commentId?: string;
+    segments?: ManagedClaimedDelivery['segments'];
+  } = {},
+): void {
+  harness.plane.outbox.push({
+    deliveryId,
+    replyContext: {
+      repo: overrides.repo ?? 'test/repo',
+      mrId: overrides.mrId ?? 7,
+      senderId: overrides.senderId ?? 'alice',
+      commentId: overrides.commentId ?? '1',
+    },
+    segments: overrides.segments ?? [{ ordinal: 0, segmentId: 's0', text }],
+  });
+}
+
 function policyError(
   rawOverrides: Record<string, unknown>,
   pattern: RegExp,
@@ -505,38 +529,12 @@ describe('ManagedAoneAdapter', () => {
       expect(state.cursor.repos['test/repo']).toBe(200);
 
       // Outbox re-checks the same repo-level sender rules.
-      harness.plane.outbox.push(
-        {
-          deliveryId: 'd-bob',
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'bob',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'ok' }],
-        },
-        {
-          deliveryId: 'd-mallory',
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'mallory',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'no' }],
-        },
-        {
-          deliveryId: 'd-other',
-          replyContext: {
-            repo: 'other/repo',
-            mrId: 8,
-            senderId: 'alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'other' }],
-        },
-      );
+      queueDelivery(harness, 'd-bob', 'ok', { senderId: 'bob' });
+      queueDelivery(harness, 'd-mallory', 'no', { senderId: 'mallory' });
+      queueDelivery(harness, 'd-other', 'other', {
+        repo: 'other/repo',
+        mrId: 8,
+      });
       await harness.adapter.tick();
       expect(harness.createCalls.map((c) => c.body)).toEqual(['ok', 'other']);
       expect(harness.plane.receipts).toEqual(
@@ -564,16 +562,7 @@ describe('ManagedAoneAdapter', () => {
         }),
       });
       await starOnly.adapter.connect();
-      starOnly.plane.outbox.push({
-        deliveryId: 'd-star',
-        replyContext: {
-          repo: 'test/repo',
-          mrId: 7,
-          senderId: 'alice',
-          commentId: '1',
-        },
-        segments: [{ ordinal: 0, segmentId: 's0', text: 'no' }],
-      });
+      queueDelivery(starOnly, 'd-star', 'no');
       await starOnly.adapter.tick();
       expect(starOnly.createCalls).toHaveLength(0);
       expect(starOnly.plane.receipts).toEqual([
@@ -592,28 +581,8 @@ describe('ManagedAoneAdapter', () => {
         }),
       });
       await starSender.adapter.connect();
-      starSender.plane.outbox.push(
-        {
-          deliveryId: 'd-alice',
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'no' }],
-        },
-        {
-          deliveryId: 'd-repo',
-          replyContext: {
-            repo: 'other/repo',
-            mrId: 7,
-            senderId: 'alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'no' }],
-        },
-      );
+      queueDelivery(starSender, 'd-alice', 'no');
+      queueDelivery(starSender, 'd-repo', 'no', { repo: 'other/repo' });
       await starSender.adapter.tick();
       // test/repo's explicit empty allowlist overrides "*" and admits nobody;
       // other/repo is not configured and is rejected before policy.
@@ -645,28 +614,8 @@ describe('ManagedAoneAdapter', () => {
           allowedSenders: ['alice'],
         },
       });
-      harness.plane.outbox.push(
-        {
-          deliveryId: 'd-alice',
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'ok' }],
-        },
-        {
-          deliveryId: 'd-mallory',
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'mallory',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'no' }],
-        },
-      );
+      queueDelivery(harness, 'd-alice', 'ok');
+      queueDelivery(harness, 'd-mallory', 'no', { senderId: 'mallory' });
       await harness.adapter.tick();
       expect(harness.createCalls.map((c) => c.body)).toEqual(['ok']);
       expect(harness.plane.receipts).toEqual(
@@ -690,16 +639,7 @@ describe('ManagedAoneAdapter', () => {
         }),
       });
       await harness.adapter.connect();
-      harness.plane.outbox.push({
-        deliveryId: 'd-open',
-        replyContext: {
-          repo: 'test/repo',
-          mrId: 7,
-          senderId: 'alice',
-          commentId: '1',
-        },
-        segments: [{ ordinal: 0, segmentId: 's0', text: 'ok' }],
-      });
+      queueDelivery(harness, 'd-open', 'ok');
       await harness.adapter.tick();
       expect(harness.createCalls.map((c) => c.body)).toEqual(['ok']);
       expect(harness.plane.receipts).toEqual([
@@ -719,28 +659,8 @@ describe('ManagedAoneAdapter', () => {
         }),
       });
       await harness.adapter.connect();
-      harness.plane.outbox.push(
-        {
-          deliveryId: 'd-ok',
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'Alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'yes' }],
-        },
-        {
-          deliveryId: 'd-bad',
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'bob',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'no' }],
-        },
-      );
+      queueDelivery(harness, 'd-ok', 'yes', { senderId: 'Alice' });
+      queueDelivery(harness, 'd-bad', 'no', { senderId: 'bob' });
       await harness.adapter.tick();
       expect(harness.createCalls.map((c) => c.body)).toEqual(['yes']);
       expect(harness.plane.receipts).toEqual(
@@ -1423,14 +1343,8 @@ describe('ManagedAoneAdapter', () => {
       harness.setCreate((_repo, mrId, body) =>
         body === 'fallback' ? undefined : { id: 9000 + Number(mrId) },
       );
-      harness.plane.outbox.push({
-        deliveryId: 'd-ok',
-        replyContext: {
-          repo: 'TEST/REPO',
-          mrId: 7,
-          senderId: 'alice',
-          commentId: '1',
-        },
+      queueDelivery(harness, 'd-ok', 'first', {
+        repo: 'TEST/REPO',
         segments: [
           { ordinal: 0, segmentId: 's0', text: 'first' },
           { ordinal: 1, segmentId: 's1', text: 'fallback' },
@@ -1492,16 +1406,7 @@ describe('ManagedAoneAdapter', () => {
         pollLoop: false,
       });
       await adapter.connect();
-      harness.plane.outbox.push({
-        deliveryId: 'd-msg',
-        replyContext: {
-          repo: 'test/repo',
-          mrId: 7,
-          senderId: 'alice',
-          commentId: '1',
-        },
-        segments: [{ ordinal: 0, segmentId: 's0', text: 'hello' }],
-      });
+      queueDelivery(harness, 'd-msg', 'hello');
       await adapter.tick();
       expect(postComment).toHaveBeenCalledWith(
         'test/repo',
@@ -1520,38 +1425,9 @@ describe('ManagedAoneAdapter', () => {
     it('rejects blank text before posting and never re-sends on error (unknown)', async () => {
       const harness = createHarness();
       await harness.adapter.connect();
-      harness.plane.outbox.push(
-        {
-          deliveryId: 'd-blank',
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: '   \n\t' }],
-        },
-        {
-          deliveryId: 'd-bad-repo',
-          replyContext: {
-            repo: 'other/repo',
-            mrId: 7,
-            senderId: 'alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'x' }],
-        },
-        {
-          deliveryId: 'd-bad-mr',
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 0,
-            senderId: 'alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'x' }],
-        },
-      );
+      queueDelivery(harness, 'd-blank', '   \n\t');
+      queueDelivery(harness, 'd-bad-repo', 'x', { repo: 'other/repo' });
+      queueDelivery(harness, 'd-bad-mr', 'x', { mrId: 0 });
       await harness.adapter.tick();
       expect(harness.createCalls).toHaveLength(0);
       expect(harness.plane.receipts).toEqual([
@@ -1571,16 +1447,7 @@ describe('ManagedAoneAdapter', () => {
         harness.setCreate(() => {
           throw failure;
         });
-        harness.plane.outbox.push({
-          deliveryId: `d-fail-${i}`,
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: `fail ${i}` }],
-        });
+        queueDelivery(harness, `d-fail-${i}`, `fail ${i}`);
         await harness.adapter.tick();
         const receipt = harness.plane.receipts.at(-1);
         expect(receipt).toEqual({
@@ -1645,16 +1512,7 @@ describe('ManagedAoneAdapter', () => {
           }
           return { stdout: '[]' };
         });
-        harness.plane.outbox.push({
-          deliveryId: `d-exec-${i}`,
-          replyContext: {
-            repo: 'test/repo',
-            mrId: 7,
-            senderId: 'alice',
-            commentId: '1',
-          },
-          segments: [{ ordinal: 0, segmentId: 's0', text: 'hello' }],
-        });
+        queueDelivery(harness, `d-exec-${i}`, 'hello');
         await adapter.tick();
         expect(
           harness.plane.receipts.find((r) => r.deliveryId === `d-exec-${i}`)
@@ -1671,16 +1529,7 @@ describe('ManagedAoneAdapter', () => {
       await first.adapter.connect();
       first.plane.refuseReceipt = (id) =>
         id === 'd-stuck' ? { status: 503 } : undefined;
-      first.plane.outbox.push({
-        deliveryId: 'd-stuck',
-        replyContext: {
-          repo: 'test/repo',
-          mrId: 7,
-          senderId: 'alice',
-          commentId: '1',
-        },
-        segments: [{ ordinal: 0, segmentId: 's0', text: 'stuck' }],
-      });
+      queueDelivery(first, 'd-stuck', 'stuck');
       await first.adapter.tick();
       expect(first.createCalls.map((c) => c.body)).toEqual(['stuck']);
       expect(first.state().outbound).toHaveLength(1);
@@ -1691,16 +1540,7 @@ describe('ManagedAoneAdapter', () => {
       second.plane.refuseReceipt = (id) =>
         id === 'd-stuck' ? { status: 503 } : undefined;
       await second.adapter.connect();
-      second.plane.outbox.push({
-        deliveryId: 'd-next',
-        replyContext: {
-          repo: 'test/repo',
-          mrId: 8,
-          senderId: 'alice',
-          commentId: '1',
-        },
-        segments: [{ ordinal: 0, segmentId: 's0', text: 'next' }],
-      });
+      queueDelivery(second, 'd-next', 'next', { mrId: 8 });
       await second.adapter.tick();
       expect(second.createCalls.map((c) => c.body)).toEqual(['next']);
       expect(second.plane.receipts.map((r) => r.deliveryId)).toEqual([
@@ -1727,16 +1567,7 @@ describe('ManagedAoneAdapter', () => {
         harness.logs.some((line) => line.includes('ownership was lost')),
       ).toBe(true);
       harness.setEvents(() => [makeEvent(10)]);
-      harness.plane.outbox.push({
-        deliveryId: 'd-after',
-        replyContext: {
-          repo: 'test/repo',
-          mrId: 7,
-          senderId: 'alice',
-          commentId: '1',
-        },
-        segments: [{ ordinal: 0, segmentId: 's0', text: 'after' }],
-      });
+      queueDelivery(harness, 'd-after', 'after');
       await harness.adapter.tick();
       expect(harness.diskBytes()).toBe(before);
       expect(harness.createCalls).toHaveLength(0);

@@ -156,6 +156,10 @@ describe('ManagedAoneStateStore', () => {
   });
 });
 
+function stateWith(patch: Record<string, unknown>) {
+  return { ...freshState(), ...patch };
+}
+
 describe('validManagedAoneState', () => {
   it('accepts a fresh state and a fully populated one', () => {
     expect(validManagedAoneState(freshState())).toBe(true);
@@ -178,265 +182,109 @@ describe('validManagedAoneState', () => {
   it('rejects malformed top-level fields and caps', () => {
     expect(validManagedAoneState(null)).toBe(false);
     expect(validManagedAoneState([])).toBe(false);
-    expect(validManagedAoneState({ ...freshState(), version: 2 })).toBe(false);
-    expect(validManagedAoneState({ ...freshState(), generation: 0 })).toBe(
-      false,
-    );
-    expect(validManagedAoneState({ ...freshState(), generation: 1.5 })).toBe(
-      false,
-    );
-    expect(
-      validManagedAoneState({ ...freshState(), instanceRefusals: -1 }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({ ...freshState(), instanceRefusals: '1' }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
+    for (const patch of [
+      { version: 2 },
+      { generation: 0 },
+      { generation: 1.5 },
+      { instanceRefusals: -1 },
+      { instanceRefusals: '1' },
+      {
         pending: Array.from(
           { length: MANAGED_AONE_PENDING_LIMIT + 1 },
           (_, index) => pendingEntry(`aone:${index + 1}`),
         ),
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        recent: Array.from({ length: RECENT_LIMIT + 1 }, (_, i) => `e${i}`),
-      }),
-    ).toBe(false);
-    expect(validManagedAoneState({ ...freshState(), recent: [''] })).toBe(
-      false,
-    );
-    expect(validManagedAoneState({ ...freshState(), recent: [7] })).toBe(false);
+      },
+      { recent: Array.from({ length: RECENT_LIMIT + 1 }, (_, i) => `e${i}`) },
+      { recent: [''] },
+      { recent: [7] },
+    ]) {
+      expect(validManagedAoneState(stateWith(patch))).toBe(false);
+    }
   });
 
   it('rejects malformed cursors including non-ISO baseline/lastPoll and empty repository keys', () => {
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        cursor: { baselineAt: 'not-a-date', repos: {} },
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        cursor: { baselineAt: 123, repos: {} },
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        cursor: { baselineAt: '2026-12-20T02:00:00.000Z', repos: [] },
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        cursor: {
-          baselineAt: '2026-12-20T02:00:00.000Z',
-          repos: { '': 1 },
-        },
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        cursor: {
-          baselineAt: '2026-12-20T02:00:00.000Z',
-          repos: { 'test/repo': -1 },
-        },
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        cursor: {
-          baselineAt: '2026-12-20T02:00:00.000Z',
-          repos: { 'test/repo': 1.5 },
-        },
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        cursor: {
-          baselineAt: '2026-12-20T02:00:00.000Z',
-          repos: {},
-          lastPoll: { 'test/repo': 'nope' },
-        },
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        cursor: {
-          baselineAt: '2026-12-20T02:00:00.000Z',
-          repos: {},
-          lastPoll: { '': '2026-12-20T03:00:00.000Z' },
-        },
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        cursor: {
-          baselineAt: '2026-12-20T02:00:00.000Z',
-          repos: {},
-          lastPoll: [],
-        },
-      }),
-    ).toBe(false);
+    const iso = '2026-12-20T02:00:00.000Z';
+    for (const cursor of [
+      { baselineAt: 'not-a-date', repos: {} },
+      { baselineAt: 123, repos: {} },
+      { baselineAt: iso, repos: [] },
+      { baselineAt: iso, repos: { '': 1 } },
+      { baselineAt: iso, repos: { 'test/repo': -1 } },
+      { baselineAt: iso, repos: { 'test/repo': 1.5 } },
+      { baselineAt: iso, repos: {}, lastPoll: { 'test/repo': 'nope' } },
+      { baselineAt: iso, repos: {}, lastPoll: { '': iso } },
+      { baselineAt: iso, repos: {}, lastPoll: [] },
+    ]) {
+      expect(validManagedAoneState(stateWith({ cursor }))).toBe(false);
+    }
   });
 
   it('rejects pending entries without matching ids, strict held boolean, or complete nested carriers', () => {
     const base = pendingEntry();
-    expect(validManagedAoneState({ ...freshState(), pending: [base] })).toBe(
-      true,
-    );
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        pending: [{ ...base, held: 'false' }],
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        pending: [{ ...base, held: 1 }],
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        pending: [{ ...base, repo: '' }],
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        pending: [{ ...base, event: makeEvent('aone:other') }],
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        pending: [{ ...base, repo: 'other/repo' }],
-      }),
-    ).toBe(false);
+    expect(validManagedAoneState(stateWith({ pending: [base] }))).toBe(true);
+    for (const entry of [
+      { ...base, held: 'false' },
+      { ...base, held: 1 },
+      { ...base, repo: '' },
+      { ...base, event: makeEvent('aone:other') },
+      { ...base, repo: 'other/repo' },
+    ]) {
+      expect(validManagedAoneState(stateWith({ pending: [entry] }))).toBe(
+        false,
+      );
+    }
 
+    const ctx = (event: ManagedInboundEvent) =>
+      event.replyContext as Record<string, unknown>;
     const mutations: Array<(event: ManagedInboundEvent) => void> = [
-      (event) => {
-        event.semanticRevision = 2 as never;
-      },
-      (event) => {
-        event.accountGeneration = 0;
-      },
-      (event) => {
-        event.senderId = '';
-      },
-      (event) => {
-        event.threadId = 'issue:1';
-      },
-      (event) => {
-        event.subject = 1 as never;
-      },
-      (event) => {
-        event.text = 1 as never;
-      },
-      (event) => {
-        event.attachments = null as never;
-      },
-      (event) => {
-        event.scope.kind = 'user' as never;
-      },
-      (event) => {
-        event.scope.senderId = 'alice' as never;
-      },
-      (event) => {
-        event.scope.chatId = 'other/repo';
-      },
-      (event) => {
-        event.scope.threadId = 'mr:1';
-      },
-      (event) => {
-        event.replyContext = [];
-      },
-      (event) => {
-        (event.replyContext as Record<string, unknown>)['token'] = 'secret';
-      },
-      (event) => {
-        (event.replyContext as Record<string, unknown>)['repo'] = 'other/repo';
-      },
-      (event) => {
-        (event.replyContext as Record<string, unknown>)['mrId'] = 0;
-      },
-      (event) => {
-        (event.replyContext as Record<string, unknown>)['mrId'] = 1.5;
-      },
-      (event) => {
-        (event.replyContext as Record<string, unknown>)['senderId'] = '';
-      },
-      (event) => {
-        (event.replyContext as Record<string, unknown>)['commentId'] = '';
-      },
+      (e) => (e.semanticRevision = 2 as never),
+      (e) => (e.accountGeneration = 0),
+      (e) => (e.senderId = ''),
+      (e) => (e.threadId = 'issue:1'),
+      (e) => (e.subject = 1 as never),
+      (e) => (e.text = 1 as never),
+      (e) => (e.attachments = null as never),
+      (e) => (e.scope.kind = 'user' as never),
+      (e) => (e.scope.senderId = 'alice' as never),
+      (e) => (e.scope.chatId = 'other/repo'),
+      (e) => (e.scope.threadId = 'mr:1'),
+      (e) => (e.replyContext = []),
+      (e) => (ctx(e)['token'] = 'secret'),
+      (e) => (ctx(e)['repo'] = 'other/repo'),
+      (e) => (ctx(e)['mrId'] = 0),
+      (e) => (ctx(e)['mrId'] = 1.5),
+      (e) => (ctx(e)['senderId'] = ''),
+      (e) => (ctx(e)['commentId'] = ''),
     ];
     for (const mutate of mutations) {
       const entry = pendingEntry();
       mutate(entry.event);
-      expect(validManagedAoneState({ ...freshState(), pending: [entry] })).toBe(
+      expect(validManagedAoneState(stateWith({ pending: [entry] }))).toBe(
         false,
       );
     }
   });
 
   it('rejects malformed outbound ledgers and over-cap arrays', () => {
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        outbound: [{ deliveryId: 'd1', ordinal: 0 }],
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        outbound: [
-          { deliveryId: '', ordinal: 0, messageId: 'mid', receipt: undefined },
-        ],
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        outbound: [{ deliveryId: 'd1', ordinal: -1, messageId: 'mid' }],
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        outbound: [
-          {
-            deliveryId: 'd1',
-            ordinal: 0,
-            messageId: 'mid',
-            receipt: { outcome: 'delivered' },
-          },
-        ],
-      }),
-    ).toBe(false);
-    expect(
-      validManagedAoneState({
-        ...freshState(),
-        outbound: Array.from(
-          { length: MANAGED_OUTBOUND_LIMIT + 1 },
-          (_, ordinal) => ({
-            deliveryId: 'd1',
-            ordinal,
-            messageId: `mid-${ordinal}`,
-          }),
-        ),
-      }),
-    ).toBe(false);
+    for (const outbound of [
+      [{ deliveryId: 'd1', ordinal: 0 }],
+      [{ deliveryId: '', ordinal: 0, messageId: 'mid', receipt: undefined }],
+      [{ deliveryId: 'd1', ordinal: -1, messageId: 'mid' }],
+      [
+        {
+          deliveryId: 'd1',
+          ordinal: 0,
+          messageId: 'mid',
+          receipt: { outcome: 'delivered' },
+        },
+      ],
+      Array.from({ length: MANAGED_OUTBOUND_LIMIT + 1 }, (_, ordinal) => ({
+        deliveryId: 'd1',
+        ordinal,
+        messageId: `mid-${ordinal}`,
+      })),
+    ]) {
+      expect(validManagedAoneState(stateWith({ outbound }))).toBe(false);
+    }
   });
 });

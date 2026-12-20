@@ -180,178 +180,60 @@ describe('validManagedTeamsState', () => {
   });
 
   it('rejects malformed pending entries and events', () => {
-    const mutations: Array<(state: ManagedTeamsState) => void> = [
-      (s) => {
-        s.pending[0]!.eventId = '';
-      },
-      (s) => {
-        s.pending[0]!.event.platformEventId = 'msteams:other';
-      },
-      (s) => {
-        (s.pending[0]!.event.replyContext as { senderId: string }).senderId =
-          'msteams:tenant-a:other';
-      },
-      (s) => {
-        s.pending[0]!.event.chatId = 'msteams:tenant-a:other';
-      },
-      (s) => {
-        s.pending[0]!.event.threadId = 'msteams:tenant-a:other';
-      },
-      (s) => {
-        s.pending[0]!.event.scope.chatId = 'msteams:tenant-a:other';
-      },
-      (s) => {
-        s.pending[0]!.event.scope.threadId = 'msteams:tenant-a:other';
-      },
-      (s) => {
-        (s.pending[0] as unknown as { held: unknown }).held = 'yes';
-      },
-      (s) => {
-        (s.pending[0] as unknown as Record<string, unknown>)['extra'] = true;
-      },
-      (s) => {
-        (s.pending[0]!.event as unknown as Record<string, unknown>)['extra'] =
-          true;
-      },
-      (s) => {
-        s.pending[0]!.event.accountGeneration = 0;
-      },
-      (s) => {
-        s.pending[0]!.event.semanticRevision = 2 as 1;
-      },
-      (s) => {
-        s.pending[0]!.event.scope.kind = 'other' as 'chat_thread';
-      },
-      (s) => {
-        (s.pending[0]!.event.scope as { senderId: unknown }).senderId = 'x';
-      },
-      (s) => {
-        s.pending[0]!.event.scope.chatId = '';
-      },
-      (s) => {
-        s.pending[0]!.event.scope.threadId = '';
-      },
-      (s) => {
-        s.pending[0]!.event.senderId = '';
-      },
-      (s) => {
-        s.pending[0]!.event.chatId = '';
-      },
-      (s) => {
-        s.pending[0]!.event.threadId = '';
-      },
-      (s) => {
-        (s.pending[0]!.event as unknown as { subject: unknown }).subject = 7;
-      },
-      (s) => {
-        (s.pending[0]!.event as unknown as { text: unknown }).text = 7;
-      },
-      (s) => {
-        (
-          s.pending[0]!.event as unknown as { attachments: unknown }
-        ).attachments = 'none';
-      },
-      (s) => {
-        s.pending[0]!.event.attachments = [
+    const p = (s: ManagedTeamsState) => s.pending[0]!;
+    const e = (s: ManagedTeamsState) => p(s).event;
+    const c = (s: ManagedTeamsState) =>
+      e(s).replyContext as Record<string, unknown>;
+    const t = (s: ManagedTeamsState) =>
+      c(s)['target'] as Record<string, unknown>;
+    const r = (s: ManagedTeamsState) =>
+      t(s)['reference'] as Record<string, unknown>;
+    const mutations: Array<(s: ManagedTeamsState) => void> = [
+      (s) => (p(s).eventId = ''),
+      (s) => (e(s).platformEventId = 'msteams:other'),
+      (s) => (c(s)['senderId'] = 'msteams:tenant-a:other'),
+      (s) => (e(s).chatId = 'msteams:tenant-a:other'),
+      (s) => (e(s).threadId = 'msteams:tenant-a:other'),
+      (s) => (e(s).scope.chatId = 'msteams:tenant-a:other'),
+      (s) => (e(s).scope.threadId = 'msteams:tenant-a:other'),
+      (s) => ((p(s) as unknown as Record<string, unknown>)['held'] = 'yes'),
+      (s) => ((p(s) as unknown as Record<string, unknown>)['extra'] = true),
+      (s) => ((e(s) as unknown as Record<string, unknown>)['extra'] = true),
+      (s) => (e(s).accountGeneration = 0),
+      (s) => (e(s).semanticRevision = 2 as 1),
+      (s) => (e(s).scope.kind = 'other' as 'chat_thread'),
+      (s) => ((e(s).scope as { senderId: unknown }).senderId = 'x'),
+      (s) => (e(s).scope.chatId = ''),
+      (s) => (e(s).scope.threadId = ''),
+      (s) => (e(s).senderId = ''),
+      (s) => (e(s).chatId = ''),
+      (s) => (e(s).threadId = ''),
+      (s) => ((e(s) as unknown as { subject: unknown }).subject = 7),
+      (s) => ((e(s) as unknown as { text: unknown }).text = 7),
+      (s) =>
+        ((e(s) as unknown as { attachments: unknown }).attachments = 'none'),
+      (s) =>
+        (e(s).attachments = [
           {
             fileName: 'a',
             mimeType: 'b',
             bytesBase64: 'c',
             extra: true,
           } as never,
-        ];
-      },
-      (s) => {
-        s.pending[0]!.event.attachments = [
-          { fileName: 'a', mimeType: 'b' } as never,
-        ];
-      },
-      (s) => {
-        const context = s.pending[0]!.event.replyContext as Record<
-          string,
-          unknown
-        >;
-        context['extra'] = true;
-      },
-      (s) => {
-        const context = s.pending[0]!.event.replyContext as {
-          eventId: string;
-        };
-        context.eventId = '';
-      },
-      (s) => {
-        const context = s.pending[0]!.event.replyContext as {
-          senderId: string;
-        };
-        context.senderId = '';
-      },
-      (s) => {
-        const context = s.pending[0]!.event.replyContext as {
-          isGroup: unknown;
-        };
-        context.isGroup = 'no';
-      },
-      (s) => {
-        (
-          s.pending[0]!.event.replyContext as {
-            target: Record<string, unknown>;
-          }
-        ).target['extra'] = true;
-      },
-      (s) => {
-        (
-          s.pending[0]!.event.replyContext as {
-            target: { chatId: string };
-          }
-        ).target.chatId = 'teams:tenant-a:chat-1';
-      },
-      (s) => {
-        (
-          s.pending[0]!.event.replyContext as {
-            target: { threadId: unknown };
-          }
-        ).target.threadId = '';
-      },
-      (s) => {
-        const ref = (
-          s.pending[0]!.event.replyContext as {
-            target: { reference: Record<string, unknown> };
-          }
-        ).target.reference;
-        ref['channelId'] = 'slack';
-      },
-      (s) => {
-        const ref = (
-          s.pending[0]!.event.replyContext as {
-            target: { reference: Record<string, unknown> };
-          }
-        ).target.reference;
-        ref['serviceUrl'] = '';
-      },
-      (s) => {
-        const ref = (
-          s.pending[0]!.event.replyContext as {
-            target: { reference: { conversation: unknown } };
-          }
-        ).target.reference;
-        ref.conversation = { id: '' };
-      },
-      (s) => {
-        const ref = (
-          s.pending[0]!.event.replyContext as {
-            target: { reference: { agent: unknown } };
-          }
-        ).target.reference;
-        ref.agent = { name: 'no id' };
-      },
-      (s) => {
-        const ref = (
-          s.pending[0]!.event.replyContext as {
-            target: { reference: Record<string, unknown> };
-          }
-        ).target.reference;
-        ref['extra'] = true;
-      },
+        ]),
+      (s) => (e(s).attachments = [{ fileName: 'a', mimeType: 'b' } as never]),
+      (s) => (c(s)['extra'] = true),
+      (s) => (c(s)['eventId'] = ''),
+      (s) => (c(s)['senderId'] = ''),
+      (s) => (c(s)['isGroup'] = 'no'),
+      (s) => (t(s)['extra'] = true),
+      (s) => (t(s)['chatId'] = 'teams:tenant-a:chat-1'),
+      (s) => (t(s)['threadId'] = ''),
+      (s) => (r(s)['channelId'] = 'slack'),
+      (s) => (r(s)['serviceUrl'] = ''),
+      (s) => (r(s)['conversation'] = { id: '' }),
+      (s) => (r(s)['agent'] = { name: 'no id' }),
+      (s) => (r(s)['extra'] = true),
     ];
     for (const mutate of mutations) {
       const state = validState();
@@ -361,33 +243,21 @@ describe('validManagedTeamsState', () => {
   });
 
   it('rejects malformed outbound entries and receipts', () => {
-    const mutations: Array<(state: ManagedTeamsState) => void> = [
-      (s) => {
-        (s.outbound[0] as unknown as Record<string, unknown>)['extra'] = true;
-      },
-      (s) => {
-        s.outbound[0]!.deliveryId = '';
-      },
-      (s) => {
-        s.outbound[0]!.ordinal = -1;
-      },
-      (s) => {
-        s.outbound[0]!.ordinal = 1.5;
-      },
-      (s) => {
-        s.outbound[0]!.messageId = '';
-      },
-      (s) => {
-        s.outbound[0]!.receipt = {
+    const o = (s: ManagedTeamsState) => s.outbound[0]!;
+    const mutations: Array<(s: ManagedTeamsState) => void> = [
+      (s) => ((o(s) as unknown as Record<string, unknown>)['extra'] = true),
+      (s) => (o(s).deliveryId = ''),
+      (s) => (o(s).ordinal = -1),
+      (s) => (o(s).ordinal = 1.5),
+      (s) => (o(s).messageId = ''),
+      (s) =>
+        (o(s).receipt = {
           outcome: 'accepted',
           ordinal: 0,
           providerMessageId: '',
           acceptedAt: 1,
-        };
-      },
-      (s) => {
-        s.outbound[0]!.receipt = { outcome: 'unknown', extra: true } as never;
-      },
+        }),
+      (s) => (o(s).receipt = { outcome: 'unknown', extra: true } as never),
     ];
     for (const mutate of mutations) {
       const state = validState();

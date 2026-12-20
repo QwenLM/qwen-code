@@ -382,19 +382,10 @@ describe('msteamsSettings', () => {
 
   it('rejects missing, blank, and control-character credentials', () => {
     for (const field of ['appId', 'appPassword', 'tenantId']) {
-      expect(() => msteamsSettings({ ...base, [field]: undefined })).toThrow();
-      expect(() => msteamsSettings({ ...base, [field]: '   ' })).toThrow();
-      expect(() =>
-        msteamsSettings({ ...base, [field]: 'bad\nvalue' }),
-      ).toThrow();
-      expect(() =>
-        msteamsSettings({ ...base, [field]: 'bad\0value' }),
-      ).toThrow();
+      for (const value of [undefined, '   ', 'bad\nvalue', 'bad\0value']) {
+        expect(() => msteamsSettings({ ...base, [field]: value })).toThrow();
+      }
     }
-  });
-
-  it('does not require the Legacy approvalMode', () => {
-    expect(msteamsSettings(base).webhookPort).toBe(3978);
   });
 
   it('validates webhookPort as an integer in 1..65535', () => {
@@ -447,36 +438,27 @@ describe('msteamsSettings', () => {
       createIngress: () => ({
         handleWebhook: async () => ({ status: 200, headers: {} }),
       }),
-      createMessenger: () => ({
-        sendMessage: async () => 'receipt-1',
-      }),
+      createMessenger: () => ({ sendMessage: async () => 'receipt-1' }),
       lock: async () => async () => undefined,
     };
-    expect(
-      () =>
-        new ManagedTeamsAdapter({
-          name: 'teams',
-          cwd,
-          config: {
-            ...base,
-            privatePolicy: 'pairing',
-            webhookPort: 3978,
-          },
-          controlPlane: new FakeControlPlane(),
-          deps,
-        }),
-    ).toThrow(/privatePolicy "pairing"/);
-    expect(
-      () =>
-        new ManagedTeamsAdapter({
-          name: 'teams',
-          cwd,
-          config: { ...base, webhookPort: 3978 },
-          rawConfig: { privatePolicy: 'pairing' },
-          controlPlane: new FakeControlPlane(),
-          deps,
-        }),
-    ).toThrow(/privatePolicy "pairing"/);
+    const build = (
+      config: Record<string, unknown>,
+      rawConfig?: Record<string, unknown>,
+    ) =>
+      new ManagedTeamsAdapter({
+        name: 'teams',
+        cwd,
+        config: { ...base, webhookPort: 3978, ...config },
+        rawConfig,
+        controlPlane: new FakeControlPlane(),
+        deps,
+      });
+    expect(() => build({ privatePolicy: 'pairing' })).toThrow(
+      /privatePolicy "pairing"/,
+    );
+    expect(() => build({}, { privatePolicy: 'pairing' })).toThrow(
+      /privatePolicy "pairing"/,
+    );
     expect(() => msteamsSettings(base, { groupPolicy: 'pairing' })).toThrow(
       /groupPolicy "pairing"/,
     );
@@ -839,6 +821,18 @@ describe('ManagedTeamsAdapter outbound delivery', () => {
   function stagedReplyContext(event: TeamsInboundEvent) {
     return teamsInboundToManagedEvent('teams', event).replyContext;
   }
+  const accepted = (
+    deliveryId = 'delivery-1',
+    providerMessageId = 'receipt-1',
+  ) => ({
+    deliveryId,
+    receipt: {
+      outcome: 'accepted' as const,
+      ordinal: 0,
+      providerMessageId,
+      acceptedAt: 1700000000000,
+    },
+  });
 
   it('recovers pending admission and replies after restart', async () => {
     const event = makeEvent({ id: 'restart-1' });
@@ -862,17 +856,7 @@ describe('ManagedTeamsAdapter outbound delivery', () => {
     expect(second.sent).toHaveLength(1);
     expect(second.sent[0]!.text).toBe('recovered reply');
     expect(second.sent[0]!.target).toEqual(event.target);
-    expect(plane2.receipts).toEqual([
-      {
-        deliveryId: 'delivery-1',
-        receipt: {
-          outcome: 'accepted',
-          ordinal: 0,
-          providerMessageId: 'receipt-1',
-          acceptedAt: 1700000000000,
-        },
-      },
-    ]);
+    expect(plane2.receipts).toEqual([accepted()]);
   });
 
   it('rejects forged or malformed reply target snapshots without sending', async () => {
@@ -887,39 +871,22 @@ describe('ManagedTeamsAdapter outbound delivery', () => {
         reference: Record<string, unknown>;
       };
     };
+    const withRef = (reference: Record<string, unknown>) => ({
+      ...valid,
+      target: {
+        ...valid.target,
+        reference: { ...valid.target.reference, ...reference },
+      },
+    });
     const tampered: unknown[] = [
       { ...valid, extra: true },
       {
         ...valid,
         target: { ...valid.target, chatId: 'msteams:other-tenant:chat-1' },
       },
-      {
-        ...valid,
-        target: {
-          ...valid.target,
-          reference: { ...valid.target.reference, agent: { id: '28:other' } },
-        },
-      },
-      {
-        ...valid,
-        target: {
-          ...valid.target,
-          reference: {
-            ...valid.target.reference,
-            serviceUrl: 'https://evil.example/',
-          },
-        },
-      },
-      {
-        ...valid,
-        target: {
-          ...valid.target,
-          reference: {
-            ...valid.target.reference,
-            conversation: { id: 'chat-other' },
-          },
-        },
-      },
+      withRef({ agent: { id: '28:other' } }),
+      withRef({ serviceUrl: 'https://evil.example/' }),
+      withRef({ conversation: { id: 'chat-other' } }),
     ];
     for (const [index, replyContext] of tampered.entries()) {
       const plane = new FakeControlPlane();
@@ -988,15 +955,7 @@ describe('ManagedTeamsAdapter outbound delivery', () => {
     }
     expect(harness.sent.map((item) => item.text).join('')).toBe(text);
     expect(plane.receipts).toEqual([
-      {
-        deliveryId: 'delivery-1',
-        receipt: {
-          outcome: 'accepted',
-          ordinal: 0,
-          providerMessageId: `receipt-${harness.sent.length}`,
-          acceptedAt: 1700000000000,
-        },
-      },
+      accepted('delivery-1', `receipt-${harness.sent.length}`),
     ]);
   });
 
@@ -1039,24 +998,8 @@ describe('ManagedTeamsAdapter outbound delivery', () => {
     expect(harness.sent).toHaveLength(2);
     expect(harness.sent.map((item) => item.text)).toEqual(['first', 'second']);
     expect(plane.receipts).toEqual([
-      {
-        deliveryId: 'd-1',
-        receipt: {
-          outcome: 'accepted',
-          ordinal: 0,
-          providerMessageId: 'receipt-1',
-          acceptedAt: 1700000000000,
-        },
-      },
-      {
-        deliveryId: 'd-2',
-        receipt: {
-          outcome: 'accepted',
-          ordinal: 0,
-          providerMessageId: 'receipt-2',
-          acceptedAt: 1700000000000,
-        },
-      },
+      accepted('d-1', 'receipt-1'),
+      accepted('d-2', 'receipt-2'),
     ]);
     expect(readState(harness.adapter).outbound).toEqual([]);
   });
