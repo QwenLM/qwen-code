@@ -50,9 +50,12 @@ export function resolveEnvVarsInString(
   value: string,
   customEnv?: Record<string, string>,
   options: ResolveEnvVarsOptions = {},
-  preserveHookProjectDir = false,
+  execHook = false,
 ): string {
-  const envVarRegex = /\$(?:(\w+)|{([^}]+)})/g; // Find $VAR_NAME or ${VAR_NAME}
+  // Only exec hooks own dollar escaping. Shell commands may use $$ for the PID.
+  const envVarRegex = execHook
+    ? /\$\$?(?:(\w+)|{([^}]+)})/g
+    : /\$(?:(\w+)|{([^}]+)})/g;
   return value.replace(envVarRegex, (match, varName1, varName2) => {
     const varName = varName1 || varName2;
     const normalizedVarName = varName.toUpperCase();
@@ -60,10 +63,11 @@ export function resolveEnvVarsInString(
       normalizedVarName === 'SESSION_ID' ||
       normalizedVarName === 'QWEN_CODE_SESSION_ID' ||
       isInternalSecretEnvVar(varName) ||
-      (preserveHookProjectDir && match.match(EXEC_FORM_PROJECT_DIR_PLACEHOLDER))
+      (execHook && match.match(EXEC_FORM_PROJECT_DIR_PLACEHOLDER))
     ) {
       return match;
     }
+    if (match.startsWith('$$')) return match.slice(1);
     if (customEnv && typeof customEnv[varName] === 'string') {
       return customEnv[varName];
     }
