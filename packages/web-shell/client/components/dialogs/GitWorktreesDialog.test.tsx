@@ -980,6 +980,12 @@ describe('GitWorktreesContent', () => {
     expect(text).toContain('1 running session(s) would lose their checkout.');
     expect(text).not.toContain('Remove anyway');
     expect(() => button('Remove anyway')).toThrow();
+    // Pin the effect, not the label: no control may re-send the removal even
+    // under the ordinary "Remove" label, and the panel's only action is Cancel.
+    expect(() => button('Remove')).toThrow();
+    expect(
+      document.body.querySelectorAll('[role="alert"] button'),
+    ).toHaveLength(1);
     // Only the first, non-forced attempt was ever sent — nothing forces past
     // a live session.
     expect(workspaceGitRemoveWorktree).toHaveBeenCalledTimes(1);
