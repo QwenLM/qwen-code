@@ -57,7 +57,7 @@ function makeRecord(port: number): DaemonDiscoveryRecord {
     logPath: '/tmp/daemon.log',
     managedLocal: {
       enabled: true,
-      dataDirectory: '/tmp/managed-local-data',
+      managedOnly: true,
     },
   };
 }
@@ -321,14 +321,12 @@ describe('daemon status --detail managed-local ops integration', () => {
       managedLocal: {
         enabled: true,
         managedOnly: true,
-        dataDirectory: '/tmp/managed-local-data',
       },
     });
     writeDaemonDiscovery({
       ...baseRecord(legacyPort),
       managedLocal: {
         enabled: true,
-        dataDirectory: '/tmp/legacy-data',
       },
     });
     writeDaemonDiscovery(baseRecord(plainPort));
