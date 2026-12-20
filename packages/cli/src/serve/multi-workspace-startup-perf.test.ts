@@ -65,7 +65,7 @@ import * as recoveryTracker from './branch-worktree-recovery-tracker.js';
 import * as workspaceSkillsStatus from './workspace-skills-status.js';
 import * as workspaceProvidersStatus from './workspace-providers-status.js';
 import * as daemonStatusProvider from './daemon-status-provider.js';
-import * as statCacheUtils from './stat-cache-utils.js';
+import * as statCacheUtils from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 import * as worktreeRetention from './server/worktree-retention.js';
 import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/environment.js';
 import { runQwenServe } from './run-qwen-serve.js';

@@ -229,6 +229,36 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
   const streamMock = () =>
     vi.mocked(mockContentGenerator.generateContentStream);
 
+  it('offers the transcript only when the search tool is registered', async () => {
+    const path = '/chat/current.jsonl';
+    const recorder = { getExistingTranscriptPath: async () => path };
+    chat = new LlmChat(
+      mockConfig,
+      {},
+      [],
+      recorder as unknown as ConstructorParameters<typeof LlmChat>[3],
+    );
+    const names = ['read_file'];
+    vi.mocked(mockConfig.getToolRegistry).mockReturnValue({
+      getAllToolNames: () => names,
+    } as ReturnType<Config['getToolRegistry']>);
+    const compress = vi
+      .spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValue({
+        newHistory: null,
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 100,
+          compressionStatus: CompressionStatus.NOOP,
+        },
+      });
+    await chat.tryCompress('test', true);
+    const resolve = compress.mock.calls[0][1].getExistingTranscriptPath!;
+    await expect(resolve()).resolves.toBeUndefined();
+    names.push('grep_search');
+    await expect(resolve()).resolves.toBe(path);
+  });
+
   it('warns, folds one stalled sequence and stops continued sliding reads on successful replies', async () => {
     const checkpoint = vi.fn().mockResolvedValue(undefined);
     chat.setCompressionObserver(checkpoint);
