@@ -42,7 +42,7 @@ import {
   readAndUnlinkStagedPayload,
   STAGED_WRITE_MAX_BYTES,
   STAGED_WRITE_META_KEY,
-} from './same-host-staging.js';
+} from './utils/same-host-staging.js';
 import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
@@ -81,7 +81,7 @@ import {
   RETRY_STATUS_EVENT_TYPE,
   RETRY_STATUS_NOTIFICATION_METHOD,
   updateSessionRetryStatus,
-} from './retry-status.js';
+} from './utils/retry-status.js';
 import {
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
   parseModelRouteHealthNotification,
@@ -92,8 +92,8 @@ import {
   parseWorkflowAncestorTrustRequest,
   WORKFLOW_ANCESTOR_TRUST_METHOD,
   type WorkflowAncestorTrustHandler,
-} from './workflow-ancestor-trust.js';
-import { isValidExternalToolGuardDenialReason } from './externalToolGuard.js';
+} from './session/workflow-ancestor-trust.js';
+import { isValidExternalToolGuardDenialReason } from './permission/externalToolGuard.js';
 import type {
   BridgeOptions,
   ChannelDeliveryErrorCode,
@@ -127,31 +127,31 @@ import {
   mergeSubSessionDependencies,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
-import { CANCEL_VOTE_SENTINEL } from './permissionMediator.js';
+import { CANCEL_VOTE_SENTINEL } from './permission/permissionMediator.js';
 import {
   isScheduledTaskRunSource,
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
-} from './session-source.js';
-import type { PermissionMediator } from './permission.js';
+} from './session/session-source.js';
+import type { PermissionMediator } from './permission/permission.js';
 import type {
   PermissionRequestRecord,
   PermissionResolution,
-} from './permission.js';
+} from './permission/permission.js';
 import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import { writeStderrLine } from './internal/stderrLine.js';
 import type {
   SessionArtifactChange,
   SessionArtifactInput,
   SessionArtifactStore,
-} from './sessionArtifacts.js';
+} from './session/sessionArtifacts.js';
 import {
   isSessionAttachmentReference,
   SessionAttachmentReferenceError,
   withAttachmentDegradationMarker,
   type SessionAttachmentReference,
   type SessionAttachmentStore,
-} from './sessionAttachments.js';
+} from './session/sessionAttachments.js';
 
 const MAX_SCHEDULED_TASK_CRON_CHARS = 200;
 const MAX_SCHEDULED_TASK_PROMPT_CHARS = 100_000;

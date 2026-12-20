@@ -142,35 +142,35 @@ export default defineConfig({
         find: '@qwen-code/acp-bridge/logRedaction',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/logRedaction.ts',
+          '../acp-bridge/src/utils/logRedaction.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/sessionSource',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/session-source.ts',
+          '../acp-bridge/src/session/session-source.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/ndJsonStream',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/ndJsonStream.ts',
+          '../acp-bridge/src/channel/ndJsonStream.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/processRegistry',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/process-registry.ts',
+          '../acp-bridge/src/channel/process-registry.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/spawnChannel',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/spawnChannel.ts',
+          '../acp-bridge/src/channel/spawnChannel.ts',
         ),
       },
       {
@@ -191,7 +191,7 @@ export default defineConfig({
         find: '@qwen-code/acp-bridge/transcriptReplay',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/transcript-replay.ts',
+          '../acp-bridge/src/replay/transcript-replay.ts',
         ),
       },
     ],
