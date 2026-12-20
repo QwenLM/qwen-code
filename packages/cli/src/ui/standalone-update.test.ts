@@ -26,7 +26,7 @@ import {
 import { getInstallationInfo } from '../utils/installationInfo.js';
 
 const mockFetch = vi.hoisted(() => vi.fn());
-vi.mock('../utils/load-undici.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/load-undici.js', () => ({
   loadUndici: async () => ({ fetch: mockFetch }),
 }));
 
@@ -496,7 +496,10 @@ describe('standalone-update', () => {
 
       await expect(
         performStandaloneUpdate(standaloneDir, '1.0.0'),
-      ).rejects.toThrow('Another update is already in progress');
+      ).rejects.toMatchObject({
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+        message: 'Another update is already in progress',
+      });
 
       // Clean up lock
       fs.unlinkSync(lockPath);
@@ -539,6 +542,7 @@ describe('standalone-update', () => {
     const baseUrl = 'https://downloads.example.com/qwen-code';
     const filename = 'qwen-code-linux-x64.tar.gz';
     const bunFilename = 'qwen-code-linux-x64-opentui-preview.tar.gz';
+    const aotFilename = 'qwen-code-linux-x64-bun-aot-preview.tar.gz';
     let standaloneDir: string;
     let originalManifest: string;
 
@@ -591,6 +595,7 @@ describe('standalone-update', () => {
       } = {},
     ) {
       const fixtureTarget = options.target ?? 'linux-x64';
+      const aot = options.manifest?.['flavor'] === 'bun-aot-preview';
       const archiveFilename =
         options.target || options.runtime === 'bun'
           ? `qwen-code-${fixtureTarget}${options.runtime === 'bun' ? '-opentui-preview' : ''}.tar.gz`
@@ -622,12 +627,21 @@ describe('standalone-update', () => {
           recursive: true,
         });
         fs.mkdirSync(path.join(fixture, 'qwen-code', 'lib'));
+        // Run the real interpreter without packing its entire binary into every archive.
+        const interpreter = options.interpreterPath
+          ? `#!/bin/sh\nexec '${options.interpreterPath.replaceAll("'", "'\\''")}' "$@"\n`
+          : `#!/bin/sh\nif [ "$1" = "-e" ]; then\n  printf '%s\\n' '${options.interpreterIdentity ?? JSON.stringify({ runtime, platform: fixtureTarget.split('-')[0], arch: fixtureTarget.split('-')[1] })}'\n  exit ${options.interpreterExitCode ?? 0}\nfi\n${aot ? 'exit 1' : `printf '%s\\n' '${options.reportedVersion ?? '1.2.3'}'`}\n`;
         fs.writeFileSync(
           path.join(fixture, 'qwen-code', runtime, 'bin', runtime),
-          `#!/bin/sh\nif [ "$1" = "-e" ]; then\n  printf '%s\\n' '${options.interpreterIdentity ?? JSON.stringify({ runtime, platform: fixtureTarget.split('-')[0], arch: fixtureTarget.split('-')[1] })}'\n  exit ${options.interpreterExitCode ?? 0}\nelse\n  printf '%s\\n' '${options.reportedVersion ?? '1.2.3'}'\nfi\n`,
+          interpreter,
           { mode: 0o755 },
         );
-        fs.writeFileSync(path.join(fixture, 'qwen-code', 'lib', 'cli.js'), '');
+        fs.writeFileSync(
+          path.join(fixture, 'qwen-code', 'lib', 'cli.js'),
+          options.interpreterPath
+            ? (options.cliSource ?? 'console.log("1.2.3");')
+            : '',
+        );
         // The shipped launcher execs lib/cli-entry.js; `entryless` stages a
         // repacked archive without it.
         if (!options.entryless) {
@@ -649,47 +663,49 @@ describe('standalone-update', () => {
             { mode: 0o755 },
           );
         }
+        if (aot) {
+          fs.writeFileSync(
+            path.join(fixture, 'qwen-code', 'lib', 'qwen-aot'),
+            `#!/bin/sh\n[ "$1" = --version ] && echo '${options.reportedVersion ?? '1.2.3'}'\n`,
+            { mode: 0o755 },
+          );
+        }
         // Official archives ship an executable launcher; `binless` stages a
         // repacked archive without one.
         if (!options.binless) {
           fs.mkdirSync(path.join(fixture, 'qwen-code', 'bin'));
           fs.writeFileSync(
             path.join(fixture, 'qwen-code', 'bin', 'qwen'),
-            '#!/bin/sh\nexec "$(dirname "$0")/../node/bin/node" "$(dirname "$0")/../lib/cli.js" "$@"\n',
+            aot
+              ? '#!/bin/sh\n[ "$1" = --help ]\n'
+              : '#!/bin/sh\nexec "$(dirname "$0")/../node/bin/node" "$(dirname "$0")/../lib/cli.js" "$@"\n',
             { mode: 0o755 },
           );
         }
-      }
-      if (options.interpreterPath) {
-        const interpreter = path.join(
-          fixture,
-          'qwen-code',
-          runtime,
-          'bin',
-          runtime,
-        );
-        fs.copyFileSync(options.interpreterPath, interpreter);
-        fs.chmodSync(interpreter, 0o755);
-        fs.writeFileSync(
-          path.join(fixture, 'qwen-code', 'lib', 'cli.js'),
-          options.cliSource ?? 'console.log("1.2.3");',
-        );
       }
       const archivePath = path.join(tempDir, 'release.tar.gz');
       await tar.c({ gzip: true, cwd: fixture, file: archivePath }, [
         'qwen-code',
       ]);
-      const archive = fs.readFileSync(archivePath);
+      const hash = createHash('sha256');
+      for await (const chunk of fs.createReadStream(archivePath)) {
+        hash.update(chunk);
+      }
       const checksum = options.badChecksum
         ? '0'.repeat(64)
-        : createHash('sha256').update(archive).digest('hex');
+        : hash.digest('hex');
       // A release root hosts every flavor under one SHA256SUMS, so the
       // staged archive answers every candidate name; the updater requests the
       // one matching the installed runtime.
-      const servedFilenames = [archiveFilename, filename, bunFilename];
+      const servedFilenames = [
+        archiveFilename,
+        filename,
+        bunFilename,
+        aotFilename,
+      ];
       mockFetch.mockImplementation(async (url: string) => {
         if (servedFilenames.some((name) => url.endsWith(`/${name}`))) {
-          return new Response(new Uint8Array(archive));
+          return new Response(await fs.openAsBlob(archivePath));
         }
         if (url.endsWith('/SHA256SUMS')) {
           return new Response(
@@ -814,6 +830,21 @@ describe('standalone-update', () => {
       },
     );
 
+    it('rejects an OpenTUI download for an installed AOT preview', async () => {
+      const original = JSON.stringify({
+        runtime: 'bun',
+        flavor: 'bun-aot-preview',
+        target: 'linux-x64',
+        version: '0.1.0',
+      });
+      fs.writeFileSync(path.join(standaloneDir, 'manifest.json'), original);
+      await serveArchive({ runtime: 'bun' });
+      const pending = await prepareStandaloneUpdate(standaloneDir, '1.2.3');
+      expect(mockFetch.mock.calls[0][0]).toContain(aotFilename);
+      await expect(pending.activate()).rejects.toThrow('does not match');
+      expectInstallationPreserved(original);
+    });
+
     it('retains the legacy Node fallback when the installed runtime is absent', async () => {
       await serveArchive();
       const pending = await prepareStandaloneUpdate(standaloneDir, '1.2.3');
@@ -827,32 +858,31 @@ describe('standalone-update', () => {
       }
     });
 
-    it.skipIf(process.platform === 'win32')(
-      'keeps the Bun preview runtime through activation and rollback',
-      async () => {
-        const installed = path.join(tempDir, 'installed');
-        fs.mkdirSync(installed, { recursive: true });
-        const oldManifest = JSON.stringify({
+    it.skipIf(process.platform === 'win32').each([bunFilename, aotFilename])(
+      'preserves the channel during activation and rollback of %s',
+      async (archive) => {
+        const aot = archive === aotFilename;
+        const manifest = aot ? { flavor: 'bun-aot-preview' } : {};
+        const file = path.join(standaloneDir, 'manifest.json');
+        const old = JSON.stringify({
           target: 'linux-x64',
           runtime: 'bun',
           version: '1.0.0',
+          ...manifest,
         });
-        fs.writeFileSync(path.join(installed, 'manifest.json'), oldManifest);
-        await serveArchive({ runnable: true, runtime: 'bun' });
-        const prepared = await prepareStandaloneUpdate(installed, '1.2.3');
-        expect(mockFetch.mock.calls[0][0]).toContain(
-          'qwen-code-linux-x64-opentui-preview.tar.gz',
-        );
+        fs.writeFileSync(file, old);
+        await serveArchive({ runnable: true, runtime: 'bun', manifest });
+        const prepared = await prepareStandaloneUpdate(standaloneDir, '1.2.3');
+        expect(mockFetch.mock.calls[0][0]).toContain(archive);
         expect(await prepared.activate()).toBe('done');
-        expect(
-          JSON.parse(
-            fs.readFileSync(path.join(installed, 'manifest.json'), 'utf8'),
-          ).runtime,
-        ).toBe('bun');
-        expect(rollbackStandaloneUpdate(installed)).toEqual({ ok: true });
-        expect(
-          fs.readFileSync(path.join(installed, 'manifest.json'), 'utf8'),
-        ).toBe(oldManifest);
+        expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({
+          version: '1.2.3',
+          runtime: 'bun',
+          ...manifest,
+        });
+        expect(fs.existsSync(path.join(testRoot, 'bin', 'qwen'))).toBe(!aot);
+        expect(rollbackStandaloneUpdate(standaloneDir)).toEqual({ ok: true });
+        expect(fs.readFileSync(file, 'utf8')).toBe(old);
       },
     );
 
@@ -1699,7 +1729,7 @@ describe('standalone-update', () => {
             false,
           );
           expect(info.isStandalone).toBe(true);
-          expect(info.standaloneDir).toBe(standaloneDir);
+          expect(info.standaloneDir).toBe(fs.realpathSync(standaloneDir));
         } finally {
           process.argv = originalArgv;
         }

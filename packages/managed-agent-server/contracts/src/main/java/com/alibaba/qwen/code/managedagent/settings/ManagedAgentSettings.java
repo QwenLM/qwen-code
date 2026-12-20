@@ -7,6 +7,10 @@ import java.util.List;
 import java.util.Map;
 
 public interface ManagedAgentSettings {
+    public default boolean isSessionComponentTimingsEnabled() {
+        return false;
+    }
+
     public Harness getHarness();
     public boolean admitsPublicChildAgents();
     public boolean isExternalWorkspaceFilesConfigured();
@@ -24,6 +28,12 @@ public interface ManagedAgentSettings {
                         || "workspace".equals(getRuntimeBroker().getBoundSessionIsolationClass()));
     }
 
+    public default boolean admitsExternalPackageChildAgents() {
+        return getHarness().isExternalWorkspacePackageChildAgentsEnabled()
+                && getHarness().isWorkspaceChildAgentsEnabled()
+                && isExternalWorkspaceExecutionConfigured();
+    }
+
     private static boolean isAbsolutePath(String directory) {
         try {
             return directory != null && Path.of(directory).isAbsolute();
@@ -31,23 +41,31 @@ public interface ManagedAgentSettings {
             return false;
         }
     }
-    /**
-     * Static configuration eligibility for the external foreground-Shell
-     * profile (#15512 slice C). Separate from the files verdict: it requires
-     * its own explicit switch, so enabling files never enables Shell.
-     */
+
+    /** Static eligibility for the separately configured external foreground-Shell profile. */
     public default boolean isExternalWorkspaceShellConfigured() {
         return false;
     }
+
     public Automation getAutomation();
     public Channels getChannels();
     public EventTransport getEventTransport();
+
+    default Diagnostics getDiagnostics() {
+        return () -> true;
+    }
+
+    public interface Diagnostics {
+        boolean isExposeTraceId();
+    }
     public SessionStore getSessionStore();
     public ClientFiles getClientFiles();
     public ToolPublication getToolPublication();
     /** Null means session-resource OSS externalization and journal compaction are disabled. */
     public default SessionResources getSessionResources() { return null; }
     public Artifacts getArtifacts();
+    /** Null means default deliverable settings apply. */
+    public default Deliverables getDeliverables() { return null; }
     public ManagedExtensions getManagedExtensions();
     public Extensions getExtensions();
     public Dispatch getDispatch();
@@ -71,12 +89,11 @@ public interface ManagedAgentSettings {
         public boolean isEnabled();
         public boolean isWorkspaceFilesEnabled();
         public boolean isWorkspaceChildAgentsEnabled();
+        public default boolean isExternalWorkspacePackageChildAgentsEnabled() { return false; }
         public boolean isWorkspaceShellEnabled();
         /**
-         * Explicit switch for the external foreground-Shell profile (#15512
-         * slice C). Deliberately separate from {@link #isWorkspaceShellEnabled()},
-         * which enables the local Workspace Shell surface (background
-         * commands, monitors) that external workers must never gain.
+         * Explicit switch for the external foreground-Shell profile. The full
+         * external extension execution profile uses {@link #isWorkspaceShellEnabled()}.
          */
         public default boolean isExternalWorkspaceShellEnabled() {
             return false;
@@ -172,6 +189,13 @@ public interface ManagedAgentSettings {
         public Duration getReadTimeout();
         public Duration getReadRevalidationInterval();
     }
+    public interface Deliverables {
+        public long getMaxContentBytes();
+        public String getOssKeyPrefix();
+        public int getMaxConcurrentReads();
+        public Duration getReadTimeout();
+        public Duration getReadRevalidationInterval();
+    }
     public interface Dispatch {
         public Duration getLeaseDuration();
         public Duration getLeaseRenewInterval();
@@ -188,6 +212,7 @@ public interface ManagedAgentSettings {
         public Duration getStreamTimeout();
         public Duration getBatchInterval();
         public Duration getMaterializeInterval();
+        public Duration getDeltaMaterializeDelay();
         public int getBatchMaxEvents();
         public int getBatchMaxBytes();
         public boolean isReplayFloorEnabled();
@@ -203,7 +228,6 @@ public interface ManagedAgentSettings {
             public Duration getScanDelay();
         }
         public interface Retention {
-            public boolean isEnabled();
             public Duration getMaxAge();
             public int getBatchSize();
             public Duration getScanDelay();
@@ -230,6 +254,16 @@ public interface ManagedAgentSettings {
             return false;
         }
 
+        /**
+         * Whether external Shell workers ({@code hosted-workspace-external-shell/1}
+         * and developer-capability {@code hosted-workspace-shell/1}) admit direct
+         * user-initiated {@code !cmd} commands. Kept distinct from {@link #isWebTerminal()}
+         * so external hosts opt in explicitly without exposing interactive WebSocket PTYs.
+         */
+        public default boolean isExternalUserShell() {
+            return false;
+        }
+
         public List<? extends WorkspaceMount> getWorkspaceMounts();
         public String getWorkspaceCreationRoot();
         public boolean isLocalDirectoryImportEnabled();
@@ -239,6 +273,11 @@ public interface ManagedAgentSettings {
             public String root();
         }
         public boolean isDurableLocalProcess();
+        public static final int MAX_LOCAL_WARM_POOL_SIZE = 16;
+
+        public default int getLocalWarmPoolSize() {
+            return 0;
+        }
         public boolean isTrustedLocalRebootRecovery();
         public boolean isOperatorRecoveryEnabled();
         public boolean isVerifiedWorkspaceRecoveryEnabled();
@@ -282,11 +321,17 @@ public interface ManagedAgentSettings {
     public interface EventTransport {
         public String getCapabilityProbeGroup();
         public String getWakeBootstrapLiteTopic();
+        public int getWakeBootstrapShards();
         public String getWakeBootstrapGroup();
         public String getOwnerGroup();
         public Duration getOwnerReconcileInterval();
+        public int getProducerRetryBufferCapacity();
         public boolean isEnabled();
         public String getEndpoints();
         public String getTopic();
+        public String getNamespace();
+        public boolean isSslEnabled();
+        public String getAccessKey();
+        public String getSecretKey();
     }
 }

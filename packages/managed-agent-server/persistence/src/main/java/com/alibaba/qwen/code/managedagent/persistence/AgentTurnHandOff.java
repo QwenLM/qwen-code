@@ -23,11 +23,13 @@ final class AgentTurnHandOff {
     static final String HARNESS_HELD_CANCEL = "(status = 'CANCELLING' AND " + HARNESS_HELD
             + " AND NOT " + PULL_HELD + ")";
     private final AgentTurnExecution turnExecution;
+    private final AgentStoreRows storeRows;
     private final JdbcTemplate jdbc;
     private final Clock clock;
 
-    AgentTurnHandOff(AgentTurnExecution turnExecution, JdbcTemplate jdbc, Clock clock) {
+    AgentTurnHandOff(AgentTurnExecution turnExecution, AgentStoreRows storeRows, JdbcTemplate jdbc, Clock clock) {
         this.turnExecution = turnExecution;
+        this.storeRows = storeRows;
         this.jdbc = jdbc;
         this.clock = clock;
     }
@@ -44,6 +46,30 @@ final class AgentTurnHandOff {
                         + " AND status = 'RUNNING'",
                 harnessOwner, leaseDuration.toMillis(), clock.millis(), tenantId, sessionId,
                 turnId, owner) == 1;
+    }
+
+    boolean adoptIngestAdmission(String tenantId, String sessionId, String turnId, String promptId,
+            String writerId, String eventEpoch, long lastEventId, Duration leaseDuration) {
+        // Session-row lock first; see recordAdmission.
+        if (!writerId.equals(storeRows.requireSessionForUpdate(tenantId, sessionId).harnessBootId())) {
+            return false;
+        }
+        String harnessOwner = AgentStateStore.HARNESS_DISPATCH_OWNER_PREFIX + writerId;
+        // The live-lease test is claimTurn's, so adoption and a claim cannot both take the Turn.
+        if (jdbc.update("UPDATE ma_turn SET dispatch_owner = ?, dispatch_lease_until = "
+                        + ManagedSchemaTime.SQL_NOW + " + ?, gmt_modified = ?, version = version + 1"
+                        + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ? AND prompt_id = ?"
+                        + " AND status = 'ACCEPTED' AND is_submission_attempted = TRUE"
+                        + " AND harness_event_epoch IS NULL AND (error_code IS NULL OR error_code NOT IN (?, ?, ?))"
+                        + " AND (dispatch_lease_until IS NULL OR dispatch_lease_until < "
+                        + ManagedSchemaTime.SQL_NOW + ")",
+                harnessOwner, leaseDuration.toMillis(), clock.millis(), tenantId, sessionId, turnId, promptId,
+                AgentStateStore.WORKFLOW_RECOVERY_BLOCKED, AgentStateStore.RUNTIME_RECOVERY_BLOCKED,
+                AgentStateStore.HARNESS_RECOVERY_BLOCKED) != 1) {
+            return false;
+        }
+        turnExecution.recordAdmission(tenantId, sessionId, turnId, harnessOwner, eventEpoch, lastEventId);
+        return true;
     }
 
     boolean recordStreamHandOff(String tenantId, String sessionId, String turnId, String owner,

@@ -4,6 +4,7 @@ import {
   extractBareModelId,
   decodeVisionModelForPicker,
   resolveFastModelForPicker,
+  resolveVisionModelForPicker,
 } from './modelEncoding';
 
 describe('encodeVisionModelForSetting', () => {
@@ -184,5 +185,51 @@ describe('round-trip: encode then decode', () => {
     const encoded = encodeVisionModelForSetting(original);
     const decoded = decodeVisionModelForPicker(encoded);
     expect(decoded).toBe(original);
+  });
+});
+
+describe('resolveVisionModelForPicker', () => {
+  const models = [
+    {
+      id: 'qwen-route:v1:a',
+      baseModelId: 'shared-vl',
+      authType: 'openai',
+      baseUrl: 'https://first.example/v1',
+    },
+    {
+      id: 'qwen-route:v1:b',
+      baseModelId: 'shared-vl',
+      authType: 'openai',
+      baseUrl: 'https://second.example/v1',
+    },
+    {
+      id: 'gpt-4o:online(openai)',
+      baseModelId: 'gpt-4o:online',
+      authType: 'openai',
+    },
+  ];
+
+  it('matches opaque route IDs and endpoint-pinned values against the offered catalog', () => {
+    expect(resolveVisionModelForPicker('qwen-route:v1:a', models)).toBe(
+      'qwen-route:v1:a',
+    );
+    expect(
+      resolveVisionModelForPicker(
+        'openai:shared-vl\0https://second.example/v1',
+        models,
+      ),
+    ).toBe('qwen-route:v1:b');
+    expect(resolveVisionModelForPicker('gpt-4o:online', models)).toBe(
+      'gpt-4o:online(openai)',
+    );
+  });
+
+  it('decodes removed authType:modelId values and preserves removed opaque route IDs', () => {
+    expect(resolveVisionModelForPicker('openai:old-vision', models)).toBe(
+      'old-vision(openai)',
+    );
+    expect(resolveVisionModelForPicker('qwen-route:v1:gone', models)).toBe(
+      'qwen-route:v1:gone',
+    );
   });
 });

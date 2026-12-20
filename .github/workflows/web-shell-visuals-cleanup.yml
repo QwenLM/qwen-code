@@ -1,9 +1,10 @@
 name: 'PR Asset Branch Cleanup'
 
 # When a PR closes, delete legacy per-PR asset branches left by the former Git
-# publishers. New previews and verification reports use OSS, and automated
-# reviews cannot target this repository for assets, but historical refs still
-# need to drain. Runs in the base context (pull_request_target) and only deletes
+# publishers. New previews and verification reports use the external GitHub
+# assets repository, and automated reviews cannot target this repository for
+# assets, but historical refs still need to drain. Runs in the base context
+# (pull_request_target) and only deletes
 # refs by name; it never checks out or runs PR code.
 on:
   workflow_call:

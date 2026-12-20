@@ -62,7 +62,7 @@
 - **裸 `/pr`：** 直接调用 `client.sessionStatus(sessionId, clientId)`（非阻塞 `GET /session/:id/status`，经 `readSessionPrsDetailed` 回填持久化 PR 绑定，并在 sidecar 损坏/不可读且无内存绑定时返回 `prsUnreadable: true`）；若 `prsUnreadable` 为真则显示 `prCommand.readFailed`，否则渲染已绑定 PR 列表与用法提示。
 - **`/pr <number | url>`：**
   - 本地按与 `pr-command.ts` 相同的规则校验并规范化输入（与 `BindSessionPrDialog` 共享同一实现）。
-  - 尽力读取当前会话状态（在未单独维护 worktree 状态的 `ChatPane.tsx` 中同时取回 `summary.worktree?.path`）：若 `status?.prsUnreadable` 为真则直接返回读取失败并拒绝写入（防止覆盖损坏 sidecar 导致既有 PR 绑定丢失）；否则用于判断目标 PR 是否已绑定（与 core `canonicalSessionPrUrl` 一致，对 `origin + pathname` 整体小写并去尾部斜杠比对）及传递 worktree `cwd`/`sessionId`。
+  - 尽力读取当前会话状态（在未单独维护 worktree 状态的 `ChatPane.tsx` 中同时取回 `summary.worktree?.path`），用于判断目标 PR 是否已绑定（与 core `canonicalSessionPrUrl` 一致，对 `origin + pathname` 整体小写并去尾部斜杠比对）及传递 worktree `cwd`/`sessionId`。与裸 `/pr` 不同，带参 `/pr <number | url>` 在 `status?.prsUnreadable` 为真时仍继续解析并写入（与 CLI `/pr` 和 `BindSessionPrDialog` 保持一致），让显式绑定可以自助恢复损坏的 sidecar 而不陷入死锁；真实的非 ENOENT 磁盘 I/O 错误仍由服务端 metadata PATCH 路由中的 `upsertSessionPr` 拒绝。
   - 当 daemon 声明 `workspace_github_pr_resolve` 时调用 `workspaceGitHubResolvePullRequest`；若返回 `status: 'error'` 或非 2xx 失败，完整规范化 URL 仍不带 `state` 直接绑定，纯数字则区分 `failed` 与 `unavailable`/`timeout` 报错。
   - 面对未声明 `workspace_github_pr_resolve` 的旧版 daemon：完整 URL 仍直接绑定；纯数字在具备 `workspace_github_prs` 时尝试匹配 open PR 列表（从 `DaemonHttpError.body.code` 识别 `github_cli_unavailable`），否则提示粘贴完整 URL。
   - 按显式捕获的 `sessionId` 调用 `client.workspaceByCwd(workspaceCwd).updateSessionMetadata(sessionId, { pr }, clientId)`（非阻塞 `PATCH /workspaces/:workspace/session/:id/metadata`）写入绑定，即使在 `gh` 执行期间切换会话也不会错写到其他会话，并刷新工作区会话目录。

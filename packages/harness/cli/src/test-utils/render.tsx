@@ -557,6 +557,22 @@ export const simulateClick = async (
   });
 };
 
+export const writeKey = (
+  stdin: { write: (data: string) => void },
+  key: string,
+) => {
+  act(() => {
+    stdin.write(key);
+  });
+  // Under fake timers, space keystrokes out so bufferFastReturn does not turn a
+  // back-to-back Enter into Shift+Enter.
+  if (vi.isFakeTimers()) {
+    act(() => {
+      vi.advanceTimersByTime(50);
+    });
+  }
+};
+
 export const mockSettings = createMockSettings();
 
 /**

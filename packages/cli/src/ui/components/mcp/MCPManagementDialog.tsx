@@ -30,6 +30,7 @@ import {
   matchesAnyServerPattern,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { MCPOAuthProvider } from '@qwen-code/qwen-code-core/mcp/oauth-provider.js';
 import { MCPOAuthTokenStorage } from '@qwen-code/qwen-code-core/mcp/oauth-token-storage.js';
 import { mcpServerRequiresOAuth } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
 import type { DiscoveredMCPPrompt } from '@qwen-code/qwen-code-core/tools/mcp-client.js';
@@ -45,6 +46,7 @@ import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.j
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { loadSettings, SettingScope } from '../../../config/settings.js';
 import { loadMcpApprovals } from '../../../config/mcpApprovals.js';
+import { getDisplayMcpServerConfig } from '../../../config/mcpServers.js';
 import { isToolValid, getToolInvalidReasons } from './utils.js';
 
 const debugLogger = createDebugLogger('MCP_DIALOG');
@@ -161,6 +163,7 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
         status,
         source,
         config: serverConfig,
+        displayConfig: getDisplayMcpServerConfig(config, name, serverConfig),
         toolCount: serverTools.length,
         invalidToolCount,
         promptCount: serverPrompts.length,
@@ -386,8 +389,12 @@ export const MCPManagementDialog: React.FC<MCPManagementDialogProps> = ({
 
     try {
       setIsLoading(true);
-      const tokenStorage = new MCPOAuthTokenStorage();
-      await tokenStorage.deleteCredentials(selectedServer.name);
+      const authProvider = new MCPOAuthProvider(new MCPOAuthTokenStorage());
+      await authProvider.revokeAndClearCredentials(
+        selectedServer.name,
+        selectedServer.config.oauth,
+        selectedServer.config.httpUrl || selectedServer.config.url,
+      );
       debugLogger.info(
         `Cleared OAuth tokens for server '${selectedServer.name}'`,
       );

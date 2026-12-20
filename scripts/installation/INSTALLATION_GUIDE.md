@@ -84,10 +84,39 @@ versioned release directory. Use `--version` or `QWEN_INSTALL_VERSION` to pin a
 standalone release directly.
 
 Configure the `production-release` GitHub environment with these required
-secrets before enabling OSS sync:
+variables before enabling OSS sync (using GitHub Actions OIDC to assume an
+Aliyun RAM role without static AccessKeys):
 
-- `ALIYUN_OSS_ACCESS_KEY_ID`
-- `ALIYUN_OSS_ACCESS_KEY_SECRET`
+- `ALIYUN_OIDC_PROVIDER_ARN`
+- `ALIYUN_OSS_ROLE_ARN`
+
+The Aliyun RAM role trust policy must accept the GitHub OIDC issuer
+`https://token.actions.githubusercontent.com` with audience `sts.aliyuncs.com`
+and the subject `repo:QwenLM/qwen-code:environment:production-release`; the
+release sync workflows request a token with exactly that audience, and a
+mismatch fails the sync before any upload.
+
+The RAM role's attached permission policy for `ALIYUN_OSS_ROLE_ARN` is scoped
+strictly to the production release upload prefixes (`oss:PutObject`,
+`oss:PutObjectAcl`, `oss:GetObject`, `oss:AbortMultipartUpload`,
+`oss:ListParts` — no delete permissions):
+
+- `acs:oss:*:*:qwen-code-assets/releases/qwen-code/*`
+- `acs:oss:*:*:qwen-code-assets/installation/*`
+- `acs:oss:*:*:qwen-code-assets/desktop/*`
+- `acs:oss:*:*:qwen-code-assets/live-host/*`
+- `acs:oss:*:*:qwen-code-assets/export-renderer/*`
+
+Before adding any new upload prefix to a workflow using `ALIYUN_OSS_ROLE_ARN`,
+add the corresponding `acs:oss:*:*:qwen-code-assets/<prefix>/*` resource to the
+role's Aliyun RAM permission policy and update the prefix list here (enforced
+by `scripts/tests/upload-aliyun-oss-assets.test.js`).
+
+The previous static `ALIYUN_OSS_ACCESS_KEY_ID` /
+`ALIYUN_OSS_ACCESS_KEY_SECRET` secrets are no longer read by the release sync
+workflows. Revoke the `production-release` environment secrets once a
+post-merge OIDC sync has published successfully; keep the repository-level
+pair while the PR preview (web-shell visuals) publisher still reads it.
 
 The workflow defaults to the production OSS bucket and Hangzhou endpoint. Set
 these GitHub Actions variables only when the bucket, endpoint, or public base

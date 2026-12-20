@@ -19,20 +19,43 @@
 .chip {
   display: inline-flex;
   max-width: 100%;
-  height: 26px;
+  min-height: 26px;
+  height: auto;
   box-sizing: border-box;
   align-items: center;
   gap: 6px;
-  padding-block: 0;
+  padding-block: 3px;
   padding-inline: 8px 10px;
   border: 1px solid var(--border);
   border-radius: 999px;
   background: var(--background);
   color: var(--foreground);
   font: inherit;
-  font-size: 12.5px;
-  line-height: 1;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
   cursor: pointer;
+}
+
+@supports (container-type: inline-size) {
+  @container (max-width: 480px) {
+    .chip {
+      gap: 4px;
+      padding-inline: 7px 8px;
+      font-size: var(
+        --web-shell-text-xs,
+        calc(12px * var(--web-shell-font-scale, 1))
+      );
+    }
+  }
+}
+
+@media (pointer: coarse) {
+  .chips:has([data-web-shell-intent-chips]) .chip {
+    min-height: 44px;
+  }
 }
 
 .chip:hover,
@@ -67,9 +90,32 @@
   color: var(--warning-color, var(--foreground));
 }
 
-.waitingTag {
+.chip[data-failed] {
+  border-color: color-mix(in srgb, var(--error-color) 45%, var(--border));
+  background: color-mix(in srgb, var(--error-color) 8%, var(--background));
+}
+
+.chip[data-failed] .state,
+.failedTag {
+  color: var(--error-color, var(--foreground));
+}
+
+.waitingTag,
+.failedTag {
   flex-shrink: 0;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+}
+
+.chip[data-kind='shell'] {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.chip[data-kind='shell'] .chipLabel {
+  max-inline-size: 22ch;
 }
 
 .chipLabel {
@@ -95,6 +141,7 @@
 }
 
 .list {
+  container-type: inline-size;
   display: flex;
   max-height: 240px;
   box-sizing: border-box;
@@ -110,11 +157,16 @@
 .listTitle {
   padding: 4px 8px 6px;
   color: var(--muted-foreground);
-  font-size: 12.5px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
 }
 
 .listRow {
   display: flex;
+  flex-shrink: 0;
   min-width: 0;
   min-height: 30px;
   box-sizing: border-box;
@@ -145,7 +197,11 @@
   background: transparent;
   color: var(--foreground);
   font: inherit;
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   text-align: start;
   cursor: pointer;
 }
@@ -202,6 +258,93 @@
   gap: 2px;
 }
 
+.scrollControls {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .root {
+    position: relative;
+  }
+
+  .root .chips {
+    --edge-width: 40px;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    /* Keep the focus rings inside the scrollport without moving the row. */
+    padding: 2px;
+    margin: -2px;
+  }
+
+  .root .chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .scrollControls {
+    position: sticky;
+    inset-inline-start: 0;
+    z-index: 1;
+    display: flex;
+    flex: 0 0 100%;
+    margin-inline-end: calc(-100% - 6px);
+    pointer-events: none;
+  }
+
+  /* WebKit offsets sticky children by the negative RTL scroll distance. */
+  .scrollControls:dir(rtl) {
+    position: absolute;
+    inset: 0;
+    margin: 0;
+    padding-inline: inherit;
+  }
+
+  .scrollControls button {
+    display: flex;
+    width: var(--edge-width);
+    pointer-events: auto;
+    align-items: center;
+    justify-content: center;
+    padding: 0 0 0 16px;
+    border: 0;
+    color: var(--foreground);
+    background: linear-gradient(to right, transparent, var(--background) 50%);
+    box-shadow: 4px 0 var(--background);
+    cursor: pointer;
+  }
+
+  .scrollControls svg {
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    background: var(--background);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 12%);
+  }
+
+  .scrollControls [data-edge='end'] {
+    margin-inline-start: auto;
+  }
+
+  .scrollControls [data-edge='start']:dir(ltr),
+  .scrollControls [data-edge='end']:dir(rtl) {
+    transform: scaleX(-1);
+  }
+
+  .chipWrap {
+    flex-shrink: 0;
+    scroll-margin-inline: var(--edge-width);
+  }
+
+  .chipWrap:not(:only-of-type) {
+    max-width: calc(100% - 2 * var(--edge-width));
+  }
+
+  .chip {
+    min-width: 0;
+  }
+}
+
 .chipExplain {
   width: 26px;
   height: 26px;
@@ -235,6 +378,398 @@
 .elapsed {
   flex-shrink: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
+}
+
+.fleetHeader {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px 6px;
+}
+
+.fleetHeaderMain {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.fleetTitle {
+  color: var(--foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleetCounts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleetCountRunning {
+  color: var(--primary);
+}
+
+.fleetCountWaiting {
+  color: var(--warning-color, var(--foreground));
+  font-weight: 500;
+}
+
+.fleetCountFailed {
+  color: var(--error-color, var(--foreground));
+  font-weight: 500;
+}
+
+.fleetPanelButton {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--background);
+  color: var(--foreground);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.fleetPanelButton:hover,
+.fleetPanelButton:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+
+.fleetPanelButton:focus-visible {
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--ring, var(--border)) 70%, transparent);
+}
+
+.fleetPanelButton svg {
+  width: 12px;
+  height: 12px;
+  color: var(--muted-foreground);
+}
+
+.fleetProgress {
+  display: flex;
+  flex-shrink: 0;
+  height: 4px;
+  margin: 0 8px 6px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.fleetProgressCompleted {
+  height: 100%;
+  background: var(--success-color);
+}
+
+.fleetProgressRunning {
+  height: 100%;
+  background: var(--primary);
+}
+
+.fleetProgressWaiting {
+  height: 100%;
+  background: var(--warning-color);
+}
+
+.fleetProgressFailed {
+  height: 100%;
+  background: var(--error-color);
+}
+
+.fleetRow {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.fleetRow > .listRowMain {
+  flex: 1 1 0;
+}
+
+.fleetRowIconCompleted {
+  color: var(--success-color);
+}
+
+.fleetRowIconRunning {
+  color: var(--primary);
+}
+
+.fleetRowIconWaiting {
+  color: var(--warning-color);
+}
+
+.fleetRowIconFailed {
+  color: var(--error-color);
+}
+
+.fleetLocation {
+  flex-shrink: 0;
+  max-width: 110px;
+  overflow: hidden;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.3;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.fleetPrBadge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  padding-inline-end: 4px;
+}
+
+@supports (container-type: inline-size) {
+  @container (max-width: 480px) {
+    .fleetPrBadge {
+      order: 3;
+      width: 100%;
+      padding-inline: 28px 6px;
+      padding-bottom: 4px;
+    }
+  }
+}
+
+.fleetStopButton {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 4px;
+  min-height: 24px;
+  margin-inline-end: 4px;
+  padding: 2px 8px;
+  border: 1px solid color-mix(in srgb, var(--error-color) 40%, var(--border));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--error-color) 8%, var(--background));
+  color: var(--error-color);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.fleetStopButton:hover:not([aria-disabled='true']),
+.fleetStopButton:focus-visible {
+  background: color-mix(in srgb, var(--error-color) 16%, var(--background));
+  outline: none;
+}
+
+.fleetStopButton:focus-visible {
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--ring, var(--border)) 70%, transparent);
+}
+
+.fleetStopButton[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.fleetStopButton svg {
+  width: 12px;
+  height: 12px;
+}
+
+.chipRich {
+  max-width: min(360px, 100%);
+  min-width: 0;
+}
+
+.chip[data-background-idle='true'] {
+  border-color: var(--warning-border, var(--warning-color, var(--border)));
+}
+
+.bgIdleTag {
+  flex-shrink: 0;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--muted-foreground);
+  background: var(--secondary);
+}
+
+.bgIdleTagHighlighted {
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 16%, transparent);
+}
+
+.stopError {
+  margin-top: 4px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  color: var(--error-color, var(--destructive, #b91c1c));
+}
+
+.stopButton {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.stopButton svg {
+  width: 11px;
+  height: 11px;
+}
+
+.stopButton:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--destructive, #dc2626) 14%, transparent);
+  color: var(--destructive, #b91c1c);
+}
+
+.stopButton:focus-visible,
+.chipConfirmStop:focus-visible,
+.rowConfirmStop:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px
+    color-mix(in srgb, var(--ring, var(--border)) 70%, transparent);
+}
+
+.stopButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.chipStop {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  background: var(--background);
+}
+
+.rowStop {
+  align-self: stretch;
+  width: 30px;
+  height: auto;
+}
+
+.confirmGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.chipConfirmStop,
+.rowConfirmStop {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid
+    color-mix(in srgb, var(--destructive, #dc2626) 45%, var(--border));
+  background: color-mix(
+    in srgb,
+    var(--destructive, #dc2626) 12%,
+    var(--background)
+  );
+  color: var(--destructive, #b91c1c);
+  font: inherit;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.chipConfirmStop:hover:not(:disabled),
+.rowConfirmStop:hover:not(:disabled) {
+  background: color-mix(
+    in srgb,
+    var(--destructive, #dc2626) 20%,
+    var(--background)
+  );
+}
+
+/* Raise every interactive control to the 44px touch floor without overlap. */
+@media (pointer: coarse) {
+  .chip {
+    height: 44px;
+  }
+
+  .listRow {
+    min-height: 44px;
+  }
+
+  .chipStop,
+  .rowStop {
+    width: 44px;
+    height: 44px;
+    padding: 9px;
+    background-clip: content-box;
+  }
+
+  .chipConfirmStop,
+  .rowConfirmStop {
+    min-width: 44px;
+    height: 44px;
+    padding: 0 12px;
+  }
+
+  .confirmGroup {
+    gap: 8px;
+  }
+
+  .chipRich {
+    max-width: min(260px, 72vw);
+  }
 }

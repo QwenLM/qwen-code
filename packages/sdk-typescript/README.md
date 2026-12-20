@@ -176,7 +176,10 @@ import {
   reduceDaemonSessionEvent,
 } from '@qwen-code/sdk';
 
-let view = createDaemonSessionViewState();
+// Seed the owning session id: ownership-filtered frames (such as an
+// `approval_mode_changed` fanned out by an older daemon) are only rejected
+// once the view knows which session it belongs to.
+let view = createDaemonSessionViewState({ sessionId: session.sessionId });
 for await (const event of session.events()) {
   view = reduceDaemonSessionEvent(view, event);
 

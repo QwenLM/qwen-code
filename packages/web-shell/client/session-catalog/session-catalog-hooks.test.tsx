@@ -68,6 +68,7 @@ const {
   useSessionCatalogController,
   useSessionActivePromptState,
   useDaemonActivePromptBridge,
+  useWorkspaceLiveStateCoverage,
   useWebShellSessions,
 } = await import('./session-catalog-hooks');
 
@@ -161,6 +162,7 @@ describe('session catalog hooks', () => {
         autoLoad: true,
         pageSize: 25,
         archiveState: 'active',
+        groupByParent: true,
         sourceType: 'default',
       });
       return (
@@ -179,6 +181,7 @@ describe('session catalog hooks', () => {
     expect(legacy).toHaveBeenCalledWith('/primary', {
       pageSize: 25,
       archiveState: 'active',
+      groupByParent: true,
       sourceType: 'default',
     });
     expect(container.textContent).toBe('primary:next:true:true');
@@ -494,6 +497,83 @@ describe('useSessionActivePromptState (#9487)', () => {
     expect(container.textContent).toBe('true');
   });
 
+  it('re-renders a subscribed page only when an agreeing live-state pass flips freshness', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = mocks.workspace.client as DaemonClient;
+      const store = getSessionCatalogStore(client);
+      const query: SessionCatalogQuery = {
+        routeKind: 'legacy',
+        workspaceCwd: '/work',
+        options: { pageSize: 25, archiveState: 'active' },
+      };
+      const row = {
+        sessionId: 'row',
+        workspaceCwd: '/work',
+        clientCount: 0,
+        hasActivePrompt: false,
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: false,
+      };
+      vi.setSystemTime(1_000_000);
+      legacy.mockResolvedValue({ sessions: [row] });
+      await store.loadOnce(query);
+
+      let renders = 0;
+      function RenderProbe() {
+        renders += 1;
+        const result = useSessionCatalogQuery(client, query, {});
+        return <span>{result.liveStateAppliedAt ?? 'none'}</span>;
+      }
+      await act(async () => {
+        root.render(<RenderProbe />);
+      });
+      const rendersAfterMount = renders;
+      expect(container.textContent).toBe('none');
+
+      // Agreeing pass: the stamp advances in place and the subscriber is not
+      // woken, so the DOM does not churn on every poll.
+      vi.setSystemTime(2_000_000);
+      act(() => {
+        store.applyLiveState('/work', [row]);
+      });
+      expect(renders).toBe(rendersAfterMount);
+      expect(container.textContent).toBe('none');
+      expect(store.getSnapshot(query).liveStateAppliedAt).toBe(2_000_000);
+
+      // Crossing the visible window flips the page stale->fresh and wakes
+      // the subscriber exactly once.
+      store.noteStatusSurfaceVisible(2_000_500);
+      vi.setSystemTime(2_001_000);
+      act(() => {
+        store.applyLiveState('/work', [row]);
+      });
+      expect(renders).toBe(rendersAfterMount + 1);
+      expect(container.textContent).toBe('2001000');
+
+      // Once fresh across the boundary, later agreeing passes stay silent.
+      vi.setSystemTime(2_002_000);
+      act(() => {
+        store.applyLiveState('/work', [row]);
+      });
+      expect(renders).toBe(rendersAfterMount + 1);
+      expect(container.textContent).toBe('2001000');
+      expect(store.getSnapshot(query).liveStateAppliedAt).toBe(2_002_000);
+
+      // A real row change still publishes a new snapshot and re-renders.
+      vi.setSystemTime(2_003_000);
+      await act(async () => {
+        store.applyLiveState('/work', [
+          { ...row, isWaitingForPermission: true },
+        ]);
+      });
+      expect(renders).toBe(rendersAfterMount + 2);
+      expect(container.textContent).toBe('2003000');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('publishes only authoritative live prompt state to the provider', async () => {
     setQualifiedPage([]);
     const client = mocks.workspace.client as DaemonClient;
@@ -768,5 +848,118 @@ describe('useSessionActivePromptState (#9487)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('re-subscribes when pollQueries changes which queries should poll', async () => {
+    vi.useFakeTimers();
+    try {
+      legacy.mockResolvedValue({ sessions: [] });
+      const client = mocks.workspace.client as DaemonClient;
+      const queries: SessionCatalogQuery[] = [
+        { routeKind: 'legacy', workspaceCwd: '/a', options: {} },
+        { routeKind: 'legacy', workspaceCwd: '/b', options: {} },
+      ];
+      function Probe({ pollB }: { pollB: boolean }) {
+        useSessionCatalogQueries(client, queries, {
+          autoLoad: true,
+          pollIntervalMs: 3000,
+          pollQueries: (query) => query.workspaceCwd === '/b' && pollB,
+        });
+        return null;
+      }
+      await act(async () => {
+        root.render(<Probe pollB={false} />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      legacy.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      expect(legacy).not.toHaveBeenCalled();
+
+      await act(async () => {
+        root.render(<Probe pollB={true} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(legacy).toHaveBeenCalledTimes(1);
+      expect(legacy.mock.calls[0]?.[0]).toBe('/b');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves untouched queries on their own poll schedule when one poll bit flips', async () => {
+    vi.useFakeTimers();
+    try {
+      legacy.mockResolvedValue({ sessions: [] });
+      const client = mocks.workspace.client as DaemonClient;
+      const queries: SessionCatalogQuery[] = [
+        { routeKind: 'legacy', workspaceCwd: '/a', options: {} },
+        { routeKind: 'legacy', workspaceCwd: '/b', options: {} },
+      ];
+      function Probe({ pollB }: { pollB: boolean }) {
+        useSessionCatalogQueries(client, queries, {
+          autoLoad: true,
+          pollIntervalMs: 3000,
+          pollQueries: (query) => query.workspaceCwd !== '/b' || pollB,
+        });
+        return null;
+      }
+      await act(async () => {
+        root.render(<Probe pollB={true} />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Both workspaces are polling on a 3s schedule started at t=0.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      legacy.mockClear();
+
+      // Flipping only /b's bit must not restart /a's schedule: /a still polls
+      // at its original t=3000, not at flip-time + 3000.
+      await act(async () => {
+        root.render(<Probe pollB={false} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+      expect(legacy.mock.calls.map((call) => call[0])).toEqual(['/a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('updates useWorkspaceLiveStateCoverage reactively across retain and release', async () => {
+    const client = mocks.workspace.client as DaemonClient;
+    const store = getSessionCatalogStore(client);
+    function CoverageProbe() {
+      const coverage = useWorkspaceLiveStateCoverage(client);
+      return (
+        <span>{`${coverage.isEnabled('/work')}/${coverage.getUserCount('/work')}`}</span>
+      );
+    }
+
+    act(() => {
+      root.render(<CoverageProbe />);
+    });
+    expect(container.textContent).toBe('false/0');
+
+    let release!: () => void;
+    act(() => {
+      release = store.retainWorkspaceLiveState('/work');
+    });
+    expect(container.textContent).toBe('true/1');
+
+    await act(async () => {
+      release();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toBe('false/0');
   });
 });

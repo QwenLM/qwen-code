@@ -1,35 +1,87 @@
 package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionAdmissionStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.TaskRow;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 @Service
 @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class ManagedSessionActivityService {
+    private static final String PROCESS_EXECUTION_SUFFIX = ":process";
+
     private final ManagedAgentService sessions;
     private final ManagedExtensionRecordStore records;
+    private final SessionAdmissionStore lineage;
+    private final ObjectProvider<ToolExecutionRepository> toolExecutionsProvider;
+    private final ToolExecutionRepository directToolExecutions;
+    private final ObjectProvider<ManagedAgentSettings> settingsProvider;
+    private final ManagedAgentSettings directSettings;
 
     public ManagedSessionActivityService(ManagedAgentService sessions, ManagedExtensionRecordStore records) {
+        this(sessions, records, null, (ToolExecutionRepository) null, (ManagedAgentSettings) null);
+    }
+
+    public ManagedSessionActivityService(ManagedAgentService sessions, ManagedExtensionRecordStore records,
+            SessionAdmissionStore lineage) {
+        this(sessions, records, lineage, (ToolExecutionRepository) null, (ManagedAgentSettings) null);
+    }
+
+    public ManagedSessionActivityService(ManagedAgentService sessions, ManagedExtensionRecordStore records,
+            SessionAdmissionStore lineage, ToolExecutionRepository toolExecutions, ManagedAgentSettings settings) {
         this.sessions = sessions;
         this.records = records;
+        this.lineage = lineage;
+        this.toolExecutionsProvider = null;
+        this.directToolExecutions = toolExecutions;
+        this.settingsProvider = null;
+        this.directSettings = settings;
+    }
+
+    @Autowired
+    public ManagedSessionActivityService(ManagedAgentService sessions, ManagedExtensionRecordStore records,
+            SessionAdmissionStore lineage,
+            ObjectProvider<ToolExecutionRepository> toolExecutionsProvider,
+            ObjectProvider<ManagedAgentSettings> settingsProvider) {
+        this.sessions = sessions;
+        this.records = records;
+        this.lineage = lineage;
+        this.toolExecutionsProvider = toolExecutionsProvider;
+        this.directToolExecutions = null;
+        this.settingsProvider = settingsProvider;
+        this.directSettings = null;
     }
 
     public JsonNode statistics(String tenant, String actor, String session) {
-        sessions.requireReadableSession(tenant, actor, session);
+        return statistics(tenant, actor, session, false);
+    }
+
+    public JsonNode statistics(String tenant, String actor, String session, boolean includeChildren) {
+        var root = sessions.requireReadableSession(tenant, actor, session);
         JsonNode statistics = records.findActivityStatistics(tenant, session);
         ObjectNode result = envelope(tenant, session, statistics);
         if (statistics == null || !"ready".equals(statistics.path("readiness").asText())) {
@@ -49,8 +101,23 @@ public class ManagedSessionActivityService {
                     }
                 }
             }
+            for (JsonNode bucket : value.path("toolBuckets")) {
+                attributeExecutionTime(bucket.path("metrics"));
+            }
+            attributeExecutionTime(value.path("otherTools"));
+        }
+        if (includeChildren) {
+            result.set("rollup", ManagedSessionUsageRollup.activityRollup(
+                    sessions, records, lineage, tenant, actor, root, statistics));
         }
         return result;
+    }
+
+    private static void attributeExecutionTime(JsonNode metrics) {
+        if (metrics.path("timing") instanceof ObjectNode timing) {
+            timing.set("attributedMs", timing.get("executionDurationMs"));
+            timing.put("overlapMs", "0");
+        }
     }
 
     public JsonNode list(String tenant, String actor, String session, String kind, String cursor, int limit) {
@@ -87,6 +154,9 @@ public class ManagedSessionActivityService {
                 .map(JsonNode::asText)
                 .toList();
         Map<String, TaskRow> tasks = records.findTasks(tenant, session, taskIds);
+        ToolPhaseLookup toolPhases = "tools".equals(kind)
+                ? loadToolPhases(tenant, session, page.items())
+                : null;
         for (JsonNode saved : page.items()) {
             ObjectNode item = saved.deepCopy();
             item.remove(List.of("_measurementEvidenceDigest", "_measurementOutcomeKnown"));
@@ -96,6 +166,9 @@ public class ManagedSessionActivityService {
                     item.put("taskState", task.projection().state());
                     item.put("taskRuntimeState", task.projection().runtimeState());
                 }
+            }
+            if (toolPhases != null) {
+                toolPhases.applyTo(item);
             }
             items.add(item);
         }
@@ -150,6 +223,160 @@ public class ManagedSessionActivityService {
             return new Position(upper, time, parts[3]);
         } catch (IllegalArgumentException error) {
             throw new ManagedAgentException(400, "invalid_cursor", "Activity cursor is invalid.");
+        }
+    }
+
+    private ToolPhaseLookup loadToolPhases(String tenant, String sessionId, List<JsonNode> rawItems) {
+        boolean exposeTraceId = resolveExposeTraceId();
+        ToolExecutionRepository repository = resolveToolExecutions();
+        if (repository == null || rawItems.isEmpty()) {
+            return new ToolPhaseLookup(Map.of(), Map.of(), exposeTraceId);
+        }
+        Set<String> toolCallIds = new LinkedHashSet<>();
+        Set<String> expectedExecutionCallIds = new LinkedHashSet<>();
+        for (JsonNode item : rawItems) {
+            String functionCallId = nonBlankText(item.get("functionCallId"));
+            String executionCallId = nonBlankText(item.get("executionCallId"));
+            if (functionCallId != null) {
+                toolCallIds.add(functionCallId);
+            }
+            if (executionCallId != null) {
+                expectedExecutionCallIds.add(executionCallId);
+            }
+        }
+        Map<String, ToolExecutionPhaseDiagnostics> byExecutionCallId = new HashMap<>();
+        Map<String, List<ToolExecutionPhaseDiagnostics>> byToolCallId = new HashMap<>();
+        if (!toolCallIds.isEmpty()) {
+            indexToolDiagnostics(
+                    repository.listPhaseDiagnosticsByToolCalls(tenant, sessionId, toolCallIds),
+                    byExecutionCallId,
+                    byToolCallId);
+        }
+        boolean hasUnmatchedExecutionCallId = false;
+        for (String executionCallId : expectedExecutionCallIds) {
+            if (!byExecutionCallId.containsKey(executionCallId)) {
+                hasUnmatchedExecutionCallId = true;
+                break;
+            }
+        }
+        if (hasUnmatchedExecutionCallId) {
+            indexToolDiagnostics(
+                    repository.listPhaseDiagnosticsBySession(tenant, sessionId),
+                    byExecutionCallId,
+                    byToolCallId);
+        }
+        return new ToolPhaseLookup(byExecutionCallId, byToolCallId, exposeTraceId);
+    }
+
+    private ToolExecutionRepository resolveToolExecutions() {
+        if (directToolExecutions != null) {
+            return directToolExecutions;
+        }
+        return toolExecutionsProvider == null ? null : toolExecutionsProvider.getIfAvailable();
+    }
+
+    private boolean resolveExposeTraceId() {
+        ManagedAgentSettings settings = directSettings != null
+                ? directSettings
+                : (settingsProvider == null ? null : settingsProvider.getIfAvailable());
+        return settings == null
+                || settings.getDiagnostics() == null
+                || settings.getDiagnostics().isExposeTraceId();
+    }
+
+    private static void indexToolDiagnostics(
+            List<ToolExecutionPhaseDiagnostics> diagnostics,
+            Map<String, ToolExecutionPhaseDiagnostics> byExecutionCallId,
+            Map<String, List<ToolExecutionPhaseDiagnostics>> byToolCallId) {
+        if (diagnostics == null || diagnostics.isEmpty()) {
+            return;
+        }
+        for (ToolExecutionPhaseDiagnostics entry : diagnostics) {
+            if (entry == null) {
+                continue;
+            }
+            boolean added = true;
+            if (entry.executionCallId() != null && !entry.executionCallId().isBlank()) {
+                added = byExecutionCallId.putIfAbsent(entry.executionCallId(), entry) == null;
+            }
+            if (added && entry.toolCallId() != null && !entry.toolCallId().isBlank()) {
+                byToolCallId.computeIfAbsent(entry.toolCallId(), ignored -> new ArrayList<>())
+                        .add(entry);
+            }
+        }
+    }
+
+    private static String nonBlankText(JsonNode node) {
+        if (node == null || !node.isTextual()) {
+            return null;
+        }
+        String value = node.textValue();
+        return value.isBlank() ? null : value;
+    }
+
+    private record ToolPhaseLookup(
+            Map<String, ToolExecutionPhaseDiagnostics> byExecutionCallId,
+            Map<String, List<ToolExecutionPhaseDiagnostics>> byToolCallId,
+            boolean exposeTraceId) {
+        void applyTo(ObjectNode item) {
+            ToolExecutionPhaseDiagnostics matched = match(item);
+            ObjectNode timingsNode = matched == null ? null : toToolPhaseTimingsNode(matched.phaseTimings());
+            if (timingsNode == null) {
+                item.putNull("phaseTimings");
+            } else {
+                item.set("phaseTimings", timingsNode);
+            }
+            String traceId = exposeTraceId && matched != null
+                    ? TraceContext.normalizeTraceId(matched.traceId())
+                    : null;
+            if (traceId == null) {
+                item.putNull("traceId");
+            } else {
+                item.put("traceId", traceId);
+            }
+        }
+
+        private ToolExecutionPhaseDiagnostics match(ObjectNode item) {
+            String executionCallId = nonBlankText(item.get("executionCallId"));
+            if (executionCallId != null) {
+                return byExecutionCallId.get(executionCallId);
+            }
+            String functionCallId = nonBlankText(item.get("functionCallId"));
+            if (functionCallId == null) {
+                return null;
+            }
+            List<ToolExecutionPhaseDiagnostics> candidates = byToolCallId.get(functionCallId);
+            if (candidates == null || candidates.isEmpty()) {
+                return null;
+            }
+            if (candidates.size() == 1) {
+                return candidates.getFirst();
+            }
+            List<ToolExecutionPhaseDiagnostics> primary = candidates.stream()
+                    .filter(entry -> entry.executionCallId() == null
+                            || !entry.executionCallId().endsWith(PROCESS_EXECUTION_SUFFIX))
+                    .toList();
+            return primary.size() == 1 ? primary.getFirst() : null;
+        }
+
+        private static ObjectNode toToolPhaseTimingsNode(ToolPhaseTimings timings) {
+            if (timings == null || timings.isEmpty()) {
+                return null;
+            }
+            ObjectNode node = JsonNodeFactory.instance.objectNode();
+            if (timings.approvalWaitMs() != null) {
+                node.put("approvalWaitMs", timings.approvalWaitMs());
+            }
+            if (timings.runtimeWaitMs() != null) {
+                node.put("runtimeWaitMs", timings.runtimeWaitMs());
+            }
+            if (timings.brokerDispatchMs() != null) {
+                node.put("brokerDispatchMs", timings.brokerDispatchMs());
+            }
+            if (timings.deliveryMs() != null) {
+                node.put("deliveryMs", timings.deliveryMs());
+            }
+            return node.isEmpty() ? null : node;
         }
     }
 

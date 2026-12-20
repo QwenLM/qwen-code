@@ -56,6 +56,30 @@ export function formatTraceparent(ctx: TraceContext): string {
   return `00-${ctx.traceId}-${ctx.spanId}-${flags}`;
 }
 
+export function getInternalTracePropagationHeaders(): Record<string, string> {
+  try {
+    const span = trace.getActiveSpan();
+    const ctx = span?.spanContext();
+    if (!ctx || !isSpanContextValid(ctx)) {
+      return {};
+    }
+    const headers: Record<string, string> = {
+      traceparent: formatTraceparent({
+        traceId: ctx.traceId,
+        spanId: ctx.spanId,
+        traceFlags: ctx.traceFlags,
+      }),
+    };
+    const traceState = ctx.traceState?.serialize();
+    if (traceState) {
+      headers['tracestate'] = traceState;
+    }
+    return headers;
+  } catch {
+    return {};
+  }
+}
+
 let shellTracePropagationEnabled = false;
 
 export function setShellTracePropagation(enabled: boolean): void {

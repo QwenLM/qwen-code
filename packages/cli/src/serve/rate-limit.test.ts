@@ -5,7 +5,13 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { createRateLimiter, createKeyExtractor } from './rate-limit.js';
+import {
+  createRateLimiter,
+  createKeyExtractor,
+  disposeRateLimiters,
+  getRateLimitRejectedTotal,
+  setRateLimiter,
+} from './rate-limit.js';
 import type { Request, Response } from 'express';
 
 function mockReq(overrides: Record<string, unknown> = {}): Request {
@@ -256,6 +262,31 @@ describe('rateLimit', () => {
         expect(next).toHaveBeenCalledTimes(2);
       },
     );
+
+    it.each([
+      '/sessions/search/stream',
+      '/sessions/search/stream/',
+      '/SESSIONS/SEARCH/STREAM',
+    ])(
+      'charges %s to the read quota without consuming mutation quota',
+      (path) => {
+        const next = vi.fn();
+        limiter.middleware(mockReq({ path }), mockRes(), next);
+        const res = mockRes();
+        limiter.middleware(mockReq({ path }), res, vi.fn());
+        expect(res.body).toMatchObject({ tier: 'read' });
+        limiter.middleware(mockReq({ path: '/session' }), mockRes(), next);
+        expect(next).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it('keeps the neighboring search prefix in the mutation tier (exact match)', () => {
+      const path = '/sessions/search';
+      limiter.middleware(mockReq({ path }), mockRes(), vi.fn());
+      const res = mockRes();
+      limiter.middleware(mockReq({ path }), res, vi.fn());
+      expect(res.body).toMatchObject({ tier: 'mutation' });
+    });
 
     it.each([
       '/sessions/live-state',
@@ -649,6 +680,83 @@ describe('rateLimit', () => {
       expect(hits.mutation).toBe(0);
 
       limiter.dispose();
+    });
+  });
+
+  describe('getRateLimitRejectedTotal and disposeRateLimiters', () => {
+    it('sums rejected hits across the runtime and bootstrap apps and dedupes the same app', () => {
+      const runtimeHits = {
+        prompt: 1,
+        mutation: 2,
+        read: 3,
+        requestCount: 0,
+      };
+      const bootstrapHits = {
+        prompt: 4,
+        mutation: 5,
+        read: 6,
+        requestCount: 0,
+      };
+      const runtimeApp = { locals: {} as Record<string, unknown> };
+      const bootstrapApp = { locals: {} as Record<string, unknown> };
+      setRateLimiter(runtimeApp, {
+        getHitCounts: () => runtimeHits,
+      } as unknown as ReturnType<typeof createRateLimiter>);
+      setRateLimiter(bootstrapApp, {
+        getHitCounts: () => bootstrapHits,
+      } as unknown as ReturnType<typeof createRateLimiter>);
+
+      expect(getRateLimitRejectedTotal([runtimeApp, bootstrapApp])).toBe(21);
+      expect(getRateLimitRejectedTotal([runtimeApp, runtimeApp])).toBe(6);
+      expect(getRateLimitRejectedTotal([undefined, runtimeApp])).toBe(6);
+    });
+
+    it('disposes both apps once and keeps going after a dispose error', () => {
+      const runtimeApp = { locals: {} as Record<string, unknown> };
+      const bootstrapApp = { locals: {} as Record<string, unknown> };
+      const runtimeSetDraining = vi.fn();
+      const runtimeDispose = vi.fn();
+      const bootstrapSetDraining = vi.fn();
+      const bootstrapDispose = vi.fn();
+      setRateLimiter(runtimeApp, {
+        setDraining: runtimeSetDraining,
+        dispose: runtimeDispose,
+      } as unknown as ReturnType<typeof createRateLimiter>);
+      setRateLimiter(bootstrapApp, {
+        setDraining: bootstrapSetDraining,
+        dispose: bootstrapDispose,
+      } as unknown as ReturnType<typeof createRateLimiter>);
+      const errors: unknown[] = [];
+
+      disposeRateLimiters([runtimeApp, runtimeApp, bootstrapApp], (err) =>
+        errors.push(err),
+      );
+
+      expect(runtimeSetDraining).toHaveBeenCalledWith(true);
+      expect(runtimeDispose).toHaveBeenCalledTimes(1);
+      expect(bootstrapSetDraining).toHaveBeenCalledWith(true);
+      expect(bootstrapDispose).toHaveBeenCalledTimes(1);
+      expect(errors).toEqual([]);
+
+      const failingApp = { locals: {} as Record<string, unknown> };
+      const failError = new Error('boom');
+      const afterErrorDispose = vi.fn();
+      setRateLimiter(failingApp, {
+        setDraining: vi.fn(),
+        dispose: vi.fn(() => {
+          throw failError;
+        }),
+      } as unknown as ReturnType<typeof createRateLimiter>);
+      const secondApp = { locals: {} as Record<string, unknown> };
+      setRateLimiter(secondApp, {
+        setDraining: vi.fn(),
+        dispose: afterErrorDispose,
+      } as unknown as ReturnType<typeof createRateLimiter>);
+
+      disposeRateLimiters([failingApp, secondApp], (err) => errors.push(err));
+
+      expect(errors).toEqual([failError]);
+      expect(afterErrorDispose).toHaveBeenCalledTimes(1);
     });
   });
 });

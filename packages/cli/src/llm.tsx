@@ -55,8 +55,8 @@ import {
   buildDisabledSkillNamesProvider,
   buildEnabledSkillNamesProvider,
   loadCliConfig,
-  parseArguments,
 } from './config/config.js';
+import { parseArguments } from './config/parse-arguments.js';
 import type { DnsResolutionOrder } from './config/settings.js';
 import {
   ENV_CORRUPTED_PATH,
@@ -69,6 +69,7 @@ import {
 } from './config/settings.js';
 import { SettingsWatcher } from './config/settingsWatcher.js';
 import {
+  registerDisableAllHooksHotReload,
   registerMcpHotReload,
   registerModelProvidersHotReload,
 } from './config/hot-reload.js';
@@ -89,6 +90,7 @@ import {
   registerCleanup,
   runExitCleanup,
 } from './utils/cleanup.js';
+import { acquireSessionScannerWorkerLifecycle } from '@qwen-code/qwen-code-core/services/session-scanner-worker-lifecycle.js';
 import { persistRunUsageOnExit } from './utils/usage-persistence.js';
 import { AppEvent, appEvents } from './utils/events.js';
 import { readStdin } from './utils/readStdin.js';
@@ -104,6 +106,7 @@ import {
   markAcpStartup,
   recordAcpConfigStartupEvent,
 } from './utils/acp-startup-profiler.js';
+import { maybeAwaitAcpStandbyBind } from './acp-integration/acp-standby-handoff.js';
 import {
   exitWhenSupervisorExits,
   relaunchAppInChildProcess,
@@ -128,7 +131,7 @@ import { initializeLlmOutputLanguage } from './i18n/languageUtils.js';
 import {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,
   HOST_UPDATE_RELAUNCH_ENV_VAR,
-  UPDATE_COMPLETE_EXIT_CODE,
+  resolveUpdateCompleteExitCode,
   superviseInProcess,
 } from './utils/processUtils.js';
 import { getInstallationInfo } from './utils/installationInfo.js';
@@ -467,28 +470,37 @@ export async function main() {
   setupUnhandledRejectionHandler();
   initializeWarningHandler();
 
-  const privateAcpParentCapability = process.env[PRIVATE_ACP_CAPABILITY_ENV];
+  let privateAcpParentCapability = process.env[PRIVATE_ACP_CAPABILITY_ENV];
   delete process.env[PRIVATE_ACP_CAPABILITY_ENV];
   // Captured beside the private parent capability so a Conversations
   // provenance marker can never be introduced or withdrawn later by settings
   // or environment files; acceptance below additionally requires ACP mode and
   // the capability.
-  const conversationsRuntimeMarkerSeen =
+  let conversationsRuntimeMarkerSeen =
     process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV] ===
     PRIVATE_CONVERSATIONS_RUNTIME_ENABLE;
   delete process.env[PRIVATE_CONVERSATIONS_RUNTIME_ENV];
-  const privateExternalToolGuard =
+  let privateExternalToolGuard =
     process.env[PRIVATE_EXTERNAL_TOOL_GUARD_ENV] ===
     EXTERNAL_TOOL_GUARD_REQUIRED_VALUE
       ? EXTERNAL_TOOL_GUARD_REQUIRED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_ENV];
-  const privateExternalToolGuardProvider =
+  let privateExternalToolGuardProvider =
     process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV] ===
     EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       ? EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE
       : undefined;
   delete process.env[PRIVATE_EXTERNAL_TOOL_GUARD_PROVIDER_ENV];
+  const updateCompleteExitCode = resolveUpdateCompleteExitCode();
+
+  const standbyBind = await maybeAwaitAcpStandbyBind();
+  if (standbyBind) {
+    privateAcpParentCapability = standbyBind.privateParentCapability;
+    conversationsRuntimeMarkerSeen = standbyBind.conversationsRuntime;
+    privateExternalToolGuard = standbyBind.externalToolGuard;
+    privateExternalToolGuardProvider = standbyBind.externalToolGuardProvider;
+  }
 
   if (process.argv.includes('--bare')) {
     process.env[QWEN_CODE_SIMPLE_ENV_VAR] = '1';
@@ -574,9 +586,23 @@ export async function main() {
 
   // Load user settings — bare mode uses minimal config, normal mode loads full.
   markAcpStartup('settingsLoadStart');
-  const settings = isBareMode(argv.bare)
-    ? createMinimalSettings()
-    : loadSettings();
+  let settings: ReturnType<typeof loadSettings>;
+  if (isBareMode(argv.bare)) {
+    settings = createMinimalSettings();
+  } else if (argv.acp || argv.experimentalAcp) {
+    try {
+      settings = loadSettings(undefined, {
+        preserveInvalidWorkspaceSettings: true,
+      });
+    } catch {
+      settings = loadSettings(undefined, {
+        skipWorkspaceSettings: true,
+        preserveInvalidWorkspaceSettings: true,
+      });
+    }
+  } else {
+    settings = loadSettings();
+  }
   markAcpStartup('settingsLoadEnd');
   const executionSandboxSettings = validateExecutionSandboxSelection(
     settings.merged,
@@ -584,15 +610,13 @@ export async function main() {
   );
   if (
     executionSandboxSettings &&
-    (argv.acp ||
-      argv.experimentalAcp ||
-      argv.worktree !== undefined ||
+    (argv.worktree !== undefined ||
       argv.experimentalLsp ||
       argv.mcpConfig ||
       argv.extensions?.length)
   ) {
     throw new Error(
-      'tools.executionSandbox does not yet support ACP, worktree management, LSP, MCP or extensions.',
+      'tools.executionSandbox does not yet support worktree management, LSP, MCP or extensions.',
     );
   }
   // A user-level .env or settings reload may have reintroduced the marker;
@@ -704,7 +728,7 @@ export async function main() {
         updateProjectRoot,
         relaunchOnFailure,
       );
-      return shouldRelaunch ? UPDATE_COMPLETE_EXIT_CODE : 0;
+      return shouldRelaunch ? updateCompleteExitCode : 0;
     };
     const sandboxConfig = await loadSandboxConfig(settings.merged, argv);
     const npmBunHandoff = selectNpmBunHandoff({
@@ -1152,10 +1176,13 @@ export async function main() {
           }
         : undefined,
       buildEnabledSkillNamesProvider(settings),
-      // Close over the live LoadedSettings: the YOLO-exit re-gate must see
-      // blocks a `/hooks` reload replaced, not the startup snapshot.
-      () => getProjectHooksForApproval(settings),
       settings.user.path,
+      async () => {
+        const { getTerminalImageRenderSupport } = await import(
+          './ui/utils/terminal-image-renderer.js'
+        );
+        return getTerminalImageRenderSupport();
+      },
     );
     markAcpStartup('configConstructionEnd');
     profileCheckpoint('after_load_cli_config');
@@ -1216,6 +1243,16 @@ export async function main() {
         config,
       );
       registerCleanup(disposeModelProvidersHotReload);
+
+      // Same plumbing for disableAllHooks edits: toggle hooks live without a
+      // session restart (fail-closed in bare/safe/policy-locked sessions).
+      // In ACP mode, runAcpAgent attaches the listener to this shared watcher
+      // so live sessions reconcile before the bootstrap config flips.
+      if (!config.getExperimentalZedIntegration()) {
+        const disposeDisableAllHooksHotReload =
+          registerDisableAllHooksHotReload(settingsWatcher, settings, config);
+        registerCleanup(disposeDisableAllHooksHotReload);
+      }
     }
 
     registerLspHotReload(config, registerCleanup);
@@ -1307,6 +1344,10 @@ export async function main() {
     // Register cleanup for MCP clients as early as possible
     // This ensures MCP server subprocesses are properly terminated on exit
     registerCleanup(() => config.shutdown());
+
+    if (config.isInteractive() && !config.getExperimentalZedIntegration()) {
+      registerCleanup(acquireSessionScannerWorkerLifecycle());
+    }
 
     // Install the uncaughtException handler once the session ID is known.
     // Before this point VP mode is not active, so Node's default stderr
@@ -1425,6 +1466,7 @@ export async function main() {
             privateAcpParentCapability !== undefined &&
             privateExternalToolGuardProvider ===
               EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
+          settingsWatcher,
         });
       } finally {
         // Clean up child processes even when ACP setup or shutdown fails.
@@ -1530,9 +1572,6 @@ export async function main() {
         './ui/opentui/renderer-selection.js'
       );
       const selection = selectTuiRenderer(undefined, undefined, process.env);
-      const { setTuiRendererOfRecord } = await import(
-        './ui/tui-renderer-of-record.js'
-      );
       if (selection.renderer === 'opentui') {
         try {
           const { startOpenTuiUI } = await import(
@@ -1550,7 +1589,6 @@ export async function main() {
             },
           );
           if (started) {
-            setTuiRendererOfRecord('opentui');
             clearCorruptionEnvVars();
             return;
           }
@@ -1574,9 +1612,6 @@ export async function main() {
       } else {
         debugLogger.debug(`TUI renderer: ${selection.reason}`);
       }
-      // Reached for the default ink renderer and for every non-strict OpenTUI
-      // boot fallback, so the diagnostic records the renderer actually serving.
-      setTuiRendererOfRecord('ink');
       const { startInteractiveUI } = await import('./ui/startInteractiveUI.js');
       await startInteractiveUI(
         config,
@@ -1781,21 +1816,29 @@ export async function main() {
       process.exit(process.exitCode ?? 0);
     }
 
-    if (!input) {
+    const sessionStartMessage = nonInteractiveConfig
+      .getHookSystem?.()
+      ?.takeInitialUserMessage();
+    if (!input && !sessionStartMessage) {
       writeStderrLine(
         `No input provided via stdin. Input can be provided by piping data into gemini or using the --prompt option.`,
       );
       process.exit(1);
     }
 
-    logUserPrompt(config, {
-      'event.name': 'user_prompt',
-      'event.timestamp': new Date().toISOString(),
-      prompt: input,
-      prompt_id,
-      auth_type: config.getContentGeneratorConfig()?.authType,
-      prompt_length: input.length,
-    });
+    const { nextPromptId, runWithSessionStartMessage } = await import(
+      './nonInteractive/session-start-message.js'
+    );
+    if (input) {
+      logUserPrompt(config, {
+        'event.name': 'user_prompt',
+        'event.timestamp': new Date().toISOString(),
+        prompt: input,
+        prompt_id: sessionStartMessage ? nextPromptId(prompt_id) : prompt_id,
+        auth_type: config.getContentGeneratorConfig()?.authType,
+        prompt_length: input.length,
+      });
+    }
 
     debugLogger.debug(`Session ID: ${config.getSessionId()}`);
 
@@ -1806,12 +1849,21 @@ export async function main() {
     );
     let exitCode: number;
     try {
-      exitCode = await runNonInteractive(
-        nonInteractiveConfig,
-        settings,
-        input,
-        prompt_id,
-      );
+      exitCode = sessionStartMessage
+        ? await runWithSessionStartMessage(
+            runNonInteractive,
+            nonInteractiveConfig,
+            settings,
+            sessionStartMessage,
+            input ?? '',
+            prompt_id,
+          )
+        : await runNonInteractive(
+            nonInteractiveConfig,
+            settings,
+            input ?? '',
+            prompt_id,
+          );
     } finally {
       // Call cleanup before process.exit, which causes cleanup to not run.
       await runExitCleanup();

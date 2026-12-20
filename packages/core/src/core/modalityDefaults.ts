@@ -132,13 +132,16 @@ const MODALITY_PATTERNS: Array<[RegExp, InputModalities]> = [
   // -------------------
   // Other open-weight vision models, commonly served through Ollama, vLLM and
   // other OpenAI-compatible servers: Meta's Llama 3.2 Vision and Llama 4,
-  // LLaVA, and Mistral's Pixtral and Small 3.1 / 3.2 all accept images.
+  // LLaVA, Mistral's Pixtral and Small 3.1 / 3.2, and Google's Gemma 3 and
+  // Gemma 4 all accept images. Gemma 3 1B and 270M are text-only.
   // -------------------
   [/^llama-?3\.2-(?:\d+b-)?vision/, { image: true }],
   [/^llama-?4(?:-|$)/, { image: true }],
   [/^llava/, { image: true }],
   [/^pixtral/, { image: true }],
   [/^mistral-small-?3\.[12](?:-|$)/, { image: true }],
+  [/^gemma-?3(?!-(?:1b|270m))(?:-|$)/, { image: true }],
+  [/^gemma-?4(?:-|$)/, { image: true }],
 ];
 
 /**
@@ -154,6 +157,16 @@ export function defaultModalities(model: string): InputModalities {
   const norm = normalize(model);
   const fromCatalog = { ...lookupModelCatalog(norm)?.modalities };
   delete fromCatalog.pdf;
+  // normalize() drops Ollama's size tag, so `gemma3:1b` (text-only) would
+  // otherwise read as the vision sizes of `gemma3`.
+  if (/(?:^|[/:])gemma-?3:1b(?:-|$)/i.test(model.trim())) {
+    return fromCatalog;
+  }
+  // Ollama's Gemma 4 E-size tags (`gemma4:e4b`) are not size tags to
+  // normalize(), which keeps only `e4b`, so the family row never sees them.
+  if (/(?:^|[/:])gemma-?4:e\d+b(?:-|$)/i.test(model.trim())) {
+    return { ...fromCatalog, image: true };
+  }
   for (const [regex, modalities] of MODALITY_PATTERNS) {
     if (regex.test(norm)) {
       return { ...fromCatalog, ...modalities };
@@ -199,8 +212,26 @@ export function isTieredEffortQwenPrefix(model: string | undefined): boolean {
 }
 
 /**
+ * Qwen4 models that use the Qwen4 native three-tier effort ladder
+ * (`low`, `high`, `xhigh`, default `high`) instead of the legacy
+ * `qwen3.8-max` ladder (`low`, `medium`, `xhigh`, default `xhigh`).
+ * Shared by the CLI manifest fallback and the default OpenAI-compatible
+ * provider clamp so both surfaces stay aligned.
+ */
+export function isQwen4NativeEffortModel(model: string | undefined): boolean {
+  if (!model) {
+    return false;
+  }
+  const normalized = model.toLowerCase();
+  return (
+    normalized.startsWith('qwen4-max') || normalized.startsWith('qwen4-35b')
+  );
+}
+
+/**
  * A configured Qwen reasoning protocol takes precedence over the legacy
- * qwen3.8-max family fallback. Other providers use independent wire rules.
+ * qwen3.8-max/flash family fallback. Other providers use independent wire
+ * rules.
  */
 export function isTieredEffortWireModel(
   model: string | undefined,
@@ -217,8 +248,10 @@ export function isTieredEffortWireModel(
       reasoning.disableField === 'reasoning_effort'
     );
   }
+  const normalized = model.toLowerCase();
   return (
-    model.toLowerCase().startsWith('qwen3.8-max') ||
+    normalized.startsWith('qwen3.8-max') ||
+    normalized.startsWith('qwen3.8-flash') ||
     isTieredEffortQwenPrefix(model)
   );
 }

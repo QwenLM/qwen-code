@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.daemon;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -151,6 +152,18 @@ class HostedHarnessClientTest {
         assertThrows(IllegalArgumentException.class, () -> CreateHarnessSession.builder()
                 .harnessSessionId(SESSION_ID).memoryStoreId("memstore_personal").build());
         assertThrows(IllegalArgumentException.class, () -> load.withMemoryStoreId("../foreign"));
+    }
+
+    @Test
+    void externalPackageChildrenCannotBeSentToAnOlderHarness() {
+        var create = CreateHarnessSession.builder().harnessSessionId(SESSION_ID)
+                .toolProfile("hosted-workspace-shell/1").publicChildAgentsVersion(1).externalPackageChildren(true).build();
+        var load = new LoadHarnessSession(SESSION_ID, null, false, "hosted-workspace-shell/1", true)
+                .withPublicChildAgentsVersion(1).withExternalPackageChildren(true);
+        try (HostedHarnessClient client = newClient()) {
+            assertThrows(DaemonProtocolException.class, () -> client.createSession(create));
+            assertThrows(DaemonProtocolException.class, () -> client.loadSessionBody(load));
+        }
     }
 
     @Test
@@ -1282,6 +1295,70 @@ class HostedHarnessClientTest {
         assertEquals("0", lastEventId.get());
         assertEquals(EVENT_EPOCH, eventEpoch.get());
         assertEquals(2, promptCalls.get());
+    }
+
+    // An event-ingest Turn never opens a stream: the terminal event the
+    // control plane recorded retires the marker, so the next prompt is sent
+    // without a status probe (#19232 A0).
+    @Test
+    void anObservedTerminalRetiresTheMarkerWithoutAStatusProbe() {
+        // Hex letters, so the upper-case spelling below differs from it.
+        String firstPrompt = "4a444444-4444-4444-8444-44444444444a";
+        createSessionRoute();
+        AtomicInteger promptCalls = new AtomicInteger();
+        server.createContext("/session/" + SESSION_ID + "/prompt",
+                exchange -> {
+                    String responsePrompt = promptCalls.incrementAndGet() == 1
+                            ? firstPrompt : SECOND_PROMPT_ID;
+                    sendSessionJson(exchange, 202,
+                            "{\"promptId\":\"" + responsePrompt
+                                    + "\",\"lastEventId\":0,"
+                                    + "\"eventEpoch\":\""
+                                    + EVENT_EPOCH + "\"}");
+                });
+        AtomicInteger statusCalls = new AtomicInteger();
+        server.createContext("/session/" + SESSION_ID + "/status",
+                exchange -> {
+                    statusCalls.incrementAndGet();
+                    sendSessionJson(exchange, 200,
+                            "{\"sessionId\":\"" + SESSION_ID
+                                    + "\",\"hasActivePrompt\":true}");
+                });
+        Map<String, Object> block = Map.of("type", "text", "text", "hello");
+        String payloadDigest = SubmitHarnessTurn.computePayloadDigest(
+                List.of(block));
+
+        try (HostedHarnessClient client = newClient()) {
+            HarnessSessionRef session = createSession(client);
+            client.submitTurn(SubmitHarnessTurn.builder()
+                    .session(session)
+                    .promptId(firstPrompt)
+                    .addContent(block)
+                    .payloadDigest(payloadDigest)
+                    .build());
+            assertEquals(firstPrompt, client.activePromptId(SESSION_ID));
+
+            client.observeTerminal(SESSION_ID,
+                    "6666666a-6666-4666-8666-666666666666");
+            assertEquals(firstPrompt, client.activePromptId(SESSION_ID));
+
+            client.observeTerminal(SESSION_ID,
+                    firstPrompt.toUpperCase(java.util.Locale.ROOT));
+            assertNull(client.activePromptId(SESSION_ID));
+
+            PromptReceipt second = client.submitTurn(
+                    SubmitHarnessTurn.builder()
+                            .session(session)
+                            .promptId(SECOND_PROMPT_ID)
+                            .addContent(block)
+                            .payloadDigest(payloadDigest)
+                            .build());
+            assertEquals(SECOND_PROMPT_ID, second.getPromptId());
+            assertEquals(SECOND_PROMPT_ID,
+                    client.activePromptId(SESSION_ID));
+        }
+        assertEquals(2, promptCalls.get());
+        assertEquals(0, statusCalls.get());
     }
 
     @Test
@@ -3220,7 +3297,7 @@ class HostedHarnessClientTest {
                     // proves which field is read.
                     sendJson(exchange, 503, "{\"error\":\"session open"
                             + " failed\",\"code\":\"managed_session_open_"
-                            + "failed\"}", true);
+                            + "failed\",\"reason\":\"tenant_guard_contended\"}", true);
                 });
 
         try (HostedHarnessClient client = newClient()) {
@@ -3232,11 +3309,39 @@ class HostedHarnessClientTest {
                     + " retried by the SDK");
             assertEquals(503, failure.getStatusCode());
             assertEquals("managed_session_open_failed", failure.getCode());
+            assertEquals("tenant_guard_contended", failure.getReason());
             assertTrue(failure.getMessage()
                     .contains("managed_session_open_failed"));
             assertTrue(failure.getCause()
                     instanceof MutationOutcomeUnknownException);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {408, 503, 400})
+    void classifiesSessionCreationErrorsWithMatchingBootId(int status) {
+        String body = "{\"code\":\"create_failed\"}";
+        List<String> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/session", exchange -> {
+            requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            sendSessionJson(exchange, status, body);
+        });
+
+        try (HostedHarnessClient client = newClient()) {
+            DaemonHttpException error;
+            if (status == 400) {
+                error = assertThrows(DaemonHttpException.class,
+                        () -> createSession(client));
+            } else {
+                SessionCreationOutcomeUnknownException unknown = assertThrows(
+                        SessionCreationOutcomeUnknownException.class,
+                        () -> createSession(client));
+                error = assertInstanceOf(DaemonHttpException.class, unknown.getCause());
+            }
+            assertEquals(status, error.getStatusCode());
+            assertEquals(body, error.getResponseBody());
+        }
+        assertEquals(List.of("POST /session"), requests);
     }
 
     @Test

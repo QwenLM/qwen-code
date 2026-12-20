@@ -110,7 +110,8 @@ class ManagedStoreDecompositionTest {
                 insertChildSessionCommand/8::REQUIRED:DEFAULT:false insertChildSessionCommand/9::REQUIRED:DEFAULT:false findChildWorkspaceCwd/3:-
                 insertPublicChildSessionCommand/9::REQUIRED:DEFAULT:false replayChildSessionCommand/4::REQUIRED:DEFAULT:false findChildLineage/2:-
                 workspaceSessionOptions/2::REQUIRED:DEFAULT:false supportsPlanMode/1:- hasMcpServers/1:-
-                requireMcpManagement/4::REQUIRED:DEFAULT:false requireMcpSettingsCommit/3::MANDATORY:DEFAULT:false requireExtensionManagement/5::REQUIRED:DEFAULT:false canApplyExtensions/1:-
+                externalPackageChildMcpServers/3:-
+                requireMcpManagement/4::REQUIRED:DEFAULT:false requireIdleForUserShell/3::REQUIRED:DEFAULT:false requireMcpSettingsCommit/3::MANDATORY:DEFAULT:false requireExtensionManagement/5::REQUIRED:DEFAULT:false canApplyExtensions/1:-
                 requireConfigurationCommit/4::MANDATORY:DEFAULT:false insertTurnCommand/7::REQUIRED:DEFAULT:false insertTurnCommand/8::REQUIRED:DEFAULT:false
                 insertCancelCommand/6::REQUIRED:DEFAULT:false insertCancelCommand/7::REQUIRED:DEFAULT:false settleRenameSync/6::REQUIRED:DEFAULT:false
                 beginSessionMutation/6::REQUIRED:DEFAULT:false
@@ -118,6 +119,7 @@ class ManagedStoreDecompositionTest {
                 beginOperation/6::REQUIRED:DEFAULT:false workspaceFilesEnabled/0:- workspaceShellEnabled/0:-
                 creationToolProfile/5::REQUIRED:DEFAULT:false
                 beginWorkspaceClose/7::REQUIRED:DEFAULT:false beginWorkspaceLifecycle/8::REQUIRED:DEFAULT:false beginWorkspaceLifecycle/9::REQUIRED:DEFAULT:false
+                beginRetiredWorkspaceDelete/9::REQUIRED:DEFAULT:false
                 hasCompletedWorkspaceClose/2:- completedWorkspaceCloses/2:- unarchiveWorkspaceSession/5::REQUIRED:DEFAULT:false
                 beginChildClose/8::REQUIRED:DEFAULT:false beginContextCompression/8::REQUIRED:DEFAULT:false contextCompressionState/2:-
                 contextCompressionStates/2:- contextCompressionRequest/3:- findContextCompressions/1:-
@@ -127,11 +129,11 @@ class ManagedStoreDecompositionTest {
                 findDeliverableTaskCancels/1:- findParkedOperations/1:- settleParkedOperation/3::REQUIRED:DEFAULT:false
                 turnInputAcceptance/3:-
                 settleTaskCancel/7::REQUIRED:DEFAULT:false hasExecutionRegistryFacts/2:- sessionsWithExecutionRegistryFacts/2:-
-                findOperation/3:- findDeliverableOperations/2:- claimOperation/5::REQUIRED:DEFAULT:false
+                findOperation/3:- findDeliverableOperations/1:- claimOperation/5::REQUIRED:DEFAULT:false
                 completeOperation/6::REQUIRED:DEFAULT:false failOperation/6::REQUIRED:DEFAULT:false renewLifecycleOperation/6::REQUIRED:DEFAULT:false
                 blockLifecycleOperation/7::REQUIRED:DEFAULT:false blockLifecycleOperation/8::REQUIRED:DEFAULT:false retryOperation/6::REQUIRED:DEFAULT:false
                 retryOperation/7::REQUIRED:DEFAULT:false markOperationAnswered/5::REQUIRED:DEFAULT:false replayCommand/4:-
-                findCommand/3:- findSession/2:- findSessionById/1:-
+                findCommand/3:- hasExternalPackageChildAdmission/2:- findSession/2:- findSessionById/1:-
                 listSessions/5:- listSessions/6:- listSessions/7:-
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
                 findLatestTurns/2:- findModelContexts/2:- modelOptions/0:-
@@ -143,34 +145,38 @@ class ManagedStoreDecompositionTest {
                 findTranscriptEvents/4:- findMessagePage/5:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true findMessagePage/6:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
                 findMessageCoveredSequences/2:- findReplayWindow/2:- findReplayFloorTargets/1:-
                 advanceReplayFloor/3::REQUIRED:DEFAULT:false findMaterializationTargets/1:- materializeNextBatch/3::REQUIRED:READ_COMMITTED:false
-                deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:-
-                claimTurn/5::REQUIRED:READ_COMMITTED:false renewTurn/5::REQUIRED:READ_COMMITTED:false releaseTurnLease/4::REQUIRED:READ_COMMITTED:false
+                deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:- findLeasedTurn/3:- isHarnessSettledPrompt/3:-
+                claimTurn/5::REQUIRED:READ_COMMITTED:false renewTurn/5:- releaseTurnLease/4:-
                 markTurnRecoveryBlocked/6::REQUIRED:DEFAULT:false markTurnFailureRecovery/5::REQUIRED:DEFAULT:false requestRecoveryRecheck/3::REQUIRED:DEFAULT:false
                 parkTurnForRuntimeRecovery/6::REQUIRED:DEFAULT:false parkTurnForAction/4::REQUIRED:DEFAULT:false deferTurnRetry/5::REQUIRED:DEFAULT:false scheduleTurnRetry/6::REQUIRED:DEFAULT:false
-                bindHarness/5::REQUIRED:DEFAULT:false bindSessionHarness/3::REQUIRED:DEFAULT:false bindRecoveredHarness/6::REQUIRED:DEFAULT:false markSubmissionAttempted/4::REQUIRED:DEFAULT:false
-                withdrawSubmissionAttempted/4::REQUIRED:DEFAULT:false recordAdmission/6::REQUIRED:DEFAULT:false recordAdmissionHandOff/8::REQUIRED:DEFAULT:false recordStreamHandOff/7::REQUIRED:DEFAULT:false findPullHeldCancels/1:- paceHeldCancel/4::REQUIRED:DEFAULT:false recordRecoveryAdmission/8::REQUIRED:DEFAULT:false
-                retractContinuationOutput/6::REQUIRED:DEFAULT:false retractHarnessTurnOutput/7::REQUIRED:DEFAULT:false retractHarnessTurnOutput/10::REQUIRED:DEFAULT:false
+                bindHarness/5::REQUIRED:DEFAULT:false bindSessionHarness/3::REQUIRED:DEFAULT:false bindRecoveredHarness/6::REQUIRED:DEFAULT:false markSubmissionAttempted/4:-
+                withdrawSubmissionAttempted/4::REQUIRED:DEFAULT:false recordAdmission/6::REQUIRED:DEFAULT:false recordAdmissionHandOff/8::REQUIRED:DEFAULT:false adoptIngestAdmission/8::REQUIRED:DEFAULT:false recordStreamHandOff/7::REQUIRED:DEFAULT:false findPullHeldCancels/1:- paceHeldCancel/4::REQUIRED:DEFAULT:false recordRecoveryAdmission/8::REQUIRED:DEFAULT:false
+                retractContinuationOutput/6::REQUIRED:DEFAULT:false retractHarnessTurnOutput/7::REQUIRED:DEFAULT:false retractHarnessTurnOutput/10::REQUIRED:DEFAULT:false retractHarnessTurnOutput/11::REQUIRED:DEFAULT:false
                 recordHarnessEvents/6::REQUIRED:DEFAULT:false cancelUnadmittedTurn/4::REQUIRED:DEFAULT:false cancelBeforeAdmission/4::REQUIRED:DEFAULT:false
                 failTurn/6::REQUIRED:DEFAULT:false failWorktreeInitialTurns/3::REQUIRED:DEFAULT:false failRecoveryBlockedTurn/5::REQUIRED:DEFAULT:false
-                appendPublicEventIfAbsent/7::REQUIRED:DEFAULT:false appendLiveSessionEventIfAbsent/5::REQUIRED:DEFAULT:false findLastVisibleStatusBeforeDelete/2:-
+                appendPublicEventIfAbsent/7::REQUIRED:DEFAULT:false appendPublicEventsIfAbsent/3::REQUIRED:DEFAULT:false appendLiveSessionEventIfAbsent/5::REQUIRED:DEFAULT:false findLastVisibleStatusBeforeDelete/2:-
+                mergeTurnPhaseTimings/4:-
+                turnPhaseTimings/0:- findTurnPhaseDiagnostics/3:- listTurnPhaseDiagnostics/2:-
+                findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
+                actionParkingMetrics/0:-
                 """);
         assertEntries(JdbcManagedSessionStore.class, """
                 authorizeLifecycle/5::REQUIRED:DEFAULT:false skipContended/2:- lockBounded/1:-
                 lockBoundedResult/1:- namedRootDeadlock/1:- authorizeOrdinary/4::REQUIRED:DEFAULT:false
-                creatorActor/2:-
-                approvalSelection/4::REQUIRED:DEFAULT:false usesDataSource/1:- lockSnapshotWriter/4:-
+                authorizeOrdinaryReadOnly/4:- ordinaryClaimFindsNothing/4:- authorizeOrdinaryStatus/4::REQUIRED:DEFAULT:false creatorActor/2:-
+                approvalSelection/4:- usesDataSource/1:- lockSnapshotWriter/4:-
                 lockPublicationWriter/6:- lockPublicationWriter/8:- acquireWriter/4::NOT_SUPPORTED:DEFAULT:false acquireWriter/5::NOT_SUPPORTED:DEFAULT:false
                 renewWriter/4::REQUIRED:DEFAULT:false renewWriter/5::REQUIRED:DEFAULT:false sealWriter/4::REQUIRED:DEFAULT:false
                 sealWriter/5::REQUIRED:DEFAULT:false quiesceOwnership/4::REQUIRED:DEFAULT:false releaseOwnership/4::REQUIRED:DEFAULT:false
                 blockRecovery/4::REQUIRED:DEFAULT:false commit/4::REQUIRED:READ_COMMITTED:false commit/5::REQUIRED:READ_COMMITTED:false
-                restore/4::REQUIRED:DEFAULT:true transactions/6::REQUIRED:DEFAULT:true recentTransactions/7::REQUIRED:READ_COMMITTED:true
+                restore/4::REQUIRED:DEFAULT:true transactions/6::REQUIRED:REPEATABLE_READ:true recentTransactions/7::REQUIRED:READ_COMMITTED:true
                 commandTransaction/7::REQUIRED:READ_COMMITTED:true hasPristineInitialJournal/3::NOT_SUPPORTED:DEFAULT:true readResource/5:-
-                readSnapshotResource/5:- readOwnerResource/5:- readOwnerMessageBatch/5:- publishAgentInstructions/4::REQUIRED:READ_COMMITTED:false
+                readSnapshotResource/5:- readOwnerResource/5:- readOwnerMessageBatch/5:- publishAgentInstructions/4::REQUIRED:READ_COMMITTED:false publishSessionInstructions/5::REQUIRED:READ_COMMITTED:false
                 publishAgentSkills/4::REQUIRED:READ_COMMITTED:false publishInheritedExtensionResource/4::REQUIRED:READ_COMMITTED:false publishToolResult/4::REQUIRED:READ_COMMITTED:false
                 publishToolResult/5::REQUIRED:READ_COMMITTED:false toolResultLimit/1:-
-                hasLiveWriter/2::REQUIRED:DEFAULT:false authenticateEventIngest/7::REQUIRED:DEFAULT:true
-                commandKeyHash/2:- journalCorrupt/0:- journalPacks/0:-
+                hasLiveWriter/2::REQUIRED:DEFAULT:false authenticateEventIngest/7:-
+                commandKeyHash/2:- journalCorrupt/0:- journalPacks/0:- requireCredential/4:- lockRecoveryImageWriter/6:-
                 """);
     }
 
@@ -194,11 +200,68 @@ class ManagedStoreDecompositionTest {
     }
 
     @Test
+    void readEntriesLiveInTheFacadeSuperclass() {
+        Class<?> readArm = ManagedAgentStore.class.getSuperclass();
+        assertThat(readArm).isEqualTo(ManagedAgentReadEntries.class);
+        assertThat(readArm.getSuperclass()).isEqualTo(Object.class);
+        assertThat(Modifier.isPublic(readArm.getModifiers())).isFalse();
+        assertThat(Modifier.isFinal(readArm.getModifiers())).isFalse();
+        assertNoSpringComponent(readArm);
+        for (var field : readArm.getDeclaredFields()) {
+            assertThat(Modifier.isFinal(field.getModifiers())).as(field.toString()).isTrue();
+            assertThat(field.getType()).isIn(AgentSessionCommands.class,
+                    AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
+                    AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class,
+                    AgentSessionPolicies.class, AgentLifecycleOperations.class, AgentExecutionOperations.class,
+                    AgentTurnPhaseTimings.class);
+        }
+        assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
+                "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-", "findSession/2:-", "findSessionById/1:-",
+                "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-",
+                "findChildLineage/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
+                "listSessions/5:-", "listSessions/6:-", "listSessions/7:-",
+                "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
+                "findLatestTurns/2:-", "findModelContexts/2:-", "modelOptions/0:-",
+                "findModelSelections/2:-", "findTurnModelSelection/3:-",
+                "findApprovalSelections/2:-", "findApprovalOwners/3:-", "findTurnApprovalSelection/3:-",
+                "hasExecutionRegistryFacts/2:-", "sessionsWithExecutionRegistryFacts/2:-", "listTurns/5:-",
+                "findTurnSummary/3:-", "findLastVisibleStatusBeforeDelete/2:-", "requireSession/2:-",
+                "findEvents/4:-", "findEventTails/1:-", "findLatestEnvironmentEvents/2:-",
+                "findControlEvents/3:-", "findTranscriptEvents/4:-", "findMessageCoveredSequences/2:-",
+                "findReplayWindow/2:-", "findReplayFloorTargets/1:-", "findMaterializationTargets/1:-",
+                "findDispatchable/1:-", "findRuntimeRecoveryParked/1:-", "findPullHeldCancels/1:-", "databaseNow/0:-",
+                "isHarnessSettledPrompt/3:-",
+                "findLeasedTurn/3:-", "actionParkingMetrics/0:-",
+                "supportsPlanMode/1:-", "hasMcpServers/1:-", "canApplyExtensions/1:-",
+                "workspaceFilesEnabled/0:-", "workspaceShellEnabled/0:-",
+                "contextCompressionState/2:-", "contextCompressionStates/2:-",
+                "contextCompressionRequest/3:-", "findContextCompressions/1:-",
+                "requireContextCompressionCommit/3:-", "findDeliverableTaskCancels/1:-",
+                "findParkedOperations/1:-", "turnInputAcceptance/3:-",
+                "findOperation/3:-", "findDeliverableOperations/1:-",
+                "turnPhaseTimings/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
+                "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
+                "listTurnPhaseDiagnostics/2:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
+    }
+
+    private static List<String> entryPopulation(Class<?> type) {
+        return Arrays.stream(type.getDeclaredMethods())
+                .filter(method -> !Modifier.isPrivate(method.getModifiers()) && !method.isSynthetic())
+                .map(method -> {
+                    var tx = method.getAnnotation(Transactional.class);
+                    String attributes = tx == null ? "-" : tx.transactionManager() + ":" + tx.propagation()
+                            + ":" + tx.isolation() + ":" + tx.readOnly();
+                    return method.getName() + "/" + method.getParameterCount() + ":" + attributes;
+                }).toList();
+    }
+
+    @Test
     void facadeSourcesContainNoBusinessSql() throws Exception {
         Path sources = Path.of("..", "persistence", "src", "main", "java")
                 .resolve(ManagedAgentStore.class.getPackageName().replace('.', '/'));
-        for (Class<?> facade : List.of(ManagedAgentStore.class, JdbcManagedSessionStore.class)) {
-            assertNoBusinessSql(Files.readString(sources.resolve(facade.getSimpleName() + ".java")));
+        for (String name : List.of("ManagedAgentStore", "ManagedAgentReadEntries",
+                "ManagedStoreAssembly", "JdbcManagedSessionStore")) {
+            assertNoBusinessSql(Files.readString(sources.resolve(name + ".java")));
         }
     }
 

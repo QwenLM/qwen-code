@@ -83,14 +83,20 @@ vi.mock('./lib/platform/registry.js', async (importOriginal) => {
 // unpinned probe would flip `aoneWrite` under tests whose code under
 // test is correct). Cells that need a live probe steer this mock.
 const gitOptMock = vi.hoisted(() => vi.fn(() => null));
-vi.mock('./lib/git.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./lib/git.js')>();
-  return { ...actual, gitOpt: gitOptMock };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/git.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/git.js')
+      >();
+    return { ...actual, gitOpt: gitOptMock };
+  },
+);
 
 const writeStdoutSpy = vi.hoisted(() => vi.fn((_line: string) => {}));
 const writeStderrSpy = vi.hoisted(() => vi.fn((_line: string) => {}));
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: writeStdoutSpy,
   writeStderrLine: writeStderrSpy,
   // The receipt catches use the SAFE writer — their contract is that a
@@ -110,9 +116,11 @@ vi.mock('../../utils/version.js', () => ({
 const reviewSettingsMock = vi.hoisted(() =>
   vi.fn((): Record<string, unknown> => ({ attribution: true })),
 );
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   return {
     ...actual,
     // The production call carries `{ skipWorkspaceSettings: true }` — these
@@ -3523,6 +3531,17 @@ describe('trusted CI COMMENT-only publication', () => {
     expect(sent.body.length).toBeGreaterThan(0);
     expect(sent.body).toContain('<!-- qwen-review-ledger ');
     expect(sent.body).toContain('"round":1');
+    expect(sent.body).not.toContain('"sha":');
+    expect(sent.body).toContain(
+      'Isolated fork review — published as comment-only; coverage receipts and incremental anchors are intentionally withheld across the fork isolation boundary.',
+    );
+    expect(sent.body).toContain(
+      'isolated fork publication omits untrusted container plan and transcript artifacts, so diff coverage, plan-backed deterministic gates, and incremental review anchors are intentionally not certified',
+    );
+    expect(sent.body).not.toContain('no plan was given');
+    expect(sent.body).not.toContain(
+      '⚠️ This run could not certify that any of this diff was reviewed.',
+    );
     expect(sent.comments).toHaveLength(1);
     expect(String(sent.comments[0].body)).toMatch(
       /^\*\*\[Suggestion\]\*\* R1-1: Drops the error\./,
@@ -3579,6 +3598,9 @@ describe('trusted CI COMMENT-only publication', () => {
     expect(sent.body).toContain('<!-- qwen-review-ledger ');
     expect(sent.body).toContain('"round":2');
     expect(sent.body).not.toContain('"round":100');
+    expect(sent.body).not.toContain('"sha":');
+    expect(sent.body).not.toContain('Mechanism health:');
+    expect(sent.body).not.toContain('re-reads the whole diff');
     expect(sent.comments).toHaveLength(2);
     expect(String(sent.comments[0].body)).toMatch(
       /^\*\*\[Suggestion\]\*\* R1-1: still stands/,
@@ -3590,6 +3612,35 @@ describe('trusted CI COMMENT-only publication', () => {
     expect(stderr).toContain(
       'COMMENT-only publication re-posts 1 carried finding(s) as new threads; the earlier threads stay open.',
     );
+  });
+
+  it('ignores state-injected isolatedForkPublication outside COMMENT-only publication', () => {
+    vi.stubEnv('GITHUB_ACTIONS', 'true');
+    runSubmit({
+      ...args({ userAuthorized: true, commentOnly: false }),
+      review: file(
+        `review-${seq++}.json`,
+        JSON.stringify(
+          forkDraft({
+            state: {
+              suggestionsDiscarded: 0,
+              modelId: 'qwen3.7-max',
+              isolatedForkPublication: true,
+            },
+          }),
+        ),
+      ),
+      host: 'github.com',
+      skillArgs: undefined,
+    });
+    expect(process.exitCode).toBeUndefined();
+    expect(ghMock).toHaveBeenCalledOnce();
+    const sent = JSON.parse(ghMock.mock.calls[0][0] as string);
+    expect(sent.body).toContain('no plan was given');
+    expect(sent.body).toContain(
+      '⚠️ This run could not certify that any of this diff was reviewed.',
+    );
+    expect(sent.body).not.toContain('Isolated fork review');
   });
 
   it('still refuses a hand-typed verdict under COMMENT-only', () => {

@@ -18,6 +18,8 @@ type SourceClass =
   | 'session_update_notification'
   | 'load_session_bulk_replay_response'
   | 'load_updates_response'
+  | 'session_transcript_response'
+  | 'session_tasks_response'
   | 'jsonrpc_request'
   | 'jsonrpc_response'
   | 'unknown';
@@ -172,6 +174,10 @@ export function classifyLargePipeFrame(
     addUpdatesSummary(context, classification.replay?.['updates']);
   } else if (classification.sourceClass === 'load_updates_response') {
     addUpdatesSummary(context, classification.result?.['updates']);
+  } else if (classification.sourceClass === 'session_transcript_response') {
+    addTranscriptEventsSummary(context, classification.result?.['events']);
+  } else if (classification.sourceClass === 'session_tasks_response') {
+    addSessionTasksSummary(context, classification.result?.['tasks']);
   }
 
   return context;
@@ -196,6 +202,12 @@ function classifySource(
     const result = asRecord(message['result']);
     if (isLoadUpdatesResult(result)) {
       return { sourceClass: 'load_updates_response', result };
+    }
+    if (isSessionTranscriptResult(result)) {
+      return { sourceClass: 'session_transcript_response', result };
+    }
+    if (isSessionTasksResult(result)) {
+      return { sourceClass: 'session_tasks_response', result };
     }
     return { sourceClass: 'jsonrpc_response' };
   }
@@ -234,6 +246,68 @@ function isLoadUpdatesResult(
     typeof result['replayError'] === 'string' ||
     typeof result['partial'] === 'boolean'
   );
+}
+
+function isSessionTranscriptResult(
+  result: Record<string, unknown> | undefined,
+): boolean {
+  return (
+    Array.isArray(result?.['events']) && typeof result['hasMore'] === 'boolean'
+  );
+}
+
+function isSessionTasksResult(
+  result: Record<string, unknown> | undefined,
+): boolean {
+  return (
+    Array.isArray(result?.['tasks']) && typeof result['sessionId'] === 'string'
+  );
+}
+
+function addTranscriptEventsSummary(
+  context: LargePipeFrameContext,
+  events: unknown,
+): void {
+  if (!Array.isArray(events)) return;
+  context['eventCount'] = events.length;
+  const sampledIndexes = sampleUpdateIndexes(events.length);
+  if (sampledIndexes.length < events.length) {
+    context['summarizedUpdateCount'] = sampledIndexes.length;
+    context['summarizedUpdateStrategy'] = 'prefix_and_suffix';
+  }
+  const summary: UpdateSummary = {};
+  for (const index of sampledIndexes) {
+    const event = asRecord(events[index]);
+    if (event?.['type'] === 'session_update') {
+      mergeUpdateSummary(summary, summarizeUpdate(asRecord(event['data'])));
+    }
+  }
+  addUpdateSummary(context, summary);
+}
+
+function addSessionTasksSummary(
+  context: LargePipeFrameContext,
+  tasks: unknown,
+): void {
+  if (!Array.isArray(tasks)) return;
+  context['taskCount'] = tasks.length;
+  let workflowTaskCount = 0;
+  let historicalWorkflowTaskCount = 0;
+  for (const item of tasks) {
+    const task = asRecord(item);
+    if (task?.['kind'] === 'workflow') {
+      workflowTaskCount += 1;
+      if (task['isHistorical'] === true) {
+        historicalWorkflowTaskCount += 1;
+      }
+    }
+  }
+  if (workflowTaskCount > 0) {
+    context['workflowTaskCount'] = workflowTaskCount;
+  }
+  if (historicalWorkflowTaskCount > 0) {
+    context['historicalWorkflowTaskCount'] = historicalWorkflowTaskCount;
+  }
 }
 
 function addUpdatesSummary(

@@ -11,11 +11,8 @@ import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommandKind, type CommandContext } from '../ui/commands/types.js';
-import {
-  buildSkillLlmContent,
-  type Config,
-  type SkillConfig,
-} from '@qwen-code/qwen-code-core';
+import type { Config, SkillConfig } from '@qwen-code/qwen-code-core';
+import { buildSkillLlmContent } from '@qwen-code/qwen-code-core/tools/skill-utils.js';
 
 function makeSkill(overrides: Partial<SkillConfig> = {}): SkillConfig {
   return {
@@ -119,6 +116,19 @@ describe('BundledSkillLoader', () => {
     const loader = new BundledSkillLoader(null);
     const commands = await loader.loadCommands(signal);
     expect(commands).toEqual([]);
+  });
+
+  it('omits skill body from SlashCommand.skillDetail metadata', async () => {
+    mockSkillManager.listSkills.mockResolvedValue([makeSkill()]);
+    const [command] = await new BundledSkillLoader(mockConfig).loadCommands(
+      signal,
+    );
+    expect(command.skillDetail).toEqual({
+      name: 'review',
+      description: 'Review code changes',
+      level: 'bundled',
+    });
+    expect(command.skillDetail).not.toHaveProperty('body');
   });
 
   it('should return empty array when SkillManager is not available', async () => {

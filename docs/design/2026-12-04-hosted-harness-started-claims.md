@@ -54,7 +54,7 @@ The poll body gains an optional `startedClaims` list. Each entry names a claim w
 ### Harness
 
 - The Harness already keeps the claims of the last claims-carrying reply it acted on (`offered`). With a free slot, it starts the load of every claim in such a reply that it had not seen, so the entries of `offered` that carry a load are the claims whose load it has started. A lapsed one stays until the next claims-carrying reply, and Java ignores it, having no reservation to match. It keeps their identity alongside their key and sends them as `startedClaims`.
-- It pauses only after a reply that carries no request, no new claim, and at least one re-offer with a load, which is the rule P1 §4 states.
+- It pauses only after a reply that carries no request, no new claim, and at least one re-offer with a load, which is the rule P1 §4 states. A placement-only claim counts as new the first time it is seen with a free slot, because its create can arrive only through the next poll.
 
 ### Why each case stays correct
 

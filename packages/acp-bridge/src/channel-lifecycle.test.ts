@@ -7,6 +7,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import type { AcpChannel } from './channel.js';
+import { createChannelLifecycle } from './channel-lifecycle.js';
+import type { HarnessChannel } from './channel-lifecycle.js';
 
 describe('channel lifecycle', () => {
   it('shares one physical startup between independent thread sessions', async () => {
@@ -134,5 +136,32 @@ describe('channel lifecycle', () => {
       releaseKill();
       await bridge.shutdown();
     }
+  });
+
+  it('promotes a healthy sibling to current when the primary is reaped', () => {
+    const lifecycle = createChannelLifecycle();
+    const mk = (id: string) =>
+      ({
+        id,
+        executionEngine: undefined,
+        handshakeComplete: true,
+        isDying: false,
+      }) as unknown as HarnessChannel;
+    const primary = mk('primary');
+    const sibling = mk('sibling');
+    lifecycle.track(primary);
+    lifecycle.publish(primary);
+    lifecycle.track(sibling);
+    lifecycle.publish(sibling);
+    expect(lifecycle.currentFor()).toBe(primary);
+    lifecycle.remove(primary);
+    // An unconditional delete leaves current-based readers with no live shard
+    // while a healthy sibling is up, which is the workspace-level outage the
+    // promotion exists to prevent. Killed flags and liveChannelCount alone
+    // cannot tell the two apart.
+    expect(lifecycle.currentFor()).toBe(sibling);
+    expect(lifecycle.has(sibling)).toBe(true);
+    lifecycle.remove(sibling);
+    expect(lifecycle.currentFor()).toBeUndefined();
   });
 });

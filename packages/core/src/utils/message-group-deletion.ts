@@ -182,6 +182,7 @@ export function parseMessageGroupTranscript(text: string): ChatRecord[] {
 
 const GROUP_SYSTEM_SUBTYPES = new Set([
   'slash_command',
+  'session_clear',
   'ui_telemetry',
   'at_command',
   'omni_recall',
@@ -195,6 +196,7 @@ const GROUP_SYSTEM_SUBTYPES = new Set([
   // had; the next durable request re-appends the current catalog anyway.
   'memory_catalog_snapshot',
   'permission_context_snapshot',
+  'input_rejected',
 ]);
 
 export function rootOwnedTelemetrySubagentId(
@@ -317,6 +319,16 @@ export function getTranscriptMessageGroups(
         'invalid_history',
         'Invalid slash command record',
       );
+    }
+    const matchingLocalCommand =
+      slash?.phase === 'result' &&
+      slash.sentToModel === false &&
+      record.promptId !== undefined
+        ? groupsByPromptId.get(record.promptId)
+        : undefined;
+    if (matchingLocalCommand) {
+      matchingLocalCommand.recordIds.push(record.uuid);
+      continue;
     }
     if (record.type === 'user' && record.subtype === undefined) {
       if (
