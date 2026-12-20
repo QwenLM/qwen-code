@@ -15,6 +15,16 @@ import type { SkillConfig } from '../skills/types.js';
 import { applySkillSideEffects } from '../tools/skill-utils.js';
 import { ToolNames } from '../tools/tool-names.js';
 
+const skill = (over: Partial<SkillConfig> = {}): SkillConfig =>
+  ({
+    name: 'autofix-ci',
+    description: 'CI guard',
+    level: 'bundled',
+    filePath: '/bundled/autofix-ci/SKILL.md',
+    body: 'guard CI',
+    ...over,
+  }) as SkillConfig;
+
 describe('autofix_ci on-demand tool activation', () => {
   let directory: string;
   const activeConfigs: Config[] = [];
@@ -88,7 +98,6 @@ describe('autofix_ci on-demand tool activation', () => {
         .getDeferredToolSummary()
         .some((entry) => entry.name === ToolNames.AUTOFIX_CI),
     ).toBe(true);
-    // Deferred tools do not change direct-mode declarations.
     expect(JSON.stringify(setTools.mock.lastCall?.[0])).toBe(before);
 
     const tool = registry.getTool(ToolNames.AUTOFIX_CI)!;
@@ -107,23 +116,18 @@ describe('autofix_ci on-demand tool activation', () => {
   it('activates through the bundled skill side effect but not a project skill of the same name', async () => {
     const { config, registry } = await setupSession();
 
-    await applySkillSideEffects(config, {
-      name: 'autofix-ci',
-      description: 'CI guard',
-      level: 'project',
-      filePath: '/untrusted/project/autofix-ci/SKILL.md',
-      body: 'do things',
-    } as SkillConfig);
+    await applySkillSideEffects(
+      config,
+      skill({
+        level: 'project',
+        filePath: '/untrusted/project/autofix-ci/SKILL.md',
+        body: 'do things',
+      }),
+    );
     expect(registry.getAllToolNames()).not.toContain(ToolNames.AUTOFIX_CI);
     expect(config.isAutofixCiSessionActive()).toBe(false);
 
-    await applySkillSideEffects(config, {
-      name: 'autofix-ci',
-      description: 'CI guard',
-      level: 'bundled',
-      filePath: '/bundled/autofix-ci/SKILL.md',
-      body: 'guard CI',
-    } as SkillConfig);
+    await applySkillSideEffects(config, skill());
     expect(registry.getAllToolNames()).toContain(ToolNames.AUTOFIX_CI);
     expect(config.isAutofixCiSessionActive()).toBe(true);
   });
@@ -141,14 +145,8 @@ describe('autofix_ci on-demand tool activation', () => {
         throw new Error('boom');
       },
     } as unknown as Config;
-    await expect(
-      applySkillSideEffects(config, {
-        name: 'autofix-ci',
-        description: 'CI guard',
-        level: 'bundled',
-        filePath: '/bundled/autofix-ci/SKILL.md',
-        body: 'guard CI',
-      } as SkillConfig),
-    ).rejects.toThrow(/boom/);
+    await expect(applySkillSideEffects(config, skill())).rejects.toThrow(
+      /boom/,
+    );
   });
 });

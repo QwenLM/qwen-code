@@ -168,14 +168,16 @@ describe('ciGuard state writes & locks', () => {
 
 describe('parseGitHubRemoteUrl host normalization', () => {
   it('strips default https port and keeps non-default port', () => {
-    expect(
-      parseGitHubRemoteUrl('https://github.com:443/acme/demo.git'),
-    ).toEqual({ host: 'github.com', owner: 'acme', repo: 'demo' });
-    expect(
-      parseGitHubRemoteUrl('https://ghe.example.test:8443/acme/demo.git'),
-    ).toEqual({ host: 'ghe.example.test:8443', owner: 'acme', repo: 'demo' });
-    expect(
-      parseGitHubRemoteUrl('ssh://git@github.com:22/acme/demo.git'),
-    ).toEqual({ host: 'github.com', owner: 'acme', repo: 'demo' });
+    for (const [url, host] of [
+      ['https://github.com:443/acme/demo.git', 'github.com'],
+      ['https://ghe.example.test:8443/acme/demo.git', 'ghe.example.test:8443'],
+      ['ssh://git@github.com:22/acme/demo.git', 'github.com'],
+    ] as const) {
+      expect(parseGitHubRemoteUrl(url)).toEqual({
+        host,
+        owner: 'acme',
+        repo: 'demo',
+      });
+    }
   });
 });

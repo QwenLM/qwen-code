@@ -7,30 +7,44 @@
 import { describe, expect, it, vi } from 'vitest';
 import { makeFakeConfig } from '../test-utils/config.js';
 import { ShellExecutionService } from '../services/shellExecutionService.js';
-import { AutofixCiTool, buildAutofixCiArgs } from './autofix-ci.js';
+import {
+  AutofixCiTool,
+  buildAutofixCiArgs,
+  type AutofixCiParams,
+} from './autofix-ci.js';
 import { ToolNames } from './tool-names.js';
+
+const launchResult = (pid: number | undefined = 1, error?: Error) =>
+  ({
+    pid,
+    result: Promise.resolve({
+      rawOutput: Buffer.alloc(0),
+      output: '',
+      exitCode: error ? null : 0,
+      aborted: false,
+      error,
+    }),
+  }) as never;
 
 describe('AutofixCiTool', () => {
   it('validates allowed options per subcommand and rejects unknown/mismatched parameters', () => {
     const tool = new AutofixCiTool(makeFakeConfig());
+    const validate = (params: AutofixCiParams) =>
+      tool.validateToolParams(params);
 
     expect(
-      tool.validateToolParams({ command: 'probe', branch: 'main', gate: true }),
+      validate({ command: 'probe', branch: 'main', gate: true }),
     ).toBeNull();
+    for (const [params, message] of [
+      [{ command: 'probe', repro_cmd: 'npm test' }, 'not allowed'],
+      [{ command: 'ci-log' }, 'positive integer run_id'],
+      [{ command: 'rerun', run_id: 0 }, 'positive integer run_id'],
+      [{ command: 'publish' }, 'repro_cmd'],
+    ] as const) {
+      expect(validate(params)).toContain(message);
+    }
     expect(
-      tool.validateToolParams({ command: 'probe', repro_cmd: 'npm test' }),
-    ).toContain('not allowed');
-    expect(tool.validateToolParams({ command: 'ci-log' })).toContain(
-      'positive integer run_id',
-    );
-    expect(tool.validateToolParams({ command: 'rerun', run_id: 0 })).toContain(
-      'positive integer run_id',
-    );
-    expect(tool.validateToolParams({ command: 'publish' })).toContain(
-      'repro_cmd',
-    );
-    expect(
-      tool.validateToolParams({
+      validate({
         command: 'publish',
         repro_cmd: 'npm test',
         verify_cmd: 'npm test',
@@ -57,29 +71,21 @@ describe('AutofixCiTool', () => {
     ]);
 
     expect(
-      buildAutofixCiArgs({
-        command: 'ci-log',
-        run_id: 42,
-        lines: 120,
-      }),
+      buildAutofixCiArgs({ command: 'ci-log', run_id: 42, lines: 120 }),
     ).toEqual(['ci-log', '42', '--lines=120']);
   });
 
   it('defaults read-only commands to allow and mutating commands to ask', async () => {
     const tool = new AutofixCiTool(makeFakeConfig());
+    const perm = (params: AutofixCiParams) =>
+      tool.build(params).getDefaultPermission();
+    const signal = new AbortController().signal;
 
-    const statusInv = tool.build({ command: 'status', branch: 'main' });
-    expect(await statusInv.getDefaultPermission()).toBe('allow');
-
-    const probeReadOnly = tool.build({ command: 'probe', branch: 'main' });
-    expect(await probeReadOnly.getDefaultPermission()).toBe('allow');
-
-    const probeWithRerun = tool.build({
-      command: 'probe',
-      branch: 'main',
-      apply_rerun: true,
-    });
-    expect(await probeWithRerun.getDefaultPermission()).toBe('ask');
+    expect(await perm({ command: 'status', branch: 'main' })).toBe('allow');
+    expect(await perm({ command: 'probe', branch: 'main' })).toBe('allow');
+    expect(
+      await perm({ command: 'probe', branch: 'main', apply_rerun: true }),
+    ).toBe('ask');
 
     const publishInv = tool.build({
       command: 'publish',
@@ -87,9 +93,7 @@ describe('AutofixCiTool', () => {
       verify_cmd: 'npm test',
     });
     expect(await publishInv.getDefaultPermission()).toBe('ask');
-    expect(
-      await publishInv.getConfirmationDetails(new AbortController().signal),
-    ).toMatchObject({
+    expect(await publishInv.getConfirmationDetails(signal)).toMatchObject({
       type: 'exec',
       rootCommand: 'qwen',
     });
@@ -109,6 +113,7 @@ describe('AutofixCiTool', () => {
     ).getPermissionManager = () => pm;
 
     const tool = new AutofixCiTool(config);
+    const signal = new AbortController().signal;
     expect(tool.shouldDefer).toBe(true);
     expect(tool.isOutputMarkdown).toBe(false);
 
@@ -118,25 +123,25 @@ describe('AutofixCiTool', () => {
       verify_cmd: 'npm test',
     });
     expect(publishInv.requiresUserInteraction?.()).toBe(false);
-    expect(
-      await publishInv.getConfirmationDetails(new AbortController().signal),
-    ).toMatchObject({ hideAlwaysAllow: true });
+    expect(await publishInv.getConfirmationDetails(signal)).toMatchObject({
+      hideAlwaysAllow: true,
+    });
 
     const probeRerunInv = tool.build({
       command: 'probe',
       branch: 'main',
       apply_rerun: true,
     });
-    expect(
-      await probeRerunInv.getConfirmationDetails(new AbortController().signal),
-    ).toMatchObject({ hideAlwaysAllow: true });
+    expect(await probeRerunInv.getConfirmationDetails(signal)).toMatchObject({
+      hideAlwaysAllow: true,
+    });
 
     const statusInv = tool.build({ command: 'status', branch: 'main' });
     expect(await statusInv.getDefaultPermission()).toBe('ask');
     expect(statusInv.requiresUserInteraction?.()).toBe(true);
-    expect(
-      await statusInv.getConfirmationDetails(new AbortController().signal),
-    ).toMatchObject({ hideAlwaysAllow: true });
+    expect(await statusInv.getConfirmationDetails(signal)).toMatchObject({
+      hideAlwaysAllow: true,
+    });
   });
 
   it('streams stdout separately from stderr, reports launch errors, and uses the quiet gate contract', async () => {
@@ -150,40 +155,25 @@ describe('AutofixCiTool', () => {
           chunk: '{"action":"healthy"}',
         });
         onOutput({ type: 'data', stream: 'stderr', chunk: 'warning only' });
-        return {
-          pid: 1,
-          result: Promise.resolve({
-            rawOutput: Buffer.alloc(0),
-            output: '',
-            exitCode: 0,
-            aborted: false,
-            error: undefined,
-          }),
-        } as never;
+        return launchResult();
       });
 
     const tool = new AutofixCiTool(config);
+    const signal = new AbortController().signal;
     const inv = tool.build({
       command: 'probe',
       branch: 'main',
       gate: true,
     });
-    const res = await inv.execute(new AbortController().signal);
+    const res = await inv.execute(signal);
     expect(res.error).toBeUndefined();
     expect(String(res.llmContent)).toBe('{"action":"healthy"}');
     expect(executeSpy.mock.calls[0]?.[5]).toEqual({ streamStdout: true });
 
-    executeSpy.mockResolvedValueOnce({
-      pid: undefined,
-      result: Promise.resolve({
-        rawOutput: Buffer.alloc(0),
-        output: '',
-        exitCode: null,
-        aborted: false,
-        error: new Error('spawn failed'),
-      }),
-    } as never);
-    const failed = await inv.execute(new AbortController().signal);
+    executeSpy.mockResolvedValueOnce(
+      launchResult(undefined, new Error('spawn failed')),
+    );
+    const failed = await inv.execute(signal);
     expect(failed.error?.message).toContain('failed to launch');
 
     const gateInv = tool.build({
@@ -198,17 +188,9 @@ describe('AutofixCiTool', () => {
     const config = makeFakeConfig();
     const tool = new AutofixCiTool(config);
 
-    let outputCap = 0;
-    vi.spyOn(ShellExecutionService, 'executeLaunch').mockResolvedValue({
-      pid: 1,
-      result: Promise.resolve({
-        rawOutput: Buffer.alloc(0),
-        output: '',
-        exitCode: 0,
-        aborted: false,
-        error: undefined,
-      }),
-    } as never);
+    vi.spyOn(ShellExecutionService, 'executeLaunch').mockResolvedValue(
+      launchResult(),
+    );
     const quietGate = tool.build({
       command: 'probe',
       branch: 'main',
@@ -247,21 +229,13 @@ describe('AutofixCiTool', () => {
           stream: 'stdout',
           chunk: 'x'.repeat(3 * 1024 * 1024),
         });
-        return {
-          pid: 1,
-          result: Promise.resolve({
-            rawOutput: Buffer.alloc(0),
-            output: '',
-            exitCode: 0,
-            aborted: false,
-            error: undefined,
-          }),
-        } as never;
+        return launchResult();
       },
     );
     const cappedInv = tool.build({ command: 'status', branch: 'main' });
     const capped = await cappedInv.execute(new AbortController().signal);
-    outputCap = String(capped.llmContent).length;
-    expect(outputCap).toBeLessThanOrEqual(2 * 1024 * 1024);
+    expect(String(capped.llmContent).length).toBeLessThanOrEqual(
+      2 * 1024 * 1024,
+    );
   });
 });

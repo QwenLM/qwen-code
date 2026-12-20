@@ -18,6 +18,20 @@ import { MainCiGuardSection } from './MainCiGuardSection';
 
 afterEach(cleanup);
 
+const makePr = (
+  over: Partial<NonNullable<DaemonAutofixCiStatus['openFixPrs']>[number]> = {},
+) => ({
+  number: 42,
+  url: 'https://github.com/acme/demo/pull/42',
+  headRefName: 'autofix-ci/main-deadbeef-1234567',
+  sig12: 'deadbeef1234',
+  runId: 101,
+  baseSha: '1234567890ab',
+  createdAt: '2026-12-19T06:00:00Z',
+  strategy: 'fix' as const,
+  ...over,
+});
+
 function makeStatus(
   overrides: Partial<DaemonAutofixCiStatus> = {},
 ): DaemonAutofixCiStatus {
@@ -54,6 +68,11 @@ function makeStatus(
 }
 
 describe('MainCiGuardSection', () => {
+  const expectHealth = async (text: string) =>
+    waitFor(() =>
+      expect(screen.getByTestId('main-ci-guard-health').textContent).toBe(text),
+    );
+
   it('renders nothing when autofix_ci_guard capability is absent', () => {
     const { container } = render(
       <MainCiGuardSection
@@ -69,21 +88,7 @@ describe('MainCiGuardSection', () => {
   });
 
   it('loads workspace status, toggles enabled state, triggers probe, and exposes compact settings', async () => {
-    const initial = makeStatus({
-      health: 'failing',
-      openFixPrs: [
-        {
-          number: 42,
-          url: 'https://github.com/acme/demo/pull/42',
-          headRefName: 'autofix-ci/main-deadbeef-1234567',
-          sig12: 'deadbeef1234',
-          runId: 101,
-          baseSha: '1234567890ab',
-          createdAt: '2026-12-19T06:00:00Z',
-          strategy: 'fix',
-        },
-      ],
-    });
+    const initial = makeStatus({ health: 'failing', openFixPrs: [makePr()] });
     const enabledStatus = makeStatus({
       ...initial,
       config: { ...initial.config, enabled: true },
@@ -123,11 +128,7 @@ describe('MainCiGuardSection', () => {
       />,
     );
 
-    await waitFor(() =>
-      expect(screen.getByTestId('main-ci-guard-health').textContent).toBe(
-        'Failing',
-      ),
-    );
+    await expectHealth('Failing');
     expect(getAutofixCiStatus).toHaveBeenCalledWith('ws-1');
     expect(screen.getByText('Draft PR #42').getAttribute('href')).toBe(
       'https://github.com/acme/demo/pull/42',
@@ -149,11 +150,7 @@ describe('MainCiGuardSection', () => {
 
     // Run manual probe.
     fireEvent.click(screen.getByTestId('main-ci-guard-probe'));
-    await waitFor(() =>
-      expect(screen.getByTestId('main-ci-guard-health').textContent).toBe(
-        'Healthy',
-      ),
-    );
+    await expectHealth('Healthy');
     expect(probeAutofixCi).toHaveBeenCalledWith(
       { branch: 'main', applyRerun: true },
       'ws-1',
@@ -163,18 +160,7 @@ describe('MainCiGuardSection', () => {
   it('refuses rendering non-http(s) PR links (blocks javascript: URI)', async () => {
     const poisoned = makeStatus({
       health: 'failing',
-      openFixPrs: [
-        {
-          number: 99,
-          url: 'javascript:alert(1)',
-          headRefName: 'autofix-ci/main-deadbeef-1234567',
-          sig12: 'deadbeef1234',
-          runId: 101,
-          baseSha: '1234567890ab',
-          createdAt: '2026-12-19T06:00:00Z',
-          strategy: 'fix',
-        },
-      ],
+      openFixPrs: [makePr({ number: 99, url: 'javascript:alert(1)' })],
     });
     render(
       <MainCiGuardSection
@@ -187,11 +173,7 @@ describe('MainCiGuardSection', () => {
         }}
       />,
     );
-    await waitFor(() =>
-      expect(screen.getByTestId('main-ci-guard-health').textContent).toBe(
-        'Failing',
-      ),
-    );
+    await expectHealth('Failing');
     expect(screen.queryByText('Draft PR #99')).toBeNull();
   });
 });
