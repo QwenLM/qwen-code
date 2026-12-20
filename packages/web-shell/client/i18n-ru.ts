@@ -29,6 +29,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_RU } from './components/context-compres
 import { ARCHIVED_SESSIONS_MESSAGES_RU } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_RU } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
@@ -102,6 +103,9 @@ export const RU: Messages = {
   ...ARCHIVED_SESSIONS_MESSAGES_RU,
   ...PR_ATTENTION_MESSAGES_RU,
   ...SESSION_STACK_MESSAGES_RU,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_RU),
   ...WORKSPACE_PAGINATION_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
@@ -128,4 +132,6 @@ export const RU: Messages = {
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `Открыть пул-реквест #${v?.number ?? ''} на GitHub`,
 };

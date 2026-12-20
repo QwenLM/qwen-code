@@ -303,3 +303,31 @@ it('rejects malformed history, ambiguous events, invalid copilot payloads, and n
   ];
   for (const [fn, msg] of vals) expect(fn).toThrow(msg);
 });
+
+it('serializes optional modelServiceId on executeInboxActions', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json({ results: [mkAudit()] }));
+  const client = new DaemonClient({
+    baseUrl: 'http://daemon',
+    token: 'test',
+    fetch,
+  });
+  await client.executeInboxActions({
+    actionIds: ['act-1'],
+    confirmed: true,
+    modelServiceId: 'deepseek-flash(ch-a)',
+  });
+  expect(fetch.mock.calls[0]?.[0]).toBe(
+    'http://daemon/daemon/inbox/agent/execute',
+  );
+  expect(fetch.mock.calls[0]?.[1]).toMatchObject({
+    method: 'POST',
+    body: JSON.stringify({
+      actionIds: ['act-1'],
+      confirmed: true,
+      modelServiceId: 'deepseek-flash(ch-a)',
+    }),
+  });
+  client.dispose();
+});

@@ -520,4 +520,42 @@ describe('OAuthSessionCard', () => {
     expect(container.textContent).not.toContain('Bob Other');
     workspaceState.token = undefined;
   });
+
+  it('renders an active DingTalk OAuth session', async () => {
+    const dtSession = {
+      id: 'dt-session-1',
+      providerId: 'dingtalk',
+      providerType: 'dingtalk',
+      subject: 'union-alice-1',
+      displayName: 'Alice Ding',
+      createdAt: Date.now() - 10_000,
+      lastSeenAt: Date.now(),
+      expiresAt: Date.now() + 3600_000,
+      idleExpiresAt: Date.now() + 1800_000,
+      current: true,
+    };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResponse({
+        enabled: true,
+        allowBearer: true,
+        authenticatedVia: 'oauth',
+        currentSession: dtSession,
+        sessions: [dtSession],
+      }),
+    );
+
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <OAuthSessionCard />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    expect(container.textContent).toContain('Alice Ding');
+    expect(container.textContent).toContain('dingtalk');
+  });
 });

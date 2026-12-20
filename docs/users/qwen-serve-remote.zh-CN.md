@@ -27,7 +27,7 @@
 - 将 `/` 和所有路径代理到 `http://127.0.0.1:4170`。将上游 `Host` 设为 `127.0.0.1:4170`。保留浏览器的 `Origin`、Cookie 和查询参数。不要在日志中记录 Cookie 或 OAuth 回调参数。
 - 转发 WebSocket 升级请求，关闭服务器发送事件（SSE）的响应缓冲。不要缓存响应。将 `--allow-origin` 设为浏览器实际访问的源，不含路径和末尾的斜杠。
 
-注册 GitHub OAuth 应用，回调地址填 `https://qwen.example.com/auth/oauth/callback/github`。将以下内容保存到项目外的 `$HOME/qwen-oauth.json`。替换客户端 ID 和**你的 GitHub 数字用户 ID**。如需使用 OIDC，请参阅[内置 OAuth](./qwen-serve-security.zh-CN.md#内置第三方-oauth-登录github--oidc)。
+注册 GitHub OAuth 应用，回调地址填 `https://qwen.example.com/auth/oauth/callback/github`。将以下内容保存到项目外的 `$HOME/qwen-oauth.json`。替换客户端 ID 和**你的 GitHub 数字用户 ID**。如需使用 OIDC 或钉钉，请参阅[内置 OAuth](./qwen-serve-security.zh-CN.md#内置第三方-oauth-登录github--oidc--钉钉)。
 
 ```json
 {

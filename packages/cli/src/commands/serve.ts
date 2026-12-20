@@ -315,6 +315,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Start the daemon and Managed Agent with shared WebShell and embedded storage; downloads the server on first use and requires Java 21.',
       })
+      .option('managed-only', {
+        type: 'boolean',
+        default: false,
+        description:
+          'Run Managed Local mode without starting the legacy Node Local Daemon (requires --managed). Exposes only the lightweight Managed Web gateway, WebShell, and local diagnostics.',
+      })
       .option('managed-data-dir', {
         type: 'string',
         requiresArg: true,
@@ -452,7 +458,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       .option('oauth-config', {
         type: 'string',
         description:
-          'Path to a JSON config file for built-in remote OAuth login (GitHub / OIDC). Overrides QWEN_SERVE_OAUTH_CONFIG and operator serve.oauth settings.',
+          'Path to a JSON config file for built-in remote OAuth login (GitHub / OIDC / DingTalk). Overrides QWEN_SERVE_OAUTH_CONFIG and operator serve.oauth settings.',
       })
       .option('experimental-lsp', {
         type: 'boolean',
@@ -941,6 +947,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           validateManagedWebFlags(process.argv.slice(serveIndex + 1));
         if (
           argv.managed ||
+          argv['managed-only'] ||
           argv.profile !== 'default' ||
           !argv.web ||
           argv.workspace !== undefined ||
@@ -1004,6 +1011,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         );
         process.exit(1);
       }
+    }
+    if (argv['managed-only']) {
+      writeStderrLine('qwen serve: --managed-only requires --managed.');
+      process.exit(1);
     }
     if (argv['managed-data-dir'] !== undefined) {
       writeStderrLine('qwen serve: --managed-data-dir requires --managed.');

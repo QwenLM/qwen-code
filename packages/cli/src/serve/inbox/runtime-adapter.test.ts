@@ -5,8 +5,13 @@
  */
 
 import { rm } from 'node:fs/promises';
-import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  SESSION_MODEL_PERSIST_DEFAULT_META_KEY,
+  type SessionPrInfo,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import { describe, expect, it, vi } from 'vitest';
+import { PrRepairModelRouter } from '../server/pr-repair-model-router.js';
+import { DEFAULT_AUTOFIX_PR_REPAIR_CONFIG } from '../server/pr-watch-config.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
   createWorkspaceGenerationGuard,
@@ -560,5 +565,93 @@ describe('createInboxRuntimeExecutorDeps', () => {
     } finally {
       await rm(f.base, { recursive: true, force: true });
     }
+  });
+
+  it('switches session model transiently with persistDefault: false, supports cold-restore handoff, and applies configured repair pool', async () => {
+    const setSessionModel = vi.fn(async () => ({}));
+    const rt = mkRt({ sessions: [mkSum({ sessionId: 's1' })] });
+    (
+      rt.bridge as unknown as { setSessionModel: typeof setSessionModel }
+    ).setSessionModel = setSessionModel;
+
+    const deps = mkD(rt);
+    // Unconfigured default repair pool is a pure no-op.
+    eq(await deps.applyDefaultRepairModel!(rt, 's1'), { ok: true });
+    expect(setSessionModel).not.toHaveBeenCalled();
+
+    // Explicit model switch sets persistDefault: false under shared lock.
+    eq(await deps.setSessionModel!(rt, 's1', 'deepseek-flash(ch-a)'), {
+      ok: true,
+    });
+    expect(setSessionModel).toHaveBeenCalledWith(
+      's1',
+      {
+        sessionId: 's1',
+        modelId: 'deepseek-flash(ch-a)',
+        _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false },
+      },
+      undefined,
+    );
+
+    // Cold session restored by setSessionModel hands off allowUnknownActiveWork to dispatchPrompt.
+    const sessions: Array<ReturnType<typeof mkSum>> = [];
+    const coldSetModel = vi.fn(async () => ({}));
+    const coldRt = mkRt({ sessions });
+    (
+      coldRt.bridge as unknown as { setSessionModel: typeof coldSetModel }
+    ).setSessionModel = coldSetModel;
+    let live = false;
+    const restoreSession = vi.fn(async () => {
+      live = true;
+      sessions.push(mkSum({ sessionId: 'cold-m', activeWorkState: 'unknown' }));
+    });
+    const coldDeps = mkD(coldRt, {
+      workspaceRegistry: mkReg(coldRt, {
+        resolveLiveSessionOwner: vi.fn(() =>
+          live
+            ? { kind: 'found' as const, runtime: coldRt }
+            : { kind: 'not_found' as const },
+        ),
+      }),
+      isColdSessionActive: async (_r, sid) => sid === 'cold-m',
+      restoreSession,
+    });
+    eq(
+      await coldDeps.setSessionModel!(coldRt, 'cold-m', 'deepseek-flash(ch-a)'),
+      {
+        ok: true,
+      },
+    );
+    eq(
+      await coldDeps.dispatchPrompt(coldRt, 'cold-m', 'fix CI', 'inbox:cold-m'),
+      {
+        ok: true,
+      },
+    );
+    expect(restoreSession).toHaveBeenCalledTimes(1);
+    expect(coldSetModel).toHaveBeenCalledTimes(1);
+    expect(coldRt.bridge.sendPrompt).toHaveBeenCalledTimes(1);
+
+    // Configured repairModelRouter fails over on 429 inside applyDefaultRepairModel.
+    const poolSetModel = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error('429'), { status: 429 }))
+      .mockResolvedValueOnce({});
+    const poolRt = mkRt({ sessions: [mkSum({ sessionId: 's2' })] });
+    (
+      poolRt.bridge as unknown as { setSessionModel: typeof poolSetModel }
+    ).setSessionModel = poolSetModel;
+    const router = new PrRepairModelRouter({
+      ...DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
+      modelServiceId: 'deepseek-flash(ch-a)',
+      fallbackModelServiceIds: ['deepseek-flash(ch-b)'],
+    });
+    const poolDeps = mkD(poolRt, { repairModelRouter: router });
+    eq(await poolDeps.applyDefaultRepairModel!(poolRt, 's2'), { ok: true });
+    expect(poolSetModel).toHaveBeenCalledTimes(2);
+    expect(poolSetModel.mock.calls[1]?.[1]).toMatchObject({
+      modelId: 'deepseek-flash(ch-b)',
+      _meta: { [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false },
+    });
   });
 });

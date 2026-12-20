@@ -14,6 +14,8 @@ import type {
   DaemonSessionPrMergeMethod,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrVerificationReason,
+  DaemonSessionPrVerificationStatus,
 } from './session-pr-types.js';
 
 export const WORKSPACE_GITHUB_PR_DECISION_CAPABILITY =
@@ -66,6 +68,21 @@ export interface DaemonGitHubPrRecentComment {
   url?: string;
 }
 
+export interface DaemonGitHubPrVerification {
+  status: DaemonSessionPrVerificationStatus;
+  reason?: DaemonSessionPrVerificationReason;
+  headSha?: string;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
+  assertionsTotal?: number;
+  updatedAt: string;
+  commentId?: string;
+  isStale: boolean;
+  url?: string;
+  body?: string;
+  bodyTruncated?: boolean;
+}
+
 export interface DaemonGitHubPrDecision {
   viewerPermission: DaemonGitHubRepoPermission;
   viewerLogin?: string;
@@ -102,6 +119,7 @@ export interface DaemonGitHubPrDecision {
   unresolvedReviewThreadsTruncated?: boolean;
   bodyExcerpt?: string;
   bodyTruncated?: boolean;
+  verification?: DaemonGitHubPrVerification;
   recentComments: DaemonGitHubPrRecentComment[];
 }
 
@@ -143,6 +161,30 @@ const REVIEW_DECISIONS = new Set([
   'changes_requested',
   'review_required',
 ]);
+const VERIFICATION_STATUSES = new Set([
+  'running',
+  'passed',
+  'passed_with_findings',
+  'failed',
+  'inconclusive',
+  'incomplete',
+]);
+const VERIFICATION_REASONS = new Set([
+  'merge_ready',
+  'findings',
+  'blocked',
+  'flaky',
+  'build_failed',
+  'cancelled',
+  'timeout',
+  'infra_error',
+  'skipped',
+  'unavailable',
+  'inconclusive',
+]);
+const MAX_VERIFICATION_ASSERTIONS = 100_000;
+const VERIFICATION_HEAD_SHA_PATTERN = /^[0-9a-f]{7,64}$/i;
+const MAX_VERIFICATION_COMMENT_ID_LENGTH = 256;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -259,6 +301,63 @@ function isBlockingReview(
   );
 }
 
+function isVerificationAssertionCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_VERIFICATION_ASSERTIONS
+  );
+}
+
+function isDaemonGitHubPrVerification(
+  value: unknown,
+): value is DaemonGitHubPrVerification {
+  if (!isRecord(value)) return false;
+  if (!isStringInSet(value['status'], VERIFICATION_STATUSES)) return false;
+  if (
+    value['reason'] !== undefined &&
+    !isStringInSet(value['reason'], VERIFICATION_REASONS)
+  ) {
+    return false;
+  }
+  if (
+    value['headSha'] !== undefined &&
+    (typeof value['headSha'] !== 'string' ||
+      !VERIFICATION_HEAD_SHA_PATTERN.test(value['headSha']))
+  ) {
+    return false;
+  }
+  const passed = value['assertionsPassed'];
+  const failed = value['assertionsFailed'];
+  const total = value['assertionsTotal'];
+  if (passed !== undefined || failed !== undefined || total !== undefined) {
+    if (
+      !isVerificationAssertionCount(passed) ||
+      !isVerificationAssertionCount(failed) ||
+      !isVerificationAssertionCount(total) ||
+      passed + failed !== total
+    ) {
+      return false;
+    }
+  }
+  if (typeof value['updatedAt'] !== 'string') return false;
+  if (
+    value['commentId'] !== undefined &&
+    (typeof value['commentId'] !== 'string' ||
+      value['commentId'].length === 0 ||
+      value['commentId'].length > MAX_VERIFICATION_COMMENT_ID_LENGTH)
+  ) {
+    return false;
+  }
+  return (
+    typeof value['isStale'] === 'boolean' &&
+    isOptionalString(value['url']) &&
+    isOptionalString(value['body']) &&
+    isOptionalBoolean(value['bodyTruncated'])
+  );
+}
+
 function isDaemonGitHubPrDecision(
   value: unknown,
 ): value is DaemonGitHubPrDecision {
@@ -341,6 +440,8 @@ function isDaemonGitHubPrDecision(
     !isOptionalBoolean(value['unresolvedReviewThreadsTruncated']) ||
     !isOptionalString(value['bodyExcerpt']) ||
     !isOptionalBoolean(value['bodyTruncated']) ||
+    (value['verification'] !== undefined &&
+      !isDaemonGitHubPrVerification(value['verification'])) ||
     !Array.isArray(recentComments) ||
     !recentComments.every(isDaemonGitHubPrRecentComment)
   ) {

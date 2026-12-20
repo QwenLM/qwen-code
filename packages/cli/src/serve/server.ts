@@ -167,6 +167,7 @@ import {
 } from './inbox/runtime-adapter.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
+import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
 import { registerWorkspaceSubscriptionRoutes } from './routes/workspace-subscription.js';
@@ -818,7 +819,6 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   ) => Promise<void>;
   /** Monotonic invalidation version bumped on daemon-wide settings/env changes. */
   getVoiceCacheVersion?: () => number;
-  updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
   /**
    * Test/embed override for the native directory picker probe. Production
@@ -894,6 +894,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   autofixFleet?: AutofixConcurrencyGate;
   readWatchEvidence?: ReadWatchEvidence;
   getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
+  repairModelRouter?: PrRepairModelRouter;
   getPrWatchDiagnostics?: () =>
     | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
     | Promise<
@@ -2925,6 +2926,18 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
+  if (webShellDir && !hostedHarness) {
+    const previewBridgeHandle = mountLazyRoutes(app, {
+      match: (req) =>
+        /^\/api\/preview-bridge\/sessions(?:\/[^/]+)?\/?$/i.test(req.path),
+      register: async (r) =>
+        (await import('./preview-bridge.js')).mountPreviewBridge(r, {
+          getDaemonPort: getPort,
+        }),
+    });
+    (app.locals as { stopPreviewBridge?: () => void }).stopPreviewBridge =
+      previewBridgeHandle.stopSync;
+  }
   // Ahead of the Hosted routes: they answer before anything mounted below, and
   // a Hosted turn takes its trace parent from this request span.
   app.use(
@@ -3184,6 +3197,9 @@ export function createServeApp(
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
         auditFilePath: resolveInboxAuditFilePath(workspaceRegistry, opts.port),
+        ...(deps.repairModelRouter
+          ? { repairModelRouter: deps.repairModelRouter }
+          : {}),
       }),
     });
   }
@@ -3795,8 +3811,8 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSetting,
-      syncImageModel: (scope) =>
-        syncModelProvidersRuntime('POST /workspace/settings imageModel', scope),
+      syncAuxModel: (scope, key, routeLabel) =>
+        syncModelProvidersRuntime(`${routeLabel} ${key}`, scope),
       updateSessionWorkflow: (enabled) =>
         primaryBridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
@@ -3969,12 +3985,15 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSettings: deps.persistSettings,
-      updateModelContextWindow: deps.updateModelContextWindow,
+      allowPrivateAuthBaseUrl: opts.allowPrivateAuthBaseUrl === true,
       broadcastSettingsChanged,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
-      syncModelProvidersRuntime: (writeScope, method) =>
-        syncModelProvidersRuntime(`${method} /workspace/models`, writeScope),
+      syncModelProvidersRuntime: (writeScope, method, route) =>
+        syncModelProvidersRuntime(
+          route ?? `${method} /workspace/models`,
+          writeScope,
+        ),
     });
   }
 
@@ -4114,6 +4133,9 @@ export function createServeApp(
     sendBridgeError,
     daemonLog,
     promptDeadlineMs: opts.promptDeadlineMs,
+    ...(deps.repairModelRouter
+      ? { repairModelRouter: deps.repairModelRouter }
+      : {}),
   });
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
     sessionArtifactsPersistenceAvailable:
@@ -4292,6 +4314,7 @@ export function createServeApp(
     conversationRuntimeActivity,
   });
   registerWorkspaceLifecycleRoutes(app, {
+    workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
     workspace: primaryWorkspace,
     mutate,
@@ -5183,6 +5206,7 @@ export function createServeApp(
       };
       const locals = app.locals as {
         stopMcpAppSandbox?: () => void;
+        stopPreviewBridge?: () => void;
         stopScheduledTaskKeepalive?: () => void;
         stopWorkspaceGitState?: () => void;
         stopExtensionGenerationReconciler?: () => void;
@@ -5190,6 +5214,7 @@ export function createServeApp(
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
+      stopAppResource(locals.stopPreviewBridge);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);

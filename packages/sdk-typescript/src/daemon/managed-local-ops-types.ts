@@ -49,12 +49,54 @@ export interface ManagedLocalOpsWorkerItem {
   startedAt?: string;
 }
 
+export interface ManagedLocalOpsControlPlaneJvm {
+  uptimeMs: number;
+  heapUsedBytes: number;
+  heapCommittedBytes: number;
+  heapMaxBytes: number | null;
+  nonHeapUsedBytes: number;
+  liveThreads: number;
+  gcCount: number;
+  gcTimeMs: number;
+}
+
+export interface ManagedLocalOpsControlPlaneDataSource {
+  active: number;
+  idle: number;
+  maxActive: number;
+  waitThreads: number;
+  connectErrors: number;
+}
+
+export interface ManagedLocalOpsControlPlane {
+  capturedAt?: string;
+  sessions?: {
+    active: number;
+    harnessPlaced: number;
+  };
+  turns?: {
+    active: number;
+    actionParked: number;
+    recoveryBlocked: number;
+  };
+  pendingActions?: number;
+  recoveryBlockedHeads?: number;
+  claimBacklog?: {
+    count: number;
+    oldestAgeMs: number;
+  };
+  workloadUnavailable?: boolean;
+  jvm?: ManagedLocalOpsControlPlaneJvm;
+  dataSource?: ManagedLocalOpsControlPlaneDataSource;
+}
+
 export interface ManagedLocalOpsStatusResponse {
   schemaVersion: 1;
   generatedAt: string;
   overallStatus: 'ok' | 'degraded' | 'error';
   dataDirectory: string | null;
   runtime?: ManagedLocalOpsRuntimeConfig;
+  controlPlane?: ManagedLocalOpsControlPlane;
   java: {
     status: 'up' | 'down' | 'degraded' | 'unreachable';
     ready: boolean;

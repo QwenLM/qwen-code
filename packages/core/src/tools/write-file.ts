@@ -78,6 +78,8 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   buildWorkspaceArtifactCandidate,
   formatRecordArtifactReminder,
+  RECORD_AS_ARTIFACT_DESCRIPTION,
+  WRITE_FILE_ARTIFACT_DESCRIPTION,
 } from './artifact/workspace-auto-record.js';
 import { backgroundFixHolding } from './autofix-pr-grants.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
@@ -108,14 +110,7 @@ export interface WriteFileToolParams {
    */
   ai_proposed_content?: string;
 
-  /**
-   * When false, skip the automatic session-artifact registration that
-   * write_file otherwise does for artifact-like files (html, pdf, images,
-   * csv, markdown, json, python, and sql).
-   * Use this for intermediate files that will be deleted, such as HTML
-   * written only to print a PDF. An artifact the session already has for
-   * this path is still refreshed.
-   */
+  /** Override extension-based artifact creation. Existing entries still refresh. */
   record_as_artifact?: boolean;
 }
 
@@ -733,6 +728,11 @@ class WriteFileToolInvocation extends BaseToolInvocation<
       }
       const artifact = buildWorkspaceArtifactCandidate(this.config, file_path, {
         recordAsArtifact: this.params.record_as_artifact,
+        onOutsideWorkspace: () => {
+          llmSuccessMessageParts.push(
+            'This file was not registered as a session artifact because it is outside the current workspace. If a session artifact is needed, write the intended output inside the current workspace.',
+          );
+        },
         sizeBytes: postWriteSizeBytes,
       });
       if (artifact && !artifact.updateOnly) {
@@ -824,9 +824,6 @@ class WriteFileToolInvocation extends BaseToolInvocation<
   }
 }
 
-export const WRITE_FILE_ARTIFACT_DESCRIPTION =
-  'Artifact-like files such as HTML, PDF, images, notebooks, office documents, CSV, Markdown, JSON, SQL, and Python files are automatically registered as session artifacts. Set record_as_artifact=false for intermediates, such as HTML written only to print a PDF: that does not create an artifact, but one the session already has for the path is still refreshed. Files under .qwen/tmp/ are not registered. Delete intermediates when done.';
-
 /**
  * Implementation of the WriteFile tool logic
  */
@@ -859,8 +856,7 @@ The user has the ability to modify \`content\`. If modified, this will be stated
             type: 'string',
           },
           record_as_artifact: {
-            description:
-              'Set false to skip creating a session artifact. An artifact the session already has for this path is still refreshed. Defaults to true for artifact-like extensions.',
+            description: RECORD_AS_ARTIFACT_DESCRIPTION,
             type: 'boolean',
           },
         },
