@@ -107,9 +107,10 @@ describe('bundled SKILL.md files', () => {
   // Measure before runtime trimming: bundled and single-line descriptions
   // survive it verbatim. Shorten frontmatter before raising either budget.
   it('fits both model-invocable catalogs in the startup listing', () => {
+    const manager = new SkillManager(makeFakeConfig());
     const entries: AvailableSkillEntry[] = [];
     for (const [level, dir, budget] of [
-      ['bundled', bundledDir, 3_550],
+      ['bundled', bundledDir, 2_900],
       ['project', projectDir, 4_440],
     ] as const) {
       const catalog: AvailableSkillEntry[] = [];
@@ -120,7 +121,12 @@ describe('bundled SKILL.md files', () => {
         const file = path.join(dir, name, 'SKILL.md');
         if (!fs.existsSync(file)) continue;
         const cfg = parseSkillContent(fs.readFileSync(file, 'utf8'), file);
-        if (cfg.disableModelInvocation) continue;
+        if (
+          cfg.disableModelInvocation ||
+          !manager.isSkillActive({ ...cfg, level })
+        ) {
+          continue;
+        }
         catalog.push({
           name: cfg.name,
           description: cfg.description,

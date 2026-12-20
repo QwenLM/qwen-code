@@ -24,6 +24,7 @@ describe('bundled autofix-ci skill', () => {
     // skill body; SkillManager gates listing on session activation.
     expect(config.disableModelInvocation).toBeFalsy();
     expect(config.description.length).toBeGreaterThan(20);
+    expect(config.description.length).toBeLessThanOrEqual(160);
     // Only read-only helpers are pre-granted; mutating helpers and cron_create
     // stay governed by normal approval / gate confirmation (pre-granting bare
     // cron_create would cause assertGateApproved to reject gated --watch tasks).

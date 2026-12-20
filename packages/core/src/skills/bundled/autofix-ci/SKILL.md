@@ -1,6 +1,6 @@
 ---
 name: autofix-ci
-description: Guard a repository branch's CI, filter infra/superseded noise, verify local reproduction in an isolated worktree, and submit a controlled Draft fix or revert PR. Usage - /autofix-ci [--once] [--watch] [--triage-only] [--branch <name>] [--every <minutes>] | status | stop.
+description: Guard branch CI, filter noise, verify fixes in an isolated worktree, and open a Draft fix or revert PR.
 argument-hint: '[--once] [--watch] [--triage-only] [--branch <name>] [--every <minutes>] | status | stop'
 allowedTools:
   - read_file(/.qwen/tmp/autofix-ci-*)
