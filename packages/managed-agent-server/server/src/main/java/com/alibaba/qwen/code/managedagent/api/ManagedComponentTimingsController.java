@@ -4,6 +4,7 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.SessionComponentTimingCollector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellComponentTimingSlowCall;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellComponentTimingTurn;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionComponentTimings;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
@@ -85,10 +86,11 @@ public class ManagedComponentTimingsController {
         }
         SessionComponentTimingCollector.Snapshot snapshot =
                 collector.snapshot(tenantId, sessionId);
+        boolean exposeTraceId = properties.getDiagnostics().isExposeTraceId();
         List<WebShellComponentTimingTurn> recentTurns = recentTurns(
                 tenantId,
                 sessionId,
-                properties.getDiagnostics().isExposeTraceId(),
+                exposeTraceId,
                 properties.getTelemetry().getTraceUrlTemplate());
         String availability = snapshot.recorded() ? "available" : "not_recorded";
         return ResponseEntity.ok()
@@ -102,8 +104,32 @@ public class ManagedComponentTimingsController {
                         snapshot.updatedAt(),
                         snapshot.truncated(),
                         snapshot.groups(),
-                        snapshot.slowCalls(),
+                        redactSlowCallTraceIds(snapshot.slowCalls(), exposeTraceId),
                         recentTurns));
+    }
+
+    private static List<WebShellComponentTimingSlowCall> redactSlowCallTraceIds(
+            List<WebShellComponentTimingSlowCall> slowCalls,
+            boolean exposeTraceId) {
+        if (exposeTraceId || slowCalls.isEmpty()) {
+            return slowCalls;
+        }
+        List<WebShellComponentTimingSlowCall> redacted = new ArrayList<>(slowCalls.size());
+        for (WebShellComponentTimingSlowCall call : slowCalls) {
+            redacted.add(call.traceId() == null
+                    ? call
+                    : new WebShellComponentTimingSlowCall(
+                            call.spanName(),
+                            call.groupId(),
+                            call.route(),
+                            call.startedAt(),
+                            call.durationMs(),
+                            call.outcome(),
+                            null,
+                            call.turnId(),
+                            call.phasesMs()));
+        }
+        return List.copyOf(redacted);
     }
 
     private List<WebShellComponentTimingTurn> recentTurns(
