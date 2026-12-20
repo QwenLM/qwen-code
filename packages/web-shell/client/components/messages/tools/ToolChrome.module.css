@@ -374,6 +374,16 @@
   font-weight: 400;
 }
 
+.liveCommands {
+  container-type: inline-size;
+  flex: 1;
+}
+
+.chatSummaryIcon:has([data-slot='spinner']) {
+  align-self: flex-start;
+  margin-top: calc(var(--web-shell-text-sm, 13px) * 0.75 - 7px);
+}
+
 .chatSummaryInline {
   display: inline-flex;
   align-items: center;

@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { followupRecapMessages } from './followup-recap-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW } from './components/remote-access-approval-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
 import { DAEMON_CLEANUP_MESSAGES_ZH_TW } from './components/dialogs/daemon-cleanup-messages.js';
 import { FONT_SCALE_MESSAGES_ZH_TW } from './typography/font-scale-messages.js';
@@ -2923,6 +2924,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.removeWorkspaceVoiceSessions': (v) => `語音會話：${v?.count ?? 0}`,
   'sidebar.noSessions': '暫無會話',
   'sidebar.untitledSession': '未命名會話',
+  'user.sentFrom': (v) => `來自 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentTo': (v) => `發給 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `父會話 · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `父會話 · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': '真人轉發',
   'sidebar.projectFallback': '工作區',
   'sidebar.sessionsOverview': '會話總覽',
   'sidebar.splitView': '分屏',
@@ -7751,6 +7758,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...DAEMON_OPS_MESSAGES_ZH_TW,
   ...LOCAL_WORKSPACE_MANAGED_IMPORT_MESSAGES_ZH_TW,
   ...OAUTH_SESSION_MESSAGES_ZH_TW,
+  ...REMOTE_ACCESS_APPROVAL_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S1_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S2_MESSAGES_ZH_TW,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH_TW,
