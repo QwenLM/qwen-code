@@ -4575,6 +4575,8 @@ export class Session implements SessionContext {
       this.settings.merged.modelProviders,
       this.settings.merged.providerProtocol ?? {},
     );
+    this.config.setFastModel?.(this.settings.merged.fastModel);
+    this.config.setCompactionModel?.(this.settings.merged.compactionModel);
     await this.config.setImageModel(this.settings.merged.imageModel);
   }
 
@@ -12719,7 +12721,7 @@ export class Session implements SessionContext {
             );
             return;
           }
-          // A send that throws never reaches either loop's recording site, so
+          // A send that throws never reaches the loop's recording site, so
           // write the admitted turn's unmarked record here (idempotent).
           recordNotificationTurn(false);
           if (ac.signal.aborted) {
