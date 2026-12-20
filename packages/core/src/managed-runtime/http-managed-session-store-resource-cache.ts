@@ -44,7 +44,10 @@ export class VerifiedResourceCache {
       this.totalBytes -= existing.bytes.byteLength;
       this.entries.delete(ref.resourceId);
     }
-    const copy = Buffer.from(bytes);
+    // Unpooled: a pooled copy would keep its whole shared slab (64 KiB on
+    // Node 24) alive for as long as the entry stays cached.
+    const copy = Buffer.allocUnsafeSlow(bytes.byteLength);
+    copy.set(bytes);
     while (
       this.entries.size >= MAX_CACHED_RESOURCES ||
       (this.entries.size > 0 &&
