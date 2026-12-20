@@ -221,6 +221,31 @@ class ManagedLocalConfigurationTest {
     }
 
     @Test
+    void refusesUnresolvedSpringPlaceholdersBeforeBindingTheMySqlUrl() throws Exception {
+        Path directory = temporary.toRealPath();
+        String workspaceId = DigestUtils.sha256Hex(directory.resolve("legacy").toString()).substring(0, 16);
+        new ApplicationContextRunner()
+                .withInitializer(new ConfigDataApplicationContextInitializer())
+                .withConfiguration(AutoConfigurations.of(DataSourceAutoConfiguration.class, FlywayAutoConfiguration.class))
+                .withUserConfiguration(ProfileConfiguration.class)
+                .withPropertyValues("spring.profiles.active=managed-local",
+                        "QWEN_MANAGED_AGENT_LOCAL_DATA_DIRECTORY=" + directory,
+                        "QWEN_MANAGED_AGENT_WORKSPACE_ID=" + workspaceId,
+                        "spring.datasource.username=qwen_user",
+                        "spring.datasource.password=secret",
+                        "spring.datasource.url=jdbc:mysql://127.0.0.1:3306/${DB_CATALOG}",
+                        "DB_CATALOG=alpha")
+                .run(context -> {
+                    assertThat(context).hasFailed();
+                    assertThat(context.getStartupFailure())
+                            .hasRootCauseInstanceOf(IllegalStateException.class)
+                            .hasRootCauseMessage(
+                                    "Managed local MySQL URL cannot contain unresolved Spring placeholders");
+                });
+        assertThat(Files.exists(directory.resolve("database"))).isFalse();
+    }
+
+    @Test
     void refusesEveryDeniedConnectorParameterSharedWithTheLauncher() throws Exception {
         Path directory = temporary.toRealPath();
         Set<String> shared;
@@ -333,6 +358,7 @@ class ManagedLocalConfigurationTest {
                 "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?%64bname=other",
                 "jdbc:mysql://127.0.0.1/qwen_managed_agent?port=3307",
                 "jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?dnsSrv=true",
+                "jdbc:mysql://127.0.0.1:3306/${DB_CATALOG}",
                 "jdbc:mysql://127.0.0.1:3306/alpha+beta",
                 "jdbc:mysql://127.0.0.1:3306/qwen%2Fother",
                 "jdbc:mysql://127.0.0.1:3306/qwen%00null",

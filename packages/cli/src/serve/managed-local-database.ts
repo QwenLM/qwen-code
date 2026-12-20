@@ -171,6 +171,11 @@ export function validateAndFormatMySqlJdbcUrl(rawUrl: string): {
       );
     }
   }
+  if (rawUrl.includes('${')) {
+    throw new Error(
+      "Managed local MySQL URL cannot contain unresolved Spring placeholders ('${...}').",
+    );
+  }
   const prefix = MYSQL_URL_PREFIXES.find((candidate) =>
     rawUrl.startsWith(candidate),
   );

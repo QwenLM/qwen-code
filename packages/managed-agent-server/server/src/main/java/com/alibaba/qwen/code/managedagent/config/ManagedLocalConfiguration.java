@@ -7,7 +7,10 @@ import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.PropertySource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -91,6 +94,7 @@ public class ManagedLocalConfiguration {
         String url = source.getUrl();
         boolean mysql = isMySqlUrlPrefix(url);
         if (mysql) {
+            rejectUnresolvedSpringPlaceholders(environment);
             validateMySqlUrl(url);
             if (StringUtils.isNotBlank(source.getDriverClassName())
                     && !MYSQL_DRIVER.equals(source.getDriverClassName())) {
@@ -179,6 +183,44 @@ public class ManagedLocalConfiguration {
         return url != null && MYSQL_URL_PREFIXES.stream().anyMatch(url::startsWith);
     }
 
+    private static void rejectUnresolvedSpringPlaceholders(Environment environment) {
+        if (!(environment instanceof ConfigurableEnvironment configurable)) {
+            return;
+        }
+        for (PropertySource<?> propertySource : configurable.getPropertySources()) {
+            if (!(propertySource instanceof EnumerablePropertySource<?> enumerable)) {
+                continue;
+            }
+            boolean matched = false;
+            for (String name : enumerable.getPropertyNames()) {
+                if (!isSpringDataSourceUrlProperty(name)) {
+                    continue;
+                }
+                Object rawValue = enumerable.getProperty(name);
+                if (rawValue == null) {
+                    continue;
+                }
+                matched = true;
+                if (rawValue instanceof String value && value.contains("${")) {
+                    throw new IllegalStateException(
+                            "Managed local MySQL URL cannot contain unresolved Spring placeholders");
+                }
+            }
+            if (matched) {
+                return;
+            }
+        }
+    }
+
+    private static boolean isSpringDataSourceUrlProperty(String name) {
+        StringBuilder normalized = new StringBuilder(name.length());
+        for (int i = 0; i < name.length(); i++) {
+            char ch = name.charAt(i);
+            normalized.append(ch == '.' ? '_' : Character.toUpperCase(ch));
+        }
+        return "SPRING_DATASOURCE_URL".contentEquals(normalized);
+    }
+
     static void validateMySqlUrl(String url) {
         if (url == null || url.isEmpty()) {
             throw new IllegalStateException("Managed local MySQL URL must not be empty");
@@ -189,6 +231,10 @@ public class ManagedLocalConfiguration {
                 throw new IllegalStateException(
                         "Managed local MySQL URL cannot contain whitespace or control characters");
             }
+        }
+        if (url.contains("${")) {
+            throw new IllegalStateException(
+                    "Managed local MySQL URL cannot contain unresolved Spring placeholders");
         }
         String prefix = MYSQL_URL_PREFIXES.stream()
                 .filter(url::startsWith)

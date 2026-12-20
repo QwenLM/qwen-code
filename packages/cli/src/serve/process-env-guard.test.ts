@@ -608,7 +608,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'embedded daemons restore the ambient value only at last close (delete when unset), and releases the same ' +
         'refcount on startup failure — four accesses: read, stamp, restore-delete, restore-write. The inherit-drop ' +
         'for other profiles applies to the per-daemon base env copy, not process.env. ' +
-        'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup.',
+        'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup. ' +
+        'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload.',
       accesses: {
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,
@@ -626,7 +627,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_SERVE_NO_MCP_POOL': 1,
         'key:QWEN_SERVE_NO_PERSISTENT_REGISTRATION': 1,
         'key:VITEST_WORKER_ID': 1,
-        whole: 7,
+        whole: 8,
       },
     },
   ],

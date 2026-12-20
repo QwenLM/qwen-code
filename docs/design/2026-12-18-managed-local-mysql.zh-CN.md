@@ -97,7 +97,9 @@ Flyway 与 `ManagedSchema` 校验链。当前希望在 `qwen serve --managed` �
   胜出，解析器仍会返回该变量名；启动器在创建任何子进程前从自身环境中删除该
   变量以及 `QWEN_MANAGED_LOCAL_DB_*`、`SPRING_DATASOURCE_*`，使融合本地
   daemon、Java、Harness、Runtime worker 以及本地 ACP/Workspace shell 都不会
-  继承数据库凭据。
+  继承数据库凭据。daemon 也会在加载 env 文件后以及重载覆盖后对有效运行时
+  环境快照应用相同的键排除并清理重载后的进程环境，因此主目录或工作区的
+  `.env` 无法把已配置密码重新带入本地 ACP。
 - **禁止半配置静默回退 H2**：若提供了用户名或密码配置但未配置数据库 URL，在
   锁定或创建数据目录前直接报错，防止用户误以为连上了 MySQL 实际却写入了 H2。
 - **密码安全处理**：
@@ -149,6 +151,10 @@ CLI（`managed-local-database.ts`）与 Java（`ManagedLocalConfiguration.java`�
 - 两侧都拒绝 catalog 路径中裸写的 `+`：Connector/J 会把它解码为空格，字面加号
   必须写作 `%2B`；Java 测试用 Connector/J 自身的 `ConnectionUrl` 解析已接受的
   URL，并断言解析出的 host、port 与数据库名与校验目标一致。
+- 原始 URL 中的未解析 Spring 占位符（`${...}`）会在打开存储状态前被拒绝，
+  避免 Spring 环境绑定展开出与数据目录绑定目标不同的 catalog；Java profile
+  测试覆盖 Spring 环境到 DataSource 的绑定步骤，原始属性检查会拒绝获胜的
+  datasource 属性源中的此类占位符。
 - 两侧对 catalog 与查询参数名的 percent 解码都采用严格 UTF-8：畸形、过长、
   截断或代理项 UTF-8 字节序列一律拒绝而非替换，与 `decodeURIComponent` 保持一致。
 - `application-managed-local.yml` 移除硬编码的 `driver-class-name`，并把用户名
@@ -180,6 +186,8 @@ CLI（`managed-local-database.ts`）与 Java（`ManagedLocalConfiguration.java`�
   `databaseTarget`，均 fail-closed 拒绝启动并引导使用独立 `--managed-data-dir`。
   `databaseEngine` 与 `databaseTarget` 绑定会在 Java 启动前原子落盘；若绑定
   无法写入则启动失败，确保 MySQL 安装不会在没有持久绑定的情况下提供服务。
+  记录了 `databaseEngine: "mysql"` 却缺少非空 `databaseTarget` 的元数据会在
+  改写任何绑定前被拒绝，同时继续支持没有 engine 字段的旧 H2 元数据。
 - **H2 模式启动**：若 `storage-meta.json` 记录为 `databaseEngine: 'mysql'`，
   或元数据已损坏且不存在可确立归属的嵌入式 H2 数据库文件，均 fail-closed
   拒绝启动；既有 H2 文件继续保留升级前备份恢复路径。

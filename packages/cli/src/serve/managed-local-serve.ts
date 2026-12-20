@@ -870,6 +870,8 @@ export async function runManagedLocalServe(
             installSignalHandlers: false,
             preheatBridge: false,
             managedLocalWeb,
+            excludeChildEnvKey: (name) =>
+              isManagedLocalDatabaseEnvKey(name, database),
           },
         );
     frontDoor.server.once('close', () => {

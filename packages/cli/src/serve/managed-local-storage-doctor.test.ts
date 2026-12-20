@@ -946,6 +946,32 @@ describe.skipIf(process.platform === 'win32')(
       await expect(stat(path.join(directory, 'database'))).rejects.toThrow();
     });
 
+    it('refuses incomplete MySQL metadata before rewriting its missing databaseTarget', async () => {
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-incomplete-meta-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(directory, { mode: 0o700 });
+      await chmod(directory, 0o700);
+      const metaPath = path.join(directory, 'storage-meta.json');
+      const original = '{"schemaVersion":1,"databaseEngine":"mysql"}\n';
+      await writeFile(metaPath, original, { mode: 0o600 });
+
+      await expect(
+        prepareManagedLocalStorageForStartup(directory, {
+          cliVersion: '0.31.0',
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_a',
+        }),
+      ).rejects.toThrow(/without a databaseTarget/u);
+      expect(await readFile(metaPath, 'utf8')).toBe(original);
+      await expect(
+        prepareManagedLocalStorageForStartup(directory, {
+          cliVersion: '0.31.0',
+        }),
+      ).rejects.toThrow(/bound to MySQL/u);
+    });
+
     it('fails MySQL startup preparation when the durable binding cannot be written', async (ctx) => {
       if (process.getuid?.() === 0) {
         ctx.skip();

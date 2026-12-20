@@ -1071,10 +1071,13 @@ export async function prepareManagedLocalStorageForStartup(
         `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) is corrupt; inspect or choose a fresh --managed-data-dir before starting in MySQL mode.`,
       );
     }
+    if (meta?.databaseEngine === 'mysql' && !meta.databaseTarget?.trim()) {
+      throw new Error(
+        `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) records databaseEngine "mysql" without a databaseTarget; inspect or choose a fresh --managed-data-dir.`,
+      );
+    }
     if (
       meta?.databaseEngine === 'mysql' &&
-      meta.databaseTarget &&
-      options.databaseTarget &&
       meta.databaseTarget !== options.databaseTarget
     ) {
       throw new Error(

@@ -111,7 +111,10 @@ settings (`System` > `User` > `SystemDefaults`) > default embedded H2**.
   plus `QWEN_MANAGED_LOCAL_DB_*` and `SPRING_DATASOURCE_*` from the launcher's
   environment before spawning any child, so the fused local daemon, Java,
   Harness, Runtime workers, and local ACP/Workspace shells never inherit
-  database credentials.
+  database credentials. The daemon also applies the same key exclusion to
+  effective runtime environment snapshots after loading env files and after
+  reloading overrides and scrubs the reloaded process environment, so a home or
+  workspace `.env` cannot reintroduce a configured password into local ACP.
 - **No silent fallback to H2 on partial config**: Providing any username or
   password option/env/setting without a database URL fails fast before touching
   `<dataDir>`, preventing accidental writes into H2 when the operator intended
@@ -171,6 +174,11 @@ Both the CLI (`managed-local-database.ts`) and Java
   decodes it as a space while a literal plus is written `%2B`; the Java test
   suite parses accepted URLs with Connector/J's own `ConnectionUrl` and asserts
   the resolved host, port, and database match the validated target.
+- Raw URLs containing an unresolved Spring placeholder (`${...}`) are rejected
+  before storage state is opened, so Spring's environment binding cannot expand
+  a different catalog than the target bound to the data directory. A Java
+  profile test covers the Spring environment-to-DataSource binding step and the
+  raw-property check rejects such placeholders in the winning datasource source.
 - Percent-decoding in the catalog and query parameter names is strict UTF-8 on
   both sides: malformed, overlong, truncated, or surrogate UTF-8 byte sequences
   are rejected instead of being replaced, matching `decodeURIComponent`.
@@ -207,7 +215,10 @@ never containing credentials or query parameters):
   or if `storage-meta.json` records a different `databaseTarget`. The
   `databaseEngine` and `databaseTarget` binding is atomically persisted before
   Java starts, and startup fails if that binding cannot be written, so a MySQL
-  installation cannot serve without a durable binding.
+  installation cannot serve without a durable binding. Metadata recording
+  `databaseEngine: "mysql"` without a nonblank `databaseTarget` is rejected
+  before any binding is rewritten, while legacy H2 metadata without an engine
+  field remains supported.
 - Starting in **H2 mode** fails closed if `storage-meta.json` records
   `databaseEngine: 'mysql'`, or if the metadata is corrupt and no embedded H2
   database files exist to establish ownership; existing legacy H2 files keep

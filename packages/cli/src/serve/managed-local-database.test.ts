@@ -119,11 +119,19 @@ describe('managed-local MySQL database configuration', () => {
         'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?address=other:3306',
         'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?dnsSrv=true',
         'jdbc:mysql://127.0.0.1:3306/alpha+beta',
+        'jdbc:mysql://127.0.0.1:3306/${DB_CATALOG}',
+        'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?sessionVariables=${SQL_MODE}',
       ]) {
         expect(() => validateAndFormatMySqlJdbcUrl(badUrl)).toThrow(
-          /disallows query parameter|cannot contain a raw/u,
+          /disallows query parameter|cannot contain a raw|cannot contain unresolved Spring placeholders/u,
         );
       }
+      expect(
+        validateAndFormatMySqlJdbcUrl('jdbc:mysql://127.0.0.1:3306/alpha$beta'),
+      ).toEqual({
+        url: 'jdbc:mysql://127.0.0.1:3306/alpha$beta',
+        displayTarget: 'mysql://127.0.0.1:3306/alpha$beta',
+      });
     });
 
     it.each([
