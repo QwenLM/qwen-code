@@ -10,6 +10,7 @@ import {
   sanitizeControlChars,
   truncateText,
 } from './toolFormatting';
+import { formatLiveElapsed } from './tools/toolDisplay';
 import styles from './LiveCommandSummary.module.css';
 
 export function liveCommands(tools: ACPToolCall[]) {
@@ -49,9 +50,14 @@ function describeCommand(tool: ACPToolCall) {
     }
   }
   // Never echo arbitrary arguments, inline scripts, assignments or URL credentials.
-  const prefix = command
-    .slice(0, 256)
-    .replace(/^[ \t]*(?:[A-Za-z_]\w*=[\w./:-]+[ \t]+)*/, '');
+  const head = command.slice(0, 256).replace(/^[ \t]+/, '');
+  const raw = command.length > 256 ? head.replace(/[^ \t;&|\r\n]+$/, '') : head;
+  const prefix = raw
+    .replace(/^cd[ \t]+[\w./-]+[ \t]*&&[ \t]*/, '')
+    .replace(/^(?:[A-Za-z_]\w*=[\w./:-]+[ \t]+)+/, '')
+    .replace(/^timeout[ \t]+\d+[smhd]?[ \t]+/, '')
+    .replace(/^corepack[ \t]+(?=(?:pnpm|yarn)[ \t])/, '')
+    .replace(/^npx[ \t]+(?=(?:vitest|tsc)(?:[ \t]|$))/, '');
   const [program, action, script] = prefix
     .split(/[;&|\r\n]/, 1)[0]
     .split(/[ \t]+/, 3);
@@ -65,7 +71,28 @@ function describeCommand(tool: ACPToolCall) {
     program === 'git' &&
     /^(status|diff|log|show|fetch|pull|push|commit)$/.test(action)
   ) {
-    return { core: `git ${action}` };
+    const pair =
+      command.length <= 256 &&
+      /^git[ \t]+[\w-]+(?:[ \t]+[\w./-]+)*[ \t]*&&[ \t]*git[ \t]+[\w-]+(?:[ \t]+[\w./-]+)*[ \t]*$/.test(
+        prefix,
+      );
+    return { core: `git ${action}${pair ? ' +1' : ''}` };
+  }
+  if (
+    program === 'gh' &&
+    action === 'pr' &&
+    /^(checks|view|list)$/.test(script)
+  ) {
+    return { core: `gh pr ${script}` };
+  }
+  if (program === 'vitest' && action === 'run') return { core: 'vitest run' };
+  if (program === 'mvn' && action === 'test') return { core: 'mvn test' };
+  if (
+    /^(cd|timeout|corepack|npx)$/.test(program) ||
+    (prefix !== raw &&
+      !/^(tsc|vitest|node|python3|mvn|git|gh|npm|pnpm|yarn)$/.test(program))
+  ) {
+    return { core: 'Shell' };
   }
   return { core: /^[a-zA-Z][\w.-]{0,31}$/.test(program) ? program : 'Shell' };
 }
@@ -97,12 +124,18 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
             ? Math.max(0, (now - start) / 1000)
             : undefined;
         return (
-          <span className={styles.row} key={tool.callId}>
+          <span
+            className={styles.row}
+            key={tool.callId}
+            data-waiting={seconds !== undefined || undefined}
+          >
             <span className={styles.label}>
-              {t(
-                seconds === undefined
-                  ? 'runningCommands.live.running'
-                  : 'runningCommands.live.waiting',
+              {seconds === undefined ? (
+                <span className="sr-only">
+                  {t('runningCommands.live.running')}
+                </span>
+              ) : (
+                t('runningCommands.live.waiting')
               )}
               {formattedDescription && (
                 <bdi className={styles.description}>{formattedDescription}</bdi>
@@ -115,7 +148,9 @@ export function LiveCommandSummary({ tools }: { tools: ACPToolCall[] }) {
             </span>
             {elapsed !== undefined && (
               <time dir="ltr" dateTime={`PT${Math.floor(elapsed)}S`}>
-                {clock(Math.floor(elapsed))}
+                {elapsed < 1
+                  ? '0s'
+                  : formatLiveElapsed(Math.floor(elapsed) * 1000)}
               </time>
             )}
             {showSecondaryRow && (
