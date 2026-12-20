@@ -11500,6 +11500,12 @@ async function runQwenServeImpl(
                 ...(deps.managedLocalWeb.dataDirectory
                   ? { dataDirectory: deps.managedLocalWeb.dataDirectory }
                   : {}),
+                ...(deps.managedLocalWeb.approvalMode !== undefined
+                  ? { approvalMode: deps.managedLocalWeb.approvalMode }
+                  : {}),
+                ...(deps.managedLocalWeb.managedOnly === true
+                  ? { managedOnly: true }
+                  : {}),
               }
             : undefined;
           discoveryTracker.publish({
