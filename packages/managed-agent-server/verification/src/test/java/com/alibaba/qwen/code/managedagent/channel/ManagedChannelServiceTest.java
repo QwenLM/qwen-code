@@ -188,6 +188,25 @@ class ManagedChannelServiceTest {
         verifyNoInteractions(credentials);
     }
 
+    @Test
+    void registerRequestBindsTheCredentialFromTheAdapterJsonBody()
+            throws Exception {
+        String body = "{\"platform\":\"github\",\"accountId\":\"octocat\","
+                + "\"accountGeneration\":1,\"actorId\":\"" + ACTOR + "\","
+                + "\"workspaceId\":\"" + WORKSPACE + "\",\"cwdRelative\":\".\","
+                + "\"policy\":{\"adapter\":\"github\","
+                + "\"senderPolicy\":\"allowlist\","
+                + "\"allowedSenders\":[\"octocat\"],"
+                + "\"dispatchMode\":\"followup\"},"
+                + "\"credential\":{\"token\":\"ghp_channel_token\","
+                + "\"host\":\"github.com\"}}";
+        RegisterChannelRequest request =
+                mapper.readValue(body, RegisterChannelRequest.class);
+        assertThat(request.credential()).isNotNull();
+        assertThat(request.credential().token()).isEqualTo("ghp_channel_token");
+        assertThat(request.credential().host()).isEqualTo("github.com");
+    }
+
     private static InboundEventRequest event(long generation, String eventId,
             String text) {
         return new InboundEventRequest(generation, eventId, 1,
