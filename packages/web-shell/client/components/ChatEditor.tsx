@@ -159,6 +159,7 @@ import {
 } from './composer/ComposerVoiceControls';
 import { useSimpleComposerPress } from './composer/useSimpleComposerPress';
 import type { ComposerIntegrations } from './composer/composer-integrations';
+import type { LiveVoiceButtonProps } from '../live/LiveVoiceButton';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
 import {
   ArrowDownIcon,
@@ -484,6 +485,7 @@ interface ChatEditorProps {
   atProviders?: readonly WebShellAtProvider[];
   composerTagIcons?: WebShellComposerTagIconMap;
   voiceTarget?: VoiceWorkspaceTarget;
+  liveSessionTarget?: LiveVoiceButtonProps['sessionTarget'];
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
@@ -2003,6 +2005,7 @@ export const ChatEditor = memo(
       atProviders,
       composerTagIcons,
       voiceTarget,
+      liveSessionTarget,
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
@@ -4647,6 +4650,7 @@ export const ChatEditor = memo(
                   voiceStatusRevision={voiceStatusRevision}
                   voicePortalContainer={voiceBridge.voicePortalContainer}
                   sessionKey={sessionId}
+                  liveSessionTarget={liveSessionTarget}
                   onCollapsedVoiceSend={core.submitText}
                   onCollapsedVoiceSendTranscript={
                     voiceBridge.onSendCollapsedVoiceTranscript

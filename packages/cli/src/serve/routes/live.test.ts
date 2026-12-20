@@ -117,6 +117,18 @@ afterEach(() => {
   for (const coordinator of coordinators.splice(0)) coordinator.dispose();
 });
 
+it('validates the project target and forwards it without starting a standalone call', async () => {
+  const { app, coordinator } = harness();
+  const start = vi
+    .spyOn(coordinator, 'requestStart')
+    .mockResolvedValue(coordinator.getStatus());
+  await request(app).post('/live/current').send({ sessionId: '' }).expect(400);
+  expect(start).not.toHaveBeenCalled();
+  const target = { workspaceId: 'project', sessionId: 'chat' };
+  await request(app).post('/live/current').send(target).expect(200);
+  expect(start).toHaveBeenCalledExactlyOnceWith('new', target);
+});
+
 describe('Live routes', () => {
   it.each(['/live/start', '/live/new'])(
     'serializes runtime ownership failures from %s without leaking details',

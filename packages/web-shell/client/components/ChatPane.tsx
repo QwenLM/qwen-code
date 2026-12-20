@@ -941,6 +941,18 @@ export function ChatPane({
     (!workspaceCwd || workspaceCwd === connection.workspaceCwd)
       ? connection.workspaceCwd
       : undefined;
+  const liveProject = (
+    voiceWorkspaces ?? workspace.capabilities?.workspaces
+  )?.find((entry) => entry.cwd === paneVoiceCwd && entry.kind !== 'live');
+  const liveSessionTarget = !connection.sessionId
+    ? 'draft'
+    : liveProject?.trusted &&
+        (!explicitSessionId || explicitSessionId === connection.sessionId) &&
+        (!connection.sessionContext ||
+          (connection.sessionContext.kind === 'workspace' &&
+            connection.sessionContext.cwd === paneVoiceCwd))
+      ? { workspaceId: liveProject.id, sessionId: connection.sessionId }
+      : 'standalone';
   const voiceTarget = useMemo(
     () =>
       resolveVoiceWorkspaceTarget({
@@ -3141,6 +3153,7 @@ export function ChatPane({
                       disabled: approvalActive,
                       onSubmitBlockedChange: setComposerSubmitBlocked,
                       voiceTarget: hidden ? undefined : voiceTarget,
+                      liveSessionTarget,
                       voiceStatusRevision,
                       composerIntegrations: DAEMON_COMPOSER_INTEGRATIONS,
                       followupState: hidePredictions

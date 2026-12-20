@@ -39,6 +39,7 @@ import type {
   LiveScreenFeedPhase,
   LiveProviderReadiness,
   LiveSessionLocator,
+  LiveProjectSessionTarget,
 } from './types.js';
 import { buildRealtimeStartupContext } from './realtime-startup-context.js';
 import {
@@ -49,6 +50,7 @@ import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-stora
 import type { LiveProviderCredential } from './provider-credentials.js';
 import {
   isCompatibleLiveSessionSource,
+  isReservedLiveSessionSource,
   LIVE_SESSION_SOURCE_PREFIX,
 } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
@@ -58,6 +60,7 @@ export { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/liv
 
 const MAX_COORDINATOR_REQUEST_CHARS = 32_000;
 const MAX_COORDINATOR_RESULT_CHARS = 48_000;
+const MAX_SPOKEN_PROJECT_REPLY_CHARS = 600;
 const COORDINATOR_TURN_TIMEOUT_MS = 10 * 60_000;
 const BACKEND_CONTEXT_FLUSH_MS = 200;
 const DEFAULT_GRACEFUL_STOP_DRAIN_MS = 5_000;
@@ -181,6 +184,7 @@ interface LiveCallContext {
   epoch: number;
   callId: string;
   mode: 'resume' | 'new';
+  target?: LiveProjectSessionTarget;
   callAbort: AbortController;
   turnAborts: Set<AbortController>;
   credential?: LiveProviderCredential;
@@ -625,6 +629,7 @@ export class LiveSessionCoordinator {
     epoch: number;
     callId: string;
     mode: 'resume' | 'new';
+    target?: LiveProjectSessionTarget;
   }): Promise<void> {
     await this.closeActiveNow();
     const context: LiveCallContext = {
@@ -670,17 +675,21 @@ export class LiveSessionCoordinator {
         }
       }
       const runtime = context.runtime;
-      const currentCwd = context.coordinatorLease?.currentCwd;
+      const currentCwd = context.target
+        ? runtime?.bridge.getSessionCurrentCwd(coordinator.sessionId)
+        : context.coordinatorLease?.currentCwd;
       if (!runtime || !currentCwd) {
         throw new Error('Live conversation workspace is unavailable.');
       }
       context.realtimeInstructions = buildQwenRealtimeInstructions(
-        await buildRealtimeStartupContext({
-          runtime,
-          workspaceRegistry: this.options.workspaceRegistry,
-          sessionId: coordinator.sessionId,
-          currentCwd,
-        }),
+        context.target
+          ? 'This call is bound to the current project chat. Delegate each substantive user request to the Qwen Code agent in that chat, including questions about earlier messages. Do not create or switch threads. Wait for an explicit speech request before reading a project reply aloud.'
+          : await buildRealtimeStartupContext({
+              runtime,
+              workspaceRegistry: this.options.workspaceRegistry,
+              sessionId: coordinator.sessionId,
+              currentCwd,
+            }),
       );
       await this.connectRealtime(context);
       if (!this.isActive(context) || context.stopping) return;
@@ -699,10 +708,38 @@ export class LiveSessionCoordinator {
     }
   }
 
+  private resolveProjectTarget(
+    target: LiveProjectSessionTarget,
+  ): WorkspaceRuntime {
+    const owner = this.options.workspaceRegistry.resolveLiveSessionOwner(
+      target.sessionId,
+    );
+    if (
+      owner.kind !== 'found' ||
+      !owner.runtime.trusted ||
+      owner.runtime.provenance === 'live-conversation' ||
+      (target.workspaceId && target.workspaceId !== owner.runtime.workspaceId)
+    ) {
+      throw new Error('The selected project session is not open or trusted.');
+    }
+    const runtime = owner.runtime;
+    const summary = runtime.bridge.getSessionSummary(target.sessionId);
+    if (
+      summary.isArchived ||
+      summary.parentSessionId ||
+      isReservedLiveSessionSource(summary)
+    ) {
+      throw new Error('The selected session is not an ordinary project chat.');
+    }
+    return runtime;
+  }
+
   private async prepareConversationRuntime(
     context: LiveCallContext,
   ): Promise<WorkspaceRuntime> {
-    const runtime = await this.options.ensureConversationRuntime();
+    const runtime = context.target
+      ? this.resolveProjectTarget(context.target)
+      : await this.options.ensureConversationRuntime();
     if (!this.isActive(context)) {
       throw new DOMException('Live call ended.', 'AbortError');
     }
@@ -1347,6 +1384,9 @@ export class LiveSessionCoordinator {
   ): Promise<void> {
     const runtime = context.runtime;
     const sessionId = context.coordinator?.sessionId;
+    // Ordinary project sessions record delegated prompts and replies through
+    // the usual turn pipeline rather than the Live-only transcript RPC.
+    if (context.target) return;
     const model = context.credential?.realtimeModel;
     if (!runtime || !sessionId || !model || !this.isActive(context)) {
       throw new Error('Live conversation session is unavailable.');
@@ -1411,7 +1451,7 @@ export class LiveSessionCoordinator {
         this.invalidateRealtime(context);
         realtime?.close({ discardPendingInput: true });
       }
-      if (context.runtime && context.coordinator) {
+      if (!context.target && context.runtime && context.coordinator) {
         void context.runtime.bridge
           .setSessionLiveConversationActive(
             context.coordinator.sessionId,
@@ -1475,7 +1515,7 @@ export class LiveSessionCoordinator {
       return false;
     }
     const locator = await this.ensureCoordinator(context);
-    this.options.interruptTaskWaits?.(locator.sessionId);
+    if (!context.target) this.options.interruptTaskWaits?.(locator.sessionId);
     const runtime = context.runtime;
     if (!runtime) return false;
     const modelPrompt = buildDelegationPrompt(
@@ -1512,6 +1552,10 @@ export class LiveSessionCoordinator {
     // response would never reach the Realtime source, and no turn deadline
     // would apply. Rejecting the idle case keeps the `runCoordinatorTurn`
     // fallback in charge of the next turn.
+    if (context.target) {
+      await activeHandoff.turnComplete;
+      return runAsNextTurn(true);
+    }
     const routed = runtime.bridge.enqueueMidTurnMessage(
       locator.sessionId,
       modelPrompt,
@@ -1559,7 +1603,7 @@ export class LiveSessionCoordinator {
       await context.transcriptPersistence;
       const locator = await this.ensureCoordinator(context);
       if (!this.isActive(context)) return false;
-      await this.runCoordinatorTurn(
+      const result = await this.runCoordinatorTurn(
         context,
         locator,
         event.request,
@@ -1579,6 +1623,18 @@ export class LiveSessionCoordinator {
         },
       );
       persisted = true;
+      const spokenReply = result.text
+        .trim()
+        .slice(0, MAX_SPOKEN_PROJECT_REPLY_CHARS);
+      if (
+        context.target &&
+        spokenReply &&
+        !context.stopping &&
+        this.isCurrentSocket(context, generation) &&
+        context.realtime === source
+      ) {
+        source.speakToUser(spokenReply);
+      }
     } catch (error) {
       const message = `The Qwen Code agent could not complete the request: ${errorMessage(error)}`;
       if (
@@ -1627,6 +1683,32 @@ export class LiveSessionCoordinator {
   ): Promise<LiveSessionLocator> {
     const runtime = context.runtime;
     if (!runtime) throw new Error('Conversation workspace is unavailable.');
+    if (context.target) {
+      if (this.resolveProjectTarget(context.target) !== runtime) {
+        throw new Error('The selected project session changed workspace.');
+      }
+      const locator: LiveSessionLocator = {
+        projectSession: true,
+        sessionId: context.target.sessionId,
+        workspaceId: runtime.workspaceId,
+        workspaceCwd: runtime.workspaceCwd,
+      };
+      if (
+        !this.isActive(context) ||
+        !this.options.host.setCoordinator(context.epoch, locator)
+      ) {
+        throw new DOMException('Live call ended.', 'AbortError');
+      }
+      context.coordinator = locator;
+      if (!context.stopping) {
+        this.startBackgroundObserver(
+          context,
+          runtime.bridge,
+          locator.sessionId,
+        );
+      }
+      return locator;
+    }
     let sessionId: string | undefined;
     let sessionLease: BridgeSession | undefined;
     let sessionLeaseIsFresh = false;
@@ -1817,6 +1899,12 @@ export class LiveSessionCoordinator {
     }
     const runtime = context.runtime;
     if (!runtime) throw new Error('Conversation workspace is unavailable.');
+    if (
+      context.target &&
+      this.resolveProjectTarget(context.target) !== runtime
+    ) {
+      throw new Error('The selected project session changed workspace.');
+    }
     const bridge = runtime.bridge;
     const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
       bridge,
@@ -1864,8 +1952,8 @@ export class LiveSessionCoordinator {
         lastEventId,
         signal,
       })) {
-        await this.captureWorker(context, event);
         if (event.promptId !== promptId) continue;
+        await this.captureWorker(context, event);
         const update = sessionUpdate(event);
         this.updateCoordinatorStatus(context, update);
         if (update?.['sessionUpdate'] === 'agent_message_chunk') {
@@ -2003,6 +2091,8 @@ export class LiveSessionCoordinator {
               context.pendingPermissionRequestIds.size > 0,
             );
           }
+          // Only the bound voice turn may forward project content to Live.
+          if (context.target) continue;
           await this.captureWorker(context, event);
           const update = sessionUpdate(event);
           if (update?.['sessionUpdate'] === 'agent_message_chunk') {
@@ -2210,7 +2300,11 @@ export class LiveSessionCoordinator {
 
   private closeContextNow(context: LiveCallContext): void {
     for (const abort of context.turnAborts) abort.abort();
-    if (context.coordinatorEstablished && context.coordinator) {
+    if (
+      !context.target &&
+      context.coordinatorEstablished &&
+      context.coordinator
+    ) {
       this.closedCoordinatorSessionIds.add(context.coordinator.sessionId);
     }
     this.stopScreenFeed(context);
@@ -2229,7 +2323,7 @@ export class LiveSessionCoordinator {
     this.stopScreenFeed(context);
     const runtime = context.runtime;
     const sessionId = context.coordinator?.sessionId;
-    if (runtime && sessionId) {
+    if (!context.target && runtime && sessionId) {
       await runtime.bridge
         .setSessionLiveConversationActive(sessionId, false)
         .catch(() => undefined);

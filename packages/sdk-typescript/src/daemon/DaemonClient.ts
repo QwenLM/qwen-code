@@ -6892,13 +6892,18 @@ export class DaemonClient {
   async startLive(
     mode: 'resume' | 'new' = 'resume',
     clientId?: string,
+    target?: { workspaceId?: string; sessionId: string },
   ): Promise<DaemonLiveStatus> {
-    const path = mode === 'new' ? '/live/new' : '/live/start';
-    return await this.jsonRequest<DaemonLiveStatus>(
-      path,
-      mode === 'new' ? 'POST /live/new' : 'POST /live/start',
-      { method: 'POST', body: {}, clientId },
-    );
+    const path = target
+      ? '/live/current'
+      : mode === 'new'
+        ? '/live/new'
+        : '/live/start';
+    return await this.jsonRequest<DaemonLiveStatus>(path, `POST ${path}`, {
+      method: 'POST',
+      body: target ?? {},
+      clientId,
+    });
   }
 
   async stopLive(clientId?: string): Promise<DaemonLiveStatus> {
@@ -9648,8 +9653,9 @@ export class WorkspaceDaemonClient {
   startLive(
     mode: 'resume' | 'new' = 'resume',
     clientId?: string,
+    target?: { workspaceId?: string; sessionId: string },
   ): Promise<DaemonLiveStatus> {
-    return this.client.startLive(mode, clientId);
+    return this.client.startLive(mode, clientId, target);
   }
 
   stopLive(clientId?: string): Promise<DaemonLiveStatus> {

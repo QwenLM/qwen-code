@@ -14,7 +14,10 @@ import {
   type MutableRefObject,
   type RefObject,
 } from 'react';
-import type { LiveVoiceButtonHandle } from '../../live/LiveVoiceButton';
+import type {
+  LiveVoiceButtonHandle,
+  LiveVoiceButtonProps,
+} from '../../live/LiveVoiceButton';
 import type { VoiceButtonHandle } from '../../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
@@ -251,6 +254,7 @@ export interface ComposerVoiceControlsProps {
   voiceStatusRevision?: VoiceStatusRevision;
   voicePortalContainer: HTMLElement | null;
   sessionKey?: string;
+  liveSessionTarget?: LiveVoiceButtonProps['sessionTarget'];
   onCollapsedVoiceSend?: () => void;
   onCollapsedVoiceSendTranscript?: (text: string) => void;
   submitBlocked: boolean;
@@ -280,6 +284,7 @@ export function ComposerVoiceControls({
   voiceStatusRevision,
   voicePortalContainer,
   sessionKey,
+  liveSessionTarget,
   onCollapsedVoiceSend,
   onCollapsedVoiceSendTranscript,
   submitBlocked,
@@ -294,6 +299,7 @@ export function ComposerVoiceControls({
           portalContainer={liveVoicePortalContainer}
           portalVariant={liveVoicePortalVariant}
           hideInactiveTrigger={hideInactiveLiveTrigger}
+          sessionTarget={liveSessionTarget}
           open={liveVoiceOpen}
           onOpenChange={onLiveVoiceOpenChange}
           onSupportedChange={onLiveVoiceSupportedChange}

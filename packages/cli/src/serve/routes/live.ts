@@ -58,6 +58,33 @@ export function registerLiveRoutes(
     }
   });
 
+  app.post('/live/current', deps.mutate(), async (req, res) => {
+    const { workspaceId, sessionId } = safeBody(req);
+    if (
+      typeof sessionId !== 'string' ||
+      !sessionId ||
+      sessionId.length > 256 ||
+      (workspaceId !== undefined &&
+        (typeof workspaceId !== 'string' ||
+          !workspaceId ||
+          workspaceId.length > 256))
+    ) {
+      res.status(400).json({ error: 'Invalid Live Voice session target.' });
+      return;
+    }
+    try {
+      res.status(200).json(
+        await deps.coordinator.requestStart('new', {
+          workspaceId,
+          sessionId,
+        }),
+      );
+    } catch (error) {
+      if (sendUnavailable(res, error)) return;
+      throw error;
+    }
+  });
+
   app.post('/live/stop', deps.mutate(), (_req, res) => {
     res.status(200).json(deps.coordinator.stop());
   });

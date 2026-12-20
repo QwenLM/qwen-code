@@ -39,7 +39,10 @@ export interface UseLiveVoiceResult {
   refresh: () => Promise<void>;
   begin: () => void;
   cancelPending: () => void;
-  start: (mode?: 'resume' | 'new') => Promise<void>;
+  start: (
+    mode?: 'resume' | 'new',
+    target?: { workspaceId?: string; sessionId: string },
+  ) => Promise<void>;
   stop: () => Promise<void>;
   setMute: (update: DaemonLiveMuteUpdate) => Promise<void>;
 }
@@ -232,8 +235,15 @@ export function useLiveVoice(): UseLiveVoiceResult {
   );
 
   const start = useCallback(
-    async (mode: 'resume' | 'new' = 'resume') =>
-      mutate(() => workspace.client.startLive(mode)),
+    async (
+      mode: 'resume' | 'new' = 'resume',
+      target?: { workspaceId?: string; sessionId: string },
+    ) =>
+      mutate(() =>
+        target
+          ? workspace.client.startLive(mode, undefined, target)
+          : workspace.client.startLive(mode),
+      ),
     [mutate, workspace.client],
   );
   const stop = useCallback(
@@ -283,7 +293,7 @@ export function useLiveVoice(): UseLiveVoiceResult {
 
   useEffect(() => {
     const coordinator = status?.coordinator;
-    if (!coordinator) return;
+    if (!coordinator || coordinator.projectSession) return;
     if (
       discoveredSessionRef.current?.client === workspace.client &&
       discoveredSessionRef.current.sessionId === coordinator.sessionId

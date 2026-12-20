@@ -36,6 +36,10 @@ export const LIVE_MESSAGES_EN: Record<string, LiveMessage> = {
     'This daemon only supports Live Voice through Qwen Live Host; it never falls back to a reduced no-Appshot mode.',
   'live.shortcutHint': (v) => `Global shortcut: ${v?.shortcut ?? ''}`,
   'live.browser.connect': 'Talk in this browser',
+  'live.browser.currentSession': 'Talk in current chat',
+  'live.browser.projectDraft':
+    'This chat hasn’t been created yet. Send a message first, then open Live Voice.',
+  'live.browser.separateSession': 'Start a separate call',
   'live.browser.connecting': 'Connecting microphone…',
   'live.browser.requirement.host': 'This browser tab',
   'live.browser.level': 'Microphone level',
@@ -191,6 +195,10 @@ export const LIVE_MESSAGES_ZH: Record<string, LiveMessage> = {
     '此 daemon 仅支持通过 Qwen Live Host 使用实时语音，不会降级为缺少 Appshot 的模式。',
   'live.shortcutHint': (v) => `全局快捷键：${v?.shortcut ?? ''}`,
   'live.browser.connect': '在此浏览器中通话',
+  'live.browser.currentSession': '在当前会话中通话',
+  'live.browser.projectDraft':
+    '当前会话尚未创建。请先发送一条消息，再开启实时语音。',
+  'live.browser.separateSession': '开启独立语音通话',
   'live.browser.connecting': '正在连接麦克风…',
   'live.browser.requirement.host': '此浏览器标签页',
   'live.browser.level': '麦克风音量',
@@ -342,6 +350,10 @@ export const LIVE_MESSAGES_RU: Record<string, LiveMessage> = {
     'Этот демон поддерживает Live Voice только через Qwen Live Host; он никогда не переходит в урезанный режим без Appshot.',
   'live.shortcutHint': (v) => `Глобальная комбинация: ${v?.shortcut ?? ''}`,
   'live.browser.connect': 'Говорить в этом браузере',
+  'live.browser.currentSession': 'Говорить в текущем чате',
+  'live.browser.projectDraft':
+    'Чат ещё не создан. Сначала отправьте сообщение, затем откройте Live Voice.',
+  'live.browser.separateSession': 'Начать отдельный звонок',
   'live.browser.connecting': 'Подключение микрофона…',
   'live.browser.requirement.host': 'Эта вкладка браузера',
   'live.browser.level': 'Уровень микрофона',
@@ -501,6 +513,10 @@ export const LIVE_MESSAGES_AR: Record<string, LiveMessage> = {
     'يدعم هذا الخادم الخفي الصوت المباشر عبر Qwen Live Host فقط؛ ولا يتراجع أبداً إلى وضع مختصر دون Appshot.',
   'live.shortcutHint': (v) => `الاختصار العام: ${v?.shortcut ?? ''}`,
   'live.browser.connect': 'تحدّث في هذا المتصفح',
+  'live.browser.currentSession': 'تحدّث في المحادثة الحالية',
+  'live.browser.projectDraft':
+    'لم تُنشأ هذه المحادثة بعد. أرسل رسالة أولاً، ثم افتح الصوت المباشر.',
+  'live.browser.separateSession': 'بدء مكالمة منفصلة',
   'live.browser.connecting': 'جارٍ توصيل الميكروفون…',
   'live.browser.requirement.host': 'تبويب المتصفح هذا',
   'live.browser.level': 'مستوى الميكروفون',

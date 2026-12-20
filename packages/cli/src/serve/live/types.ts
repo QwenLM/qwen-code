@@ -109,7 +109,13 @@ export type LiveRequirementState =
   | 'unavailable'
   | 'checking';
 
+export interface LiveProjectSessionTarget {
+  workspaceId?: string;
+  sessionId: string;
+}
+
 export interface LiveSessionLocator {
+  projectSession?: true;
   workspaceCwd: string;
   workspaceId?: string;
   sessionId: string;
@@ -120,6 +126,7 @@ export interface LiveStatus {
   available: boolean;
   state: LiveState;
   shortcut: string;
+  currentSessionSupported?: boolean;
   blocker?: LiveBlocker;
   message?: string;
   callId?: string;

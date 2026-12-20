@@ -396,6 +396,92 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(document.querySelector('[data-live-browser-connect]')).toBeNull();
   });
 
+  it('warns before the first project message without preparing audio', () => {
+    const ref = createRef<LiveVoiceButtonHandle>();
+    const container = mount({ ref, sessionTarget: 'draft' });
+    act(() => ref.current!.prepareOpenFromGesture());
+    click(container.querySelector('button')!);
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      'live.browser.projectDraft',
+    );
+    expect(document.body.textContent).not.toContain(
+      'live.browser.separateSession',
+    );
+    expect(mocks.result.begin).not.toHaveBeenCalled();
+    expect(mocks.result.browserHost.connect).not.toHaveBeenCalled();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+  });
+
+  it('requires an explicit separate call when binding is unavailable', () => {
+    mocks.result.status = undefined;
+    const target = { sessionId: 'project-chat' };
+    mount({ open: true, sessionTarget: target });
+    expect(mocks.result.browserHost.connect).not.toHaveBeenCalled();
+    mocks.result.status = {
+      v: 1,
+      available: false,
+      state: 'unavailable',
+      shortcut: '',
+    };
+    act(() =>
+      mounted
+        .at(-1)!
+        .root.render(<LiveVoiceButton open sessionTarget={target} />),
+    );
+    expect(mocks.result.browserHost.connect).not.toHaveBeenCalled();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    click(buttonNamed('live.browser.separateSession'));
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+  });
+
+  it('can start a standalone call from a project chat', () => {
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = {
+      ...mocks.result.status!,
+      available: true,
+      state: 'idle',
+      host: { kind: 'browser' },
+      currentSessionSupported: true,
+    };
+    mount({ open: true, sessionTarget: { sessionId: 'project-chat' } });
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    click(buttonNamed('live.browser.separateSession'));
+    expect(mocks.result.start).toHaveBeenCalledExactlyOnceWith('new');
+  });
+
+  it('pins the selected project chat while connecting', () => {
+    mocks.result.browserSupported = true;
+    mocks.result.browserHost.phase = 'idle';
+    mocks.result.status = {
+      ...mocks.result.status!,
+      currentSessionSupported: true,
+    };
+    const target = { workspaceId: 'project', sessionId: 'original-chat' };
+    mount({ open: true, sessionTarget: target });
+    expect(mocks.result.browserHost.connect).not.toHaveBeenCalled();
+    click(buttonNamed('live.browser.currentSession'));
+    expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
+    expect(mocks.result.start).not.toHaveBeenCalled();
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = {
+      ...mocks.result.status!,
+      available: true,
+      state: 'idle',
+      host: { kind: 'browser' },
+    };
+    act(() =>
+      mounted
+        .at(-1)!
+        .root.render(
+          <LiveVoiceButton
+            open
+            sessionTarget={{ ...target, sessionId: 'newly-selected' }}
+          />,
+        ),
+    );
+    expect(mocks.result.start).toHaveBeenCalledExactlyOnceWith('new', target);
+  });
+
   it('starts after the browser lease arrives and releases the microphone on hangup', async () => {
     openDialog();
     expect(mocks.result.browserHost.connect).toHaveBeenCalledOnce();
@@ -672,7 +758,7 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(buttonNamed('live.stop')).toBeTruthy();
   });
 
-  it('asks before taking the call over from another tab', () => {
+  it('takes over an active call without starting a separate call', () => {
     mocks.result.status = {
       v: 1,
       available: true,
@@ -680,7 +766,8 @@ describe('LiveVoiceButton as a browser Host', () => {
       shortcut: '',
       host: { kind: 'browser' },
     };
-    openDialog();
+    const props = { open: true, sessionTarget: { sessionId: 'project-chat' } };
+    mount(props);
 
     expect(document.body.textContent).toContain(
       'live.browser.otherTabDescription',
@@ -689,6 +776,10 @@ describe('LiveVoiceButton as a browser Host', () => {
     expect(mocks.result.browserHost.connect).toHaveBeenCalledWith({
       takeover: true,
     });
+    mocks.result.browserHost.phase = 'connected';
+    mocks.result.status = { ...mocks.result.status, state: 'idle' };
+    act(() => mounted.at(-1)!.root.render(<LiveVoiceButton {...props} />));
+    expect(mocks.result.start).not.toHaveBeenCalled();
   });
 
   it.each([false, true])(

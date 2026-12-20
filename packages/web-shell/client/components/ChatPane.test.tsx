@@ -2333,6 +2333,10 @@ describe('ChatPane', () => {
       sessionId: 'sess-1',
       streamPath: 'workspaces/w1/voice/stream',
     });
+    expect(latestChatEditorProps.liveSessionTarget).toEqual({
+      workspaceId: 'w1',
+      sessionId: 'sess-1',
+    });
     expect(latestChatEditorProps.voiceStatusRevision).toEqual({
       user: 3,
       workspace: 5,
@@ -2424,6 +2428,7 @@ describe('ChatPane', () => {
 
     render({ workspaceCwd: '/work/other' });
     expect(latestChatEditorProps.voiceTarget).toBeUndefined();
+    expect(latestChatEditorProps.liveSessionTarget).toBe('standalone');
 
     rerender({ workspaceCwd: '/work/api', hidden: true });
     expect(latestChatEditorProps.voiceTarget).toBeUndefined();
