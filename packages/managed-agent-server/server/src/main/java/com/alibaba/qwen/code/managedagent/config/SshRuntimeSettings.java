@@ -12,6 +12,8 @@ import java.util.List;
 public class SshRuntimeSettings implements SshSettings {
     private boolean enabled;
     private boolean dynamicNodesEnabled;
+    private int controlConcurrency = 16;
+    private int probeIntervalSeconds = 30;
     private List<Node> nodes = List.of();
 
     public void setNodes(List<Node> nodes) {

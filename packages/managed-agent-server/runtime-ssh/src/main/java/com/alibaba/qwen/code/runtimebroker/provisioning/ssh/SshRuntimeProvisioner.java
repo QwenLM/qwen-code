@@ -54,8 +54,7 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
     private final Function<RuntimeScope, SshRuntimeStorage> storages;
     private final SshConnections connections;
     private final HttpRuntimeTransport transport;
-    private final ExecutorService executor = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
-            new ArrayBlockingQueue<>(64), Thread.ofPlatform().daemon().name("runtime-ssh-provisioner-", 0).factory());
+    private final ExecutorService executor;
     private final ConcurrentMap<List<Object>, Owned> owned = new ConcurrentHashMap<>();
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private volatile boolean closed;
@@ -65,10 +64,22 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
     public SshRuntimeProvisioner(Function<String, SshRuntimeNode> nodes,
             Function<RuntimeScope, SshRuntimeStorage> storages, SshConnections connections,
             HttpRuntimeTransport transport) {
+        this(nodes, storages, connections, transport, 16);
+    }
+
+    public SshRuntimeProvisioner(Function<String, SshRuntimeNode> nodes,
+            Function<RuntimeScope, SshRuntimeStorage> storages, SshConnections connections,
+            HttpRuntimeTransport transport, int controlConcurrency) {
         this.nodes = Objects.requireNonNull(nodes, "nodes");
         this.storages = Objects.requireNonNull(storages, "storages");
         this.connections = Objects.requireNonNull(connections, "connections");
         this.transport = Objects.requireNonNull(transport, "transport");
+        int maxThreads = Math.max(1, Math.min(128, controlConcurrency));
+        int coreThreads = Math.min(4, maxThreads);
+        int queueCapacity = Math.max(64, maxThreads * 16);
+        this.executor = new ThreadPoolExecutor(coreThreads, maxThreads, 60L, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(queueCapacity),
+                Thread.ofPlatform().daemon().name("runtime-ssh-provisioner-", 0).factory());
     }
 
     public SshRuntimeProvisioner withManagedExtensionCacheDirectory(String directory, String cgroupRoot) {

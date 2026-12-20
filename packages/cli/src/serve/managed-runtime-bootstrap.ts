@@ -12,6 +12,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { getServeHost } from '@qwen-code/serve/host.js';
 import {
+  executeSshMirrorEnsure,
   executeSshWorktreeOperation,
   isSshWorktreeOperation,
   SshWorktreeError,
@@ -933,6 +934,57 @@ export async function executeSshBootstrap(
       roots,
       activeWorkers,
     };
+  }
+  if (operation === 'mirror-ensure') {
+    const mirrorPath = absolute(request['mirrorPath']);
+    const roots = request['allowedRoots'];
+    const parent = path.dirname(mirrorPath);
+    await fs.mkdir(parent, { recursive: true });
+    const canonicalParent = await fs.realpath(parent);
+    const resolvedMirror = path.join(
+      canonicalParent,
+      path.basename(mirrorPath),
+    );
+    if (
+      !Array.isArray(roots) ||
+      roots.length === 0 ||
+      !(
+        await Promise.all(
+          roots.map(async (candidate) =>
+            within(await fs.realpath(absolute(candidate)), resolvedMirror),
+          ),
+        )
+      ).some(Boolean)
+    ) {
+      refuse('Mirror directory is outside the configured roots.');
+    }
+    if (
+      within(resolvedMirror, stateDirectory) ||
+      within(stateDirectory, resolvedMirror)
+    ) {
+      refuse('Runtime state and mirror roots must not overlap.');
+    }
+    const repoUrl =
+      typeof request['repoUrl'] === 'string' &&
+      request['repoUrl'].trim().length > 0
+        ? request['repoUrl'].trim()
+        : refuse('repoUrl is required.');
+    const defaultBranch =
+      typeof request['defaultBranch'] === 'string'
+        ? request['defaultBranch']
+        : undefined;
+    try {
+      return await executeSshMirrorEnsure(
+        resolvedMirror,
+        repoUrl,
+        defaultBranch,
+      );
+    } catch (error) {
+      if (error instanceof SshWorktreeError) {
+        throw new SshBootstrapError(error.code, error.message);
+      }
+      throw error;
+    }
   }
   if (isSshWorktreeOperation(operation)) {
     const root = await fs.realpath(absolute(request['root']));

@@ -33,6 +33,8 @@ function git(cwd: string, args: string[]): string {
     encoding: 'utf8',
     env: {
       ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
       GIT_AUTHOR_NAME: 'Test',
       GIT_AUTHOR_EMAIL: 'test@example.com',
       GIT_COMMITTER_NAME: 'Test',
@@ -219,5 +221,107 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     });
     expect(cleaned['removed']).toBe(true);
     await expect(fs.stat(targetA.canonicalPath)).rejects.toThrow();
+  });
+
+  it('clones mirror via mirror-ensure, fetches upstream commits via mirror-fetch, and checks out fresh commit in worktree (S3)', async () => {
+    const base = await makeTempDir('qwen-ssh-mirror-');
+    const stateDir = path.join(base, 'state');
+    const rootsDir = path.join(base, 'work');
+    const bareUpstream = path.join(base, 'upstream.git');
+    const seedClone = path.join(base, 'seed');
+    const mirrorDir = path.join(rootsDir, '.qwen-mirrors', 'repo-a');
+    await fs.mkdir(stateDir, { recursive: true });
+    await fs.mkdir(rootsDir, { recursive: true });
+
+    git(base, ['init', '--bare', bareUpstream]);
+    git(base, ['clone', bareUpstream, seedClone]);
+    git(seedClone, ['checkout', '-b', 'main']);
+    await fs.writeFile(path.join(seedClone, 'app.txt'), 'v1\n', 'utf8');
+    git(seedClone, ['add', 'app.txt']);
+    git(seedClone, ['commit', '-m', 'v1']);
+    git(seedClone, ['push', '-u', 'origin', 'main']);
+    const v1Commit = git(seedClone, ['rev-parse', 'HEAD']);
+
+    // 1. mirror-ensure clones the upstream repository inside allowedRoots
+    const ensured = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'mirror-ensure',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      allowedRoots: [rootsDir],
+      mirrorPath: mirrorDir,
+      repoUrl: bareUpstream,
+      defaultBranch: 'main',
+    });
+    expect(ensured['cloned']).toBe(true);
+    expect(ensured['headCommit']).toBe(v1Commit);
+
+    // Register the mirror directory as SSH_LOCAL storage
+    const probed = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'probe',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      cwdRelative: '.',
+    });
+    const identity = probed['identity'] as Record<string, unknown>;
+    const marker = {
+      version: 2,
+      tenantId: 'tenant-1',
+      storageId: 'st-mirror-1',
+      registrationId: randomUUID(),
+      ...identity,
+    };
+    await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'register-storage',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+    });
+
+    // 2. Push a new v2 commit to upstream bare remote
+    await fs.writeFile(path.join(seedClone, 'app.txt'), 'v2\n', 'utf8');
+    git(seedClone, ['add', 'app.txt']);
+    git(seedClone, ['commit', '-m', 'v2']);
+    git(seedClone, ['push', 'origin', 'main']);
+    const v2Commit = git(seedClone, ['rev-parse', 'HEAD']);
+    expect(v2Commit).not.toBe(v1Commit);
+
+    // 3. mirror-fetch refreshes origin/main on the remote node
+    const fetched = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'mirror-fetch',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+      repoUrl: bareUpstream,
+      baseRef: 'main',
+    });
+    expect(fetched['fetched']).toBe(true);
+    expect(fetched['headCommit']).toBe(v2Commit);
+
+    // 4. worktree-source with origin/main resolves v2Commit and prepares isolated worktree at v2
+    const source = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'worktree-source',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+      cwdRelative: '.',
+      baseRef: 'origin/main',
+    });
+    expect(source['commit']).toBe(v2Commit);
   });
 });

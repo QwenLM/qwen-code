@@ -70,7 +70,8 @@ public final class SshRuntimeProviderFactory implements RuntimeProviderFactory, 
             throw new IllegalArgumentException("SSH Runtime requires the shared HTTP transport");
         }
         var access = dependencies.ssh();
-        var provider = new SshRuntimeProvisioner(access::node, access::runtimeStorage, access.connections(), http);
+        var provider = new SshRuntimeProvisioner(access::node, access::runtimeStorage, access.connections(), http,
+                settings.getRuntimeBroker().getSsh().getControlConcurrency());
         try {
             if (settings.getManagedExtensions().isEnabled()) {
                 provider.withManagedExtensionCacheDirectory(settings.getManagedExtensions().getCacheDirectory(),

@@ -364,9 +364,11 @@ SSH Runtime 节点：服务端通过 SSH 访问的主机，用户可以在这些
 
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
+| `control-concurrency` | `QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_CONTROL_CONCURRENCY` | 整数 | `16` | `SshRuntimeProvisioner` 在各算力节点上并发执行 ensure、observe 与 stop 控制操作的最大线程数。范围限制在 1 到 128，默认 16。 |
 | `dynamic-nodes-enabled` | `QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_DYNAMIC_NODES_ENABLED` | 布尔 | `false` | 是否允许在运行时动态注册、更新、探活和移除 SSH Runtime 算力节点（经加密持久化到 `ma_runtime_node`），而不必把所有节点静态写在 YAML 中。要求同时启用 `qwen.managed-agent.harness.workspace-files-enabled` 与 `qwen.managed-agent.runtime-broker.ssh.enabled`，且与外部 provisioner 不兼容。允许在 `managed-local` profile 下开启，同时保持 Java 监听器在回环地址且静态 `ssh.nodes` 为空。 |
 | `enabled` | `QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_ENABLED` | 布尔 | `false` | 是否提供 SSH Workspace：节点 `access` 中列出的 actor 可以浏览该节点允许的根目录，并把其中的目录登记为 Workspace；关闭时这些路由返回 `404 ssh_runtime_disabled`。未开启 `qwen.managed-agent.harness.workspace-files-enabled`、既未配置 `qwen.managed-agent.runtime-broker.ssh.nodes` 又未开启 `qwen.managed-agent.runtime-broker.ssh.dynamic-nodes-enabled`、使用外部 provisioner，或处于 `managed-local` profile 且未同时开启 `qwen.managed-agent.runtime-broker.ssh.dynamic-nodes-enabled` 时，启动时拒绝。 |
 | `nodes` | — | YAML 列表 | *（空）* | SSH Runtime 节点，以列表形式写在配置文件（YAML）中。每一项包含 `node-id` 和 `display-name`；`ssh-host`（服务端账号 SSH 配置中的主机别名）；节点上的绝对路径 `node-executable`、`qwen-entry` 和 `state-directory`；`allowed-roots`（至少一个绝对目录，Workspace 只能登记在其下）；`publication-port`（节点上的 loopback 端口，工具发布通过 SSH 转发到这里）；`qwen-version`（必填，必须与节点报告的版本一致）；`access`（允许使用该节点的 `tenant-id` 与 `actor-id` 组合）。条目无效时启动时拒绝。配置了节点后，`qwen.managed-agent.tool-publication.service-base-url` 必须是 `http` URL。 |
+| `probe-interval-seconds` | `QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_PROBE_INTERVAL_SECONDS` | 整数 | `30` | 后台经复用 SSH 通道对动态算力节点执行容量探活的周期（秒）。设为 0 可关闭周期探活，默认 30。 |
 
 ## `qwen.managed-agent.schema`
 

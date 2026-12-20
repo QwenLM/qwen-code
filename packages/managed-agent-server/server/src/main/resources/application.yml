@@ -228,3 +228,5 @@ qwen:
       ssh:
         enabled: '${QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_ENABLED:false}'
         dynamic-nodes-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_DYNAMIC_NODES_ENABLED:false}'
+        control-concurrency: '${QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_CONTROL_CONCURRENCY:16}'
+        probe-interval-seconds: '${QWEN_MANAGED_AGENT_RUNTIME_BROKER_SSH_PROBE_INTERVAL_SECONDS:30}'

@@ -760,6 +760,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/workspace-pools/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Lists per-node Git mirror Workspaces bound to a logical pool Workspace. Requires a trusted actor with read access to poolWorkspaceId. */
+        post: operations["webShellQueryWorkspacePool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspace-pools/bind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Binds a physical LOCAL or SSH_LOCAL Workspace on a compute node into a logical Workspace pool for multi-machine auto-placement. */
+        post: operations["webShellBindWorkspacePool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspace-pools/unbind": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Unbinds a compute node from a logical Workspace pool without deleting the underlying Workspace. */
+        post: operations["webShellUnbindWorkspacePool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/agent/web-shell/v1/workspace-pools/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Previews deterministic auto-placement selection for a logical Workspace pool, returning the winning node and per-node capacity scores, or 503 compute_node_capacity_exhausted when no member passes hard capacity floors. */
+        post: operations["webShellSelectWorkspacePool"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspaces/check-directory": {
         parameters: {
             query?: never;
@@ -3028,6 +3096,62 @@ export interface components {
             supported: boolean;
             data: components["schemas"]["WebShellRuntimeNode"][];
         } & unknown;
+        WebShellWorkspacePoolTargetRequest: {
+            poolWorkspaceId: string;
+        };
+        WebShellWorkspacePoolBindRequest: {
+            poolWorkspaceId: string;
+            nodeId: string;
+            memberWorkspaceId: string;
+            repoUrl?: string;
+            priorityWeight?: number;
+        };
+        WebShellWorkspacePoolUnbindRequest: {
+            poolWorkspaceId: string;
+            nodeId: string;
+        };
+        WebShellWorkspacePoolMember: {
+            tenantId: string;
+            poolWorkspaceId: string;
+            memberId: string;
+            nodeId: string;
+            memberWorkspaceId: string;
+            repoUrl?: string | null;
+            /** @enum {string} */
+            mirrorState: "PREPARING" | "READY" | "SYNC_FAILED" | "DRAINING";
+            priorityWeight: number;
+            /** Format: int64 */
+            lastFetchAt?: number | null;
+            lastErrorCode?: string | null;
+        };
+        WebShellWorkspacePoolMemberPage: {
+            poolWorkspaceId: string;
+            data: components["schemas"]["WebShellWorkspacePoolMember"][];
+        };
+        WebShellWorkspacePoolUnbound: {
+            poolWorkspaceId: string;
+            nodeId: string;
+            unbound: boolean;
+        };
+        WebShellWorkspacePoolCandidate: {
+            nodeId: string;
+            memberWorkspaceId: string;
+            eligible: boolean;
+            reason?: string;
+            score?: number;
+            activeSessions: number;
+            maxSessions: number;
+            activeTurns: number;
+            maxConcurrentTurns: number;
+            priorityWeight: number;
+        };
+        WebShellWorkspacePoolDecision: {
+            poolWorkspaceId: string;
+            selectedNodeId: string;
+            selectedWorkspaceId: string;
+            score: number;
+            candidates: components["schemas"]["WebShellWorkspacePoolCandidate"][];
+        };
         WebShellWorkspaceDirectoryRequest: {
             nodeId: string;
             /** @description Existing absolute directory on the selected node; no directory or repository is created. */
@@ -6124,6 +6248,128 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellQueryWorkspacePool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspacePoolTargetRequest"];
+            };
+        };
+        responses: {
+            /** @description Bound pool members ordered by priority weight and node ID. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspacePoolMemberPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellBindWorkspacePool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspacePoolBindRequest"];
+            };
+        };
+        responses: {
+            /** @description Bound workspace pool member. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspacePoolMember"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellUnbindWorkspacePool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspacePoolUnbindRequest"];
+            };
+        };
+        responses: {
+            /** @description Unbind confirmation. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspacePoolUnbound"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellSelectWorkspacePool: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellWorkspacePoolTargetRequest"];
+            };
+        };
+        responses: {
+            /** @description Selected compute node and per-candidate capacity evaluations. */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellWorkspacePoolDecision"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["Unavailable"];
         };
     };
     webShellCheckWorkspaceDirectory: {

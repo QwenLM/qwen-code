@@ -22,6 +22,7 @@ export const SSH_WORKTREE_OPERATIONS = new Set([
   'worktree-verify',
   'worktree-cleanup-blocker',
   'worktree-cleanup',
+  'mirror-fetch',
 ]);
 
 export function isSshWorktreeOperation(operation: string): boolean {
@@ -307,6 +308,60 @@ export async function executeSshWorktreeOperation(
   request: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const canonicalRoot = await fs.realpath(root);
+  if (operation === 'mirror-fetch') {
+    const repoUrl =
+      typeof request['repoUrl'] === 'string' &&
+      request['repoUrl'].trim().length > 0
+        ? request['repoUrl'].trim()
+        : undefined;
+    const baseRef =
+      typeof request['baseRef'] === 'string' &&
+      request['baseRef'].trim().length > 0
+        ? request['baseRef'].trim()
+        : undefined;
+    const topRaw = await runGit(canonicalRoot, [
+      'rev-parse',
+      '--show-toplevel',
+    ]);
+    const repoTop = await fs.realpath(topRaw);
+    if (!isWithin(repoTop, canonicalRoot)) {
+      throw new SshWorktreeError(
+        'mirror_layout_unsupported',
+        'Mirror Git top-level lies outside the registered Workspace root.',
+      );
+    }
+    if (repoUrl) {
+      const actualOrigin = await runGit(repoTop, [
+        'remote',
+        'get-url',
+        'origin',
+      ]);
+      if (actualOrigin !== repoUrl) {
+        throw new SshWorktreeError(
+          'mirror_origin_mismatch',
+          'Configured origin URL does not match pool repoUrl.',
+        );
+      }
+    }
+    const cleanRef = baseRef
+      ?.replace(/^refs\/remotes\/origin\//, '')
+      .replace(/^origin\//, '')
+      .replace(/^refs\/heads\//, '');
+    const fetchArgs = cleanRef
+      ? [
+          'fetch',
+          'origin',
+          `+refs/heads/${cleanRef}:refs/remotes/origin/${cleanRef}`,
+        ]
+      : ['fetch', '--prune', 'origin'];
+    await runGit(repoTop, fetchArgs);
+    const headCommit = await runGit(repoTop, [
+      'rev-parse',
+      cleanRef ? `refs/remotes/origin/${cleanRef}` : 'HEAD',
+    ]).catch(() => runGit(repoTop, ['rev-parse', 'HEAD']));
+    return { fetched: true, headCommit };
+  }
+
   if (operation === 'worktree-current-branch') {
     const cwdRelative =
       typeof request['cwdRelative'] === 'string' ? request['cwdRelative'] : '.';
@@ -466,4 +521,57 @@ export async function executeSshWorktreeOperation(
     'invalid_request',
     `Unsupported worktree operation: ${operation}`,
   );
+}
+
+export async function executeSshMirrorEnsure(
+  mirrorPath: string,
+  repoUrl: string,
+  defaultBranch?: string,
+): Promise<Record<string, unknown>> {
+  const cleanUrl = repoUrl.trim();
+  if (!cleanUrl || cleanUrl.startsWith('-')) {
+    throw new SshWorktreeError('invalid_request', 'Invalid repoUrl.');
+  }
+  let exists = false;
+  try {
+    const stat = await fs.lstat(mirrorPath);
+    if (!stat.isDirectory()) {
+      throw new SshWorktreeError(
+        'mirror_path_conflict',
+        'Mirror path exists and is not a directory.',
+      );
+    }
+    exists = true;
+  } catch (error) {
+    if (error instanceof SshWorktreeError) {
+      throw error;
+    }
+  }
+  let cloned = false;
+  if (!exists) {
+    await fs.mkdir(path.dirname(mirrorPath), { recursive: true });
+    const cloneArgs = ['clone', '--origin', 'origin'];
+    if (defaultBranch && defaultBranch.trim().length > 0) {
+      cloneArgs.push('--branch', defaultBranch.trim());
+    }
+    cloneArgs.push(cleanUrl, mirrorPath);
+    await runGit(path.dirname(mirrorPath), cloneArgs);
+    cloned = true;
+  } else {
+    const actualOrigin = await runGit(mirrorPath, [
+      'remote',
+      'get-url',
+      'origin',
+    ]);
+    if (actualOrigin !== cleanUrl) {
+      throw new SshWorktreeError(
+        'mirror_origin_mismatch',
+        'Existing mirror origin URL does not match repoUrl.',
+      );
+    }
+    await runGit(mirrorPath, ['fetch', '--prune', 'origin']);
+  }
+  const canonicalPath = await fs.realpath(mirrorPath);
+  const headCommit = await runGit(canonicalPath, ['rev-parse', 'HEAD']);
+  return { canonicalPath, cloned, fetched: true, headCommit };
 }

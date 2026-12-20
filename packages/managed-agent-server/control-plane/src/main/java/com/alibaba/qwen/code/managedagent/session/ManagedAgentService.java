@@ -861,6 +861,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         }
         boolean approvalSelectionSupported = harness.supportsApprovalSelection()
                 && ("qwen-code".equals(agentId) || harness.supportsAgentDefinitionApprovalSelection());
+        WorkspaceSelection effectiveSelection = worktreePlan != null && selection != null
+                && !worktreePlan.workspaceId().equals(selection.workspaceId())
+                ? new WorkspaceSelection(worktreePlan.workspaceId(), selection.cwdRelative())
+                : selection;
         try {
             SessionCreationCommand creationCommand = SessionCreationCommand.builder()
                     .tenantId(tenantId)
@@ -872,7 +876,7 @@ public class ManagedAgentService implements UserMessagePolicy {
                     .title(effectiveTitle)
                     .input(input)
                     .payloadDigest(payloadDigest)
-                    .selection(selection)
+                    .selection(effectiveSelection)
                     .requestedApprovalMode(approvalMode)
                     .approvalSelectionSupported(approvalSelectionSupported)
                     .requestedPlanMode(planMode)

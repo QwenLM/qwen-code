@@ -53,6 +53,10 @@ public interface ComputeNodeStore {
 
     public List<Record> list(String tenantId);
 
+    public default List<Record> listAll() {
+        return List.of();
+    }
+
     public Optional<Record> find(String tenantId, String nodeId);
 
     public Optional<Record> findByNodeId(String nodeId);

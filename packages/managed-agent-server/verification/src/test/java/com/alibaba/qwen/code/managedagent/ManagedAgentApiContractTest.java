@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.api.TerminalTicketController;
 import com.alibaba.qwen.code.managedagent.api.TerminalTicketStore;
 import com.alibaba.qwen.code.managedagent.api.UserShellController;
 import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
+import com.alibaba.qwen.code.managedagent.api.WorkspacePoolController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
@@ -252,6 +253,22 @@ class ManagedAgentApiContractTest {
                             List.of("WebShellRuntimeNodeTargetRequest")),
                     entry(SshWorkspaceController.NodeRemoved.class,
                             List.of("WebShellRuntimeNodeRemoved")),
+                    entry(WorkspacePoolController.PoolTargetRequest.class,
+                            List.of("WebShellWorkspacePoolTargetRequest")),
+                    entry(WorkspacePoolController.PoolBindRequest.class,
+                            List.of("WebShellWorkspacePoolBindRequest")),
+                    entry(WorkspacePoolController.PoolUnbindRequest.class,
+                            List.of("WebShellWorkspacePoolUnbindRequest")),
+                    entry(WorkspacePoolController.PoolMemberPage.class,
+                            List.of("WebShellWorkspacePoolMemberPage")),
+                    entry(WorkspacePoolController.PoolUnbound.class,
+                            List.of("WebShellWorkspacePoolUnbound")),
+                    entry(com.alibaba.qwen.code.managedagent.repository.WorkspacePoolStore.Member.class,
+                            List.of("WebShellWorkspacePoolMember")),
+                    entry(com.alibaba.qwen.code.managedagent.workspace.PlacementScheduler.CandidateEvaluation.class,
+                            List.of("WebShellWorkspacePoolCandidate")),
+                    entry(com.alibaba.qwen.code.managedagent.workspace.PlacementScheduler.PlacementDecision.class,
+                            List.of("WebShellWorkspacePoolDecision")),
                     entry(SshWorkspaceController.CreateRequest.class, List.of("WebShellWorkspaceRegisterRequest")),
                     entry(SshWorkspaceController.OperationRequest.class, List.of("WebShellWorkspaceOperationRequest")),
                     entry(SshWorkspaceService.NodeSummary.class, List.of("WebShellRuntimeNode")),
@@ -2254,6 +2271,25 @@ class ManagedAgentApiContractTest {
                 post(WEB_SHELL + "/workspaces/register").header(TENANT, tenant), create);
         exchange(drift, "webShellGetWorkspaceOperation", 401,
                 post(WEB_SHELL + "/workspaces/operations/get").header(TENANT, tenant), "{\"operationId\":\"missing\"}");
+        String poolTarget = "{\"poolWorkspaceId\":\"missing-pool\"}";
+        String poolBind = "{\"poolWorkspaceId\":\"missing-pool\",\"nodeId\":\"local\",\"memberWorkspaceId\":\"missing-member\"}";
+        String poolUnbind = "{\"poolWorkspaceId\":\"missing-pool\",\"nodeId\":\"local\"}";
+        exchange(drift, "webShellQueryWorkspacePool", 404,
+                post(WEB_SHELL + "/workspace-pools/query").header(TENANT, tenant).principal(owner), poolTarget);
+        exchange(drift, "webShellBindWorkspacePool", 404,
+                post(WEB_SHELL + "/workspace-pools/bind").header(TENANT, tenant).principal(owner), poolBind);
+        exchange(drift, "webShellUnbindWorkspacePool", 404,
+                post(WEB_SHELL + "/workspace-pools/unbind").header(TENANT, tenant).principal(owner), poolUnbind);
+        exchange(drift, "webShellSelectWorkspacePool", 404,
+                post(WEB_SHELL + "/workspace-pools/select").header(TENANT, tenant).principal(owner), poolTarget);
+        exchange(drift, "webShellQueryWorkspacePool", 401,
+                post(WEB_SHELL + "/workspace-pools/query").header(TENANT, tenant), poolTarget);
+        exchange(drift, "webShellBindWorkspacePool", 401,
+                post(WEB_SHELL + "/workspace-pools/bind").header(TENANT, tenant), poolBind);
+        exchange(drift, "webShellUnbindWorkspacePool", 401,
+                post(WEB_SHELL + "/workspace-pools/unbind").header(TENANT, tenant), poolUnbind);
+        exchange(drift, "webShellSelectWorkspacePool", 401,
+                post(WEB_SHELL + "/workspace-pools/select").header(TENANT, tenant), poolTarget);
     }
 
     @Test

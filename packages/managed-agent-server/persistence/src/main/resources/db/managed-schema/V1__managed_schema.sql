@@ -1864,3 +1864,25 @@ CREATE TABLE ma_runtime_node (
 ) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Dynamically registered compute nodes for remote Runtime placement.';
 
 CREATE INDEX idx_ma_runtime_node_tenant_status ON ma_runtime_node (tenant_id, status);
+
+CREATE TABLE ma_workspace_pool_member (
+    tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity.',
+    pool_workspace_id VARCHAR(128) NOT NULL COMMENT 'Logical Workspace identity acting as a multi-node pool.',
+    member_id VARCHAR(128) NOT NULL COMMENT 'Stable pool member identifier.',
+    node_id VARCHAR(128) NOT NULL COMMENT 'Target node identifier (local or ma_runtime_node.node_id).',
+    member_workspace_id VARCHAR(128) NOT NULL COMMENT 'Backing physical Workspace registered on node_id (LOCAL or SSH_LOCAL).',
+    repo_url VARCHAR(1024) COMMENT 'Canonical Git remote URL used for mirror initialization and fetch.',
+    mirror_state VARCHAR(16) NOT NULL DEFAULT 'READY' COMMENT 'Mirror readiness: PREPARING, READY, SYNC_FAILED, or DRAINING.',
+    priority_weight INT NOT NULL DEFAULT 100 COMMENT 'Scheduling preference weight (higher prefers this node when utilization ties).',
+    last_fetch_at BIGINT UNSIGNED COMMENT 'Last successful git fetch timestamp in Unix epoch milliseconds.',
+    last_error_code VARCHAR(128) COMMENT 'Last mirror sync error code, if any.',
+    gmt_create BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Creation time in Unix epoch milliseconds.',
+    gmt_modified BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Last update time in Unix epoch milliseconds.',
+    CONSTRAINT uk_ma_pool_member_node UNIQUE (tenant_id, pool_workspace_id, node_id),
+    CONSTRAINT ck_ma_pool_member_state CHECK ((CASE mirror_state WHEN 'PREPARING' THEN 9 WHEN 'READY' THEN 5 WHEN 'SYNC_FAILED' THEN 11 WHEN 'DRAINING' THEN 8 ELSE -1 END = CHAR_LENGTH(mirror_state))),
+    CONSTRAINT ck_ma_pool_member_weight CHECK (priority_weight >= 1 AND priority_weight <= 1000),
+    id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',
+    CONSTRAINT pk_ma_workspace_pool_member_id PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin COMMENT='Maps a logical pool Workspace to per-node Git mirror Workspaces for auto-placement.';
+
+CREATE INDEX idx_ma_pool_member_node ON ma_workspace_pool_member (tenant_id, node_id);

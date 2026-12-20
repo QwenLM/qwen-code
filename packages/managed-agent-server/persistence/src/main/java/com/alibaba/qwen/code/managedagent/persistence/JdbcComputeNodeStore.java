@@ -70,6 +70,12 @@ public class JdbcComputeNodeStore implements ComputeNodeStore {
     }
 
     @Override
+    public List<Record> listAll() {
+        return jdbc.query(SELECT_COLUMNS + " ORDER BY tenant_id ASC, node_id ASC",
+                (row, index) -> mapRow(row));
+    }
+
+    @Override
     public Optional<Record> find(String tenantId, String nodeId) {
         var rows = jdbc.query(SELECT_COLUMNS + " WHERE tenant_id = ? AND node_id = ?",
                 (row, index) -> mapRow(row), tenantId, nodeId);

@@ -235,9 +235,9 @@ In `packages/cli/src/serve/managed-runtime-bootstrap.ts` (currently line 887: `i
 
 ### 4.3 Slice S3: Capacity Probing, Per-Node Git Mirror Pool & Auto-Placement Scheduler
 
-#### 4.3.1 Database Schema (`V8__managed_workspace_pool.sql`)
+#### 4.3.1 Database Schema (`V1__managed_schema.sql` Pre-Release Baseline)
 
-Introduce a logical repository pool mapping one logical Git workspace/pool to physical base checkouts across multiple nodes (local + remote SSH nodes):
+Add `ma_workspace_pool_member` in place to `V1__managed_schema.sql` (re-pinning `ManagedSchema.FROZEN_V1_SHA256` and adding `"ma_workspace_pool_member"` to `ManagedSchemaContract.TABLES_V1`), mapping one logical Git workspace/pool to physical base checkouts across multiple nodes (local + remote SSH nodes):
 
 ```sql
 CREATE TABLE ma_workspace_pool_member (
@@ -298,8 +298,8 @@ CLI helpers:
      ```text
      sessionHeadroom = 1.0 - (activeSessions / maxSessions)
      turnHeadroom    = 1.0 - (activeTurns / maxConcurrentTurns)
-     memHeadroom     = clamp(freeMemBytes / totalMemBytes, 0, 1)
-     score = 0.50 * turnHeadroom + 0.30 * sessionHeadroom + 0.15 * memHeadroom + 0.05 * normalizedWeight
+     memHeadroom     = clamp(freeMemBytes / totalMemBytes, 0, 1)  # 0.5 neutral when unprobed/local
+     score = 0.45 * turnHeadroom + 0.30 * sessionHeadroom + 0.15 * normalizedWeight + 0.10 * memHeadroom
      ```
      - Tie-breaker: higher `priority_weight` (lets operators give remote build boxes higher weight than `local` to keep the control host responsive), then lexicographical `nodeId`.
   3. **Atomic reservation:**

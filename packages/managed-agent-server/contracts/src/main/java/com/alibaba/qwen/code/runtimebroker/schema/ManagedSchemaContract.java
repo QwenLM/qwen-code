@@ -69,7 +69,8 @@ public final class ManagedSchemaContract {
                     "ma_hosted_cleanup_retry",
                     "ma_wake_recovery_proof",
                     "ma_recovery_image",
-                    "ma_runtime_node");
+                    "ma_runtime_node",
+                    "ma_workspace_pool_member");
 
     public static final Set<String> TABLES =
             Stream.concat(

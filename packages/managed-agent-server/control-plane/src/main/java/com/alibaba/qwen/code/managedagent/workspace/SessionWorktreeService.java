@@ -46,6 +46,7 @@ public class SessionWorktreeService {
     private SessionWorktreeOperations.Factory gitFactory;
     private WorktreeFiles worktreeFiles;
     private volatile SshWorkspaceService ssh;
+    private volatile PlacementScheduler placement;
 
     @Autowired
     public void configureWorktreeFiles(WorktreeFiles files, SessionWorktreeOperations.Factory factory) {
@@ -56,6 +57,11 @@ public class SessionWorktreeService {
     @Autowired(required = false)
     public void configureSsh(@Nullable SshWorkspaceService value) {
         ssh = value;
+    }
+
+    @Autowired(required = false)
+    public void configurePlacement(@Nullable PlacementScheduler value) {
+        placement = value;
     }
 
     public SessionWorktreeService(SessionWorktreeStore store, WorkspaceExecutionStore execution,
@@ -147,7 +153,10 @@ public class SessionWorktreeService {
         if (!enabled()) {
             throw SessionWorktreeOperations.error("worktree_unsupported", "Session worktrees require a supported local Runtime.");
         }
-        var source = store.source(tenant, actor, selection);
+        WorkspaceSelection effective = placement != null && selection != null
+                ? placement.resolveForWorktree(tenant, actor, selection, request.baseRef())
+                : selection;
+        var source = store.source(tenant, actor, effective);
         try {
             var binding = source.resolved().binding();
             SessionWorktreeOperations.Source located;

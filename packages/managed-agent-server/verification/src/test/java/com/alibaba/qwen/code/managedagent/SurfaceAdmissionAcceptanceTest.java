@@ -2194,6 +2194,10 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\"stateDirectory\":\"/var/qwen-state\",\"allowedRoots\":[\"/work\"]}";
             case RUNTIME_NODE_UPDATE -> "{\"nodeId\":\"node-probe\",\"status\":\"DRAINING\"}";
             case RUNTIME_NODE_PROBE, RUNTIME_NODE_REMOVE -> "{\"nodeId\":\"node-probe\"}";
+            case WORKSPACE_POOL_QUERY, WORKSPACE_POOL_SELECT -> "{\"poolWorkspaceId\":\"ws-pool\"}";
+            case WORKSPACE_POOL_BIND -> "{\"poolWorkspaceId\":\"ws-pool\",\"nodeId\":\"local\","
+                    + "\"memberWorkspaceId\":\"ws-local\"}";
+            case WORKSPACE_POOL_UNBIND -> "{\"poolWorkspaceId\":\"ws-pool\",\"nodeId\":\"local\"}";
             case WORKSPACE_DIRECTORY_CHECK ->
                 "{\"nodeId\":\"node-probe\",\"path\":\"/work/project\"}";
             case WORKSPACE_REGISTER -> "{\"nodeId\":\"node-probe\",\"path\":\"/work/project\","

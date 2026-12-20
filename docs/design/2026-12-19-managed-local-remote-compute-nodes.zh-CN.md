@@ -235,9 +235,9 @@ CLI 命令（挂载到 `packages/cli` 的 `qwen daemon node` 子命令下）：
 
 ### 4.3 切片 S3：容量探活、Git Mirror 仓库池与自动调度器
 
-#### 4.3.1 数据库 Schema（`V8__managed_workspace_pool.sql`）
+#### 4.3.1 数据库 Schema（`V1__managed_schema.sql` 预发布基线原地更新）
 
-引入逻辑仓库池映射表，将一个逻辑池 Workspace 关联到多台节点（本机 + 多台远端 SSH 节点）的基准仓 Workspace：
+按预发布基线规范在 `V1__managed_schema.sql` 原地新增逻辑仓库池映射表 `ma_workspace_pool_member`（并同步重钉 `ManagedSchema.FROZEN_V1_SHA256` 与 `ManagedSchemaContract.TABLES_V1`），将一个逻辑池 Workspace 关联到多台节点（本机 + 多台远端 SSH 节点）的基准仓 Workspace：
 
 ```sql
 CREATE TABLE ma_workspace_pool_member (
@@ -298,8 +298,8 @@ CLI 辅助命令：
      ```text
      sessionHeadroom = 1.0 - (activeSessions / maxSessions)
      turnHeadroom    = 1.0 - (activeTurns / maxConcurrentTurns)
-     memHeadroom     = clamp(freeMemBytes / totalMemBytes, 0, 1)
-     score = 0.50 * turnHeadroom + 0.30 * sessionHeadroom + 0.15 * memHeadroom + 0.05 * normalizedWeight
+     memHeadroom     = clamp(freeMemBytes / totalMemBytes, 0, 1)  # 未探活或 local 取中性 0.5
+     score = 0.45 * turnHeadroom + 0.30 * sessionHeadroom + 0.15 * normalizedWeight + 0.10 * memHeadroom
      ```
      - 同分决胜：优先 `priority_weight` 更高者（便于运维把远端算力机权重设得高于 `local`，保护主控机交互流畅度），其次按 `nodeId` 字典序。
   3. **原子预占：**

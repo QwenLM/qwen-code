@@ -5448,6 +5448,168 @@
         }
       }
     },
+    "/api/agent/web-shell/v1/workspace-pools/query": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellQueryWorkspacePool",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Lists per-node Git mirror Workspaces bound to a logical pool Workspace. Requires a trusted actor with read access to poolWorkspaceId.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspacePoolTargetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bound pool members ordered by priority weight and node ID.",
+            "headers": {
+              "Cache-Control": {
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspacePoolMemberPage"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspace-pools/bind": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellBindWorkspacePool",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Binds a physical LOCAL or SSH_LOCAL Workspace on a compute node into a logical Workspace pool for multi-machine auto-placement.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspacePoolBindRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Bound workspace pool member.",
+            "headers": {
+              "Cache-Control": {
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspacePoolMember"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspace-pools/unbind": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellUnbindWorkspacePool",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Unbinds a compute node from a logical Workspace pool without deleting the underlying Workspace.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspacePoolUnbindRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Unbind confirmation.",
+            "headers": {
+              "Cache-Control": {
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspacePoolUnbound"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/workspace-pools/select": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellSelectWorkspacePool",
+        "x-qwen-implementation-status": "implemented",
+        "description": "Previews deterministic auto-placement selection for a logical Workspace pool, returning the winning node and per-node capacity scores, or 503 compute_node_capacity_exhausted when no member passes hard capacity floors.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellWorkspacePoolTargetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Selected compute node and per-candidate capacity evaluations.",
+            "headers": {
+              "Cache-Control": {
+                "schema": { "type": "string", "const": "no-store" }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellWorkspacePoolDecision"
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/api/agent/web-shell/v1/workspaces/check-directory": {
       "post": {
         "tags": ["WebShell"],
@@ -19722,6 +19884,164 @@
             }
           }
         ]
+      },
+      "WebShellWorkspacePoolTargetRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["poolWorkspaceId"],
+        "properties": {
+          "poolWorkspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspacePoolBindRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["poolWorkspaceId", "nodeId", "memberWorkspaceId"],
+        "properties": {
+          "poolWorkspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "nodeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+          "memberWorkspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "repoUrl": { "type": "string", "maxLength": 1024 },
+          "priorityWeight": { "type": "integer", "minimum": 1, "maximum": 1000 }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspacePoolUnbindRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["poolWorkspaceId", "nodeId"],
+        "properties": {
+          "poolWorkspaceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "nodeId": { "type": "string", "minLength": 1, "maxLength": 128 }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspacePoolMember": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "tenantId",
+          "poolWorkspaceId",
+          "memberId",
+          "nodeId",
+          "memberWorkspaceId",
+          "mirrorState",
+          "priorityWeight"
+        ],
+        "properties": {
+          "tenantId": { "type": "string" },
+          "poolWorkspaceId": { "type": "string" },
+          "memberId": { "type": "string" },
+          "nodeId": { "type": "string" },
+          "memberWorkspaceId": { "type": "string" },
+          "repoUrl": { "type": ["string", "null"] },
+          "mirrorState": {
+            "type": "string",
+            "enum": ["PREPARING", "READY", "SYNC_FAILED", "DRAINING"]
+          },
+          "priorityWeight": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "lastFetchAt": { "type": ["integer", "null"], "format": "int64" },
+          "lastErrorCode": { "type": ["string", "null"] }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspacePoolMemberPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["poolWorkspaceId", "data"],
+        "properties": {
+          "poolWorkspaceId": { "type": "string" },
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellWorkspacePoolMember"
+            }
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspacePoolUnbound": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["poolWorkspaceId", "nodeId", "unbound"],
+        "properties": {
+          "poolWorkspaceId": { "type": "string" },
+          "nodeId": { "type": "string" },
+          "unbound": { "type": "boolean" }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspacePoolCandidate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "nodeId",
+          "memberWorkspaceId",
+          "eligible",
+          "activeSessions",
+          "maxSessions",
+          "activeTurns",
+          "maxConcurrentTurns",
+          "priorityWeight"
+        ],
+        "properties": {
+          "nodeId": { "type": "string" },
+          "memberWorkspaceId": { "type": "string" },
+          "eligible": { "type": "boolean" },
+          "reason": { "type": "string" },
+          "score": { "type": "number" },
+          "activeSessions": { "type": "integer" },
+          "maxSessions": { "type": "integer" },
+          "activeTurns": { "type": "integer" },
+          "maxConcurrentTurns": { "type": "integer" },
+          "priorityWeight": { "type": "integer" }
+        },
+        "x-qwen-implementation-status": "implemented"
+      },
+      "WebShellWorkspacePoolDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "poolWorkspaceId",
+          "selectedNodeId",
+          "selectedWorkspaceId",
+          "score",
+          "candidates"
+        ],
+        "properties": {
+          "poolWorkspaceId": { "type": "string" },
+          "selectedNodeId": { "type": "string" },
+          "selectedWorkspaceId": { "type": "string" },
+          "score": { "type": "number" },
+          "candidates": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellWorkspacePoolCandidate"
+            }
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
       },
       "WebShellWorkspaceDirectoryRequest": {
         "type": "object",

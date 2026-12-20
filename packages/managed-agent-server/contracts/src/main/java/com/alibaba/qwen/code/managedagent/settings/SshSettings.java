@@ -15,6 +15,14 @@ public interface SshSettings {
         return !getNodes().isEmpty() || isDynamicNodesEnabled();
     }
 
+    public default int getControlConcurrency() {
+        return 16;
+    }
+
+    public default int getProbeIntervalSeconds() {
+        return 30;
+    }
+
     public List<? extends Node> getNodes();
     public interface Access {
         public String tenantId();
