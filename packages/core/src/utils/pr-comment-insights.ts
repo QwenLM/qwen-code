@@ -2269,6 +2269,13 @@ function parseAssertionsFromTrustedHeader(bodyAfterHeader: string):
   return undefined;
 }
 
+export function extractSandboxedVerificationReportBody(
+  rawBody: string,
+): string {
+  if (typeof rawBody !== 'string') return '';
+  return extractLeadingHeader(rawBody).bodyAfterHeader;
+}
+
 /**
  * Scans a chronological window of PR issue comments in reverse (newest first)
  * for trusted-publisher `<!-- qwen-triage:verify -->` headers and returns a
