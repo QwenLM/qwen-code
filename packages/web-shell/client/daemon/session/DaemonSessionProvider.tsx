@@ -2257,6 +2257,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       let reconnectAttempt = 0;
       let retryablePayloadTooLargeAttempts = 0;
       let nextSseConnectReason: DaemonSseConnectReason | undefined;
+      let nextMinStreamActivityAt: number | undefined;
       let resyncSnapshotPending = false;
       let skipMetadataRefresh = false;
       let standaloneCreateAttempted = false;
@@ -4347,6 +4348,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const startedReplayingEvents = replayingEvents;
           const sseConnectReason = nextSseConnectReason;
           nextSseConnectReason = undefined;
+          const minStreamActivityAt = nextMinStreamActivityAt;
+          nextMinStreamActivityAt = undefined;
           const recoveryEventCursor = activeSession.lastEventId ?? 0;
           trajectoryLiveStore.reconnect(
             activeSession,
@@ -4362,6 +4365,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             onEventStreamReady: touchActivity,
             onActivity: touchActivity,
             ...(sseConnectReason ? { sseConnectReason } : {}),
+            ...(minStreamActivityAt !== undefined
+              ? { minStreamActivityAt }
+              : {}),
           })) {
             touchActivity();
             if (sessionRef.current !== activeSession) {
@@ -5130,6 +5136,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (restartRequested) {
             nextSseConnectReason =
               eventStream.restartConnectReason ?? 'prompt_restart';
+            nextMinStreamActivityAt = eventStream.restartMinStreamActivityAt;
             reconnectAttempt = 0;
             skipMetadataRefresh = metadataApplied;
             continue;
@@ -5220,6 +5227,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             trajectoryLiveStore.invalidate(runnerSession, 'stream_error');
           const restartRequested = eventStream?.restartRequested === true;
           const restartConnectReason = eventStream?.restartConnectReason;
+          const restartMinStreamActivityAt =
+            eventStream?.restartMinStreamActivityAt;
           const streamSuspended = eventStream?.suspended === true;
           clearEventStream();
           if (session && sessionRef.current !== session) {
@@ -5240,6 +5249,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (restartRequested && !disposed && !abort.signal.aborted) {
             flushTranscriptSync();
             nextSseConnectReason = restartConnectReason ?? 'prompt_restart';
+            nextMinStreamActivityAt = restartMinStreamActivityAt;
             reconnectAttempt = 0;
             skipMetadataRefresh = metadataApplied;
             continue;

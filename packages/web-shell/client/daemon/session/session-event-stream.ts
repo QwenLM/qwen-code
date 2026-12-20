@@ -39,6 +39,7 @@ export interface SessionEventStreamHandle {
   controller: AbortController;
   restartRequested: boolean;
   restartConnectReason?: DaemonSseConnectReason;
+  restartMinStreamActivityAt?: number;
   suspended?: boolean;
   /**
    * Epoch ms of the most recent stream open/ready or wire activity (including
@@ -671,11 +672,15 @@ export function registerSessionForegroundRecovery(
     if (!stream || stream.suspended || stream.controller.signal.aborted) {
       return;
     }
+    const nowMs = now();
     const lastActivityAt = stream.lastActivityAt ?? 0;
-    const stale = now() - lastActivityAt > staleThresholdMs;
+    const stale = nowMs - lastActivityAt > staleThresholdMs;
     if (stale || recoveredFromOffline) {
       stream.restartRequested = true;
       stream.restartConnectReason = 'resume';
+      stream.restartMinStreamActivityAt = recoveredFromOffline
+        ? nowMs
+        : Math.min(nowMs, lastActivityAt + 1);
       stream.controller.abort();
     }
   };

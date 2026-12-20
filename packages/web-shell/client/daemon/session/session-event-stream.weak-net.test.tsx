@@ -438,4 +438,258 @@ describe('DaemonSessionProvider weak-network SSE watchdog & foreground recovery'
       collectText(latestBlocks).includes('before-after'),
     );
   });
+
+  it('replaces a stale multiplexed physical SSE stream on foreground return so resume opens a second GET with Last-Event-ID and delivers new events', async () => {
+    const sessionId = 'sess-mux-foreground-stale';
+    const epoch = 'epoch-mux-stale';
+    const baseUrl = 'http://daemon.mux-foreground.test';
+    const capabilities = {
+      v: 1,
+      mode: 'single',
+      workspaceCwd: '/work/primary',
+      features: ['session_events_multiplex'],
+      modelServices: [],
+    } as unknown as DaemonCapabilities;
+
+    interface RecordedMuxGet {
+      streamId: string;
+      token: string;
+      signal: AbortSignal | null | undefined;
+      cancelled: boolean;
+      pushRaw(text: string): void;
+      pushMuxEvent(subId: string, event: DaemonEvent): void;
+    }
+
+    const muxGets: RecordedMuxGet[] = [];
+    const muxPosts: Array<{
+      streamId: string;
+      subscriptionId: string;
+      lastEventId: unknown;
+      connectReason: unknown;
+    }> = [];
+    const muxDeletes: string[] = [];
+
+    const fetchFn = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+      const url = new URL(
+        typeof input === 'string'
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input.url,
+      );
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (method === 'GET' && url.pathname === '/health') {
+        return Response.json({ status: 'ok' });
+      }
+      if (method === 'GET' && url.pathname === '/capabilities') {
+        return Response.json(capabilities);
+      }
+      if (method === 'GET' && url.pathname === '/brand') {
+        return new Response(null, { status: 404 });
+      }
+      if (method === 'POST' && url.pathname.endsWith('/load')) {
+        return Response.json({
+          v: 1,
+          sessionId,
+          workspaceCwd: '/work/primary',
+          compactedReplay: [],
+          liveJournal: [],
+          lastEventId: 0,
+          eventEpoch: epoch,
+          state: { sessionId, title: sessionId },
+        });
+      }
+      if (method === 'GET' && url.pathname === '/events/multiplex') {
+        const idx = muxGets.length + 1;
+        const streamId = `00000000-0000-4000-8000-00000000000${idx}`;
+        const token = `mux-tok-${idx}`;
+        let controller!: ReadableStreamDefaultController<Uint8Array>;
+        let cancelled = false;
+        const body = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            controller = ctrl;
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        const rec: RecordedMuxGet = {
+          streamId,
+          token,
+          signal: init?.signal,
+          get cancelled() {
+            return cancelled;
+          },
+          pushRaw(text: string) {
+            controller.enqueue(encoder.encode(text));
+          },
+          pushMuxEvent(subId: string, event: DaemonEvent) {
+            controller.enqueue(
+              encoder.encode(
+                `event: mux_event\ndata: ${JSON.stringify({
+                  v: 1,
+                  type: 'mux_event',
+                  subscriptionId: subId,
+                  event,
+                })}\n\n`,
+              ),
+            );
+          },
+        };
+        muxGets.push(rec);
+        return new Response(body, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/event-stream',
+            'X-Qwen-Sse-Stream-Id': streamId,
+            'X-Qwen-Mux-Stream-Token': token,
+          },
+        });
+      }
+      const postMatch = url.pathname.match(
+        /^\/events\/multiplex\/([^/]+)\/subscriptions$/,
+      );
+      if (method === 'POST' && postMatch) {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as Record<
+          string,
+          unknown
+        >;
+        muxPosts.push({
+          streamId: decodeURIComponent(postMatch[1]!),
+          subscriptionId: String(parsed['subscriptionId']),
+          lastEventId: parsed['lastEventId'],
+          connectReason: parsed['connectReason'],
+        });
+        return Response.json({ ok: true, eventEpoch: epoch });
+      }
+      if (
+        method === 'DELETE' &&
+        url.pathname.startsWith('/events/multiplex/') &&
+        url.pathname.includes('/subscriptions/')
+      ) {
+        muxDeletes.push(url.pathname);
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'GET' && url.pathname.endsWith('/transcript')) {
+        return Response.json({
+          v: 1,
+          sessionId,
+          blocks: [],
+          nextCursor: null,
+          hasMore: false,
+        });
+      }
+      if (method === 'GET' && url.pathname.endsWith('/context')) {
+        return Response.json({
+          v: 1,
+          sessionId,
+          workspaceCwd: '/work/primary',
+          state: { configOptions: [] },
+        });
+      }
+      if (method === 'GET' && url.pathname.endsWith('/supported-commands')) {
+        return Response.json({ availableCommands: [], availableSkills: [] });
+      }
+      if (method === 'GET' && url.pathname.endsWith('/goal')) {
+        return Response.json({ v: 2, goal: null, activity: 'idle' });
+      }
+      if (method === 'GET' && url.pathname === '/workspace/providers') {
+        return Response.json({ v: 1, providers: [] });
+      }
+      return Response.json({});
+    });
+
+    let clock = 2_000_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+
+    transport = new RestSseTransport(baseUrl, undefined, fetchFn, {
+      sseReadIdleTimeoutMs: 60_000,
+    });
+    transport.setMultiplexEnabled(true);
+
+    let latestBlocks: readonly DaemonTranscriptBlock[] = [];
+    const Probe = () => {
+      latestBlocks = useDaemonTranscriptBlocks();
+      return null;
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(
+        <DaemonWorkspaceProvider
+          baseUrl={baseUrl}
+          fetch={fetchFn}
+          transport={transport!}
+          initialCapabilities={capabilities}
+        >
+          <DaemonSessionProvider
+            sessionId={sessionId}
+            workspaceCwd="/work/primary"
+            autoConnect
+            autoReconnect
+            reconnectDelayMs={25}
+            maxReconnectDelayMs={50}
+            prefetchGitBranch={false}
+            prefetchSkills={false}
+          >
+            <Probe />
+          </DaemonSessionProvider>
+        </DaemonWorkspaceProvider>,
+      );
+    });
+
+    await waitForCondition(() => muxGets.length >= 1 && muxPosts.length >= 1);
+    const firstSubId = muxPosts[0]!.subscriptionId;
+    muxGets[0]!.pushMuxEvent(firstSubId, {
+      v: 1,
+      id: 10,
+      type: 'session_update',
+      ts: 1,
+      sessionId,
+      data: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'mux-before-' },
+      },
+    } as DaemonEvent);
+    muxGets[0]!.pushRaw(': heartbeat\n\n');
+    await waitForCondition(() =>
+      collectText(latestBlocks).includes('mux-before-'),
+    );
+
+    // Simulate 25s of silent half-open stall while backgrounded, then return to foreground.
+    clock += 25_000;
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'visible',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    await waitForCondition(() => muxGets.length >= 2 && muxPosts.length >= 2);
+    expect(muxGets[0]!.signal?.aborted).toBe(true);
+    expect(muxGets[1]!.streamId).not.toBe(muxGets[0]!.streamId);
+    expect(muxPosts[1]!.streamId).toBe(muxGets[1]!.streamId);
+    expect(muxPosts[1]!.lastEventId).toBe(10);
+    expect(muxPosts[1]!.connectReason).toBe('resume');
+
+    // Deliver event 11 on the fresh second multiplexed GET and confirm it renders.
+    muxGets[1]!.pushMuxEvent(muxPosts[1]!.subscriptionId, {
+      v: 1,
+      id: 11,
+      type: 'session_update',
+      ts: 2,
+      sessionId,
+      data: {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'mux-after' },
+      },
+    } as DaemonEvent);
+    await waitForCondition(() =>
+      collectText(latestBlocks).includes('mux-before-mux-after'),
+    );
+  });
 });

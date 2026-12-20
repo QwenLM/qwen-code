@@ -107,8 +107,24 @@ export class RestSseTransport implements DaemonTransport {
       throw new DaemonTransportClosedError();
     }
 
+    const defaultIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+      this.multiplexerOptions?.sseReadIdleTimeoutMs,
+      DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+    );
+    const readIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+      opts.sseReadIdleTimeoutMs,
+      defaultIdleTimeoutMs,
+    );
+
     let degradedFromMux = false;
-    if (this.multiplexEnabled && !this.multiplexer?.isUnavailable) {
+    // Only share the multiplexed stream when this subscription's watchdog
+    // policy matches the transport default; conflicting per-subscription
+    // timeouts (e.g., 0 vs 30ms) isolate onto a dedicated per-session stream.
+    if (
+      this.multiplexEnabled &&
+      readIdleTimeoutMs === defaultIdleTimeoutMs &&
+      !this.multiplexer?.isUnavailable
+    ) {
       const mux =
         this.multiplexer ??
         (this.multiplexer = createRestSseMultiplexer(
@@ -227,14 +243,6 @@ export class RestSseTransport implements DaemonTransport {
       // without interrupting an already healthy legacy stream.
       if (degradedFromMux) this.multiplexer?.resetAvailability();
       opts.onEventStreamReady?.();
-      const defaultIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
-        this.multiplexerOptions?.sseReadIdleTimeoutMs,
-        DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
-      );
-      const readIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
-        opts.sseReadIdleTimeoutMs,
-        defaultIdleTimeoutMs,
-      );
       yield* parseSseStream(sseBody, fetchSignal, {
         readIdleTimeoutMs,
         onActivity: opts.onActivity,

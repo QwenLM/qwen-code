@@ -557,3 +557,344 @@ describe('AutoReconnectTransport bubbles DaemonSseIdleTimeoutError to caller', (
     transport.dispose();
   });
 });
+
+describe('Review regression: non-blocking cancel with Response.clone() and per-sub timeout isolation', () => {
+  it('exits immediately on watchdog timeout and caller abort even when an unconsumed Response.clone() pins reader.cancel()', async () => {
+    const heldClones: Response[] = [];
+    const fetchSignals: Array<AbortSignal | null | undefined> = [];
+
+    const makeFetch = () =>
+      vi.fn<typeof fetch>(async (_input, init) => {
+        fetchSignals.push(init?.signal);
+        const s = createControlledBody();
+        const res = sseResponse(s.body);
+        // Unconsumed tee clone keeps branch1.cancel() pending per Streams spec.
+        heldClones.push(res.clone());
+        return res;
+      });
+
+    // Case A: 25ms watchdog timeout must settle promptly and abort fetch signal.
+    const transportA = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      makeFetch(),
+      { sseReadIdleTimeoutMs: 25 },
+    );
+    const iterA = transportA.subscribeEvents('sess-clone-timeout', {});
+    const outcomeA = await Promise.race([
+      iterA.next().then(
+        () => 'resolved',
+        (err: unknown) => err,
+      ),
+      new Promise<string>((r) => setTimeout(() => r('HUNG'), 150)),
+    ]);
+    expect(outcomeA).toBeInstanceOf(DaemonSseIdleTimeoutError);
+    expect(fetchSignals[0]?.aborted).toBe(true);
+    transportA.dispose();
+
+    // Case B: explicit caller abort must also exit promptly without waiting on clone.
+    const transportB = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      makeFetch(),
+      { sseReadIdleTimeoutMs: 5_000 },
+    );
+    const abortCtrl = new AbortController();
+    const iterB = transportB.subscribeEvents('sess-clone-abort', {
+      signal: abortCtrl.signal,
+    });
+    const nextB = iterB.next();
+    await new Promise((r) => setTimeout(r, 15));
+    abortCtrl.abort();
+    const outcomeB = await Promise.race([
+      nextB.then((r) => (r.done ? 'done' : 'value')),
+      new Promise<string>((r) => setTimeout(() => r('HUNG'), 150)),
+    ]);
+    expect(outcomeB).toBe('done');
+    expect(fetchSignals[1]?.aborted).toBe(true);
+    transportB.dispose();
+
+    for (const clone of heldClones) {
+      void clone.body?.cancel().catch(() => {});
+    }
+  });
+
+  it.each(['zero-then-30', '30-then-zero'] as const)(
+    'isolates conflicting per-subscription sseReadIdleTimeoutMs on a multiplexed RestSseTransport (%s)',
+    async (order) => {
+      vi.useFakeTimers();
+      const singleStreams = new Map<string, ControlledBody>();
+      const muxStreams: ControlledBody[] = [];
+
+      const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/events/multiplex')) {
+          const body = createControlledBody();
+          muxStreams.push(body);
+          return sseResponse(body.body, {
+            'X-Qwen-Sse-Stream-Id': `00000000-0000-4000-8000-00000000000${muxStreams.length}`,
+            'X-Qwen-Mux-Stream-Token': `tok-${muxStreams.length}`,
+          });
+        }
+        if (url.includes('/subscriptions') && init?.method === 'POST') {
+          return Response.json({ ok: true, eventEpoch: 'epoch-1' });
+        }
+        if (url.includes('/subscriptions/') && init?.method === 'DELETE') {
+          return new Response(null, { status: 204 });
+        }
+        const match = url.match(/\/session\/([^/]+)\/events/);
+        if (match) {
+          const sid = decodeURIComponent(match[1]!);
+          const body = createControlledBody();
+          singleStreams.set(sid, body);
+          return sseResponse(body.body);
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+
+      const transport = new RestSseTransport(
+        'http://daemon.local',
+        'secret',
+        fetchFn,
+      );
+      transport.setMultiplexEnabled(true);
+
+      const ctrlZero = new AbortController();
+      const ctrlShort = new AbortController();
+      const zeroEvents: DaemonEvent[] = [];
+      let zeroErr: unknown;
+      let shortErr: unknown;
+      let shortSettled = false;
+
+      const startZero = () =>
+        (async () => {
+          for await (const ev of transport.subscribeEvents('sess-zero', {
+            sseReadIdleTimeoutMs: 0,
+            signal: ctrlZero.signal,
+          })) {
+            zeroEvents.push(ev);
+          }
+        })().catch((e) => {
+          zeroErr = e;
+        });
+
+      const startShort = () =>
+        (async () => {
+          for await (const _ of transport.subscribeEvents('sess-short', {
+            sseReadIdleTimeoutMs: 30,
+            signal: ctrlShort.signal,
+          })) {
+            /* drain */
+          }
+        })()
+          .catch((e) => {
+            shortErr = e;
+          })
+          .finally(() => {
+            shortSettled = true;
+          });
+
+      const p1 = order === 'zero-then-30' ? startZero() : startShort();
+      await vi.advanceTimersByTimeAsync(0);
+      const p2 = order === 'zero-then-30' ? startShort() : startZero();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await vi.advanceTimersByTimeAsync(125);
+      expect(shortSettled).toBe(true);
+      expect(shortErr).toBeInstanceOf(DaemonSseIdleTimeoutError);
+      expect(zeroErr).toBeUndefined();
+
+      // The disabled-watchdog subscription is still alive and receives events.
+      const targetStream = singleStreams.get('sess-zero') ?? muxStreams[0];
+      expect(targetStream).toBeDefined();
+      targetStream!.push(
+        'id: 9\ndata: {"v":1,"id":9,"type":"turn_complete","ts":1,"sessionId":"sess-zero","data":{}}\n\n',
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      ctrlZero.abort();
+      await Promise.all([p1, p2]);
+
+      expect(zeroErr).toBeUndefined();
+      expect(zeroEvents.map((e) => e.id)).toEqual([9]);
+      transport.dispose();
+    },
+  );
+
+  it('replaces a stale shared mux stream once and lets multiple resuming subscribers share the single new GET', async () => {
+    vi.useFakeTimers();
+    const muxStreams: Array<{
+      id: string;
+      body: ControlledBody;
+      signal: AbortSignal | null | undefined;
+    }> = [];
+    const postStreamIds: Array<{
+      sessionId: string;
+      streamId: string;
+      subId: string;
+    }> = [];
+
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/events/multiplex')) {
+        const idx = muxStreams.length + 1;
+        const id = `00000000-0000-4000-8000-00000000001${idx}`;
+        const body = createControlledBody();
+        muxStreams.push({ id, body, signal: init?.signal });
+        return sseResponse(body.body, {
+          'X-Qwen-Sse-Stream-Id': id,
+          'X-Qwen-Mux-Stream-Token': `tok-${idx}`,
+        });
+      }
+      const postMatch = url.match(
+        /\/events\/multiplex\/([^/]+)\/subscriptions$/,
+      );
+      if (postMatch && init?.method === 'POST') {
+        const parsed = JSON.parse(String(init.body)) as Record<string, unknown>;
+        postStreamIds.push({
+          sessionId: String(parsed['sessionId']),
+          streamId: decodeURIComponent(postMatch[1]!),
+          subId: String(parsed['subscriptionId']),
+        });
+        return Response.json({ ok: true, eventEpoch: 'epoch-1' });
+      }
+      if (url.includes('/subscriptions/') && init?.method === 'DELETE') {
+        return new Response(null, { status: 204 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    });
+
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+      { sseReadIdleTimeoutMs: 60_000 },
+    );
+    transport.setMultiplexEnabled(true);
+
+    const ctrlA1 = new AbortController();
+    const ctrlB1 = new AbortController();
+    let readyA1!: () => void;
+    let readyB1!: () => void;
+    const readyA1P = new Promise<void>((r) => (readyA1 = r));
+    const readyB1P = new Promise<void>((r) => (readyB1 = r));
+
+    const runA1 = (async () => {
+      for await (const _ of transport.subscribeEvents('s-a', {
+        signal: ctrlA1.signal,
+        onEventStreamReady: () => readyA1(),
+      })) {
+        /* drain */
+      }
+    })();
+    const runB1 = (async () => {
+      for await (const _ of transport.subscribeEvents('s-b', {
+        signal: ctrlB1.signal,
+        onEventStreamReady: () => readyB1(),
+      })) {
+        /* drain */
+      }
+    })().then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+
+    await Promise.all([readyA1P, readyB1P]);
+    expect(muxStreams).toHaveLength(1);
+
+    // Advance 25s with zero bytes; subscriber A resumes with minStreamActivityAt.
+    await vi.advanceTimersByTimeAsync(25_000);
+    const resumeAt = Date.now();
+    ctrlA1.abort();
+    await runA1;
+
+    const ctrlA2 = new AbortController();
+    const ctrlB2 = new AbortController();
+    let readyA2!: () => void;
+    let readyB2!: () => void;
+    const readyA2P = new Promise<void>((r) => (readyA2 = r));
+    const readyB2P = new Promise<void>((r) => (readyB2 = r));
+    const recvA: number[] = [];
+    const recvB: number[] = [];
+
+    const runA2 = (async () => {
+      for await (const ev of transport.subscribeEvents('s-a', {
+        signal: ctrlA2.signal,
+        lastEventId: 10,
+        sseConnectReason: 'resume',
+        minStreamActivityAt: resumeAt,
+        onEventStreamReady: () => readyA2(),
+      })) {
+        if (ev.id !== undefined) recvA.push(ev.id);
+      }
+    })();
+
+    // Sibling subscriber B on the replaced stream receives DaemonSseIdleTimeoutError
+    // and reconnects onto the exact same second GET stream.
+    const errB1 = await runB1;
+    expect(errB1).toBeInstanceOf(DaemonSseIdleTimeoutError);
+    expect(muxStreams[0]!.signal?.aborted).toBe(true);
+
+    const runB2 = (async () => {
+      for await (const ev of transport.subscribeEvents('s-b', {
+        signal: ctrlB2.signal,
+        lastEventId: 20,
+        sseConnectReason: 'resume',
+        minStreamActivityAt: resumeAt,
+        onEventStreamReady: () => readyB2(),
+      })) {
+        if (ev.id !== undefined) recvB.push(ev.id);
+      }
+    })();
+
+    await Promise.all([readyA2P, readyB2P]);
+    // Exactly 2 GETs total: both resumed subscriptions share stream #2.
+    expect(muxStreams).toHaveLength(2);
+    const subA2 = postStreamIds.find(
+      (p) => p.sessionId === 's-a' && p.streamId === muxStreams[1]!.id,
+    )!;
+    const subB2 = postStreamIds.find(
+      (p) => p.sessionId === 's-b' && p.streamId === muxStreams[1]!.id,
+    )!;
+    expect(subA2).toBeDefined();
+    expect(subB2).toBeDefined();
+
+    muxStreams[1]!.body.push(
+      `event: mux_event\ndata: ${JSON.stringify({
+        v: 1,
+        type: 'mux_event',
+        subscriptionId: subA2.subId,
+        event: {
+          v: 1,
+          id: 11,
+          type: 'turn_complete',
+          ts: 1,
+          sessionId: 's-a',
+          data: {},
+        },
+      })}\n\n`,
+    );
+    muxStreams[1]!.body.push(
+      `event: mux_event\ndata: ${JSON.stringify({
+        v: 1,
+        type: 'mux_event',
+        subscriptionId: subB2.subId,
+        event: {
+          v: 1,
+          id: 21,
+          type: 'turn_complete',
+          ts: 1,
+          sessionId: 's-b',
+          data: {},
+        },
+      })}\n\n`,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    ctrlA2.abort();
+    ctrlB2.abort();
+    await Promise.all([runA2, runB2]);
+
+    expect(recvA).toEqual([11]);
+    expect(recvB).toEqual([21]);
+    transport.dispose();
+  });
+});

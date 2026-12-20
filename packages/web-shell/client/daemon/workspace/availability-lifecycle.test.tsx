@@ -518,3 +518,66 @@ it('loads a workspace session without rechecking unsupported source metadata aft
     ),
   ).toBe(false);
 });
+
+it('does not leak online/offline listeners or probe old credentials after StrictMode unmount', async () => {
+  const originalOnLine = Object.getOwnPropertyDescriptor(
+    Navigator.prototype,
+    'onLine',
+  );
+  let online = true;
+  Object.defineProperty(window.navigator, 'onLine', {
+    configurable: true,
+    get: () => online,
+  });
+
+  const oldEndpointCalls: Array<{ url: string; auth: string | null }> = [];
+  const strictFetch = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+    const url = String(input);
+    const auth = new Headers(init?.headers).get('authorization');
+    oldEndpointCalls.push({ url, auth });
+    const path = new URL(url).pathname;
+    if (path === '/health') return Response.json({ status: 'ok' });
+    if (path === '/capabilities')
+      return Response.json({ v: 1, mode: 'native', features: [] });
+    return Response.json({});
+  });
+
+  try {
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <DaemonWorkspaceProvider
+            baseUrl="https://old-strict.example"
+            token="strict-secret-token"
+            fetch={strictFetch}
+          >
+            <div />
+          </DaemonWorkspaceProvider>
+        </StrictMode>,
+      );
+    });
+    await act(async () => {
+      root.render(null);
+    });
+    // Allow queued microtask disposal to finish.
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    oldEndpointCalls.length = 0;
+    online = false;
+    window.dispatchEvent(new Event('offline'));
+    online = true;
+    window.dispatchEvent(new Event('online'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30);
+    });
+
+    expect(oldEndpointCalls).toEqual([]);
+  } finally {
+    if (originalOnLine) {
+      Object.defineProperty(window.navigator, 'onLine', originalOnLine);
+    }
+  }
+});

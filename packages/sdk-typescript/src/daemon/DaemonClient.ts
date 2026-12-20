@@ -944,6 +944,7 @@ export interface SubscribeOptions {
   onEventStreamReady?: () => void;
   sseReadIdleTimeoutMs?: number;
   onActivity?: () => void;
+  minStreamActivityAt?: number;
 }
 
 function buildWorkspaceVoiceQuery(options?: {
@@ -8183,6 +8184,7 @@ export class DaemonClient {
       connectTimeoutMs: this.fetchTimeoutMs || undefined,
       sseReadIdleTimeoutMs: opts.sseReadIdleTimeoutMs,
       onActivity: opts.onActivity,
+      minStreamActivityAt: opts.minStreamActivityAt,
     });
   }
 

@@ -37,9 +37,22 @@ export const DEFAULT_SSE_READ_IDLE_TIMEOUT_MS = 45_000;
  * `Last-Event-ID` cursor rather than replacing the transport or tripping a
  * global outage immediately.
  */
+const SSE_IDLE_TIMEOUT_ERROR_BRAND = Symbol.for(
+  '@qwen-code/sdk/DaemonSseIdleTimeoutError',
+);
+
 export class DaemonSseIdleTimeoutError extends Error {
   readonly timeoutMs: number;
   readonly retryable = true as const;
+  readonly [SSE_IDLE_TIMEOUT_ERROR_BRAND] = true as const;
+
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return (
+      typeof value === 'object' &&
+      value !== null &&
+      SSE_IDLE_TIMEOUT_ERROR_BRAND in value
+    );
+  }
 
   constructor(timeoutMs: number, message?: string) {
     super(
@@ -334,11 +347,14 @@ async function* walkSseFrames<T>(
     if (signal && onAbort) {
       signal.removeEventListener('abort', onAbort);
     }
-    // `reader.cancel()` cancels the body stream and unblocks pending reads. It
-    // does not reliably close a fetch socket in every runtime (notably Bun),
-    // so the transport that owns the request must also abort its fetch signal.
+    // `reader.cancel()` cancels the body stream and unblocks pending reads. Do
+    // not await its settlement here: an unconsumed `Response.clone()` tee
+    // branch pins `branch.cancel()` pending per the Streams spec, which would
+    // block idle-timeout errors and caller aborts from reaching the outer
+    // transport's `requestCtrl.abort()`. `cancelReader()` deduplicates the call
+    // and swallows rejections.
     if (!streamDone) {
-      await cancelReader();
+      void cancelReader();
     }
     try {
       reader.releaseLock();

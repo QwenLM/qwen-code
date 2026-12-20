@@ -194,7 +194,9 @@ export function DaemonWorkspaceProvider({
   const availability = useMemo(
     () =>
       autoConnect && !hasSessionAdapter
-        ? new DaemonAvailability(baseUrl, token, effectiveRestFetch)
+        ? new DaemonAvailability(baseUrl, token, effectiveRestFetch, {
+            autoAttachNetworkListeners: false,
+          })
         : undefined,
     [baseUrl, token, effectiveRestFetch, autoConnect, hasSessionAdapter],
   );
@@ -604,6 +606,7 @@ export function DaemonWorkspaceProvider({
   useEffect(() => {
     if (!client || !availability) return;
     const unregister = registerDaemonAvailability(baseUrl, token, availability);
+    const detachNetworkListeners = availability.attachNetworkListeners();
     let wasAvailable = availability.getSnapshot() === 'available';
     const update = () => {
       const ready = availability.getSnapshot() === 'available';
@@ -694,6 +697,7 @@ export function DaemonWorkspaceProvider({
     document.addEventListener('visibilitychange', foreground);
     return () => {
       effectDisposed = true;
+      detachNetworkListeners();
       unsubscribe();
       queueMicrotask(unregister);
       document.removeEventListener('visibilitychange', foreground);

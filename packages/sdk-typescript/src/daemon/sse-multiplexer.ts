@@ -12,6 +12,7 @@ import {
   type DaemonTransportSubscribeOptions,
 } from './DaemonTransport.js';
 import {
+  DaemonSseIdleTimeoutError,
   DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
   normalizeSseReadIdleTimeoutMs,
   parseNamedSseStream,
@@ -19,6 +20,7 @@ import {
 import type { DaemonEvent } from './types.js';
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
+const STALE_MUX_RESUME_MS = 20_000;
 const UNSUBSCRIBE_TIMEOUT_MS = 5_000;
 const UNSUBSCRIBE_BACKOFF_MS = [250, 1_000];
 const MAX_CONCURRENT_UNSUBSCRIBE_RETRIES = 4;
@@ -71,6 +73,7 @@ interface MuxStream {
   readonly retryUnsubscribe: ReturnType<typeof createUnsubscribeRetryQueue>;
   pendingPosts: number;
   closed: boolean;
+  lastActivityAt: number;
   cancelled?: boolean;
 }
 
@@ -266,6 +269,7 @@ export function createRestSseMultiplexer(
   );
   let stream: MuxStream | undefined;
   let opening: Promise<MuxStream> | undefined;
+  let openStartedAt = 0;
   let openCtrl: AbortController | undefined;
   let openWaiters = 0;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -414,12 +418,25 @@ export function createRestSseMultiplexer(
     }
   };
 
-  const connect = async (
-    timeoutMs: number | undefined,
-    readIdleTimeoutOverride: number | undefined,
-  ): Promise<MuxStream> => {
+  const replaceStaleStream = (s: MuxStream) => {
+    clearIdle();
+    if (stream === s) stream = undefined;
+    if (s.closed) return;
+    const silentMs = Math.max(0, Date.now() - s.lastActivityAt);
+    s.closed = true;
+    s.ctrl.abort();
+    const err = new DaemonSseIdleTimeoutError(
+      silentMs,
+      `Multiplexed SSE stream replaced after ${silentMs}ms without wire activity`,
+    );
+    for (const sub of s.subs.values()) finishSub(sub, err);
+    s.subs.clear();
+  };
+
+  const connect = async (timeoutMs: number | undefined): Promise<MuxStream> => {
     const ctrl = new AbortController();
     openCtrl = ctrl;
+    openStartedAt = Date.now();
     // Our own connect-phase deadline aborts ctrl too, so track it separately:
     // a deadline expiry must degrade to per-session SSE, while a caller cancel
     // or dispose must propagate unchanged.
@@ -427,10 +444,6 @@ export function createRestSseMultiplexer(
     const timer = startConnectTimer(ctrl, timeoutMs, () => {
       connectTimedOut = true;
     });
-    const readIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
-      readIdleTimeoutOverride,
-      defaultReadIdleTimeoutMs,
-    );
     let boundStream: MuxStream | undefined;
     let res: Response;
     try {
@@ -453,9 +466,10 @@ export function createRestSseMultiplexer(
 
       const body = await assertEventStream(res, `GET ${MUX_PATH}`);
       const iter = parseNamedSseStream(body, ctrl.signal, {
-        readIdleTimeoutMs,
+        readIdleTimeoutMs: defaultReadIdleTimeoutMs,
         onActivity: () => {
           if (!boundStream || boundStream.closed) return;
+          boundStream.lastActivityAt = Date.now();
           for (const sub of boundStream.subs.values()) {
             try {
               sub.onActivity?.();
@@ -506,6 +520,7 @@ export function createRestSseMultiplexer(
         retryUnsubscribe: createUnsubscribeRetryQueue(ctrl.signal),
         pendingPosts: 0,
         closed: false,
+        lastActivityAt: Date.now(),
       };
       boundStream = s;
       stream = s;
@@ -533,19 +548,38 @@ export function createRestSseMultiplexer(
     signal: AbortSignal | undefined,
     joinSignal: AbortSignal | undefined,
     timeoutMs: number | undefined,
-    readIdleTimeoutOverride: number | undefined,
+    minStreamActivityAt: number | undefined,
+    isResume: boolean,
   ): Promise<MuxStream> => {
     clearIdle();
     if (stream && !stream.closed) {
-      stream.pendingPosts += 1;
-      return stream;
+      const staleByCursor =
+        minStreamActivityAt !== undefined &&
+        stream.lastActivityAt < minStreamActivityAt;
+      const staleByResume =
+        isResume && Date.now() - stream.lastActivityAt > STALE_MUX_RESUME_MS;
+      if (staleByCursor || staleByResume) {
+        replaceStaleStream(stream);
+      } else {
+        stream.pendingPosts += 1;
+        return stream;
+      }
+    }
+    if (
+      opening &&
+      minStreamActivityAt !== undefined &&
+      openStartedAt < minStreamActivityAt
+    ) {
+      openCtrl?.abort();
+      openCtrl = undefined;
+      opening = undefined;
     }
     const joining = opening !== undefined;
     openWaiters += 1;
     let acquired: MuxStream | undefined;
     try {
       if (!opening) {
-        const p = connect(timeoutMs, readIdleTimeoutOverride);
+        const p = connect(timeoutMs);
         opening = p;
         const clear = () => {
           if (opening === p) opening = undefined;
@@ -572,6 +606,18 @@ export function createRestSseMultiplexer(
     if (opts.signal?.aborted) {
       throw opts.signal.reason ?? new DOMException('Aborted', 'AbortError');
     }
+    if (
+      opts.sseReadIdleTimeoutMs !== undefined &&
+      normalizeSseReadIdleTimeoutMs(
+        opts.sseReadIdleTimeoutMs,
+        defaultReadIdleTimeoutMs,
+      ) !== defaultReadIdleTimeoutMs
+    ) {
+      // Conflicting per-subscription watchdog policies must not override the
+      // shared stream for other subscribers; let the transport isolate this
+      // subscription on a per-session SSE stream without disabling mux.
+      throw new SseMultiplexUnavailableError();
+    }
 
     let bound: { s: MuxStream; sub: MuxSub; epoch?: string } | undefined;
     const postCtrl = new AbortController();
@@ -586,7 +632,8 @@ export function createRestSseMultiplexer(
           attempt ? joinSignal : opts.signal,
           joinSignal,
           opts.connectTimeoutMs,
-          opts.sseReadIdleTimeoutMs,
+          opts.minStreamActivityAt,
+          opts.sseConnectReason === 'resume',
         );
         if (s.cancelled) {
           s.pendingPosts -= 1;

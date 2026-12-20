@@ -91,6 +91,13 @@ export interface DaemonTransportSubscribeOptions {
    * (including `: heartbeat` comments).
    */
   onActivity?: () => void;
+  /**
+   * Minimum wire-activity timestamp (epoch ms) required for a shared
+   * multiplexed SSE connection to be reused. If the current physical mux
+   * stream has not received bytes at or after this timestamp, the multiplexer
+   * aborts it and opens one fresh shared stream for reconnecting subscribers.
+   */
+  minStreamActivityAt?: number;
 }
 
 /** Transport type discriminant. */

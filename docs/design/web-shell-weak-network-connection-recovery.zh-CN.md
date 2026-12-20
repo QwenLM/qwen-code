@@ -53,21 +53,21 @@
   - 导出 `DEFAULT_SSE_READ_IDLE_TIMEOUT_MS = 45_000`、`SseStreamOptions`（`{ readIdleTimeoutMs?: number; onActivity?: () => void }`）、`normalizeSseReadIdleTimeoutMs` 与 `DaemonSseIdleTimeoutError`（含 `timeoutMs: number`、`retryable = true as const`，直接继承 `Error`）。
   - 扩展 `parseSseStream`、`parseNamedSseStream` 与 `walkSseFrames` 接受可选参数 `SseStreamOptions`。
   - 维护 `remainingIdleMs`：每次收到非空 `Uint8Array`（`value.byteLength > 0`，包括 `: heartbeat\n\n` 注释帧）时重置 `remainingIdleMs = readIdleTimeoutMs` 并调用 `onActivity?.()`；0 字节空块（`byteLength === 0`）不重置剩余时间也不触发 `onActivity`。
-  - 若 `remainingIdleMs` 耗尽仍无非空字节到达，通过去重封装的 `cancelReader()` 严格单次取消 reader 并抛出 `DaemonSseIdleTimeoutError(readIdleTimeoutMs)`；对在途 `reader.read()` 挂空 `.catch()` 避免 unhandled rejection；在 `finally` 中彻底清理 timer（Node 环境调用 `unref()`）与 abort 监听。
+  - 若 `remainingIdleMs` 耗尽仍无非空字节到达，通过去重封装的 `cancelReader()` 严格单次取消 reader 并抛出 `DaemonSseIdleTimeoutError(readIdleTimeoutMs)`。在 `finally` 中以非阻塞方式调用 `void cancelReader()`（不等待其 settle），避免未消费的 `Response.clone()` tee 分支阻塞超时错误或主动中止传至外层 `RestSseTransport` 的 `requestCtrl.abort()`；同时对在途 `reader.read()` 挂空 `.catch()` 并在 `finally` 彻底清理 timer（Node 环境调用 `unref()`）与 abort 监听。
 - **`DaemonTransport.ts`、`DaemonClient.ts`、`RestSseTransport.ts`、`sse-multiplexer.ts`、`index.ts`**：
-  - 在 `DaemonTransportSubscribeOptions` 与 `SubscribeOptions` 新增 `sseReadIdleTimeoutMs?: number` 与 `onActivity?: () => void`，并在 `DaemonClient.subscribeEvents()` 中透传（`DaemonSessionClient.events()` 自动继承并展开 `SubscribeOptions`）。
-  - 在 `RestSseTransport` 与 `createRestSseMultiplexer` 中默认启用 `DEFAULT_SSE_READ_IDLE_TIMEOUT_MS`（45,000ms），支持构造参数或单流选项覆盖（`0` 禁用）。
-  - 在 `sse-multiplexer.ts` 中，共享物理流收到任意非空字节时向全部活跃订阅者广播 `sub.onActivity?.()`（`try/catch` 隔离单订阅者回调异常）；读空闲超时后 `pump()` 中止并清理共享流，将 `DaemonSseIdleTimeoutError` 投递给所有活跃订阅者，但不将 multiplex 标记为永久不可用，使后续重连自动建立新的共享物理流。
+  - 在 `DaemonTransportSubscribeOptions` 与 `SubscribeOptions` 新增 `sseReadIdleTimeoutMs?: number`、`onActivity?: () => void` 与 `minStreamActivityAt?: number`，并在 `DaemonClient.subscribeEvents()` 中透传（`DaemonSessionClient.events()` 自动继承并展开 `SubscribeOptions`）。
+  - 在 `RestSseTransport` 与 `createRestSseMultiplexer` 中默认启用 `DEFAULT_SSE_READ_IDLE_TIMEOUT_MS`（45,000ms），支持构造参数或单流选项覆盖（`0` 禁用）。单订阅 `sseReadIdleTimeoutMs` 与 transport 默认值冲突时自动隔离至独立单会话 SSE，避免首个订阅覆盖后续订阅的看门狗策略。
+  - 在 `sse-multiplexer.ts` 中跟踪共享 `MuxStream` 的 `lastActivityAt`，收到任意非空字节时向全部活跃订阅者广播 `sub.onActivity?.()`（`try/catch` 隔离回调异常）；当物理流失活（`lastActivityAt < minStreamActivityAt` 或 `resume` 静默超 20s）时中止旧 `GET /events/multiplex`、以 `DaemonSseIdleTimeoutError` 唤醒兄弟订阅，并让所有恢复订阅共用同一条新的物理 `GET`。读空闲超时后 `pump()` 中止并清理共享流而不将 multiplex 标记为永久不可用。
   - 在 `packages/sdk-typescript/src/daemon/index.ts` 与 `packages/sdk-typescript/src/index.ts` 同步导出 `DaemonSseIdleTimeoutError`、`DEFAULT_SSE_READ_IDLE_TIMEOUT_MS` 与 `type SseStreamOptions`。
 
 ### 4.2 全局 `online`/`offline` 感知与 `DaemonUnavailableReason`
 
 - **`packages/web-shell/client/daemon/availability.ts` 与 `availability-context.tsx`**：
   - 保持 `DaemonAvailabilityState = ServiceAvailabilityState` 不变；新增 `export type DaemonUnavailableReason = 'offline' | 'unreachable' | 'auth-required'`、只读 `getReason(): DaemonUnavailableReason | undefined` 以及 `useDaemonAvailabilityReason()`（使用可选链 `controller?.getReason?.()` 保持对旧单测 mock 的 100% 兼容）。
-  - 做好浏览器全局对象（`navigator.onLine`、`window.addEventListener`）的 SSR/非浏览器守卫；构造时若 `navigator.onLine === false`，直接以 `'unavailable'` + `'offline'` 初始化且不启轮询。
-  - 收到 `window` `'offline'` 时：清理重试定时器、中止飞行探针、切换为 `'unavailable'`（`'offline'`）并通知订阅者（即便之前已是 `'unavailable'` / `'unreachable'` 也会刷新横幅文案）；离线期间非手动 `check(false)` 直接返回，不发网络请求。
-  - 收到 `window` `'online'` 时：清理重试定时器、重置 `attempt = 0`；若当前 `state !== 'available'` 则立刻执行 `check(true)`（若旧网卡上的慢探针仍在飞，中止旧探针并置 `reprobeImmediate = true` 让 `finally` 立即发起新探针；若原探针已先成功恢复则清零 `reprobeImmediate` 避免多余探针）。
-  - 在 `dispose()` 中彻底解绑两个 `window` 监听器。
+  - 做好浏览器全局对象（`navigator.onLine`、`window.addEventListener`）的 SSR/非浏览器守卫；构造时若 `navigator.onLine === false`，直接以 `'unavailable'` + `'offline'` 初始化且不启轮询。支持 `{ autoAttachNetworkListeners: false }` 与幂等 `attachNetworkListeners()`，使 React 提供者（`DaemonWorkspaceProvider`）在同一个已提交的 `useEffect` 内完成监听注册与解绑，被 StrictMode 丢弃的渲染实例不会残留监听器或向旧地址发送凭据。
+  - 收到 `window` `'offline'` 时：清理重试定时器、中止飞行探针（通过 `runProbeLeg` 同时覆盖响应头与完整 JSON 响应体读取）、切换为 `'unavailable'`（`'offline'`）并通知订阅者（即便之前已是 `'unavailable'` / `'unreachable'` 也会刷新横幅文案）；离线期间非手动 `check(false)` 直接返回，不发网络请求。
+  - 收到 `window` `'online'` 时：清理重试定时器、重置 `attempt = 0`；若当前 `state !== 'available'` 则立刻执行 `check(true)`（若旧网卡上的慢探针仍在飞——包括卡在部分响应体读取——中止旧探针并置 `reprobeImmediate = true` 让 `finally` 立即发起新探针；若原探针已先成功恢复则清零 `reprobeImmediate` 避免多余探针）。
+  - 在 `dispose()` 与 `attachNetworkListeners()` 返回的清理函数中均解绑两个 `window` 监听器。
 - **`packages/web-shell/client/daemon/workspace/DaemonWorkspaceProvider.tsx`**：
   - 前台 `visibilitychange` 触发恢复检查时，若 `availability.getReason?.() === 'offline'` 则跳过 `availability.check(true)`，避免离线切 App 切回前台时白发请求。
 
@@ -82,7 +82,7 @@
 - **`packages/web-shell/client/daemon/session/session-event-stream.ts` 与 `DaemonSessionProvider.tsx`**：
   - `waitForSessionEventStreamReconnect()` 同时监听 `window` `'online'`、`document` `'visibilitychange'`（仅 `visibilityState === 'visible'`）与 `window` `'pageshow'`（仅 `visibilityState !== 'hidden'`），触发即刻中止退避等待并在 `finally` 中完整解绑。
   - 新增 `DEFAULT_FOREGROUND_SSE_STALE_THRESHOLD_MS = 20_000` 与 `registerSessionForegroundRecovery()`（挂载于 `useSessionPageHideTeardown()`）：回前台或恢复联网时立刻中断在途退避；若活跃未挂起的 SSE 流满足 `now() - lastActivityAt > 20_000` 或刚经历 `offline -> online`，置 `restartRequested = true`、`restartConnectReason = 'resume'` 并中止当前流控制器，交由 `DaemonSessionProvider` 用 `Last-Event-ID` 平滑重建流，不清空 transcript 也不闪烁报错。
-  - `DaemonSessionProvider.tsx` 将 `onEventStreamReady`、`onActivity` 以及 `for await` 收到的事件均接入更新 `boundStream.eventStream.lastActivityAt = Date.now()`，并在重启分支采用 `restartConnectReason ?? 'prompt_restart'`（净增仅 +10/-2 行）。
+  - `DaemonSessionProvider.tsx` 将 `onEventStreamReady`、`onActivity` 以及 `for await` 收到的事件均接入更新 `boundStream.eventStream.lastActivityAt = Date.now()`，并在重启分支转发 `restartConnectReason ?? 'prompt_restart'` 与 `restartMinStreamActivityAt`（净增仅 +20/-2 行）。
 - **`packages/web-shell/client/components/terminal/TerminalPanel.tsx`**：
   - WebSocket 异常关闭并经 `availability.check()` 发现 `availability.getSnapshot() !== 'available'` 时，立即调用 `connect()` 进入 `availability.waitUntilAvailable()` 等待（同时重置 `reconnectDelay`），消除先空等 `reconnectDelay` 的滞后。
   - 监听 `window` `'online'`（卸载时解绑）：若正处于 `reconnectTimer` 退避等待，立即取消定时器、重置 `reconnectDelay = RECONNECT_INITIAL_MS` 并调用 `connect()`。
@@ -114,7 +114,7 @@
   - 恢复回调 `publish('available')` 执行期间若监听者同步触发新失败，通过 `probeSettling` 置 `recheckRequested = true`，在 `finally` 中立即补发复检。
   - `online` 事件恰在探针已成功恢复时到达会清零 `reprobeImmediate = false`，避免多发一次冗余 `check(true)`。
 - **`navigator.onLine` 假阴性逃生口**：部分 WebView 或 VPN 切换下 `navigator.onLine` 可能误报 `false`；横幅保留「重试连接」按钮（`check(true)`），允许用户主动绕过离线短路执行一次真实探活。
-- **大文件与测试行数门禁**：`DaemonSessionProvider.tsx` 与 `DaemonClient.ts` 均超过 5,000 行超大文件门槛（硬限制净增 ≤ 30 行）。新增会话恢复逻辑全部抽入 `session-event-stream.ts`，将 `DaemonSessionProvider.tsx` 控制在 +10/-2 行、`DaemonClient.ts` 控制在 +4 行；新增单测拆分至独立兄弟文件（均 < 600 行）。
+- **大文件与测试行数门禁**：`DaemonSessionProvider.tsx` 与 `DaemonClient.ts` 均超过 5,000 行超大文件门槛（硬限制净增 ≤ 30 行）。新增会话恢复逻辑全部抽入 `session-event-stream.ts`，将 `DaemonSessionProvider.tsx` 控制在 +20/-2 行、`DaemonClient.ts` 控制在 +6 行；新增单测拆分至独立兄弟文件（均 < 850 行）。
 
 ## 7. 验证计划与验收标准
 
