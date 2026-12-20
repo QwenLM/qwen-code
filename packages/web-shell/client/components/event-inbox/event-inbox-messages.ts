@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { arPlural, ruPlural } from '../../utils/plural.js';
+
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -14,6 +16,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
     'Read-only: refresh PR watches and check the owner session and workspace access.',
   'eventInbox.dismissUnavailable': 'Persistent dismissal is unavailable.',
   'eventInbox.navTitle': 'Event Inbox',
+  'eventInbox.navAttention': (v) =>
+    `Event Inbox · ${v?.['count'] ?? 0} needing attention`,
   'eventInbox.fix': 'Fix PR…',
   'eventInbox.fixPrompt': (v) =>
     `Check the current head of ${v?.['pr']}. Address this signal: ${v?.['name']}. Verify the changes and report results. Do not merge or dismiss reviews.`,
@@ -69,6 +73,8 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
     `Executed actions (${v?.['count'] ?? 0})`,
   'eventInbox.agent.undo': 'Undo',
   'eventInbox.agent.undoFailed': 'Undo failed. Try again.',
+  'eventInbox.agent.groupsTitle': (v) => `Groups (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.showMore': (v) => `Show ${v?.['count'] ?? 0} more`,
   'eventInbox.subtitle':
     'State-transition triage queue with in-place session handling',
   'eventInbox.tab.inbox': 'Inbox',
@@ -177,6 +183,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
     '只读：请刷新 PR 看守并检查所属会话和工作区权限。',
   'eventInbox.dismissUnavailable': '暂不支持持久忽略。',
   'eventInbox.navTitle': '事件收件箱',
+  'eventInbox.navAttention': (v) =>
+    `事件收件箱 · ${v?.['count'] ?? 0} 项待处理`,
   'eventInbox.fix': '修复 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核对 ${v?.['pr']} 的最新提交，处理以下问题：${v?.['name']}。验证改动并报告结果。不要合并或撤销评审。`,
@@ -229,6 +237,8 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.agent.auditTitle': (v) => `已执行记录 (${v?.['count'] ?? 0})`,
   'eventInbox.agent.undo': '撤销',
   'eventInbox.agent.undoFailed': '撤销失败，请重试。',
+  'eventInbox.agent.groupsTitle': (v) => `事件分组 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.showMore': (v) => `再显示 ${v?.['count'] ?? 0} 项`,
   'eventInbox.subtitle': '按状态跃迁聚合的待办队列，右侧直接处理会话',
   'eventInbox.tab.inbox': '待处理',
   'eventInbox.tab.all': '全部动态',
@@ -336,6 +346,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '唯讀：請重新整理 PR 監看並檢查所屬工作階段和工作區權限。',
   'eventInbox.dismissUnavailable': '暫不支援永久忽略。',
   'eventInbox.navTitle': '事件收件匣',
+  'eventInbox.navAttention': (v) =>
+    `事件收件匣 · ${v?.['count'] ?? 0} 項待處理`,
   'eventInbox.fix': '修復 PR…',
   'eventInbox.fixPrompt': (v) =>
     `核對 ${v?.['pr']} 的最新提交，處理以下問題：${v?.['name']}。驗證變更並報告結果。不要合併或撤銷審查。`,
@@ -388,6 +400,8 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.agent.auditTitle': (v) => `已執行紀錄 (${v?.['count'] ?? 0})`,
   'eventInbox.agent.undo': '復原',
   'eventInbox.agent.undoFailed': '復原失敗，請重試。',
+  'eventInbox.agent.groupsTitle': (v) => `事件分組 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.showMore': (v) => `再顯示 ${v?.['count'] ?? 0} 項`,
   'eventInbox.subtitle': '依狀態變化彙整的待辦佇列，右側直接處理工作階段',
   'eventInbox.tab.inbox': '待處理',
   'eventInbox.tab.all': '全部動態',
@@ -495,6 +509,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
     'Только чтение: обновите наблюдение за PR, проверьте сеанс владельца и доступ к рабочей области.',
   'eventInbox.dismissUnavailable': 'Сохранить отклонение невозможно.',
   'eventInbox.navTitle': 'Входящие события',
+  'eventInbox.navAttention': (v) =>
+    `Входящие события · ${v?.['count'] ?? 0} ${ruPlural(v?.['count'], 'требует', 'требуют', 'требуют')} внимания`,
   'eventInbox.fix': 'Исправить PR…',
   'eventInbox.fixPrompt': (v) =>
     `Проверь последний коммит ${v?.['pr']}. Устрани проблему: ${v?.['name']}. Проверь изменения и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
@@ -552,6 +568,8 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
     `Выполненные действия (${v?.['count'] ?? 0})`,
   'eventInbox.agent.undo': 'Отменить',
   'eventInbox.agent.undoFailed': 'Не удалось отменить. Повторите попытку.',
+  'eventInbox.agent.groupsTitle': (v) => `Группы (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.showMore': (v) => `Показать ещё ${v?.['count'] ?? 0}`,
   'eventInbox.subtitle':
     'Очередь переходов состояний с обработкой сессии справа',
   'eventInbox.tab.inbox': 'Входящие',
@@ -666,6 +684,18 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
     'للقراءة فقط: حدّث مراقبة طلبات السحب وتحقق من جلسة المالك وصلاحيات مساحة العمل.',
   'eventInbox.dismissUnavailable': 'التجاهل الدائم غير متاح.',
   'eventInbox.navTitle': 'صندوق الأحداث',
+  'eventInbox.navAttention': (v) => {
+    const count = v?.['count'] ?? 0;
+    return `صندوق الأحداث · ${count} ${arPlural(
+      count,
+      'تتطلب الانتباه',
+      'يتطلب الانتباه',
+      'يتطلبان الانتباه',
+      'تتطلب الانتباه',
+      'يتطلب الانتباه',
+      'يتطلب الانتباه',
+    )}`;
+  },
   'eventInbox.fix': 'إصلاح طلب السحب…',
   'eventInbox.fixPrompt': (v) =>
     `تحقق من أحدث تغيير في ${v?.['pr']} وعالج المشكلة: ${v?.['name']}. اختبر التغييرات وأبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
@@ -721,6 +751,8 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
     `الإجراءات المُنفَّذة (${v?.['count'] ?? 0})`,
   'eventInbox.agent.undo': 'تراجع',
   'eventInbox.agent.undoFailed': 'فشل التراجع. حاول مجدداً.',
+  'eventInbox.agent.groupsTitle': (v) => `المجموعات (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.showMore': (v) => `عرض ${v?.['count'] ?? 0} إضافية`,
   'eventInbox.subtitle':
     'قائمة فرز لتغيّرات الحالة مع معالجة الجلسة مباشرة في اللوحة الجانبية',
   'eventInbox.tab.inbox': 'الوارد',

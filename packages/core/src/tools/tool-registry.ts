@@ -758,6 +758,41 @@ export class ToolRegistry {
   }
 
   /**
+   * Replaces one MCP server's tools with a new listing of them, after the
+   * server reported a change. Unlike removing the tools and registering the
+   * listing, a tool that remains keeps its revealed state: the model has
+   * already seen it in this session.
+   */
+  replaceMcpToolsByServer(
+    serverName: string,
+    tools: readonly DiscoveredMCPTool[],
+  ): void {
+    // Registered name → the server's own name for the tool.
+    const revealed = new Map<string, string>();
+    for (const [name, tool] of this.tools) {
+      if (
+        tool instanceof DiscoveredMCPTool &&
+        tool.serverName === serverName &&
+        this.revealedDeferred.has(name)
+      ) {
+        revealed.set(name, tool.serverToolName);
+      }
+    }
+    this.removeMcpToolsByServer(serverName);
+    for (const tool of tools) this.registerTool(tool);
+    for (const [name, serverToolName] of revealed) {
+      const tool = this.tools.get(name);
+      if (
+        tool instanceof DiscoveredMCPTool &&
+        tool.serverName === serverName &&
+        tool.serverToolName === serverToolName
+      ) {
+        this.revealedDeferred.add(name);
+      }
+    }
+  }
+
+  /**
    * Disconnects an MCP server by removing its tools, prompts, and disconnecting the client.
    * Unlike disableMcpServer, this does NOT add the server to the exclusion list.
    * @param serverName The name of the server to disconnect.

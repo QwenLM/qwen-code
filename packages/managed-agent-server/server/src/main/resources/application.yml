@@ -48,6 +48,8 @@ qwen:
     telemetry:
       enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_ENABLED:false}'
       metrics-export-enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_METRICS_EXPORT_ENABLED:false}'
+      session-component-timings-enabled: '${QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED:false}'
+      trace-url-template: '${QWEN_MANAGED_AGENT_TELEMETRY_TRACE_URL_TEMPLATE:}'
       service-name: '${QWEN_MANAGED_AGENT_TELEMETRY_SERVICE_NAME:${OTEL_SERVICE_NAME:qwen-managed-agent-server}}'
       otlp-endpoint: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_ENDPOINT:${OTEL_EXPORTER_OTLP_ENDPOINT:http://127.0.0.1:4318}}'
       otlp-protocol: '${QWEN_MANAGED_AGENT_TELEMETRY_OTLP_PROTOCOL:${OTEL_EXPORTER_OTLP_PROTOCOL:http/protobuf}}'
@@ -154,6 +156,8 @@ qwen:
       max-concurrent-reads: '${QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONCURRENT_READS:4}'
       read-timeout: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_TIMEOUT:2m}'
       read-revalidation-interval: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL:5s}'
+    diagnostics:
+      expose-trace-id: '${QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID:true}'
     automation:
       enabled: '${QWEN_MANAGED_AGENT_AUTOMATION_ENABLED:true}'
       scan-delay: '${QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY:10s}'
@@ -211,6 +215,7 @@ qwen:
       isolation-class: '${QWEN_MANAGED_AGENT_RUNTIME_ISOLATION:session}'
       state-directory: '${QWEN_MANAGED_AGENT_RUNTIME_STATE_DIRECTORY:}'
       durable-local-process: '${QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:true}'
+      local-warm-pool-size: '${QWEN_MANAGED_AGENT_RUNTIME_LOCAL_WARM_POOL_SIZE:0}'
       trusted-local-reboot-recovery: '${QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY:true}'
       operator-recovery-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_OPERATOR_RECOVERY_ENABLED:false}'
       verified-workspace-recovery-enabled: '${QWEN_MANAGED_AGENT_RUNTIME_VERIFIED_WORKSPACE_RECOVERY_ENABLED:false}'

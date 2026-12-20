@@ -232,7 +232,16 @@ class HostedDeliverableEndToEndTest {
             assertThat(summary.path("storage").asText()).isEqualTo("workspace");
             assertThat(summary.path("workspace_path").asText()).isEqualTo("reports/summary.md");
             assertThat(summary.path("content_status").asText()).isEqualTo("available");
-            assertThat(summary.path("revision").asLong()).isGreaterThanOrEqualTo(2L);
+            assertThat(summary.path("revision").asLong()).isEqualTo(2L);
+            assertThat(summary.path("tool_name").asText()).isEqualTo("edit");
+            assertThat(summary.path("tool_call_id").asText()).isEqualTo("call-edit-1");
+            JsonNode summaryAttributions = summary.required("turn_attributions");
+            assertThat(summaryAttributions).hasSize(1);
+            JsonNode summaryAttribution = summaryAttributions.required(0);
+            assertThat(summaryAttribution.path("turn_id").asText()).isEqualTo(turn1Id);
+            assertThat(summaryAttribution.path("action").asText()).isEqualTo("created");
+            assertThat(summaryAttribution.path("revision").asLong()).isEqualTo(2L);
+            assertThat(summaryAttribution.path("tool_call_id").asText()).isEqualTo("call-edit-1");
             assertThat(summary.path("can_read_content").asBoolean()).isTrue();
 
             JsonNode plot = findByTitle(turn1Data, "plot.png");

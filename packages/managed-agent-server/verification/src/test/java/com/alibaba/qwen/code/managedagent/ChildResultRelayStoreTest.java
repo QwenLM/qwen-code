@@ -149,6 +149,64 @@ class ChildResultRelayStoreTest {
         }
     }
 
+    private String dispatchChild(String parent, String prompt, boolean submitted) {
+        String child = state.insertChildSessionCommand(TENANT, parent, key(parent, "expert"), "digest", "expert", List.of(), null,
+                new StoreModels.SessionLineage(parent, parent, "expert", 1)).sessionId();
+        jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,input_json,payload_digest,status,"
+                        + "is_submission_attempted,gmt_create,gmt_modified) VALUES (?,?, 'task',?, '[]','d','RUNNING',?,1,2)",
+                TENANT, child, prompt, submitted);
+        return child;
+    }
+
+    @Test
+    void dispatchReceiptRequiresAnOutstandingSubmissionInTheSelectedWorkspace() {
+        String parent = boundParent();
+        String prompt = UUID.randomUUID().toString();
+        String child = dispatchChild(parent, prompt, false);
+        var runtime = new DispatchRuntime("shared", 7);
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 1, runtime))
+                .isInstanceOf(IllegalStateException.class);
+        jdbc.update("UPDATE ma_turn SET is_submission_attempted=TRUE WHERE tenant_id=? AND session_id=?", TENANT, child);
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 2, runtime))
+                .isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, "missing", "workspace", 1, runtime))
+                .isInstanceOf(IllegalStateException.class);
+        for (var invalid : List.of(new DispatchRuntime(" ", 7), new DispatchRuntime("shared", 0))) {
+            assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 1, invalid))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        jdbc.update("UPDATE ma_turn SET completed_at=5, status='COMPLETED' WHERE tenant_id=? AND session_id=?", TENANT, child);
+        assertThatThrownBy(() -> relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 1, runtime))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(relayStore.dispatchRuntime(TENANT, child, prompt)).isNull();
+    }
+
+    @Test
+    void dispatchRejectsCorruptedReceipts() {
+        String parent = boundParent();
+        String prompt = UUID.randomUUID().toString();
+        String child = dispatchChild(parent, prompt, true);
+        var runtime = new DispatchRuntime("shared", 7);
+        relayStore.recordDispatchRuntime(TENANT, child, prompt, "workspace", 1, runtime);
+        assertThat(relayStore.dispatchRuntime(TENANT, child, prompt)).isEqualTo(runtime);
+        String receipt = " WHERE tenant_id=? AND session_id=? AND operation='CHILD_TURN_RUNTIME'";
+        for (String invalid : List.of("{", "null", "{\"bindingId\":\"shared\",\"generation\":7,\"extra\":0}",
+                "{\"bindingId\":1,\"generation\":7}", "{\"bindingId\":\" \",\"generation\":7}",
+                "{\"bindingId\":\"shared\",\"generation\":1.5}", "{\"bindingId\":\"shared\",\"generation\":0}",
+                "{\"bindingId\":\"shared\",\"generation\":18446744073709551617}")) {
+            assertThat(jdbc.update("UPDATE ma_request_receipt SET result_json=?" + receipt, invalid, TENANT, child)).isOne();
+            assertThatThrownBy(() -> relayStore.dispatchRuntime(TENANT, child, prompt)).as(invalid)
+                    .isInstanceOf(IllegalStateException.class).hasMessage("Invalid child dispatch Runtime");
+        }
+        jdbc.update("UPDATE ma_request_receipt SET result_json=?, state='PENDING'" + receipt,
+                "{\"bindingId\":\"shared\",\"generation\":7}", TENANT, child);
+        assertThatThrownBy(() -> relayStore.dispatchRuntime(TENANT, child, prompt))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Invalid child dispatch receipt");
+        assertThat(jdbc.update("UPDATE ma_request_receipt SET state='COMPLETED', session_id=?" + receipt, parent, TENANT, child)).isOne();
+        assertThatThrownBy(() -> relayStore.dispatchRuntime(TENANT, child, prompt))
+                .isInstanceOf(IllegalStateException.class).hasMessage("Invalid child dispatch receipt");
+    }
+
     @Test
     void bootstrapFollowsTheCreationReceiptAcrossLaterChildTurns() {
         String parent = boundParent();

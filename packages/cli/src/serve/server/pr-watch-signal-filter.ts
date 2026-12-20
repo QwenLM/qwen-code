@@ -293,6 +293,60 @@ const LIFECYCLE_OR_CLEAN_HEADER_PATTERNS: readonly RegExp[] = [
   /<!--\s*qwen-triage:verify-verdict=(?:passed:merge_ready|incomplete:skipped|incomplete:cancelled)\s*-->/i,
 ];
 
+/**
+ * Known non-actionable lifecycle / CI / visuals / stale / coverage / dependency
+ * bot logins (normalized without trailing `[bot]`). Used when comment bodies
+ * are intentionally omitted from persisted PR comment activity metadata.
+ */
+const NOISE_BOT_BASE_LOGINS: ReadonlySet<string> = new Set([
+  'github-actions',
+  'dependabot',
+  'renovate',
+  'codecov',
+  'coveralls',
+  'stale',
+  'vercel',
+  'netlify',
+  'sonarcloud',
+  'mergify',
+  'claassistant',
+  'google-cla',
+  'allcontributors',
+  'changeset-bot',
+  'pre-commit-ci',
+  'snyk-bot',
+  'qwen-triage',
+  'qwen-autofix',
+  'qwen-code-bot',
+  'qwen-code-review-bot',
+  'qwen-code-dev-bot',
+  'visuals-bot',
+]);
+
+export interface PrWatchCommentNoiseInput {
+  author?: string | null;
+}
+
+/**
+ * Determines whether a PR comment observed by the daemon watch is non-actionable
+ * bot/lifecycle noise based on its author login (explicit `[bot]` suffix or
+ * known lifecycle/CI/visuals/autofix bot accounts). Daemon PR watch never
+ * fetches or persists comment bodies.
+ */
+export function isNoisePrWatchComment(
+  comment: PrWatchCommentNoiseInput,
+): boolean {
+  const authorLogin = normalizeLogin(comment.author);
+  const baseLogin = stripBotSuffix(authorLogin);
+  const explicitBot = isGitHubBotAuthor({
+    body: '',
+    author: comment.author,
+  });
+  const knownNoiseBot =
+    baseLogin.length > 0 && NOISE_BOT_BASE_LOGINS.has(baseLogin);
+  return explicitBot || knownNoiseBot;
+}
+
 function extractLeadingHtmlHeaderBlocks(body: string): string[] {
   const header: string[] = [];
   let rest = body;

@@ -15,10 +15,7 @@ vi.mock('./git-worktree-hooks-fastpath.js', async (importOriginal) => {
     await importOriginal<typeof import('./git-worktree-hooks-fastpath.js')>();
   return {
     ...actual,
-    readLocalGitHooksPathFast: vi.fn(async () => ({
-      value: null,
-      commonDir: null,
-    })),
+    readLocalGitHooksPathFast: vi.fn(async () => null),
   };
 });
 

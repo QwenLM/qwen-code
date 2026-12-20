@@ -62,6 +62,7 @@ import { ReadAloudButton } from '../../read-aloud/ReadAloudButton';
 
 export interface AssistantMessageProps {
   sourceRecordIds?: readonly string[];
+  segmentId?: string;
   hookTurn?: HookStatisticsTurn;
   /** Stable message identity; read-aloud playback is keyed by it. */
   messageId?: string;
@@ -93,6 +94,7 @@ export interface AssistantMessageProps {
 
 export const AssistantMessage = memo(function AssistantMessage({
   sourceRecordIds,
+  segmentId,
   hookTurn,
   messageId,
   sessionKey,
@@ -372,7 +374,10 @@ export const AssistantMessage = memo(function AssistantMessage({
             )}
             {showFooterActions && (sourceRecordIds?.length ?? 0) > 0 && (
               <TrajectoryLink
-                target={{ records: sourceRecordIds ?? [] }}
+                target={{
+                  records: sourceRecordIds ?? [],
+                  ...(segmentId ? { segmentId } : {}),
+                }}
                 className={styles.copyButton}
               />
             )}

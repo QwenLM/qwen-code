@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   access,
@@ -36,6 +36,20 @@ import {
 
 const MANAGED_LOCAL_GITIGNORE_CONTENT =
   '# Managed local private data — do not commit\n*\n';
+const GIT_COMMAND_TIMEOUT_MS = 5_000;
+const PSEUDO_REFS = [
+  'ORIG_HEAD',
+  'FETCH_HEAD',
+  'MERGE_HEAD',
+  'CHERRY_PICK_HEAD',
+  'REVERT_HEAD',
+  'REBASE_HEAD',
+  'BISECT_HEAD',
+  'AUTO_MERGE',
+  'MERGE_AUTOSTASH',
+  'BISECT_EXPECTED_REV',
+  'NOTES_MERGE_PARTIAL',
+] as const;
 
 function execGit(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -44,7 +58,7 @@ function execGit(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
       ['-c', 'core.fsmonitor=false', ...args],
       {
         env,
-        timeout: 5_000,
+        timeout: GIT_COMMAND_TIMEOUT_MS,
         maxBuffer: 64 * 1024,
       },
       (error, stdout, stderr) => {
@@ -57,6 +71,104 @@ function execGit(args: string[], env: NodeJS.ProcessEnv): Promise<string> {
       },
     );
   });
+}
+
+// execFile caps stdout at maxBuffer, which a busy repository's ref listing can
+// exceed; collect the streamed output instead so ref count never fails startup.
+function execGitLargeOutput(
+  args: string[],
+  env: NodeJS.ProcessEnv,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = spawn('git', ['-c', 'core.fsmonitor=false', ...args], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let stderrBytes = 0;
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, GIT_COMMAND_TIMEOUT_MS);
+    child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
+    child.stderr.on('data', (chunk: Buffer) => {
+      if (stderrBytes >= 64 * 1024) return;
+      const bounded = chunk.subarray(0, 64 * 1024 - stderrBytes);
+      stderr.push(bounded);
+      stderrBytes += bounded.length;
+    });
+    child.on('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on('close', (code, signal) => {
+      clearTimeout(timer);
+      if (code === 0) {
+        resolve(Buffer.concat(stdout).toString('utf8'));
+        return;
+      }
+      const stderrText = Buffer.concat(stderr).toString('utf8');
+      const reason = timedOut
+        ? 'timed out'
+        : signal
+          ? `killed by ${signal}`
+          : `exited with code ${code}`;
+      reject(
+        Object.assign(
+          new Error(
+            `git ${args.join(' ')} ${reason}${stderrText ? `: ${stderrText.trim()}` : ''}`,
+          ),
+          { code, stderr: stderrText },
+        ),
+      );
+    });
+  });
+}
+
+interface GitExecFailure {
+  maxBufferExceeded: boolean;
+  enoent: boolean;
+  exitCode: number | undefined;
+  stderr: string;
+}
+
+function classifyGitExecError(error: unknown): GitExecFailure {
+  const candidate = error as
+    | (NodeJS.ErrnoException & { stderr?: unknown })
+    | undefined;
+  return {
+    maxBufferExceeded: candidate?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER',
+    enoent: candidate?.code === 'ENOENT',
+    exitCode: typeof candidate?.code === 'number' ? candidate.code : undefined,
+    stderr: typeof candidate?.stderr === 'string' ? candidate.stderr : '',
+  };
+}
+
+function gitStderrMatches(failure: GitExecFailure, pattern: RegExp): boolean {
+  return failure.exitCode === 128 && pattern.test(failure.stderr);
+}
+
+interface GitRefEntry {
+  objectType: string;
+  targetType: string;
+  objectName: string;
+  targetName: string;
+  refName: string;
+}
+
+function parseGitRefEntries(stdout: string): GitRefEntry[] {
+  const entries: GitRefEntry[] = [];
+  for (const rawLine of stdout.split(/\r?\n/u)) {
+    if (!rawLine) continue;
+    const fields = rawLine.split('\0');
+    if (fields.length !== 5) continue;
+    const [objectType, targetType, objectName, targetName, refName] = fields;
+    if (!objectType || !objectName || !refName) continue;
+    entries.push({ objectType, targetType, objectName, targetName, refName });
+  }
+  return entries;
 }
 
 export interface ManagedLocalState {
@@ -341,132 +453,102 @@ async function assertUntrackedInGitAncestor(
     );
     indexTracked = stdout.length > 0;
   } catch (error) {
-    const execError = error as Omit<NodeJS.ErrnoException, 'code'> & {
-      code?: number | string;
-      stderr?: string;
-    };
-    if (execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-      throw new Error(
-        trackedFilesError(canonical, gitRoot, gitPathSpec, {
-          kind: 'index',
-          headTracked: true,
-        }),
-      );
-    }
-    if (
-      execError.code === 128 &&
-      typeof execError.stderr === 'string' &&
-      /not a git repository/iu.test(execError.stderr)
-    ) {
+    const failure = classifyGitExecError(error);
+    if (failure.maxBufferExceeded) {
+      indexTracked = true;
+    } else if (gitStderrMatches(failure, /not a git repository/iu)) {
       return;
-    }
-    if (execError.code === 'ENOENT') {
-      try {
-        const dotGit = await lstat(path.join(gitRoot, '.git'));
-        if (dotGit.isDirectory() && !dotGit.isSymbolicLink()) {
-          const indexMissing = await lstat(
-            path.join(gitRoot, '.git', 'index'),
-          ).then(
-            () => false,
-            (indexError: NodeJS.ErrnoException) => indexError.code === 'ENOENT',
-          );
-          const headMissing = await lstat(
-            path.join(gitRoot, '.git', 'HEAD'),
-          ).then(
-            () => false,
-            (headError: NodeJS.ErrnoException) => headError.code === 'ENOENT',
-          );
-          if (indexMissing && headMissing) return;
-        }
-      } catch {
-        /* fall through to fail closed */
-      }
-    }
-    throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
-  }
-  let headTracked = false;
-  try {
-    const headStdout = await execGit(
-      [
-        '-C',
-        gitRoot,
-        'ls-tree',
-        '-r',
-        '--name-only',
-        '-z',
-        'HEAD',
-        '--',
-        gitPathSpec,
-      ],
-      env,
-    );
-    headTracked = headStdout.length > 0;
-  } catch (error) {
-    const execError = error as Omit<NodeJS.ErrnoException, 'code'> & {
-      code?: number | string;
-      stderr?: string;
-    };
-    if (execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-      throw new Error(
-        indexTracked
-          ? trackedFilesError(canonical, gitRoot, gitPathSpec, {
-              kind: 'index',
-              headTracked: true,
-            })
-          : trackedFilesError(canonical, gitRoot, gitPathSpec, {
-              kind: 'HEAD',
-              indexMissing: false,
-            }),
-      );
-    }
-    if (
-      execError.code === 128 &&
-      typeof execError.stderr === 'string' &&
-      /Not a valid object name HEAD|required a single commit/iu.test(
-        execError.stderr,
-      )
-    ) {
-      headTracked = false;
     } else {
+      if (failure.enoent) {
+        try {
+          const dotGit = await lstat(path.join(gitRoot, '.git'));
+          if (dotGit.isDirectory() && !dotGit.isSymbolicLink()) {
+            const indexMissing = await lstat(
+              path.join(gitRoot, '.git', 'index'),
+            ).then(
+              () => false,
+              (indexError: NodeJS.ErrnoException) =>
+                indexError.code === 'ENOENT',
+            );
+            const headMissing = await lstat(
+              path.join(gitRoot, '.git', 'HEAD'),
+            ).then(
+              () => false,
+              (headError: NodeJS.ErrnoException) => headError.code === 'ENOENT',
+            );
+            if (indexMissing && headMissing) return;
+          }
+        } catch {
+          /* fall through to fail closed */
+        }
+      }
       throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
     }
   }
+
+  const probeHeadTracked = async (): Promise<boolean> => {
+    try {
+      const headStdout = await execGit(
+        [
+          '-C',
+          gitRoot,
+          'ls-tree',
+          '-r',
+          '--name-only',
+          '-z',
+          'HEAD',
+          '--',
+          gitPathSpec,
+        ],
+        env,
+      );
+      return headStdout.length > 0;
+    } catch (error) {
+      const failure = classifyGitExecError(error);
+      if (failure.maxBufferExceeded) return true;
+      if (
+        gitStderrMatches(
+          failure,
+          /Not a valid object name HEAD|required a single commit/iu,
+        )
+      ) {
+        return false;
+      }
+      throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
+    }
+  };
+
   if (indexTracked) {
     throw new Error(
       trackedFilesError(canonical, gitRoot, gitPathSpec, {
         kind: 'index',
-        headTracked,
+        headTracked: await probeHeadTracked(),
       }),
     );
   }
-  if (headTracked) {
-    let indexPath = path.join(gitRoot, '.git', 'index');
-    try {
-      const resolvedIndex = (
-        await execGit(['-C', gitRoot, 'rev-parse', '--git-path', 'index'], env)
-      ).trim();
-      if (resolvedIndex) indexPath = path.resolve(gitRoot, resolvedIndex);
-    } catch {
-      /* fall back to the default .git/index path */
-    }
-    const indexMissing = await lstat(indexPath).then(
-      () => false,
-      (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
-    );
+
+  let absoluteGitDir: string;
+  try {
+    absoluteGitDir = (
+      await execGit(['-C', gitRoot, 'rev-parse', '--absolute-git-dir'], env)
+    ).trim();
+  } catch (error) {
+    throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
+  }
+  if (!absoluteGitDir) {
     throw new Error(
-      trackedFilesError(canonical, gitRoot, gitPathSpec, {
-        kind: 'HEAD',
-        indexMissing,
-      }),
+      unverifiedGitDataError(
+        canonical,
+        gitRoot,
+        new Error('git rev-parse --absolute-git-dir returned no path'),
+      ),
     );
   }
-  const assertObjectDoesNotTrack = async (
-    objectName: string,
-    label: string,
-  ): Promise<void> => {
-    let treeStdout: string;
+  const gitDirPath = path.resolve(gitRoot, absoluteGitDir);
+
+  const lsTreeTracksPath = async (objectName: string): Promise<boolean> => {
     try {
-      treeStdout = await execGit(
+      const treeStdout = await execGit(
         [
           '-C',
           gitRoot,
@@ -480,89 +562,49 @@ async function assertUntrackedInGitAncestor(
         ],
         env,
       );
+      return treeStdout.length > 0;
     } catch (error) {
-      const execError = error as Omit<NodeJS.ErrnoException, 'code'> & {
-        code?: number | string;
-        stderr?: string;
-      };
-      if (execError.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
-        throw new Error(
-          trackedFilesError(canonical, gitRoot, gitPathSpec, {
-            kind: 'ref',
-            refName: label,
-          }),
-        );
-      }
-      if (
-        execError.code === 128 &&
-        typeof execError.stderr === 'string' &&
-        /not a tree object/iu.test(execError.stderr)
-      ) {
-        return;
+      const failure = classifyGitExecError(error);
+      if (failure.maxBufferExceeded) return true;
+      if (gitStderrMatches(failure, /not a tree object/iu)) {
+        return false;
       }
       throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
     }
-    if (treeStdout.length > 0) {
-      throw new Error(
-        trackedFilesError(canonical, gitRoot, gitPathSpec, {
-          kind: 'ref',
-          refName: label,
-        }),
-      );
-    }
   };
 
-  let refsStdout: string;
-  try {
-    refsStdout = await execGit(
-      ['-C', gitRoot, 'for-each-ref', '--format=%(objectname)%00%(refname)'],
-      env,
-    );
-  } catch (error) {
-    throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
-  }
-  const checkedObjects = new Set<string>();
-  for (const line of refsStdout.split(/\r?\n/u)) {
-    if (!line) continue;
-    const separator = line.indexOf('\0');
-    if (separator <= 0) continue;
-    const objectName = line.slice(0, separator);
-    const refName = line.slice(separator + 1);
-    if (checkedObjects.has(objectName)) continue;
-    checkedObjects.add(objectName);
-    await assertObjectDoesNotTrack(objectName, refName);
-  }
-
-  const pseudoRefObjects = new Set<string>();
-  const pseudoRefCommits = new Set<string>();
-  for (const pseudoRef of [
-    'ORIG_HEAD',
-    'FETCH_HEAD',
-    'MERGE_HEAD',
-    'CHERRY_PICK_HEAD',
-    'REVERT_HEAD',
-    'REBASE_HEAD',
-    'BISECT_HEAD',
-    'AUTO_MERGE',
-    'MERGE_AUTOSTASH',
-    'BISECT_EXPECTED_REV',
-    'NOTES_MERGE_PARTIAL',
-  ]) {
-    let gitPath: string;
+  const objectType = async (
+    objectName: string,
+    label: string,
+  ): Promise<string> => {
+    let type: string;
     try {
-      gitPath = (
-        await execGit(
-          ['-C', gitRoot, 'rev-parse', '--git-path', pseudoRef],
-          env,
-        )
+      type = (
+        await execGit(['-C', gitRoot, 'cat-file', '-t', objectName], env)
       ).trim();
     } catch (error) {
       throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
     }
-    if (!gitPath) continue;
+    if (!type) {
+      throw new Error(
+        unverifiedGitDataError(
+          canonical,
+          gitRoot,
+          new Error(`Unable to classify ${label} object ${objectName}`),
+        ),
+      );
+    }
+    return type;
+  };
+
+  const resolvedPseudoObjects = new Set<string>();
+  const pseudoRefCommits = new Set<string>();
+  const pseudoCommitTips: Array<{ objectName: string; label: string }> = [];
+  const treePseudoRefTargets: Array<{ objectName: string; label: string }> = [];
+  for (const pseudoRef of PSEUDO_REFS) {
     let content: string;
     try {
-      content = await readFile(path.resolve(gitRoot, gitPath), 'utf8');
+      content = await readFile(path.join(gitDirPath, pseudoRef), 'utf8');
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' || code === 'ENOTDIR') continue;
@@ -581,51 +623,68 @@ async function assertUntrackedInGitAncestor(
           ),
         );
       }
-      if (!checkedObjects.has(match[1])) {
-        checkedObjects.add(match[1]);
-        await assertObjectDoesNotTrack(match[1], pseudoRef);
-      }
-      if (pseudoRefObjects.has(match[1])) continue;
-      pseudoRefObjects.add(match[1]);
-      let objectType: string;
-      try {
-        objectType = (
-          await execGit(['-C', gitRoot, 'cat-file', '-t', match[1]], env)
-        ).trim();
-      } catch (error) {
-        throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
-      }
-      if (objectType === 'commit') {
-        pseudoRefCommits.add(match[1]);
-      } else if (objectType === 'tag') {
-        let dereferencedObject: string;
+      const objectName = match[1];
+      if (resolvedPseudoObjects.has(objectName)) continue;
+      resolvedPseudoObjects.add(objectName);
+      let resolvedType = await objectType(objectName, pseudoRef);
+      let resolvedObject = objectName;
+      if (resolvedType === 'tag') {
         try {
-          dereferencedObject = (
+          resolvedObject = (
             await execGit(
-              ['-C', gitRoot, 'rev-parse', '--verify', `${match[1]}^{}`],
+              ['-C', gitRoot, 'rev-parse', '--verify', `${objectName}^{}`],
               env,
             )
           ).trim();
         } catch (error) {
           throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
         }
-        let dereferencedType: string;
-        try {
-          dereferencedType = (
-            await execGit(
-              ['-C', gitRoot, 'cat-file', '-t', dereferencedObject],
-              env,
-            )
-          ).trim();
-        } catch (error) {
-          throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
+        if (!resolvedObject) {
+          throw new Error(
+            unverifiedGitDataError(
+              canonical,
+              gitRoot,
+              new Error(`Unable to peel ${pseudoRef} tag ${objectName}`),
+            ),
+          );
         }
-        if (dereferencedType === 'commit') {
-          pseudoRefCommits.add(dereferencedObject);
-        }
+        resolvedType = await objectType(resolvedObject, pseudoRef);
+      }
+      if (resolvedType === 'commit') {
+        pseudoRefCommits.add(resolvedObject);
+        pseudoCommitTips.push({ objectName: resolvedObject, label: pseudoRef });
+      } else if (resolvedType === 'tree') {
+        treePseudoRefTargets.push({
+          objectName: resolvedObject,
+          label: pseudoRef,
+        });
+      } else if (resolvedType !== 'blob') {
+        throw new Error(
+          unverifiedGitDataError(
+            canonical,
+            gitRoot,
+            new Error(`Unsupported ${pseudoRef} object type ${resolvedType}`),
+          ),
+        );
       }
     }
   }
+
+  let refsStdout: string;
+  try {
+    refsStdout = await execGitLargeOutput(
+      [
+        '-C',
+        gitRoot,
+        'for-each-ref',
+        '--format=%(objecttype)%00%(*objecttype)%00%(objectname)%00%(*objectname)%00%(refname)',
+      ],
+      env,
+    );
+  } catch (error) {
+    throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
+  }
+  const refs = parseGitRefEntries(refsStdout);
 
   let historyStdout: string;
   try {
@@ -647,10 +706,64 @@ async function assertUntrackedInGitAncestor(
   } catch (error) {
     throw new Error(unverifiedGitDataError(canonical, gitRoot, error));
   }
+  const throwRefTracked = (refName: string): never => {
+    throw new Error(
+      trackedFilesError(canonical, gitRoot, gitPathSpec, {
+        kind: 'ref',
+        refName,
+      }),
+    );
+  };
+  const checkedObjects = new Set<string>();
   if (historyStdout.length > 0) {
+    if (await probeHeadTracked()) {
+      const indexMissing = await lstat(path.join(gitDirPath, 'index')).then(
+        () => false,
+        (error: NodeJS.ErrnoException) => error.code === 'ENOENT',
+      );
+      throw new Error(
+        trackedFilesError(canonical, gitRoot, gitPathSpec, {
+          kind: 'HEAD',
+          indexMissing,
+        }),
+      );
+    }
+    for (const ref of refs) {
+      const targetObject = ref.targetName || ref.objectName;
+      if (checkedObjects.has(targetObject)) continue;
+      checkedObjects.add(targetObject);
+      if (await lsTreeTracksPath(targetObject)) {
+        throwRefTracked(ref.refName);
+      }
+    }
+    for (const tip of [...pseudoCommitTips, ...treePseudoRefTargets]) {
+      if (checkedObjects.has(tip.objectName)) continue;
+      checkedObjects.add(tip.objectName);
+      if (await lsTreeTracksPath(tip.objectName)) {
+        throwRefTracked(tip.label);
+      }
+    }
     throw new Error(
       trackedFilesError(canonical, gitRoot, gitPathSpec, { kind: 'history' }),
     );
+  }
+
+  for (const ref of refs) {
+    const effectiveType = ref.targetType || ref.objectType;
+    if (effectiveType === 'commit' || effectiveType === 'blob') continue;
+    const targetObject = ref.targetName || ref.objectName;
+    if (checkedObjects.has(targetObject)) continue;
+    checkedObjects.add(targetObject);
+    if (await lsTreeTracksPath(targetObject)) {
+      throwRefTracked(ref.refName);
+    }
+  }
+  for (const target of treePseudoRefTargets) {
+    if (checkedObjects.has(target.objectName)) continue;
+    checkedObjects.add(target.objectName);
+    if (await lsTreeTracksPath(target.objectName)) {
+      throwRefTracked(target.label);
+    }
   }
 }
 

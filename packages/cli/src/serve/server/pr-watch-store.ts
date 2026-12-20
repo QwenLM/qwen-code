@@ -76,11 +76,18 @@ export interface PrWatchPendingEntry {
   detectedAt: string;
   served?: PrWatchRoleGroup[];
   /**
-   * The head a `head_change` was detected for. Delivery judges self-push
-   * against this, not the file's current head, which a later observation may
-   * have moved on. Absent on entries written before the field existed.
+   * The head a `head_change` (or review transition) was detected for. Delivery
+   * judges self-push against this, not the file's current head, which a later
+   * observation may have moved on. Absent on entries written before the field
+   * existed.
    */
   headSha?: string;
+  /** Sanitized actor login for `%sender%` rendering (e.g. `new_comment`). */
+  sender?: string;
+  /** Stable comment node ID for comment-triggered transitions. */
+  commentId?: string;
+  /** ISO-8601 creation timestamp of the comment that triggered the transition. */
+  commentCreatedAt?: string;
 }
 
 export interface AutofixWatchOwner {
@@ -502,6 +509,18 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
   if (entry.headSha !== undefined && !isNonEmptyString(entry.headSha)) {
     return null;
   }
+  if (entry.sender !== undefined && !isSafeText(entry.sender, 100)) {
+    return null;
+  }
+  if (entry.commentId !== undefined && !isSafeText(entry.commentId, 256)) {
+    return null;
+  }
+  if (
+    entry.commentCreatedAt !== undefined &&
+    !isTimestamp(entry.commentCreatedAt)
+  ) {
+    return null;
+  }
   return {
     type: entry.type as PrTransitionType,
     ...(entry.type === 'ci_failure' &&
@@ -526,6 +545,11 @@ function parsePendingEntry(value: unknown): PrWatchPendingEntry | null {
     detectedAt: entry.detectedAt,
     ...(entry.served !== undefined ? { served: [...entry.served] } : {}),
     ...(entry.headSha !== undefined ? { headSha: entry.headSha } : {}),
+    ...(entry.sender !== undefined ? { sender: entry.sender } : {}),
+    ...(entry.commentId !== undefined ? { commentId: entry.commentId } : {}),
+    ...(entry.commentCreatedAt !== undefined
+      ? { commentCreatedAt: entry.commentCreatedAt }
+      : {}),
   };
 }
 
@@ -1115,6 +1139,129 @@ export type PrWatchReadResult =
   | { kind: 'invalid'; filePath: string }
   | { kind: 'state'; filePath: string; state: PrWatchState; rawDigest: string }
   | { kind: 'error'; filePath: string; error: unknown };
+
+export interface PrWatchDiagnosticEval {
+  awaitingBaseline?: 'all' | 'checks';
+  checksPending?: boolean;
+  checksAwaitedSince?: string | null;
+  conflicting: boolean;
+}
+
+export interface PrWatchDiagnosticEntry {
+  key: string;
+  observedAt?: string;
+  detailObservedAt?: string;
+  state?: PrWatchState['state'];
+  checks?: PrWatchState['checks'];
+  eval?: PrWatchDiagnosticEval;
+  ended: boolean;
+  pendingCount: number;
+  pendingKinds: PrTransitionType[];
+}
+
+export interface PrWatchDiagnosticsSnapshot {
+  v: 1;
+  now: string;
+  watches: PrWatchDiagnosticEntry[];
+  unreadableCount: number;
+  invalidCount: number;
+  truncated: boolean;
+  unavailable?: true;
+}
+
+export const PR_WATCH_DIAGNOSTICS_MAX_WATCHES = 500;
+
+export function projectPrWatchDiagnostic(
+  state: PrWatchState,
+): PrWatchDiagnosticEntry {
+  const evalState = state.evalState;
+  const pending = state.pending ?? [];
+  const pendingKinds: PrTransitionType[] = [];
+  for (const entry of pending) {
+    if (!pendingKinds.includes(entry.type)) pendingKinds.push(entry.type);
+  }
+  return {
+    key: prWatchFileKey(state.pr),
+    ...(state.observedAt !== undefined ? { observedAt: state.observedAt } : {}),
+    ...(state.detailObservedAt !== undefined
+      ? { detailObservedAt: state.detailObservedAt }
+      : {}),
+    ...(state.state !== undefined ? { state: state.state } : {}),
+    ...(state.checks !== undefined ? { checks: state.checks } : {}),
+    ...(evalState !== undefined
+      ? {
+          eval: {
+            ...(evalState.awaitingBaseline !== undefined
+              ? { awaitingBaseline: evalState.awaitingBaseline }
+              : {}),
+            ...(evalState.checksPending !== undefined
+              ? { checksPending: evalState.checksPending }
+              : {}),
+            ...(evalState.checksAwaitedSince !== undefined
+              ? { checksAwaitedSince: evalState.checksAwaitedSince }
+              : {}),
+            conflicting: evalState.conflicting,
+          },
+        }
+      : {}),
+    ended: state.endedWatch !== undefined,
+    pendingCount: pending.length,
+    pendingKinds,
+  };
+}
+
+/**
+ * Read-only diagnostics projection over the watch store. Never creates the
+ * directory, takes no mutex, and omits filesystem paths from its output.
+ */
+export async function listPrWatchDiagnostics(
+  watchDir: string,
+  options?: { now?: number; maxWatches?: number },
+): Promise<PrWatchDiagnosticsSnapshot> {
+  const maxWatches = Math.max(
+    0,
+    options?.maxWatches ?? PR_WATCH_DIAGNOSTICS_MAX_WATCHES,
+  );
+  const snapshot: PrWatchDiagnosticsSnapshot = {
+    v: 1,
+    now: new Date(options?.now ?? Date.now()).toISOString(),
+    watches: [],
+    unreadableCount: 0,
+    invalidCount: 0,
+    truncated: false,
+  };
+  let files: string[];
+  try {
+    files = await listPrWatchStateFiles(watchDir);
+  } catch {
+    return { ...snapshot, unavailable: true };
+  }
+  files.sort();
+  if (files.length > maxWatches) snapshot.truncated = true;
+  for (const fileName of files.slice(0, maxWatches)) {
+    if (!STATE_FILE_PATTERN.test(fileName)) {
+      snapshot.invalidCount += 1;
+      continue;
+    }
+    const read = await readPrWatchFile(path.join(watchDir, fileName));
+    if (read.kind === 'absent') continue;
+    if (read.kind === 'invalid') {
+      snapshot.invalidCount += 1;
+      continue;
+    }
+    if (read.kind === 'error') {
+      snapshot.unreadableCount += 1;
+      continue;
+    }
+    if (path.basename(prWatchFilePath(watchDir, read.state.pr)) !== fileName) {
+      snapshot.invalidCount += 1;
+      continue;
+    }
+    snapshot.watches.push(projectPrWatchDiagnostic(read.state));
+  }
+  snapshot.watches.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return snapshot;
+}
 
 const MAX_PR_WATCH_STATE_BYTES = 2 * 1024 * 1024;
 
