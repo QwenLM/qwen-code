@@ -26,6 +26,7 @@ pub struct DesktopSettings {
     pub workspace: Option<PathBuf>,
     pub conversations_dir: Option<PathBuf>,
     pub window: Option<WindowState>,
+    pub turn_notifications: bool,
     pub zoom: Option<f64>,
 }
 
@@ -57,6 +58,14 @@ impl SettingsStore {
             path,
             settings: Mutex::new(settings),
         })
+    }
+
+    pub fn turn_notifications(&self) -> bool {
+        self.with_settings(|settings| settings.turn_notifications)
+    }
+
+    pub fn set_turn_notifications(&self, enabled: bool) -> Result<(), String> {
+        self.update(|settings| settings.turn_notifications = enabled)
     }
 
     pub fn workspace(&self) -> Option<PathBuf> {

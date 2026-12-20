@@ -11,9 +11,11 @@ const COMMANDS: &[&str] = &[
     "install_update",
     "open_download_page",
     "open_logs",
+    "turn_notification_preference",
     "request_turn_notification_authorization",
     "reset_conversations_dir",
     "restart_runtime",
+    "set_web_preview_origin",
     "show_turn_notification",
 ];
 

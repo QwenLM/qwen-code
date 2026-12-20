@@ -7,6 +7,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -39,6 +40,48 @@ const NOTIFICATION_ICON_URL = new URL(
   import.meta.url,
 ).href;
 
+type SettingResult =
+  | 'saved'
+  | 'not_granted'
+  | 'request_error'
+  | 'storage_error'
+  | 'superseded';
+
+type DeliveryResult =
+  | 'cancelled'
+  | 'superseded'
+  | 'disabled'
+  | 'not_granted'
+  | 'foreground'
+  | 'duplicate'
+  | 'prepare_error'
+  | 'constructor_error'
+  | 'created'
+  | 'browser_show'
+  | 'browser_error'
+  | 'click';
+
+export type WebShellBrowserNotificationDiagnostic = {
+  permission: Permission;
+  enabled: boolean;
+} & (
+  | {
+      kind: 'setting';
+      action: 'enable' | 'disable' | 'auto_enable';
+      result: SettingResult;
+    }
+  | {
+      kind: 'delivery';
+      outcome: TurnNotification['outcome'];
+      sessionId?: string;
+      promptId?: string;
+      tagHash?: string;
+      visible: boolean;
+      focused: boolean;
+      result: DeliveryResult;
+    }
+);
+
 export interface WebShellBrowserNotificationsOptions {
   /** Initial preference when none is saved. Defaults to false; mounting alone never requests permission. */
   defaultEnabled?: boolean;
@@ -46,6 +89,18 @@ export interface WebShellBrowserNotificationsOptions {
   appName?: string;
   /** Image URL, including HTTPS CDN URLs. Defaults to the bundled Qwen Code icon. */
   iconUrl?: string;
+  /** Keep the handler stable to receive late browser events. A show event cannot confirm OS display. */
+  onDiagnostic?: (event: WebShellBrowserNotificationDiagnostic) => void;
+}
+
+type DiagnosticReporter = (
+  event: () => WebShellBrowserNotificationDiagnostic,
+) => void;
+
+function diagnosticId(value?: string) {
+  return typeof value === 'string' && /^[\w:-]{1,160}$/.test(value)
+    ? value
+    : undefined;
 }
 
 interface BrowserTurnNotificationsProps {
@@ -76,18 +131,12 @@ function readStoredPreference(): string | null | undefined {
   }
 }
 
-// The macOS desktop host starts its daemon on a new loopback port every
-// launch, so the page origin, and the localStorage holding this preference,
-// last only until the app restarts there.
-function storagePersists(stored: string | null | undefined) {
-  return stored !== undefined && !isMacOSDesktopShell();
-}
-
 function readPreference(defaultEnabled: boolean) {
+  if (isMacOSDesktopShell()) return { enabled: false, persistent: true };
   const stored = readStoredPreference();
   return {
     enabled: stored === 'true' || (stored === null && defaultEnabled),
-    persistent: storagePersists(stored),
+    persistent: stored !== undefined,
   };
 }
 
@@ -118,10 +167,12 @@ function StandaloneNotifications({
 }: BrowserTurnNotificationsProps) {
   const activeRef = useRef(active);
   activeRef.current = active;
+  const onDiagnostic = options?.onDiagnostic;
+  const diagnosticRef = useRef<DiagnosticReporter | undefined>(undefined);
   const [navigationTarget] = useState(() => new EventTarget());
   const [appLanguage, syncLanguage] = useState<WebShellLanguage>();
   // The macOS desktop host delivers without any browser permission prompt,
-  // and its per-launch origin cannot keep an opt-out, so there notifications
+  // so notifications
   // stay off until the user explicitly turns them on.
   const [defaultEnabled] = useState(
     () => !isMacOSDesktopShell() && (options?.defaultEnabled ?? false),
@@ -140,6 +191,22 @@ function StandaloneNotifications({
   const [observer] = useState(() =>
     createTurnNotificationObserver((turn) => notifyRef.current(turn)),
   );
+  useLayoutEffect(() => {
+    if (!active || !onDiagnostic) return;
+    // A host can detach and reattach the same function while a notification is open.
+    const report: DiagnosticReporter = (event) => {
+      if (diagnosticRef.current !== report) return;
+      try {
+        void Promise.resolve(onDiagnostic(event())).catch(() => {});
+      } catch {
+        // Host diagnostics must never interrupt the notification or its click handler.
+      }
+    };
+    diagnosticRef.current = report;
+    return () => {
+      diagnosticRef.current = undefined;
+    };
+  }, [active, onDiagnostic]);
   const refreshPermission = useCallback(() => setPermission(permission()), []);
   const savePreference = useCallback((enabled: boolean) => {
     enabledRef.current = enabled;
@@ -152,16 +219,28 @@ function StandaloneNotifications({
     } catch {
       persistent = false;
     }
-    setPreference({
-      enabled,
-      persistent: persistent && !isMacOSDesktopShell(),
-    });
+    setPreference({ enabled, persistent });
+    return persistent;
   }, []);
 
   useEffect(() => {
     mounted.current = true;
     const requestVersion = version;
+    // The daemon port changes on restart, so localStorage is not durable here.
+    if (isMacOSDesktopShell()) {
+      const request = version.current;
+      void tauriInvoke()?.('turn_notification_preference')
+        .then((value) => {
+          if (!mounted.current || request !== version.current) return;
+          enabledRef.current = value === true;
+          setPreference({ enabled: enabledRef.current, persistent: true });
+        })
+        .catch(() => {
+          if (mounted.current && request === version.current) setError(true);
+        });
+    }
     const sync = (event: StorageEvent) => {
+      if (isMacOSDesktopShell()) return;
       if (event.key !== null && event.key !== BROWSER_NOTIFICATIONS_STORAGE_KEY)
         return;
       version.current++;
@@ -182,30 +261,60 @@ function StandaloneNotifications({
   }, [refreshPermission, defaultEnabled]);
 
   const setEnabled = useCallback(
-    async (enabled: boolean) => {
+    async (enabled: boolean, automatic = false) => {
       const request = ++version.current;
+      const diagnose = diagnosticRef.current;
+      const finish = (result: SettingResult) => {
+        diagnose?.(() => ({
+          kind: 'setting',
+          action: automatic ? 'auto_enable' : enabled ? 'enable' : 'disable',
+          result,
+          permission: permission(),
+          enabled: enabledRef.current,
+        }));
+      };
       setError(false);
-      if (!enabled) {
-        setPending(false);
-        savePreference(false);
-        return;
-      }
-      if (hostDelivery()) {
-        // Only an explicit opt-in reaches here (the mount-time request skips
-        // the host), and the OS authorization prompt follows it.
-        setPending(false);
-        savePreference(true);
+      if (isMacOSDesktopShell()) {
+        setPending(true);
+        if (!enabled) {
+          enabledRef.current = false;
+          setPreference({ enabled: false, persistent: false });
+        }
         try {
           const invoke = tauriInvoke();
           if (!invoke) throw new Error('The desktop bridge is unavailable.');
-          await invoke('request_turn_notification_authorization');
+          if (enabled && hostDelivery()) {
+            await invoke('request_turn_notification_authorization');
+            if (!mounted.current || request !== version.current)
+              return finish('superseded');
+          }
+          const saved = await invoke('turn_notification_preference', {
+            enabled,
+          });
+          if (!mounted.current || request !== version.current)
+            return finish('superseded');
+          if (saved !== enabled)
+            throw new Error('Desktop settings unavailable');
+          enabledRef.current = enabled;
+          setPreference({ enabled, persistent: true });
+          finish('saved');
         } catch {
-          if (mounted.current && request === version.current) setError(true);
+          if (!mounted.current || request !== version.current)
+            return finish('superseded');
+          setError(true);
+          finish('request_error');
+        } finally {
+          if (mounted.current && request === version.current) setPending(false);
         }
         return;
       }
+      if (!enabled) {
+        setPending(false);
+        return finish(savePreference(false) ? 'saved' : 'storage_error');
+      }
       const storedBeforeRequest = readStoredPreference();
       let nextPermission = permission();
+      let requestFailed = false;
       if (nextPermission === 'default') {
         authorizationAttempted.current = true;
         try {
@@ -217,19 +326,23 @@ function StandaloneNotifications({
         try {
           nextPermission = await window.Notification.requestPermission();
         } catch {
+          requestFailed = true;
           if (mounted.current && request === version.current) setError(true);
         }
       }
-      if (!mounted.current || request !== version.current) return;
+      if (!mounted.current || request !== version.current)
+        return finish('superseded');
       setPending(false);
       setPermission(permission());
       if (readStoredPreference() !== storedBeforeRequest) {
         const next = readPreference(defaultEnabled);
         enabledRef.current = next.enabled;
         setPreference(next);
-        return;
+        return finish('superseded');
       }
-      if (nextPermission === 'granted') savePreference(true);
+      if (nextPermission !== 'granted')
+        return finish(requestFailed ? 'request_error' : 'not_granted');
+      finish(savePreference(true) ? 'saved' : 'storage_error');
     },
     [savePreference, defaultEnabled],
   );
@@ -259,52 +372,45 @@ function StandaloneNotifications({
         permission() === 'default' &&
         readStoredPreference() !== 'false'
       )
-        void setEnabled(true);
+        void setEnabled(true, true);
     });
   }, [setEnabled]);
 
   notifyRef.current = (turn) => {
     const request = version.current;
-    const nativeHost = hostDelivery();
-    const canShow = () =>
-      mounted.current &&
-      activeRef.current &&
-      request === version.current &&
-      enabledRef.current &&
-      (nativeHost || permission() === 'granted') &&
-      (document.visibilityState !== 'visible' || !document.hasFocus());
-    if (turn.outcome === 'cancelled' || !canShow()) return;
-    const message = () => {
-      const t = getTranslator(appLanguage ?? language);
-      const appName = options?.appName?.trim() || 'QwenCode';
-      const title = notificationExcerpt(turn.sessionTitle ?? '', 60);
-      const prompt = notificationExcerpt(turn.promptText ?? '', 80);
-      const excerpt =
-        turn.outcome === 'failed'
-          ? ''
-          : notificationExcerpt(turn.responseText ?? '', 120);
-      return {
-        title: title ? `${appName} · ${title}` : appName,
-        body: [
-          t(`browserNotifications.${turn.outcome}`),
-          prompt && t('browserNotifications.prompt', { text: prompt }),
-          excerpt && t('browserNotifications.reply', { text: excerpt }),
-        ]
-          .filter(Boolean)
-          .join('\n'),
-      };
+    const diagnose = diagnosticRef.current;
+    let tagHash: string | undefined;
+    const report = (result: DeliveryResult) => {
+      diagnose?.(() => ({
+        kind: 'delivery',
+        outcome: turn.outcome,
+        // A panel on a different daemon deliberately omits the navigation target.
+        ...(turn.target && {
+          sessionId: diagnosticId(turn.target.sessionId),
+          promptId: diagnosticId(turn.promptId),
+        }),
+        tagHash,
+        result,
+        enabled: enabledRef.current,
+        permission: permission(),
+        visible: document.visibilityState === 'visible',
+        focused: document.hasFocus(),
+      }));
     };
-    if (nativeHost) {
-      const post = async () => {
-        const invoke = tauriInvoke();
-        if (!invoke) throw new Error('The desktop bridge is unavailable.');
-        await invoke('show_turn_notification', message());
-      };
-      void post().catch(() => {
-        if (mounted.current) setError(true);
-      });
-      return;
-    }
+    const canShow = (): boolean => {
+      if (!mounted.current || !activeRef.current) return false;
+      if (request !== version.current) report('superseded');
+      else if (!enabledRef.current) report('disabled');
+      else if (!hostDelivery() && permission() !== 'granted')
+        report('not_granted');
+      else if (document.visibilityState === 'visible' && document.hasFocus())
+        report('foreground');
+      else return true;
+      return false;
+    };
+    if (turn.outcome === 'cancelled') return report('cancelled');
+    if (!canShow()) return;
+    let failure: DeliveryResult = 'prepare_error';
     const show = async () => {
       const notificationLanguage = appLanguage ?? language;
       const localeReady = loadLanguage(notificationLanguage);
@@ -315,9 +421,13 @@ function StandaloneNotifications({
       );
       if (localeReady) await localeReady;
       if (!canShow()) return;
-      const tag = `qwen-code-turn:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+      const hash = Array.from(new Uint8Array(digest), (byte) =>
+        byte.toString(16).padStart(2, '0'),
+      ).join('');
+      const tag = `qwen-code-turn:${hash}`;
+      tagHash = hash.slice(0, 16);
       let attempted = false;
-      const deliver = (shared: boolean) => {
+      const deliver = async (shared: boolean) => {
         attempted = true;
         if (!canShow()) return;
         if (shared) {
@@ -330,7 +440,7 @@ function StandaloneNotifications({
                   .filter((key): key is string => typeof key === 'string')
                   .slice(-MAX_CLAIMS)
               : [];
-            if (claims.includes(tag)) return;
+            if (claims.includes(tag)) return report('duplicate');
             window.localStorage.setItem(
               CLAIMS_STORAGE_KEY,
               JSON.stringify([...claims.slice(-(MAX_CLAIMS - 1)), tag]),
@@ -339,14 +449,38 @@ function StandaloneNotifications({
             // Storage restrictions degrade to page-local deduplication and tag replacement.
           }
         }
-        const { title, body } = message();
-        const notification = new window.Notification(title, {
+        const t = getTranslator(notificationLanguage);
+        const appName = options?.appName?.trim() || 'QwenCode';
+        const title = notificationExcerpt(turn.sessionTitle ?? '', 60);
+        const prompt = notificationExcerpt(turn.promptText ?? '', 80);
+        const excerpt =
+          turn.outcome === 'failed'
+            ? ''
+            : notificationExcerpt(turn.responseText ?? '', 120);
+        const status = t(`browserNotifications.${turn.outcome}`);
+        failure = 'constructor_error';
+        const heading = title ? `${appName} · ${title}` : appName;
+        const body = [
+          status,
+          prompt && t('browserNotifications.prompt', { text: prompt }),
+          excerpt && t('browserNotifications.reply', { text: excerpt }),
+        ]
+          .filter(Boolean)
+          .join('\n');
+        if (hostDelivery()) {
+          const invoke = tauriInvoke();
+          if (!invoke) throw new Error('The desktop bridge is unavailable.');
+          await invoke('show_turn_notification', { title: heading, body });
+          return report('created');
+        }
+        const notification = new window.Notification(heading, {
           body,
           icon: options?.iconUrl?.trim() || NOTIFICATION_ICON_URL,
           tag,
           ...{ renotify: false },
         });
         notification.onclick = () => {
+          report('click');
           try {
             window.focus();
           } catch {
@@ -362,9 +496,18 @@ function StandaloneNotifications({
             notification.close();
           }
         };
+        let acknowledged = false;
+        const acknowledge = (result: 'browser_show' | 'browser_error') => {
+          if (acknowledged) return;
+          acknowledged = true;
+          report(result);
+        };
+        if (diagnose) notification.onshow = () => acknowledge('browser_show');
         notification.onerror = () => {
           if (mounted.current) setError(true);
+          acknowledge('browser_error');
         };
+        report('created');
       };
       if (navigator.locks) {
         try {
@@ -373,12 +516,13 @@ function StandaloneNotifications({
           );
         } catch (failure) {
           if (attempted) throw failure;
-          deliver(false);
+          await deliver(false);
         }
-      } else deliver(false);
+      } else await deliver(false);
     };
     void show().catch(() => {
       if (mounted.current) setError(true);
+      report(failure);
     });
   };
 

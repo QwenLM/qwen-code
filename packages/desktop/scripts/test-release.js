@@ -767,7 +767,7 @@ function testLinuxReleaseLegsHaveGlibcContracts() {
     if (leg.rpm === 'true') {
       assert.match(
         leg.container,
-        /^(?:docker\.io|quay\.io)\/[^@]+@sha256:[0-9a-f]{64}$/,
+        /^(?:docker\.io|quay\.io|ghcr\.io\/qwenlm\/qwen-code-mirror)\/[^@]+@sha256:[0-9a-f]{64}$/,
         `${leg.name} must use a digest-pinned container`,
       );
       assert.doesNotMatch(
@@ -979,8 +979,17 @@ function testDesktopReleaseHardening() {
   );
   assert.match(
     workflow,
+    /\*\.rpm\.sig\) name="\$\{name%\.rpm\.sig\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm\.sig"/,
+    'rpm signature artifacts must carry the same unique root suffix as their rpm',
+  );
+  assert.match(
+    workflow,
     /\*\.rpm\) name="\$\{name%\.rpm\}-\$\{\{ matrix\.artifact_suffix \}\}\.rpm"/,
     'rpm artifacts must carry a unique root suffix',
+  );
+  assert.ok(
+    workflow.indexOf('*.rpm.sig)') < workflow.indexOf('*.rpm)'),
+    '*.rpm.sig) must appear before *.rpm) in Linux artifact collection',
   );
 
   const prepareRuntime = fs.readFileSync(
@@ -1229,6 +1238,7 @@ function rpmOverlayFloors() {
     path.join(repoRoot, '.github', 'workflows', 'desktop-release.yml'),
     'utf8',
   );
+  const manifestSource = fs.readFileSync(manifestScript, 'utf8');
   const pairs = [];
   for (const [, name, body] of workflow.matchAll(
     /^ {10}- name: '([^']+)'[ \t]*\n((?: {12}\w+: '[^']*'[ \t]*\n)+)/gm,
@@ -1241,9 +1251,34 @@ function rpmOverlayFloors() {
       overlay,
       `${name} builds an rpm but declares no tauri_config overlay`,
     );
+    const artifactSuffix = field('artifact_suffix');
     const glibcFloor = field('glibc_floor');
     const config = JSON.parse(
       fs.readFileSync(path.join(packageDir, overlay), 'utf8'),
+    );
+    const updaterTarget = config.plugins?.qwenDesktop?.updaterTarget;
+    assert.equal(
+      typeof updaterTarget,
+      'string',
+      `${overlay} must declare plugins.qwenDesktop.updaterTarget`,
+    );
+    assert.ok(
+      updaterTarget.trim().length > 0,
+      `${overlay} must declare a non-empty plugins.qwenDesktop.updaterTarget`,
+    );
+    assert.equal(
+      config.plugins?.updater,
+      undefined,
+      `${overlay} must not place custom keys inside plugins.updater`,
+    );
+    const escapedTarget = updaterTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedSuffix = artifactSuffix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    assert.match(
+      manifestSource,
+      new RegExp(
+        `\\[\\s*'${escapedTarget}'\\s*,\\s*selectArtifact\\(\\s*assets\\s*,\\s*/-${escapedSuffix}\\\\\\.rpm\\$/i\\s*,\\s*'${escapedTarget}'\\s*,?\\s*\\)`,
+      ),
+      `${overlay} updaterTarget '${updaterTarget}' must match a manifest entry for -${artifactSuffix}.rpm`,
     );
     const declaredFloor = config.bundle.linux.rpm.depends
       .flatMap((dep) => {
@@ -2448,6 +2483,8 @@ function testUpdaterMirrorConfiguration() {
   assert.match(main, /check_update_feeds\(&endpoint_refs,/);
   assert.match(main, /for endpoint in endpoints \{/);
   assert.match(main, /\.endpoints\(vec!\[endpoint\]\)/);
+  assert.match(main, /configured_updater_target\(&app\)/);
+  assert.match(main, /builder\.target\(target\)/);
   assert.match(main, /Ok\(Some\(update\)\) => return Ok\(Some\(update\)\)/);
   assert.match(main, /"QWEN_DESKTOP_DISABLE_UPDATES"/);
   // The adapter must actually read the env var: without this pin, rewiring
@@ -2501,10 +2538,8 @@ function testBootstrapBridgeConfiguration() {
     'allow-install-update',
     'allow-open-download-page',
     'allow-open-logs',
-    'allow-request-turn-notification-authorization',
     'allow-reset-conversations-dir',
     'allow-restart-runtime',
-    'allow-show-turn-notification',
   ]);
 
   // Declaring an app ACL manifest makes every app command opt-in, so one that
@@ -2543,17 +2578,6 @@ function testBootstrapBridgeConfiguration() {
     [...registered].sort(),
     'build.rs must list exactly the commands main.rs registers.',
   );
-  for (const command of listed) {
-    assert.ok(
-      capability.permissions.includes(`allow-${command.replaceAll('_', '-')}`),
-      `The bootstrap capability must grant ${command}.`,
-    );
-  }
-  assert.ok(
-    registered.includes('change_zoom'),
-    'The zoom shortcut script invokes change_zoom; renaming the command means renaming it there too.',
-  );
-
   const webShellCapability = JSON.parse(
     fs.readFileSync(
       path.join(
@@ -2565,15 +2589,28 @@ function testBootstrapBridgeConfiguration() {
       'utf8',
     ),
   );
+  for (const command of listed) {
+    const permission = `allow-${command.replaceAll('_', '-')}`;
+    assert.ok(
+      capability.permissions.includes(permission) ||
+        webShellCapability.permissions.includes(permission),
+      `A desktop capability must grant ${command}.`,
+    );
+  }
+  assert.ok(
+    registered.includes('change_zoom'),
+    'The zoom shortcut script invokes change_zoom; renaming the command means renaming it there too.',
+  );
+
   assert.equal(webShellCapability.local, false);
   assert.deepEqual(webShellCapability.remote, {
     urls: ['http://127.0.0.1:*'],
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
   // The daemon-served page reaches the external-URL opener, the zoom
-  // shortcut, the macOS host turn notifications (asking for authorization
-  // and posting one), and the desktop Conversations-folder setting
-  // (#19428). The workspace, updater, and log commands stay bootstrap-only.
+  // shortcut, macOS notifications, the desktop Conversations-folder setting (#19428), and the
+  // live Web Preview origin registration (#21395). The workspace, updater,
+  // and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2581,11 +2618,13 @@ function testBootstrapBridgeConfiguration() {
       allow: [{ url: 'http://*' }, { url: 'https://*' }, { url: 'mailto:*' }],
     },
     'allow-change-zoom',
+    'allow-turn-notification-preference',
     'allow-request-turn-notification-authorization',
     'allow-show-turn-notification',
     'allow-choose-conversations-dir',
     'allow-conversations-dir-state',
     'allow-reset-conversations-dir',
+    'allow-set-web-preview-origin',
   ]);
 
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);
@@ -2944,6 +2983,8 @@ function testUpdateManifest(directory) {
     'Qwen-Code_0.1.0_aarch64.AppImage',
     'Qwen-Code_0.1.0_amd64.deb',
     'Qwen-Code_0.1.0_arm64.deb',
+    'Qwen-Code-0.1.0-1.x86_64-linux-x64-rpm-fedora44.rpm',
+    'Qwen-Code-0.1.0-1.x86_64-linux-x64-rpm-rhel10.rpm',
   ];
   for (const artifact of artifacts) {
     assert.ok(
@@ -2981,6 +3022,8 @@ function testUpdateManifest(directory) {
     'linux-aarch64-deb',
     'linux-x86_64',
     'linux-x86_64-deb',
+    'linux-x86_64-rpm-fedora44',
+    'linux-x86_64-rpm-rhel10',
     'windows-x86_64',
   ]);
   for (const [platform, artifact] of [
@@ -2991,6 +3034,8 @@ function testUpdateManifest(directory) {
     ['linux-aarch64', artifacts[4]],
     ['linux-x86_64-deb', artifacts[5]],
     ['linux-aarch64-deb', artifacts[6]],
+    ['linux-x86_64-rpm-fedora44', artifacts[7]],
+    ['linux-x86_64-rpm-rhel10', artifacts[8]],
   ]) {
     assert.equal(
       manifest.platforms[platform].signature,
@@ -3026,6 +3071,8 @@ function testUpdateManifest(directory) {
     ['linux-aarch64', artifacts[4]],
     ['linux-x86_64-deb', artifacts[5]],
     ['linux-aarch64-deb', artifacts[6]],
+    ['linux-x86_64-rpm-fedora44', artifacts[7]],
+    ['linux-x86_64-rpm-rhel10', artifacts[8]],
   ]) {
     assert.equal(
       mirrorManifest.platforms[platform].url,
@@ -3082,6 +3129,8 @@ function testUpdateManifest(directory) {
       'linux-aarch64-deb',
       'linux-x86_64',
       'linux-x86_64-deb',
+      'linux-x86_64-rpm-fedora44',
+      'linux-x86_64-rpm-rhel10',
       'windows-x86_64',
     ],
     'a tolerated platform whose artifact did upload must still be published',
@@ -3182,6 +3231,8 @@ function testUpdateManifest(directory) {
       'linux-aarch64-deb',
       'linux-x86_64',
       'linux-x86_64-deb',
+      'linux-x86_64-rpm-fedora44',
+      'linux-x86_64-rpm-rhel10',
       'windows-x86_64',
     ],
   );
@@ -3216,6 +3267,8 @@ function testUpdateManifest(directory) {
         'linux-aarch64-deb',
         'linux-x86_64',
         'linux-x86_64-deb',
+        'linux-x86_64-rpm-fedora44',
+        'linux-x86_64-rpm-rhel10',
         'windows-x86_64',
       ],
     );

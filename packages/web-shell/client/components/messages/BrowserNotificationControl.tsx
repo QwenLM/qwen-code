@@ -47,15 +47,17 @@ export function BrowserNotificationControl() {
     ? 'requesting'
     : settings.permission === 'unavailable' && !hostNotified
       ? 'unavailable'
-      : enabled
-        ? 'helpEnabled'
-        : settings.permission === 'denied' && !hostNotified
-          ? 'denied'
-          : settings.error
-            ? 'error'
-            : settings.permission === 'default'
-              ? 'helpWaiting'
-              : 'disabled';
+      : hostNotified && settings.error
+        ? 'error'
+        : enabled
+          ? 'helpEnabled'
+          : settings.permission === 'denied' && !hostNotified
+            ? 'denied'
+            : settings.error
+              ? 'error'
+              : settings.permission === 'default'
+                ? 'helpWaiting'
+                : 'disabled';
   const Icon = enabled
     ? BellRing
     : settings.permission === 'default'

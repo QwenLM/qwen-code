@@ -1,0 +1,21 @@
+name: 'Desktop notifications'
+
+on:
+  pull_request:
+    paths:
+      - 'packages/desktop/src-tauri/**'
+      - '.github/workflows/desktop-notifications.yml'
+
+permissions:
+  contents: 'read'
+
+jobs:
+  notifications:
+    runs-on: 'macos-latest'
+    timeout-minutes: 45
+    steps:
+      - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: 'dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4' # stable
+      - run: 'cargo test --locked --manifest-path packages/desktop/src-tauri/Cargo.toml turn_notification'

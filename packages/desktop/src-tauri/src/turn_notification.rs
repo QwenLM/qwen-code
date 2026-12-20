@@ -8,7 +8,7 @@
 
 use block2::RcBlock;
 use objc2::runtime::Bool;
-use objc2_foundation::{NSError, NSBundle, NSString};
+use objc2_foundation::{NSBundle, NSError, NSString};
 use objc2_user_notifications::{
     UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest,
     UNUserNotificationCenter,
@@ -31,24 +31,35 @@ fn main_bundle_identifier() -> Option<String> {
 /// Request system notification authorization. Called when the user turns
 /// task notifications on; shows the OS prompt once and is ignored when the
 /// user already decided.
-pub fn request_authorization() {
+pub fn request_authorization() -> Result<(), String> {
     if !host_can_notify(main_bundle_identifier().as_deref()) {
-        return;
+        return Err("Missing application bundle identifier".into());
     }
     let center = UNUserNotificationCenter::currentNotificationCenter();
+    let (sender, receiver) = std::sync::mpsc::channel();
     let handler: RcBlock<dyn Fn(Bool, *mut NSError)> =
-        RcBlock::new(move |_granted: Bool, _error: *mut NSError| {});
+        RcBlock::new(move |granted: Bool, error: *mut NSError| {
+            let _ = sender.send(granted.as_bool() && error.is_null());
+        });
     center.requestAuthorizationWithOptions_completionHandler(
         UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound,
         &handler,
     );
+    wait_for_result(receiver, "Notification authorization denied")
 }
 
-/// Post a single system notification. Fire-and-forget: failures are not
-/// surfaced to the web shell.
-pub fn show(title: &str, body: &str) {
+// Both commands run on blocking workers, never on the UI thread.
+fn wait_for_result(receiver: std::sync::mpsc::Receiver<bool>, message: &str) -> Result<(), String> {
+    match receiver.recv_timeout(std::time::Duration::from_secs(120)) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(message.into()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+pub fn show(title: &str, body: &str) -> Result<(), String> {
     if !host_can_notify(main_bundle_identifier().as_deref()) {
-        return;
+        return Err("Missing application bundle identifier".into());
     }
     let center = UNUserNotificationCenter::currentNotificationCenter();
     let content = UNMutableNotificationContent::new();
@@ -62,7 +73,12 @@ pub fn show(title: &str, body: &str) {
     // No trigger: deliver immediately.
     let request =
         UNNotificationRequest::requestWithIdentifier_content_trigger(&identifier, &content, None);
-    center.addNotificationRequest_withCompletionHandler(&request, None);
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let handler: RcBlock<dyn Fn(*mut NSError)> = RcBlock::new(move |error: *mut NSError| {
+        let _ = sender.send(error.is_null());
+    });
+    center.addNotificationRequest_withCompletionHandler(&request, Some(&handler));
+    wait_for_result(receiver, "Notification delivery failed")
 }
 
 #[cfg(test)]
@@ -80,7 +96,7 @@ mod tests {
     // process aborts on the raised NSInternalInconsistencyException.
     #[test]
     fn unbundled_process_does_not_post() {
-        super::request_authorization();
-        super::show("title", "body");
+        assert!(super::request_authorization().is_err());
+        assert!(super::show("title", "body").is_err());
     }
 }
