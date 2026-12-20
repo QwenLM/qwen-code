@@ -730,8 +730,15 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
           'read_file',
           { file_path: notesPath },
         );
-        // Same byte length (10B) overwrite to guard against coarse mtime checks.
+        // Same byte length (10B) overwrite with restored atime/mtime to pin
+        // immunity against coarse mtime-keyed caching regressions.
+        const beforeIgnoreStat = fs.statSync(ignorePath);
         fs.writeFileSync(ignorePath, 'draft.txt\n');
+        fs.utimesSync(
+          ignorePath,
+          beforeIgnoreStat.atime,
+          beforeIgnoreStat.mtime,
+        );
         const r2Notes = await executor.execute(
           {
             sessionId: sid,
@@ -795,5 +802,77 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
     };
     expect(await runArm('uncached')).toEqual(expected);
     expect(await runArm('cached')).toEqual(expected);
+  });
+
+  it('invokes onEvict on LRU overflow, replacement, evict, and clear so shadowed key maps stay bounded', () => {
+    const wsA = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-evict-hook-a-')),
+    );
+    const wsB = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-evict-hook-b-')),
+    );
+    tempDirs.push(wsA, wsB);
+
+    const evicted: string[] = [];
+    const trackedBySession = new Map<string, Set<string>>();
+    const cache = new ManagedToolSetCache({
+      maxEntries: 2,
+      onEvict: (key) => {
+        evicted.push(key);
+        for (const [sid, keys] of trackedBySession) {
+          if (keys.delete(key) && keys.size === 0) {
+            trackedBySession.delete(sid);
+          }
+        }
+      },
+    });
+    try {
+      cache.getOrCreate({
+        sessionId: 'asset-1',
+        directory: wsA,
+        workspaceRoot: wsA,
+        resident: false,
+      });
+      trackedBySession.set('rs-1', new Set(['asset-1']));
+
+      cache.getOrCreate({
+        sessionId: 'asset-2',
+        directory: wsA,
+        workspaceRoot: wsA,
+        resident: false,
+      });
+      trackedBySession.get('rs-1')!.add('asset-2');
+      trackedBySession.set('rs-2', new Set(['asset-2']));
+
+      // Overflow maxEntries=2: LRU evicts asset-1 and prunes it from rs-1.
+      cache.getOrCreate({
+        sessionId: 'asset-3',
+        directory: wsA,
+        workspaceRoot: wsA,
+        resident: false,
+      });
+      expect(evicted).toEqual(['asset-1']);
+      expect([...(trackedBySession.get('rs-1') ?? [])]).toEqual(['asset-2']);
+
+      // Directory change replaces asset-2 and fires onEvict once, pruning empty rs-1 and rs-2.
+      cache.getOrCreate({
+        sessionId: 'asset-2',
+        directory: wsB,
+        workspaceRoot: wsB,
+        resident: false,
+      });
+      expect(evicted).toEqual(['asset-1', 'asset-2']);
+      expect(trackedBySession.size).toBe(0);
+
+      // Explicit evict and clear invoke onEvict for remaining entries only.
+      expect(cache.evict('asset-3')).toBe(true);
+      expect(cache.evict('asset-3')).toBe(false);
+      expect(evicted).toEqual(['asset-1', 'asset-2', 'asset-3']);
+
+      cache.clear();
+      expect(evicted).toEqual(['asset-1', 'asset-2', 'asset-3', 'asset-2']);
+    } finally {
+      cache.clear();
+    }
   });
 });

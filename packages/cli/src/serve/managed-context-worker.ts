@@ -435,8 +435,16 @@ export function registerManagedContextRoutes(
     : undefined;
   const foregroundOnly = transport !== undefined && !extensionConfiguration;
   const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
-  const toolSetCache = new ManagedToolSetCache();
   const extensionAssetKeysBySession = new Map<string, Set<string>>();
+  const toolSetCache = new ManagedToolSetCache({
+    onEvict: (evictedKey) => {
+      for (const [sid, keys] of extensionAssetKeysBySession) {
+        if (keys.delete(evictedKey) && keys.size === 0) {
+          extensionAssetKeysBySession.delete(sid);
+        }
+      }
+    },
+  });
   const activations = new WorkspaceActivations({
     onRelease: (sessionId) => {
       toolSetCache.evict(runtimeSessionKey(boot.runtimeInstanceId, sessionId));

@@ -86,6 +86,7 @@ export interface ManagedToolSetCacheKey {
 
 export interface ManagedToolSetCacheOptions {
   readonly maxEntries?: number;
+  readonly onEvict?: (sessionId: string) => void;
 }
 
 class LazyManagedToolMap implements ReadonlyMap<string, AnyDeclarativeTool> {
@@ -196,6 +197,7 @@ interface CachedToolSetEntry {
  */
 export class ManagedToolSetCache {
   private readonly maxEntries: number;
+  private readonly onEvict?: (sessionId: string) => void;
   private readonly entries = new Map<string, CachedToolSetEntry>();
 
   constructor(options?: ManagedToolSetCacheOptions) {
@@ -204,6 +206,7 @@ export class ManagedToolSetCache {
       throw new RangeError('maxEntries must be a positive integer.');
     }
     this.maxEntries = maxEntries;
+    this.onEvict = options?.onEvict;
   }
 
   get size(): number {
@@ -256,6 +259,7 @@ export class ManagedToolSetCache {
     if (removed) {
       unregisterSessionProjectDir(sessionId);
       unregisterSessionModel(sessionId);
+      this.onEvict?.(sessionId);
     }
     return removed;
   }
