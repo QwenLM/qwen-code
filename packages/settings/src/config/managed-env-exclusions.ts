@@ -21,6 +21,16 @@ export function serializeManagedLocalEnvExclusions(
   });
 }
 
+export function scrubManagedLocalEnvExclusions(
+  env: NodeJS.ProcessEnv,
+  isExcluded?: (name: string) => boolean,
+): void {
+  if (!isExcluded) return;
+  for (const key of Object.keys(env)) {
+    if (isExcluded(key)) delete env[key];
+  }
+}
+
 export function readManagedLocalEnvExclusionsPredicate(
   env: Readonly<NodeJS.ProcessEnv> = process.env,
   platform: NodeJS.Platform = process.platform,

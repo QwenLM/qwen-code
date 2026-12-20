@@ -29,6 +29,7 @@ import { VERIFY_PR_COORDINATE_ENV } from './verify-pr-coordinates.js';
 import {
   MANAGED_LOCAL_ENV_EXCLUSIONS_ENV,
   readManagedLocalEnvExclusionsPredicate,
+  scrubManagedLocalEnvExclusions,
 } from './managed-env-exclusions.js';
 import { isWithinRoot } from './path-comparison.js';
 import { publishPendingCompileCache } from './compile-cache.js';
@@ -1104,9 +1105,7 @@ export function loadEnvironment(
   }
   lastReloadSnapshotSeeded = true;
   if (isExcluded) {
-    for (const key of Object.keys(process.env)) {
-      if (isExcluded(key)) delete process.env[key];
-    }
+    scrubManagedLocalEnvExclusions(process.env, isExcluded);
   }
   Object.assign(process.env, getRelaunchEnvProvenance());
   publishPendingCompileCache();
@@ -1342,9 +1341,7 @@ export function reloadEnvironment(
     if (newSettingsEnvKeys.has(key)) workspaceSourcedKeys.add(key);
   }
   if (isExcluded) {
-    for (const key of Object.keys(process.env)) {
-      if (isExcluded(key)) delete process.env[key];
-    }
+    scrubManagedLocalEnvExclusions(process.env, isExcluded);
   }
   Object.assign(process.env, getRelaunchEnvProvenance());
 

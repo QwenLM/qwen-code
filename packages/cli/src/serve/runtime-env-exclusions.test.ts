@@ -18,6 +18,7 @@ import {
 } from '@qwen-code/settings/config/environment.js';
 import {
   MANAGED_LOCAL_ENV_EXCLUSIONS_ENV,
+  readManagedLocalEnvExclusionsPredicate,
   serializeManagedLocalEnvExclusions,
 } from '@qwen-code/settings/config/managed-env-exclusions.js';
 import {
@@ -117,7 +118,80 @@ describe('managed-local runtime environment database exclusions', () => {
     expect(launch.childEnv['KEEP_ME']).toBe('kept');
   });
 
+  it('matches settings exclusion markers by platform case and dotted keys', () => {
+    const marker = serializeManagedLocalEnvExclusions({
+      prefixes: ['QWEN_MANAGED_LOCAL_DB_', 'SPRING_DATASOURCE_'],
+      names: ['OLD_MYSQL_PASSWORD'],
+    });
+    const win32 = readManagedLocalEnvExclusionsPredicate(
+      { [MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]: marker },
+      'win32',
+    );
+    expect(win32).toBeDefined();
+    expect(win32!('old_mysql_password')).toBe(true);
+    expect(win32!('spring.datasource.password')).toBe(true);
+    expect(win32!('qwen.managed.local.db.url')).toBe(true);
+    const linux = readManagedLocalEnvExclusionsPredicate(
+      { [MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]: marker },
+      'linux',
+    );
+    expect(linux).toBeDefined();
+    expect(linux!('OLD_MYSQL_PASSWORD')).toBe(true);
+    expect(linux!('old_mysql_password')).toBe(false);
+    expect(linux!('spring.datasource.password')).toBe(true);
+    expect(linux!('qwen.managed.local.db.url')).toBe(true);
+    expect(linux!('UNRELATED_KEY')).toBe(false);
+    expect(
+      readManagedLocalEnvExclusionsPredicate(
+        { [MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]: 'not-json' },
+        'linux',
+      ),
+    ).toBeUndefined();
+    expect(readManagedLocalEnvExclusionsPredicate({}, 'linux')).toBeUndefined();
+  });
+
+  it('keeps CLI and settings exclusion predicates aligned on shared keys', () => {
+    const database = {
+      engine: 'mysql' as const,
+      url: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+      username: 'qwen_user',
+      password: 'p',
+      displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+      passwordEnvName: 'OLD_MYSQL_PASSWORD',
+    };
+    const marker = serializeManagedLocalEnvExclusions(
+      managedLocalDatabaseEnvExclusionSpec(database),
+    );
+    const keys = [
+      'QWEN_MANAGED_LOCAL_DB_PASSWORD',
+      'QWEN_MANAGED_LOCAL_DB_URL',
+      'qwen.managed.local.db.password',
+      'SPRING_DATASOURCE_URL',
+      'spring.datasource.password',
+      'OLD_MYSQL_PASSWORD',
+      'old_mysql_password',
+      'OTHER_ENV',
+    ];
+    for (const platform of ['linux', 'win32'] as const) {
+      const settingsPredicate = readManagedLocalEnvExclusionsPredicate(
+        { [MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]: marker },
+        platform,
+      );
+      expect(settingsPredicate).toBeDefined();
+      for (const key of keys) {
+        expect(
+          isManagedLocalDatabaseEnvKey(key, database, platform),
+          `${platform}:${key}`,
+        ).toBe(settingsPredicate!(key));
+      }
+    }
+  });
+
   it('skips excluded database keys when ACP settings reloads with the managed marker', async () => {
+    const inheritedMarker = serializeManagedLocalEnvExclusions({
+      prefixes: ['QWEN_MANAGED_LOCAL_DB_', 'SPRING_DATASOURCE_'],
+      names: ['OLD_MYSQL_PASSWORD'],
+    });
     await writeFile(
       path.join(qwenHome, '.env'),
       [
@@ -125,16 +199,11 @@ describe('managed-local runtime environment database exclusions', () => {
         'QWEN_MANAGED_LOCAL_DB_PASSWORD=ambient-db-secret',
         'SPRING_DATASOURCE_PASSWORD=ambient-spring-secret',
         'KEEP_ME=kept',
+        `${MANAGED_LOCAL_ENV_EXCLUSIONS_ENV}='${JSON.stringify({ prefixes: [], names: [] })}'`,
         '',
       ].join('\n'),
     );
-    vi.stubEnv(
-      MANAGED_LOCAL_ENV_EXCLUSIONS_ENV,
-      serializeManagedLocalEnvExclusions({
-        prefixes: ['QWEN_MANAGED_LOCAL_DB_', 'SPRING_DATASOURCE_'],
-        names: ['OLD_MYSQL_PASSWORD'],
-      }),
-    );
+    vi.stubEnv(MANAGED_LOCAL_ENV_EXCLUSIONS_ENV, inheritedMarker);
     delete process.env['OLD_MYSQL_PASSWORD'];
     delete process.env['QWEN_MANAGED_LOCAL_DB_PASSWORD'];
     delete process.env['SPRING_DATASOURCE_PASSWORD'];
@@ -142,12 +211,31 @@ describe('managed-local runtime environment database exclusions', () => {
     resetEnvironmentTrackingForTesting();
 
     const result = reloadEnvironment({}, workspace, false);
+    expect(process.env[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]).toBe(inheritedMarker);
     expect(process.env['OLD_MYSQL_PASSWORD']).toBeUndefined();
     expect(process.env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
     expect(process.env['SPRING_DATASOURCE_PASSWORD']).toBeUndefined();
     expect(process.env['KEEP_ME']).toBe('kept');
     expect(result.updatedKeys).not.toContain('OLD_MYSQL_PASSWORD');
     expect(result.updatedKeys).toContain('KEEP_ME');
+
+    await writeFile(
+      path.join(qwenHome, '.env'),
+      [
+        'OLD_MYSQL_PASSWORD=old-settings-secret',
+        'QWEN_MANAGED_LOCAL_DB_PASSWORD=ambient-db-secret',
+        'SPRING_DATASOURCE_PASSWORD=ambient-spring-secret',
+        'KEEP_ME=kept',
+        `${MANAGED_LOCAL_ENV_EXCLUSIONS_ENV}=not-json`,
+        '',
+      ].join('\n'),
+    );
+    reloadEnvironment({}, workspace, false);
+    expect(process.env[MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]).toBe(inheritedMarker);
+    expect(process.env['OLD_MYSQL_PASSWORD']).toBeUndefined();
+    expect(process.env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+    expect(process.env['SPRING_DATASOURCE_PASSWORD']).toBeUndefined();
+    expect(process.env['KEEP_ME']).toBe('kept');
   });
 
   it('keeps excluded database keys out of a real ACP child after initialization', async () => {

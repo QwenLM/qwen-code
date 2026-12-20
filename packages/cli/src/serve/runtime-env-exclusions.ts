@@ -1,4 +1,11 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import type { RuntimeEnvironmentSnapshot } from '@qwen-code/settings/config/environment.js';
+import { scrubManagedLocalEnvExclusions } from '@qwen-code/settings/config/managed-env-exclusions.js';
 
 type EnvironmentRuntime =
   typeof import('@qwen-code/settings/config/environment.js');
@@ -8,10 +15,7 @@ export function scrubExcludedChildEnvKeys(
   env: NodeJS.ProcessEnv,
   exclude?: (name: string) => boolean,
 ): NodeJS.ProcessEnv {
-  if (!exclude) return env;
-  for (const key of Object.keys(env)) {
-    if (exclude(key)) delete env[key];
-  }
+  scrubManagedLocalEnvExclusions(env, exclude);
   return env;
 }
 

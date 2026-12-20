@@ -120,12 +120,13 @@ export function isManagedLocalDatabaseSecretEnv(
 export function isManagedLocalDatabaseEnvKey(
   name: string,
   database: ManagedLocalDatabaseConfig,
+  platform: NodeJS.Platform = process.platform,
 ): boolean {
   const normalized = name.replace(/\./g, '_').toUpperCase();
   return (
     normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') ||
     normalized.startsWith('SPRING_DATASOURCE_') ||
-    isManagedLocalDatabaseSecretEnv(name, database)
+    isManagedLocalDatabaseSecretEnv(name, database, platform)
   );
 }
 
