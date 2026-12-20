@@ -131,6 +131,7 @@ describe('Managed local service environment', () => {
         process.platform !== 'win32',
       'qwen.managed-agent.runtime-broker.tool-measurements': true,
       'qwen.managed-agent.runtime-broker.web-terminal': true,
+      'qwen.managed-agent.telemetry.session-component-timings-enabled': true,
       'qwen.managed-agent.model-catalog': models,
       'qwen.managed-agent.definition-models': ['a,comma-model'],
       'qwen.managed-agent.definition-tool-profiles': [
@@ -456,6 +457,7 @@ describe('Managed local startup supervision', () => {
                 startedAt: expect.any(String),
                 javaPid: children[1]!.pid,
                 harnessPid: children[0]!.pid,
+                harnessToken: state.harnessToken,
                 // Ensured manifests are empty on a fresh data dir, so neither
                 // bridge is active even though both manifest paths exist.
                 runtimeInfo: expect.objectContaining({

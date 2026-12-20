@@ -193,6 +193,161 @@ export async function readManagedRuntimeWorkerBoot(
   return parseWorkerBoot(await readBootDocument(input));
 }
 
+export const MANAGED_RUNTIME_WORKER_STANDBY_SIGNAL = Object.freeze({
+  type: 'standby',
+  version: 1,
+} as const);
+
+/**
+ * Waits in anonymous standby until the first byte of a boot payload arrives on
+ * standard input, then arms the normal boot deadline. Returns `undefined` on
+ * clean 0-byte EOF or shutdown signal so an unused standby worker exits quietly.
+ */
+export async function readStandbyManagedRuntimeWorkerBoot(
+  input: Readable,
+  signal?: AbortSignal,
+): Promise<ManagedRuntimeWorkerBoot | ManagedContextBoot | undefined> {
+  const document = await readStandbyBootDocument(input, signal);
+  if (document === undefined) return undefined;
+  return parseWorkerBoot(document);
+}
+
+async function readStandbyBootDocument(
+  input: Readable,
+  signal?: AbortSignal,
+): Promise<Buffer | undefined> {
+  if (signal?.aborted) {
+    input.destroy();
+    return undefined;
+  }
+  if (input.readableEnded || input.destroyed) {
+    return undefined;
+  }
+  return await new Promise<Buffer | undefined>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let timeout: NodeJS.Timeout | undefined;
+    let settled = false;
+
+    const cleanup = () => {
+      if (timeout) {
+        clearTimeout(timeout);
+        timeout = undefined;
+      }
+      input.off('data', onData);
+      input.off('end', onEnd);
+      input.off('error', onError);
+      input.off('close', onClose);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    const finishResolve = (value: Buffer | undefined) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(value);
+    };
+
+    const finishReject = (error: unknown) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+
+    const armBootTimeout = () => {
+      if (timeout) return;
+      timeout = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        input.destroy();
+        reject(new Error(INVALID_BOOT_MESSAGE));
+      }, MANAGED_RUNTIME_WORKER_BOOT_TIMEOUT_MS);
+      timeout.unref();
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      input.destroy();
+      resolve(undefined);
+    };
+
+    const onData = (chunk: Buffer | string) => {
+      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if (bytes.byteLength === 0) return;
+      const nextSize = size + bytes.byteLength;
+      if (nextSize > MANAGED_RUNTIME_WORKER_BOOT_LIMIT_BYTES) {
+        settled = true;
+        cleanup();
+        input.destroy();
+        reject(new Error(INVALID_BOOT_MESSAGE));
+        return;
+      }
+      if (size === 0) {
+        armBootTimeout();
+      }
+      size = nextSize;
+      chunks.push(bytes);
+    };
+
+    const onEnd = () => {
+      if (size === 0) {
+        finishResolve(undefined);
+        return;
+      }
+      finishResolve(Buffer.concat(chunks));
+    };
+
+    const onError = (error: Error) => {
+      if (signal?.aborted) {
+        finishResolve(undefined);
+        return;
+      }
+      finishReject(error);
+    };
+
+    const onClose = () => {
+      if (settled) return;
+      if (signal?.aborted || size === 0) {
+        finishResolve(undefined);
+        return;
+      }
+      finishReject(new Error(INVALID_BOOT_MESSAGE));
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+    input.on('data', onData);
+    input.once('end', onEnd);
+    input.once('error', onError);
+    input.once('close', onClose);
+  });
+}
+
+function writeStdoutLine(line: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const onError = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    process.stdout.once('error', onError);
+    process.stdout.write(line, (error) => {
+      process.stdout.off('error', onError);
+      if (settled) return;
+      settled = true;
+      if (error) {
+        reject(error);
+      } else {
+        resolve();
+      }
+    });
+  });
+}
+
 async function readBootDocument(input: Readable): Promise<Buffer> {
   let timeout: NodeJS.Timeout | undefined;
   const timedOut = new Promise<never>((_, reject) => {
@@ -726,6 +881,7 @@ export async function readManagedRuntimeContainerBoot(
 export async function runManagedRuntimeAttestationWorker(
   containerBootPath?: string,
   containerPort = DEFAULT_MANAGED_WORKER_CONTAINER_PORT,
+  options?: { readonly standby?: boolean },
 ): Promise<void> {
   // A Managed session's host starts its worker over an IPC channel, with the
   // loader vars that only boot this process; the commands it runs must not
@@ -737,21 +893,63 @@ export async function runManagedRuntimeAttestationWorker(
       'Managed Runtime worker',
     );
   }
+  const standby = options?.standby === true;
+  if (standby && containerBootPath !== undefined) {
+    throw new Error(INVALID_BOOT_MESSAGE);
+  }
   let boot:
     | ManagedRuntimeWorkerBoot
     | ManagedContextBoot
     | ManagedCsiBoot
     | ManagedCsiFileBoot;
-  try {
-    boot =
-      containerBootPath !== undefined
-        ? await readManagedRuntimeContainerBoot(containerBootPath)
-        : await readManagedRuntimeWorkerBoot(process.stdin);
-  } catch (error) {
-    if (containerBootPath === undefined) throw error;
-    process.stderr.write(`${INVALID_BOOT_MESSAGE}\n`);
-    process.exitCode = 1;
-    return;
+  if (standby) {
+    const abortController = new AbortController();
+    const onShutdownSignal = () => {
+      abortController.abort();
+    };
+    process.once('SIGINT', onShutdownSignal);
+    process.once('SIGTERM', onShutdownSignal);
+    try {
+      await writeStdoutLine(
+        `${JSON.stringify(MANAGED_RUNTIME_WORKER_STANDBY_SIGNAL)}\n`,
+      );
+      if (abortController.signal.aborted) {
+        process.stdin.destroy();
+        if (process.connected) process.disconnect();
+        return;
+      }
+      const standbyBoot = await readStandbyManagedRuntimeWorkerBoot(
+        process.stdin,
+        abortController.signal,
+      );
+      if (standbyBoot === undefined) {
+        if (process.connected) process.disconnect();
+        return;
+      }
+      boot = standbyBoot;
+    } catch (error) {
+      if (abortController.signal.aborted) {
+        process.stdin.destroy();
+        if (process.connected) process.disconnect();
+        return;
+      }
+      throw error;
+    } finally {
+      process.off('SIGINT', onShutdownSignal);
+      process.off('SIGTERM', onShutdownSignal);
+    }
+  } else {
+    try {
+      boot =
+        containerBootPath !== undefined
+          ? await readManagedRuntimeContainerBoot(containerBootPath)
+          : await readManagedRuntimeWorkerBoot(process.stdin);
+    } catch (error) {
+      if (containerBootPath === undefined) throw error;
+      process.stderr.write(`${INVALID_BOOT_MESSAGE}\n`);
+      process.exitCode = 1;
+      return;
+    }
   }
   const contextBoot =
     boot.version === 3 ||
