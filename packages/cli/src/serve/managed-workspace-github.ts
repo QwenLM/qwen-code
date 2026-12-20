@@ -398,7 +398,10 @@ async function readLocalGitRemotes(
     const tab = line.indexOf('\t');
     if (tab <= 0) continue;
     const name = line.slice(0, tab);
-    const match = /^(.*) \((fetch|push)\)$/.exec(line.slice(tab + 1));
+    // Partial clones append ` [<filter>]` to the fetch line, e.g. `(fetch) [blob:none]`.
+    const match = /^(.*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(
+      line.slice(tab + 1),
+    );
     if (!name || !match?.[1] || match[2] !== 'fetch') continue;
     const url = match[1].trim();
     if (!url) continue;

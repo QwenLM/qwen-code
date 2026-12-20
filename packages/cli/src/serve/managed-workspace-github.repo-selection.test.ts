@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -37,7 +38,10 @@ import { runManagedWorkspaceGitHub } from './managed-workspace-github.js';
 
 async function writeGitRepo(
   dir: string,
-  remotes: Record<string, { url?: string; ghResolved?: string }> = {
+  remotes: Record<
+    string,
+    { url?: string; ghResolved?: string; partialCloneFilter?: string }
+  > = {
     origin: { url: 'https://github.com/org/repo.git' },
   },
 ): Promise<void> {
@@ -50,6 +54,9 @@ async function writeGitRepo(
     config += `[remote "${name}"]\n`;
     if (entry.url) config += `\turl = ${entry.url}\n`;
     if (entry.ghResolved) config += `\tgh-resolved = ${entry.ghResolved}\n`;
+    if (entry.partialCloneFilter) {
+      config += `\tpartialclonefilter = ${entry.partialCloneFilter}\n`;
+    }
   }
   await fs.writeFile(path.join(gitDir, 'config'), config);
 }
@@ -290,6 +297,147 @@ describe('managed-workspace-github repository selection', () => {
       rootDir,
       expect.anything(),
       expect.objectContaining({ repo: 'github.com/org/b' }),
+    );
+  });
+
+  it('keeps a partial-clone origin visible across list, files, and resolve in both auth modes', async () => {
+    await writeGitRepo(rootDir, {
+      origin: {
+        url: 'https://github.com/org/repo.git',
+        partialCloneFilter: 'blob:none',
+      },
+    });
+    expect(
+      execFileSync('git', ['remote', '-v'], { cwd: rootDir, encoding: 'utf8' }),
+    ).toMatch(/origin\t[^\n]*\(fetch\) \[blob:none\]/);
+
+    const auths = [
+      { mode: 'local_gh' as const },
+      { mode: 'token' as const, token: 'ghp_tok' },
+    ];
+    for (const auth of auths) {
+      vi.resetAllMocks();
+      mocks.fetchGitHubPullRequests.mockResolvedValue({
+        kind: 'ok',
+        pullRequests: [],
+      });
+      mocks.fetchGitHubPullRequestFiles.mockResolvedValue({
+        kind: 'ok',
+        files: { files: [], hiddenCount: 0, additions: 0, deletions: 0 },
+      });
+      mocks.fetchPullRequestByReference.mockResolvedValue({
+        status: 'pr',
+        number: 7,
+        url: 'https://github.com/org/repo/pull/7',
+        state: 'open',
+      });
+      const list = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        { protocolVersion: 1, operation: 'list', auth },
+        rootIdentity,
+      );
+      const files = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        { protocolVersion: 1, operation: 'files', number: 7, auth },
+        rootIdentity,
+      );
+      const resolve = await runManagedWorkspaceGitHub(
+        rootDir,
+        '.',
+        { protocolVersion: 1, operation: 'resolve', ref: '#7', auth },
+        rootIdentity,
+      );
+      expect(list['kind']).toBe('ok');
+      expect(files['kind']).toBe('ok');
+      expect(resolve['kind']).toBe('ok');
+      expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+        rootDir,
+        expect.anything(),
+        expect.objectContaining({ repo: 'github.com/org/repo' }),
+      );
+      expect(mocks.fetchGitHubPullRequestFiles).toHaveBeenCalledWith(
+        rootDir,
+        7,
+        expect.anything(),
+        'github.com/org/repo',
+      );
+      expect(mocks.fetchPullRequestByReference).toHaveBeenCalledWith(
+        rootDir,
+        '7',
+        expect.anything(),
+        { repo: 'github.com/org/repo', skipGitRootLookup: true },
+      );
+    }
+  });
+
+  it('selects a filtered upstream over an unfiltered origin for partial clones', async () => {
+    await writeGitRepo(rootDir, {
+      origin: { url: 'https://github.com/fork/app.git' },
+      upstream: {
+        url: 'https://github.com/actual/app.git',
+        partialCloneFilter: 'blob:none',
+      },
+    });
+    const remoteList = execFileSync('git', ['remote', '-v'], {
+      cwd: rootDir,
+      encoding: 'utf8',
+    });
+    expect(remoteList).toMatch(/upstream\t[^\n]*\(fetch\) \[blob:none\]/);
+    expect(remoteList).toMatch(
+      /(?:^|\n)origin\t[^\n]*\(fetch\)(?: \[[^\]]*\])?\n/,
+    );
+
+    mocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [],
+    });
+    mocks.fetchGitHubPullRequestFiles.mockResolvedValue({
+      kind: 'ok',
+      files: { files: [], hiddenCount: 0, additions: 0, deletions: 0 },
+    });
+    mocks.fetchPullRequestByReference.mockResolvedValue({
+      status: 'pr',
+      number: 42,
+      url: 'https://github.com/actual/app/pull/42',
+      state: 'open',
+    });
+    const auth = { mode: 'token' as const, token: 'ghp_tok' };
+    await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      { protocolVersion: 1, operation: 'list', auth },
+      rootIdentity,
+    );
+    await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      { protocolVersion: 1, operation: 'files', number: 42, auth },
+      rootIdentity,
+    );
+    await runManagedWorkspaceGitHub(
+      rootDir,
+      '.',
+      { protocolVersion: 1, operation: 'resolve', ref: '#42', auth },
+      rootIdentity,
+    );
+    expect(mocks.fetchGitHubPullRequests).toHaveBeenCalledWith(
+      rootDir,
+      expect.anything(),
+      expect.objectContaining({ repo: 'github.com/actual/app' }),
+    );
+    expect(mocks.fetchGitHubPullRequestFiles).toHaveBeenCalledWith(
+      rootDir,
+      42,
+      expect.anything(),
+      'github.com/actual/app',
+    );
+    expect(mocks.fetchPullRequestByReference).toHaveBeenCalledWith(
+      rootDir,
+      '42',
+      expect.anything(),
+      { repo: 'github.com/actual/app', skipGitRootLookup: true },
     );
   });
 });
