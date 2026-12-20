@@ -33,7 +33,16 @@ export interface ManagedHookExecutorHandle {
   close(): Promise<void>;
 }
 
-export interface LazyManagedHookController extends ManagedHookExecutorHandle {
+export interface ManagedHookRouteTarget {
+  control(
+    runtimeSessionId: string,
+    operation: unknown,
+  ): ReturnType<ManagedHookRuntime['control']>;
+}
+
+export interface LazyManagedHookController
+  extends ManagedHookExecutorHandle,
+    ManagedHookRouteTarget {
   ensureLoaded(runtimeSessionId?: string): Promise<ManagedHookRuntime>;
 }
 
@@ -57,10 +66,7 @@ export function createLazyManagedHookRuntime(
   let pendingLoads = 0;
   const pendingSessionLoads = new Map<string, number>();
 
-  const ensureLoaded = async (
-    runtimeSessionId?: string,
-  ): Promise<ManagedHookRuntime> => {
-    if (loaded) return loaded;
+  const trackPendingStart = (runtimeSessionId?: string) => {
     pendingLoads++;
     if (runtimeSessionId) {
       pendingSessionLoads.set(
@@ -68,6 +74,22 @@ export function createLazyManagedHookRuntime(
         (pendingSessionLoads.get(runtimeSessionId) ?? 0) + 1,
       );
     }
+  };
+
+  const trackPendingEnd = (runtimeSessionId?: string) => {
+    pendingLoads--;
+    if (runtimeSessionId) {
+      const next = (pendingSessionLoads.get(runtimeSessionId) ?? 1) - 1;
+      if (next <= 0) pendingSessionLoads.delete(runtimeSessionId);
+      else pendingSessionLoads.set(runtimeSessionId, next);
+    }
+  };
+
+  const ensureLoaded = async (
+    runtimeSessionId?: string,
+  ): Promise<ManagedHookRuntime> => {
+    if (loaded) return loaded;
+    trackPendingStart(runtimeSessionId);
     try {
       if (!loading) {
         loading = import('./managed-hook-runtime.js')
@@ -96,17 +118,23 @@ export function createLazyManagedHookRuntime(
       }
       return await loading;
     } finally {
-      pendingLoads--;
-      if (runtimeSessionId) {
-        const next = (pendingSessionLoads.get(runtimeSessionId) ?? 1) - 1;
-        if (next <= 0) pendingSessionLoads.delete(runtimeSessionId);
-        else pendingSessionLoads.set(runtimeSessionId, next);
-      }
+      trackPendingEnd(runtimeSessionId);
     }
   };
 
   return {
     ensureLoaded,
+    async control(runtimeSessionId: string, operation: unknown) {
+      trackPendingStart(runtimeSessionId);
+      let controlPromise: ReturnType<ManagedHookRuntime['control']>;
+      try {
+        const runtime = await ensureLoaded(runtimeSessionId);
+        controlPromise = runtime.control(runtimeSessionId, operation);
+      } finally {
+        trackPendingEnd(runtimeSessionId);
+      }
+      return controlPromise;
+    },
     sealAdmission() {
       admissionSealed = true;
       loaded?.sealAdmission();
@@ -148,7 +176,7 @@ export function createLazyManagedHookRuntime(
 export function registerLazyManagedHookRoutes(
   app: Application,
   identity: ManagedRuntimeRequestIdentity,
-  getRuntime: (runtimeSessionId?: string) => Promise<ManagedHookRuntime>,
+  runtime: ManagedHookRouteTarget,
 ): void {
   app.post(
     MANAGED_HOOK_ROUTE,
@@ -173,7 +201,6 @@ export function registerLazyManagedHookRoutes(
         return;
       }
       try {
-        const runtime = await getRuntime(request['runtimeSessionId']);
         const operation = await runtime.control(
           request['runtimeSessionId'],
           request['operation'],

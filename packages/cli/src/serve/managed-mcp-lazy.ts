@@ -49,7 +49,23 @@ export interface ManagedMcpExecutorHandle {
   close(): Promise<void>;
 }
 
-export interface LazyManagedMcpController extends ManagedMcpExecutorHandle {
+export interface ManagedMcpRouteTarget {
+  publishedDefinitions(
+    tenantId: string,
+    workspaceId: string,
+  ):
+    | ReturnType<ManagedMcpRuntime['publishedDefinitions']>
+    | Promise<ReturnType<ManagedMcpRuntime['publishedDefinitions']>>;
+  drainSession(runtimeSessionId: string): Promise<void>;
+  control(
+    runtimeSessionId: string,
+    operation: unknown,
+  ): Promise<ManagedMcpOperationView>;
+}
+
+export interface LazyManagedMcpController
+  extends ManagedMcpExecutorHandle,
+    ManagedMcpRouteTarget {
   ensureLoaded(runtimeSessionId?: string): Promise<ManagedMcpRuntime>;
 }
 
@@ -174,6 +190,40 @@ export function createLazyManagedMcpRuntime(
     hasUnsettledExtensionOperations() {
       return loaded ? loaded.hasUnsettledExtensionOperations() : false;
     },
+    async publishedDefinitions(tenantId: string, workspaceId: string) {
+      trackPendingStart();
+      try {
+        const runtime = await ensureLoaded();
+        return runtime.publishedDefinitions(tenantId, workspaceId);
+      } finally {
+        trackPendingEnd();
+      }
+    },
+    async drainSession(runtimeSessionId: string) {
+      trackPendingStart(runtimeSessionId);
+      let drainPromise: Promise<void>;
+      try {
+        const runtime = await ensureLoaded(runtimeSessionId);
+        drainPromise = runtime.drainSession(runtimeSessionId);
+      } finally {
+        trackPendingEnd(runtimeSessionId);
+      }
+      return drainPromise;
+    },
+    async control(runtimeSessionId: string, operation: unknown) {
+      trackPendingStart(runtimeSessionId);
+      let controlPromise: Promise<ManagedMcpOperationView>;
+      try {
+        const runtime = await ensureLoaded(runtimeSessionId);
+        // Hold totalPendingLoads across the synchronous entry into
+        // `runtime.control(...)` so there is no microtask handoff gap before
+        // the real runtime records its pending start / running operation.
+        controlPromise = runtime.control(runtimeSessionId, operation);
+      } finally {
+        trackPendingEnd(runtimeSessionId);
+      }
+      return controlPromise;
+    },
     async invokeTool(runtimeSessionId: string, input: unknown) {
       const control = parseManagedMcpControl(input);
       const cancelKey = `${runtimeSessionId}\0${control.operationId}`;
@@ -224,7 +274,7 @@ export function createLazyManagedMcpRuntime(
 export function registerLazyManagedMcpRoutes(
   app: Application,
   identity: ManagedRuntimeRequestIdentity,
-  getRuntime: (runtimeSessionId?: string) => Promise<ManagedMcpRuntime>,
+  runtime: ManagedMcpRouteTarget,
 ): void {
   app.post(
     MANAGED_MCP_DEFINITIONS_WORKER_ROUTE.path,
@@ -247,13 +297,13 @@ export function registerLazyManagedMcpRoutes(
         return;
       }
       try {
-        const runtime = await getRuntime();
+        const servers = await runtime.publishedDefinitions(
+          request['tenantId'] as string,
+          request['workspaceId'] as string,
+        );
         res.json({
           protocolVersion: 1,
-          servers: runtime.publishedDefinitions(
-            request['tenantId'] as string,
-            request['workspaceId'] as string,
-          ),
+          servers,
         });
       } catch (cause) {
         res.status(409).json({
@@ -287,7 +337,6 @@ export function registerLazyManagedMcpRoutes(
         return;
       }
       try {
-        const runtime = await getRuntime(request['runtimeSessionId']);
         await runtime.drainSession(request['runtimeSessionId']);
         res.json({
           protocolVersion: 1,
@@ -328,7 +377,6 @@ export function registerLazyManagedMcpRoutes(
         return;
       }
       try {
-        const runtime = await getRuntime(request['runtimeSessionId']);
         const operation = await runtime.control(
           request['runtimeSessionId'],
           request['operation'],

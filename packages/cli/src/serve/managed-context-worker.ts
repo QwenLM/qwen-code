@@ -648,8 +648,7 @@ export function registerManagedContextRoutes(
         extensionProcesses,
       );
       mcp = eagerMcp;
-      const runtime = eagerMcp;
-      registerLazyManagedMcpRoutes(app, boot, async () => runtime);
+      registerLazyManagedMcpRoutes(app, boot, eagerMcp);
     } else {
       const lazyMcp = createLazyManagedMcpRuntime(
         boot,
@@ -660,9 +659,7 @@ export function registerManagedContextRoutes(
         },
       );
       mcp = lazyMcp;
-      registerLazyManagedMcpRoutes(app, boot, (runtimeSessionId) =>
-        lazyMcp.ensureLoaded(runtimeSessionId),
-      );
+      registerLazyManagedMcpRoutes(app, boot, lazyMcp);
     }
   }
 
@@ -680,8 +677,7 @@ export function registerManagedContextRoutes(
         extensionProcesses,
       );
       hooks = eagerHooks;
-      const runtime = eagerHooks;
-      registerLazyManagedHookRoutes(app, boot, async () => runtime);
+      registerLazyManagedHookRoutes(app, boot, eagerHooks);
     } else {
       const lazyHooks = createLazyManagedHookRuntime(
         boot,
@@ -692,9 +688,7 @@ export function registerManagedContextRoutes(
         },
       );
       hooks = lazyHooks;
-      registerLazyManagedHookRoutes(app, boot, (runtimeSessionId) =>
-        lazyHooks.ensureLoaded(runtimeSessionId),
-      );
+      registerLazyManagedHookRoutes(app, boot, lazyHooks);
     }
   }
   // H3 background Shells share the delegation the Hook commands already use;

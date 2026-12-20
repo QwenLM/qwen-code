@@ -115,12 +115,18 @@ export function registerLazyManagedRuntimeProviderRoute(
     ),
     async (req: Request, res: Response) => {
       pendingLoads++;
-      let resolved: {
-        mod: ProviderWorkerModule;
-        provider: ManagedRuntimeProviderWorker;
-      };
+      let handlePromise: Promise<void> | undefined;
       try {
-        resolved = await ensureLoaded();
+        const resolved = await ensureLoaded();
+        // Enter handleManagedRuntimeProviderRequest synchronously while
+        // `pendingLoads` is still held so drain inspection cannot observe a
+        // zero-activity gap before the provider records the invocation.
+        handlePromise = resolved.mod.handleManagedRuntimeProviderRequest(
+          resolved.provider,
+          req,
+          res,
+          sshForegroundOnly,
+        );
       } catch (error) {
         res.status(409).json({
           code: 'managed_runtime_provider_operation_failed',
@@ -133,12 +139,7 @@ export function registerLazyManagedRuntimeProviderRoute(
       } finally {
         pendingLoads--;
       }
-      await resolved.mod.handleManagedRuntimeProviderRequest(
-        resolved.provider,
-        req,
-        res,
-        sshForegroundOnly,
-      );
+      await handlePromise;
     },
     handleManagedRuntimeJsonError,
   );

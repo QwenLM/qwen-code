@@ -1716,6 +1716,20 @@ export class ManagedToolExecutor {
       import('@qwen-code/qwen-code-core/utils/shell-utils.js'),
       backgroundEnv(tools.sessionId, reference.promptId, reference.callId),
     ]);
+    // Dynamic imports yield to the event loop; re-check liveness right before
+    // spawning so a close() or session deactivation during module load cannot
+    // orphan a background process after stopAll() has already run.
+    if (this.closing || tools.isActive?.() === false) {
+      publisher.discardWorkerRun?.(capture.executionCallId);
+      return settle({
+        executionStatus: 'not_started',
+        responseParts: [],
+        capture: null,
+        error: {
+          message: 'Managed Runtime worker is no longer active.',
+        },
+      });
+    }
     const shellConfig = getShellConfiguration();
     let process: ManagedChildRunProcess | undefined;
     let bufferedBytes = 0;
@@ -1968,6 +1982,26 @@ export class ManagedToolExecutor {
     }
     const sink = prepared.sink;
     const publisher = prepared.publisher ?? this.capturePublisher;
+    if (!this.monitorWatcher) {
+      const { ManagedMonitorWatcher } = await import(
+        './managed-monitor-watcher.js'
+      );
+      this.monitorWatcher ??= new ManagedMonitorWatcher(
+        this.backgroundSupervisor,
+      );
+    }
+    if (this.closing || tools.isActive?.() === false) {
+      publisher?.discardWorkerRun?.(capture.executionCallId);
+      return settle({
+        executionStatus: 'not_started',
+        responseParts: [],
+        capture: null,
+        error: {
+          message: 'Managed Runtime worker is no longer active.',
+        },
+      });
+    }
+    const monitorWatcher = this.monitorWatcher;
     const unitName = `qwen-mon-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
     // Phase 3b: when the worker owns the capture, it also owns the Monitor
     // policy (line split, debounce, idle timeout, maxEvents). The sink routes
@@ -2040,15 +2074,6 @@ export class ManagedToolExecutor {
       if (!paused && bufferedBytes >= MANAGED_BACKGROUND_OUTPUT_PAUSE_BYTES)
         applyPause(true);
     };
-    if (!this.monitorWatcher) {
-      const { ManagedMonitorWatcher } = await import(
-        './managed-monitor-watcher.js'
-      );
-      this.monitorWatcher ??= new ManagedMonitorWatcher(
-        this.backgroundSupervisor,
-      );
-    }
-    const monitorWatcher = this.monitorWatcher;
     const launchStarted = entry.measure ? performance.now() : undefined;
     try {
       watchHandle = await monitorWatcher.start(

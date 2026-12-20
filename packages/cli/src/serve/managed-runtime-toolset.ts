@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
@@ -63,6 +64,71 @@ const DEFAULT_SHELL_EXECUTION_CONFIG = Object.freeze({
 const EMPTY_INPUT_MODALITIES = Object.freeze({});
 const EMPTY_MEMORY_MANAGER = Object.freeze({ usage: undefined });
 const EMPTY_DISABLED_TOOLS: ReadonlySet<string> = new Set();
+const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
+
+/**
+ * Lightweight session-service projection covering the PR sidecar persistence
+ * surface consumed by `ShellTool` (`bindGhPrCreateOutcomes`), using the exact
+ * project/runtime directories of `Storage` without statically pulling
+ * `SessionService` (and its transitive `zod` schema runtime) into the worker
+ * toolset chunk.
+ */
+class ManagedWorkerSessionService {
+  constructor(private readonly storage: Storage) {}
+
+  getChatsDirForArchiveState(state: 'active' | 'archived'): string {
+    const chatsDir = path.join(this.storage.getProjectDir(), 'chats');
+    return state === 'archived' ? path.join(chatsDir, 'archive') : chatsDir;
+  }
+
+  getPrSessionPathForArchiveState(
+    sessionId: string,
+    state: 'active' | 'archived',
+  ): string {
+    return path.join(
+      this.getChatsDirForArchiveState(state),
+      `${sessionId}.pr.json`,
+    );
+  }
+
+  async getSessionLocation(
+    sessionId: string,
+  ): Promise<'active' | 'archived' | 'conflict' | undefined> {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      return undefined;
+    }
+    const isExistingFile = async (filePath: string): Promise<boolean> => {
+      try {
+        return (await fs.stat(filePath)).isFile();
+      } catch {
+        return false;
+      }
+    };
+    const [active, archived] = await Promise.all([
+      isExistingFile(
+        path.join(
+          this.getChatsDirForArchiveState('active'),
+          `${sessionId}.jsonl`,
+        ),
+      ),
+      isExistingFile(
+        path.join(
+          this.getChatsDirForArchiveState('archived'),
+          `${sessionId}.jsonl`,
+        ),
+      ),
+    ]);
+    if (active && archived) return 'conflict';
+    if (active) return 'active';
+    if (archived) return 'archived';
+    return undefined;
+  }
+
+  emitSessionPrBound(
+    _sessionId: string,
+    _pr: { number: number; url: string; action?: 'bind' | 'unbind' },
+  ): void {}
+}
 
 /**
  * Lightweight Config implementation for the Managed Runtime worker's admitted
@@ -84,6 +150,7 @@ export class ManagedWorkerToolConfig {
   private fileReadCache: FileReadCache | undefined;
   private backgroundShellRegistry: BackgroundShellRegistry | undefined;
   private commitAttributionService: CommitAttributionService | undefined;
+  private sessionService: ManagedWorkerSessionService | undefined;
   private toolResultBytesWritten = 0;
 
   constructor(
@@ -101,7 +168,11 @@ export class ManagedWorkerToolConfig {
     this.workspaceContext =
       workspaceContext ?? new WorkspaceContext(this.targetDir, [workspaceRoot]);
     this.fileSystemService = new StandardFileSystemService();
-    registerSessionModel(this.sessionId, 'managed-runtime-worker');
+    registerSessionModel(
+      this.sessionId,
+      'managed-runtime-worker',
+      'managed-runtime-worker',
+    );
   }
 
   getTargetDir(): string {
@@ -205,8 +276,11 @@ export class ManagedWorkerToolConfig {
     return undefined;
   }
 
-  getSessionService(): undefined {
-    return undefined;
+  getSessionService(): ManagedWorkerSessionService {
+    if (!this.sessionService) {
+      this.sessionService = new ManagedWorkerSessionService(this.storage);
+    }
+    return this.sessionService;
   }
 
   getBackgroundShellRegistry(): BackgroundShellRegistry {

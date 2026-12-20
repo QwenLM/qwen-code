@@ -4,17 +4,38 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { pathToFileURL } from 'node:url';
+import express from 'express';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import type { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
+import type { OperationGrant } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
+import { MANAGED_MCP_ROUTE } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
+import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
+import { bindGhPrCreateOutcomes } from '@qwen-code/qwen-code-core/tools/shell-pr-binding.js';
 import { WorkspaceContext } from '@qwen-code/qwen-code-core/utils/workspaceContext.js';
+import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
+import { ManagedMonitorRegistry } from './managed-monitor-registry.js';
 import {
   ManagedWorkerToolConfig,
   createManagedToolSet,
 } from './managed-runtime-toolset.js';
-import { createLazyManagedMcpRuntime } from './managed-mcp-lazy.js';
+import {
+  ManagedToolExecutor,
+  type ManagedShellCapturePublisher,
+} from './managed-runtime-tool-executor.js';
+import {
+  createLazyManagedMcpRuntime,
+  registerLazyManagedMcpRoutes,
+} from './managed-mcp-lazy.js';
 import { createLazyManagedHookRuntime } from './managed-hook-lazy.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
 
@@ -264,5 +285,452 @@ describe('lazy MCP and Hook runtime proxies', () => {
     expect(hooks.hasHolds('s-in-flight')).toBe(false);
     expect(mcp.getDrainInspection().hasActivity).toBe(false);
     expect(hooks.getDrainInspection().hasActivity).toBe(false);
+  });
+
+  it('reports BLOCKED (never QUIESCENT) when sealed during the first lazy MCP mcp-release control request', async () => {
+    const mcpBoot: ManagedContextBoot = {
+      ...boot,
+      workspaceGeneration: '1',
+    };
+    const mcp = createLazyManagedMcpRuntime(mcpBoot, async () => undefined, {});
+    const executor = new ManagedToolExecutor(
+      async () => {
+        throw new Error('unused');
+      },
+      undefined,
+      mcp,
+    );
+    const app = express();
+    registerLazyManagedMcpRoutes(app, mcpBoot, mcp);
+
+    const server = await new Promise<import('node:http').Server>((resolve) => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const { port } = server.address() as { port: number };
+      const retirementId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      const grant: OperationGrant = {
+        sessionKey: {
+          tenantId: mcpBoot.tenantId,
+          workspaceId: mcpBoot.workspaceId,
+          sessionId: 'logical-s1',
+        },
+        operationId: 'release-first',
+        domain: 'mcp_configuration',
+        operationRevision: 1,
+        ownerId: 'harness-a',
+        workspaceGeneration: mcpBoot.workspaceGeneration,
+        leaseDurationMs: 300_000,
+        expiresAt: Date.now() + 300_000,
+        resourceScope: {
+          recordRef: {
+            resourceId: 'record-a',
+            kind: 'managed-mcp_configuration',
+            schemaVersion: 1,
+            byteLength: 1,
+            digest: 'b'.repeat(64),
+          },
+          phases: ['configure', 'invoke', 'release'],
+        },
+      };
+      const operation = {
+        kind: 'mcp-release',
+        sessionKey: grant.sessionKey,
+        operationId: 'release-first',
+        serverId: 'srv-1',
+        serverRevision: 1,
+        connectionGeneration: 1,
+        grant,
+      };
+
+      // Direct controller check: during the initial control() call (before the
+      // dynamic import settles), sealing admission and observing drain must
+      // report BLOCKED rather than QUIESCENT.
+      const controlPromise = mcp.control('runtime-s1', operation);
+      executor.sealAdmission(retirementId);
+      const duringLoad = executor.getDrainObservation(retirementId);
+      expect(duringLoad.workState).toBe('BLOCKED');
+      expect(duringLoad.blockers).toContain('mcp_lifecycle_unqualified');
+      expect(mcp.getDrainInspection().hasActivity).toBe(true);
+      const view = await controlPromise;
+      expect(view.operationId).toBe('release-first');
+
+      // HTTP route check: ensures the route delegates through mcp.control()
+      // with identical protocol semantics.
+      const res = await fetch(`http://127.0.0.1:${port}${MANAGED_MCP_ROUTE}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${mcpBoot.token}`,
+          'cache-control': 'no-store',
+          'x-qwen-managed-lease-id': mcpBoot.leaseId,
+          'x-qwen-managed-lease-epoch': String(mcpBoot.epoch),
+        },
+        body: JSON.stringify({
+          protocolVersion: 1,
+          runtimeSessionId: 'runtime-s1',
+          operation,
+        }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        operation: { operationId: string };
+      };
+      expect(body.operation.operationId).toBe('release-first');
+    } finally {
+      await executor.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe('ManagedToolExecutor close race during lazy background/monitor imports', () => {
+  it.each(['shell', 'monitor'] as const)(
+    'does not spawn or leak a %s unit when close() runs during post-prepare dynamic import',
+    async (kind) => {
+      const workspace = makeTempDir(`managed-close-race-${kind}-`);
+      const bgRegistry = new ManagedBackgroundShellRegistry();
+      const monitorRegistry = new ManagedMonitorRegistry();
+      let startCalls = 0;
+      let terminateCalls = 0;
+      let discardCalls = 0;
+
+      const supervisor = {
+        start: async (opts: { readonly unitName: string }) => {
+          startCalls++;
+          const child = new EventEmitter() as EventEmitter & {
+            pid: number;
+            stdout: PassThrough;
+            stderr: PassThrough;
+          };
+          child.pid = 42424;
+          child.stdout = new PassThrough();
+          child.stderr = new PassThrough();
+          return {
+            unitName: opts.unitName,
+            child:
+              child as unknown as import('node:child_process').ChildProcess,
+            done: new Promise(() => {}),
+            terminate: async () => {
+              terminateCalls++;
+              return { evidence: 'killed' } as never;
+            },
+          } as never;
+        },
+      } as unknown as ManagedChildRunSupervisor;
+
+      let closePromise: Promise<void> | undefined;
+      let preparedDone = false;
+      const capturePublisher: ManagedShellCapturePublisher = {
+        prepare: async () => {
+          preparedDone = true;
+          return {
+            identity: { executionCallId: `exec-${kind}` } as never,
+            sink: {
+              setStarted: () => {},
+              write: () => Promise.resolve(),
+              finish: () => Promise.resolve(),
+            } as never,
+            publisher: {
+              discardWorkerRun: () => {
+                discardCalls++;
+              },
+            } as never,
+          };
+        },
+      };
+
+      const executor = new ManagedToolExecutor(
+        async () => ({
+          sessionId: 's1',
+          directory: workspace,
+          workspaceRoot: workspace,
+          admitsDirectory: () => true,
+          isActive: () => {
+            if (preparedDone && !closePromise) {
+              queueMicrotask(() => {
+                closePromise = executor.close();
+              });
+            }
+            return true;
+          },
+          tools: new Map(),
+        }),
+        capturePublisher,
+        undefined,
+        undefined,
+        undefined,
+        supervisor,
+        bgRegistry,
+        monitorRegistry,
+      );
+
+      const input =
+        kind === 'shell'
+          ? { command: 'sleep 10', is_background: true }
+          : { command: 'sleep 10' };
+      const view = await executor.executeV3({
+        reference: {
+          sessionId: 's1',
+          promptId: 'p1',
+          callId: `call-race-${kind}`,
+          argsDigest: managedToolDigest(input),
+        },
+        toolName: kind === 'shell' ? 'run_shell_command' : 'monitor',
+        input,
+        capture: {
+          executionCallId: `exec-${kind}`,
+          protocolVersion: 3,
+        } as never,
+      });
+      await closePromise;
+
+      expect(view.result?.executionStatus).toBe('not_started');
+      expect(startCalls).toBe(0);
+      expect(discardCalls).toBe(1);
+      expect(bgRegistry.countBySession('s1')).toBe(0);
+      expect(monitorRegistry.countBySession('s1')).toBe(0);
+      expect(terminateCalls).toBe(0);
+
+      // Control arm (no close during import): same fixture starts and later
+      // drains cleanly via close().
+      const controlBg = new ManagedBackgroundShellRegistry();
+      const controlMon = new ManagedMonitorRegistry();
+      let controlStarts = 0;
+      let controlTerminates = 0;
+      const controlExecutor = new ManagedToolExecutor(
+        async () => ({
+          sessionId: 's1',
+          directory: workspace,
+          workspaceRoot: workspace,
+          admitsDirectory: () => true,
+          tools: new Map(),
+        }),
+        {
+          prepare: async () => ({
+            identity: { executionCallId: `exec-ctrl-${kind}` } as never,
+            sink: {
+              setStarted: () => {},
+              write: () => Promise.resolve(),
+              finish: () => Promise.resolve(),
+            } as never,
+          }),
+        },
+        undefined,
+        undefined,
+        undefined,
+        {
+          start: async (opts: { readonly unitName: string }) => {
+            controlStarts++;
+            const child = new EventEmitter() as EventEmitter & {
+              pid: number;
+              stdout: PassThrough;
+              stderr: PassThrough;
+            };
+            child.pid = 42425;
+            child.stdout = new PassThrough();
+            child.stderr = new PassThrough();
+            const exitEvidence = {
+              exitCode: null,
+              signal: 'SIGKILL',
+              cgroupEmpty: true,
+              terminatedBySignal: true,
+            };
+            const proc = {
+              unitName: opts.unitName,
+              child:
+                child as unknown as import('node:child_process').ChildProcess,
+              exited: false,
+              evidence: null as unknown,
+              settleOnEmpty: async () => exitEvidence,
+              terminate: async () => {
+                controlTerminates++;
+                proc.exited = true;
+                proc.evidence = exitEvidence;
+                child.stdout.resume();
+                child.stderr.resume();
+                child.stdout.end();
+                child.stderr.end();
+                child.emit('exit', null, 'SIGKILL');
+                return exitEvidence as never;
+              },
+            };
+            return proc as never;
+          },
+        } as unknown as ManagedChildRunSupervisor,
+        controlBg,
+        controlMon,
+      );
+      const ctrlView = await controlExecutor.executeV3({
+        reference: {
+          sessionId: 's1',
+          promptId: 'p1',
+          callId: `call-ctrl-${kind}`,
+          argsDigest: managedToolDigest(input),
+        },
+        toolName: kind === 'shell' ? 'run_shell_command' : 'monitor',
+        input,
+        capture: {
+          executionCallId: `exec-ctrl-${kind}`,
+          protocolVersion: 3,
+        } as never,
+      });
+      expect(ctrlView.result?.executionStatus).toBe('success');
+      expect(controlStarts).toBe(1);
+      await controlExecutor.close();
+      expect(controlTerminates).toBe(1);
+      expect(controlBg.countBySession('s1')).toBe(0);
+      expect(controlMon.countBySession('s1')).toBe(0);
+    },
+  );
+});
+
+describe('ManagedWorkerToolConfig PR session binding and isolated shell model env', () => {
+  it('persists gh pr create session binding to real chats/<session>.pr.json (active and archived)', async () => {
+    const root = makeTempDir('managed-pr-bind-');
+    const workspace = path.join(root, 'ws');
+    const runtimeDir = path.join(root, 'runtime');
+    const fakeBin = path.join(root, 'bin');
+    fs.mkdirSync(path.join(workspace, '.git'), { recursive: true });
+    fs.mkdirSync(runtimeDir, { recursive: true });
+    fs.mkdirSync(fakeBin, { recursive: true });
+
+    const fakeGh = path.join(fakeBin, 'gh');
+    fs.writeFileSync(
+      fakeGh,
+      '#!/bin/sh\nprintf \'{"number":4242,"url":"https://github.com/acme/demo/pull/4242","state":"OPEN","headRefName":"feat/worker-pr"}\'\n',
+      { mode: 0o755 },
+    );
+
+    const activeSessionId = '11111111-1111-1111-1111-111111111111';
+    const archivedSessionId = '22222222-2222-2222-2222-222222222222';
+    Storage.setRuntimeBaseDir(runtimeDir);
+    try {
+      const config = new ManagedWorkerToolConfig(
+        workspace,
+        activeSessionId,
+        workspace,
+      );
+      const ghEnv = {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env['PATH'] ?? ''}`,
+      };
+      await bindGhPrCreateOutcomes({
+        output: 'https://github.com/acme/demo/pull/4242\n',
+        cwd: workspace,
+        sessionId: activeSessionId,
+        sessionService: config.getSessionService() as unknown as SessionService,
+        preRunPrSnapshot: { status: 'none' },
+        preRunBranch: 'feat/worker-pr',
+        preRunRepoKeys: { resolved: 'github.com/acme/demo' },
+        ghCreateEnv: ghEnv,
+        invocations: [{}],
+        preRunHeadSnapshots: new Map(),
+      });
+
+      const activePrPath = path.join(
+        config.storage.getProjectDir(),
+        'chats',
+        `${activeSessionId}.pr.json`,
+      );
+      expect(fs.existsSync(activePrPath)).toBe(true);
+      const activeSaved = JSON.parse(fs.readFileSync(activePrPath, 'utf8'));
+      expect(activeSaved.prs).toEqual([
+        expect.objectContaining({
+          number: 4242,
+          url: 'https://github.com/acme/demo/pull/4242',
+          state: 'open',
+          source: 'create',
+        }),
+      ]);
+
+      // Archived transcript case: persists under chats/archive/<session>.pr.json.
+      const archiveDir = path.join(
+        config.storage.getProjectDir(),
+        'chats',
+        'archive',
+      );
+      fs.mkdirSync(archiveDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(archiveDir, `${archivedSessionId}.jsonl`),
+        '{"type":"session"}\n',
+      );
+      await bindGhPrCreateOutcomes({
+        output: 'https://github.com/acme/demo/pull/4242\n',
+        cwd: workspace,
+        sessionId: archivedSessionId,
+        sessionService: config.getSessionService() as unknown as SessionService,
+        preRunPrSnapshot: { status: 'none' },
+        preRunBranch: 'feat/worker-pr',
+        preRunRepoKeys: { resolved: 'github.com/acme/demo' },
+        ghCreateEnv: ghEnv,
+        invocations: [{}],
+        preRunHeadSnapshots: new Map(),
+      });
+      const archivedPrPath = path.join(
+        archiveDir,
+        `${archivedSessionId}.pr.json`,
+      );
+      expect(fs.existsSync(archivedPrPath)).toBe(true);
+      const archivedSaved = JSON.parse(fs.readFileSync(archivedPrPath, 'utf8'));
+      expect(archivedSaved.prs[0]).toMatchObject({
+        number: 4242,
+        url: 'https://github.com/acme/demo/pull/4242',
+      });
+    } finally {
+      Storage.setRuntimeBaseDir(null);
+    }
+  });
+
+  it('exposes both QWEN_CODE_MODEL and QWEN_CODE_MODEL_IDENTITY to foreground Shell in an isolated subprocess', () => {
+    const workspace = makeTempDir('managed-iso-model-env-');
+    const cleanEnv = { ...process.env };
+    delete cleanEnv['QWEN_CODE_MODEL'];
+    delete cleanEnv['QWEN_CODE_MODEL_IDENTITY'];
+    delete cleanEnv['QWEN_CODE_SESSION_ID'];
+    delete cleanEnv['QWEN_CODE_PROJECT_DIR'];
+
+    const toolsetUrl = pathToFileURL(
+      path.resolve(
+        import.meta.dirname,
+        '../../dist/src/serve/managed-runtime-toolset.js',
+      ),
+    ).href;
+    const ctxUrl = pathToFileURL(
+      path.resolve(
+        import.meta.dirname,
+        '../../../core/dist/src/utils/sessionIdContext.js',
+      ),
+    ).href;
+
+    const child = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+        const { createManagedToolSet } = await import(${JSON.stringify(toolsetUrl)});
+        const { sessionIdContext } = await import(${JSON.stringify(ctxUrl)});
+        const ts = createManagedToolSet(${JSON.stringify(workspace)}, 'isolated-model-sess', ${JSON.stringify(workspace)});
+        const shell = ts.tools.get('run_shell_command');
+        const res = await sessionIdContext.run('isolated-model-sess', () =>
+          shell.build({
+            command: 'node -e "console.log(JSON.stringify({model: process.env.QWEN_CODE_MODEL, identity: process.env.QWEN_CODE_MODEL_IDENTITY}))"',
+          }).execute(new AbortController().signal),
+        );
+        console.log(typeof res.llmContent === 'string' ? res.llmContent : JSON.stringify(res.llmContent));
+        `,
+      ],
+      { env: cleanEnv, encoding: 'utf8' },
+    );
+
+    expect(child.stderr).toBe('');
+    expect(child.status).toBe(0);
+    const match = /\{"model":"[^"]*","identity":"[^"]*"\}/.exec(child.stdout);
+    expect(match).not.toBeNull();
+    expect(JSON.parse(match![0])).toEqual({
+      model: 'managed-runtime-worker',
+      identity: 'managed-runtime-worker',
+    });
   });
 });
