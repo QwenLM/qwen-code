@@ -32,8 +32,9 @@ import {
   resolveLanguageSetting,
 } from '../../i18n/index.js';
 
-export async function getExtensionManager(): Promise<ExtensionManager> {
-  const workspaceDir = process.cwd();
+export async function getExtensionManager(
+  workspaceDir: string = process.cwd(),
+): Promise<ExtensionManager> {
   const settings = loadSettings(workspaceDir).merged;
   await initializeI18n(
     resolveLanguageSetting(settings.general?.language as string),

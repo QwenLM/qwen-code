@@ -2,7 +2,7 @@
 
 [English](2026-12-18-shared-managed-channel-architecture.md) | [简体中文](2026-12-18-shared-managed-channel-architecture.zh-CN.md)
 
-Status: implemented (Phase 1 — shared ledger store, shared managed channel driver, WeCom/DingTalk protocol extraction, and unified `qwen channel managed <name>` dispatcher; Phase 2 — `ManagedGithubAdapter` and `ManagedEmailAdapter` migration onto `ManagedChannelDriver`, converged driver defaults, and shared `github-protocol.ts` extraction; Phase 3 Slice 1 — `feishu` onboarded as the first net-new platform built directly on the shared three-layer foundation via `feishu-protocol.ts`, `ManagedLedgerStore`, `ManagedChannelDriver`, and the unified CLI dispatcher).
+Status: implemented (Phase 1 — shared ledger store, shared managed channel driver, WeCom/DingTalk protocol extraction, and unified `qwen channel managed <name>` dispatcher; Phase 2 — `ManagedGithubAdapter` and `ManagedEmailAdapter` migration onto `ManagedChannelDriver`, converged driver defaults, and shared `github-protocol.ts` extraction; Phase 3 Slice 1 — `feishu` onboarded as the first net-new platform built directly on the shared three-layer foundation via `feishu-protocol.ts`, `ManagedLedgerStore`, `ManagedChannelDriver`, and the unified CLI dispatcher; Phase 3 Slice 4 — extension plugin channels onboarded through `ChannelPlugin.createManagedAdapter` and dynamic extension adapter resolution in the unified dispatcher).
 
 ## Problem
 
@@ -68,6 +68,7 @@ Each channel package places protocol constants, URL/config validation, markdown 
 - `packages/cli/src/commands/channel/managed-channel-command.ts` widens `adapterType` to `string` and provides `createManagedChannelDispatcherCommand`.
 - `packages/cli/src/commands/channel/managed.ts` exposes `qwen channel managed <name>`, which dispatches by configured `channel.config.type` to the registered adapter spec.
 - Existing per-platform commands (`managed-email`, `managed-dingtalk`, `managed-github`, `managed-wecom`) remain intact and share the exact same spec objects.
+- Extension plugin channels expose an optional `createManagedAdapter(context)` method on `ChannelPlugin` (`ManagedChannelAdapterContext` / `ManagedChannelRuntime` in `@qwen-code/channel-base`). The unified dispatcher loads enabled extension channel plugins for the resolved workspace (`loadChannelsFromExtensions(cwd)`), then falls back to the loaded plugin's `createManagedAdapter` for channel types not served by built-in specs, passing the channel name, resolved workspace `cwd`, parsed `config`, `rawConfig`, the provider-agnostic `ManagedChannelControlPlane`, and the resolved egress `proxy`. `aone` and `msteams` are enabled in the managed adapter gate; extension adapters still use `ManagedLedgerStore`, `ManagedChannelDriver`, and `acquireManagedChannelLock` from `@qwen-code/channel-base` without adding CLI package dependencies or built-in command files.
 
 ## Constraints and Invariants
 

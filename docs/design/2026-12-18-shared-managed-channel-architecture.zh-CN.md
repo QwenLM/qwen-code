@@ -2,7 +2,7 @@
 
 [English](2026-12-18-shared-managed-channel-architecture.md) | [简体中文](2026-12-18-shared-managed-channel-architecture.zh-CN.md)
 
-状态：已实现（第一阶段——通用账本存储、通用 Managed 通道驱动、WeCom/DingTalk 共享协议层抽离及统一 `qwen channel managed <name>` CLI 分发入口；第二阶段——`ManagedGithubAdapter` 与 `ManagedEmailAdapter` 迁移至 `ManagedChannelDriver`、驱动默认参数收敛及 `github-protocol.ts` 共享协议层抽离；第三阶段切片 1——`feishu` 作为首个原生基于三层共用基座的新增平台完成接入，通过 `feishu-protocol.ts`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入，无需独立分平台命令文件）。
+状态：已实现（第一阶段——通用账本存储、通用 Managed 通道驱动、WeCom/DingTalk 共享协议层抽离及统一 `qwen channel managed <name>` CLI 分发入口；第二阶段——`ManagedGithubAdapter` 与 `ManagedEmailAdapter` 迁移至 `ManagedChannelDriver`、驱动默认参数收敛及 `github-protocol.ts` 共享协议层抽离；第三阶段切片 1——`feishu` 作为首个原生基于三层共用基座的新增平台完成接入，通过 `feishu-protocol.ts`、`ManagedLedgerStore`、`ManagedChannelDriver` 与统一 CLI 分发器接入，无需独立分平台命令文件；第三阶段切片 4——扩展插件通道通过 `ChannelPlugin.createManagedAdapter` 与统一分发器的动态扩展适配器解析完成接入）。
 
 ## 问题
 
@@ -68,6 +68,7 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
 - `packages/cli/src/commands/channel/managed-channel-command.ts` 将 `adapterType` 放宽为 `string` 并新增 `createManagedChannelDispatcherCommand`。
 - `packages/cli/src/commands/channel/managed.ts` 暴露 `qwen channel managed <name>`，根据已配置通道的 `channel.config.type` 动态路由至对应适配器规格。
 - 既有分平台命令（`managed-email`、`managed-dingtalk`、`managed-github`、`managed-wecom`）保持完全兼容，并与统一入口共享同一份 spec 对象。
+- 扩展插件通道路由通过 `ChannelPlugin` 上可选的 `createManagedAdapter(context)` 方法暴露（`ManagedChannelAdapterContext` / `ManagedChannelRuntime` 定义在 `@qwen-code/channel-base`）。统一分发器先按解析出的工作区加载已启用的扩展通道插件（`loadChannelsFromExtensions(cwd)`），对内置 spec 未覆盖的通道类型回退调用已加载插件的 `createManagedAdapter`，传入通道名、解析后的工作区 `cwd`、解析后的 `config`、`rawConfig`、平台无关的 `ManagedChannelControlPlane` 与解析后的出口 `proxy`。`aone` 与 `msteams` 已加入 Managed 适配器门控；扩展适配器继续复用 `@qwen-code/channel-base` 的 `ManagedLedgerStore`、`ManagedChannelDriver` 与 `acquireManagedChannelLock`，无需新增 CLI 包依赖或内置命令文件。
 
 ## 约束与不变量
 

@@ -79,6 +79,8 @@ describe('managed-channel-record/1 shared contract', () => {
       'github',
       'wecom',
       'feishu',
+      'aone',
+      'msteams',
     ]);
   });
 

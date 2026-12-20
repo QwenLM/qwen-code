@@ -257,6 +257,10 @@ export type {
   ManagedReceipt,
   ManagedChannelControlPlane,
 } from './managed-channel.js';
+export type {
+  ManagedChannelAdapterContext,
+  ManagedChannelRuntime,
+} from './types.js';
 export {
   MANAGED_OUTBOUND_LIMIT,
   validManagedReceipt,

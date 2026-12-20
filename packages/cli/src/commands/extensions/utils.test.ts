@@ -112,6 +112,19 @@ describe('getExtensionManager', () => {
     );
   });
 
+  it('uses an explicit workspace directory when provided', async () => {
+    const { ExtensionManager } = await import('@qwen-code/qwen-code-core');
+
+    await getExtensionManager('/workspace');
+
+    expect(mockLoadSettings).toHaveBeenCalledWith('/workspace');
+    expect(ExtensionManager).toHaveBeenCalledWith(
+      expect.objectContaining({
+        workspaceDir: '/workspace',
+      }),
+    );
+  });
+
   it('forwards the resolved telemetry opt-out and proxy to the ExtensionManager', async () => {
     const { ExtensionManager } = await import('@qwen-code/qwen-code-core');
     mockLoadSettings.mockReturnValue({
