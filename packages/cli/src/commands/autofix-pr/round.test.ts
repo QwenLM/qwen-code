@@ -71,13 +71,19 @@ vi.mock('./ci-log.js', async (importOriginal) => ({
 }));
 vi.mock('./push.js', () => ({ runPush: mocks.runPush }));
 vi.mock('./reply.js', () => ({ runReply: mocks.runReply }));
-vi.mock('./state.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./state.js')>();
-  return {
-    ...actual,
-    resolveWatchRoot: mocks.resolveWatchRoot,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/autofix-pr/state.js')
+      >();
+    return {
+      ...actual,
+      resolveWatchRoot: mocks.resolveWatchRoot,
+    };
+  },
+);
 vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: vi.fn(),
