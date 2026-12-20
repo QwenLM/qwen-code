@@ -669,7 +669,7 @@ describe.skipIf(process.platform === 'win32')(
           repoRoot,
           'packages',
           'managed-agent-server',
-          'server',
+          'server-local',
           'target',
         ),
         { recursive: true },
@@ -714,9 +714,9 @@ describe.skipIf(process.platform === 'win32')(
               repoRoot,
               'packages',
               'managed-agent-server',
-              'server',
+              'server-local',
               'target',
-              'qwen-managed-agent-server-0.1.0-alpha-exec.jar',
+              'qwen-managed-agent-server-local-0.1.0-alpha-exec.jar',
             ),
             jarBytes,
           );
@@ -767,6 +767,9 @@ describe.skipIf(process.platform === 'win32')(
         'npm --cli-only',
         'npm bundle',
       ]);
+      expect(commands[1].args).toEqual(
+        expect.arrayContaining(['-pl', 'server-local', '-am']),
+      );
       expect(commands.every((c) => c.javaHome === jdk21.home)).toBe(true);
       expect(spawned).toHaveLength(1);
       expect(spawned[0].args.slice(1)).toEqual([

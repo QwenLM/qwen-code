@@ -1313,9 +1313,9 @@ export async function runManagedLocalDev(
   );
   const serverJar = path.join(
     serverDir,
-    'server',
+    'server-local',
     'target',
-    `qwen-managed-agent-server-${serverVersion}-exec.jar`,
+    `qwen-managed-agent-server-local-${serverVersion}-exec.jar`,
   );
   const devStateDir = path.join(repoRoot, '.qwen', 'managed-local-dev');
   const stampPath = path.join(devStateDir, 'sdk-java-stamp.json');
@@ -1405,7 +1405,7 @@ export async function runManagedLocalDev(
           '-f',
           path.join(serverDir, 'pom.xml'),
           '-pl',
-          'server',
+          'server-local',
           '-am',
           'package',
           '-DskipTests',

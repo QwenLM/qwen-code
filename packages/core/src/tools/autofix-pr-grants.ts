@@ -202,8 +202,9 @@ export function isBundledAutofixPr(
   return skill?.level === 'bundled' && skill.name === 'autofix-pr';
 }
 
-// Anchored to the exact gate `packages/cli/src/commands/autofix-pr/schedule.ts`
-// prints, so an arbitrary command whose argument mentions the words cannot pass.
+// Anchored to the exact gate
+// `packages/serve/src/support/commands/autofix-pr/schedule.ts` prints, so an
+// arbitrary command whose argument mentions the words cannot pass.
 const AUTOFIX_PR_WATCH_GATE_RE =
   /^"\$\{QWEN_CODE_CLI:-qwen\}" autofix-pr snapshot ([1-9]\d*) --gate --repo [A-Za-z0-9._-]+\/[A-Za-z0-9._-]+ --host [A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)? --session ([A-Za-z0-9][A-Za-z0-9._-]*)(?: --task ([A-Za-z0-9][A-Za-z0-9._-]*))?$/;
 
