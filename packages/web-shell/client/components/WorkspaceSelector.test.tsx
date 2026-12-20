@@ -1307,23 +1307,23 @@ describe('WorkspaceSelector composer focus', () => {
   });
 
   it('cancels the focus watch when the selector unmounts', async () => {
-    renderInShell(
-      '<div data-web-shell-composer><textarea data-web-shell-composer-editor></textarea><div id="fixture-slot"></div></div>',
+    // The selector owns only the slot. Keep its shell connected so a
+    // leaked retry could actually focus the editor after unmount.
+    const element = renderInShell(
+      '<div data-web-shell-composer><div id="fixture-slot"></div></div>',
     );
-    await openAndSelect(container!, 'second');
-    const probe = vi.spyOn(document, 'querySelectorAll');
+    await openAndSelect(element, 'second');
     await act(async () => {
       root?.unmount();
     });
     root = undefined;
-    probe.mockClear();
-    // Let the environment go away the way afterEach does; a surviving
-    // retry would fall through to the document rung and probe it.
-    container?.remove();
+    const editor = document.createElement('textarea');
+    editor.setAttribute('data-web-shell-composer-editor', '');
+    element.querySelector('[data-web-shell-composer]')!.append(editor);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 500));
     });
-    expect(probe).not.toHaveBeenCalled();
+    expect(document.activeElement).not.toBe(editor);
   });
 
   it('moves focus to the composer after a standalone selection', async () => {
