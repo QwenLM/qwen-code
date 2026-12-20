@@ -137,6 +137,7 @@ public final class ManagedSchemaRows {
                     "writer_id",
                     "latest_checkpoint_resource_id",
                     "activation_id",
+                    "activation_worker_id",
                     "transaction_id",
                     "command_id",
                     "content_part_id",

@@ -149,6 +149,7 @@ describe('Session per-model reasoning switch and isolation', () => {
     AGENT_HOST_SESSION_SOURCE_TYPE,
     'ssh',
     'untrusted',
+    'sandbox',
   ] as const)(
     'does not persist per-model reasoning preference for %s sessions',
     (isolation) => {
@@ -186,6 +187,14 @@ describe('Session per-model reasoning switch and isolation', () => {
       } else if (isolation === 'ssh') {
         Object.assign(mockConfig, {
           getExecutionEnvironment: vi.fn(() => ({ kind: 'ssh' })),
+        });
+      } else if (isolation === 'sandbox') {
+        vi.mocked(mockConfig.getShellExecutionSandbox).mockReturnValue({
+          workspace: '/project',
+          installation: '/usr/lib/qwen',
+          state: '/tmp/qwen-state',
+          filesystem: 'workspace-write',
+          network: 'closed',
         });
       }
       setTestSession(
