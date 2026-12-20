@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
 import { GlobTool } from '@qwen-code/qwen-code-core/tools/glob.js';
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
@@ -294,6 +295,11 @@ export class ManagedToolSetCache {
         readResidentInHistory: false,
         lastReadRangeResident: false,
       });
+      // Ignore parsers load .qwenignore/.gitignore rules lazily and cache them
+      // for the life of FileDiscoveryService; create a fresh service on each
+      // tool lookup so mid-session rule edits or deletions apply immediately.
+      built.getFileService = () =>
+        new FileDiscoveryService(built.getTargetDir());
       registerSessionProjectDir(sessionId, built.storage.getProjectDir());
       return built;
     });
@@ -316,10 +322,12 @@ export class ManagedToolSetCache {
     });
 
     const admittedRoots = config.getWorkspaceContext().getDirectories();
+    const projectDir = config.storage.getProjectDir();
     const toolSet: ManagedToolSet = {
       sessionId,
       directory,
       workspaceRoot,
+      projectDir,
       // Resolve live rather than via WorkspaceContext.isPathWithinWorkspace(),
       // whose resolvedPathCache would stay stale if a directory is replaced by
       // an out-of-workspace symlink between calls in the same cached session.

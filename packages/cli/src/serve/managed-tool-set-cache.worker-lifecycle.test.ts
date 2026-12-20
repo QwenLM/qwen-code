@@ -4,13 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http, { Server } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
@@ -35,6 +36,10 @@ import {
   type ManagedExternalContextBoot,
 } from './managed-external-storage.js';
 import { startManagedRuntimeAttestationWorker } from './managed-runtime-attestation-worker.js';
+import {
+  createManagedToolSet,
+  ManagedToolExecutor,
+} from './managed-runtime-tool-executor.js';
 import {
   WORKSPACE_ACTIVATION_ROUTE,
   WORKSPACE_CAPABILITY_DIGEST,
@@ -577,13 +582,218 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
       expect(
         cachedConfig!.getCommitAttributionService().getAttributions().size,
       ).toBe(0);
-      const internalFileReadCache =
-        cachedConfig!.getFileReadCache() as unknown as {
-          byInode: Map<string, unknown>;
-        };
-      expect(internalFileReadCache.byInode.size).toBe(0);
+      expect(cachedConfig!.getFileReadCache().size()).toBe(0);
     } finally {
       cache.clear();
     }
+  });
+
+  it('preserves each in-flight v3 Shell session QWEN_CODE_PROJECT_DIR across LRU eviction in isolated subprocesses', () => {
+    const root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-lru-project-dir-')),
+    );
+    tempDirs.push(root);
+    const dirA = path.join(root, 'ws-a');
+    const dirB = path.join(root, 'ws-b');
+    fs.mkdirSync(dirA);
+    fs.mkdirSync(dirB);
+    fs.writeFileSync(path.join(dirA, 'a.txt'), 'alpha\n');
+    fs.writeFileSync(path.join(dirB, 'b.txt'), 'beta\n');
+
+    const serveDir = path.dirname(fileURLToPath(import.meta.url));
+    const executorUrl = pathToFileURL(
+      path.join(serveDir, 'managed-runtime-tool-executor.ts'),
+    ).href;
+    const cacheUrl = pathToFileURL(
+      path.join(serveDir, 'managed-tool-set-cache.ts'),
+    ).href;
+    const runnerPath = path.join(root, 'lru-shell-probe.mjs');
+    fs.writeFileSync(
+      runnerPath,
+      [
+        `import path from 'node:path';`,
+        `import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';`,
+        `import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';`,
+        `import { createManagedToolSet, ManagedToolExecutor } from ${JSON.stringify(executorUrl)};`,
+        `import { ManagedToolSetCache } from ${JSON.stringify(cacheUrl)};`,
+        `const [mode, dirA, dirB] = process.argv.slice(2);`,
+        `const expectedDirA = new Storage(dirA).getProjectDir();`,
+        `const expectedDirB = new Storage(dirB).getProjectDir();`,
+        `const cache = mode === 'cached' ? new ManagedToolSetCache({ maxEntries: 1 }) : undefined;`,
+        `let enterPrepare, releasePrepare;`,
+        `const entered = new Promise((r) => { enterPrepare = r; });`,
+        `const gate = new Promise((r) => { releasePrepare = r; });`,
+        `const chunks = [];`,
+        `const sink = {`,
+        `  setStarted: () => {},`,
+        `  write: async (s, c) => { if (s === 'stdout') chunks.push(Buffer.from(c)); },`,
+        `  finish: async () => {},`,
+        `  setProcessResult: () => {},`,
+        `  setStopRequested: () => {},`,
+        `  finalize: async (executionStatus, responseParts) => ({`,
+        `    executionStatus, responseParts,`,
+        `    capture: { captureStatus: 'complete', captureReason: null, manifest: null, previewTruncated: false, deliveryStatus: 'committed' },`,
+        `  }),`,
+        `};`,
+        `const dirs = new Map([['session-A', dirA], ['session-B', dirB]]);`,
+        `const executor = new ManagedToolExecutor(`,
+        `  async (ref) => {`,
+        `    const d = dirs.get(ref.sessionId);`,
+        `    return mode === 'cached'`,
+        `      ? cache.getOrCreate({ sessionId: ref.sessionId, directory: d, workspaceRoot: d, resident: false })`,
+        `      : createManagedToolSet(d, ref.sessionId, d);`,
+        `  },`,
+        `  { async prepare() { enterPrepare(); await gate; return { identity: {}, sink }; } },`,
+        `);`,
+        `try {`,
+        `  const inA = { file_path: path.join(dirA, 'a.txt') };`,
+        `  await executor.execute({ sessionId: 'session-A', promptId: 'pa1', callId: 'ca1', argsDigest: managedToolDigest(inA) }, 'read_file', inA);`,
+        `  const cmd = \`"\${process.execPath}" -e "process.stdout.write(JSON.stringify({sid:process.env.QWEN_CODE_SESSION_ID,dir:process.env.QWEN_CODE_PROJECT_DIR}))"\`;`,
+        `  const inB = { command: cmd, is_background: false };`,
+        `  const shellP = executor.executeV3({`,
+        `    reference: { sessionId: 'session-B', promptId: 'pb1', callId: 'cb1', argsDigest: managedToolDigest(inB) },`,
+        `    capture: { tenantId: 't1', sessionId: 'session-B', turnId: 'pb1', executionCallId: 'exec-b1', bindingGeneration: '1', capturePolicy: 'complete_required' },`,
+        `    toolName: 'run_shell_command',`,
+        `    input: inB,`,
+        `  });`,
+        `  await entered;`,
+        `  await executor.execute({ sessionId: 'session-A', promptId: 'pa2', callId: 'ca2', argsDigest: managedToolDigest(inA) }, 'read_file', inA);`,
+        `  releasePrepare();`,
+        `  await shellP;`,
+        `  const observed = JSON.parse(Buffer.concat(chunks).toString('utf8').trim());`,
+        `  process.stdout.write(JSON.stringify({ observed, expectedDirA, expectedDirB }));`,
+        `} finally {`,
+        `  await executor.close();`,
+        `  cache?.clear();`,
+        `}`,
+      ].join('\n'),
+    );
+
+    const childEnv = { ...process.env };
+    delete childEnv['QWEN_CODE_SESSION_ID'];
+    delete childEnv['QWEN_CODE_PROJECT_DIR'];
+
+    for (const mode of ['uncached', 'cached'] as const) {
+      const stdout = execFileSync(
+        process.execPath,
+        ['--import', 'tsx/esm', runnerPath, mode, dirA, dirB],
+        {
+          cwd: path.resolve(serveDir, '../..'),
+          encoding: 'utf8',
+          env: childEnv,
+        },
+      );
+      const parsed = JSON.parse(stdout.trim()) as {
+        observed: { sid: string; dir: string };
+        expectedDirA: string;
+        expectedDirB: string;
+      };
+      expect(parsed.expectedDirB).not.toBe(parsed.expectedDirA);
+      expect(parsed.observed.sid).toBe('session-B');
+      expect(parsed.observed.dir).toBe(parsed.expectedDirB);
+    }
+  }, 30_000);
+
+  it('refreshes .qwenignore rules immediately on modification and deletion across cached hits', async () => {
+    const runArm = async (mode: 'uncached' | 'cached') => {
+      const ws = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), `qwen-ignore-refresh-${mode}-`)),
+      );
+      tempDirs.push(ws);
+      const notesPath = path.join(ws, 'notes.txt');
+      const draftPath = path.join(ws, 'draft.txt');
+      const ignorePath = path.join(ws, '.qwenignore');
+      fs.writeFileSync(notesPath, 'notes-content\n');
+      fs.writeFileSync(draftPath, 'draft-content\n');
+      fs.writeFileSync(ignorePath, 'notes.txt\n');
+
+      const cache = mode === 'cached' ? new ManagedToolSetCache() : undefined;
+      const executor = new ManagedToolExecutor(async (ref) =>
+        mode === 'cached'
+          ? cache!.getOrCreate({
+              sessionId: ref.sessionId,
+              directory: ws,
+              workspaceRoot: ws,
+              resident: false,
+            })
+          : createManagedToolSet(ws, ref.sessionId, ws),
+      );
+      try {
+        const sid = `ignore-session-${mode}`;
+        const r1 = await executor.execute(
+          {
+            sessionId: sid,
+            promptId: 'p1',
+            callId: 'c1',
+            argsDigest: '1'.repeat(64),
+          },
+          'read_file',
+          { file_path: notesPath },
+        );
+        // Same byte length (10B) overwrite to guard against coarse mtime checks.
+        fs.writeFileSync(ignorePath, 'draft.txt\n');
+        const r2Notes = await executor.execute(
+          {
+            sessionId: sid,
+            promptId: 'p2',
+            callId: 'c2',
+            argsDigest: '2'.repeat(64),
+          },
+          'read_file',
+          { file_path: notesPath },
+        );
+        const r2Draft = await executor.execute(
+          {
+            sessionId: sid,
+            promptId: 'p3',
+            callId: 'c3',
+            argsDigest: '3'.repeat(64),
+          },
+          'read_file',
+          { file_path: draftPath },
+        );
+        fs.unlinkSync(ignorePath);
+        const r3Notes = await executor.execute(
+          {
+            sessionId: sid,
+            promptId: 'p4',
+            callId: 'c4',
+            argsDigest: '4'.repeat(64),
+          },
+          'read_file',
+          { file_path: notesPath },
+        );
+        const r3Draft = await executor.execute(
+          {
+            sessionId: sid,
+            promptId: 'p5',
+            callId: 'c5',
+            argsDigest: '5'.repeat(64),
+          },
+          'read_file',
+          { file_path: draftPath },
+        );
+        return {
+          initialNotes: r1.executionStatus,
+          afterModifyNotes: r2Notes.executionStatus,
+          afterModifyDraft: r2Draft.executionStatus,
+          afterDeleteNotes: r3Notes.executionStatus,
+          afterDeleteDraft: r3Draft.executionStatus,
+        };
+      } finally {
+        await executor.close();
+        cache?.clear();
+      }
+    };
+
+    const expected = {
+      initialNotes: 'error',
+      afterModifyNotes: 'success',
+      afterModifyDraft: 'error',
+      afterDeleteNotes: 'success',
+      afterDeleteDraft: 'success',
+    };
+    expect(await runArm('uncached')).toEqual(expected);
+    expect(await runArm('cached')).toEqual(expected);
   });
 });
