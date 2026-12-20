@@ -440,8 +440,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed-ssh-worktree.ts',
     {
       reason:
-        'Remote SSH worktree git subprocesses inherit the worker environment with GIT_TERMINAL_PROMPT disabled so operations cannot block on credential prompts.',
-      accesses: { whole: 1 },
+        'Remote SSH worktree git subprocesses (including the streaming index-flag check) inherit the worker environment with GIT_TERMINAL_PROMPT disabled so operations cannot block on credential prompts.',
+      accesses: { whole: 2 },
     },
   ],
   [

@@ -31,6 +31,7 @@ function git(cwd: string, args: string[]): string {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
     env: {
       ...process.env,
       GIT_CONFIG_NOSYSTEM: '1',
@@ -446,5 +447,252 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
       preferRemoteRef: true,
     });
     expect(sourceOtherBranch['commit']).toBe(releaseV2);
+
+    // 5. Deleted upstream branch must fail even when a stale local branch exists
+    git(seedClone, ['push', 'origin', ':release']);
+    git(mirrorDir, ['branch', 'release', releaseV2]);
+    await expect(
+      executeSshBootstrap({
+        protocolVersion: 1,
+        operation: 'mirror-fetch',
+        nodeId: 'build-01',
+        stateDirectory: stateDir,
+        root: mirrorDir,
+        allowedRoots: [rootsDir],
+        identity,
+        marker,
+        repoUrl: bareUpstream,
+        baseRef: 'release',
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_base_ref_not_found' });
+    await expect(
+      executeSshBootstrap({
+        ...mirrorRequest,
+        operation: 'worktree-source',
+        baseRef: 'release',
+        preferRemoteRef: true,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_base_ref_not_found' });
   });
+
+  it('fetches other remote branches from an existing single-branch clone (P2)', async () => {
+    const base = await makeTempDir('qwen-ssh-single-branch-');
+    const stateDir = path.join(base, 'state');
+    const rootsDir = path.join(base, 'work');
+    const bareUpstream = path.join(base, 'upstream.git');
+    const seedClone = path.join(base, 'seed');
+    const mirrorDir = path.join(rootsDir, '.qwen-mirrors', 'repo-single');
+    await fs.mkdir(stateDir, { recursive: true });
+    await fs.mkdir(path.join(rootsDir, '.qwen-mirrors'), { recursive: true });
+    git(base, ['init', '--bare', bareUpstream]);
+    git(base, ['clone', bareUpstream, seedClone]);
+    git(seedClone, ['checkout', '-b', 'main']);
+    await fs.writeFile(path.join(seedClone, 'app.txt'), 'main-v1\n', 'utf8');
+    git(seedClone, ['add', 'app.txt']);
+    git(seedClone, ['commit', '-m', 'main v1']);
+    git(seedClone, ['push', '-u', 'origin', 'main']);
+    git(seedClone, ['checkout', '-b', 'release']);
+    await fs.writeFile(path.join(seedClone, 'app.txt'), 'release-v1\n', 'utf8');
+    git(seedClone, ['commit', '-am', 'release v1']);
+    git(seedClone, ['push', '-u', 'origin', 'release']);
+    git(base, [
+      'clone',
+      '--single-branch',
+      '--branch',
+      'main',
+      bareUpstream,
+      mirrorDir,
+    ]);
+    const probed = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'probe',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      cwdRelative: '.',
+    });
+    const identity = probed['identity'] as Record<string, unknown>;
+    const marker = {
+      version: 2,
+      tenantId: 'tenant-1',
+      storageId: 'st-single-1',
+      registrationId: randomUUID(),
+      ...identity,
+    };
+    await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'register-storage',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+    });
+    await fs.writeFile(path.join(seedClone, 'app.txt'), 'release-v2\n', 'utf8');
+    git(seedClone, ['commit', '-am', 'release v2']);
+    git(seedClone, ['push', 'origin', 'release']);
+    const releaseV2 = git(seedClone, ['rev-parse', 'HEAD']);
+    const fetched = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'mirror-fetch',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+      repoUrl: bareUpstream,
+      baseRef: 'release',
+    });
+    expect(fetched['fetched']).toBe(true);
+    expect(fetched['headCommit']).toBe(releaseV2);
+    const source = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'worktree-source',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+      cwdRelative: '.',
+      baseRef: 'release',
+      preferRemoteRef: true,
+    });
+    expect(source['commit']).toBe(releaseV2);
+  });
+
+  it('handles large indexes in the streaming index flag check (P2)', async () => {
+    const base = await makeTempDir('qwen-ssh-large-index-');
+    const stateDir = path.join(base, 'state');
+    const rootsDir = path.join(base, 'work');
+    const repoDir = path.join(rootsDir, 'repo');
+    await fs.mkdir(stateDir, { recursive: true });
+    await fs.mkdir(path.join(repoDir, 'd'.repeat(180)), { recursive: true });
+    const longDir = 'd'.repeat(180);
+    const totalFiles = 12_002;
+    const fileName = (index: number) =>
+      `f${String(index).padStart(5, '0')}${'x'.repeat(170)}`;
+    git(repoDir, ['init', '-b', 'main']);
+    for (let start = 0; start < totalFiles; start += 400) {
+      const batch: Array<Promise<void>> = [];
+      for (
+        let index = start;
+        index < Math.min(start + 400, totalFiles);
+        index += 1
+      ) {
+        batch.push(
+          fs.writeFile(path.join(repoDir, longDir, fileName(index)), 'x'),
+        );
+      }
+      await Promise.all(batch);
+    }
+    git(repoDir, ['add', longDir]);
+    git(repoDir, ['commit', '-m', 'bulk']);
+    const probed = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'probe',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: repoDir,
+      allowedRoots: [rootsDir],
+      cwdRelative: '.',
+    });
+    const identity = probed['identity'] as Record<string, unknown>;
+    const marker = {
+      version: 2,
+      tenantId: 'tenant-1',
+      storageId: 'st-large-1',
+      registrationId: randomUUID(),
+      ...identity,
+    };
+    await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'register-storage',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: repoDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+    });
+    const baseReq = {
+      protocolVersion: 1,
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: repoDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+    };
+    const source = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-source',
+      cwdRelative: '.',
+    });
+    const plan = {
+      worktreeId: 'wt_large',
+      worktreeRoot: '.qwen-managed-worktrees/wt_large',
+      cwdRelative: '.qwen-managed-worktrees/wt_large',
+      repositoryRelative: source['repositoryRelative'],
+      sourceOffset: source['offset'],
+      commonDirectory: source['commonDirectory'],
+      commonIdentity: source['commonIdentity'],
+      baseCommit: source['commit'],
+      branch: 'worktree-managed-wt_large',
+    };
+    const prepared = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-prepare',
+      plan,
+    });
+    const target = prepared['target'] as {
+      device: string;
+      inode: string;
+      canonicalPath: string;
+    };
+    const saved = JSON.stringify({
+      sshNodeId: 'build-01',
+      worktreeId: 'wt_large',
+      gitdir: prepared['gitdir'],
+      branch: 'worktree-managed-wt_large',
+      target,
+    });
+    const clean = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-cleanup-blocker',
+      plan,
+      savedIdentity: saved,
+    });
+    expect(clean['blocker']).toBeNull();
+    const lastFile = path.join(
+      target.canonicalPath,
+      longDir,
+      fileName(totalFiles - 1),
+    );
+    git(target.canonicalPath, [
+      'update-index',
+      '--skip-worktree',
+      `${longDir}/${fileName(totalFiles - 1)}`,
+    ]);
+    await fs.writeFile(lastFile, 'changed');
+    const blocked = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-cleanup-blocker',
+      plan,
+      savedIdentity: saved,
+    });
+    expect(blocked['blocker']).toBe('worktree_index_flags');
+    const refused = await executeSshBootstrap({
+      ...baseReq,
+      operation: 'worktree-cleanup',
+      plan,
+      savedIdentity: saved,
+    });
+    expect(refused['removed']).toBe(false);
+    expect(refused['blocker']).toBe('worktree_index_flags');
+    expect(await fs.readFile(lastFile, 'utf8')).toBe('changed');
+  }, 120_000);
 });

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -85,6 +85,91 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
     const detail = error instanceof Error ? error.message : String(error);
     throw new SshWorktreeError('worktree_git_failed', detail);
   }
+}
+
+async function hasHiddenIndexFlags(cwd: string): Promise<boolean> {
+  return await new Promise((resolve, reject) => {
+    const child = spawn('git', ['ls-files', '-v', '-z'], {
+      cwd,
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: '0',
+        LC_ALL: 'C',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let settled = false;
+    let hidden = false;
+    let carry = '';
+    let stderr = '';
+    const finish = (error?: Error) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      if (error) {
+        reject(error);
+      } else {
+        resolve(hidden);
+      }
+    };
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      finish(
+        new SshWorktreeError('worktree_git_failed', 'git ls-files timed out'),
+      );
+    }, GIT_TIMEOUT_MS);
+    const inspect = (entry: string) => {
+      if (!entry) {
+        return;
+      }
+      const flag = entry.charAt(0);
+      if (flag === 'S' || (flag >= 'a' && flag <= 'z')) {
+        hidden = true;
+      }
+    };
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      if (settled) {
+        return;
+      }
+      const text = carry + chunk;
+      let start = 0;
+      let index = text.indexOf('\0', start);
+      while (index >= 0) {
+        inspect(text.slice(start, index));
+        start = index + 1;
+        index = text.indexOf('\0', start);
+      }
+      carry = text.slice(start);
+    });
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      if (stderr.length < 4096) {
+        stderr += chunk;
+      }
+    });
+    child.on('error', (error) => {
+      finish(new SshWorktreeError('worktree_git_failed', error.message));
+    });
+    child.on('close', (code, signal) => {
+      if (settled) {
+        return;
+      }
+      if (code !== 0) {
+        finish(
+          new SshWorktreeError(
+            'worktree_git_failed',
+            `git ls-files exited ${code ?? 'unknown'}${signal ? ` (${signal})` : ''}: ${stderr.trim()}`,
+          ),
+        );
+        return;
+      }
+      inspect(carry);
+      finish();
+    });
+  });
 }
 
 async function statDeviceInode(targetPath: string): Promise<string> {
@@ -272,12 +357,11 @@ async function resolveSourceCommit(
 ): Promise<string> {
   if (preferRemoteRef) {
     if (baseRef) {
-      const candidate = `refs/remotes/origin/${cleanBaseRef(baseRef)}^{commit}`;
-      try {
-        return await runGit(repoTop, ['rev-parse', '--verify', candidate]);
-      } catch {
-        // Fall through to the literal baseRef resolution.
-      }
+      return runGit(repoTop, [
+        'rev-parse',
+        '--verify',
+        `refs/remotes/origin/${cleanBaseRef(baseRef)}^{commit}`,
+      ]);
     } else {
       const originHead = await runGit(repoTop, [
         'symbolic-ref',
@@ -347,16 +431,7 @@ async function computeCleanupBlocker(
   } catch {
     return 'worktree_identity_conflict';
   }
-  const indexFlags = await runGit(targetDir, ['ls-files', '-v', '-z']);
-  if (
-    indexFlags
-      .split('\0')
-      .some(
-        (entry) =>
-          entry.length > 0 &&
-          (entry.charAt(0) === 'S' || /[a-z]/.test(entry.charAt(0))),
-      )
-  ) {
+  if (await hasHiddenIndexFlags(targetDir)) {
     return 'worktree_index_flags';
   }
   const porcelain = await runGit(targetDir, [
@@ -421,15 +496,33 @@ export async function executeSshWorktreeOperation(
       }
     }
     const cleanRef = baseRef ? cleanBaseRef(baseRef) : undefined;
-    await runGit(repoTop, ['fetch', '--prune', 'origin']);
-    const headCommit = cleanRef
-      ? await runGit(repoTop, [
+    await runGit(repoTop, [
+      'fetch',
+      '--prune',
+      'origin',
+      '+refs/heads/*:refs/remotes/origin/*',
+    ]);
+    if (cleanRef) {
+      let headCommit: string;
+      try {
+        headCommit = await runGit(repoTop, [
           'rev-parse',
-          `refs/remotes/origin/${cleanRef}`,
-        ]).catch(() => runGit(repoTop, ['rev-parse', 'HEAD']))
-      : await resolveSourceCommit(repoTop, undefined, true).catch(() =>
-          runGit(repoTop, ['rev-parse', 'HEAD']),
+          '--verify',
+          `refs/remotes/origin/${cleanRef}^{commit}`,
+        ]);
+      } catch {
+        throw new SshWorktreeError(
+          'worktree_base_ref_not_found',
+          `Base ref not found: ${baseRef}`,
         );
+      }
+      return { fetched: true, headCommit };
+    }
+    const headCommit = await resolveSourceCommit(
+      repoTop,
+      undefined,
+      true,
+    ).catch(() => runGit(repoTop, ['rev-parse', 'HEAD']));
     return { fetched: true, headCommit };
   }
 
@@ -640,7 +733,12 @@ export async function executeSshMirrorEnsure(
         'Existing mirror origin URL does not match repoUrl.',
       );
     }
-    await runGit(mirrorPath, ['fetch', '--prune', 'origin']);
+    await runGit(mirrorPath, [
+      'fetch',
+      '--prune',
+      'origin',
+      '+refs/heads/*:refs/remotes/origin/*',
+    ]);
   }
   const canonicalPath = await fs.realpath(mirrorPath);
   const headCommit = await runGit(canonicalPath, ['rev-parse', 'HEAD']);
