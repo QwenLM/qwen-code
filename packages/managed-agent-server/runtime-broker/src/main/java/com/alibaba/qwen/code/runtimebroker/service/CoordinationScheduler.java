@@ -11,14 +11,13 @@ import java.util.concurrent.Delayed;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -59,8 +58,8 @@ final class CoordinationScheduler extends AbstractExecutorService
     public <V> ScheduledFuture<V> schedule(Callable<V> callable, long delay, TimeUnit unit) {
         Objects.requireNonNull(callable, "callable");
         Objects.requireNonNull(unit, "unit");
-        DispatchedScheduledFuture<V> handle = new DispatchedScheduledFuture<>(callable);
-        handle.schedule(Math.max(0L, delay), unit);
+        OneShotScheduledFuture<V> handle = new OneShotScheduledFuture<>(callable);
+        handle.scheduleNextTimer(Math.max(0L, delay), unit, true);
         return handle;
     }
 
@@ -148,27 +147,41 @@ final class CoordinationScheduler extends AbstractExecutorService
         return workers.awaitTermination(Math.max(0L, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
     }
 
-    private final class DispatchedScheduledFuture<V> implements ScheduledFuture<V> {
-        private final Callable<V> task;
+    /**
+     * Shared timer/worker bookkeeping for one-shot and periodic tasks:
+     * {@link #state} is the single atomic terminal state so cancellation only
+     * interrupts the running thread when it wins the terminal transition, and
+     * tasks run through {@code workers.execute(...)} so {@code cancel(false)}
+     * never detaches an in-flight virtual thread from {@code workers} before
+     * {@code run()} actually exits.
+     */
+    private abstract class ScheduledDispatch<V> implements ScheduledFuture<V> {
+        private static final int ACTIVE = 0;
+        private static final int COMPLETED = 1;
+        private static final int CANCELLED = 2;
+
+        private final AtomicInteger state = new AtomicInteger(ACTIVE);
         private final CompletableFuture<V> outcome = new CompletableFuture<>();
-        private final AtomicReference<Future<?>> workerFuture = new AtomicReference<>();
-        private final AtomicBoolean cancelled = new AtomicBoolean();
+        private final AtomicReference<ScheduledFuture<?>> currentTimer = new AtomicReference<>();
+        private final AtomicReference<Thread> runningThread = new AtomicReference<>();
         private final Runnable shutdownCancel = this::cancelOnShutdown;
-        private volatile boolean interruptOnCancel;
-        private volatile ScheduledFuture<?> timerFuture;
 
-        private DispatchedScheduledFuture(Callable<V> task) {
-            this.task = task;
-        }
-
-        private void schedule(long delay, TimeUnit unit) {
+        protected final void scheduleNextTimer(long delay, TimeUnit unit, boolean rethrowRejected) {
             pendingShutdownCancels.add(shutdownCancel);
             try {
                 ScheduledFuture<?> scheduled = timer.schedule(this::dispatch, delay, unit);
-                this.timerFuture = scheduled;
-                if (cancelled.get()) {
+                currentTimer.set(scheduled);
+                if (state.get() != ACTIVE || isShutdown()) {
+                    pendingShutdownCancels.remove(shutdownCancel);
                     scheduled.cancel(false);
+                    cancelOutcome();
                 }
+            } catch (RejectedExecutionException rejected) {
+                pendingShutdownCancels.remove(shutdownCancel);
+                if (rethrowRejected) {
+                    throw rejected;
+                }
+                cancelOutcome();
             } catch (RuntimeException failure) {
                 pendingShutdownCancels.remove(shutdownCancel);
                 throw failure;
@@ -177,39 +190,61 @@ final class CoordinationScheduler extends AbstractExecutorService
 
         private void dispatch() {
             pendingShutdownCancels.remove(shutdownCancel);
-            if (cancelled.get() || isShutdown()) {
-                outcome.cancel(false);
+            if (state.get() != ACTIVE || isShutdown()) {
+                cancelOutcome();
                 return;
             }
             try {
-                Future<?> submitted = workers.submit(() -> {
-                    if (cancelled.get()) {
-                        outcome.cancel(false);
-                        return;
-                    }
-                    try {
-                        outcome.complete(task.call());
-                    } catch (Throwable failure) {
-                        outcome.completeExceptionally(failure);
-                    }
-                });
-                workerFuture.set(submitted);
-                if (cancelled.get()) {
-                    submitted.cancel(interruptOnCancel);
-                }
+                workers.execute(this::executeOnWorker);
             } catch (RejectedExecutionException ignored) {
+                cancelOutcome();
+            }
+        }
+
+        private void executeOnWorker() {
+            Thread current = Thread.currentThread();
+            runningThread.set(current);
+            try {
+                if (state.get() != ACTIVE) {
+                    return;
+                }
+                runTask();
+            } finally {
+                runningThread.compareAndSet(current, null);
+            }
+        }
+
+        protected abstract void runTask();
+
+        protected final void completeOutcome(V value) {
+            if (state.compareAndSet(ACTIVE, COMPLETED)) {
+                outcome.complete(value);
+            }
+        }
+
+        protected final void failOutcome(Throwable failure) {
+            if (state.compareAndSet(ACTIVE, COMPLETED)) {
+                outcome.completeExceptionally(failure);
+            }
+        }
+
+        protected final void cancelOutcome() {
+            if (state.compareAndSet(ACTIVE, CANCELLED)) {
                 outcome.cancel(false);
             }
         }
 
+        protected final boolean isOutcomeDone() {
+            return state.get() != ACTIVE;
+        }
+
         private void cancelOnShutdown() {
-            cancelled.set(true);
-            outcome.cancel(false);
+            cancelOutcome();
         }
 
         @Override
         public long getDelay(TimeUnit unit) {
-            ScheduledFuture<?> scheduled = timerFuture;
+            ScheduledFuture<?> scheduled = currentTimer.get();
             return scheduled == null ? 0L : scheduled.getDelay(unit);
         }
 
@@ -222,24 +257,23 @@ final class CoordinationScheduler extends AbstractExecutorService
         }
 
         @Override
-        public boolean cancel(boolean mayInterruptIfRunning) {
-            if (outcome.isDone()) {
+        public final boolean cancel(boolean mayInterruptIfRunning) {
+            if (!state.compareAndSet(ACTIVE, CANCELLED)) {
                 return false;
             }
-            if (mayInterruptIfRunning) {
-                interruptOnCancel = true;
-            }
-            cancelled.set(true);
+            outcome.cancel(false);
             pendingShutdownCancels.remove(shutdownCancel);
-            ScheduledFuture<?> scheduled = timerFuture;
+            ScheduledFuture<?> scheduled = currentTimer.getAndSet(null);
             if (scheduled != null) {
                 scheduled.cancel(false);
             }
-            Future<?> running = workerFuture.get();
-            if (running != null) {
-                running.cancel(mayInterruptIfRunning);
+            if (mayInterruptIfRunning) {
+                Thread runner = runningThread.get();
+                if (runner != null) {
+                    runner.interrupt();
+                }
             }
-            return outcome.cancel(mayInterruptIfRunning);
+            return true;
         }
 
         @Override
@@ -264,17 +298,28 @@ final class CoordinationScheduler extends AbstractExecutorService
         }
     }
 
-    private final class PeriodicScheduledFuture implements ScheduledFuture<Void> {
+    private final class OneShotScheduledFuture<V> extends ScheduledDispatch<V> {
+        private final Callable<V> task;
+
+        private OneShotScheduledFuture(Callable<V> task) {
+            this.task = task;
+        }
+
+        @Override
+        protected void runTask() {
+            try {
+                completeOutcome(task.call());
+            } catch (Throwable failure) {
+                failOutcome(failure);
+            }
+        }
+    }
+
+    private final class PeriodicScheduledFuture extends ScheduledDispatch<Void> {
         private final Runnable command;
         private final long initialDelayNanos;
         private final long intervalNanos;
         private final boolean fixedRate;
-        private final CompletableFuture<Void> outcome = new CompletableFuture<>();
-        private final AtomicReference<ScheduledFuture<?>> currentTimer = new AtomicReference<>();
-        private final AtomicReference<Future<?>> currentWorker = new AtomicReference<>();
-        private final AtomicBoolean cancelled = new AtomicBoolean();
-        private final Runnable shutdownCancel = this::cancelOnShutdown;
-        private volatile boolean interruptOnCancel;
         private volatile long firstRunNanos;
         private volatile long executions;
 
@@ -288,50 +333,23 @@ final class CoordinationScheduler extends AbstractExecutorService
 
         private void scheduleInitial() {
             firstRunNanos = System.nanoTime() + initialDelayNanos;
-            pendingShutdownCancels.add(shutdownCancel);
-            try {
-                ScheduledFuture<?> scheduled = timer.schedule(
-                        this::dispatch, initialDelayNanos, TimeUnit.NANOSECONDS);
-                currentTimer.set(scheduled);
-                if (cancelled.get()) {
-                    scheduled.cancel(false);
-                }
-            } catch (RuntimeException failure) {
-                pendingShutdownCancels.remove(shutdownCancel);
-                throw failure;
-            }
+            scheduleNextTimer(initialDelayNanos, TimeUnit.NANOSECONDS, true);
         }
 
-        private void dispatch() {
-            pendingShutdownCancels.remove(shutdownCancel);
-            if (cancelled.get() || isShutdown()) {
-                outcome.cancel(false);
-                return;
-            }
-            try {
-                Future<?> submitted = workers.submit(this::runAndReschedule);
-                currentWorker.set(submitted);
-                if (cancelled.get()) {
-                    submitted.cancel(interruptOnCancel);
-                }
-            } catch (RejectedExecutionException ignored) {
-                outcome.cancel(false);
-            }
-        }
-
-        private void runAndReschedule() {
-            if (cancelled.get() || isShutdown()) {
-                outcome.cancel(false);
+        @Override
+        protected void runTask() {
+            if (isOutcomeDone() || isShutdown()) {
+                cancelOutcome();
                 return;
             }
             try {
                 command.run();
             } catch (Throwable failure) {
-                outcome.completeExceptionally(failure);
+                failOutcome(failure);
                 return;
             }
-            if (cancelled.get() || isShutdown()) {
-                outcome.cancel(false);
+            if (isOutcomeDone() || isShutdown()) {
+                cancelOutcome();
                 return;
             }
             long nextCount = executions + 1L;
@@ -339,81 +357,7 @@ final class CoordinationScheduler extends AbstractExecutorService
             long nextDelayNanos = fixedRate
                     ? Math.max(0L, (firstRunNanos + nextCount * intervalNanos) - System.nanoTime())
                     : intervalNanos;
-            pendingShutdownCancels.add(shutdownCancel);
-            try {
-                ScheduledFuture<?> scheduled = timer.schedule(
-                        this::dispatch, nextDelayNanos, TimeUnit.NANOSECONDS);
-                currentTimer.set(scheduled);
-                if (cancelled.get() || isShutdown()) {
-                    pendingShutdownCancels.remove(shutdownCancel);
-                    scheduled.cancel(false);
-                    outcome.cancel(false);
-                }
-            } catch (RejectedExecutionException ignored) {
-                pendingShutdownCancels.remove(shutdownCancel);
-                outcome.cancel(false);
-            }
-        }
-
-        private void cancelOnShutdown() {
-            cancelled.set(true);
-            outcome.cancel(false);
-        }
-
-        @Override
-        public long getDelay(TimeUnit unit) {
-            ScheduledFuture<?> scheduled = currentTimer.get();
-            return scheduled == null ? 0L : scheduled.getDelay(unit);
-        }
-
-        @Override
-        public int compareTo(Delayed other) {
-            if (other == this) {
-                return 0;
-            }
-            return Long.compare(getDelay(TimeUnit.NANOSECONDS), other.getDelay(TimeUnit.NANOSECONDS));
-        }
-
-        @Override
-        public boolean cancel(boolean mayInterruptIfRunning) {
-            if (outcome.isDone()) {
-                return false;
-            }
-            if (mayInterruptIfRunning) {
-                interruptOnCancel = true;
-            }
-            cancelled.set(true);
-            pendingShutdownCancels.remove(shutdownCancel);
-            ScheduledFuture<?> scheduled = currentTimer.get();
-            if (scheduled != null) {
-                scheduled.cancel(false);
-            }
-            Future<?> running = currentWorker.get();
-            if (running != null) {
-                running.cancel(mayInterruptIfRunning);
-            }
-            return outcome.cancel(mayInterruptIfRunning);
-        }
-
-        @Override
-        public boolean isCancelled() {
-            return outcome.isCancelled();
-        }
-
-        @Override
-        public boolean isDone() {
-            return outcome.isDone();
-        }
-
-        @Override
-        public Void get() throws InterruptedException, ExecutionException {
-            return outcome.get();
-        }
-
-        @Override
-        public Void get(long timeout, TimeUnit unit)
-                throws InterruptedException, ExecutionException, TimeoutException {
-            return outcome.get(timeout, unit);
+            scheduleNextTimer(nextDelayNanos, TimeUnit.NANOSECONDS, false);
         }
     }
 }

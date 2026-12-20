@@ -237,6 +237,100 @@ class CoordinationSchedulerTest {
 
     @Test
     @Timeout(20)
+    void cancelFalseOnInFlightTaskStillInterruptsAndAwaitsOnShutdownNow() throws Exception {
+        for (boolean periodic : new boolean[]{false, true}) {
+            CoordinationScheduler scheduler = new CoordinationScheduler("test-coord-cancel-shutdown");
+            CountDownLatch entered = new CountDownLatch(1);
+            CountDownLatch interrupted = new CountDownLatch(1);
+            CountDownLatch allowExit = new CountDownLatch(1);
+            AtomicBoolean callbackExited = new AtomicBoolean();
+            AtomicReference<Thread> runner = new AtomicReference<>();
+            try {
+                Runnable body = () -> {
+                    runner.set(Thread.currentThread());
+                    entered.countDown();
+                    try {
+                        new CountDownLatch(1).await();
+                    } catch (InterruptedException caught) {
+                        interrupted.countDown();
+                        try {
+                            allowExit.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException ignored) {
+                            Thread.currentThread().interrupt();
+                        }
+                    } finally {
+                        callbackExited.set(true);
+                    }
+                };
+                ScheduledFuture<?> future = periodic
+                        ? scheduler.scheduleWithFixedDelay(body, 0, 50, TimeUnit.MILLISECONDS)
+                        : scheduler.schedule(body, 0, TimeUnit.MILLISECONDS);
+                assertTrue(entered.await(5, TimeUnit.SECONDS), "callback did not enter");
+                assertTrue(future.cancel(false), "cancel(false) must cancel in-flight future");
+                assertFalse(future.cancel(true), "subsequent cancel must return false");
+                scheduler.shutdownNow();
+                assertTrue(interrupted.await(5, TimeUnit.SECONDS),
+                        "shutdownNow must interrupt in-flight task even after cancel(false)");
+                assertFalse(scheduler.awaitTermination(50, TimeUnit.MILLISECONDS),
+                        "awaitTermination must wait until cancelled-in-flight callback exits");
+                allowExit.countDown();
+                assertTrue(scheduler.awaitTermination(5, TimeUnit.SECONDS));
+                assertTrue(callbackExited.get(), "callback body must have finished before termination");
+                runner.get().join(TimeUnit.SECONDS.toMillis(5));
+                assertFalse(runner.get().isAlive(), "callback thread must terminate");
+            } finally {
+                allowExit.countDown();
+                scheduler.shutdownNow();
+                scheduler.awaitTermination(5, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test
+    @Timeout(30)
+    void cancelTrueNeverInterruptsWhileReturningFalseAcrossTenThousandIterations() throws Exception {
+        CoordinationScheduler scheduler = new CoordinationScheduler("test-coord-cancel-race");
+        try {
+            assertNoCancelTrueInconsistency(scheduler, false, 10_000);
+            assertNoCancelTrueInconsistency(scheduler, true, 1_000);
+        } finally {
+            scheduler.shutdownNow();
+            assertTrue(scheduler.awaitTermination(5, TimeUnit.SECONDS));
+        }
+    }
+
+    private static void assertNoCancelTrueInconsistency(
+            CoordinationScheduler scheduler, boolean periodic, int iterations) throws Exception {
+        for (int index = 0; index < iterations; index++) {
+            CountDownLatch started = new CountDownLatch(1);
+            CountDownLatch exited = new CountDownLatch(1);
+            AtomicBoolean interrupted = new AtomicBoolean();
+            Runnable body = () -> {
+                started.countDown();
+                try {
+                    Thread.sleep(60_000);
+                } catch (InterruptedException caught) {
+                    interrupted.set(true);
+                    Thread.currentThread().interrupt();
+                } finally {
+                    exited.countDown();
+                }
+            };
+            ScheduledFuture<?> future = periodic
+                    ? scheduler.scheduleWithFixedDelay(body, 0, 50, TimeUnit.MILLISECONDS)
+                    : scheduler.schedule(body, 0, TimeUnit.MILLISECONDS);
+            assertTrue(started.await(5, TimeUnit.SECONDS));
+            boolean cancelled = future.cancel(true);
+            assertTrue(exited.await(5, TimeUnit.SECONDS));
+            assertTrue(cancelled, "cancel(true) must return true when interrupting iteration " + index);
+            assertTrue(interrupted.get(), "in-flight task must receive interrupt on iteration " + index);
+            assertTrue(future.isCancelled());
+            assertThrows(CancellationException.class, () -> future.get(1, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test
+    @Timeout(20)
     void slowTenantReconcileCallbackDoesNotBlockAnotherTenantInRuntimeBrokerService() throws Exception {
         JdbcDataSource dataSource = new JdbcDataSource();
         dataSource.setURL("jdbc:h2:mem:coord_iso_" + UUID.randomUUID().toString().replace("-", "")

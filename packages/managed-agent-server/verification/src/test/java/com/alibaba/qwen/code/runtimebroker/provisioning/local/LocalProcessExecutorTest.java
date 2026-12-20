@@ -18,17 +18,22 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -121,34 +126,32 @@ class LocalProcessExecutorTest {
     }
 
     @Test
-    void readerRejectionSpawnsNothingAndVirtualReadersScalePastSixtyFour() throws Exception {
+    void readerRejectionSpawnsNothingAndDedicatedPoolScalesPastSixtyFour() throws Exception {
         Path marker = directory.resolve("spawned");
         Path script = directory.resolve("worker.mjs");
         Files.writeString(script, "import {writeFileSync} from 'node:fs';writeFileSync("
                 + JSON.toJSONString(marker.toString()) + ", String(process.pid));await import("
                 + JSON.toJSONString(workerScript().toUri().toString()) + ");");
         var request = request();
-        try (var closedReaders = new LocalProcessRuntimeProvisioner(List.of("node", script.toString()), directory,
-                new HttpRuntimeTransport())) {
-            executorService(closedReaders, "readers").shutdownNow();
-            assertCapacityFailure(closedReaders.provision(request));
-            assertFalse(Files.exists(marker));
-        }
-
-        int concurrentReaders = 80;
         try (var provider = new LocalProcessRuntimeProvisioner(List.of("node", script.toString()), directory,
                 new HttpRuntimeTransport())) {
+            try (var saturated = new Saturation(pool(provider, "readers"), 256)) {
+                assertCapacityFailure(provider.provision(request));
+                assertFalse(Files.exists(marker));
+            }
+
+            int concurrentReaders = 80;
             ExecutorService readers = executorService(provider, "readers");
             CountDownLatch allEntered = new CountDownLatch(concurrentReaders);
             CountDownLatch release = new CountDownLatch(1);
-            AtomicInteger namedVirtual = new AtomicInteger();
+            AtomicInteger namedPlatform = new AtomicInteger();
             List<Future<?>> tasks = new ArrayList<>(concurrentReaders);
             try {
                 for (int index = 0; index < concurrentReaders; index++) {
                     tasks.add(readers.submit(() -> {
                         Thread current = Thread.currentThread();
-                        if (current.isVirtual() && current.getName().startsWith("runtime-ready-")) {
-                            namedVirtual.incrementAndGet();
+                        if (!current.isVirtual() && current.getName().startsWith("runtime-ready-")) {
+                            namedPlatform.incrementAndGet();
                         }
                         allEntered.countDown();
                         try {
@@ -159,8 +162,8 @@ class LocalProcessExecutorTest {
                     }));
                 }
                 assertTrue(allEntered.await(5, TimeUnit.SECONDS),
-                        "virtual reader executor must admit >64 concurrent readers without blocking");
-                assertEquals(concurrentReaders, namedVirtual.get());
+                        "dedicated reader pool must admit >64 concurrent readers without blocking");
+                assertEquals(concurrentReaders, namedPlatform.get());
             } finally {
                 release.countDown();
                 for (Future<?> task : tasks) {
@@ -179,6 +182,94 @@ class LocalProcessExecutorTest {
                     assertTrue(executorService(provider, name).awaitTermination(5, TimeUnit.SECONDS));
                 }
                 assertFalse(ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false));
+            }
+        }
+    }
+
+    @Test
+    @DisabledOnOs(OS.WINDOWS)
+    void silentPipeReadersDoNotStarveCoordinationSchedulerUnderConstrainedCarriers() throws Exception {
+        String javaBin = Path.of(System.getProperty("java.home"), "bin", "java").toString();
+        Process process = new ProcessBuilder(
+                javaBin,
+                "-Djdk.virtualThreadScheduler.parallelism=2",
+                "-Djdk.virtualThreadScheduler.maxPoolSize=4",
+                "-cp", System.getProperty("java.class.path"),
+                SilentPipeCarrierProbe.class.getName(),
+                directory.toAbsolutePath().toString())
+                .redirectErrorStream(true)
+                .start();
+        String output;
+        try (var stdout = process.getInputStream()) {
+            output = new String(stdout.readAllBytes(), StandardCharsets.UTF_8);
+        }
+        assertTrue(process.waitFor(20, TimeUnit.SECONDS), "probe JVM timed out:\n" + output);
+        assertEquals(0, process.exitValue(), "silent pipe readers starved coordination scheduler:\n" + output);
+        assertTrue(output.contains("SILENT_PIPE_CARRIER_OK"), "unexpected probe output:\n" + output);
+    }
+
+    public static final class SilentPipeCarrierProbe {
+        public static void main(String[] args) throws Exception {
+            Path workDir = Path.of(args[0]);
+            Method newScheduler = Class.forName("com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport")
+                    .getDeclaredMethod("newScheduler");
+            newScheduler.setAccessible(true);
+            ScheduledExecutorService scheduler = (ScheduledExecutorService) newScheduler.invoke(null);
+            List<Process> children = new ArrayList<>();
+            try (LocalProcessRuntimeProvisioner provisioner = new LocalProcessRuntimeProvisioner(
+                    List.of("/bin/sh", "-c", "echo ready; exec /bin/sleep 30"),
+                    workDir, new HttpRuntimeTransport())) {
+                Field readersField = LocalProcessRuntimeProvisioner.class.getDeclaredField("readers");
+                readersField.setAccessible(true);
+                ExecutorService readers = (ExecutorService) readersField.get(provisioner);
+                Method readOutput = LocalProcessRuntimeProvisioner.class.getDeclaredMethod(
+                        "readOutput", CompletableFuture.class, CompletableFuture.class);
+                readOutput.setAccessible(true);
+
+                try {
+                    // Spawn 4 silent pipe children matching maxPoolSize=4 so virtual-thread pipe reads
+                    // would exhaust every carrier and starve zero-delay coordination callbacks.
+                    for (int i = 0; i < 4; i++) {
+                        Process child = new ProcessBuilder("/bin/sh", "-c", "echo ready; exec /bin/sleep 30").start();
+                        children.add(child);
+                        CompletableFuture<Process> pFuture = CompletableFuture.completedFuture(child);
+                        CompletableFuture<String> lineFuture = new CompletableFuture<>();
+                        readers.execute(() -> {
+                            try {
+                                readOutput.invoke(null, pFuture, lineFuture);
+                            } catch (Exception error) {
+                                lineFuture.completeExceptionally(error);
+                            }
+                        });
+                        if (!"ready".equals(lineFuture.get(5, TimeUnit.SECONDS))) {
+                            throw new AssertionError("expected ready handshake");
+                        }
+                    }
+                    Thread.sleep(100);
+
+                    long startNanos = System.nanoTime();
+                    CountDownLatch coordDone = new CountDownLatch(1);
+                    scheduler.schedule(coordDone::countDown, 0, TimeUnit.MILLISECONDS);
+                    if (!coordDone.await(500, TimeUnit.MILLISECONDS)) {
+                        throw new AssertionError("coordination callback starved behind silent pipe readers");
+                    }
+                    long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
+                    System.out.println("SILENT_PIPE_CARRIER_OK elapsedMs=" + elapsedMs);
+                } finally {
+                    for (Process child : children) {
+                        child.destroyForcibly();
+                        child.waitFor(2, TimeUnit.SECONDS);
+                    }
+                }
+                provisioner.close();
+                if (!readers.awaitTermination(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("readers pool did not terminate");
+                }
+            } finally {
+                scheduler.shutdownNow();
+                if (!scheduler.awaitTermination(5, TimeUnit.SECONDS)) {
+                    throw new AssertionError("coordination scheduler failed to terminate");
+                }
             }
         }
     }
@@ -212,6 +303,8 @@ class LocalProcessExecutorTest {
                 provider.release(request(), lease).toCompletableFuture().get(1, TimeUnit.SECONDS);
                 await().atMost(saturateStops ? 3 : 8, TimeUnit.SECONDS)
                         .until(() -> ProcessHandle.of(pid).map(handle -> !handle.isAlive()).orElse(true));
+                await().atMost(saturateStops ? 3 : 8, TimeUnit.SECONDS)
+                        .until(() -> pool(provider, "readers").getActiveCount() == 0);
                 assertFalse(provider.isUsable(lease));
             } finally {
                 provider.close();

@@ -48,7 +48,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.SynchronousQueue;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -70,6 +69,14 @@ public final class LocalProcessRuntimeProvisioner
     private static final int READY_RECORD_LIMIT = 32 * 1024;
     private static final int MAXIMUM_OPERATIONS = 16;
     private static final int MAXIMUM_PROBES = 64;
+    // Each live ephemeral worker keeps a blocking stdout pipe reader open for its
+    // lifetime. On JDK 21 Process.PipeInputStream performs blocking native read(2)
+    // that occupies a virtual-thread carrier (compensating up to maxPoolSize), so
+    // isolating readers on a dedicated bounded platform pool prevents silent workers
+    // from exhausting carriers shared with CoordinationScheduler while raising the
+    // effective per-host ephemeral worker ceiling from 64 to 256 with fail-closed
+    // 503 runtime_local_capacity backpressure before spawn (0 idle threads, 60s TTL).
+    private static final int MAXIMUM_READERS = 256;
     private static final int MAXIMUM_STOPS = 4;
     private static final Pattern CAPABILITY_DIGEST =
             Pattern.compile("sha256:[0-9a-f]{64}");
@@ -92,8 +99,7 @@ public final class LocalProcessRuntimeProvisioner
     private String managedExtensionCgroupRoot;
     private final ExecutorService executor = pool("runtime-provisioner-", MAXIMUM_OPERATIONS);
     private final ExecutorService probes = pool("runtime-probe-", MAXIMUM_PROBES);
-    private final ExecutorService readers = Executors.newThreadPerTaskExecutor(
-            Thread.ofVirtual().name("runtime-ready-", 0).factory());
+    private final ExecutorService readers = pool("runtime-ready-", MAXIMUM_READERS);
     private final ExecutorService stops = pool("runtime-stop-", MAXIMUM_STOPS);
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private final ConcurrentMap<List<Object>, OwnedProcess> owned =
