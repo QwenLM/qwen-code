@@ -114,7 +114,7 @@ vi.mock('./session/Session.js', () => ({
 }));
 
 import { runAcpAgent } from './acpAgent.js';
-import { loadCliConfig } from '../config/config.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 
 function makeMockConfig(cwd: string, sessionId: string) {

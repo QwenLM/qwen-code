@@ -158,9 +158,25 @@ sequence the live stream resumes after.
   text block; `assistant_delta` → `agent_message_chunk`; `assistant_thought` →
   `agent_thought_chunk`; `tool_requested` → `tool_call` (status `pending`);
   `tool_started` → `tool_call_update` (`in_progress`); `tool_completed` →
-  `tool_call_update` (`completed`/`failed`/`cancelled`). `tool_result_updated`,
-  `user_shell`, lifecycle and context events produce no block frames (result
-  text is S6's surface; shell is S8's; turn boundaries derive from user rows).
+  `tool_call_update` (`completed`/`failed`/`cancelled`). A completed `user_shell`
+  event/materialized item expands into the SDK's user-shell event sequence:
+  `user_shell_command`, optional `shell_output` (`source: 'user-shell'`) when
+  output is non-empty, and `user_shell_result` carrying `exitCode`, `timedOut`,
+  `aborted`, `truncated`, and `error`; all three share `executionId` (from
+  `executionId` or item `id`), `serverTimestamp = event.at`, and the item
+  identity so the shared reducer produces one trajectory `other` row keyed by
+  its `segmentId`. The recorded `truncated` flag is preserved on the block so
+  the inspector keeps an "Output preview truncated" notice after expansion
+  while copying the recorded text unchanged. `tool_result_updated`, lifecycle
+  and context events produce no block frames (result text is S6's surface;
+  turn boundaries derive from user rows).
+- **Standalone shell rows stay outside model requests.** A completed
+  `user_shell` row runs while the Session is idle, so it carries no request
+  index and does not inherit the previous model round's collapse group; a
+  leading shell command before the first prompt is adopted by the first real
+  turn instead of creating an extra partial turn before it, while a history
+  containing only shell commands is not marked partial (no continued-turn
+  label).
 - **Attachment-only prompts still open their turn.** When any image/resource
   block is present, the server stores the raw normalized input as
   `attributes.inputAttachments` and the TS projector hands that array over
@@ -222,6 +238,10 @@ createManagedTrajectoryLiveFeed(provider, sessionId, opts) // AsyncIterable<Daem
 
 - `tool_started` → `_meta.toolLifecycle` started frame
   (`executionId = callId`, `startedAt = event.at` — the server-recorded start).
+- `user_shell` emits no live lifecycle frame; the feed asks for a window
+  refresh through `onTurnSettled({ resetLiveOverlays: false })` so the
+  completed command loads from the transcript item page without disturbing
+  running tool overlays.
 - Turn settlement (`completed`/`failed`/`cancelled`) triggers **one** bounded
   activity read; for each pending call with an observed start and an available
   measurement it emits an ended frame (`executionStatus`/`outcome` from the
