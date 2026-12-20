@@ -41,7 +41,9 @@ export function useDaemonOverloadPause(options: {
   const {
     status: healthStatus,
     issueCount,
+    issues,
     loadAdmission,
+    hostMemory,
     diskSpace,
     pollOverloaded,
     syncSummary,
@@ -61,10 +63,12 @@ export function useDaemonOverloadPause(options: {
     paused: pollOverloaded || reactiveActive,
     pollOverloaded,
     loadAdmission,
+    hostMemory,
     diskSpace,
     refusalMessage: refusal?.message,
     healthStatus,
     issueCount,
+    issues,
     syncSummary,
   };
 }

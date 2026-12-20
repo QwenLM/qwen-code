@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useI18n } from '../../i18n';
+import { followupRecapMessages } from '../../followup-recap-messages';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { Textarea } from '../ui/textarea';
@@ -303,6 +304,9 @@ export function ManagedSideQueryPanel({
             </label>
             <p className="text-xs text-muted-foreground">
               {t('automaticHint')}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {followupRecapMessages[language].managed}
             </p>
           </div>
         )}

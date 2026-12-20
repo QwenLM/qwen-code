@@ -68,6 +68,8 @@ class SessionCreationCommandContractTest {
         assertThat(command.sessionId()).isNull();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
+        assertThat(SessionCreationCommand.builder().requestedToolProfile("workspace-external-files/1").build().requestedToolProfile())
+                .isEqualTo("workspace-external-files/1");
         assertThat(SessionCreationCommand.builder().sessionId("session").build().sessionId()).isEqualTo("session");
         var extensionSelection = new ExtensionPackages.Selection() { };
         assertThat(SessionCreationCommand.builder().extensionSelection(extensionSelection).build().extensionSelection())

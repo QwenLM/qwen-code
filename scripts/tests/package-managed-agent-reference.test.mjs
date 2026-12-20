@@ -62,6 +62,14 @@ async function fixture(root) {
       "workspace-shell-enabled: '${QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED:false}'\n",
     'packages/managed-agent-server/distribution/config/application.example.yml':
       'template\n',
+    'packages/managed-agent-server/distribution/systemd/qwen-managed-upgrade.socket':
+      'socket\n',
+    'packages/managed-agent-server/distribution/systemd/qwen-managed-upgrade.service':
+      'service\n',
+    'packages/managed-agent-server/distribution/bin/managed-web-upgrade.mjs':
+      'web\n',
+    'packages/managed-agent-server/distribution/bin/managed-upgrade-runner.mjs':
+      'runner\n',
     'packages/managed-agent-server/distribution/systemd/qwen-managed-agent-server.service':
       '[Service]\nKillMode=process\n',
     'packages/managed-agent-server/distribution/systemd/qwen-hosted-harness.service':
@@ -195,6 +203,16 @@ test('packages an independently verifiable reference distribution', async () => 
       ),
       /--profile hosted-harness/,
     );
+    // Both upgrade units ship in the archive, not just on disk.
+    for (const [unit, contents] of [
+      ['qwen-managed-upgrade.socket', 'socket\n'],
+      ['qwen-managed-upgrade.service', 'service\n'],
+    ]) {
+      assert.equal(
+        await readFile(path.join(bundle, 'systemd', unit), 'utf8'),
+        contents,
+      );
+    }
     assert.equal(
       await readFile(
         path.join(bundle, 'bin/qwen-managed-agent-bootstrap'),
@@ -536,6 +554,14 @@ test('ships systemd units with the documented kill modes', async () => {
     new URL('qwen-hosted-harness.service', directory),
     'utf8',
   );
+  const upgradeSocket = await readFile(
+    new URL('qwen-managed-upgrade.socket', directory),
+    'utf8',
+  );
+  const upgradeService = await readFile(
+    new URL('qwen-managed-upgrade.service', directory),
+    'utf8',
+  );
 
   assert.match(server, /^KillMode=process$/m);
   // A JVM stopped by SIGTERM exits 143; without this the stopped unit fails.
@@ -562,6 +588,27 @@ test('ships systemd units with the documented kill modes', async () => {
   assert.match(
     harness,
     /^ExecStart=\/usr\/local\/bin\/qwen serve --profile hosted-harness --no-web$/m,
+  );
+  // The upgrade socket is root-only, and the coordinator binds to it.
+  assert.match(upgradeSocket, /^SocketMode=0660$/m);
+  assert.match(upgradeSocket, /^SocketUser=root$/m);
+  assert.match(upgradeSocket, /^SocketGroup=root$/m);
+  assert.match(
+    upgradeSocket,
+    /^ListenStream=\/run\/qwen-managed-upgrade\.sock$/m,
+  );
+  assert.match(upgradeSocket, /^RemoveOnStop=yes$/m);
+  assert.match(upgradeService, /^Requires=qwen-managed-upgrade\.socket$/m);
+  assert.match(upgradeService, /^After=qwen-managed-upgrade\.socket$/m);
+  assert.match(upgradeService, /^StateDirectory=qwen-managed-upgrade$/m);
+  assert.match(upgradeService, /^StateDirectoryMode=0700$/m);
+  assert.match(
+    upgradeService,
+    /^EnvironmentFile=\/etc\/qwen-managed-agent\/upgrade\.env$/m,
+  );
+  assert.match(
+    upgradeService,
+    /^ExecStart=\/usr\/bin\/node \/usr\/local\/lib\/qwen-managed-upgrade\/managed-web-upgrade\.mjs$/m,
   );
   assert.ok(server.endsWith('\n'));
   assert.ok(harness.endsWith('\n'));

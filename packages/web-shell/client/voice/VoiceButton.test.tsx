@@ -1834,4 +1834,36 @@ describe('VoiceButton', () => {
     expect(declsFor('.collapsedRoot').get('position')).toBe('static');
     expect(declsFor('.reviewText').get('overflow-y')).toBe('auto');
   });
+
+  it('probes with includeModels=false and coalesces concurrent mounts on the same workspace', async () => {
+    let resolveProbe!: (value: ReturnType<typeof voiceStatus>) => void;
+    mocks.workspaceVoice.mockReturnValue(
+      new Promise((resolve) => {
+        resolveProbe = resolve;
+      }),
+    );
+
+    const first = mount(false);
+    const second = mount(false);
+    expect(first.container.querySelector('button')).toBeNull();
+    expect(second.container.querySelector('button')).toBeNull();
+    expect(mocks.workspaceVoice).toHaveBeenCalledTimes(1);
+    expect(mocks.workspaceVoice).toHaveBeenCalledWith(undefined, {
+      includeModels: false,
+    });
+
+    await act(async () => {
+      resolveProbe(voiceStatus(true, '/tmp/workspace', 'tap'));
+    });
+    await flush();
+    expect(first.container.querySelector('button')).not.toBeNull();
+    expect(second.container.querySelector('button')).not.toBeNull();
+
+    act(() => {
+      first.root.unmount();
+      second.root.unmount();
+    });
+    first.container.remove();
+    second.container.remove();
+  });
 });

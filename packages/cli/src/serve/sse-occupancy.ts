@@ -5,7 +5,7 @@
  */
 
 import type { Request, Response } from 'express';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { SseAdmissionCaps } from './daemon-status.js';
 import {
@@ -30,7 +30,8 @@ export type SseStreamSurface =
   | 'hostedEvents'
   | 'acpSse'
   | 'acpWs'
-  | 'daemonLink';
+  | 'daemonLink'
+  | 'sessionSearch';
 
 export interface StreamOccupancySnapshot {
   total: number;
@@ -50,6 +51,7 @@ const bySurface: Record<SseStreamSurface, number> = {
   acpSse: 0,
   acpWs: 0,
   daemonLink: 0,
+  sessionSearch: 0,
 };
 const byListener: Record<ListenerKind, number> = {
   primary: 0,

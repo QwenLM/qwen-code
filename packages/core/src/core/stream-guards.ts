@@ -234,8 +234,8 @@ export async function* withStreamGuards<T>(
   // Monotonic, never `Date.now()`: an NTP step must not kill a healthy
   // generation on the next iteration (a forward jump) nor silently disable
   // the cap until the clock catches up (a backward jump) — the hang this
-  // guard exists to bound. The setTimeout this races is a monotonic clock
-  // too, so the two agree.
+  // guard exists to bound. The timer below checks its deadline against this
+  // clock too.
   const streamStartedAt = performance.now();
   // The lifetime cap is on ACCUMULATED UPSTREAM-WAIT — the wall-clock time
   // this loop spends blocked in `await it.next()`. It is deliberately NOT
@@ -253,6 +253,50 @@ export async function* withStreamGuards<T>(
   const progressWindow = contentChars !== undefined && maxLifetimeMs > 0;
   let windowStartMs = 0;
   let windowChars = 0;
+  // One timer per stream instead of one per chunk: each wait only moves the
+  // deadline, and the timer re-arms when it fires before it. The deadline
+  // never moves earlier (the idle part restarts later, and the lifetime part
+  // grows by the consumer's time), so the armed timer is never late.
+  let deadline = 0;
+  let lifetimeOwnsDeadline = false;
+  let rejectWait: ((reason: Error) => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onTimer = () => {
+    timer = undefined;
+    // Fired while the consumer holds a chunk: the next wait re-arms.
+    if (rejectWait === undefined) return;
+    const now = performance.now();
+    if (now < deadline) {
+      timer = setTimeout(onTimer, deadline - now);
+      timer.unref?.();
+      return;
+    }
+    if (parentSignal?.aborted) {
+      // Plain Error (not DOMException) so error redaction's prototype
+      // clone cannot corrupt it; name 'AbortError' satisfies isAbortError.
+      const abortErr = new Error('Aborted');
+      abortErr.name = 'AbortError';
+      rejectWait(abortErr);
+    } else if (lifetimeOwnsDeadline) {
+      abortRequest();
+      rejectWait(
+        new StreamLifetimeExceededError(
+          maxLifetimeMs,
+          chunksReceived,
+          now - streamStartedAt,
+        ),
+      );
+    } else {
+      abortRequest();
+      rejectWait(
+        new StreamInactivityTimeoutError(
+          idleMs,
+          chunksReceived,
+          now - streamStartedAt,
+        ),
+      );
+    }
+  };
   try {
     while (true) {
       const remainingMs =
@@ -278,54 +322,26 @@ export async function* withStreamGuards<T>(
       }
       const nextPromise = it.next();
       const awaitedAt = performance.now();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<never>((_resolve, reject) => {
-        // The caller wraps only when at least one guard is positive, so at
-        // least one of these is finite.
-        const idleIn = idleMs > 0 ? idleMs : Number.POSITIVE_INFINITY;
-        const wait = Math.min(idleIn, remainingMs);
-        timer = setTimeout(
-          () => {
-            if (parentSignal?.aborted) {
-              // Plain Error (not DOMException) so error redaction's prototype
-              // clone cannot corrupt it; name 'AbortError' satisfies isAbortError.
-              const abortErr = new Error('Aborted');
-              abortErr.name = 'AbortError';
-              reject(abortErr);
-            } else if (remainingMs <= idleIn) {
-              abortRequest();
-              reject(
-                new StreamLifetimeExceededError(
-                  maxLifetimeMs,
-                  chunksReceived,
-                  performance.now() - streamStartedAt,
-                ),
-              );
-            } else {
-              abortRequest();
-              reject(
-                new StreamInactivityTimeoutError(
-                  idleMs,
-                  chunksReceived,
-                  performance.now() - streamStartedAt,
-                ),
-              );
-            }
-          },
-          Math.max(wait, 0),
-        );
+      // The caller wraps only when at least one guard is positive, so at
+      // least one of these is finite.
+      const idleIn = idleMs > 0 ? idleMs : Number.POSITIVE_INFINITY;
+      const wait = Math.max(Math.min(idleIn, remainingMs), 0);
+      deadline = awaitedAt + wait;
+      lifetimeOwnsDeadline = remainingMs <= idleIn;
+      if (timer === undefined) {
+        timer = setTimeout(onTimer, wait);
         timer.unref?.();
-      });
+      }
       let result: IteratorResult<T>;
       try {
-        result = await Promise.race([nextPromise, timeout]);
-      } catch (err) {
-        // Once abortRequest() aborts the request, the orphaned next() rejects
-        // with an AbortError; swallow it so it is not an unhandled rejection.
-        void Promise.resolve(nextPromise).catch(() => {});
-        throw err;
+        result = await new Promise<IteratorResult<T>>((resolve, reject) => {
+          rejectWait = reject;
+          // Also handles the orphaned next() rejecting once abortRequest()
+          // aborts the request, so that is never an unhandled rejection.
+          nextPromise.then(resolve, reject);
+        });
       } finally {
-        if (timer !== undefined) clearTimeout(timer);
+        rejectWait = undefined;
       }
       if (result.done) return;
       // Charge only the time this chunk took to arrive — the upstream
@@ -352,6 +368,7 @@ export async function* withStreamGuards<T>(
       yield result.value;
     }
   } finally {
+    if (timer !== undefined) clearTimeout(timer);
     abortRequest();
     try {
       await it.return?.();

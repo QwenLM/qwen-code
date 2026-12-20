@@ -8,31 +8,35 @@ import { createHash } from 'node:crypto';
 import { promises as fs, type BigIntStats, type Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
-  collectRecordableWorkspaceFiles,
-  deleteArtifactSnapshot,
-  retainArtifactSnapshot,
-  Storage,
-  isOfficeDocumentExtension,
   isPrototypeMetadataKey,
-  isRecordableDerivedChild,
   isAdoptableContentFingerprintKey,
   isReservedWorkspaceMetadataKey,
   getWebPreviewSnapshotId,
   isNonSnapshotPublishedFileUrl,
-  MAX_DIRECTORY_ARTIFACT_DEPTH,
-  MAX_DIRECTORY_ARTIFACT_FILES,
   MAX_PERSISTED_TURN_ATTRIBUTIONS,
   PUBLISHED_CONTENT_SHA256_METADATA_KEY,
   metadataBudgetBytes,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
-  pathHasSkippedDirectoryComponent,
   sessionArtifactIdentityKey,
   stableSessionArtifactId,
   WORKSPACE_CONTENT_MTIME_MS_METADATA_KEY,
   WORKSPACE_CONTENT_SHA256_METADATA_KEY,
   WORKSPACE_CONTENT_SIZE_BYTES_METADATA_KEY,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import {
+  deleteArtifactSnapshot,
+  retainArtifactSnapshot,
+} from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
+import { isRecordableDerivedChild } from '@qwen-code/qwen-code-core/tools/artifact/derived-child.js';
+import {
+  collectRecordableWorkspaceFiles,
+  isOfficeDocumentExtension,
+  MAX_DIRECTORY_ARTIFACT_DEPTH,
+  MAX_DIRECTORY_ARTIFACT_FILES,
+  pathHasSkippedDirectoryComponent,
+} from '@qwen-code/qwen-code-core/utils/workspace-artifact-directory.js';
 import type {
   PersistedSessionArtifact,
   RebuiltSessionArtifactSnapshot,
@@ -554,6 +558,11 @@ export class SessionArtifactStore {
         }
       }
       const changes: SessionArtifactChange[] = [];
+      const supersededInBatch: DaemonSessionArtifact[] = [];
+      const supersededPriorSnapshots: Array<{
+        artifact: DaemonSessionArtifact;
+        durable: boolean;
+      }> = [];
       let rollbackArtifacts: DaemonSessionArtifact[] = [];
       const rollback = async () => {
         this.restoreState(before);
@@ -573,6 +582,35 @@ export class SessionArtifactStore {
             this.findPublishedUpgradeTarget(artifact) ??
             this.findPublishedWorkspaceTarget(artifact);
           if (!existing) {
+            for (const prior of this.findSameTurnSupersededSnapshots(
+              artifact,
+            )) {
+              this.artifacts.delete(prior.id);
+              const createdInBatch = changes.some(
+                (change) =>
+                  change.action === 'created' && change.artifactId === prior.id,
+              );
+              removePriorChange(changes, prior.id);
+              if (createdInBatch) {
+                supersededInBatch.push(toPublicArtifact(prior));
+                continue;
+              }
+              const durable = wasDurablyJournaled(prior);
+              const removedArtifact = toRemovedPublicArtifact(prior);
+              const removeChange: InternalSessionArtifactChange = {
+                action: 'removed',
+                artifactId: prior.id,
+                artifact: removedArtifact,
+                reason: 'explicit',
+                durableTombstoneRequired: durable,
+                removedClientId: prior.clientId,
+              };
+              changes.push(removeChange);
+              supersededPriorSnapshots.push({
+                artifact: removedArtifact,
+                durable,
+              });
+            }
             const stored: StoredArtifact = {
               ...artifact,
               metadata: stripDerivedFromTitleMarker(artifact.metadata),
@@ -669,12 +707,13 @@ export class SessionArtifactStore {
             .filter((change) => change.action === 'created')
             .map((change) => change.artifactId),
         );
-        rollbackArtifacts = changes.flatMap((change) =>
+        const retainedArtifacts = changes.flatMap((change) =>
           change.action !== 'removed' && change.artifact
             ? [change.artifact]
             : [],
         );
-        for (const artifact of rollbackArtifacts) {
+        rollbackArtifacts = [...retainedArtifacts, ...supersededInBatch];
+        for (const artifact of retainedArtifacts) {
           try {
             await retainArtifactSnapshot(
               artifact,
@@ -761,6 +800,12 @@ export class SessionArtifactStore {
             )
             .map((change) => change.artifact),
           ...overflowRemoved.droppedArtifacts,
+          ...supersededInBatch,
+          ...supersededPriorSnapshots
+            .filter(
+              (entry) => persistenceWarnings.length === 0 || !entry.durable,
+            )
+            .map((entry) => entry.artifact),
         ]);
       } catch (error) {
         if (
@@ -821,6 +866,33 @@ export class SessionArtifactStore {
     }
 
     return undefined;
+  }
+
+  private findSameTurnSupersededSnapshots(
+    artifact: NormalizedArtifact,
+  ): StoredArtifact[] {
+    const publishedUrl = getNonEmptyPublishedUrl(artifact);
+    if (
+      artifact.storage !== 'published' ||
+      !artifact.trustedPublisher ||
+      !artifact.turnId ||
+      !publishedUrl ||
+      !getWebPreviewSnapshotId(artifact)
+    ) {
+      return [];
+    }
+    return [...this.artifacts.values()].filter(
+      (existing) =>
+        existing.id !== artifact.id &&
+        existing.storage === 'published' &&
+        !existing.clientRetained &&
+        existing.turnId === artifact.turnId &&
+        getWebPreviewSnapshotId(existing) !== undefined &&
+        getNonEmptyPublishedUrl(existing) === publishedUrl &&
+        !existing.turnAttributions?.some(
+          (entry) => entry.turnId !== artifact.turnId,
+        ),
+    );
   }
 
   /**
@@ -3697,6 +3769,15 @@ function isWebPreviewSnapshotLocator(
   );
 }
 
+function getNonEmptyPublishedUrl(
+  artifact: Pick<DaemonSessionArtifact, 'metadata'>,
+): string | undefined {
+  const publishedUrl = artifact.metadata?.['publishedUrl'];
+  return typeof publishedUrl === 'string' && publishedUrl.trim().length > 0
+    ? publishedUrl
+    : undefined;
+}
+
 function isExpectedExpiredLocalPublishedArtifact(
   sessionId: string,
   artifact: Partial<PersistedSessionArtifact>,
@@ -3732,7 +3813,8 @@ function isDurablePersistenceChange(change: SessionArtifactChange): boolean {
   if (isNonSnapshotPublishedFileUrl(change.artifact)) return false;
   return (
     change.artifact.retention !== 'ephemeral' ||
-    change.artifact.persistenceWarning === 'persistence_unavailable'
+    (change.action !== 'removed' &&
+      change.artifact.persistenceWarning === 'persistence_unavailable')
   );
 }
 

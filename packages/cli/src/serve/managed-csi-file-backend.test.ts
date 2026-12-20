@@ -872,12 +872,17 @@ function cases(mapped: boolean) {
           : { file_path: file, old_string: '', new_string: secret };
       expect(() => tool.build(params)).toThrow(/team memory is shared/i);
     }
+    // Managed memory topic files carry valid frontmatter; a bare body is
+    // rejected before the write reaches the backend.
+    const topicContent = ['---', 'type: feedback', '---', 'safe note', ''].join(
+      '\n',
+    );
     const result = await composed.tools.tools
       .get('write_file')!
-      .build({ file_path: file, content: 'safe note' })
+      .build({ file_path: file, content: topicContent })
       .execute(signal);
     expect(result.error).toBeUndefined();
-    expect(await fs.readFile(file, 'utf8')).toBe('safe note');
+    expect(await fs.readFile(file, 'utf8')).toBe(topicContent);
     expect((await composed.observe()).storage.retainedBackups).toEqual([]);
   });
 

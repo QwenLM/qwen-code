@@ -846,20 +846,27 @@ public class JdbcManagedExtensionRecordStore
         return "intent".equals(execution) && !List.of("intent", "not_started_proven").contains(after.path("execution").asText());
     }
 
-    public TaskPage listTasks(String tenantId, String sessionId,
-            Long beforeCreatedAt, String beforeTaskId, int limit) {
+    public TaskPage listTasks(String tenantId, String sessionId, Long beforeCreatedAt, String beforeTaskId, int limit) {
         return ManagedExtensionQueries.tasks(jdbc, tenantId, sessionId, beforeCreatedAt, recordKey(beforeTaskId), limit, false,
                 (result, row) -> taskRow(result, tenantId, sessionId));
     }
 
-    public TaskPage listChildTasks(String tenantId, String sessionId,
-            Long beforeCreatedAt, String beforeTaskId, int limit) {
+    @Override
+    public List<TaskRow> listUsageTasks(String tenantId, String sessionId, int limit) {
+        return ManagedExtensionQueries.usageTasks(jdbc, tenantId, sessionId, limit, (r, i) -> taskRow(r, tenantId, sessionId));
+    }
+
+    @Override
+    public TaskPage listChildRuns(String tenantId, String sessionId, int limit) {
+        return ManagedExtensionQueries.childRunTasks(jdbc, tenantId, sessionId, limit, (r, i) -> taskRow(r, tenantId, sessionId));
+    }
+
+    public TaskPage listChildTasks(String tenantId, String sessionId, Long beforeCreatedAt, String beforeTaskId, int limit) {
         return ManagedExtensionQueries.tasks(jdbc, tenantId, sessionId, beforeCreatedAt, recordKey(beforeTaskId), limit, true,
                 (result, row) -> taskRow(result, tenantId, sessionId));
     }
 
-    public Optional<TaskRow> findTask(String tenantId, String sessionId,
-            String taskId) {
+    public Optional<TaskRow> findTask(String tenantId, String sessionId, String taskId) {
         return ManagedExtensionQueries.task(jdbc, tenantId, sessionId, recordKey(taskId),
                 (result, row) -> taskRow(result, tenantId, sessionId));
     }

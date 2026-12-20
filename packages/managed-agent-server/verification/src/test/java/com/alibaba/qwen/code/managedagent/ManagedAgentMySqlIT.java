@@ -1830,7 +1830,7 @@ class ManagedAgentMySqlIT {
                                     assertThat(error.getCode())
                                             .isEqualTo("session_operation_active"));
         }
-        assertThat(store.findDeliverableOperations(Long.MAX_VALUE, 1000))
+        assertThat(store.findDeliverableOperations(1000))
                 .extracting(target -> target.operationId())
                 .contains(close.operationId());
         OperationRecord claimed =
@@ -2079,7 +2079,7 @@ class ManagedAgentMySqlIT {
             var tx = new TransactionTemplate(new DataSourceTransactionManager(isolated));
             tx.setIsolationLevel(
                     org.springframework.transaction.TransactionDefinition
-                            .ISOLATION_REPEATABLE_READ);
+                            .ISOLATION_READ_COMMITTED);
             tx.setTimeout(10);
             try (var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
                 var first =

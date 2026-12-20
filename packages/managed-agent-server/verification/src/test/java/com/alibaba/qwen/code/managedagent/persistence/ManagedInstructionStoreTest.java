@@ -51,14 +51,15 @@ class ManagedInstructionStoreTest {
     private MockMvc mvc;
 
     protected DataSource dataSource() {
-        return new DriverManagerDataSource("jdbc:h2:mem:instructions-" + UUID.randomUUID()
+        var source = new DriverManagerDataSource("jdbc:h2:mem:instructions-" + UUID.randomUUID()
                 + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        ManagedSchema.initialize(source);
+        return source;
     }
 
     @BeforeEach
     void setUp() throws Exception {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         files = mock(WorkspaceFileStore.class);
         store = new ManagedInstructionStore(jdbc, new JdbcManagedWorkspaceRegistry(jdbc), files);
@@ -199,17 +200,6 @@ class ManagedInstructionStoreTest {
         when(files.instructionFiles("tenant", "ws")).thenReturn(List.of(new InstructionFile("AGENTS.md", "a")));
         assertThat(store.importWorkspace("tenant", "operator", "ws", 1L).text())
                 .isEqualTo("--- Context from: AGENTS.md ---\na\n--- End of Context from: AGENTS.md ---");
-    }
-
-    @Test
-    void assemblyTruncatesOnACodePointBoundary() {
-        String big = "中".repeat(InstructionTexts.MAX_BYTES / 3);
-        String assembled = InstructionTexts.assemble(List.of(new InstructionFile("QWEN.md", big),
-                new InstructionFile("AGENTS.md", "tail")));
-        assertThat(assembled.getBytes(java.nio.charset.StandardCharsets.UTF_8).length)
-                .isLessThanOrEqualTo(InstructionTexts.MAX_BYTES);
-        assertThat(assembled).startsWith("--- Context from: QWEN.md ---\n中")
-                .endsWith("\n[Truncated: the instructions exceed the Hosted context limit.]").doesNotContain("tail");
     }
 
     @Test

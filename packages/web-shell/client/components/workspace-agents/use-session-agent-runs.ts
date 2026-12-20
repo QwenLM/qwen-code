@@ -24,6 +24,7 @@ const TERMINAL: ReadonlySet<SessionAgentRunStatus> = new Set([
   'failed',
   'cancelled',
   'offline',
+  'indeterminate',
 ]);
 
 export function isTerminalRunStatus(status: SessionAgentRunStatus): boolean {

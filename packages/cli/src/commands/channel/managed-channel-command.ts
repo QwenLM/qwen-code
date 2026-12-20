@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { CommandModule } from 'yargs';
+import type { Argv, CommandModule } from 'yargs';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { HttpManagedChannelControlPlane } from './managed-channel-client.js';
 import {
@@ -12,11 +12,6 @@ import {
   parseConfiguredChannels,
   type ParsedChannel,
 } from './runtime.js';
-
-// #17173 R1-16: the managed email and DingTalk commands were near-verbatim
-// copies. This holds the shared argument surface, control-plane wiring and
-// connect → wait-for-signal → disconnect lifecycle; each provider supplies only
-// its adapter factory and its user-facing strings.
 
 export interface ManagedChannelArgs {
   name: string;
@@ -40,7 +35,7 @@ export interface ManagedChannelCommandSpec {
   /** The yargs command string, e.g. 'managed-dingtalk <name>'. */
   command: string;
   /** The configured channel type this command serves. */
-  adapterType: 'email' | 'dingtalk' | 'github' | 'wecom';
+  adapterType: string;
   /** Display label used in the type-refusal and running messages. */
   label: string;
   nameDescribe: string;
@@ -56,6 +51,83 @@ export interface ManagedChannelCommandSpec {
   ) => ManagedChannelRuntime;
 }
 
+function buildManagedChannelArgs(
+  yargs: Argv<unknown>,
+  nameDescribe: string,
+  cwdDescribe: string,
+): Argv<ManagedChannelArgs> {
+  return yargs
+    .positional('name', {
+      type: 'string',
+      demandOption: true,
+      describe: nameDescribe,
+    })
+    .option('control-plane', {
+      type: 'string',
+      demandOption: true,
+      description: 'Internal listener base URL of the managed control plane',
+    })
+    .option('tenant', {
+      type: 'string',
+      demandOption: true,
+      description: 'Tenant the channel belongs to',
+    })
+    .option('actor', {
+      type: 'string',
+      demandOption: true,
+      description: 'Actor that owns the Sessions the channel creates',
+    })
+    .option('workspace', {
+      type: 'string',
+      demandOption: true,
+      description: 'Registered Workspace the channel Sessions bind to',
+    })
+    .option('channel-id', {
+      type: 'string',
+      description: 'Channel instance id (defaults to the channel name)',
+    })
+    .option('cwd-relative', {
+      type: 'string',
+      default: '.',
+      description: 'Relative directory inside the Workspace',
+    })
+    .option('cwd', {
+      type: 'string',
+      default: process.cwd(),
+      description: cwdDescribe,
+    }) as Argv<ManagedChannelArgs>;
+}
+
+async function runManagedChannelLifecycle(
+  spec: Pick<ManagedChannelCommandSpec, 'label' | 'createAdapter'>,
+  channel: ParsedChannel,
+  argv: ManagedChannelArgs,
+): Promise<void> {
+  const controlPlane = new HttpManagedChannelControlPlane({
+    baseUrl: argv['control-plane'],
+    tenantId: argv.tenant,
+    channelId: argv['channel-id'] ?? argv.name,
+    actorId: argv.actor,
+    workspaceId: argv.workspace,
+    cwdRelative: argv['cwd-relative'],
+  });
+  const adapter = spec.createAdapter(channel, controlPlane, argv.cwd);
+  await adapter.connect();
+  writeStderrLine(
+    `Managed ${spec.label} channel "${channel.name}" is running (generation ${adapter.generation}).`,
+  );
+  await new Promise<void>((resolve) => {
+    const stop = () => {
+      process.off('SIGINT', stop);
+      process.off('SIGTERM', stop);
+      resolve();
+    };
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+  });
+  await adapter.disconnect();
+}
+
 export function createManagedChannelCommand(
   spec: ManagedChannelCommandSpec,
 ): CommandModule<unknown, ManagedChannelArgs> {
@@ -63,47 +135,7 @@ export function createManagedChannelCommand(
     command: spec.command,
     describe: false,
     builder: (yargs) =>
-      yargs
-        .positional('name', {
-          type: 'string',
-          demandOption: true,
-          describe: spec.nameDescribe,
-        })
-        .option('control-plane', {
-          type: 'string',
-          demandOption: true,
-          description:
-            'Internal listener base URL of the managed control plane',
-        })
-        .option('tenant', {
-          type: 'string',
-          demandOption: true,
-          description: 'Tenant the channel belongs to',
-        })
-        .option('actor', {
-          type: 'string',
-          demandOption: true,
-          description: 'Actor that owns the Sessions the channel creates',
-        })
-        .option('workspace', {
-          type: 'string',
-          demandOption: true,
-          description: 'Registered Workspace the channel Sessions bind to',
-        })
-        .option('channel-id', {
-          type: 'string',
-          description: 'Channel instance id (defaults to the channel name)',
-        })
-        .option('cwd-relative', {
-          type: 'string',
-          default: '.',
-          description: 'Relative directory inside the Workspace',
-        })
-        .option('cwd', {
-          type: 'string',
-          default: process.cwd(),
-          description: spec.cwdDescribe,
-        }),
+      buildManagedChannelArgs(yargs, spec.nameDescribe, spec.cwdDescribe),
     handler: async (argv) => {
       const [channel] = await parseConfiguredChannels(
         loadChannelsConfig(argv.cwd),
@@ -116,29 +148,47 @@ export function createManagedChannelCommand(
           `Channel "${argv.name}" is not ${article} ${spec.label} channel; the managed path serves ${spec.label} only.`,
         );
       }
-      const controlPlane = new HttpManagedChannelControlPlane({
-        baseUrl: argv['control-plane'],
-        tenantId: argv.tenant,
-        channelId: argv['channel-id'] ?? argv.name,
-        actorId: argv.actor,
-        workspaceId: argv.workspace,
-        cwdRelative: argv['cwd-relative'],
-      });
-      const adapter = spec.createAdapter(channel, controlPlane, argv.cwd);
-      await adapter.connect();
-      writeStderrLine(
-        `Managed ${spec.label} channel "${channel.name}" is running (generation ${adapter.generation}).`,
+      await runManagedChannelLifecycle(spec, channel, argv);
+    },
+  };
+}
+
+/**
+ * Unified `qwen channel managed <name>` dispatcher that resolves the adapter
+ * factory from the configured channel's `type`, avoiding per-platform CLI
+ * boilerplate as additional channels adopt the managed path.
+ */
+export function createManagedChannelDispatcherCommand(
+  specs: readonly ManagedChannelCommandSpec[],
+): CommandModule<unknown, ManagedChannelArgs> {
+  const byType = new Map<string, ManagedChannelCommandSpec>(
+    specs.map((spec) => [spec.adapterType, spec]),
+  );
+  const supportedTypes = specs.map((spec) => spec.adapterType).join(', ');
+  return {
+    command: 'managed <name>',
+    describe: false,
+    builder: (yargs) =>
+      buildManagedChannelArgs(
+        yargs,
+        'The configured channel to run on the managed path',
+        'Local workspace for channel config resolution and managed state scoping',
+      ),
+    handler: async (argv) => {
+      const [channel] = await parseConfiguredChannels(
+        loadChannelsConfig(argv.cwd),
+        [argv.name],
+        { defaultCwd: argv.cwd },
       );
-      await new Promise<void>((resolve) => {
-        const stop = () => {
-          process.off('SIGINT', stop);
-          process.off('SIGTERM', stop);
-          resolve();
-        };
-        process.on('SIGINT', stop);
-        process.on('SIGTERM', stop);
-      });
-      await adapter.disconnect();
+      const channelType = channel?.config['type'];
+      const spec =
+        typeof channelType === 'string' ? byType.get(channelType) : undefined;
+      if (!channel || !spec) {
+        throw new Error(
+          `Channel "${argv.name}" has type "${String(channelType ?? 'unknown')}", which is not enabled on the managed path (supported: ${supportedTypes}).`,
+        );
+      }
+      await runManagedChannelLifecycle(spec, channel, argv);
     },
   };
 }

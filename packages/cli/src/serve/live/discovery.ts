@@ -77,6 +77,15 @@ export class LiveDiscoveryStateError extends Error {
   }
 }
 
+export class LiveDiscoveryPermanentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LiveDiscoveryPermanentError';
+  }
+}
+
+export { LiveDiscoveryPermanentError as LiveDiscoveryConfigurationError };
+
 export class LiveDiscoveryPublicationError extends Error {
   readonly published = true;
 
@@ -104,13 +113,13 @@ function assertSafeRecord(record: ExistingLiveDiscoveryRecord): void {
     typeof record.instanceNonce !== 'string' ||
     (record.token !== undefined && typeof record.token !== 'string')
   ) {
-    throw new Error('Live discovery record is invalid.');
+    throw new LiveDiscoveryPermanentError('Live discovery record is invalid.');
   }
   let url: URL;
   try {
     url = new URL(record.url);
   } catch {
-    throw new Error('Live discovery URL is invalid.');
+    throw new LiveDiscoveryPermanentError('Live discovery URL is invalid.');
   }
   const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   const loopback =
@@ -123,7 +132,9 @@ function assertSafeRecord(record: ExistingLiveDiscoveryRecord): void {
     url.username.length > 0 ||
     url.password.length > 0
   ) {
-    throw new Error('Live discovery URL must be a loopback HTTP URL.');
+    throw new LiveDiscoveryPermanentError(
+      'Live discovery URL must be a loopback HTTP URL.',
+    );
   }
   if (
     !Number.isSafeInteger(record.protocolVersion) ||
@@ -134,14 +145,14 @@ function assertSafeRecord(record: ExistingLiveDiscoveryRecord): void {
     (record.token !== undefined &&
       (record.token.length === 0 || record.token.length > 4096))
   ) {
-    throw new Error('Live discovery record is invalid.');
+    throw new LiveDiscoveryPermanentError('Live discovery record is invalid.');
   }
 }
 
 function assertRecord(record: LiveDiscoveryRecord): void {
   assertSafeRecord(record);
   if (record.protocolVersion !== LIVE_HOST_PROTOCOL_VERSION) {
-    throw new Error('Live discovery record is invalid.');
+    throw new LiveDiscoveryPermanentError('Live discovery record is invalid.');
   }
 }
 
@@ -594,7 +605,9 @@ export async function writeLiveDiscoveryFile(
     handle = await fs.open(temporaryPath, 'wx', 0o600);
     const serialized = `${JSON.stringify(record)}\n`;
     if (Buffer.byteLength(serialized) > MAX_DISCOVERY_BYTES) {
-      throw new Error('Live discovery record is too large.');
+      throw new LiveDiscoveryPermanentError(
+        'Live discovery record is too large.',
+      );
     }
     await handle.writeFile(serialized, 'utf8');
     await handle.chmod(0o600);
@@ -677,4 +690,30 @@ export async function removeLiveDiscoveryFile(
   } finally {
     await lock.release();
   }
+}
+
+export interface LiveDiscoveryPublishFailureState {
+  pendingBaseDirs: Set<string>;
+  warnedOwners: Set<string>;
+  warnedConfigurationFailure: boolean;
+}
+
+export function recordLiveDiscoveryPublishFailure(
+  err: unknown,
+  runtimeBaseDir: string,
+  state: LiveDiscoveryPublishFailureState,
+): string | undefined {
+  if (err instanceof LiveDiscoveryOwnerActiveError) {
+    if (state.warnedOwners.has(runtimeBaseDir)) return undefined;
+    state.warnedOwners.add(runtimeBaseDir);
+    return `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`;
+  }
+  if (err instanceof LiveDiscoveryPermanentError) {
+    state.pendingBaseDirs.clear();
+    if (state.warnedConfigurationFailure) return undefined;
+    state.warnedConfigurationFailure = true;
+    return `failed to publish Live Host discovery at ${runtimeBaseDir}: ${err.message}`;
+  }
+  const message = err instanceof Error ? err.message : String(err);
+  return `failed to publish Live Host discovery at ${runtimeBaseDir}: ${message}`;
 }

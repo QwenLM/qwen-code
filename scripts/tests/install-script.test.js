@@ -3435,7 +3435,7 @@ describe('standalone release packaging', () => {
     expect(ossWorkflow).toContain('vars.OSSUTIL_URL');
     expect(ossWorkflow).toContain('vars.OSSUTIL_SHA256');
     expect(ossWorkflow).not.toContain('sudo install');
-    expect(ossWorkflow).toContain('${HOME}/.local/bin/ossutil');
+    expect(ossWorkflow).toContain('${RUNNER_TEMP}/ossutil-bin/ossutil');
     expect(ossWorkflow).toContain('${GITHUB_PATH}');
     expect(existsSync('scripts/upload-aliyun-oss-assets.js')).toBe(true);
     expect(ossWorkflow).toContain('node scripts/upload-aliyun-oss-assets.js');

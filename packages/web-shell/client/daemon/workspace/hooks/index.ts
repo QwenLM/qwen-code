@@ -30,3 +30,8 @@ export {
 export { useDaemonTools } from './useDaemonTools.js';
 export { useDaemonSettings } from './useDaemonSettings.js';
 export { useDaemonProviders } from './useDaemonProviders.js';
+export {
+  useDaemonModelHealth,
+  mapDaemonModelHealthById,
+  type UseDaemonModelHealthOptions,
+} from './useDaemonModelHealth.js';

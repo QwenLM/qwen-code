@@ -77,6 +77,12 @@ describe('ExitPlanModeTool', () => {
 
   const leaderDecides = (decision: object) => vi.fn(async () => decision);
 
+  it('supports approval for configuration and dependency changes', () => {
+    expect(tool.schema.description).toContain(
+      'including code, configuration and dependency changes',
+    );
+  });
+
   it('exposes the plan schema without the removed gate fields', () => {
     expect(tool.name).toBe('exit_plan_mode');
     expect(tool.kind).toBe('think');

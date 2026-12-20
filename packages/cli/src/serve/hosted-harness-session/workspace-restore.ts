@@ -44,7 +44,7 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/resource-tool-result-store.js';
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   parseHostedAgentDefinition,
   readHostedAgentInstructions,

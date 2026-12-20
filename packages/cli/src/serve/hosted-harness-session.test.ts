@@ -39,7 +39,7 @@ import {
   HostedToolRecoveryRequiredError,
   HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 import { HostedChildAgentSession } from './hosted-child-agent-session.js';
 import { HostedContextCompression } from './hosted-context-compression.js';

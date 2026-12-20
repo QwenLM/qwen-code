@@ -756,7 +756,33 @@ describe('App touch navigation focus', () => {
     );
   }
 
-  it('keeps explicit new-session input focus on touch devices', async () => {
+  it('does not auto-focus the composer on new-session navigation on touch devices', async () => {
+    const { container } = renderApp();
+    await flush();
+    editorFocus.mockClear();
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="new-session"]')!
+        .click(),
+    );
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+    expectChatFocus(container);
+  });
+
+  it('still focuses the composer on new-session navigation on fine pointers', async () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
     const { container } = renderApp();
     await flush();
     editorFocus.mockClear();
@@ -958,7 +984,7 @@ describe('App live transcript boundary', () => {
     expect(testState.latestMessageListProps?.sessionViewportComponent).toBe(
       DaemonTranscriptViewport,
     );
-    expect(testState.snapshotCallOptions).toContainEqual({
+    expect(testState.snapshotCallOptions).not.toContainEqual({
       structuralOnly: true,
     });
     expect(testState.snapshotCallOptions).toContainEqual(undefined);
@@ -4370,7 +4396,7 @@ describe('App read-only local commands mid-turn', () => {
         text: 'Bound PR #16865 to this session: https://github.com/o/r/pull/16865',
       }),
     ]);
-    expect(sessionCatalogController.invalidateWorkspace).toHaveBeenCalledWith(
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
       '/tmp/project',
     );
     expect(hasPendingLocalCommands(mockStore)).toBe(false);
@@ -4400,7 +4426,7 @@ describe('App read-only local commands mid-turn', () => {
             type: 'status',
             promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
-            text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
+            text: 'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
           }),
         ]);
       });
@@ -4555,7 +4581,7 @@ describe('App read-only local commands mid-turn', () => {
             type: 'status',
             promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
-            text: 'Bound PRs: #42 (open)\nUsage: /pr <number | url>',
+            text: 'Bound PRs: #42 (open)\nUsage: /pr [number | url | ~number | unbind <number | url>]',
           }),
         ]);
       });
@@ -4596,7 +4622,7 @@ describe('App read-only local commands mid-turn', () => {
             type: 'status',
             promptId: expect.stringMatching(/^local-command:echo:/),
             clearActiveText: false,
-            text: 'No PRs bound to this session.\nUsage: /pr <number | url>',
+            text: 'No PRs bound to this session.\nUsage: /pr [number | url | ~number | unbind <number | url>]',
           }),
         ]);
       });

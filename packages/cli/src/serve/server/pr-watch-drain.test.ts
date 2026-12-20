@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -12,6 +13,7 @@ import {
   DEFAULT_BOUND_ROLE_GUIDANCE,
   DEFAULT_BOUND_ROLE_GUIDANCE_BY_LANGUAGE,
 } from '@qwen-code/channel-base';
+import { ciFailureKey } from '@qwen-code/channel-github/pr-ci-failure';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { DaemonDrainingError } from './session-archive.js';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
@@ -396,6 +398,118 @@ describe('runPrWatchDrainTick', () => {
     };
   }
 
+  it('observes a quiet Strict watch in its owning checkout, never a review session', async () => {
+    await writePrWatchState(dir, identity, pendingState({ pending: [] }));
+    const handlePrWatchState = vi.fn(async () => ({
+      handledPendingKeys: new Set<string>(),
+    }));
+    const strictCheckout = vi.fn(
+      async ({ sessionId }: { sessionId: string }) =>
+        sessionId === 'owner' ? '/ws/checkout' : undefined,
+    );
+    const deps = makeDeps({
+      scanBindings: async () => ({
+        bindings: [
+          summary('review', { role: 'review' }),
+          summary('other'),
+          summary('owner', { role: 'fix' }),
+        ],
+        partial: false,
+      }),
+      strictCheckout,
+      autofixCentralDriver: { isEnabled: () => true, handlePrWatchState },
+    });
+    await runPrWatchDrainTick([runtime()], deps, state);
+    expect(strictCheckout).not.toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: 'review' }),
+    );
+    expect(handlePrWatchState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        strict: true,
+        pending: [],
+        recipient: expect.objectContaining({
+          sessionId: 'owner',
+          worktreePath: '/ws/checkout',
+        }),
+      }),
+    );
+  });
+
+  it('preserves verified Strict worktree checkout over resolveSessionWorktreePath', async () => {
+    const pending = pendingState();
+    Object.assign(pending.pending![0]!, {
+      type: 'state_change',
+      summary: 'merged',
+    });
+    await writePrWatchState(dir, identity, pending);
+    const handlePrWatchState = vi.fn(async () => ({
+      handledPendingKeys: new Set<string>(),
+    }));
+    const deps = makeDeps({
+      scanBindings: async () => ({
+        bindings: [summary('owner', { role: 'fix' })],
+        partial: false,
+      }),
+      strictCheckout: async () => '/ws/.qwen/tmp/autofix-pr-42',
+      resolveSessionWorktreePath: async () => '/ws',
+      autofixCentralDriver: { isEnabled: () => true, handlePrWatchState },
+    });
+    await runPrWatchDrainTick([runtime()], deps, state);
+    expect(handlePrWatchState).toHaveBeenCalledWith(
+      expect.objectContaining({
+        strict: true,
+        recipient: expect.objectContaining({
+          sessionId: 'owner',
+          worktreePath: '/ws/.qwen/tmp/autofix-pr-42',
+        }),
+      }),
+    );
+  });
+
+  it.each([
+    [true, 'github.com', true],
+    [false, 'github.com', true],
+    [true, undefined, false],
+    [false, 'github.com:8443', false],
+  ] as const)(
+    'Patrol receipt live=%s endpoint=%s shared=%s',
+    async (live, endpoint, shared) => {
+      const pending = pendingState();
+      const entry = pending.pending![0];
+      entry.ciFailure = {
+        endpoint,
+        headSha: 'a'.repeat(40),
+        runId: 9001,
+        runAttempt: 1,
+        workflowName: 'CI',
+        checkName: 'Unit',
+      };
+      await writePrWatchState(dir, identity, pending);
+      const deps = makeDeps({
+        isSessionLive: () => live,
+        wakeSession: async () => ({
+          kind: 'restored',
+          release: async () => {},
+        }),
+        scanBindings: async () => ({
+          bindings: [summary('s1', { role: 'fix' })],
+          partial: false,
+        }),
+      });
+      await runPrWatchDrainTick([runtime()], deps, state);
+      await vi.waitFor(() => expect(state.restoring.size).toBe(0));
+      expect(deps.admitPrompt).toHaveBeenCalledWith(
+        expect.anything(),
+        's1',
+        expect.any(String),
+        shared ? ciFailureKey(identity, entry.ciFailure, 'fix') : entry.key,
+      );
+      expect(await readPrWatchState(dir, identity)).toMatchObject({
+        state: { delivered: [entry.key] },
+      });
+    },
+  );
+
   it('delivers a pending transition once, records it and removes it from pending', async () => {
     await writePrWatchState(dir, identity, pendingState());
     const deps = makeDeps();
@@ -487,6 +601,117 @@ describe('runPrWatchDrainTick', () => {
     expect(result.delivered).toBe(1);
     expect(admit).toHaveBeenCalledTimes(1);
     expect(admit.mock.calls[0][1]).toBe('other');
+  });
+
+  it('refreshes hotspot collision clusters before draining when the central driver is enabled', async () => {
+    const repoRoot = mkdtempSync(path.join(os.tmpdir(), 'pr-watch-hotspot-'));
+    try {
+      const git = (cwd: string, args: string[]) =>
+        execFileSync('git', args, { cwd, stdio: 'ignore' });
+      git(repoRoot, ['init']);
+      git(repoRoot, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
+      git(repoRoot, ['config', 'user.email', 'test@example.com']);
+      git(repoRoot, ['config', 'user.name', 'Test']);
+      writeFileSync(path.join(repoRoot, 'shared.ts'), 'export const a = 1;\n');
+      git(repoRoot, ['add', '.']);
+      git(repoRoot, ['commit', '-m', 'base']);
+      git(repoRoot, ['branch', 'pr-42']);
+      git(repoRoot, ['branch', 'pr-43']);
+      const wt1 = path.join(repoRoot, 'wt1');
+      const wt2 = path.join(repoRoot, 'wt2');
+      git(repoRoot, ['worktree', 'add', wt1, 'pr-42']);
+      git(repoRoot, ['worktree', 'add', wt2, 'pr-43']);
+      writeFileSync(path.join(wt1, 'shared.ts'), 'export const b = 2;\n');
+      git(wt1, ['commit', '-am', 'change 42']);
+      writeFileSync(path.join(wt2, 'shared.ts'), 'export const c = 3;\n');
+      git(wt2, ['commit', '-am', 'change 43']);
+      git(repoRoot, ['update-ref', 'refs/remotes/origin/main', 'main']);
+
+      const identity43: PrWatchIdentity = { ...identity, number: 43 };
+      await writePrWatchState(dir, identity, {
+        pr: identity,
+        observedAt: T0,
+        state: 'open',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+      });
+      await writePrWatchState(dir, identity43, {
+        pr: identity43,
+        observedAt: T0,
+        state: 'open',
+        headSha: 'b'.repeat(40),
+        checks: 'passing',
+      });
+      const updateHotspotCollisions = vi.fn();
+      const deps = makeDeps({
+        scanBindings: async () => ({
+          bindings: [
+            summary('s1', { number: 42 }),
+            summary('s2', { number: 43 }),
+          ],
+          partial: false,
+        }),
+        resolveSessionWorktreePath: async (recipient) =>
+          recipient.sessionId === 's1' ? wt1 : wt2,
+        autofixCentralDriver: {
+          isEnabled: () => true,
+          updateHotspotCollisions,
+          handlePrWatchState: async () => ({
+            handledPendingKeys: new Set<string>(),
+          }),
+        },
+      });
+      await runPrWatchDrainTick([runtime()], deps, state);
+      expect(updateHotspotCollisions).toHaveBeenCalledTimes(1);
+      const [groupKeyByPrKey, collisionGroups] =
+        updateHotspotCollisions.mock.calls[0]!;
+      expect(collisionGroups).toHaveLength(1);
+      expect(collisionGroups[0].sharedFiles).toContain('shared.ts');
+      expect(collisionGroups[0].prKeys).toEqual(
+        expect.arrayContaining([
+          'github.com/owner/repo#42',
+          'github.com/owner/repo#43',
+        ]),
+      );
+      expect(groupKeyByPrKey.get('github.com/owner/repo#42')).toBe(
+        collisionGroups[0].groupKey,
+      );
+    } finally {
+      rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('does not fail the drain tick when worktree resolution throws synchronously', async () => {
+    const identity43: PrWatchIdentity = { ...identity, number: 43 };
+    await writePrWatchState(dir, identity, pendingState());
+    await writePrWatchState(dir, identity43, {
+      ...pendingState(),
+      pr: identity43,
+    });
+    const updateHotspotCollisions = vi.fn();
+    const deps = makeDeps({
+      scanBindings: async () => ({
+        bindings: [
+          summary('s1', { number: 42 }),
+          summary('s2', { number: 43 }),
+        ],
+        partial: false,
+      }),
+      resolveSessionWorktreePath: () => {
+        throw new Error('sidecar unreadable');
+      },
+      autofixCentralDriver: {
+        isEnabled: () => true,
+        updateHotspotCollisions,
+        handlePrWatchState: async () => ({
+          handledPendingKeys: new Set<string>(),
+        }),
+      },
+    });
+    await expect(
+      runPrWatchDrainTick([runtime()], deps, state),
+    ).resolves.toMatchObject({ delivered: expect.any(Number) });
+    expect(updateHotspotCollisions).toHaveBeenCalledWith(new Map(), []);
   });
 
   it('never suppresses ci_failure by authorship', async () => {

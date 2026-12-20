@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import fs from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import type { ResumedSessionData } from '@qwen-code/qwen-code-core';
+import {
+  openNoFollow,
+  openSyncNoFollow,
+  readRangeAsync,
+} from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
   classifySessionPromptReconciliation,
@@ -26,8 +32,100 @@ import {
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { PromptLedgerSink } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { BridgeRestoredSession } from '@qwen-code/acp-bridge/bridgeTypes';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { notifyRestartRecoveryLedgerChanged } from './restart-recovery-cache.js';
+
+export interface PrimedTranscriptTailUuid {
+  readonly value: string | undefined;
+}
+
+interface PromptLedgerSinkAsyncHooks {
+  readonly readTailUuidAsync: (
+    sessionId: string,
+  ) => Promise<string | undefined>;
+  readonly primedTailUuids: Map<string, string | undefined>;
+}
+
+const sinkAsyncHooks = new WeakMap<
+  PromptLedgerSink,
+  PromptLedgerSinkAsyncHooks
+>();
+const bridgePromptLedgerHooks = new WeakMap<
+  object,
+  PromptLedgerSinkAsyncHooks
+>();
+
+/**
+ * Associate a bridge instance with its prompt ledger sink so async prompt
+ * entry points can pre-read the transcript tail UUID via `fs.promises` before
+ * entering `AcpSessionBridge.sendPrompt`'s synchronous admission check.
+ */
+export function bindBridgePromptLedger<T extends object>(
+  bridge: T,
+  sink: PromptLedgerSink | undefined,
+): T {
+  if (sink !== undefined) {
+    const hooks = sinkAsyncHooks.get(sink);
+    if (hooks !== undefined) {
+      bridgePromptLedgerHooks.set(bridge, hooks);
+    }
+  }
+  return bridge;
+}
+
+/**
+ * Asynchronously read the transcript tail UUID for `sessionId` when `bridge`
+ * has a bound prompt ledger sink. Returns `undefined` when no sink is bound.
+ */
+export async function prefetchBridgeTranscriptTailUuid(
+  bridge: object,
+  sessionId: string,
+): Promise<PrimedTranscriptTailUuid | undefined> {
+  const hooks = bridgePromptLedgerHooks.get(bridge);
+  if (hooks === undefined) return undefined;
+  return { value: await hooks.readTailUuidAsync(sessionId) };
+}
+
+/**
+ * Bind a prefetched tail UUID for the duration of a single synchronous
+ * admission call (`sendPrompt`), clearing/restoring it unconditionally in
+ * `finally` so no value can leak or go stale across turns.
+ */
+export function withPrimedTranscriptTailUuid<T>(
+  bridge: object,
+  sessionId: string,
+  primed: PrimedTranscriptTailUuid | undefined,
+  fn: () => T,
+): T {
+  if (primed === undefined) return fn();
+  const hooks = bridgePromptLedgerHooks.get(bridge);
+  if (hooks === undefined) return fn();
+  const hadPrevious = hooks.primedTailUuids.has(sessionId);
+  const previous = hooks.primedTailUuids.get(sessionId);
+  hooks.primedTailUuids.set(sessionId, primed.value);
+  try {
+    return fn();
+  } finally {
+    if (hadPrevious) {
+      hooks.primedTailUuids.set(sessionId, previous);
+    } else {
+      hooks.primedTailUuids.delete(sessionId);
+    }
+  }
+}
+
+/**
+ * Prefetch the transcript tail UUID asynchronously and immediately invoke `fn`
+ * with the primed value bound for synchronous admission.
+ */
+export async function runWithAsyncTranscriptTailUuid<T>(
+  bridge: object,
+  sessionId: string,
+  fn: () => T,
+): Promise<Awaited<T>> {
+  const primed = await prefetchBridgeTranscriptTailUuid(bridge, sessionId);
+  return await withPrimedTranscriptTailUuid(bridge, sessionId, primed, fn);
+}
 
 /**
  * Serve-layer assembly of the bridge's ledger sink: the bridge only calls
@@ -41,65 +139,323 @@ export function createPromptLedgerSink(
   const sessionService = new SessionService(workspaceCwd, {
     runtimeBaseDir: sessionRuntimeBaseDir,
   });
-  return {
+  const primedTailUuids = new Map<string, string | undefined>();
+  const sink: PromptLedgerSink = {
     appendSync(sessionId, record) {
       const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
       appendPromptLedgerRecord(ledgerPath, record);
       notifyRestartRecoveryLedgerChanged(ledgerPath);
     },
     transcriptTailUuid(sessionId) {
+      if (primedTailUuids.has(sessionId)) {
+        const value = primedTailUuids.get(sessionId);
+        primedTailUuids.delete(sessionId);
+        return value;
+      }
       return readTranscriptTailUuid(
         sessionService.getSessionTranscriptPath(sessionId),
       );
     },
   };
+  sinkAsyncHooks.set(sink, {
+    readTailUuidAsync: (sessionId) =>
+      readTranscriptTailUuidAsync(
+        sessionService.getSessionTranscriptPath(sessionId),
+      ),
+    primedTailUuids,
+  });
+  return sink;
 }
 
 /**
- * Byte window for the dispatch-marker read: only the trailing record
- * matters, so the hot admission path never reads (or JSON-parses) a whole
- * multi-megabyte transcript. A final record larger than the window (or a
- * torn tail) simply yields no marker — admission and reconciliation both
- * degrade to the marker-less evidence chain.
+ * Byte windows for the dispatch-marker read: only the trailing record
+ * matters, so the hot admission path reads an 8 KiB tail first and only falls
+ * back to 64 KiB when the trailing record spans more than 8 KiB. A final
+ * record larger than 64 KiB (or a torn tail) simply yields no marker —
+ * admission and reconciliation both degrade to the marker-less evidence chain.
  */
+const TRANSCRIPT_TAIL_FAST_BYTES = 8 * 1024;
 const TRANSCRIPT_TAIL_BYTES = 64 * 1024;
+const TRANSCRIPT_TAIL_CACHE_MAX_ENTRIES = 512;
+// Guard against coarse kernel file timestamps (e.g. Linux jiffies) where a
+// same-size in-place overwrite inside the same tick leaves (ino, size,
+// mtimeNs, ctimeNs) unchanged. Once a file's mtime is older than this window,
+// any subsequent content write is guaranteed to advance mtimeNs.
+const TRANSCRIPT_TAIL_RACY_WINDOW_NS = 25_000_000n;
+
+interface TranscriptTailCacheEntry {
+  readonly dev: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly tailUuid: string | undefined;
+}
+
+const transcriptTailUuidCache = new Map<string, TranscriptTailCacheEntry>();
+
+export function resetTranscriptTailUuidCacheForTesting(): void {
+  transcriptTailUuidCache.clear();
+}
+
+function getCachedTranscriptTailUuid(
+  transcriptPath: string,
+  st: fs.BigIntStats,
+): { hit: true; value: string | undefined } | { hit: false } {
+  const cached = transcriptTailUuidCache.get(transcriptPath);
+  if (
+    cached !== undefined &&
+    st.ino !== 0n &&
+    cached.dev === st.dev &&
+    cached.ino === st.ino &&
+    cached.size === st.size &&
+    cached.mtimeNs === st.mtimeNs &&
+    cached.ctimeNs === st.ctimeNs
+  ) {
+    transcriptTailUuidCache.delete(transcriptPath);
+    transcriptTailUuidCache.set(transcriptPath, cached);
+    return { hit: true, value: cached.tailUuid };
+  }
+  return { hit: false };
+}
+
+function setCachedTranscriptTailUuid(
+  transcriptPath: string,
+  st: fs.BigIntStats,
+  tailUuid: string | undefined,
+): void {
+  if (st.ino === 0n) return;
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  if (nowNs - st.mtimeNs < TRANSCRIPT_TAIL_RACY_WINDOW_NS) {
+    transcriptTailUuidCache.delete(transcriptPath);
+    return;
+  }
+  transcriptTailUuidCache.delete(transcriptPath);
+  transcriptTailUuidCache.set(transcriptPath, {
+    dev: st.dev,
+    ino: st.ino,
+    size: st.size,
+    mtimeNs: st.mtimeNs,
+    ctimeNs: st.ctimeNs,
+    tailUuid,
+  });
+  while (transcriptTailUuidCache.size > TRANSCRIPT_TAIL_CACHE_MAX_ENTRIES) {
+    const oldestKey = transcriptTailUuidCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    transcriptTailUuidCache.delete(oldestKey);
+  }
+}
+
+interface ParsedBufferTailLine {
+  readonly complete: boolean;
+  readonly tailUuid: string | undefined;
+}
+
+function parseTranscriptTailUuidFromBuffer(
+  buffer: Buffer,
+  bytesRead: number,
+  canExpand: boolean,
+): ParsedBufferTailLine {
+  let end = bytesRead;
+  while (end > 0 && buffer[end - 1] === 0x0a) {
+    end--;
+  }
+  if (end === 0) {
+    return { complete: !canExpand, tailUuid: undefined };
+  }
+  const prevNewline = buffer.lastIndexOf(0x0a, end - 1);
+  if (prevNewline === -1 && canExpand) {
+    return { complete: false, tailUuid: undefined };
+  }
+  const start = prevNewline === -1 ? 0 : prevNewline + 1;
+  const line = buffer.toString('utf8', start, end);
+  try {
+    const uuid = (JSON.parse(line) as { uuid?: unknown }).uuid;
+    return {
+      complete: true,
+      tailUuid: typeof uuid === 'string' && uuid.length > 0 ? uuid : undefined,
+    };
+  } catch {
+    return { complete: true, tailUuid: undefined }; // Torn or corrupt final line: no reliable marker.
+  }
+}
 
 /**
- * Uuid of the transcript's last record, or `undefined` without readable
- * evidence (missing file, empty file, torn/corrupt tail). Best-effort by
- * contract: any failure maps to "no marker", never to an admission error.
+ * Async uuid reader for the transcript's last record without blocking the
+ * event loop, refusing symlinks and non-regular files (such as FIFOs or
+ * directories). Best-effort by contract: any failure maps to `undefined`.
+ */
+export async function readTranscriptTailUuidAsync(
+  transcriptPath: string,
+): Promise<string | undefined> {
+  if (transcriptTailUuidCache.has(transcriptPath)) {
+    try {
+      const lstat = await fs.promises.lstat(transcriptPath, { bigint: true });
+      if (!lstat.isFile() || lstat.size === 0n) {
+        transcriptTailUuidCache.delete(transcriptPath);
+        return undefined;
+      }
+      const cached = getCachedTranscriptTailUuid(transcriptPath, lstat);
+      if (cached.hit) return cached.value;
+      transcriptTailUuidCache.delete(transcriptPath);
+    } catch {
+      transcriptTailUuidCache.delete(transcriptPath);
+      return undefined;
+    }
+  }
+
+  let handle: FileHandle | null = null;
+  try {
+    handle = await openNoFollow(transcriptPath, { nonBlocking: true });
+    const st = await handle.stat({ bigint: true });
+    if (
+      !st.isFile() ||
+      st.size === 0n ||
+      st.size > BigInt(Number.MAX_SAFE_INTEGER)
+    ) {
+      transcriptTailUuidCache.delete(transcriptPath);
+      return undefined;
+    }
+    const fileSize = Number(st.size);
+    let windowBytes = Math.min(fileSize, TRANSCRIPT_TAIL_FAST_BYTES);
+    let startOffset = fileSize - windowBytes;
+    let buffer = Buffer.allocUnsafe(windowBytes);
+    let bytesRead = await readRangeAsync(
+      handle,
+      buffer,
+      windowBytes,
+      startOffset,
+    );
+    if (bytesRead === 0) return undefined;
+    const canExpand =
+      bytesRead === windowBytes && fileSize > TRANSCRIPT_TAIL_FAST_BYTES;
+    let parsed = parseTranscriptTailUuidFromBuffer(
+      buffer,
+      bytesRead,
+      canExpand,
+    );
+    if (!parsed.complete && canExpand) {
+      windowBytes = Math.min(fileSize, TRANSCRIPT_TAIL_BYTES);
+      startOffset = fileSize - windowBytes;
+      buffer = Buffer.allocUnsafe(windowBytes);
+      bytesRead = await readRangeAsync(
+        handle,
+        buffer,
+        windowBytes,
+        startOffset,
+      );
+      if (bytesRead === 0) return undefined;
+      parsed = parseTranscriptTailUuidFromBuffer(buffer, bytesRead, false);
+    }
+    if (bytesRead === windowBytes) {
+      setCachedTranscriptTailUuid(transcriptPath, st, parsed.tailUuid);
+    }
+    return parsed.tailUuid;
+  } catch {
+    transcriptTailUuidCache.delete(transcriptPath);
+    return undefined;
+  } finally {
+    if (handle !== null) {
+      await handle.close().catch(() => {});
+    }
+  }
+}
+
+function readRangeSync(
+  fd: number,
+  buffer: Buffer,
+  windowBytes: number,
+  startOffset: number,
+): number {
+  let totalRead = 0;
+  while (totalRead < windowBytes) {
+    const bytesRead = fs.readSync(
+      fd,
+      buffer,
+      totalRead,
+      windowBytes - totalRead,
+      startOffset + totalRead,
+    );
+    if (bytesRead === 0) break;
+    totalRead += bytesRead;
+  }
+  return totalRead;
+}
+
+/**
+ * Synchronous fallback for direct callers of `PromptLedgerSink.transcriptTailUuid`
+ * that did not prefetch via {@link prefetchBridgeTranscriptTailUuid}. Uses a
+ * single non-blocking no-follow descriptor to avoid stat→open races and FIFO
+ * hangs.
  */
 export function readTranscriptTailUuid(
   transcriptPath: string,
 ): string | undefined {
-  let contents: string;
-  try {
-    const size = statSync(transcriptPath).size;
-    if (size === 0) return undefined;
-    const windowBytes = Math.min(size, TRANSCRIPT_TAIL_BYTES);
-    const buffer = Buffer.alloc(windowBytes);
-    const fd = openSync(transcriptPath, 'r');
+  if (transcriptTailUuidCache.has(transcriptPath)) {
     try {
-      readSync(fd, buffer, 0, windowBytes, size - windowBytes);
-    } finally {
-      closeSync(fd);
-    }
-    contents = buffer.toString('utf8');
-  } catch {
-    return undefined;
-  }
-  const lines = contents.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = lines[i];
-    if (line === undefined || line.length === 0) continue;
-    try {
-      const uuid = (JSON.parse(line) as { uuid?: unknown }).uuid;
-      return typeof uuid === 'string' && uuid.length > 0 ? uuid : undefined;
+      const lstat = fs.lstatSync(transcriptPath, { bigint: true });
+      if (!lstat.isFile() || lstat.size === 0n) {
+        transcriptTailUuidCache.delete(transcriptPath);
+        return undefined;
+      }
+      const cached = getCachedTranscriptTailUuid(transcriptPath, lstat);
+      if (cached.hit) return cached.value;
+      transcriptTailUuidCache.delete(transcriptPath);
     } catch {
-      return undefined; // Torn or corrupt final line: no reliable marker.
+      transcriptTailUuidCache.delete(transcriptPath);
+      return undefined;
     }
   }
-  return undefined;
+
+  let fd: number | null = null;
+  try {
+    fd = openSyncNoFollow(transcriptPath, { nonBlocking: true });
+    const st = fs.fstatSync(fd, { bigint: true });
+    if (
+      !st.isFile() ||
+      st.size === 0n ||
+      st.size > BigInt(Number.MAX_SAFE_INTEGER)
+    ) {
+      transcriptTailUuidCache.delete(transcriptPath);
+      return undefined;
+    }
+    const fileSize = Number(st.size);
+    let windowBytes = Math.min(fileSize, TRANSCRIPT_TAIL_FAST_BYTES);
+    let startOffset = fileSize - windowBytes;
+    let buffer = Buffer.allocUnsafe(windowBytes);
+    let bytesRead = readRangeSync(fd, buffer, windowBytes, startOffset);
+    if (bytesRead === 0) return undefined;
+    const canExpand =
+      bytesRead === windowBytes && fileSize > TRANSCRIPT_TAIL_FAST_BYTES;
+    let parsed = parseTranscriptTailUuidFromBuffer(
+      buffer,
+      bytesRead,
+      canExpand,
+    );
+    if (!parsed.complete && canExpand) {
+      windowBytes = Math.min(fileSize, TRANSCRIPT_TAIL_BYTES);
+      startOffset = fileSize - windowBytes;
+      buffer = Buffer.allocUnsafe(windowBytes);
+      bytesRead = readRangeSync(fd, buffer, windowBytes, startOffset);
+      if (bytesRead === 0) return undefined;
+      parsed = parseTranscriptTailUuidFromBuffer(buffer, bytesRead, false);
+    }
+    if (bytesRead === windowBytes) {
+      setCachedTranscriptTailUuid(transcriptPath, st, parsed.tailUuid);
+    }
+    return parsed.tailUuid;
+  } catch {
+    transcriptTailUuidCache.delete(transcriptPath);
+    return undefined;
+  } finally {
+    if (fd !== null) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // Best-effort close.
+      }
+    }
+  }
 }
 
 /**

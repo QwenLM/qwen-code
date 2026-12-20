@@ -12,6 +12,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.ResultSet;
@@ -30,11 +31,16 @@ public final class JdbcChannelRouteRepository implements ChannelRouteRepository 
     private final TransactionTemplate transactions;
 
     public JdbcChannelRouteRepository(JdbcTemplate jdbc) {
+        this(jdbc, null);
+    }
+
+    public JdbcChannelRouteRepository(JdbcTemplate jdbc, PlatformTransactionManager manager) {
         if (jdbc == null) {
             throw new IllegalArgumentException("jdbc is required");
         }
         this.jdbc = jdbc;
-        this.transactions = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        this.transactions = new TransactionTemplate(
+                manager != null ? manager : new DataSourceTransactionManager(jdbc.getDataSource()));
     }
 
     @Override

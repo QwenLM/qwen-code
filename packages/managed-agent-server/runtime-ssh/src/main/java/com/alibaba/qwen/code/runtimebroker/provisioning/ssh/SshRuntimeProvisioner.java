@@ -86,6 +86,7 @@ public final class SshRuntimeProvisioner implements RuntimeProvisioner {
         ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
         this.tracer = resolved;
         this.transport.withTracer(resolved);
+        this.connections.configureTracer(resolved);
     }
 
     @Override

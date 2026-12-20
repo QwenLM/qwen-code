@@ -9,6 +9,11 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runQwenServe } from './run-qwen-serve.js';
+// The daemon loads its runtime modules lazily, so their transform no longer
+// happens during collection. Preload them here to keep it out of the per-test
+// budget.
+import './server.js';
+import './core-runtime.js';
 import * as acpBridge from '@qwen-code/acp-bridge/bridge';
 import type {
   BridgeDaemonStatusSnapshot,

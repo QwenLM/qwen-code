@@ -1,6 +1,6 @@
 .button {
   flex: 0 0 auto;
-  margin-left: auto;
+  margin-inline-start: auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -50,6 +50,12 @@
   padding: 1px 7px;
   font-size: 11px;
   line-height: 16px;
+}
+
+@media (pointer: coarse) {
+  .button[data-autofix-pr-state] {
+    min-height: 44px;
+  }
 }
 
 .prominent {
@@ -110,4 +116,53 @@
   border-color: var(--warning-color);
   background: color-mix(in srgb, var(--warning-color) 20%, transparent);
   color: var(--warning-color);
+}
+
+.queued {
+  border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  color: var(--primary);
+}
+
+.actionGroup {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.actionGroup .button {
+  margin-inline-start: 0;
+}
+
+.readyBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--success-color) 55%, var(--border));
+  background: color-mix(in srgb, var(--success-color) 12%, transparent);
+  color: var(--success-color);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.modeTag {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+}
+
+.errorText {
+  font-size: 12px;
+  color: var(--error-color);
+  line-height: 1.3;
 }

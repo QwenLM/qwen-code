@@ -30,6 +30,7 @@ vi.mock('../utils/nodeRuntime.js', () => ({
   getCliNodeExecutable: getCliNodeExecutableMock,
 }));
 
+import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { AcpConnection } from './acpConnection.js';
 import { ACP_ERROR_CODES } from '../constants/acpSchema.js';
 
@@ -639,6 +640,27 @@ describe('AcpConnection onDisconnected callback', () => {
 
     acpConn.onDisconnected(1, null);
     expect(spy).toHaveBeenCalledWith(1, null);
+  });
+});
+
+describe('AcpConnection.setModel', () => {
+  it('explicitly opts into persisting the default model via _meta', async () => {
+    const unstable_setSessionModel = vi.fn().mockResolvedValue({});
+    const connection = createConnection({
+      child: createMockChild(),
+      sdkConnection: { unstable_setSessionModel },
+      sessionId: 'session-1',
+    }) as unknown as AcpConnection;
+
+    await connection.setModel('qwen3-coder(openai)');
+
+    expect(unstable_setSessionModel).toHaveBeenCalledWith({
+      sessionId: 'session-1',
+      modelId: 'qwen3-coder(openai)',
+      _meta: {
+        [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
+      },
+    });
   });
 });
 

@@ -9,11 +9,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  SessionService,
-  SessionTranscriptTooLargeError,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionTranscriptTooLargeError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   iterateJsonChunks,
@@ -23,7 +21,7 @@ import {
   toJsonl,
   toMarkdown,
   type ExportSessionData,
-} from '../../ui/utils/export/index.js';
+} from '@qwen-code/serve/support/ui/utils/export/index.js';
 import {
   ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES,
   exportSessionTranscript,

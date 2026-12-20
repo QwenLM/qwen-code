@@ -12,6 +12,7 @@ import {
   getServeAppLifecycle,
   installServeAppLifecycle,
 } from './serve-app-lifecycle.js';
+import { WorktreeRetentionFlushError } from './server/workspace-shutdown.js';
 
 const servers = new Set<ReturnType<typeof createServer>>();
 
@@ -272,6 +273,32 @@ describe('ServeAppLifecycle', () => {
     await expect(lifecycle.close()).rejects.toThrow('app drain failed');
     expect(hostDrain).toHaveBeenCalledOnce();
     expect(server.listening).toBe(false);
+  });
+
+  it('keeps the listener and retries after pending ownership capture fails', async () => {
+    const app = express();
+    const lifecycle = installServeAppLifecycle(app);
+    const server = createServer(app);
+    servers.add(server);
+    const hostDrain = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(
+        new WorktreeRetentionFlushError([new Error('capture refused')]),
+      )
+      .mockResolvedValue(undefined);
+    lifecycle.bindServer(server, { drainHost: hostDrain });
+    server.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const options = { deferCloseUntilDrain: () => true };
+
+    await expect(lifecycle.close(options)).rejects.toBeInstanceOf(
+      WorktreeRetentionFlushError,
+    );
+    expect(server.listening).toBe(true);
+
+    await expect(lifecycle.close(options)).resolves.toBeUndefined();
+    expect(server.listening).toBe(false);
+    expect(hostDrain).toHaveBeenCalledTimes(2);
   });
 
   it('tracks an explicit boot retry after the automatic attempt fails', async () => {

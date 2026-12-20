@@ -5,7 +5,7 @@
  */
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { PRIVATE_ACP_CAPABILITY_ENV } from '@qwen-code/qwen-code-core';
+import { PRIVATE_ACP_CAPABILITY_ENV } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 import type {
   AcpChannel,
   AcpChannelExitInfo,

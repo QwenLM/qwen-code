@@ -147,7 +147,6 @@ export function hasToolLifecycleHooks(config: Config): boolean {
 export function shouldEnableStreamingToolDispatch(
   options: AgentLoopOptions,
 ): boolean {
-  if (options.useEventBus !== true) return false;
   if (options.streamingToolDispatch === false) return false;
   if (options.config.isStreamingToolDispatchEnabled?.() !== true) return false;
   // Custom executors only participate when explicitly opted in by the caller
@@ -549,7 +548,11 @@ export class StreamingToolDispatchController {
     let invocation;
     try {
       invocation = tool.build(call.args);
-    } catch {
+    } catch (error) {
+      debugLogger.debug(
+        `Skipping early dispatch for ${call.name} (${call.callId}): tool.build threw:`,
+        error,
+      );
       attemptState.prefixClosed = true;
       return;
     }
@@ -563,7 +566,11 @@ export class StreamingToolDispatchController {
         call.args,
         attemptState.controller.signal,
       );
-    } catch {
+    } catch (error) {
+      debugLogger.debug(
+        `Skipping early dispatch for ${call.name} (${call.callId}): evaluatePermissionFlow threw:`,
+        error,
+      );
       attemptState.prefixClosed = true;
       return;
     }
@@ -582,12 +589,13 @@ export class StreamingToolDispatchController {
       flowResult.requiresUserInteraction ||
       flowResult.pmForcedAsk ||
       (this.config.getApprovalMode() === ApprovalMode.AUTO &&
-        shouldRequireAutoModeReviewForAllow(
+        (await shouldRequireAutoModeReviewForAllow(
           invocation,
           flowResult.pmCtx,
           canonicalName,
           this.config,
-        ))
+          flowResult.pmExplicitAllow,
+        )))
     ) {
       attemptState.prefixClosed = true;
       return;
